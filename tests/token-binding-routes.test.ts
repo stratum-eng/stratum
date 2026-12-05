@@ -384,6 +384,25 @@ describe("no existence oracle on the routes that answer non-writers with 403", (
       existing: () => "/api/projects/@owner%2Fother/changes",
       missing: "/api/projects/@owner%2Fnope/changes",
     },
+    // Stratum issue #8: the two-segment form, and listing in both forms.
+    {
+      label: "change create (namespace/slug)",
+      method: "POST",
+      existing: () => "/api/projects/@owner/other/changes",
+      missing: "/api/projects/@owner/nope/changes",
+    },
+    {
+      label: "change list (namespace/slug)",
+      method: "GET",
+      existing: () => "/api/projects/@owner/other/changes",
+      missing: "/api/projects/@owner/nope/changes",
+    },
+    {
+      label: "change list (one segment)",
+      method: "GET",
+      existing: () => "/api/projects/@owner%2Fother/changes",
+      missing: "/api/projects/@owner%2Fnope/changes",
+    },
     {
       label: "merge batch",
       method: "POST",
@@ -815,6 +834,8 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   // here: like the check callback it sits outside the bound prefixes.
   "GET /api/deployments/:id/log",
   "GET /api/projects/:name/changes",
+  // Stratum issue #8: the same handler, the project as two segments.
+  "GET /api/projects/:namespace/:slug/changes",
   "GET /api/projects/:namespace/:slug",
   "GET /api/projects/:namespace/:slug/activity",
   "GET /api/projects/:namespace/:slug/branches",
@@ -863,6 +884,7 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   // with the request's binding on the deployment's own project.
   "POST /api/deployments/:id/rollback",
   "POST /api/projects/:name/changes",
+  "POST /api/projects/:namespace/:slug/changes",
   "POST /api/projects/:name/changes/merge-batch",
   "POST /api/projects/:namespace/:slug/branches",
   "POST /api/projects/:namespace/:slug/delete",

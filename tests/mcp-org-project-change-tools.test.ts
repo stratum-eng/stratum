@@ -333,6 +333,84 @@ describe("project creation and import tools (#406)", () => {
   });
 });
 
+describe("listing and opening changes on a namespaced project (Stratum issue #8)", () => {
+  async function rest(path: string, init: RequestInit = {}): Promise<Response> {
+    return app.fetch(
+      new Request(`${ORIGIN}${path}`, {
+        ...init,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${TOKENS.reed}`,
+          ...(init.headers ?? {}),
+        },
+      }),
+      env,
+    );
+  }
+
+  it("lists an org project's changes through stratum_list_changes", async () => {
+    const listed = ok<{ changes: Array<{ id: string }> }>(
+      await call("stratum_list_changes", { project: "@acme/web" }, TOKENS.reed),
+    );
+    expect(listed.changes.map((c) => c.id).sort()).toEqual(["chg_merged", "chg_open"]);
+
+    const open = ok<{ changes: Array<{ id: string }> }>(
+      await call("stratum_list_changes", { project: "acme/web", status: "open" }, TOKENS.reed),
+    );
+    expect(open.changes.map((c) => c.id)).toEqual(["chg_open"]);
+  });
+
+  it("answers a project the caller cannot read as not found", async () => {
+    refused(
+      await call("stratum_list_changes", { project: "@acme/web" }, TOKENS.otto),
+      "Project '@acme/web' not found",
+    );
+  });
+
+  it("opens a change through stratum_create_change on the two-segment route", async () => {
+    // Authorized and routed to the change route: it gets as far as the
+    // workspace lookup, which only the change route makes.
+    refused(
+      await call("stratum_create_change", { project: "@acme/web", workspace: "nope" }, TOKENS.wren),
+      "Workspace 'nope' not found",
+    );
+  });
+
+  it("serves GET /api/projects/{namespace}/{slug}/changes", async () => {
+    const res = await rest("/api/projects/%40acme/web/changes?status=merged");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { changes: Array<{ id: string }> };
+    expect(body.changes.map((c) => c.id)).toEqual(["chg_merged"]);
+  });
+
+  it("keeps the old one-segment path working for listing and creating", async () => {
+    const listed = await rest("/api/projects/%40acme%2Fweb/changes");
+    expect(listed.status).toBe(200);
+    const body = (await listed.json()) as { changes: Array<{ id: string }> };
+    expect(body.changes.map((c) => c.id).sort()).toEqual(["chg_merged", "chg_open"]);
+
+    const created = await rest("/api/projects/%40acme%2Fweb/changes", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TOKENS.wren}` },
+      body: JSON.stringify({ workspace: "nope" }),
+    });
+    expect(created.status).toBe(404);
+    expect(await created.text()).toContain("Workspace 'nope' not found");
+  });
+
+  it("still answers GET /api/projects/{namespace}/{slug} for a project named `changes`", async () => {
+    const stored = await setProject(
+      env.STATE,
+      { ...PROJECT, id: "prj_changes", name: "changes", slug: "changes" },
+      logger,
+    );
+    if (!stored.success) throw stored.error;
+    const res = await rest("/api/projects/%40acme/changes");
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { id: string }).id).toBe("prj_changes");
+  });
+});
+
 describe("change, sync and branch tools (#407)", () => {
   it("comments on a change and lists the thread", async () => {
     const posted = ok<{ comment: { id: string; body: string } }>(

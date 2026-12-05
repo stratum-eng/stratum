@@ -2585,9 +2585,10 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /api/projects/{name}/changes:
+  /api/projects/{namespace}/{slug}/changes:
     parameters:
-      - $ref: "#/components/parameters/ProjectName"
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
     post:
       operationId: createChange
       tags: [changes]
@@ -2682,6 +2683,46 @@ paths:
                     items: { $ref: "#/components/schemas/Change" }
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/projects/{name}/changes:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: { type: string }
+        description: |
+          The project as one segment: `namespace/slug` with the slash encoded
+          (`%40acme%2Fapi`), or a legacy project name.
+    get:
+      operationId: listChangesLegacy
+      deprecated: true
+      tags: [changes]
+      summary: List changes (older one-segment form)
+      description: |
+        Same as `GET /api/projects/{namespace}/{slug}/changes`, which new
+        clients should use. Kept working for clients that send the project
+        as one encoded segment.
+      security: [{ bearerAuth: [] }, {}]
+      responses:
+        "200":
+          description: Changes, as for the two-segment form
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createChangeLegacy
+      deprecated: true
+      tags: [changes]
+      summary: Create a change (older one-segment form)
+      description: |
+        Same as `POST /api/projects/{namespace}/{slug}/changes`, which new
+        clients should use.
+      responses:
+        "201":
+          description: Change created and evaluated inline, as for the two-segment form
+        "202":
+          description: Change created; evaluation queued
         "404":
           $ref: "#/components/responses/NotFound"
 

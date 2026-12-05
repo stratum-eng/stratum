@@ -389,7 +389,7 @@ export function buildTools(client: StratumClient): ToolDef[] {
       },
       (a) => {
         const ref = parseProjectRef(a.project);
-        return client.createChange(`${ref.namespace}/${ref.slug}`, a.workspace, {
+        return client.createChange(ref, a.workspace, {
           ...(a.title !== undefined ? { title: a.title } : {}),
           ...(a.description !== undefined ? { description: a.description } : {}),
         });
@@ -425,8 +425,7 @@ export function buildTools(client: StratumClient): ToolDef[] {
         status: { type: "string", description: "Optional status filter", optional: true },
       },
       (a) => {
-        const ref = parseProjectRef(a.project);
-        return client.listChanges(`${ref.namespace}/${ref.slug}`, a.status);
+        return client.listChanges(parseProjectRef(a.project), a.status);
       },
     ),
     tool(
