@@ -426,6 +426,39 @@ describe("ChangeDetailPage: what the change is", () => {
       expect(html).toContain("Open GitHub PR");
     });
 
+    it("offers re-evaluation on an accepted change too", () => {
+      const html = page({ change: { ...withPr, status: "accepted" }, canReview: true });
+      expect(html).toContain(evaluateAction);
+    });
+
+    it("does not offer to push an old revision when the workspace has moved on", () => {
+      const commit = (oid: string) => ({
+        oid,
+        subject: oid,
+        authorName: "a",
+        authoredAt: "2026-01-01T00:00:00.000Z",
+      });
+      const diffContext = {
+        commits: [commit("newer"), commit("evaluated")],
+        behindBy: 0,
+        forkPoint: "base",
+        branch: "main",
+      };
+      const accepted = { ...withPr, status: "accepted", evaluatedSha: "evaluated" };
+      const ahead = page({ change: accepted, canReview: true, diffContext });
+      expect(ahead).not.toContain(promoteAction);
+      expect(ahead).toContain(evaluateAction);
+      expect(ahead).toContain("newer than the evaluated revision");
+
+      const current = page({
+        change: accepted,
+        canReview: true,
+        diffContext: { ...diffContext, commits: [commit("evaluated")] },
+      });
+      expect(current).toContain(promoteAction);
+      expect(current).not.toContain("newer than the evaluated revision");
+    });
+
     it("offers neither to someone who cannot write to the project", () => {
       for (const status of ["promoted", "accepted"]) {
         const html = page({ change: { ...withPr, status }, canReview: false });

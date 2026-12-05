@@ -399,6 +399,14 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     change.status === "promoted" &&
     change.githubPrState !== "closed" &&
     change.githubPrDraft !== false;
+  // Promotion publishes the evaluated revision, not the workspace's tip. When
+  // the tip has moved on (`commits` is newest first), pushing would republish
+  // the old revision, so the page says so and offers the re-evaluation first.
+  const newestCommit = diffContext?.commits[0]?.oid;
+  const workspaceAheadOfEvaluation =
+    change.evaluatedSha !== undefined &&
+    newestCommit !== undefined &&
+    newestCommit !== change.evaluatedSha;
   const canMerge = !hasGithubPr && canReview && MERGEABLE_STATUSES.includes(change.status);
   const canReject = !TERMINAL_STATUSES.includes(change.status);
   const hasActions = hasGithubPr || canMerge || canReject;
@@ -482,13 +490,19 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
               there, and Stratum reports this evaluation on the pull request.
             </p>
           )}
+          {hasGithubPr && canReview && workspaceAheadOfEvaluation && (
+            <p class="text-muted">
+              The workspace has commits newer than the evaluated revision. Run evaluations again
+              before pushing them to the pull request: only an evaluated revision is pushed.
+            </p>
+          )}
           <div class="action-row">
             {hasGithubPr ? (
               <>
                 {/* Follow-up commits (Stratum issue #2): evaluate the
                     workspace's new tip, then push the accepted revision to the
                     same pull request. */}
-                {canReview && change.status === "accepted" && (
+                {canReview && change.status === "accepted" && !workspaceAheadOfEvaluation && (
                   <form method="post" action={`/api/changes/${change.id}/github-pr`}>
                     <button type="submit" class="btn btn-primary">
                       Push to the pull request
@@ -516,10 +530,18 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                 )}
                 {canReview &&
                   (change.status === "promoted" ||
+                    change.status === "accepted" ||
                     change.status === "needs_changes" ||
                     change.status === "open") && (
                     <form method="post" action={`/api/changes/${change.id}/evaluate`}>
-                      <button type="submit" class="btn">
+                      <button
+                        type="submit"
+                        class={
+                          change.status === "accepted" && workspaceAheadOfEvaluation
+                            ? "btn btn-primary"
+                            : "btn"
+                        }
+                      >
                         Run evaluations again
                       </button>
                     </form>
