@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-05
+
+### Fixed
+- **Production can no longer be left on an older commit when two merges land close together.**
+  The main-branch pipeline now runs one run at a time in push order and never cancels a deploy
+  in progress, and each deploy first checks that its commit is still `main`'s head. A run that
+  has been overtaken skips its deploy, says so in its summary, and leaves it to the newer run
+  queued behind it. Re-running an old run no longer redeploys its older commit over a newer one.
+- **A change no longer counts as editing merge-protection config because its content shows a
+  policy file's diff.** The check matched `diff --git a/.stratum/policy.yaml b/.stratum/policy.yaml`
+  anywhere in the diff, so a test fixture or a doc containing that line flagged the change: it then
+  needed a human approval, could not be force-merged, and could not be promoted by an agent. The
+  check now reads only the diff's real file headers, by the position rule the secret scanner has
+  used since #296, and also sees a protected file that is deleted. The `diff` evaluator reads files
+  and changed lines the same way, so file content shaped like a `+++ b/…` header is no longer taken
+  for a file the change adds (and matched against `forbiddenPatterns`), and lines of content that
+  begin `++` or `--` are now counted toward `maxLines`.
+
 ## [0.6.0] - 2026-11-12
 
 ### Changed
@@ -1956,7 +1974,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes, GitHub import/sync, server-rendered web UI, email and GitHub OAuth authentication,
   API tokens, agent identities, and provenance tracking.
 
-[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/stratum-eng/stratum/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/stratum-eng/stratum/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/stratum-eng/stratum/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/stratum-eng/stratum/compare/v0.3.0...v0.4.0
