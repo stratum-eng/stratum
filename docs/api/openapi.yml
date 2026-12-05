@@ -3124,9 +3124,10 @@ paths:
             reverted, or after a promotion recorded while the evaluation ran (a
             first promotion, or another promotion of a change already promoted,
             even of the same revision): `CHANGE_FINALIZED`, with the change's
-            `status`. Or another evaluation of the change, started after this
-            one, recorded its verdict first: `EVALUATION_SUPERSEDED`, with the
-            change's `status`. Either way its results, verdict and approval
+            `status`. Or another evaluation of the change was started (or
+            re-dispatched by the stuck-evaluation sweep) after this one before it
+            could record: `EVALUATION_SUPERSEDED`, with the change's `status`,
+            which can still be `evaluating`. Either way its results, verdict and approval
             changes were not recorded. A change already promoted when the
             evaluation began, and not promoted since, is not refused: the verdict
             replaces `promoted`. Also an `external` change (`EXTERNAL_NOT_IMPORTED`).

@@ -515,13 +515,15 @@ when, while it ran, the change was:
 An evaluation of a promoted change that no promotion overtook replaces
 `promoted` with its verdict, as described above.
 
-Of two inline evaluations of the same change that overlap, the one that
-**started later** decides, even when both judged the same revision. If it
-records its verdict first, the earlier one is refused with
-`409 EVALUATION_SUPERSEDED` (with the change's `status`), and nothing of it is
-recorded or posted to the pull request. If the earlier one records first, the
-later one replaces its verdict, and only the later one's verdict is posted to
-the pull request.
+Of two evaluations of the same change that overlap, the one that **started
+later** decides, even when both judged the same revision. An inline evaluation
+that finishes after a later one was started (or, for a change still
+`evaluating`, re-dispatched by the stuck-evaluation sweep) is refused with
+`409 EVALUATION_SUPERSEDED`, with the change's `status`, which can still be
+`evaluating`. Nothing of it is recorded or posted to the pull request. An
+earlier one that finishes first is recorded, and may be posted to the pull
+request before the later one finishes. The later one's verdict then replaces it,
+there and on the pull request.
 The evaluation's cost is still recorded, since it was spent. A change deleted
 while it ran answers `404`.
 
