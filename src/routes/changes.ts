@@ -571,8 +571,13 @@ async function createChangeRoute(c: Context<{ Bindings: Env }>, projectName: str
   const workspace = workspaceResult.data;
 
   // Workspaces created via the namespaced API store the project id in `parent`;
-  // legacy workspaces stored the project name.
-  if (workspace.parent !== project.id && workspace.parent !== projectName) {
+  // legacy workspaces stored the bare project name the request used then. That
+  // is no longer `projectName` on the namespaced route (`@acme/web`), so the
+  // project's own name and slug are accepted as well. The lookup above is
+  // already keyed by `project.id`, so this cannot admit another project's
+  // workspace.
+  const legacyParents = new Set([projectName, project.name, project.slug]);
+  if (workspace.parent !== project.id && !legacyParents.has(workspace.parent)) {
     return badRequest(`Workspace '${body.workspace}' does not belong to project '${projectName}'`);
   }
 

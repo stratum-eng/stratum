@@ -9,10 +9,13 @@ branch. See the [OpenAPI specification](../openapi.yml) for exact schemas, and
 
 The project goes in two path segments, as in every other project route:
 `/api/projects/@acme/api/changes`. The older one-segment form,
-`/api/projects/{name}/changes` with the project as `@acme%2Fapi` (or a legacy
-project name), still works for listing and creating. Before it was fixed, a GET
-in that form was answered by the project route and failed with
-`Project '@acme/api/changes' not found`.
+`/api/projects/{name}/changes`, still works with the project encoded as
+`@acme%2Fapi`, for listing and creating. Before it was fixed, a GET in that
+form was answered by the project route and failed with
+`Project '@acme/api/changes' not found`. Creating in the one-segment form also
+accepts a legacy bare project name. Listing does not: a bare name there is read
+as the project route `/api/projects/{namespace}/{slug}` and answered `404`, so
+list with the two-segment form.
 
 `?status=` filters by status. `external` lists the pull requests from the
 project's GitHub mirror that are waiting for a maintainer to

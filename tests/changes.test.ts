@@ -832,6 +832,42 @@ describe("POST /api/projects/:name/changes", () => {
     );
     expect(res.status).toBe(201);
   });
+
+  it("accepts a legacy workspace on the namespaced route too (Stratum #8 review)", async () => {
+    // A legacy workspace's parent is the bare name the one-segment route used;
+    // MCP now creates through /projects/{namespace}/{slug}/changes.
+    vi.mocked(getWorkspace).mockResolvedValue({
+      success: true,
+      data: { ...mockWorkspace, parent: "my-project" },
+    });
+    const res = await app.fetch(
+      request(
+        "POST",
+        "/api/projects/user_test/my-project/changes",
+        { workspace: "fix-bug" },
+        USER_AUTH,
+      ),
+      env,
+    );
+    expect(res.status).toBe(201);
+  });
+
+  it("still refuses another project's name as the parent on the namespaced route", async () => {
+    vi.mocked(getWorkspace).mockResolvedValue({
+      success: true,
+      data: { ...mockWorkspace, parent: "other-project" },
+    });
+    const res = await app.fetch(
+      request(
+        "POST",
+        "/api/projects/user_test/my-project/changes",
+        { workspace: "fix-bug" },
+        USER_AUTH,
+      ),
+      env,
+    );
+    expect(res.status).toBe(400);
+  });
 });
 
 describe("GET /api/projects/:name/changes", () => {
