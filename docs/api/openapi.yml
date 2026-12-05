@@ -2705,9 +2705,10 @@ paths:
         Same as `GET /api/projects/{namespace}/{slug}/changes`, which new
         clients should use. Kept working for clients that send the project
         as one encoded `@namespace%2Fslug` segment. A bare project name in
-        this position is read as `GET /api/projects/{namespace}/{slug}` (a
-        project named `changes`) and answered `404`: list with the
-        two-segment form instead.
+        this position is read as `GET /api/projects/{namespace}/{slug}` for a
+        project whose slug is `changes`: it answers with that project when one
+        exists and is readable, and `404` otherwise, never with a list of
+        changes. List with the two-segment form instead.
       security: [{ bearerAuth: [] }, {}]
       parameters:
         - name: status

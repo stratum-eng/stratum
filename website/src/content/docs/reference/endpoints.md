@@ -368,9 +368,12 @@ The project goes in two path segments, as in every other project route:
 `@acme%2Fapi`, for listing and creating. Before it was fixed, a GET in that
 form was answered by the project route and failed with
 `Project '@acme/api/changes' not found`. Creating in the one-segment form also
-accepts a legacy bare project name. Listing does not: a bare name there is read
-as the project route `/api/projects/{namespace}/{slug}` and answered `404`, so
-list with the two-segment form.
+accepts a legacy bare project name. Listing does not: a bare name there, as in
+`/api/projects/@acme/changes`, is read as the project route
+`/api/projects/{namespace}/{slug}` for a project whose slug is `changes`. It
+answers with that project if one exists and you can read it, and `404`
+otherwise; either way it is not a list of changes. List with the two-segment
+form.
 
 `?status=` filters by status. `external` lists the pull requests from the
 project's GitHub mirror that are waiting for a maintainer to
