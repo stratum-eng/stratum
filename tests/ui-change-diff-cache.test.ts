@@ -267,6 +267,21 @@ describe("GET /changes/:id reads the diff through the cache", () => {
     expect(mockGetDiffBetweenRepos).toHaveBeenCalledTimes(2);
   });
 
+  it("says a diff read at an older project tip is being refreshed, and only then", async () => {
+    // A force-push or project commits the workspace already has can move the
+    // fork point, so a stale entry is never presented as current.
+    const fresh = await app.fetch(getRequest("/changes/chg_19"), env);
+    expect(await fresh.text()).not.toContain("Stratum is refreshing it");
+    tips("main2", "ws1");
+
+    const stale = await app.fetch(getRequest("/changes/chg_19"), env);
+
+    expect(stale.status).toBe(200);
+    const html = await stale.text();
+    expect(html).toContain("src/cached-file.ts");
+    expect(html).toContain("Stratum is refreshing it");
+  });
+
   it("still renders the page when the diff cannot be loaded", async () => {
     mockGetDiffBetweenRepos.mockResolvedValue({
       success: false,

@@ -6,10 +6,11 @@
  * a view costs:
  *
  * - **Hit at the project's tip**: the cached diff is served as it is.
- * - **Hit behind the project's tip**: the diff is the same (it runs from the
- *   fork point to the workspace's tip, and neither moved), but `behindBy` is
- *   out of date. It is served at once, and one claimed background refresh
- *   recomputes it.
+ * - **Hit behind the project's tip**: served at once, marked `cache-behind`,
+ *   and one claimed background refresh recomputes it. Usually only `behindBy`
+ *   is out of date, but the fork point can move too: when the project gains
+ *   commits the workspace already has, or its branch is force-pushed. The page
+ *   says the diff is being refreshed rather than present it as current.
  * - **Miss** (never evaluated at this tip, evicted, or too large to cache):
  *   computed inline as before, and stored.
  *
@@ -161,7 +162,9 @@ export async function loadChangeDiff(
       if (projectTip === undefined || cached.baseOid === projectTip) {
         return ok(viewOf(cached, "cache"));
       }
-      // The project has moved on: the diff stands, `behindBy` does not.
+      // The project has moved on: `behindBy` is stale, and the fork point may be
+      // (a force-push, or project commits the workspace already has). Served
+      // marked as such, never as current.
       if (
         waitUntil !== undefined &&
         (await claimChangeDiffRefresh(env.STATE, project.id, branch, workspaceTip, logger))

@@ -11,14 +11,14 @@ import type { ChangeCommit } from "./git-ops";
  * every view. Evaluation already computes the identical diff, so it writes the
  * entry, and the page reads it.
  *
- * What makes a key-by-tip cache safe without invalidation: the diff runs from
- * the fork point to the workspace's tip, and both are fixed once the tip is.
- * Only `behindBy` (how far the project has moved since the fork) changes as the
- * project gains commits, so the project tip the entry was computed at is stored
- * IN the entry, not in the key. A merge to the project's branch then leaves
- * every open change's entry usable: the page serves it at once and one claimed
- * background refresh brings `behindBy` up to date. Keying on the project tip
- * would have sent every open change back to the slow path after every merge.
+ * Keyed by workspace tip, with the project tip the entry was computed at stored
+ * IN the entry, not in the key. An entry at the current project tip is exact.
+ * After the project moves, the entry is usually still right except for
+ * `behindBy`, but not always: the fork point moves if the project gains commits
+ * the workspace already has, or its branch is force-pushed. So the page serves
+ * such an entry at once, says it is being refreshed, and one claimed background
+ * refresh replaces it. Keying on the project tip would have sent every open
+ * change back to the slow path after every merge.
  */
 
 const CACHE_VERSION = 1;

@@ -1706,7 +1706,12 @@ app.get("/changes/:id", async (c) => {
   // the lookups below rather than after them.
   const diffPromise = (async (): Promise<{
     files: ReturnType<typeof parseUnifiedDiff>;
-    context: { commits: ChangeCommit[]; behindBy: number; forkPoint: string };
+    context: {
+      commits: ChangeCommit[];
+      behindBy: number;
+      forkPoint: string;
+      refreshing: boolean;
+    };
   } | null> => {
     if (!DIFFABLE_STATUSES.includes(change.status)) return null;
     const workspaceResult = await getWorkspace(
@@ -1736,6 +1741,7 @@ app.get("/changes/:id", async (c) => {
         commits: loaded.data.commits,
         behindBy: loaded.data.behindBy,
         forkPoint: loaded.data.forkPoint,
+        refreshing: loaded.data.source === "cache-behind",
       },
     };
   })();

@@ -28,8 +28,9 @@ what is this change, and what did the gates look at.
   the workspace is behind and which commit the diff starts from; those newer
   commits are not part of the change. The diff is saved when the change is
   evaluated, so the page opens without recomputing it. Right after the project
-  moves on, the "behind" count can lag by one view while it is brought up to
-  date in the background.
+  moves on, the page shows the saved diff, says it is being refreshed, and
+  brings it up to date in the background; reload in a minute for the current
+  one.
 - **Evaluator evidence** shows the latest evaluation: when it ran, which
   revision it judged, and each evaluator's verdict and findings. Earlier
   evaluations of the same change are folded away beneath it, since a newer one

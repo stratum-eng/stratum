@@ -45,6 +45,11 @@ interface ChangeDetailProps {
     /** The commit the workspace forked from; the diff starts here. */
     forkPoint: string;
     branch: string;
+    /**
+     * Read from the cache at an older project tip while a refresh runs: the
+     * counts, and even the fork point, can be out of date until it lands.
+     */
+    refreshing?: boolean;
   } | null;
   evalRuns: EvalRunView[];
   provenance: {
@@ -741,6 +746,13 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                 {diffContext.branch}. This is what the workspace changed since it forked at{" "}
                 <span class="mono">{diffContext.forkPoint.slice(0, 12)}</span>; the newer commits on{" "}
                 {diffContext.branch} are not part of it.
+              </>
+            )}
+            {diffContext?.refreshing === true && (
+              <>
+                {" "}
+                {diffContext.branch} has moved since this diff was computed, so it may be out of
+                date; Stratum is refreshing it. Reload in a minute for the current one.
               </>
             )}
           </p>
