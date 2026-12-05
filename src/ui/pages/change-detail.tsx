@@ -46,10 +46,12 @@ interface ChangeDetailProps {
     forkPoint: string;
     branch: string;
     /**
-     * Read from the cache at an older project tip while a refresh runs: the
-     * counts, and even the fork point, can be out of date until it lands.
+     * Why this diff, read from the cache, may be out of date: it was computed at
+     * an older project tip, with a refresh started (`refreshing`) or not
+     * (`behind`), or the project's tip could not be read (`unverified`). The
+     * counts, and even the fork point, can be out of date.
      */
-    refreshing?: boolean;
+    stale?: "refreshing" | "behind" | "unverified";
   } | null;
   evalRuns: EvalRunView[];
   provenance: {
@@ -756,11 +758,25 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                 {diffContext.branch} are not part of it.
               </>
             )}
-            {diffContext?.refreshing === true && (
+            {diffContext?.stale === "refreshing" && (
               <>
                 {" "}
                 {diffContext.branch} has moved since this diff was computed, so it may be out of
                 date; Stratum is refreshing it. Reload in a minute for the current one.
+              </>
+            )}
+            {diffContext?.stale === "behind" && (
+              <>
+                {" "}
+                {diffContext.branch} has moved since this diff was computed, so it may be out of
+                date.
+              </>
+            )}
+            {diffContext?.stale === "unverified" && (
+              <>
+                {" "}
+                Stratum could not check whether {diffContext.branch} has moved since this diff was
+                computed, so it may be out of date.
               </>
             )}
           </p>

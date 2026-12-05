@@ -124,9 +124,12 @@ export async function readChangeDiffCache(
 }
 
 /**
- * Stores the diff to `entry.workspaceOid`. Best-effort and never throws: one
- * over {@link CHANGE_DIFF_CACHE_MAX_BYTES} is skipped, and a KV failure only
- * means the next view computes it again.
+ * Stores the diff to `entry.workspaceOid`. Best-effort and never throws: a KV
+ * failure only means the next view computes it again. One over
+ * {@link CHANGE_DIFF_CACHE_MAX_BYTES} is not stored, and any entry already
+ * stored for that tip is removed: it was computed at an older project tip
+ * (otherwise this one would not have been computed), and left in place it would
+ * be served, marked stale, until it expired.
  *
  * @returns whether it was stored.
  */
@@ -142,6 +145,14 @@ export async function writeChangeDiffCache(
   const bytes = new TextEncoder().encode(body).byteLength;
   if (bytes > CHANGE_DIFF_CACHE_MAX_BYTES) {
     logger.warn("Change diff too large to cache", { workspaceOid: entry.workspaceOid, bytes });
+    try {
+      await kv.delete(entryKey(projectId, branch, entry.workspaceOid));
+    } catch (error) {
+      logger.warn("KV error removing a superseded change diff cache entry", {
+        workspaceOid: entry.workspaceOid,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     return false;
   }
   try {

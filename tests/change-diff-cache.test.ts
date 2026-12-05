@@ -74,6 +74,18 @@ describe("change diff cache", () => {
     expect(kv.store.size).toBe(0);
   });
 
+  it("removes the tip's older entry when its replacement is over the cap", async () => {
+    // A force-push can move the fork point and grow the diff past the cap; the
+    // older entry would otherwise be served as stale until it expired.
+    const kv = makeFakeKV();
+    await writeChangeDiffCache(kv, "prj_1", "main", ENTRY, logger);
+    const huge = { ...ENTRY, baseOid: "main9", diff: "x".repeat(CHANGE_DIFF_CACHE_MAX_BYTES) };
+
+    expect(await writeChangeDiffCache(kv, "prj_1", "main", huge, logger)).toBe(false);
+
+    expect(await readChangeDiffCache(kv, "prj_1", "main", ENTRY.workspaceOid, logger)).toBeNull();
+  });
+
   it("turns KV failures into a miss and a failed write, never a throw", async () => {
     const kv = makeFakeKV();
     kv.get = vi.fn(async () => {

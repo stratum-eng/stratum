@@ -9,7 +9,7 @@ import { resolveResyncSource, resyncSourceRepo } from "../github/resync";
 import { cannotMintLegacyCredential } from "../middleware/auth";
 import { setHtmlSecurityHeaders } from "../middleware/security-headers";
 import { NO_ANALYTICS_HEADER } from "../middleware/web-analytics";
-import { loadChangeDiff } from "../services/change-diff";
+import { type ChangeDiffView, loadChangeDiff } from "../services/change-diff";
 import { userConnectionConfig } from "../services/github-pr-author";
 import {
   credentialMintRefusalMessage,
@@ -1693,6 +1693,15 @@ app.get("/changes/:id", async (c) => {
   // change has not landed or been closed; failures degrade to "no diff
   // section". A promoted change is reviewed on its pull request, but the page
   // still has to say what the change is.
+  /** What the change page says about a diff that may be out of date. */
+  function staleness(view: ChangeDiffView): {
+    stale?: "refreshing" | "behind" | "unverified";
+  } {
+    if (view.source === "cache-unverified") return { stale: "unverified" };
+    if (view.source === "cache-behind") return { stale: view.refreshing ? "refreshing" : "behind" };
+    return {};
+  }
+
   const DIFFABLE_STATUSES = [
     "open",
     "evaluating",
@@ -1710,7 +1719,7 @@ app.get("/changes/:id", async (c) => {
       commits: ChangeCommit[];
       behindBy: number;
       forkPoint: string;
-      refreshing: boolean;
+      stale?: "refreshing" | "behind" | "unverified";
     };
   } | null> => {
     if (!DIFFABLE_STATUSES.includes(change.status)) return null;
@@ -1745,7 +1754,7 @@ app.get("/changes/:id", async (c) => {
         commits: loaded.data.commits,
         behindBy: loaded.data.behindBy,
         forkPoint: loaded.data.forkPoint,
-        refreshing: loaded.data.source === "cache-behind",
+        ...staleness(loaded.data),
       },
     };
   })();

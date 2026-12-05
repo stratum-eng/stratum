@@ -97,6 +97,7 @@ describe("loadChangeDiff", () => {
       behindBy: 1,
       forkPoint: "fork1",
       source: "cache",
+      refreshing: false,
     });
     expect(computeDiff).not.toHaveBeenCalled();
     expect(waitUntil).not.toHaveBeenCalled();
@@ -124,9 +125,16 @@ describe("loadChangeDiff", () => {
     const second = await loadChangeDiff(env, logger, args, deps);
     release();
 
-    expect(first.success && first.data?.source).toBe("cache-behind");
-    expect(first.success && first.data?.behindBy).toBe(1);
-    expect(second.success && second.data?.source).toBe("cache-behind");
+    expect(first.success && first.data).toMatchObject({
+      source: "cache-behind",
+      behindBy: 1,
+      refreshing: true,
+    });
+    // The second view did not start the refresh, so it does not promise one.
+    expect(second.success && second.data).toMatchObject({
+      source: "cache-behind",
+      refreshing: false,
+    });
     // One claimed refresh for the burst, not one per view.
     expect(waitUntil).toHaveBeenCalledTimes(1);
     await Promise.all(background);
@@ -148,11 +156,14 @@ describe("loadChangeDiff", () => {
       deps,
     );
 
-    expect(result.success && result.data?.source).toBe("cache-behind");
+    expect(result.success && result.data).toMatchObject({
+      source: "cache-behind",
+      refreshing: false,
+    });
     expect(computeDiff).not.toHaveBeenCalled();
   });
 
-  it("serves a hit when the project's tip cannot be read", async () => {
+  it("serves a hit unverified when the project's tip cannot be read", async () => {
     const { kv, env, deps, computeDiff } = setup({ workspace: "ws1" });
     await writeChangeDiffCache(kv, PROJECT.id, "main", CACHED, logger);
 
@@ -163,7 +174,8 @@ describe("loadChangeDiff", () => {
       deps,
     );
 
-    expect(result.success && result.data?.source).toBe("cache");
+    // Nothing shows whether the project has moved, so it is not called current.
+    expect(result.success && result.data?.source).toBe("cache-unverified");
     expect(computeDiff).not.toHaveBeenCalled();
   });
 
@@ -180,6 +192,7 @@ describe("loadChangeDiff", () => {
       behindBy: 3,
       forkPoint: "fork1",
       source: "computed",
+      refreshing: false,
     });
     expect(second.success && second.data?.source).toBe("cache");
     expect(computeDiff).toHaveBeenCalledTimes(1);

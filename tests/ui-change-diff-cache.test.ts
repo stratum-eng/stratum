@@ -178,6 +178,19 @@ function getRequest(path: string): Request {
   return new Request(`http://localhost${path}`, { method: "GET" });
 }
 
+/** An execution context whose `waitUntil` work a test can wait for. */
+function executionContext(): { ctx: ExecutionContext; settle: () => Promise<unknown> } {
+  const pending: Promise<unknown>[] = [];
+  const ctx = {
+    waitUntil: (promise: Promise<unknown>) => {
+      pending.push(promise);
+    },
+    passThroughOnException: () => undefined,
+    props: {},
+  } as unknown as ExecutionContext;
+  return { ctx, settle: () => Promise.all(pending) };
+}
+
 const WORKSPACE_REMOTE = "https://artifacts.example.com/repos/owner-my-project-fix-bug";
 
 const DIFF = [
@@ -267,19 +280,70 @@ describe("GET /changes/:id reads the diff through the cache", () => {
     expect(mockGetDiffBetweenRepos).toHaveBeenCalledTimes(2);
   });
 
-  it("says a diff read at an older project tip is being refreshed, and only then", async () => {
+  it("refreshes a diff read at an older project tip, and says so until it lands", async () => {
     // A force-push or project commits the workspace already has can move the
     // fork point, so a stale entry is never presented as current.
     const fresh = await app.fetch(getRequest("/changes/chg_19"), env);
-    expect(await fresh.text()).not.toContain("Stratum is refreshing it");
+    expect(await fresh.text()).not.toContain("may be out of date");
     tips("main2", "ws1");
+    mockGetDiffBetweenRepos.mockResolvedValue({
+      success: true,
+      data: {
+        diff: DIFF,
+        workspaceOid: "ws1",
+        workspaceTreeOid: "tree1",
+        workspaceSha: "ws1",
+        baseOid: "main2",
+        mergeBaseOid: "fork1",
+        behindBy: 1,
+        commits: [],
+      },
+    });
+    const ctx = executionContext();
 
-    const stale = await app.fetch(getRequest("/changes/chg_19"), env);
+    const stale = await app.fetch(getRequest("/changes/chg_19"), env, ctx.ctx);
 
     expect(stale.status).toBe(200);
     const html = await stale.text();
     expect(html).toContain("src/cached-file.ts");
     expect(html).toContain("Stratum is refreshing it");
+    await ctx.settle();
+    expect(mockGetDiffBetweenRepos).toHaveBeenCalledTimes(2);
+
+    const refreshed = await app.fetch(getRequest("/changes/chg_19"), env, executionContext().ctx);
+    const after = await refreshed.text();
+    expect(after).not.toContain("may be out of date");
+    expect(after).toContain("1 commit behind");
+    expect(mockGetDiffBetweenRepos).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not promise a refresh it has nowhere to run", async () => {
+    await app.fetch(getRequest("/changes/chg_19"), env);
+    tips("main2", "ws1");
+
+    // No execution context: no waitUntil, so no refresh starts.
+    const res = await app.fetch(getRequest("/changes/chg_19"), env);
+
+    const html = await res.text();
+    expect(html).toContain("has moved since this diff was computed, so it may be out of");
+    expect(html).not.toContain("Stratum is refreshing it");
+    expect(mockGetDiffBetweenRepos).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a cached diff may be out of date when the project's tip cannot be read", async () => {
+    await app.fetch(getRequest("/changes/chg_19"), env);
+    mockReadAdvertisedRefs.mockImplementation(async (remote: string) =>
+      remote === PROJECT.remote
+        ? { success: false, error: { message: "unreachable", code: "GIT_ERROR" } }
+        : { success: true, data: { branches: { main: "ws1" }, tags: {}, peeledTags: {} } },
+    );
+
+    const res = await app.fetch(getRequest("/changes/chg_19"), env);
+
+    const html = await res.text();
+    expect(html).toContain("src/cached-file.ts");
+    expect(html).toContain("Stratum could not check whether main has moved");
+    expect(mockGetDiffBetweenRepos).toHaveBeenCalledTimes(1);
   });
 
   it("never builds the diff while the change is evaluating, and says it is coming", async () => {

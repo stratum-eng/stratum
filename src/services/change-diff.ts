@@ -10,7 +10,10 @@
  *   and one claimed background refresh recomputes it. Usually only `behindBy`
  *   is out of date, but the fork point can move too: when the project gains
  *   commits the workspace already has, or its branch is force-pushed. The page
- *   says the diff is being refreshed rather than present it as current.
+ *   says the diff may be out of date rather than present it as current, and
+ *   says it is being refreshed only when this view started the refresh.
+ * - **Hit, project tip unreadable**: served marked `cache-unverified`, since
+ *   nothing shows whether the project has moved; the page says so.
  * - **Miss** (never evaluated at this tip, evicted, or too large to cache):
  *   computed inline as before, and stored.
  *
@@ -43,8 +46,10 @@ export interface ChangeDiffView {
   behindBy: number;
   /** Where the workspace forked from the project: the diff starts here. */
   forkPoint: string;
-  /** How this view was produced, for logging and tests. */
-  source: "cache" | "cache-behind" | "computed";
+  /** How this view was produced: anything but `cache` and `computed` may be out of date. */
+  source: "cache" | "cache-behind" | "cache-unverified" | "computed";
+  /** This view started a background refresh, so a reload soon shows the current diff. */
+  refreshing: boolean;
 }
 
 /** The git operations the loader uses; replaced in tests. */
@@ -56,13 +61,18 @@ export interface ChangeDiffDeps {
 
 type DiffData = ChangeDiffEntry;
 
-function viewOf(entry: DiffData, source: ChangeDiffView["source"]): ChangeDiffView {
+function viewOf(
+  entry: DiffData,
+  source: ChangeDiffView["source"],
+  refreshing = false,
+): ChangeDiffView {
   return {
     diff: entry.diff,
     commits: entry.commits,
     behindBy: entry.behindBy,
     forkPoint: entry.mergeBaseOid,
     source,
+    refreshing,
   };
 }
 
@@ -166,17 +176,16 @@ export async function loadChangeDiff(
   if (workspaceTip !== undefined) {
     const cached = await readChangeDiffCache(env.STATE, project.id, branch, workspaceTip, logger);
     if (cached !== null) {
-      if (projectTip === undefined || cached.baseOid === projectTip) {
-        return ok(viewOf(cached, "cache"));
-      }
+      if (projectTip === undefined) return ok(viewOf(cached, "cache-unverified"));
+      if (cached.baseOid === projectTip) return ok(viewOf(cached, "cache"));
       // The project has moved on: `behindBy` is stale, and the fork point may be
       // (a force-push, or project commits the workspace already has). Served
       // marked as such, never as current.
-      if (
+      const refreshing =
         mayCompute &&
         waitUntil !== undefined &&
-        (await claimChangeDiffRefresh(env.STATE, project.id, branch, workspaceTip, logger))
-      ) {
+        (await claimChangeDiffRefresh(env.STATE, project.id, branch, workspaceTip, logger));
+      if (refreshing) {
         waitUntil(
           compute().then((refreshed) => {
             if (!refreshed.success) {
@@ -188,7 +197,7 @@ export async function loadChangeDiff(
           }),
         );
       }
-      return ok(viewOf(cached, "cache-behind"));
+      return ok(viewOf(cached, "cache-behind", refreshing));
     }
   }
 
