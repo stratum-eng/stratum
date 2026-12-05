@@ -7,9 +7,12 @@ jobs:
   deploy:
     name: Deploy Production
     runs-on: ubuntu-latest
+    # Shared with ci.yml's production deploy. Never cancel a deploy in progress:
+    # one killed between its migrations and `wrangler deploy` leaves production
+    # running code older than its schema (Stratum issue #3).
     concurrency:
       group: deploy-production
-      cancel-in-progress: true
+      cancel-in-progress: false
     permissions:
       issues: write
     steps:
