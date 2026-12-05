@@ -4914,7 +4914,11 @@ describe("POST /api/changes/:id/evaluate — stale approval dismissal (#193)", (
     expect(recordReevaluation).toHaveBeenCalledWith(
       env.DB,
       expect.any(Object),
-      expect.objectContaining({ fromPromoted: true }),
+      expect.objectContaining({
+        fromPromoted: true,
+        // The promotion it began under: a newer one landing meanwhile wins.
+        promotedHeadSha: evaluatedChange.evaluatedSha,
+      }),
     );
   });
 

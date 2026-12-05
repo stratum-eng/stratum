@@ -457,6 +457,23 @@ describe("ChangeDetailPage: what the change is", () => {
       });
       expect(current).toContain(promoteAction);
       expect(current).not.toContain("newer than the evaluated revision");
+      expect(current).not.toContain("could not read the workspace");
+    });
+
+    it("says when it cannot tell whether the workspace has moved on", () => {
+      const accepted = { ...withPr, status: "accepted", evaluatedSha: "evaluated" };
+      const noDiff = page({ change: accepted, canReview: true, diffContext: null });
+      expect(noDiff).toContain("could not read the workspace");
+      expect(noDiff).not.toContain("The workspace has commits newer");
+      // Still offered: the server refuses a stale workspace itself.
+      expect(noDiff).toContain(promoteAction);
+
+      const unrelated = page({
+        change: accepted,
+        canReview: true,
+        diffContext: { commits: [], behindBy: 0, forkPoint: "base", branch: "main" },
+      });
+      expect(unrelated).toContain("could not read the workspace");
     });
 
     it("offers neither to someone who cannot write to the project", () => {

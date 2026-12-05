@@ -399,14 +399,19 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     change.status === "promoted" &&
     change.githubPrState !== "closed" &&
     change.githubPrDraft !== false;
-  // Promotion publishes the evaluated revision, not the workspace's tip. When
-  // the tip has moved on (`commits` is newest first), pushing would republish
-  // the old revision, so the page says so and offers the re-evaluation first.
+  // Promotion pushes only the evaluated revision: a workspace whose tip has
+  // moved on is refused with STALE_WORKSPACE. So the page says which case this
+  // is before offering the push. `commits` is newest first; with no diff, or
+  // unrelated histories (no commits listed), the tip is not known, and that is
+  // said rather than read as "up to date".
   const newestCommit = diffContext?.commits[0]?.oid;
-  const workspaceAheadOfEvaluation =
-    change.evaluatedSha !== undefined &&
-    newestCommit !== undefined &&
-    newestCommit !== change.evaluatedSha;
+  const workspaceFreshness: "current" | "ahead" | "unknown" =
+    change.evaluatedSha === undefined || newestCommit === undefined
+      ? "unknown"
+      : newestCommit === change.evaluatedSha
+        ? "current"
+        : "ahead";
+  const workspaceAheadOfEvaluation = workspaceFreshness === "ahead";
   const canMerge = !hasGithubPr && canReview && MERGEABLE_STATUSES.includes(change.status);
   const canReject = !TERMINAL_STATUSES.includes(change.status);
   const hasActions = hasGithubPr || canMerge || canReject;
@@ -490,12 +495,26 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
               there, and Stratum reports this evaluation on the pull request.
             </p>
           )}
-          {hasGithubPr && canReview && workspaceAheadOfEvaluation && (
-            <p class="text-muted">
-              The workspace has commits newer than the evaluated revision. Run evaluations again
-              before pushing them to the pull request: only an evaluated revision is pushed.
-            </p>
-          )}
+          {hasGithubPr &&
+            canReview &&
+            change.status === "accepted" &&
+            workspaceAheadOfEvaluation && (
+              <p class="text-muted">
+                The workspace has commits newer than the evaluated revision. Run evaluations again
+                before pushing them to the pull request: only an evaluated revision is pushed.
+              </p>
+            )}
+          {hasGithubPr &&
+            canReview &&
+            change.status === "accepted" &&
+            workspaceFreshness === "unknown" && (
+              <p class="text-muted">
+                Stratum could not read the workspace just now, so it cannot say whether it has
+                commits newer than the evaluated revision. Pushing sends only the evaluated
+                revision, and is refused if the workspace has moved on: run evaluations again first
+                if it has.
+              </p>
+            )}
           <div class="action-row">
             {hasGithubPr ? (
               <>

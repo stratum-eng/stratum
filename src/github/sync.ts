@@ -241,15 +241,17 @@ export interface SyncChangeStatusOpts {
 /**
  * Whether the change's evaluated revision is one its pull request does not
  * carry yet: a promoted change re-evaluated for follow-up commits (Stratum
- * issue #2). Promotion publishes exactly `evaluatedSha` and records it as
- * `githubHeadSha`, so once a change has been promoted the two differ only when
- * the verdict is about commits that have not been published.
+ * issue #2). Every path that publishes a revision (opening the pull request,
+ * re-pushing to it, and a promotion held back by a pending run) records it as
+ * `githubHeadSha`, and the pull request webhook keeps it current, so the two
+ * differ only when the verdict is about commits the pull request's head is
+ * not. Keyed on `githubHeadSha` alone, not `promotedAt`: a pull request first
+ * linked by a held-back promotion and then re-pushed has no `promotedAt`.
  */
 export function evaluatedRevisionUnpublished(
-  change: Pick<Change, "promotedAt" | "githubHeadSha" | "evaluatedSha">,
+  change: Pick<Change, "githubHeadSha" | "evaluatedSha">,
 ): boolean {
   return (
-    change.promotedAt !== undefined &&
     change.githubHeadSha !== undefined &&
     change.evaluatedSha !== undefined &&
     change.githubHeadSha !== change.evaluatedSha

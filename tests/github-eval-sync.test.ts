@@ -430,6 +430,26 @@ describe("syncChangeStatusToGitHub", () => {
     expect(client.setStatus).not.toHaveBeenCalled();
   });
 
+  it("skips an unpublished revision on a pull request first linked by a held-back promotion", async () => {
+    // A promotion a pending run held back records the PR link and head but no
+    // promotedAt, and a later re-push to the existing PR does not set one.
+    const client = makeClient();
+    const change: Change = {
+      ...baseChange,
+      status: "accepted",
+      evaluatedSha: "followup789",
+    };
+    expect(change.promotedAt).toBeUndefined();
+
+    const result = await syncChangeStatusToGitHub(
+      { change, owner: "acme", repo: "api", githubToken: "tok", evaluation },
+      logger,
+    );
+
+    expect(result.success && result.data).toEqual({ skipped: "unpublished" });
+    expect(client.setStatus).not.toHaveBeenCalled();
+  });
+
   it("sets the status on the PR head once the evaluated revision is the one published", async () => {
     const client = makeClient();
     const change: Change = {

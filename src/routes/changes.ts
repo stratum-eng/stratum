@@ -2268,6 +2268,9 @@ app.post("/changes/:id/evaluate", async (c) => {
     // issue #2), so its verdict replaces `promoted`. A promotion that lands
     // while this runs on a change that was not promoted still wins.
     fromPromoted: change.status === "promoted",
+    ...(change.status === "promoted" && change.githubHeadSha !== undefined
+      ? { promotedHeadSha: change.githubHeadSha }
+      : {}),
     status: newStatus,
     opts: statusOpts,
   });

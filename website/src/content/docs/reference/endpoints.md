@@ -495,7 +495,7 @@ queue the evaluation runs inline and answers `200` with the verdict.
 A **promoted** change can be re-evaluated: this is how follow-up commits to its
 pull request pass the gates. Push them to the change's workspace and evaluate it.
 The change moves to `accepted` or `needs_changes` like any other; an accepted one
-is [promoted](#promote-to-a-github-pull-request) again, which pushes the new
+is [promoted](#promote-to-a-github-pr) again, which pushes the new
 revision to the same pull request. Until then the pull request keeps the revision
 it had. The new verdict is posted to it as a comment, but no commit status is set
 on its head, which is a different revision; promoting posts the status for the

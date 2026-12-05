@@ -134,6 +134,7 @@ describe("recordReevaluation", () => {
       ...verdict,
       dismissApprovals: true,
       fromPromoted: true,
+      promotedHeadSha: "sha-old",
     });
 
     expect(result.success && result.data.applied).toBe(true);
@@ -145,6 +146,47 @@ describe("recordReevaluation", () => {
       evaluatedSha: "sha-new",
       githubHeadSha: "sha-old",
     });
+  });
+
+  it("does not replace a promotion that published another revision while it ran", async () => {
+    // Two runs began on the change promoted at sha-old; a newer revision was
+    // promoted before the slower one finished. Its verdict must not demote the
+    // change, nor pin evaluatedSha back to what it judged.
+    const { db, raw } = makeSqliteD1();
+    const change = await settledChange(db);
+    await updateChangeStatus(db, logger, change.id, "promoted", { githubHeadSha: "sha-newer" });
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: true,
+      fromPromoted: true,
+      promotedHeadSha: "sha-old",
+    });
+
+    expect(result.success && result.data.applied).toBe(false);
+    expect(evalRunCount(raw, change.id)).toBe(0);
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data).toMatchObject({
+      status: "promoted",
+      githubHeadSha: "sha-newer",
+    });
+  });
+
+  it("replaces the same promotion it began under", async () => {
+    const { db } = makeSqliteD1();
+    const change = await settledChange(db);
+    await updateChangeStatus(db, logger, change.id, "promoted", { githubHeadSha: "sha-old" });
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: true,
+      fromPromoted: true,
+      promotedHeadSha: "sha-old",
+    });
+
+    expect(result.success && result.data.applied).toBe(true);
   });
 
   it.each(["merged", "rejected", "reverted"] as const)(
