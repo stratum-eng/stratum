@@ -509,6 +509,25 @@ describe("POST /api/projects/:name/changes", () => {
     );
   });
 
+  it("stores the diff it evaluated for the change page to read (Stratum #19)", async () => {
+    const put = vi.fn(async (_key: string, _value: string, _opts?: unknown) => undefined);
+    env.STATE = { put } as unknown as KVNamespace;
+
+    const res = await app.fetch(
+      request("POST", "/api/projects/my-project/changes", { workspace: "fix-bug" }, USER_AUTH),
+      env,
+    );
+
+    expect(res.status).toBeLessThan(300);
+    const call = put.mock.calls.find(([key]) => key.startsWith("change_diff:"));
+    expect(call?.[0]).toBe(`change_diff:v1:${mockProject.id}:main:ws_tip_sha`);
+    expect(JSON.parse(call?.[1] ?? "{}")).toMatchObject({
+      workspaceOid: "ws_tip_sha",
+      baseOid: "base_sha_from_diff_clone",
+      diff: "diff --git a/src/index.ts b/src/index.ts\n+new line",
+    });
+  });
+
   it("stores the title and description the opener gave, trimmed", async () => {
     const res = await app.fetch(
       request(

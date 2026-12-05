@@ -9,6 +9,7 @@ import { resolveResyncSource, resyncSourceRepo } from "../github/resync";
 import { cannotMintLegacyCredential } from "../middleware/auth";
 import { setHtmlSecurityHeaders } from "../middleware/security-headers";
 import { NO_ANALYTICS_HEADER } from "../middleware/web-analytics";
+import { loadChangeDiff } from "../services/change-diff";
 import { userConnectionConfig } from "../services/github-pr-author";
 import {
   credentialMintRefusalMessage,
@@ -47,7 +48,6 @@ import { getExternalPullRequestByChange } from "../storage/external-pull-request
 import type { ChangeCommit, RefResolutionFailure } from "../storage/git-ops";
 import {
   freshRepoToken,
-  getDiffBetweenRepos,
   listRepoBranches,
   listRepoTags,
   resolveBranchRef,
@@ -1693,8 +1693,6 @@ app.get("/changes/:id", async (c) => {
   // change has not landed or been closed; failures degrade to "no diff
   // section". A promoted change is reviewed on its pull request, but the page
   // still has to say what the change is.
-  let diffFiles: ReturnType<typeof parseUnifiedDiff> | null = null;
-  let diffContext: { commits: ChangeCommit[]; behindBy: number; forkPoint: string } | null = null;
   const DIFFABLE_STATUSES = [
     "open",
     "evaluating",
@@ -1703,42 +1701,44 @@ app.get("/changes/:id", async (c) => {
     "approved",
     "promoted",
   ];
-  if (DIFFABLE_STATUSES.includes(change.status)) {
+  // Read through the change-diff cache (Stratum issue #19): two ref lookups on
+  // a hit, the two clones only on a miss. Started here so it runs alongside
+  // the lookups below rather than after them.
+  const diffPromise = (async (): Promise<{
+    files: ReturnType<typeof parseUnifiedDiff>;
+    context: { commits: ChangeCommit[]; behindBy: number; forkPoint: string };
+  } | null> => {
+    if (!DIFFABLE_STATUSES.includes(change.status)) return null;
     const workspaceResult = await getWorkspace(
       c.env.STATE,
       projectResult.data.id,
       change.workspace,
       logger,
     );
-    if (workspaceResult.success) {
-      const [projectToken, workspaceToken] = await Promise.all([
-        freshRepoToken(c.env.ARTIFACTS, projectResult.data.remote, "read", logger),
-        freshRepoToken(c.env.ARTIFACTS, workspaceResult.data.remote, "read", logger),
-      ]);
-      if (projectToken.success && workspaceToken.success) {
-        const diffResult = await getDiffBetweenRepos(
-          projectResult.data.remote,
-          projectToken.data,
-          workspaceResult.data.remote,
-          workspaceToken.data,
-          logger,
-          projectDefaultBranch(projectResult.data),
-        );
-        if (diffResult.success) {
-          diffFiles = parseUnifiedDiff(diffResult.data.diff);
-          diffContext = {
-            commits: diffResult.data.commits,
-            behindBy: diffResult.data.behindBy,
-            forkPoint: diffResult.data.mergeBaseOid,
-          };
-        } else {
-          logger.warn("Failed to load change diff", { changeId: change.id });
-        }
-      } else {
-        logger.warn("Failed to mint tokens for change diff", { changeId: change.id });
-      }
+    if (!workspaceResult.success) return null;
+    const waitUntil = getWaitUntil(c);
+    const loaded = await loadChangeDiff(c.env, logger, {
+      project: projectResult.data,
+      workspaceRemote: workspaceResult.data.remote,
+      ...(waitUntil !== undefined ? { waitUntil } : {}),
+    });
+    if (!loaded.success) {
+      logger.warn("Failed to load change diff", {
+        changeId: change.id,
+        error: loaded.error.message,
+      });
+      return null;
     }
-  }
+    logger.debug("Change diff loaded", { changeId: change.id, source: loaded.data.source });
+    return {
+      files: parseUnifiedDiff(loaded.data.diff),
+      context: {
+        commits: loaded.data.commits,
+        behindBy: loaded.data.behindBy,
+        forkPoint: loaded.data.forkPoint,
+      },
+    };
+  })();
   if (!evalRunsResult.success) {
     logger.error("Failed to list eval runs", evalRunsResult.error);
   }
@@ -1756,20 +1756,23 @@ app.get("/changes/:id", async (c) => {
       }))
     : [];
 
-  // Who opened it, by name. A lookup that fails leaves the row out rather
-  // than failing the page.
-  const author =
+  // Who opened it, by name (a failed lookup leaves the row out rather than
+  // failing the page); whether the viewer may review; and, for a change from
+  // the mirror's pull request, where it came from (#420). Independent of each
+  // other and of the diff, so they run together.
+  const [author, canReview, externalResult, usageNotice, loadedDiff] = await Promise.all([
     change.createdByUserId !== undefined
-      ? await getUser(c.env.DB, change.createdByUserId, logger)
-      : null;
-
-  const canReview =
-    !!userResult &&
-    (await canWriteProject(c.env.DB, projectResult.data, credentialBindingFrom(c), userId));
-
-  // A change from the mirror's pull request shows where it came from and, for
-  // someone who may import it, the control that does (#420).
-  const externalResult = await getExternalPullRequestByChange(c.env.DB, logger, change.id);
+      ? getUser(c.env.DB, change.createdByUserId, logger)
+      : Promise.resolve(null),
+    userResult
+      ? canWriteProject(c.env.DB, projectResult.data, credentialBindingFrom(c), userId)
+      : Promise.resolve(false),
+    getExternalPullRequestByChange(c.env.DB, logger, change.id),
+    usageBannerFor(c, logger),
+    diffPromise,
+  ]);
+  const diffFiles = loadedDiff?.files ?? null;
+  const diffContext = loadedDiff?.context ?? null;
   const externalPullRequest =
     externalResult.success && externalResult.data !== null
       ? toExternalPullRequestView(externalResult.data)
@@ -1824,7 +1827,7 @@ app.get("/changes/:id", async (c) => {
       canReview={canReview}
       projectRef={projectRef(projectResult.data)}
       user={userResult}
-      usageNotice={await usageBannerFor(c, logger)}
+      usageNotice={usageNotice}
     />,
   );
 });

@@ -22,7 +22,10 @@ what is this change, and what did the gates look at.
   shows the diff. The diff is what the workspace changed since it forked from
   the project. If the project has moved on since, the page says how many commits
   the workspace is behind and which commit the diff starts from; those newer
-  commits are not part of the change.
+  commits are not part of the change. The diff is saved when the change is
+  evaluated, so the page opens without recomputing it. Right after the project
+  moves on, the "behind" count can lag by one view while it is brought up to
+  date in the background.
 - **Evaluator evidence** shows the latest evaluation: when it ran, which
   revision it judged, and each evaluator's verdict and findings. Earlier
   evaluations of the same change are folded away beneath it, since a newer one
