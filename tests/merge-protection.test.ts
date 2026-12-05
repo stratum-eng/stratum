@@ -416,6 +416,75 @@ describe("diffTouchesProtectedConfig", () => {
     const diff = "diff --git a/src/index.ts b/src/index.ts\n+const x = 1;";
     expect(diffTouchesProtectedConfig(diff)).toBe(false);
   });
+
+  // Stratum issue #9: a test fixture or a doc that shows a policy diff.
+  describe("content that looks like a protected file's header", () => {
+    const fixtureInATest = [
+      "diff --git a/tests/llm-gate.test.ts b/tests/llm-gate.test.ts",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/tests/llm-gate.test.ts",
+      "@@ -0,0 +1,6 @@",
+      "+const diff = [",
+      '+  "diff --git a/.stratum/policy.yaml b/.stratum/policy.yaml",',
+      '+  "--- a/.stratum/policy.yaml",',
+      '+  "+++ b/.stratum/policy.yaml",',
+      '+].join("\\n");',
+      "+diff --git a/stratum.config.json b/stratum.config.json",
+    ].join("\n");
+
+    it("is not an edit to the protected file", () => {
+      expect(diffTouchesProtectedConfig(fixtureInATest)).toBe(false);
+    });
+
+    it("does not hide a real edit to the protected file in the same diff", () => {
+      const realEdit = [
+        "diff --git a/.stratum/policy.yaml b/.stratum/policy.yaml",
+        "--- a/.stratum/policy.yaml",
+        "+++ b/.stratum/policy.yaml",
+        "@@ -1,1 +1,1 @@",
+        "-requiredApprovals: 1",
+        "+requiredApprovals: 0",
+      ].join("\n");
+      expect(diffTouchesProtectedConfig(`${fixtureInATest}\n${realEdit}`)).toBe(true);
+    });
+
+    it("ignores a removed or context line holding the header", () => {
+      const diff = [
+        "diff --git a/docs/policy.md b/docs/policy.md",
+        "--- a/docs/policy.md",
+        "+++ b/docs/policy.md",
+        "@@ -1,2 +1,2 @@",
+        " diff --git a/.stratum/ci.yaml b/.stratum/ci.yaml",
+        "-diff --git a/.stratum/policy.yaml b/.stratum/policy.yaml",
+        "+diff --git a/stratum.config.json b/stratum.config.json",
+      ].join("\n");
+      expect(diffTouchesProtectedConfig(diff)).toBe(false);
+    });
+
+    it("still sees a protected file deleted outright", () => {
+      const deleted = [
+        "diff --git a/.stratum/policy.yaml b/.stratum/policy.yaml",
+        "deleted file mode 100644",
+        "--- a/.stratum/policy.yaml",
+        "+++ /dev/null",
+        "@@ -1,1 +0,0 @@",
+        "-requiredApprovals: 1",
+      ].join("\n");
+      expect(diffTouchesProtectedConfig(deleted)).toBe(true);
+    });
+
+    it("sees a protected file named by its ---/+++ pair alone", () => {
+      const noGitHeader = [
+        "--- a/.stratum/policy.yaml",
+        "+++ b/.stratum/policy.yaml",
+        "@@ -1,1 +1,1 @@",
+        "-a",
+        "+b",
+      ].join("\n");
+      expect(diffTouchesProtectedConfig(noGitHeader)).toBe(true);
+    });
+  });
 });
 
 describe("policy loader merge rules", () => {
