@@ -48,7 +48,7 @@ import {
   projectDefaultBranch,
   projectDisplayName,
 } from "../types";
-import { AppError } from "../utils/errors";
+import { AppError, diffFailureStatus } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
@@ -552,7 +552,13 @@ export async function evaluateWorkspace(
   );
   if (!diffResult.success) {
     logger.error("Failed to get diff between repos", diffResult.error);
-    return err(new AppError(diffResult.error.message, diffResult.error.code, 400));
+    return err(
+      new AppError(
+        diffResult.error.message,
+        diffResult.error.code,
+        diffFailureStatus(diffResult.error),
+      ),
+    );
   }
   // The change page shows this same diff: storing it here makes the first view
   // of this revision a cache hit instead of two clones (Stratum issue #19).

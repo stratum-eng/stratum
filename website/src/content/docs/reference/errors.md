@@ -125,6 +125,10 @@ codes are in the [OpenAPI specification](/reference/openapi/).
   ran, so its results, verdict and approval changes were discarded (its cost
   is still recorded). The change keeps that final decision, which the
   response's `status` names
+- `DIFF_BUILD_BUSY` — `503`, with `Retry-After`; from `POST /api/changes/{id}/evaluate`
+  when the evaluation runs inline, and from re-running a check: the worker was
+  still building another change's diff after 90 seconds, and builds one at a
+  time. Nothing was recorded; retry. A queued evaluation retries this itself
 - `EVALUATION_MISSING` — `409`; the change's evaluation ended without a verdict
   (it failed closed), so there is no evaluated revision to merge. Refused even
   with `force`. Re-evaluate the change first

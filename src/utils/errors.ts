@@ -112,3 +112,12 @@ export function toAppError(error: unknown): AppError {
   }
   return new AppError(String(error), "INTERNAL_ERROR", 500);
 }
+
+/**
+ * The status a service reports when building a change's diff failed: the
+ * request was valid when the worker was only busy with another build
+ * (`DIFF_BUILD_BUSY`, try again), a client error otherwise.
+ */
+export function diffFailureStatus(error: Pick<AppError, "code" | "statusCode">): number {
+  return error.code === "DIFF_BUILD_BUSY" ? error.statusCode : 400;
+}

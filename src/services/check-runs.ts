@@ -63,7 +63,7 @@ import {
   projectDisplayName,
 } from "../types";
 import { constantTimeEqual } from "../utils/crypto";
-import { AppError } from "../utils/errors";
+import { AppError, diffFailureStatus } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { validateWebhookUrl } from "../utils/validation";
@@ -609,7 +609,13 @@ export async function rerunCheck(
     branch,
   );
   if (!diffResult.success) {
-    return err(new AppError(diffResult.error.message, diffResult.error.code, 400));
+    return err(
+      new AppError(
+        diffResult.error.message,
+        diffResult.error.code,
+        diffFailureStatus(diffResult.error),
+      ),
+    );
   }
   if (diffResult.data.workspaceOid !== check.revision) {
     return err(

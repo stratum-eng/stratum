@@ -4623,6 +4623,23 @@ describe("POST /api/changes/:id/evaluate — stale approval dismissal (#193)", (
     expect(recordReevaluation).toHaveBeenCalled();
   });
 
+  it("answers 503 with Retry-After when the worker is busy building another diff", async () => {
+    // A valid request the worker could not serve yet: not the client's error.
+    vi.mocked(getDiffBetweenRepos).mockResolvedValue({
+      success: false,
+      error: new AppError("Another diff build has not finished", "DIFF_BUILD_BUSY", 503),
+    });
+
+    const res = await app.fetch(
+      request("POST", "/api/changes/chg_abc123/evaluate", {}, USER_AUTH),
+      env,
+    );
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("30");
+    expect(await res.json()).toMatchObject({ code: "DIFF_BUILD_BUSY" });
+  });
+
   it("recomputes the protected-config flag from the re-evaluated diff", async () => {
     // A change that was benign when opened can acquire a policy edit before
     // re-evaluation. Re-evaluation re-pins evaluatedSha to the new tip, which is

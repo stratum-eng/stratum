@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  DIFF_BUILD_ABANDONED_AFTER_MS,
+  DIFF_BUILD_SILENT_AFTER_MS,
   DIFF_BUILD_WAIT_LIMIT_MS,
   withDiffBuildSlot,
 } from "../src/storage/git-ops";
@@ -114,21 +114,60 @@ describe("withDiffBuildSlot", () => {
     }
   });
 
-  it("takes over a slot whose holder is gone for good", async () => {
-    // A request cancelled mid-build can have its continuations dropped, so its
-    // slot is never released; past the longest any invocation can run, the
-    // holder cannot still be building.
+  it("never takes over from a holder that is still running, however long it runs", async () => {
+    // A page request has no wall-clock limit, so a build's age proves nothing:
+    // only its heartbeat stopping does.
     vi.useFakeTimers();
     try {
+      let releaseLong: () => void = () => {};
+      const long = slot(
+        () =>
+          new Promise<string>((resolve) => {
+            releaseLong = () => resolve("long");
+          }),
+      );
+      let ran = 0;
+      const waits: Promise<string>[] = [];
+      for (let minute = 0; minute < 20; minute++) {
+        waits.push(
+          slot(async () => {
+            ran++;
+            return "ran";
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+      await vi.advanceTimersByTimeAsync(DIFF_BUILD_WAIT_LIMIT_MS);
+
+      expect(await Promise.all(waits)).toEqual(Array(20).fill("busy"));
+      expect(ran).toBe(0);
+      releaseLong();
+      expect(await long).toBe("long");
+      expect(await slot(async () => "next")).toBe("next");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes over from a holder whose heartbeat has stopped", async () => {
+    // A request cancelled mid-build has its continuations and timers dropped
+    // together: its slot is never released and its heartbeat goes quiet.
+    vi.useFakeTimers();
+    try {
+      const interval = vi
+        .spyOn(globalThis, "setInterval")
+        .mockImplementationOnce((() => 0) as unknown as typeof setInterval);
       void slot(() => new Promise<never>(() => {}));
-      await vi.advanceTimersByTimeAsync(DIFF_BUILD_ABANDONED_AFTER_MS - 30_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      interval.mockRestore();
       let ran = false;
       const next = slot(async () => {
         ran = true;
         return "ran";
       });
 
-      await vi.advanceTimersByTimeAsync(30_000 - 1);
+      await vi.advanceTimersByTimeAsync(DIFF_BUILD_SILENT_AFTER_MS - 1);
       expect(ran).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(await next).toBe("ran");
