@@ -400,6 +400,9 @@ export interface UpdateChangeStatusOpts {
   githubHeadSha?: string;
   promotedAt?: string;
   promotedBy?: string;
+  /** The evaluation run this verdict came from, and when it started. */
+  evalRunId?: string;
+  evalRequestedAt?: string;
   /**
    * Not a column. Lets a non-terminal status overwrite `evaluating` — only the
    * inline evaluation paths, which ARE the verdict, may set it. See
@@ -442,21 +445,44 @@ interface Guard {
  * `promoted` is re-evaluatable (Stratum issue #2), but a promotion that LANDS
  * while an inline run is in flight must still win: writing `accepted` over it
  * would hide a pull request that exists, and pin `evaluatedSha` to a revision
- * older than the one just published. So the verdict may replace `promoted`
- * only when it is the SAME promotion the run began under: the change was
- * promoted then, no promotion has been recorded since (`promotion_count`,
- * which every write to `promoted` increments, even one re-publishing the same
- * revision), and its published head is unchanged. Checked inside the write, so
- * it is atomic with it.
+ * older than the one just published. So for a run that began on a promoted
+ * change, no promotion may have been recorded since (`promotion_count`, which
+ * every write to `promoted` increments, even one re-publishing the same
+ * revision), whatever the status is now; and if the change is still
+ * `promoted`, its published head must be unchanged.
+ *
+ * And a later-started evaluation's verdict, once recorded, stands: an older run
+ * that finishes after it is refused (`eval_requested_at`, which every verdict
+ * records as its run's start). Two runs of the same revision can disagree, so
+ * the revision alone cannot tell them apart.
+ *
+ * Checked inside the write, so it is atomic with it.
  */
-function recordableUnder(fromPromoted: boolean, promotion: PromotionSeen | undefined): Guard {
-  if (!fromPromoted) {
-    return { sql: `${NOT_TERMINAL} AND status != 'promoted'`, bindings: [] };
+function recordableUnder(
+  fromPromoted: boolean,
+  promotion: PromotionSeen | undefined,
+  run: InlineRun | undefined,
+): Guard {
+  const sql = [NOT_TERMINAL];
+  const bindings: unknown[] = [];
+  if (fromPromoted) {
+    sql.push("promotion_count = ?", "(status != 'promoted' OR github_head_sha IS ?)");
+    bindings.push(promotion?.count ?? 0, promotion?.headSha ?? null);
+  } else {
+    sql.push("status != 'promoted'");
   }
-  return {
-    sql: `${NOT_TERMINAL} AND (status != 'promoted' OR (promotion_count = ? AND github_head_sha IS ?))`,
-    bindings: [promotion?.count ?? 0, promotion?.headSha ?? null],
-  };
+  if (run !== undefined) {
+    sql.push("(eval_requested_at IS NULL OR eval_requested_at <= ?)");
+    bindings.push(run.startedAt);
+  }
+  return { sql: sql.join(" AND "), bindings };
+}
+
+/** An inline evaluation's identity: recorded with its verdict. */
+export interface InlineRun {
+  id: string;
+  /** ISO time the run started. A verdict from a run started later wins. */
+  startedAt: string;
 }
 
 /** The promotion an inline re-evaluation began under. */
@@ -524,6 +550,8 @@ function buildUpdateChangeStatusStatement(
   addOptional("github_head_sha", opts?.githubHeadSha);
   addOptional("promoted_at", opts?.promotedAt);
   addOptional("promoted_by", opts?.promotedBy);
+  addOptional("eval_run_id", opts?.evalRunId);
+  addOptional("eval_requested_at", opts?.evalRequestedAt);
   // Counted on every write that marks the change promoted, so a re-evaluation
   // can tell that a promotion happened while it ran, even one that published
   // the same revision again (see `recordableUnder`).
@@ -679,6 +707,11 @@ export interface RecordReevaluationArgs {
    * that promotion.
    */
   promotion?: PromotionSeen;
+  /**
+   * This run's identity. Recorded with the verdict, and the verdict is refused
+   * if one from a run that started later has already been recorded.
+   */
+  run?: InlineRun;
   status: Change["status"];
   /** `allowFromEvaluating` is always set here; see `recordReevaluation`. */
   opts: Omit<UpdateChangeStatusOpts, "allowFromEvaluating">;
@@ -719,7 +752,7 @@ export async function recordReevaluation(
   args: RecordReevaluationArgs,
 ): Promise<Result<RecordReevaluationResult, AppError>> {
   const { changeId } = args;
-  const recordable = recordableUnder(args.fromPromoted === true, args.promotion);
+  const recordable = recordableUnder(args.fromPromoted === true, args.promotion, args.run);
   try {
     const ranAt = new Date().toISOString();
     // The shape `recordEvalRuns` writes, so the merge gate reads it the same.
@@ -781,7 +814,13 @@ export async function recordReevaluation(
         db,
         changeId,
         args.status,
-        { ...args.opts, allowFromEvaluating: true },
+        {
+          ...args.opts,
+          ...(args.run !== undefined
+            ? { evalRunId: args.run.id, evalRequestedAt: args.run.startedAt }
+            : {}),
+          allowFromEvaluating: true,
+        },
         recordable,
       ),
     );

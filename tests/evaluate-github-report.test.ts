@@ -116,7 +116,7 @@ vi.mock("../src/github/client", () => ({
 import { loadPolicy } from "../src/evaluation";
 import { GitHubClient } from "../src/github/client";
 import { getAgentByToken } from "../src/storage/agents";
-import { getChange, updateChangeStatus } from "../src/storage/changes";
+import { getChange, recordReevaluation, updateChangeStatus } from "../src/storage/changes";
 import { recordEvalRuns } from "../src/storage/eval-runs";
 import { getDiffBetweenRepos } from "../src/storage/git-ops";
 import { getProject, getWorkspace } from "../src/storage/state";
@@ -338,14 +338,14 @@ describe("POST /api/changes/:id/evaluate — GitHub verdict reporting", () => {
     expect(client.setStatus).toHaveBeenCalled();
   });
 
-  it("does not report its verdict on a revision a later evaluation committed", async () => {
-    // Read at entry as linked. By the time this run reports, a later run has
-    // judged (and promoted) another revision: the row describes that one.
+  it("does not report its verdict once a later evaluation has committed (same revision too)", async () => {
+    // Read at entry as linked. By the time this run reports, another run has
+    // recorded its own verdict: the row is that run's, even on this revision.
     vi.mocked(getChange)
       .mockResolvedValueOnce({ success: true, data: prLinkedChange })
       .mockResolvedValue({
         success: true,
-        data: { ...prLinkedChange, evaluatedSha: "later-sha", githubHeadSha: "later-sha" },
+        data: { ...prLinkedChange, evaluatedSha: "ws-oid", evalRunId: "erun_later" },
       });
 
     const res = await evaluate();
@@ -355,13 +355,26 @@ describe("POST /api/changes/:id/evaluate — GitHub verdict reporting", () => {
     expect(client.setStatus).not.toHaveBeenCalled();
   });
 
-  it("reports when the committed row is this evaluation's revision", async () => {
+  it("reports when the committed row is this evaluation's", async () => {
+    let recordedRunId: string | undefined;
+    vi.mocked(recordReevaluation).mockImplementation(async (_db, _logger, args) => {
+      recordedRunId = args.run?.id;
+      return { success: true, data: { applied: true, runs: [], dismissedReviewerIds: [] } };
+    });
     vi.mocked(getChange)
       .mockResolvedValueOnce({ success: true, data: prLinkedChange })
-      .mockResolvedValue({ success: true, data: { ...prLinkedChange, evaluatedSha: "ws-oid" } });
+      .mockImplementation(async () => ({
+        success: true,
+        data: {
+          ...prLinkedChange,
+          evaluatedSha: "ws-oid",
+          ...(recordedRunId !== undefined ? { evalRunId: recordedRunId } : {}),
+        },
+      }));
 
     const res = await evaluate();
     expect(res.status).toBe(200);
+    expect(recordedRunId).toMatch(/\S/);
     expect(client.postComment).toHaveBeenCalled();
   });
 

@@ -4882,6 +4882,43 @@ describe("POST /api/changes/:id/evaluate — stale approval dismissal (#193)", (
     expect(recordAudit).not.toHaveBeenCalled();
   });
 
+  it("says so when a later evaluation recorded its verdict first", async () => {
+    // Same status, but the row now carries a run that started after this one.
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: evaluatedChange })
+      .mockResolvedValue({
+        success: true,
+        data: {
+          ...evaluatedChange,
+          status: "needs_changes",
+          evalRunId: "erun_later",
+          evalRequestedAt: "2999-01-01T00:00:00.000Z",
+        },
+      });
+    vi.mocked(recordReevaluation).mockResolvedValue({
+      success: true,
+      data: { applied: false, runs: [], dismissedReviewerIds: [] },
+    });
+
+    const res = await app.fetch(
+      request("POST", "/api/changes/chg_abc123/evaluate", {}, USER_AUTH),
+      env,
+    );
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({
+      code: "EVALUATION_SUPERSEDED",
+      status: "needs_changes",
+    });
+    expect(recordReevaluation).toHaveBeenCalledWith(
+      env.DB,
+      expect.any(Object),
+      expect.objectContaining({
+        run: { id: expect.any(String), startedAt: expect.any(String) },
+      }),
+    );
+  });
+
   it("answers 404 when the change was deleted while it ran", async () => {
     vi.mocked(getChange)
       .mockResolvedValueOnce({ success: true, data: evaluatedChange })

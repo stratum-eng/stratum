@@ -128,6 +128,12 @@ codes are in the [OpenAPI specification](/reference/openapi/).
   decision, which the response's `status` names. A change already promoted when
   the evaluation began, and not promoted again since, is not refused: its
   verdict is recorded and replaces `promoted`
+- `EVALUATION_SUPERSEDED` — `409`; from `POST /api/changes/{id}/evaluate` when
+  the evaluation runs inline and another evaluation of the same change, started
+  after this one, recorded its verdict first. This one's results, verdict and
+  approval changes were discarded (its cost is still recorded), and it is not
+  posted to the pull request. The response's `status` is the change's status
+  under the later verdict
 - `EVALUATION_MISSING` — `409`; the change's evaluation ended without a verdict
   (it failed closed), so there is no evaluated revision to merge. Refused even
   with `force`. Re-evaluate the change first

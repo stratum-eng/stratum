@@ -2158,6 +2158,9 @@ app.post("/changes/:id/evaluate", async (c) => {
   // stale by the time a change is re-evaluated (#274). This route is
   // user-credentialed (agent tokens are rejected above), so the acting user is
   // the caller — the subject PRD §4a checks a limit against.
+  // This run's identity, recorded with its verdict: a run started later
+  // outranks it even on the same revision, which `evaluatedSha` cannot tell.
+  const inlineRun = { id: newEvaluationRunId(), startedAt: new Date().toISOString() };
   const evaluation = await evaluateWorkspace(c.env, logger, {
     project,
     workspaceRemote: workspace.remote,
@@ -2276,6 +2279,7 @@ app.post("/changes/:id/evaluate", async (c) => {
           },
         }
       : {}),
+    run: inlineRun,
     status: newStatus,
     opts: statusOpts,
   });
@@ -2288,6 +2292,24 @@ app.post("/changes/:id/evaluate", async (c) => {
     const now = await getChange(c.env.DB, logger, id);
     if (!now.success && now.error.code === "NOT_FOUND") return notFound("Change", id);
     const finalStatus = now.success ? now.data.status : undefined;
+    // An evaluation started after this one recorded its verdict first.
+    const supersededBy =
+      now.success &&
+      now.data.evalRequestedAt !== undefined &&
+      now.data.evalRequestedAt > inlineRun.startedAt
+        ? now.data.evalRunId
+        : undefined;
+    if (supersededBy !== undefined) {
+      return c.json(
+        {
+          error:
+            "A later evaluation of this change recorded its verdict first, so this evaluation's results and verdict were discarded.",
+          code: "EVALUATION_SUPERSEDED",
+          ...(finalStatus !== undefined ? { status: finalStatus } : {}),
+        },
+        409,
+      );
+    }
     return c.json(
       {
         error: `The change was ${finalStatus ?? "finalized"} while it was being evaluated, so this evaluation's results and verdict were discarded.`,
@@ -2350,18 +2372,18 @@ app.post("/changes/:id/evaluate", async (c) => {
   // while this ran (a promotion held by it, say) is where the verdict belongs.
   const reportEvaluation = (async () => {
     const committed = await getChange(c.env.DB, logger, id);
-    // A later evaluation (and perhaps a promotion of what it judged) committed
-    // after this one: the row describes that revision, and this verdict is not
-    // its verdict. That run reports its own.
+    // A later evaluation committed after this one (of another revision, or
+    // the same one with another verdict): the row is that run's, and so is the
+    // report. Keyed on the run, since two runs can share a revision.
     if (
       committed.success &&
-      committed.data.evaluatedSha !== undefined &&
-      committed.data.evaluatedSha !== evaluatedSha
+      committed.data.evalRunId !== undefined &&
+      committed.data.evalRunId !== inlineRun.id
     ) {
       logger.info("Skipping GitHub report for a superseded evaluation", {
         changeId: id,
-        evaluatedSha,
-        committedSha: committed.data.evaluatedSha,
+        runId: inlineRun.id,
+        committedRunId: committed.data.evalRunId,
       });
       return;
     }

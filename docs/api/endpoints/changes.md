@@ -153,13 +153,20 @@ when, while it ran, the change was:
 
 - merged, rejected or reverted;
 - promoted, when it had not been promoted before the evaluation began;
-- promoted again, when it had been: any promotion after the evaluation began
-  counts, including one that pushed the same revision again.
+- promoted again, when it had been: any promotion recorded while the evaluation
+  ran counts, including one that pushed the same revision again, and whatever
+  the change's status is by the time the evaluation finishes.
 
 An evaluation of a promoted change that no promotion overtook replaces
-`promoted` with its verdict, as described above. If another evaluation of the
-same change records a verdict after this one, this one's verdict is not posted
-to the pull request: the change now describes the other revision.
+`promoted` with its verdict, as described above.
+
+Of two inline evaluations of the same change that overlap, the one that
+**started later** decides, even when both judged the same revision. If it
+records its verdict first, the earlier one is refused with
+`409 EVALUATION_SUPERSEDED` (with the change's `status`), and nothing of it is
+recorded or posted to the pull request. If the earlier one records first, the
+later one replaces its verdict, and only the later one's verdict is posted to
+the pull request.
 The evaluation's cost is still recorded, since it was spent. A change deleted
 while it ran answers `404`.
 

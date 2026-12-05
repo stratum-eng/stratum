@@ -7,3 +7,5 @@
   yet updates its evaluation comment but sets no commit status on the pull request's head. An
   inline evaluation still does not overwrite a promotion that lands while it runs, including a
   re-promotion of the same revision, which changes now count in a new `promotionCount` field.
+  Of two overlapping inline evaluations of one change, the one that started later now decides;
+  the other is refused with `409 EVALUATION_SUPERSEDED` and is not posted to the pull request.
