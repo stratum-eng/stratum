@@ -13,6 +13,13 @@ name: Deploy CI Executor
 # The secret is generated inside this job, masked, and piped straight into
 # `wrangler secret put` on both Workers. It is never printed, written to a
 # file, or stored anywhere but those two Workers.
+#
+# `wrangler secret put` creates and deploys a new VERSION of each Worker: the
+# code already deployed plus the new secret, through Cloudflare's secrets API.
+# It uploads nothing from this checkout, so it cannot ship `main` past ci.yml.
+# After a rollback, when the latest uploaded version is not the deployed one,
+# Wrangler refuses the secret edit and this job fails before Stratum changes;
+# deploy the version you want (`wrangler versions deploy`) and run it again.
 
 on:
   workflow_dispatch:
