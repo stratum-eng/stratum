@@ -2268,8 +2268,13 @@ app.post("/changes/:id/evaluate", async (c) => {
     // issue #2), so its verdict replaces `promoted`. A promotion that lands
     // while this runs on a change that was not promoted still wins.
     fromPromoted: change.status === "promoted",
-    ...(change.status === "promoted" && change.githubHeadSha !== undefined
-      ? { promotedHeadSha: change.githubHeadSha }
+    ...(change.status === "promoted"
+      ? {
+          promotion: {
+            count: change.promotionCount ?? 0,
+            ...(change.githubHeadSha !== undefined ? { headSha: change.githubHeadSha } : {}),
+          },
+        }
       : {}),
     status: newStatus,
     opts: statusOpts,
@@ -2345,6 +2350,21 @@ app.post("/changes/:id/evaluate", async (c) => {
   // while this ran (a promotion held by it, say) is where the verdict belongs.
   const reportEvaluation = (async () => {
     const committed = await getChange(c.env.DB, logger, id);
+    // A later evaluation (and perhaps a promotion of what it judged) committed
+    // after this one: the row describes that revision, and this verdict is not
+    // its verdict. That run reports its own.
+    if (
+      committed.success &&
+      committed.data.evaluatedSha !== undefined &&
+      committed.data.evaluatedSha !== evaluatedSha
+    ) {
+      logger.info("Skipping GitHub report for a superseded evaluation", {
+        changeId: id,
+        evaluatedSha,
+        committedSha: committed.data.evaluatedSha,
+      });
+      return;
+    }
     const reported = committed.success
       ? committed.data
       : { ...change, evaluatedSha, ...(workspaceHeadSha ? { workspaceHeadSha } : {}) };

@@ -5,4 +5,5 @@
   change refused re-evaluation, and a fix could reach GitHub only by being pushed to the pull
   request's branch directly, past the gates. A verdict on commits the pull request does not carry
   yet updates its evaluation comment but sets no commit status on the pull request's head. An
-  inline evaluation still does not overwrite a promotion that lands while it runs.
+  inline evaluation still does not overwrite a promotion that lands while it runs, including a
+  re-promotion of the same revision, which changes now count in a new `promotionCount` field.

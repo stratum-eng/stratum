@@ -41,6 +41,8 @@ interface ChangeRow {
   github_comment_id: number | null;
   promoted_at: string | null;
   promoted_by: string | null;
+  /** Added by migration 087; optional so a row from an older schema maps. */
+  promotion_count?: number | null;
   /** Added by migration 063; optional so a row from an older schema (or a
    * test fixture) still maps. */
   eval_run_id?: string | null;
@@ -86,6 +88,7 @@ function rowToChange(row: ChangeRow): Change {
   if (row.github_comment_id !== null) change.githubCommentId = row.github_comment_id;
   if (row.promoted_at !== null) change.promotedAt = row.promoted_at;
   if (row.promoted_by !== null) change.promotedBy = row.promoted_by;
+  if (typeof row.promotion_count === "number") change.promotionCount = row.promotion_count;
   if (typeof row.eval_run_id === "string") change.evalRunId = row.eval_run_id;
   if (typeof row.eval_requested_at === "string") change.evalRequestedAt = row.eval_requested_at;
   return change;
@@ -441,18 +444,27 @@ interface Guard {
  * would hide a pull request that exists, and pin `evaluatedSha` to a revision
  * older than the one just published. So the verdict may replace `promoted`
  * only when it is the SAME promotion the run began under: the change was
- * promoted then, and its published head (`github_head_sha`, which every
- * promotion rewrites) is unchanged. Checked inside the write, so it is atomic
- * with it.
+ * promoted then, no promotion has been recorded since (`promotion_count`,
+ * which every write to `promoted` increments, even one re-publishing the same
+ * revision), and its published head is unchanged. Checked inside the write, so
+ * it is atomic with it.
  */
-function recordableUnder(fromPromoted: boolean, promotedHeadSha: string | undefined): Guard {
+function recordableUnder(fromPromoted: boolean, promotion: PromotionSeen | undefined): Guard {
   if (!fromPromoted) {
     return { sql: `${NOT_TERMINAL} AND status != 'promoted'`, bindings: [] };
   }
   return {
-    sql: `${NOT_TERMINAL} AND (status != 'promoted' OR github_head_sha IS ?)`,
-    bindings: [promotedHeadSha ?? null],
+    sql: `${NOT_TERMINAL} AND (status != 'promoted' OR (promotion_count = ? AND github_head_sha IS ?))`,
+    bindings: [promotion?.count ?? 0, promotion?.headSha ?? null],
   };
+}
+
+/** The promotion an inline re-evaluation began under. */
+export interface PromotionSeen {
+  /** The change's `promotionCount` when the evaluation began. */
+  count: number;
+  /** Its `githubHeadSha` then. */
+  headSha?: string;
 }
 
 /**
@@ -512,6 +524,10 @@ function buildUpdateChangeStatusStatement(
   addOptional("github_head_sha", opts?.githubHeadSha);
   addOptional("promoted_at", opts?.promotedAt);
   addOptional("promoted_by", opts?.promotedBy);
+  // Counted on every write that marks the change promoted, so a re-evaluation
+  // can tell that a promotion happened while it ran, even one that published
+  // the same revision again (see `recordableUnder`).
+  if (status === "promoted") assignments.push("promotion_count = promotion_count + 1");
 
   bindings.push(id);
 
@@ -658,11 +674,11 @@ export interface RecordReevaluationArgs {
    */
   fromPromoted?: boolean;
   /**
-   * With `fromPromoted`: the change's `githubHeadSha` when the evaluation
-   * began. A promotion that publishes another revision meanwhile changes it,
-   * and the verdict is then not written over that promotion.
+   * With `fromPromoted`: the promotion the evaluation began under. Any
+   * promotion meanwhile changes it, and the verdict is then not written over
+   * that promotion.
    */
-  promotedHeadSha?: string;
+  promotion?: PromotionSeen;
   status: Change["status"];
   /** `allowFromEvaluating` is always set here; see `recordReevaluation`. */
   opts: Omit<UpdateChangeStatusOpts, "allowFromEvaluating">;
@@ -703,7 +719,7 @@ export async function recordReevaluation(
   args: RecordReevaluationArgs,
 ): Promise<Result<RecordReevaluationResult, AppError>> {
   const { changeId } = args;
-  const recordable = recordableUnder(args.fromPromoted === true, args.promotedHeadSha);
+  const recordable = recordableUnder(args.fromPromoted === true, args.promotion);
   try {
     const ranAt = new Date().toISOString();
     // The shape `recordEvalRuns` writes, so the merge gate reads it the same.

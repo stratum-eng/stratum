@@ -3120,9 +3120,13 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: >-
-            An inline evaluation finished after the change was merged, rejected,
-            promoted or reverted (`CHANGE_FINALIZED`, with the change's `status`); its
-            results, verdict and approval changes were not recorded. Also an
+            An inline evaluation finished after the change was merged, rejected or
+            reverted, or after a promotion that began after the evaluation did (a
+            first promotion, or another promotion of a change already promoted,
+            even of the same revision): `CHANGE_FINALIZED`, with the change's
+            `status`. Its results, verdict and approval changes were not recorded.
+            A change already promoted when the evaluation began, and not promoted
+            since, is not refused: the verdict replaces `promoted`. Also an
             `external` change (`EXTERNAL_NOT_IMPORTED`).
         "500":
           $ref: "#/components/responses/InternalError"
@@ -7682,6 +7686,11 @@ components:
         githubHeadSha: { type: string }
         promotedAt: { type: string, format: date-time }
         promotedBy: { type: string }
+        promotionCount:
+          type: integer
+          description: >-
+            How many times the change has been promoted, re-promotions included;
+            0 for one never promoted
 
     EvalResult:
       type: object

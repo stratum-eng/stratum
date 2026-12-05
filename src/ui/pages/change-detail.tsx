@@ -507,6 +507,17 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           {hasGithubPr &&
             canReview &&
             change.status === "accepted" &&
+            change.evaluatedSha === undefined && (
+              <p class="text-muted">
+                No evaluated revision is recorded for this change, so pushing sends the workspace as
+                it is now, whatever was evaluated. Run evaluations again first to push only an
+                evaluated revision.
+              </p>
+            )}
+          {hasGithubPr &&
+            canReview &&
+            change.status === "accepted" &&
+            change.evaluatedSha !== undefined &&
             workspaceFreshness === "unknown" && (
               <p class="text-muted">
                 Stratum could not read the workspace just now, so it cannot say whether it has

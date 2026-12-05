@@ -476,6 +476,18 @@ describe("ChangeDetailPage: what the change is", () => {
       expect(unrelated).toContain("could not read the workspace");
     });
 
+    it("does not promise an evaluated-only push when no evaluated revision is recorded", () => {
+      // A legacy change: promotion then pushes the live workspace tip.
+      const legacy = page({
+        change: { ...withPr, status: "accepted", evaluatedSha: undefined },
+        canReview: true,
+        diffContext: null,
+      });
+      expect(legacy).toContain("No evaluated revision is recorded");
+      expect(legacy).not.toContain("could not read the workspace");
+      expect(legacy).not.toContain("Pushing sends only the evaluated");
+    });
+
     it("offers neither to someone who cannot write to the project", () => {
       for (const status of ["promoted", "accepted"]) {
         const html = page({ change: { ...withPr, status }, canReview: false });

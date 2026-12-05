@@ -4902,7 +4902,12 @@ describe("POST /api/changes/:id/evaluate — stale approval dismissal (#193)", (
   it("re-evaluates a promoted change, letting its verdict replace `promoted` (issue #2)", async () => {
     vi.mocked(getChange).mockResolvedValue({
       success: true,
-      data: { ...evaluatedChange, status: "promoted", githubHeadSha: evaluatedChange.evaluatedSha },
+      data: {
+        ...evaluatedChange,
+        status: "promoted",
+        githubHeadSha: evaluatedChange.evaluatedSha,
+        promotionCount: 2,
+      },
     });
 
     const res = await app.fetch(
@@ -4917,7 +4922,7 @@ describe("POST /api/changes/:id/evaluate — stale approval dismissal (#193)", (
       expect.objectContaining({
         fromPromoted: true,
         // The promotion it began under: a newer one landing meanwhile wins.
-        promotedHeadSha: evaluatedChange.evaluatedSha,
+        promotion: { count: 2, headSha: evaluatedChange.evaluatedSha },
       }),
     );
   });

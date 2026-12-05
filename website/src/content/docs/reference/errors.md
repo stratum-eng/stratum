@@ -121,10 +121,13 @@ codes are in the [OpenAPI specification](/reference/openapi/).
   was being opened — the PR exists (the response carries `github`) but the
   change is not promoted; promote again once the evaluation finishes
 - `CHANGE_FINALIZED` — `409`; from `POST /api/changes/{id}/evaluate` when the
-  evaluation runs inline: the change was merged, rejected, promoted or reverted while it
-  ran, so its results, verdict and approval changes were discarded (its cost
-  is still recorded). The change keeps that final decision, which the
-  response's `status` names
+  evaluation runs inline and, while it ran, the change was merged, rejected or
+  reverted, or was promoted (when it had not been promoted before the evaluation
+  began) or promoted again (when it had). Its results, verdict and approval
+  changes were discarded (its cost is still recorded). The change keeps that
+  decision, which the response's `status` names. A change already promoted when
+  the evaluation began, and not promoted again since, is not refused: its
+  verdict is recorded and replaces `promoted`
 - `EVALUATION_MISSING` — `409`; the change's evaluation ended without a verdict
   (it failed closed), so there is no evaluated revision to merge. Refused even
   with `force`. Re-evaluate the change first

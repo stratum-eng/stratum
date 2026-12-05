@@ -338,6 +338,33 @@ describe("POST /api/changes/:id/evaluate — GitHub verdict reporting", () => {
     expect(client.setStatus).toHaveBeenCalled();
   });
 
+  it("does not report its verdict on a revision a later evaluation committed", async () => {
+    // Read at entry as linked. By the time this run reports, a later run has
+    // judged (and promoted) another revision: the row describes that one.
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: prLinkedChange })
+      .mockResolvedValue({
+        success: true,
+        data: { ...prLinkedChange, evaluatedSha: "later-sha", githubHeadSha: "later-sha" },
+      });
+
+    const res = await evaluate();
+    expect(res.status).toBe(200);
+    expect(client.postComment).not.toHaveBeenCalled();
+    expect(client.updateComment).not.toHaveBeenCalled();
+    expect(client.setStatus).not.toHaveBeenCalled();
+  });
+
+  it("reports when the committed row is this evaluation's revision", async () => {
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: prLinkedChange })
+      .mockResolvedValue({ success: true, data: { ...prLinkedChange, evaluatedSha: "ws-oid" } });
+
+    const res = await evaluate();
+    expect(res.status).toBe(200);
+    expect(client.postComment).toHaveBeenCalled();
+  });
+
   it("does not touch GitHub when the change has no linked PR", async () => {
     vi.mocked(getChange).mockResolvedValue({
       success: true,

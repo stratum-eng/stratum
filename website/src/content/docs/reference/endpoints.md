@@ -502,10 +502,19 @@ on its head, which is a different revision; promoting posts the status for the
 revision it publishes.
 
 An inline evaluation records its results, its verdict and any approval
-dismissal together, or not at all. If the change was merged, rejected or
-reverted while it ran, or promoted when it had not been promoted before, none of
-them is recorded, the change keeps that decision, and the answer is
-`409 CHANGE_FINALIZED` with the change's `status`.
+dismissal together, or not at all. None of them is recorded, the change keeps
+its status, and the answer is `409 CHANGE_FINALIZED` with the change's `status`
+when, while it ran, the change was:
+
+- merged, rejected or reverted;
+- promoted, when it had not been promoted before the evaluation began;
+- promoted again, when it had been: any promotion after the evaluation began
+  counts, including one that pushed the same revision again.
+
+An evaluation of a promoted change that no promotion overtook replaces
+`promoted` with its verdict, as described above. If another evaluation of the
+same change records a verdict after this one, this one's verdict is not posted
+to the pull request: the change now describes the other revision.
 The evaluation's cost is still recorded, since it was spent. A change deleted
 while it ran answers `404`.
 

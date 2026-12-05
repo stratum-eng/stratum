@@ -924,6 +924,8 @@ export interface Change {
   githubCommentId?: number;
   promotedAt?: string;
   promotedBy?: string;
+  /** How many times the change has been promoted, re-promotions included. */
+  promotionCount?: number;
 }
 
 // Sync check result for detecting new commits
