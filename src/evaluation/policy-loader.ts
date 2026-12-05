@@ -3,6 +3,7 @@ import { sanitizeDeploys } from "../deploy/config";
 import { readFileFromRepo } from "../storage/git-ops";
 import { type Logger, defaultLogger } from "../utils/logger";
 import { CI_CONFIG_PATH, type CiConfig, ciStepNames, parseCiConfig } from "./ci-config";
+import { diffFilePaths } from "./diff-lines";
 import {
   CHECK_NAME_PATTERN,
   CHECK_NAME_RULE,
@@ -88,10 +89,20 @@ const NO_PROVIDERS: LlmProviderCatalog = new Map();
 
 const NO_EXTERNAL_CHECKS: ReadonlySet<string> = new Set();
 
-/** Does a unified diff (git-style `diff --git a/… b/…` headers) modify a
- *  protected merge-protection config file? */
+/**
+ * Does a unified diff modify a protected merge-protection config file?
+ *
+ * Read from the diff's real file headers only (Stratum issue #9), by the
+ * position rule the secret scanner has used since GitHub #296. A substring
+ * test matched `diff --git a/.stratum/policy.yaml b/.stratum/policy.yaml`
+ * anywhere, so a test fixture or a doc that shows a policy diff, arriving as
+ * an added line with "+" in front of it, flagged the change as editing the
+ * file: an approval it did not need, and a promotion only a person could make.
+ * A header names the file on either side, so a deletion counts as well.
+ */
 export function diffTouchesProtectedConfig(diff: string): boolean {
-  return PROTECTED_CONFIG_FILES.some((path) => diff.includes(`diff --git a/${path} b/${path}`));
+  const protectedPaths: ReadonlySet<string> = new Set(PROTECTED_CONFIG_FILES);
+  return diffFilePaths(diff).some((path) => protectedPaths.has(path));
 }
 
 /** Outcome of parsing policy-file bytes: the file either yields a policy or it does not. */

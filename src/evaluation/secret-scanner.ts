@@ -2,6 +2,7 @@ import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { ok } from "../utils/result";
+import { classifyDiffLines } from "./diff-lines";
 import type { EvalPolicy, EvalResult, Evaluator } from "./types";
 
 const SECRET_PATTERNS = [
@@ -187,58 +188,20 @@ export class SecretScanEvaluator implements Evaluator {
   ): Promise<Result<EvalResult, AppError>> {
     const issues: string[] = [];
 
-    // Headers are recognised by POSITION, not by prefix. A diff prefixes every
-    // added line with "+", so file content beginning with "++" arrives as
-    // "+++…" and content beginning with "++ " arrives as "+++ …" — both
-    // indistinguishable from a file header to any prefix test, and both
-    // therefore a way to walk a credential past an always-on blocking gate.
-    //
-    // Git's structure decides instead: "+++ b/path" always immediately follows
-    // "--- a/path", and only before the first hunk of a file. A "+++ …" line
-    // anywhere else is content, so there is no shape a line can take to be
-    // mistaken for a header.
-    //
-    // Anchored on the adjacent header pair rather than on "@@" deliberately.
-    // Scanning only after a hunk header would be the stricter reading, but a
-    // caller that hands over a diff with no "@@" — or a bare list of "+" lines
-    // — would then have every added line skipped, and a scanner that silently
-    // scans nothing is a worse failure than the one this fixes.
-    let inHunkBody = false;
-    let prevWasOldFileHeader = false;
-
-    const lines = diff.split("\n");
-    lines.forEach((line, idx) => {
-      if (line.startsWith("diff --git ")) {
-        inHunkBody = false;
-        prevWasOldFileHeader = false;
-        return;
-      }
-      if (line.startsWith("@@")) {
-        inHunkBody = true;
-        prevWasOldFileHeader = false;
-        return;
-      }
-      // Before any hunk, "--- " can only be the old-file header: content lines
-      // carry a "+"/"-"/" " marker and cannot appear here. Inside a hunk it is
-      // a removed line whose text starts with "-- ", which is skipped below.
-      if (!inHunkBody && line.startsWith("--- ")) {
-        prevWasOldFileHeader = true;
-        return;
-      }
-      const isNewFileHeader = !inHunkBody && prevWasOldFileHeader && line.startsWith("+++ ");
-      prevWasOldFileHeader = false;
-      if (isNewFileHeader) return;
-
-      if (!line.startsWith("+")) return;
+    // Headers are recognised by POSITION, not by prefix (GitHub #296): file
+    // content beginning with "++" arrives as "+++…", indistinguishable from a
+    // file header to any prefix test, and so a way to walk a credential past
+    // an always-on blocking gate. `classifyDiffLines` holds the rule, shared
+    // with the protected-config check and the diff evaluator (Stratum #9).
+    for (const line of classifyDiffLines(diff)) {
+      if (line.kind !== "added") continue;
       // Exactly one marker, so the patterns see the real file line rather than
       // one with a "+" welded to its first token.
-      const content = line.slice(1);
-      const lineNumber = idx + 1;
-      const name = matchSecret(content);
+      const name = matchSecret(line.text.slice(1));
       if (name) {
-        issues.push(`${name}: line ${lineNumber}`);
+        issues.push(`${name}: line ${line.lineNumber}`);
       }
-    });
+    }
 
     if (issues.length > 0) {
       logger.warn("Secrets detected in diff", { issueCount: issues.length });
