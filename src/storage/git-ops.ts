@@ -4633,6 +4633,46 @@ export async function getDiffBetweenRepos(
     AppError
   >
 > {
+  return withDiffBuildSlot(logger, () =>
+    buildDiffBetweenRepos(baseRemote, baseToken, workspaceRemote, workspaceToken, logger, branch),
+  );
+}
+
+/**
+ * The tail of this isolate's queue of diff builds. A build holds two clones in
+ * memory, about 45 MB live for a large change, and an isolate has 128 MB: two
+ * at once (a change page view and that change's evaluation, say) got the
+ * isolate killed outright ("Worker exceeded resource limits"), which no code
+ * can catch. So builds in one isolate run one after another.
+ */
+let diffBuildTail: Promise<void> = Promise.resolve();
+
+/** Run `build` once every diff build queued before it in this isolate has finished. */
+export async function withDiffBuildSlot<T>(logger: Logger, build: () => Promise<T>): Promise<T> {
+  const before = diffBuildTail;
+  let release = () => {};
+  diffBuildTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const queuedAt = Date.now();
+  await before;
+  const waitedMs = Date.now() - queuedAt;
+  if (waitedMs > 0) logger.debug("Diff build waited for another in this isolate", { waitedMs });
+  try {
+    return await build();
+  } finally {
+    release();
+  }
+}
+
+async function buildDiffBetweenRepos(
+  baseRemote: string,
+  baseToken: string,
+  workspaceRemote: string,
+  workspaceToken: string,
+  logger: Logger,
+  branch: string,
+): ReturnType<typeof getDiffBetweenRepos> {
   logger.debug("Getting diff between repos", { baseRemote, workspaceRemote });
 
   // This runs in a Worker with a fixed memory limit and holds two clones, so

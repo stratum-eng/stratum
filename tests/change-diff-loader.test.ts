@@ -124,9 +124,9 @@ describe("loadChangeDiff", () => {
     const second = await loadChangeDiff(env, logger, args, deps);
     release();
 
-    expect(first.success && first.data.source).toBe("cache-behind");
-    expect(first.success && first.data.behindBy).toBe(1);
-    expect(second.success && second.data.source).toBe("cache-behind");
+    expect(first.success && first.data?.source).toBe("cache-behind");
+    expect(first.success && first.data?.behindBy).toBe(1);
+    expect(second.success && second.data?.source).toBe("cache-behind");
     // One claimed refresh for the burst, not one per view.
     expect(waitUntil).toHaveBeenCalledTimes(1);
     await Promise.all(background);
@@ -148,7 +148,7 @@ describe("loadChangeDiff", () => {
       deps,
     );
 
-    expect(result.success && result.data.source).toBe("cache-behind");
+    expect(result.success && result.data?.source).toBe("cache-behind");
     expect(computeDiff).not.toHaveBeenCalled();
   });
 
@@ -163,7 +163,7 @@ describe("loadChangeDiff", () => {
       deps,
     );
 
-    expect(result.success && result.data.source).toBe("cache");
+    expect(result.success && result.data?.source).toBe("cache");
     expect(computeDiff).not.toHaveBeenCalled();
   });
 
@@ -181,7 +181,7 @@ describe("loadChangeDiff", () => {
       forkPoint: "fork1",
       source: "computed",
     });
-    expect(second.success && second.data.source).toBe("cache");
+    expect(second.success && second.data?.source).toBe("cache");
     expect(computeDiff).toHaveBeenCalledTimes(1);
   });
 
@@ -196,7 +196,7 @@ describe("loadChangeDiff", () => {
       deps,
     );
 
-    expect(result.success && result.data.source).toBe("computed");
+    expect(result.success && result.data?.source).toBe("computed");
     expect(computeDiff).toHaveBeenCalledTimes(1);
   });
 
@@ -211,8 +211,28 @@ describe("loadChangeDiff", () => {
       deps,
     );
 
-    expect(result.success && result.data.source).toBe("computed");
+    expect(result.success && result.data?.source).toBe("computed");
     expect(computeDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it("with compute off, answers null on a miss and starts no refresh on a stale hit", async () => {
+    const { kv, env, deps, computeDiff } = setup({ project: "main2", workspace: "ws1" });
+    const waitUntil = vi.fn();
+    const args = {
+      project: PROJECT,
+      workspaceRemote: WORKSPACE_REMOTE,
+      waitUntil,
+      compute: false,
+    };
+
+    const miss = await loadChangeDiff(env, logger, args, deps);
+    await writeChangeDiffCache(kv, PROJECT.id, "main", CACHED, logger);
+    const stale = await loadChangeDiff(env, logger, args, deps);
+
+    expect(miss.success && miss.data).toBeNull();
+    expect(stale.success && stale.data?.source).toBe("cache-behind");
+    expect(computeDiff).not.toHaveBeenCalled();
+    expect(waitUntil).not.toHaveBeenCalled();
   });
 
   it("returns the compute error on a miss", async () => {

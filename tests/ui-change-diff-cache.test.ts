@@ -282,6 +282,28 @@ describe("GET /changes/:id reads the diff through the cache", () => {
     expect(html).toContain("Stratum is refreshing it");
   });
 
+  it("never builds the diff while the change is evaluating, and says it is coming", async () => {
+    // Its evaluation is building the same diff; a second build in the isolate
+    // is what exceeded its memory (Cloudflare error 1102).
+    mockGetChange.mockResolvedValue({ success: true, data: makeChange({ status: "evaluating" }) });
+
+    const res = await app.fetch(getRequest("/changes/chg_19"), env);
+
+    expect(res.status).toBe(200);
+    expect(mockGetDiffBetweenRepos).not.toHaveBeenCalled();
+    expect(await res.text()).toContain("The diff appears here once the evaluation finishes");
+  });
+
+  it("still serves a cached diff to a change being evaluated again", async () => {
+    await app.fetch(getRequest("/changes/chg_19"), env);
+    mockGetChange.mockResolvedValue({ success: true, data: makeChange({ status: "evaluating" }) });
+
+    const res = await app.fetch(getRequest("/changes/chg_19"), env);
+
+    expect(await res.text()).toContain("src/cached-file.ts");
+    expect(mockGetDiffBetweenRepos).toHaveBeenCalledTimes(1);
+  });
+
   it("still renders the page when the diff cannot be loaded", async () => {
     mockGetDiffBetweenRepos.mockResolvedValue({
       success: false,

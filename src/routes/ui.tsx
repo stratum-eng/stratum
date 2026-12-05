@@ -1726,6 +1726,9 @@ app.get("/changes/:id", async (c) => {
       project: projectResult.data,
       workspaceRemote: workspaceResult.data.remote,
       ...(waitUntil !== undefined ? { waitUntil } : {}),
+      // Its evaluation is building this diff right now, and a second build in
+      // the same isolate can exhaust its memory: serve the cache or nothing.
+      compute: change.status !== "evaluating",
     });
     if (!loaded.success) {
       logger.warn("Failed to load change diff", {
@@ -1734,6 +1737,7 @@ app.get("/changes/:id", async (c) => {
       });
       return null;
     }
+    if (loaded.data === null) return null;
     logger.debug("Change diff loaded", { changeId: change.id, source: loaded.data.source });
     return {
       files: parseUnifiedDiff(loaded.data.diff),

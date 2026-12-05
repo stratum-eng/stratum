@@ -123,3 +123,20 @@ describe("the lease ordering", () => {
     }
   });
 });
+
+describe("the isolate-memory bound on concurrent evaluations", () => {
+  // An evaluation builds its diff from two in-memory clones. Two at once in
+  // one isolate were OOM-killed (uncatchable), which left their changes
+  // `evaluating` until the sweep re-sent them into the same collision.
+  it("runs one evaluation at a time in every environment", () => {
+    const consumers = splitSections(wranglerToml).filter(
+      (section) =>
+        section.name.endsWith("queues.consumers") &&
+        /^queue\s*=\s*"stratum-evaluations(-staging)?"/m.test(section.body),
+    );
+    expect(consumers).toHaveLength(3);
+    for (const consumer of consumers) {
+      expect(numberSetting(consumer, "max_concurrency")).toBe(1);
+    }
+  });
+});

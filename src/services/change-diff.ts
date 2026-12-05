@@ -112,6 +112,12 @@ export async function loadChangeDiff(
     project: ProjectEntry;
     workspaceRemote: string;
     waitUntil?: (promise: Promise<unknown>) => void;
+    /**
+     * False to serve only what is cached: a miss answers null and a stale hit
+     * starts no refresh. For a change being evaluated, whose evaluation is
+     * building this same diff: two builds at once can exhaust the isolate.
+     */
+    compute?: boolean;
   },
   // Built per call, not at import: suites that mock git-ops partially must
   // still be able to import this module.
@@ -120,8 +126,9 @@ export async function loadChangeDiff(
     readRefs: readAdvertisedRefs,
     computeDiff: getDiffBetweenRepos,
   },
-): Promise<Result<ChangeDiffView, AppError>> {
+): Promise<Result<ChangeDiffView | null, AppError>> {
   const { project, workspaceRemote, waitUntil } = args;
+  const mayCompute = args.compute !== false;
   const branch = projectDefaultBranch(project);
 
   const [projectToken, workspaceToken] = await Promise.all([
@@ -166,6 +173,7 @@ export async function loadChangeDiff(
       // (a force-push, or project commits the workspace already has). Served
       // marked as such, never as current.
       if (
+        mayCompute &&
         waitUntil !== undefined &&
         (await claimChangeDiffRefresh(env.STATE, project.id, branch, workspaceTip, logger))
       ) {
@@ -184,6 +192,7 @@ export async function loadChangeDiff(
     }
   }
 
+  if (!mayCompute) return ok(null);
   const computed = await compute();
   if (!computed.success) return err(computed.error);
   return ok(viewOf(computed.data, "computed"));

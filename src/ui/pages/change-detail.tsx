@@ -730,6 +730,14 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         </div>
       )}
 
+      {diff === null && change.status === "evaluating" && (
+        <div class="card">
+          <h2>Files changed</h2>
+          <p class="text-muted">
+            The diff appears here once the evaluation finishes. Reload the page then.
+          </p>
+        </div>
+      )}
       {diff !== null && (
         <div class="card">
           <h2>Files changed</h2>

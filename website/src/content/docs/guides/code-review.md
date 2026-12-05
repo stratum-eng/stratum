@@ -30,7 +30,8 @@ what is this change, and what did the gates look at.
   evaluated, so the page opens without recomputing it. Right after the project
   moves on, the page shows the saved diff, says it is being refreshed, and
   brings it up to date in the background; reload in a minute for the current
-  one.
+  one. While the change is being evaluated, the page shows its last saved diff, or
+  says the diff appears once the evaluation finishes.
 - **Evaluator evidence** shows the latest evaluation: when it ran, which
   revision it judged, and each evaluator's verdict and findings. Earlier
   evaluations of the same change are folded away beneath it, since a newer one

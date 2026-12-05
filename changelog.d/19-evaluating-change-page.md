@@ -1,0 +1,8 @@
+### Fixed
+- **Opening a change while it is being evaluated no longer fails with Cloudflare error 1102, and
+  its evaluation is no longer killed by it.** The page built the change's diff from two in-memory
+  clones while the evaluation was building the same diff; two builds at once exceeded the Worker's
+  memory, which also left the evaluation `evaluating` until it was sent again into the same
+  collision. A change being evaluated now shows its last saved diff, or says the diff is coming;
+  diff builds in one Worker run one at a time; and the evaluation queue runs one evaluation at a
+  time.

@@ -250,9 +250,14 @@ dead_letter_queue = "stratum-deploys-dlq"
 # last delivery rather than leaving the change `evaluating`, so the DLQ only
 # ever holds a message whose consumer crashed outright. The five-minute
 # evaluation-sweep recovers those runs from D1 whatever the queue did.
+# max_concurrency = 1: an evaluation clones the workspace and the project into
+# the isolate's memory to build its diff (about 45 MB live for a large change),
+# and two at once in one 128 MB isolate were killed outright, leaving their
+# changes `evaluating` until the sweep re-sent them into the same collision.
 [[queues.consumers]]
 queue = "stratum-evaluations"
 max_batch_size = 1
+max_concurrency = 1
 max_retries = 2
 retry_delay = 30
 dead_letter_queue = "stratum-evaluations-dlq"
@@ -599,6 +604,7 @@ dead_letter_queue = "stratum-deploys-dlq"
 [[env.production.queues.consumers]]
 queue = "stratum-evaluations"
 max_batch_size = 1
+max_concurrency = 1
 max_retries = 2
 retry_delay = 30
 dead_letter_queue = "stratum-evaluations-dlq"
@@ -838,6 +844,7 @@ dead_letter_queue = "stratum-deploys-dlq-staging"
 [[env.staging.queues.consumers]]
 queue = "stratum-evaluations-staging"
 max_batch_size = 1
+max_concurrency = 1
 max_retries = 2
 retry_delay = 30
 dead_letter_queue = "stratum-evaluations-dlq-staging"
