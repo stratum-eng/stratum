@@ -1,0 +1,289 @@
+/**
+ * Bring promoted changes in line with their pull requests on GitHub (Stratum
+ * issue #20).
+ *
+ * The `closed` webhook is how a promoted change learns its pull request merged.
+ * It looked the change up by the project's UUID in a column that holds the
+ * display name for every change opened through the API or MCP, so for those
+ * changes every delivery was dropped and they stayed `promoted` for good. The
+ * lookup is fixed in `getChangeByGitHubBranch`; this module covers the
+ * deliveries already lost, and any lost later, by asking GitHub directly:
+ *
+ * - after every successful sync of a project (which backfills the stuck ones);
+ * - in the background when someone views a promoted change, throttled.
+ *
+ * Layer mode only: a project that mirrors to GitHub merges in Stratum, and a
+ * pull request closed there says nothing about its changes. Nothing here
+ * throws: a failure is logged and the change is left as it was.
+ */
+import type { KVNamespace } from "@cloudflare/workers-types";
+import {
+  type ChangeProjectScope,
+  listPromotedChanges,
+  markChangeClosedUnmerged,
+  markChangeMerged,
+  recordGithubPrLink,
+} from "../storage/changes";
+import { projectPrincipal } from "../storage/github-installations";
+import { layerModeAllowed, pushMirrorMode } from "../storage/push-mirrors";
+import { type Change, type Env, type ProjectEntry, projectDisplayName } from "../types";
+import type { Logger } from "../utils/logger";
+import { resolveGitHubToken } from "./app-auth";
+import { GitHubClient } from "./client";
+import { resolveGitHubRepo } from "./sync";
+
+/** The most promoted changes one reconcile pass asks GitHub about. */
+export const RECONCILE_BATCH_LIMIT = 50;
+
+/**
+ * A change promoted more recently than this is left to its webhooks: GitHub
+ * can still be opening the pull request.
+ */
+export const RECONCILE_MIN_AGE_MS = 2 * 60_000;
+
+/** At most one view-triggered reconcile per change per this long (KV's floor). */
+const VIEW_THROTTLE_SECONDS = 60;
+
+export function changeProjectScope(project: ProjectEntry): ChangeProjectScope {
+  return { id: project.id, displayName: projectDisplayName(project) };
+}
+
+/** What a pull request's closing says about its change. */
+export interface PullRequestClosed {
+  merged: boolean;
+  /** GitHub's `merged_at`, when it merged. */
+  mergedAt?: string;
+}
+
+/**
+ * Record that a change's pull request closed: `merged` (at GitHub's time) when
+ * it merged, `rejected` otherwise. Both writes are conditional, so a replayed
+ * or late event never moves a change out of `merged`.
+ *
+ * @returns the status written, or null when the change was already final.
+ */
+export async function applyPullRequestClosed(
+  db: D1Database,
+  logger: Logger,
+  change: Pick<Change, "id">,
+  closed: PullRequestClosed,
+): Promise<"merged" | "rejected" | null> {
+  if (closed.merged) {
+    const merged = await markChangeMerged(db, logger, change.id, {
+      ...(closed.mergedAt !== undefined ? { mergedAt: closed.mergedAt } : {}),
+    });
+    if (!merged.success) {
+      logger.warn("Could not record a merged pull request on its change", {
+        changeId: change.id,
+        error: merged.error.message,
+      });
+      return null;
+    }
+    await recordGithubPrLink(db, logger, change.id, { githubPrState: "closed" });
+    return merged.data.transitioned ? "merged" : null;
+  }
+  const closedResult = await markChangeClosedUnmerged(db, logger, change.id);
+  if (!closedResult.success) return null;
+  return closedResult.data.transitioned ? "rejected" : null;
+}
+
+/** The fields reconciliation reads from GitHub's pull request, checked. */
+function readPullRequest(
+  data: unknown,
+): { state: "open" | "closed"; merged: boolean; mergedAt?: string; draft?: boolean } | null {
+  if (typeof data !== "object" || data === null) return null;
+  const pr = data as Record<string, unknown>;
+  if (pr.state !== "open" && pr.state !== "closed") return null;
+  return {
+    state: pr.state,
+    merged: pr.merged === true,
+    ...(typeof pr.merged_at === "string" ? { mergedAt: pr.merged_at } : {}),
+    ...(typeof pr.draft === "boolean" ? { draft: pr.draft } : {}),
+  };
+}
+
+/**
+ * Ask GitHub about one promoted change's pull request and record what changed:
+ * closed (merged or not), or its draft flag.
+ *
+ * @returns the status written, or null when nothing changed.
+ */
+export async function reconcilePromotedChange(
+  db: D1Database,
+  logger: Logger,
+  client: Pick<GitHubClient, "getPullRequest">,
+  repo: { owner: string; repo: string },
+  change: Change,
+): Promise<"merged" | "rejected" | null> {
+  if (change.status !== "promoted" || change.githubPrNumber === undefined) return null;
+  try {
+    const owner = change.githubOwner ?? repo.owner;
+    const name = change.githubRepo ?? repo.repo;
+    const fetched = await client.getPullRequest(owner, name, change.githubPrNumber);
+    if (!fetched.success) {
+      logger.warn("Could not read a promoted change's pull request", {
+        changeId: change.id,
+        prNumber: change.githubPrNumber,
+        status: fetched.status,
+      });
+      return null;
+    }
+    const pr = readPullRequest(fetched.data);
+    if (pr === null) {
+      logger.warn("Unexpected pull request shape from GitHub", { changeId: change.id });
+      return null;
+    }
+    if (pr.state === "closed") {
+      const written = await applyPullRequestClosed(db, logger, change, {
+        merged: pr.merged,
+        ...(pr.mergedAt !== undefined ? { mergedAt: pr.mergedAt } : {}),
+      });
+      if (written !== null) {
+        logger.info("Reconciled a promoted change with its closed pull request", {
+          changeId: change.id,
+          prNumber: change.githubPrNumber,
+          status: written,
+        });
+      }
+      return written;
+    }
+    if (pr.draft !== undefined && pr.draft !== change.githubPrDraft) {
+      await recordGithubPrLink(db, logger, change.id, { githubPrDraft: pr.draft });
+    }
+    return null;
+  } catch (error) {
+    logger.warn("Reconciling a promoted change failed", {
+      changeId: change.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
+/** A GitHub client for the project's repository, or null in forge mode or without one. */
+async function layerModeClient(
+  env: Env,
+  logger: Logger,
+  project: ProjectEntry,
+): Promise<{ client: GitHubClient; repo: { owner: string; repo: string } } | null> {
+  const repo = resolveGitHubRepo(project);
+  if (repo === null) return null;
+  const mode = await pushMirrorMode(env.DB, logger, project.id);
+  if (!layerModeAllowed(mode)) return null;
+  const token = await resolveGitHubToken(
+    env,
+    { owner: repo.owner, repo: repo.repo, principal: projectPrincipal(project), project },
+    logger,
+  );
+  if (!token.success) {
+    logger.warn("No GitHub credential; skipping promoted-change reconcile", {
+      projectId: project.id,
+      error: token.error.message,
+    });
+    return null;
+  }
+  return { client: new GitHubClient(token.data.token, logger), repo };
+}
+
+/**
+ * Reconcile up to {@link RECONCILE_BATCH_LIMIT} of a project's promoted
+ * changes, oldest promotion first, skipping ones promoted in the last
+ * {@link RECONCILE_MIN_AGE_MS}.
+ *
+ * @returns how many changes moved to merged or rejected.
+ */
+export async function reconcilePromotedChanges(
+  env: Env,
+  logger: Logger,
+  project: ProjectEntry,
+  now: Date = new Date(),
+): Promise<number> {
+  try {
+    const listed = await listPromotedChanges(
+      env.DB,
+      logger,
+      changeProjectScope(project),
+      RECONCILE_BATCH_LIMIT,
+    );
+    if (!listed.success || listed.data.length === 0) return 0;
+    const due = listed.data.filter((change) => isDue(change, now));
+    if (due.length === 0) return 0;
+    const github = await layerModeClient(env, logger, project);
+    if (github === null) return 0;
+    let moved = 0;
+    for (const change of due) {
+      const written = await reconcilePromotedChange(
+        env.DB,
+        logger,
+        github.client,
+        github.repo,
+        change,
+      );
+      if (written !== null) moved++;
+    }
+    if (moved > 0) logger.info("Reconciled promoted changes", { projectId: project.id, moved });
+    return moved;
+  } catch (error) {
+    logger.warn("Reconciling promoted changes failed", {
+      projectId: project.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return 0;
+  }
+}
+
+function isDue(change: Change, now: Date): boolean {
+  if (change.promotedAt === undefined) return true;
+  const promoted = Date.parse(change.promotedAt);
+  return Number.isNaN(promoted) || now.getTime() - promoted >= RECONCILE_MIN_AGE_MS;
+}
+
+/** Claims this change's view-triggered reconcile for the next minute. */
+async function claimViewReconcile(kv: KVNamespace, logger: Logger, changeId: string) {
+  const key = `pr_reconcile:${changeId}`;
+  try {
+    if ((await kv.get(key)) !== null) return false;
+    await kv.put(key, "1", { expirationTtl: VIEW_THROTTLE_SECONDS });
+    return true;
+  } catch (error) {
+    logger.warn("KV error claiming a pull request reconcile", {
+      changeId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
+/**
+ * When someone views a promoted change, check its pull request in the
+ * background: at most once a minute per change, and not for one promoted in
+ * the last {@link RECONCILE_MIN_AGE_MS}. The view shows what is stored; the
+ * next one shows the result.
+ */
+export function reconcileOnView(
+  env: Env,
+  logger: Logger,
+  project: ProjectEntry,
+  change: Change,
+  waitUntil: ((promise: Promise<unknown>) => void) | undefined,
+  now: Date = new Date(),
+): void {
+  if (waitUntil === undefined) return;
+  if (change.status !== "promoted" || change.githubPrNumber === undefined) return;
+  if (!isDue(change, now)) return;
+  // All of it in the background, the throttle's KV round trip included: the
+  // page never waits on this.
+  waitUntil(
+    (async () => {
+      if (!(await claimViewReconcile(env.STATE, logger, change.id))) return;
+      const github = await layerModeClient(env, logger, project);
+      if (github === null) return;
+      await reconcilePromotedChange(env.DB, logger, github.client, github.repo, change);
+    })().catch((error: unknown) => {
+      logger.warn("View-triggered pull request reconcile failed", {
+        changeId: change.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }),
+  );
+}

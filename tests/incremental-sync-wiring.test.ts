@@ -90,6 +90,11 @@ vi.mock("../src/queue/events", () => ({
   emitEvent: vi.fn(async () => {}),
 }));
 
+vi.mock("../src/github/pr-reconcile", () => ({
+  reconcilePromotedChanges: vi.fn(async () => 0),
+}));
+
+import { reconcilePromotedChanges } from "../src/github/pr-reconcile";
 import { handleImportQueue } from "../src/queue/import-queue";
 import { processSyncJob as processFallbackSyncJob } from "../src/routes/projects";
 import { syncAllProjects } from "../src/routes/sync";
@@ -197,6 +202,7 @@ beforeEach(() => {
   vi.mocked(updateImportStatus).mockClear();
   vi.mocked(updateProjectSyncError).mockClear();
   vi.mocked(updateProjectAfterSync).mockClear();
+  vi.mocked(reconcilePromotedChanges).mockClear();
 });
 
 describe("queue consumer sync jobs (webhook + manual sync)", () => {
@@ -236,6 +242,12 @@ describe("queue consumer sync jobs (webhook + manual sync)", () => {
       env.ARTIFACTS,
       expect.objectContaining({ remote: ARTIFACTS_REMOTE }),
       expect.anything(),
+    );
+    // Promoted changes whose pull requests closed are caught up (issue #20).
+    expect(reconcilePromotedChanges).toHaveBeenCalledWith(
+      env,
+      expect.anything(),
+      expect.objectContaining({ id: project.id, lastSyncStatus: "success" }),
     );
     expect(msg.ack).toHaveBeenCalled();
   });
@@ -298,6 +310,7 @@ describe("queue consumer sync jobs (webhook + manual sync)", () => {
       { status: "failed", error: expect.stringContaining("diverged") },
       expect.anything(),
     );
+    expect(reconcilePromotedChanges).not.toHaveBeenCalled();
     expect(msg.ack).toHaveBeenCalled();
     expect(msg.retry).not.toHaveBeenCalled();
   });

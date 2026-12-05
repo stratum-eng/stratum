@@ -4,6 +4,7 @@
  */
 
 import { parseIssueImportMessage, processIssueImportMessage } from "../github/issue-import";
+import { reconcilePromotedChanges } from "../github/pr-reconcile";
 import { syncOrImportProject } from "../services/project-sync";
 import { isTargetDeleting } from "../storage/deletion";
 import {
@@ -826,6 +827,10 @@ async function processSyncJob(
       },
       logger,
     );
+
+    // Promoted changes whose pull requests closed while their webhooks were
+    // being dropped, or lost since (Stratum issue #20). Never fails the sync.
+    await reconcilePromotedChanges(env, logger, updatedProject);
 
     // Write repo snapshot to KV so page loads skip git clones going forward
     await writeSnapshotFromRepo(

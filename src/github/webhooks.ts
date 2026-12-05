@@ -28,6 +28,7 @@ import { type Logger, createLogger } from "../utils/logger";
 import { DEFAULT_CLONE_DEPTH } from "../utils/validation";
 import { invalidateInstallationCache } from "./app-auth";
 import { handleMirrorPullRequest } from "./mirror-pulls";
+import { applyPullRequestClosed, changeProjectScope } from "./pr-reconcile";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -237,6 +238,8 @@ export async function handlePullRequest(
       body: string;
       state: string;
       merged?: boolean;
+      /** When it merged, by GitHub's clock. */
+      merged_at?: unknown;
       draft?: boolean;
       html_url: string;
       head: { ref: string; sha: string; repo?: { full_name?: unknown } | null };
@@ -310,7 +313,12 @@ export async function handlePullRequest(
   }
 
   if (action === "opened" || action === "synchronize") {
-    const existing = await getChangeByGitHubBranch(env.DB, logger, project.id, pr.head.ref);
+    const existing = await getChangeByGitHubBranch(
+      env.DB,
+      logger,
+      changeProjectScope(project),
+      pr.head.ref,
+    );
 
     if (existing) {
       // Idempotent update of head SHA. Link-only: re-writing the status read
@@ -372,7 +380,12 @@ export async function handlePullRequest(
   // Only the flag moves: the change page uses it to decide whether to offer
   // "Mark ready for review".
   if (action === "ready_for_review" || action === "converted_to_draft") {
-    const existing = await getChangeByGitHubBranch(env.DB, logger, project.id, pr.head.ref);
+    const existing = await getChangeByGitHubBranch(
+      env.DB,
+      logger,
+      changeProjectScope(project),
+      pr.head.ref,
+    );
     if (!existing) return;
     await recordGithubPrLink(env.DB, logger, existing.id, {
       githubPrDraft: action === "converted_to_draft",
@@ -382,20 +395,25 @@ export async function handlePullRequest(
   }
 
   if (action === "closed") {
-    const existing = await getChangeByGitHubBranch(env.DB, logger, project.id, pr.head.ref);
+    const existing = await getChangeByGitHubBranch(
+      env.DB,
+      logger,
+      changeProjectScope(project),
+      pr.head.ref,
+    );
     if (!existing) {
       logger.debug("No Change found for closed PR branch", { branch: pr.head.ref });
       return;
     }
 
-    const newStatus = pr.merged ? "merged" : "rejected";
-    await updateChangeStatus(env.DB, logger, existing.id, newStatus, {
-      githubPrState: "closed",
-      ...(pr.merged ? { mergedAt: new Date().toISOString() } : {}),
+    const mergedAt = pr.merged_at;
+    const written = await applyPullRequestClosed(env.DB, logger, existing, {
+      merged: pr.merged === true,
+      ...(typeof mergedAt === "string" ? { mergedAt } : {}),
     });
     logger.info("Updated Change status from PR close", {
       changeId: existing.id,
-      newStatus,
+      newStatus: written,
       merged: pr.merged,
     });
     return;
@@ -480,7 +498,12 @@ export async function handlePullRequestReview(
     );
     return;
   }
-  const existing = await getChangeByGitHubBranch(env.DB, logger, project.id, headRef);
+  const existing = await getChangeByGitHubBranch(
+    env.DB,
+    logger,
+    changeProjectScope(project),
+    headRef,
+  );
   if (!existing) {
     logger.debug("No Change found for reviewed PR branch", { branch: headRef });
     return;
