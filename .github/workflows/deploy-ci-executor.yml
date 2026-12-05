@@ -1,0 +1,126 @@
+name: Deploy CI Executor
+
+# Deploys the first-party CI executor (ci-executor/, ADR 012) for one Stratum
+# environment and connects the two with a fresh shared secret (forge #10).
+# Nothing else deploys it: ci.yml deploys only the main Worker.
+#
+# Run it by hand, once per environment, BEFORE the change that adds Stratum's
+# CI_EXECUTOR service binding merges: Wrangler refuses a binding to a Worker
+# that does not exist. Running it again later redeploys the executor and
+# ROTATES the secret; checks in flight at that moment end `errored` and need a
+# re-run (docs/user-guide/ci.md, "Rotating the secret").
+#
+# The secret is generated inside this job, masked, and piped straight into
+# `wrangler secret put` on both Workers. It is never printed, written to a
+# file, or stored anywhere but those two Workers.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Which Stratum instance the executor serves"
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy executor (${{ inputs.environment }})
+    runs-on: ubuntu-latest
+    if: github.repository == 'stratum-eng/stratum' && github.ref == 'refs/heads/main'
+    # The same environments, and so the same protection rules and credentials,
+    # as the main Worker's deploys in ci.yml.
+    environment:
+      name: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-ci-executor-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      STRATUM_ENV: ${{ inputs.environment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            package-lock.json
+            ci-executor/package-lock.json
+
+      # The executor pins its own Wrangler (the Containers scheduling policy it
+      # uses is in beta); the root install is only for `secret put` on Stratum.
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix ci-executor
+
+      - name: Resolve names for this environment
+        id: names
+        run: |
+          if [ "$STRATUM_ENV" = "production" ]; then
+            echo "bucket=stratum-ci-logs" >> "$GITHUB_OUTPUT"
+          else
+            echo "bucket=stratum-ci-logs-staging" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Fail before changing anything if the token cannot do what follows.
+      # A deploy that half-succeeds (executor up, secret unset) is worse than
+      # one that never starts.
+      - name: Preflight - token can reach R2 and Containers
+        working-directory: ci-executor
+        run: |
+          npx wrangler r2 bucket list > /dev/null \
+            || { echo "::error::The Cloudflare token cannot list R2 buckets. Add 'Workers R2 Storage: Edit' to it."; exit 1; }
+          npx wrangler containers list > /dev/null \
+            || { echo "::error::The Cloudflare token cannot reach Containers. Add 'Containers: Edit' to it."; exit 1; }
+          docker info > /dev/null
+
+      - name: Create the log bucket if missing
+        working-directory: ci-executor
+        env:
+          BUCKET: ${{ steps.names.outputs.bucket }}
+        run: |
+          if npx wrangler r2 bucket info "$BUCKET" > /dev/null 2>&1; then
+            echo "Bucket $BUCKET exists."
+          else
+            npx wrangler r2 bucket create "$BUCKET"
+          fi
+
+      - name: Deploy the executor
+        working-directory: ci-executor
+        run: npx wrangler deploy --env "$STRATUM_ENV"
+
+      - name: Generate the shared secret and set it on both Workers
+        run: |
+          set -euo pipefail
+          SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::$SECRET"
+          # Executor first: until Stratum has the same value, Stratum signs
+          # with the old one (or none) and nothing is dispatched successfully,
+          # which is the state before this run anyway.
+          printf '%s' "$SECRET" | (cd ci-executor && npx wrangler secret put CI_EXECUTOR_SECRET --env "$STRATUM_ENV")
+          printf '%s' "$SECRET" | npx wrangler secret put CI_EXECUTOR_SECRET --env="$STRATUM_ENV"
+          unset SECRET
+
+      - name: Check both Workers hold the secret
+        run: |
+          set -euo pipefail
+          (cd ci-executor && npx wrangler secret list --env "$STRATUM_ENV") | grep -q 'CI_EXECUTOR_SECRET'
+          npx wrangler secret list --env="$STRATUM_ENV" | grep -q 'CI_EXECUTOR_SECRET'
+          (cd ci-executor && npx wrangler deployments list --env "$STRATUM_ENV" | tail -n 12)
+          {
+            echo "### CI executor deployed for \`$STRATUM_ENV\`"
+            echo ""
+            echo "The executor and Stratum's \`$STRATUM_ENV\` Worker both hold a new \`CI_EXECUTOR_SECRET\`."
+            echo "Next: merge the change that binds \`CI_EXECUTOR\` in Stratum's \`[env.$STRATUM_ENV]\`, if it has not merged."
+          } >> "$GITHUB_STEP_SUMMARY"
