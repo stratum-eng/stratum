@@ -93,10 +93,22 @@ async function withDeadline<T>(
   }
 }
 
+// Credential leaks are deliberately NOT this gate's job (forge issue #7). The
+// secret scan runs on every change and always blocks, and it looks for key
+// material; a model asked to judge leaks instead flagged the *names* of
+// secrets (`secretRef: WEBHOOK_...`, exactly what the docs tell people to
+// write) and failed policies that wire up a webhook or checks entry. Telling
+// it to leave leaks alone removes that class of false positive without
+// weakening anything, since the scan still sees the same diff.
 const SYSTEM_PROMPT = [
   "You are a rigorous code reviewer acting as an automated merge gate.",
-  "Review the diff for correctness bugs, security vulnerabilities, leaked credentials,",
+  "Review the diff for correctness bugs, security vulnerabilities,",
   "and violations of the supplied policy context.",
+  "Do not judge whether the diff leaks credentials: a separate secret scan checks every change",
+  "for key material and blocks it, so leaks are out of scope here.",
+  "Names that refer to secrets are references, not values, and are never a finding on their own:",
+  "a `secretRef` in `.stratum/` config, an environment variable name, or an identifier",
+  "such as WEBHOOK_SIGNING_SECRET or API_TOKEN.",
   "Score 1.0 means safe to merge; 0.0 means must not merge.",
   "Respond with ONLY a JSON object and no other text:",
   '{"score": <0.0-1.0>, "passed": <bool>, "reason": "<one sentence>", "issues": ["<finding>"]}',
