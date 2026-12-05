@@ -428,6 +428,19 @@ const STATUSES_ALLOWED_FROM_EVALUATING: readonly Change["status"][] = [
 const NOT_TERMINAL = `status NOT IN (${TERMINAL_CHANGE_STATUSES.map((status) => `'${status}'`).join(", ")})`;
 
 /**
+ * The guard an inline re-evaluation's verdict is written under.
+ *
+ * `promoted` is re-evaluatable (Stratum issue #2), but a promotion that LANDS
+ * while an inline run is in flight must still win: the run started on the
+ * revision that was then published, and writing `accepted` over `promoted`
+ * would hide a pull request that exists. So the verdict may replace `promoted`
+ * only when the change was already promoted when the run began.
+ */
+function recordableUnder(fromPromoted: boolean): string {
+  return fromPromoted ? NOT_TERMINAL : `${NOT_TERMINAL} AND status != 'promoted'`;
+}
+
+/**
  * Build (without running) the `UPDATE changes` statement for a status/opts
  * transition. Shared by `updateChangeStatus` and the atomic
  * `recordReevaluation` batch below (#238, issue #5) so both paths update
@@ -439,11 +452,12 @@ function buildUpdateChangeStatusStatement(
   status: Change["status"],
   opts?: UpdateChangeStatusOpts,
   /**
-   * Refuse the write when the change is terminal. Only `recordReevaluation`
+   * Refuse the write unless the row matches this extra predicate (a terminal
+   * change, a promotion that landed meanwhile). Only `recordReevaluation`
    * sets it: its zero-row result is read there as "finalized", which
    * `updateChangeStatus` would misreport as an evaluation pending.
    */
-  unlessTerminal = false,
+  onlyWhere?: string,
 ): D1PreparedStatement {
   const assignments = ["status = ?"];
   const bindings: unknown[] = [status];
@@ -490,7 +504,7 @@ function buildUpdateChangeStatusStatement(
     opts?.allowFromEvaluating === true || STATUSES_ALLOWED_FROM_EVALUATING.includes(status)
       ? ""
       : " AND status != 'evaluating'";
-  const terminalGuard = unlessTerminal ? ` AND ${NOT_TERMINAL}` : "";
+  const terminalGuard = onlyWhere !== undefined ? ` AND ${onlyWhere}` : "";
   return db
     .prepare(`UPDATE changes SET ${assignments.join(", ")} WHERE id = ?${guard}${terminalGuard}`)
     .bind(...bindings);
@@ -621,6 +635,12 @@ export interface RecordReevaluationArgs {
   evalRuns: Array<{ evaluatorType: string; result: EvalResult }>;
   /** Drop stale 'approve' verdicts as part of the same write (#193). */
   dismissApprovals: boolean;
+  /**
+   * The change was `promoted` when this evaluation began, so its verdict may
+   * replace `promoted` (Stratum issue #2). False refuses the write if a
+   * promotion landed while the evaluation ran.
+   */
+  fromPromoted?: boolean;
   status: Change["status"];
   /** `allowFromEvaluating` is always set here; see `recordReevaluation`. */
   opts: Omit<UpdateChangeStatusOpts, "allowFromEvaluating">;
@@ -628,8 +648,9 @@ export interface RecordReevaluationArgs {
 
 export interface RecordReevaluationResult {
   /**
-   * False when nothing was written: the change was merged, rejected, promoted
-   * or reverted while it was being evaluated. Its status, its runs and its
+   * False when nothing was written: the change was merged, rejected or
+   * reverted while it was being evaluated, or promoted when it was not
+   * promoted before. Its status, its runs and its
    * approvals are then exactly as that decision left them.
    */
   applied: boolean;
@@ -660,12 +681,13 @@ export async function recordReevaluation(
   args: RecordReevaluationArgs,
 ): Promise<Result<RecordReevaluationResult, AppError>> {
   const { changeId } = args;
+  const recordable = recordableUnder(args.fromPromoted === true);
   try {
     const ranAt = new Date().toISOString();
     // The shape `recordEvalRuns` writes, so the merge gate reads it the same.
     const roundId = `${ranAt}#${newId("evr")}`;
     const insert = db.prepare(
-      `INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${NOT_TERMINAL})`,
+      `INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${recordable})`,
     );
     const runs: EvalRun[] = [];
     const statements: D1PreparedStatement[] = [];
@@ -704,7 +726,7 @@ export async function recordReevaluation(
       statements.push(
         db
           .prepare(
-            `DELETE FROM change_reviews WHERE change_id = ? AND verdict = 'approve' AND EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${NOT_TERMINAL}) RETURNING reviewer_id`,
+            `DELETE FROM change_reviews WHERE change_id = ? AND verdict = 'approve' AND EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${recordable}) RETURNING reviewer_id`,
           )
           .bind(changeId, changeId),
       );
@@ -721,7 +743,7 @@ export async function recordReevaluation(
         changeId,
         args.status,
         { ...args.opts, allowFromEvaluating: true },
-        true,
+        recordable,
       ),
     );
 

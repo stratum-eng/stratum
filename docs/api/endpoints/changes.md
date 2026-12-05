@@ -126,8 +126,7 @@ account of the change and no gate reads it. Returns `{ "change": … }`.
 ## Re-evaluate
 `POST /api/changes/{id}/evaluate`
 
-Users only. Merged, rejected, promoted and reverted changes cannot be
-re-evaluated. An
+Users only. Merged, rejected and reverted changes cannot be re-evaluated. An
 `external` change answers `409 EXTERNAL_NOT_IMPORTED`:
 [importing](#import-a-pull-request) it is what starts its evaluation.
 
@@ -138,10 +137,20 @@ never overwrite a newer revision's result. Re-evaluating a change that is stuck
 in `evaluating` is allowed, and is the manual way to recover it. Without the
 queue the evaluation runs inline and answers `200` with the verdict.
 
+A **promoted** change can be re-evaluated: this is how follow-up commits to its
+pull request pass the gates. Push them to the change's workspace and evaluate it.
+The change moves to `accepted` or `needs_changes` like any other; an accepted one
+is [promoted](#promote-to-a-github-pull-request) again, which pushes the new
+revision to the same pull request. Until then the pull request keeps the revision
+it had. The new verdict is posted to it as a comment, but no commit status is set
+on its head, which is a different revision; promoting posts the status for the
+revision it publishes.
+
 An inline evaluation records its results, its verdict and any approval
-dismissal together, or not at all. If the change was merged, rejected,
-promoted or reverted while it ran, none of them is recorded, the change keeps that
-decision, and the answer is `409 CHANGE_FINALIZED` with the change's `status`.
+dismissal together, or not at all. If the change was merged, rejected or
+reverted while it ran, or promoted when it had not been promoted before, none of
+them is recorded, the change keeps that decision, and the answer is
+`409 CHANGE_FINALIZED` with the change's `status`.
 The evaluation's cost is still recorded, since it was spent. A change deleted
 while it ran answers `404`.
 

@@ -19,11 +19,21 @@ import { type Result, err, ok } from "../utils/result";
 import type { UpdateChangeStatusOpts } from "./changes";
 import type { EvalRun } from "./eval-runs";
 
-/** Statuses a change can no longer be (re-)evaluated from. */
+/**
+ * Statuses a change can no longer be (re-)evaluated from.
+ *
+ * `promoted` is not one of them (Stratum issue #2). A promoted change is still
+ * open work: its pull request takes review, and a fix for that review has to
+ * pass the gates before it is published, which needs a re-evaluation of the
+ * workspace's new tip. The verdict moves the change to `accepted` or
+ * `needs_changes`; an accepted one is promoted again, onto the same pull
+ * request. While the run is pending the change is `evaluating`, and a
+ * promotion is held back (EVALUATION_PENDING), so nothing unevaluated reaches
+ * the pull request.
+ */
 export const TERMINAL_CHANGE_STATUSES: readonly Change["status"][] = [
   "merged",
   "rejected",
-  "promoted",
   "reverted",
 ];
 

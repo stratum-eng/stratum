@@ -2264,6 +2264,10 @@ app.post("/changes/:id/evaluate", async (c) => {
     changeId: id,
     evalRuns,
     dismissApprovals: tipChanged || baseChanged,
+    // A promoted change is re-evaluated for its follow-up commits (Stratum
+    // issue #2), so its verdict replaces `promoted`. A promotion that lands
+    // while this runs on a change that was not promoted still wins.
+    fromPromoted: change.status === "promoted",
     status: newStatus,
     opts: statusOpts,
   });

@@ -403,6 +403,38 @@ describe("ChangeDetailPage: what the change is", () => {
     });
   });
 
+  describe("follow-up commits to a promoted change (issue #2)", () => {
+    const withPr = {
+      ...baseChange,
+      githubPrUrl: "https://github.com/acme/api/pull/42",
+      githubPrNumber: 42,
+      githubPrState: "open",
+    };
+    const evaluateAction = "/api/changes/chg_test123/evaluate";
+    const promoteAction = 'action="/api/changes/chg_test123/github-pr"';
+
+    it("offers re-evaluation on a promoted change", () => {
+      const html = page({ change: { ...withPr, status: "promoted" }, canReview: true });
+      expect(html).toContain(evaluateAction);
+      expect(html).not.toContain(promoteAction);
+    });
+
+    it("offers to push an accepted follow-up to the same pull request", () => {
+      const html = page({ change: { ...withPr, status: "accepted" }, canReview: true });
+      expect(html).toContain(promoteAction);
+      expect(html).toContain("Push to the pull request");
+      expect(html).toContain("Open GitHub PR");
+    });
+
+    it("offers neither to someone who cannot write to the project", () => {
+      for (const status of ["promoted", "accepted"]) {
+        const html = page({ change: { ...withPr, status }, canReview: false });
+        expect(html).not.toContain(evaluateAction);
+        expect(html).not.toContain(promoteAction);
+      }
+    });
+  });
+
   it("offers one merge button, and only to someone who can merge", () => {
     expect(page({ canReview: false })).not.toContain("/merge");
     expect(page({ canReview: true }).split("/merge").length - 1).toBe(1);

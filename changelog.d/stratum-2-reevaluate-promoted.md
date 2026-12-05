@@ -1,0 +1,8 @@
+### Changed
+- **A promoted change can be re-evaluated, so follow-up commits pass the gates before they reach
+  its pull request.** Push the fix to the change's workspace, evaluate it again, and promote it
+  again once it is accepted: the new revision goes to the same pull request. Before, a promoted
+  change refused re-evaluation, and a fix could reach GitHub only by being pushed to the pull
+  request's branch directly, past the gates. A verdict on commits the pull request does not carry
+  yet updates its evaluation comment but sets no commit status on the pull request's head. An
+  inline evaluation still does not overwrite a promotion that lands while it runs.

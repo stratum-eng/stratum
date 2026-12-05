@@ -484,25 +484,47 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           )}
           <div class="action-row">
             {hasGithubPr ? (
-              // One button, for the next thing to do with the pull request:
-              // take it out of draft while it is one, and open it after that.
-              // The sentence above links to it either way.
-              canMarkReady ? (
-                <form method="post" action={`/api/changes/${change.id}/github-pr/ready`}>
-                  <button type="submit" class="btn btn-primary">
-                    Mark ready for review
-                  </button>
-                </form>
-              ) : (
-                <a
-                  class="btn btn-primary"
-                  href={change.githubPrUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Open GitHub PR
-                </a>
-              )
+              <>
+                {/* Follow-up commits (Stratum issue #2): evaluate the
+                    workspace's new tip, then push the accepted revision to the
+                    same pull request. */}
+                {canReview && change.status === "accepted" && (
+                  <form method="post" action={`/api/changes/${change.id}/github-pr`}>
+                    <button type="submit" class="btn btn-primary">
+                      Push to the pull request
+                    </button>
+                  </form>
+                )}
+                {/* One button, for the next thing to do with the pull request:
+                    take it out of draft while it is one, and open it after
+                    that. The sentence above links to it either way. */}
+                {canMarkReady ? (
+                  <form method="post" action={`/api/changes/${change.id}/github-pr/ready`}>
+                    <button type="submit" class="btn btn-primary">
+                      Mark ready for review
+                    </button>
+                  </form>
+                ) : (
+                  <a
+                    class={change.status === "accepted" && canReview ? "btn" : "btn btn-primary"}
+                    href={change.githubPrUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open GitHub PR
+                  </a>
+                )}
+                {canReview &&
+                  (change.status === "promoted" ||
+                    change.status === "needs_changes" ||
+                    change.status === "open") && (
+                    <form method="post" action={`/api/changes/${change.id}/evaluate`}>
+                      <button type="submit" class="btn">
+                        Run evaluations again
+                      </button>
+                    </form>
+                  )}
+              </>
             ) : (
               <>
                 {canMerge && (

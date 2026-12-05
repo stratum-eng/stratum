@@ -405,6 +405,48 @@ describe("syncChangeStatusToGitHub", () => {
     );
   });
 
+  it("sets no status on the PR head for a revision the PR does not carry yet (issue #2)", async () => {
+    const client = makeClient();
+    // Promoted at headsha123, then re-evaluated on a follow-up commit.
+    const change: Change = {
+      ...baseChange,
+      status: "accepted",
+      promotedAt: "2026-01-02T00:00:00.000Z",
+      evaluatedSha: "followup789",
+    };
+
+    const result = await syncChangeStatusToGitHub(
+      {
+        change,
+        owner: "acme",
+        repo: "api",
+        githubToken: "tok",
+        evaluation: { score: 0.1, passed: false },
+      },
+      logger,
+    );
+
+    expect(result.success && result.data).toEqual({ skipped: "unpublished" });
+    expect(client.setStatus).not.toHaveBeenCalled();
+  });
+
+  it("sets the status on the PR head once the evaluated revision is the one published", async () => {
+    const client = makeClient();
+    const change: Change = {
+      ...baseChange,
+      status: "promoted",
+      promotedAt: "2026-01-02T00:00:00.000Z",
+      evaluatedSha: "headsha123",
+    };
+
+    await syncChangeStatusToGitHub(
+      { change, owner: "acme", repo: "api", githubToken: "tok", evaluation },
+      logger,
+    );
+
+    expect(client.setStatus).toHaveBeenCalledWith(expect.objectContaining({ sha: "headsha123" }));
+  });
+
   it("passes the target url through when given", async () => {
     const client = makeClient();
 

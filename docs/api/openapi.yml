@@ -3077,7 +3077,13 @@ paths:
       tags: [changes]
       summary: Re-run evaluation for a change
       description: |
-        Users only. Merged, rejected, or promoted changes cannot be re-evaluated.
+        Users only. Merged or rejected changes cannot be re-evaluated.
+        A `promoted` change can be: evaluate it after pushing follow-up
+        commits to its workspace. It moves to `accepted` or `needs_changes`
+        like any other change; promoting an accepted one again pushes the new
+        revision to the same pull request. A verdict on commits the pull
+        request does not carry yet is posted as a comment but sets no commit
+        status on the pull request's head.
         An `external` change is refused with `409` `EXTERNAL_NOT_IMPORTED`:
         importing it is what starts its evaluation.
 

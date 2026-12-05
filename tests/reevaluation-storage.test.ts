@@ -121,6 +121,51 @@ describe("recordReevaluation", () => {
     },
   );
 
+  it("replaces `promoted` when the change was promoted before it was evaluated (issue #2)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await settledChange(db);
+    const promoted = await updateChangeStatus(db, logger, change.id, "promoted", {
+      githubHeadSha: "sha-old",
+    });
+    expect(promoted.success).toBe(true);
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: true,
+      fromPromoted: true,
+    });
+
+    expect(result.success && result.data.applied).toBe(true);
+    expect(evalRunCount(raw, change.id)).toBe(2);
+    const read = await getChange(db, logger, change.id);
+    // The pull request link survives: promoting again re-pushes to it.
+    expect(read.success && read.data).toMatchObject({
+      status: "accepted",
+      evaluatedSha: "sha-new",
+      githubHeadSha: "sha-old",
+    });
+  });
+
+  it.each(["merged", "rejected", "reverted"] as const)(
+    "still writes nothing to a promoted change that was %s while it was evaluated",
+    async (finalStatus) => {
+      const { db, raw } = makeSqliteD1();
+      const change = await settledChange(db);
+      await updateChangeStatus(db, logger, change.id, finalStatus);
+
+      const result = await recordReevaluation(db, logger, {
+        changeId: change.id,
+        ...verdict,
+        dismissApprovals: true,
+        fromPromoted: true,
+      });
+
+      expect(result.success && result.data.applied).toBe(false);
+      expect(evalRunCount(raw, change.id)).toBe(0);
+    },
+  );
+
   it("replaces `evaluating`, with its rows and its verdict agreeing", async () => {
     // A change queued on an instance whose evaluation queue was since unbound:
     // re-evaluating inline is how it gets a verdict.

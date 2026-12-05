@@ -243,6 +243,29 @@ describe("run-keyed evaluation writes (#412)", () => {
     expect(begun.success && begun.data.started).toBe(false);
   });
 
+  it("begins a run on a promoted change, so follow-up commits can be evaluated (issue #2)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await queuedChange(db);
+    raw.prepare("UPDATE changes SET status = 'promoted' WHERE id = ?").run(change.id);
+
+    const begun = await beginEvaluationRun(db, logger, {
+      changeId: change.id,
+      runId: "erun_followup",
+    });
+    expect(begun.success && begun.data.started).toBe(true);
+
+    const finalized = await finalizeEvaluationRun(db, logger, {
+      changeId: change.id,
+      runId: "erun_followup",
+      ...passing,
+      dismissApprovals: false,
+    });
+    expect(finalized.success && finalized.data).toMatchObject({
+      applied: true,
+      status: "accepted",
+    });
+  });
+
   it("fails a run closed, but only the run the change still waits on", async () => {
     const { db } = makeSqliteD1();
     const change = await queuedChange(db);

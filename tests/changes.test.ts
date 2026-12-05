@@ -4899,7 +4899,40 @@ describe("POST /api/changes/:id/evaluate — stale approval dismissal (#193)", (
     expect(res.status).toBe(404);
   });
 
-  it.each(["merged", "rejected", "promoted", "reverted"] as const)(
+  it("re-evaluates a promoted change, letting its verdict replace `promoted` (issue #2)", async () => {
+    vi.mocked(getChange).mockResolvedValue({
+      success: true,
+      data: { ...evaluatedChange, status: "promoted", githubHeadSha: evaluatedChange.evaluatedSha },
+    });
+
+    const res = await app.fetch(
+      request("POST", "/api/changes/chg_abc123/evaluate", {}, USER_AUTH),
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    expect(recordReevaluation).toHaveBeenCalledWith(
+      env.DB,
+      expect.any(Object),
+      expect.objectContaining({ fromPromoted: true }),
+    );
+  });
+
+  it("does not let a change that was not promoted overwrite a promotion that lands meanwhile", async () => {
+    const res = await app.fetch(
+      request("POST", "/api/changes/chg_abc123/evaluate", {}, USER_AUTH),
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    expect(recordReevaluation).toHaveBeenCalledWith(
+      env.DB,
+      expect.any(Object),
+      expect.objectContaining({ fromPromoted: false }),
+    );
+  });
+
+  it.each(["merged", "rejected", "reverted"] as const)(
     "refuses a %s change before evaluating it",
     async (finalStatus) => {
       vi.mocked(getChange).mockResolvedValue({

@@ -239,17 +239,49 @@ export interface SyncChangeStatusOpts {
 }
 
 /**
+ * Whether the change's evaluated revision is one its pull request does not
+ * carry yet: a promoted change re-evaluated for follow-up commits (Stratum
+ * issue #2). Promotion publishes exactly `evaluatedSha` and records it as
+ * `githubHeadSha`, so once a change has been promoted the two differ only when
+ * the verdict is about commits that have not been published.
+ */
+export function evaluatedRevisionUnpublished(
+  change: Pick<Change, "promotedAt" | "githubHeadSha" | "evaluatedSha">,
+): boolean {
+  return (
+    change.promotedAt !== undefined &&
+    change.githubHeadSha !== undefined &&
+    change.evaluatedSha !== undefined &&
+    change.githubHeadSha !== change.evaluatedSha
+  );
+}
+
+/**
  * Sync the change's evaluation verdict to GitHub as a commit status
  * (context "stratum/evaluation") on the evaluated commit. Prefers the PR head
  * sha GitHub reported (`githubHeadSha`, kept current by the PR webhook) since a
  * status can only be set on a sha that exists in the GitHub repo; falls back to
  * the evaluated workspace sha for changes whose branch was mirrored verbatim.
+ *
+ * Sets nothing when the evaluated revision is not on the pull request yet: the
+ * PR head is a different revision, and a verdict on commits it does not carry
+ * must not mark it passed or failed. Promoting the change again publishes the
+ * revision and posts its verdict then.
  */
 export async function syncChangeStatusToGitHub(
   opts: SyncChangeStatusOpts,
   logger: Logger,
-): Promise<Result<{ sha: string }, AppError>> {
+): Promise<Result<{ sha?: string; skipped?: "unpublished" }, AppError>> {
   const { change, owner, repo, githubToken, evaluation, targetUrl } = opts;
+
+  if (evaluatedRevisionUnpublished(change)) {
+    logger.info("Evaluated revision is not on the pull request yet; no commit status set", {
+      changeId: change.id,
+      evaluatedSha: change.evaluatedSha,
+      githubHeadSha: change.githubHeadSha,
+    });
+    return ok({ skipped: "unpublished" });
+  }
 
   const sha = change.githubHeadSha ?? change.evaluatedSha;
   if (!sha) {
