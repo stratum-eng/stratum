@@ -115,4 +115,17 @@ describe("change diff cache", () => {
     for (const [k, v] of other.store) kv.store.set(k, v);
     expect(await claimChangeDiffRefresh(kv, "prj_1", "main", "ws1", logger)).toBe(false);
   });
+
+  it("claims as soon as another isolate's claim lapses", async () => {
+    // A failed KV claim must not leave a local one behind for a minute.
+    const kv = makeFakeKV();
+    const other = makeFakeKV();
+    await claimChangeDiffRefresh(other, "prj_1", "main", "ws1", logger);
+    for (const [k, v] of other.store) kv.store.set(k, v);
+    expect(await claimChangeDiffRefresh(kv, "prj_1", "main", "ws1", logger)).toBe(false);
+
+    for (const k of other.store.keys()) kv.store.delete(k);
+
+    expect(await claimChangeDiffRefresh(kv, "prj_1", "main", "ws1", logger)).toBe(true);
+  });
 });

@@ -4647,7 +4647,18 @@ export async function getDiffBetweenRepos(
  */
 let diffBuildTail: Promise<void> = Promise.resolve();
 
-/** Run `build` once every diff build queued before it in this isolate has finished. */
+/**
+ * The longest a build waits for the one ahead of it. A build takes seconds; a
+ * request cancelled mid-build can have its continuations dropped by the
+ * runtime, so its `finally` never runs and its slot is never released. Without
+ * a bound, every later diff build in the isolate would wait on it for good.
+ */
+export const DIFF_BUILD_WAIT_LIMIT_MS = 30_000;
+
+/**
+ * Run `build` once the diff build queued before it in this isolate has
+ * finished, or after {@link DIFF_BUILD_WAIT_LIMIT_MS}, whichever comes first.
+ */
 export async function withDiffBuildSlot<T>(logger: Logger, build: () => Promise<T>): Promise<T> {
   const before = diffBuildTail;
   let release = () => {};
@@ -4655,9 +4666,20 @@ export async function withDiffBuildSlot<T>(logger: Logger, build: () => Promise<
     release = resolve;
   });
   const queuedAt = Date.now();
-  await before;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const gaveUp = await Promise.race([
+    before.then(() => false),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), DIFF_BUILD_WAIT_LIMIT_MS);
+    }),
+  ]);
+  if (timer !== undefined) clearTimeout(timer);
   const waitedMs = Date.now() - queuedAt;
-  if (waitedMs > 0) logger.debug("Diff build waited for another in this isolate", { waitedMs });
+  if (gaveUp) {
+    logger.warn("Diff build stopped waiting for one that never released its slot", { waitedMs });
+  } else if (waitedMs > 0) {
+    logger.debug("Diff build waited for another in this isolate", { waitedMs });
+  }
   try {
     return await build();
   } finally {

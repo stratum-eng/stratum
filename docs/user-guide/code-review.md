@@ -23,12 +23,15 @@ what is this change, and what did the gates look at.
   the project. If the project has moved on since, the page says how many commits
   the workspace is behind and which commit the diff starts from; those newer
   commits are not part of the change. The diff is saved when the change is
-  evaluated, so the page usually opens without recomputing it; a diff too large
-  to save, or saved more than a week ago, is computed on the next view. Right
-  after the project moves on, the page shows the saved diff, says it may be out
-  of date, and brings it up to date in the background; reload in a minute for
-  the current one. If Stratum cannot read the project's branch to check, the
-  page says the diff may be out of date. While the change is being evaluated, the page shows its last saved diff, or
+  evaluated, so the page usually opens without recomputing it. A saved diff
+  expires after a week and is computed again on the next view; a diff over
+  5 MiB is never saved, so it is computed on every view. Right after the project
+  moves on, the page shows the saved diff and says it may be out of date. When
+  that view starts bringing it up to date in the background, the page says so,
+  and a reload a minute later shows the current one; while the change is being
+  evaluated no refresh starts, since the evaluation saves the current diff
+  itself. If Stratum cannot read the project's branch to check, the page says
+  the diff may be out of date. While the change is being evaluated, the page shows its last saved diff, or
   says the diff appears once the evaluation finishes.
 - **Evaluator evidence** shows the latest evaluation: when it ran, which
   revision it judged, and each evaluator's verdict and findings. Earlier

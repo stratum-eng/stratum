@@ -209,14 +209,18 @@ export async function claimChangeDiffRefresh(
   const key = refreshClaimKey(projectId, branch, workspaceOid);
   if (!claimLocally(kv, key)) return false;
   try {
-    if ((await kv.get(key)) !== null) return false;
-    await kv.put(key, "1", { expirationTtl: REFRESH_CLAIM_TTL_SECONDS });
-    return true;
+    if ((await kv.get(key)) === null) {
+      await kv.put(key, "1", { expirationTtl: REFRESH_CLAIM_TTL_SECONDS });
+      return true;
+    }
   } catch (error) {
     logger.warn("KV error claiming change diff refresh", {
       workspaceOid,
       error: error instanceof Error ? error.message : String(error),
     });
-    return false;
   }
+  // Not claimed: give the local claim back, so this isolate can claim as soon
+  // as the shared claim lapses (or KV recovers) rather than a minute later.
+  localClaims.get(kv)?.delete(key);
+  return false;
 }
