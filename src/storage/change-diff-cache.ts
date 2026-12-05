@@ -177,7 +177,8 @@ export async function writeChangeDiffCache(
  */
 const localClaims = new WeakMap<KVNamespace, Map<string, number>>();
 
-function claimLocally(kv: KVNamespace, key: string): boolean {
+/** Claims `key` in this isolate: the expiry it installed, or null when held. */
+function claimLocally(kv: KVNamespace, key: string): number | null {
   const now = Date.now();
   let claims = localClaims.get(kv);
   if (!claims) {
@@ -185,10 +186,11 @@ function claimLocally(kv: KVNamespace, key: string): boolean {
     localClaims.set(kv, claims);
   }
   const expiresAt = claims.get(key);
-  if (expiresAt !== undefined && expiresAt > now) return false;
+  if (expiresAt !== undefined && expiresAt > now) return null;
   for (const [claimed, expiry] of claims) if (expiry <= now) claims.delete(claimed);
-  claims.set(key, now + REFRESH_CLAIM_TTL_SECONDS * 1000);
-  return true;
+  const installed = now + REFRESH_CLAIM_TTL_SECONDS * 1000;
+  claims.set(key, installed);
+  return installed;
 }
 
 /**
@@ -207,7 +209,8 @@ export async function claimChangeDiffRefresh(
   logger: Logger,
 ): Promise<boolean> {
   const key = refreshClaimKey(projectId, branch, workspaceOid);
-  if (!claimLocally(kv, key)) return false;
+  const installed = claimLocally(kv, key);
+  if (installed === null) return false;
   try {
     if ((await kv.get(key)) === null) {
       await kv.put(key, "1", { expirationTtl: REFRESH_CLAIM_TTL_SECONDS });
@@ -220,7 +223,10 @@ export async function claimChangeDiffRefresh(
     });
   }
   // Not claimed: give the local claim back, so this isolate can claim as soon
-  // as the shared claim lapses (or KV recovers) rather than a minute later.
-  localClaims.get(kv)?.delete(key);
+  // as the shared claim lapses (or KV recovers) rather than a minute later. Only
+  // if it is still this attempt's: a slow KV call can outlive it, and a later
+  // attempt's claim must stand.
+  const claims = localClaims.get(kv);
+  if (claims?.get(key) === installed) claims.delete(key);
   return false;
 }

@@ -116,6 +116,37 @@ describe("change diff cache", () => {
     expect(await claimChangeDiffRefresh(kv, "prj_1", "main", "ws1", logger)).toBe(false);
   });
 
+  it("leaves a newer claim alone when a slow failed attempt gives its own back", async () => {
+    // A KV call can outlive the 60-second local claim; a later attempt then
+    // claims, and the slow one's cleanup must not remove that claim.
+    vi.useFakeTimers();
+    try {
+      let failFirst: (error: Error) => void = () => {};
+      const kv = makeFakeKV();
+      let calls = 0;
+      kv.get = vi.fn(async () => {
+        calls++;
+        if (calls === 1) {
+          return new Promise<null>((_resolve, reject) => {
+            failFirst = reject;
+          });
+        }
+        return null;
+      }) as unknown as typeof kv.get;
+      kv.put = vi.fn(async () => {}) as unknown as typeof kv.put;
+
+      const slow = claimChangeDiffRefresh(kv, "prj_1", "main", "ws-slow", logger);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(await claimChangeDiffRefresh(kv, "prj_1", "main", "ws-slow", logger)).toBe(true);
+      failFirst(new Error("kv timed out"));
+      expect(await slow).toBe(false);
+
+      expect(await claimChangeDiffRefresh(kv, "prj_1", "main", "ws-slow", logger)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("claims as soon as another isolate's claim lapses", async () => {
     // A failed KV claim must not leave a local one behind for a minute.
     const kv = makeFakeKV();

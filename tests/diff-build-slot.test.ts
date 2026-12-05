@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DIFF_BUILD_WAIT_LIMIT_MS, withDiffBuildSlot } from "../src/storage/git-ops";
+import { DIFF_BUILD_ABANDONED_AFTER_MS, withDiffBuildSlot } from "../src/storage/git-ops";
 import type { Logger } from "../src/utils/logger";
 
 const logger: Logger = {
@@ -50,24 +50,52 @@ describe("withDiffBuildSlot", () => {
     expect(await next).toBe("ran");
   });
 
-  it("stops waiting for a build that never releases its slot", async () => {
+  it("keeps a backlog of healthy builds one at a time, however long the queue", async () => {
+    // Each build runs well under the abandonment limit, but the queue as a
+    // whole lasts longer: a timer counted from queueing would overlap them.
+    vi.useFakeTimers();
+    try {
+      let running = 0;
+      let most = 0;
+      const step = Math.floor(DIFF_BUILD_ABANDONED_AFTER_MS * 0.6);
+      const builds = [1, 2, 3, 4].map((n) =>
+        withDiffBuildSlot(logger, async () => {
+          running++;
+          most = Math.max(most, running);
+          await new Promise((resolve) => setTimeout(resolve, step));
+          running--;
+          return n;
+        }),
+      );
+
+      await vi.advanceTimersByTimeAsync(step * 4 + 10);
+
+      expect(await Promise.all(builds)).toEqual([1, 2, 3, 4]);
+      expect(most).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes over a slot whose holder never releases it, counted from when it started", async () => {
     // A request cancelled mid-build can have its continuations dropped, so its
     // slot is never released; later builds must not wait on it for good.
     vi.useFakeTimers();
     try {
       void withDiffBuildSlot(logger, () => new Promise<never>(() => {}));
+      await vi.advanceTimersByTimeAsync(DIFF_BUILD_ABANDONED_AFTER_MS / 2);
       let ran = false;
       const next = withDiffBuildSlot(logger, async () => {
         ran = true;
         return "ran";
       });
 
-      await vi.advanceTimersByTimeAsync(DIFF_BUILD_WAIT_LIMIT_MS - 1);
+      await vi.advanceTimersByTimeAsync(DIFF_BUILD_ABANDONED_AFTER_MS / 2 - 1);
       expect(ran).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(await next).toBe("ran");
 
-      // The queue moves on from there: the build after it waits only on it.
+      // The queue moves on from there.
       expect(await withDiffBuildSlot(logger, async () => "after")).toBe("after");
     } finally {
       vi.useRealTimers();

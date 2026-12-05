@@ -4639,51 +4639,78 @@ export async function getDiffBetweenRepos(
 }
 
 /**
- * The tail of this isolate's queue of diff builds. A build holds two clones in
+ * The diff build running in this isolate, if any. A build holds two clones in
  * memory, about 45 MB live for a large change, and an isolate has 128 MB: two
  * at once (a change page view and that change's evaluation, say) got the
  * isolate killed outright ("Worker exceeded resource limits"), which no code
- * can catch. So builds in one isolate run one after another.
+ * can catch. So builds in one isolate run one at a time.
  */
-let diffBuildTail: Promise<void> = Promise.resolve();
+let diffBuildHolder: { token: object; since: number } | null = null;
+
+/** Wakes every build waiting for the slot; each checks again whether it is free. */
+const diffBuildWaiters = new Set<() => void>();
 
 /**
- * The longest a build waits for the one ahead of it. A build takes seconds; a
- * request cancelled mid-build can have its continuations dropped by the
- * runtime, so its `finally` never runs and its slot is never released. Without
- * a bound, every later diff build in the isolate would wait on it for good.
+ * How long a build may hold the slot before a waiting build treats it as
+ * abandoned and starts anyway. A build takes seconds. A request cancelled
+ * mid-build can have its continuations dropped by the runtime, so its
+ * `finally` never runs and it never releases the slot; without this, every
+ * later diff build in the isolate would wait on it for good. Measured from when
+ * the holder started building, never from when a waiter queued, so a backlog
+ * of healthy builds stays one at a time.
  */
-export const DIFF_BUILD_WAIT_LIMIT_MS = 30_000;
+export const DIFF_BUILD_ABANDONED_AFTER_MS = 60_000;
+
+async function acquireDiffBuildSlot(logger: Logger): Promise<object> {
+  const queuedAt = Date.now();
+  for (;;) {
+    const now = Date.now();
+    const holder = diffBuildHolder;
+    if (holder === null || now - holder.since >= DIFF_BUILD_ABANDONED_AFTER_MS) {
+      if (holder !== null) {
+        logger.warn("Diff build took over a slot its holder never released", {
+          heldMs: now - holder.since,
+        });
+      } else if (now > queuedAt) {
+        logger.debug("Diff build waited for another in this isolate", {
+          waitedMs: now - queuedAt,
+        });
+      }
+      const token = {};
+      diffBuildHolder = { token, since: now };
+      return token;
+    }
+    // Woken by a release, or by this waiter's own timer when the holder would
+    // count as abandoned: never by anything only a cancelled request could run.
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        diffBuildWaiters.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, holder.since + DIFF_BUILD_ABANDONED_AFTER_MS - now);
+      diffBuildWaiters.add(wake);
+    });
+  }
+}
+
+function releaseDiffBuildSlot(token: object): void {
+  // A holder that was taken over no longer owns the slot: leave it to the new one.
+  if (diffBuildHolder?.token !== token) return;
+  diffBuildHolder = null;
+  for (const wake of [...diffBuildWaiters]) wake();
+}
 
 /**
- * Run `build` once the diff build queued before it in this isolate has
- * finished, or after {@link DIFF_BUILD_WAIT_LIMIT_MS}, whichever comes first.
+ * Run `build` once no other diff build is running in this isolate, or once the
+ * one running has held the slot for {@link DIFF_BUILD_ABANDONED_AFTER_MS}.
  */
 export async function withDiffBuildSlot<T>(logger: Logger, build: () => Promise<T>): Promise<T> {
-  const before = diffBuildTail;
-  let release = () => {};
-  diffBuildTail = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const queuedAt = Date.now();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const gaveUp = await Promise.race([
-    before.then(() => false),
-    new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(true), DIFF_BUILD_WAIT_LIMIT_MS);
-    }),
-  ]);
-  if (timer !== undefined) clearTimeout(timer);
-  const waitedMs = Date.now() - queuedAt;
-  if (gaveUp) {
-    logger.warn("Diff build stopped waiting for one that never released its slot", { waitedMs });
-  } else if (waitedMs > 0) {
-    logger.debug("Diff build waited for another in this isolate", { waitedMs });
-  }
+  const token = await acquireDiffBuildSlot(logger);
   try {
     return await build();
   } finally {
-    release();
+    releaseDiffBuildSlot(token);
   }
 }
 
