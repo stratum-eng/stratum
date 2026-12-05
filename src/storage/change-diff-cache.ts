@@ -140,10 +140,21 @@ export async function writeChangeDiffCache(
   entry: ChangeDiffEntry,
   logger: Logger,
 ): Promise<boolean> {
-  const stored: StoredEntry = { v: CACHE_VERSION, ...entry };
-  const body = JSON.stringify(stored);
-  const bytes = new TextEncoder().encode(body).byteLength;
-  if (bytes > CHANGE_DIFF_CACHE_MAX_BYTES) {
+  // A string's UTF-8 form is never shorter than its length, so a diff longer
+  // than the cap is rejected before any copy of it is made: the cap exists for
+  // the diffs too large to hold twice.
+  const body =
+    entry.diff.length > CHANGE_DIFF_CACHE_MAX_BYTES
+      ? null
+      : JSON.stringify({ v: CACHE_VERSION, ...entry } satisfies StoredEntry);
+  // Encoding is only needed near the cap: three bytes per UTF-16 unit at most.
+  const bytes =
+    body === null
+      ? entry.diff.length
+      : body.length * 3 <= CHANGE_DIFF_CACHE_MAX_BYTES
+        ? body.length
+        : new TextEncoder().encode(body).byteLength;
+  if (body === null || bytes > CHANGE_DIFF_CACHE_MAX_BYTES) {
     logger.warn("Change diff too large to cache", { workspaceOid: entry.workspaceOid, bytes });
     try {
       await kv.delete(entryKey(projectId, branch, entry.workspaceOid));

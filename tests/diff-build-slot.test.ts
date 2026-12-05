@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { DIFF_BUILD_ABANDONED_AFTER_MS, withDiffBuildSlot } from "../src/storage/git-ops";
+import {
+  DIFF_BUILD_ABANDONED_AFTER_MS,
+  DIFF_BUILD_WAIT_LIMIT_MS,
+  withDiffBuildSlot,
+} from "../src/storage/git-ops";
 import type { Logger } from "../src/utils/logger";
 
 const logger: Logger = {
@@ -14,6 +18,11 @@ const logger: Logger = {
 
 // Two diff builds at once (two in-memory clones each) exceeded an isolate's
 // memory, which kills it outright. They run one after another instead.
+/** The slot with a recognisable answer for "gave up waiting". */
+function slot<T>(build: () => Promise<T>): Promise<T | "busy"> {
+  return withDiffBuildSlot<T | "busy">(logger, build, () => "busy");
+}
+
 describe("withDiffBuildSlot", () => {
   it("runs builds in one isolate one at a time, in the order they asked", async () => {
     const events: string[] = [];
@@ -22,13 +31,13 @@ describe("withDiffBuildSlot", () => {
       releaseFirst = resolve;
     });
 
-    const first = withDiffBuildSlot(logger, async () => {
+    const first = slot(async () => {
       events.push("first:start");
       await firstHeld;
       events.push("first:end");
       return 1;
     });
-    const second = withDiffBuildSlot(logger, async () => {
+    const second = slot(async () => {
       events.push("second:start");
       return 2;
     });
@@ -41,25 +50,23 @@ describe("withDiffBuildSlot", () => {
   });
 
   it("lets the next build run after one throws", async () => {
-    const failed = withDiffBuildSlot(logger, async () => {
+    const failed = slot(async () => {
       throw new Error("clone failed");
     });
-    const next = withDiffBuildSlot(logger, async () => "ran");
+    const next = slot(async () => "ran");
 
     await expect(failed).rejects.toThrow("clone failed");
     expect(await next).toBe("ran");
   });
 
   it("keeps a backlog of healthy builds one at a time, however long the queue", async () => {
-    // Each build runs well under the abandonment limit, but the queue as a
-    // whole lasts longer: a timer counted from queueing would overlap them.
     vi.useFakeTimers();
     try {
       let running = 0;
       let most = 0;
-      const step = Math.floor(DIFF_BUILD_ABANDONED_AFTER_MS * 0.6);
+      const step = 20_000;
       const builds = [1, 2, 3, 4].map((n) =>
-        withDiffBuildSlot(logger, async () => {
+        slot(async () => {
           running++;
           most = Math.max(most, running);
           await new Promise((resolve) => setTimeout(resolve, step));
@@ -77,26 +84,55 @@ describe("withDiffBuildSlot", () => {
     }
   });
 
-  it("takes over a slot whose holder never releases it, counted from when it started", async () => {
-    // A request cancelled mid-build can have its continuations dropped, so its
-    // slot is never released; later builds must not wait on it for good.
+  it("fails a waiting build rather than run it beside one still building", async () => {
+    // How long a live build runs is not tightly bounded, so no timer can prove
+    // the holder has stopped: a build that runs long makes the waiter give up.
     vi.useFakeTimers();
     try {
-      void withDiffBuildSlot(logger, () => new Promise<never>(() => {}));
-      await vi.advanceTimersByTimeAsync(DIFF_BUILD_ABANDONED_AFTER_MS / 2);
+      let releaseLong: () => void = () => {};
+      const long = slot(
+        () =>
+          new Promise<string>((resolve) => {
+            releaseLong = () => resolve("long");
+          }),
+      );
       let ran = false;
-      const next = withDiffBuildSlot(logger, async () => {
+      const waiting = slot(async () => {
         ran = true;
         return "ran";
       });
 
-      await vi.advanceTimersByTimeAsync(DIFF_BUILD_ABANDONED_AFTER_MS / 2 - 1);
+      await vi.advanceTimersByTimeAsync(DIFF_BUILD_WAIT_LIMIT_MS);
+
+      expect(await waiting).toBe("busy");
+      expect(ran).toBe(false);
+      releaseLong();
+      expect(await long).toBe("long");
+      expect(await slot(async () => "next")).toBe("next");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes over a slot whose holder is gone for good", async () => {
+    // A request cancelled mid-build can have its continuations dropped, so its
+    // slot is never released; past the longest any invocation can run, the
+    // holder cannot still be building.
+    vi.useFakeTimers();
+    try {
+      void slot(() => new Promise<never>(() => {}));
+      await vi.advanceTimersByTimeAsync(DIFF_BUILD_ABANDONED_AFTER_MS - 30_000);
+      let ran = false;
+      const next = slot(async () => {
+        ran = true;
+        return "ran";
+      });
+
+      await vi.advanceTimersByTimeAsync(30_000 - 1);
       expect(ran).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(await next).toBe("ran");
-
-      // The queue moves on from there.
-      expect(await withDiffBuildSlot(logger, async () => "after")).toBe("after");
+      expect(await slot(async () => "after")).toBe("after");
     } finally {
       vi.useRealTimers();
     }

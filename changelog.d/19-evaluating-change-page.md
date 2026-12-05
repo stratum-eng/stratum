@@ -5,4 +5,5 @@
   memory, which also left the evaluation `evaluating` until it was sent again into the same
   collision. A change being evaluated now shows its last saved diff, or says the diff is coming;
   diff builds in one Worker run one at a time; and the evaluation queue runs one evaluation at a
-  time.
+  time. A build that would wait more than 90 seconds for another fails instead of starting
+  alongside it: the page then shows no diff for that view, and an evaluation is retried.

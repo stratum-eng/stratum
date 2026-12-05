@@ -74,6 +74,27 @@ describe("change diff cache", () => {
     expect(kv.store.size).toBe(0);
   });
 
+  it("rejects a diff over the cap without serializing it", async () => {
+    const kv = makeFakeKV();
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      const huge = { ...ENTRY, diff: "x".repeat(CHANGE_DIFF_CACHE_MAX_BYTES + 1) };
+      expect(await writeChangeDiffCache(kv, "prj_1", "main", huge, logger)).toBe(false);
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
+  it("measures multi-byte text by its encoded size near the cap", async () => {
+    const kv = makeFakeKV();
+    // Under the cap in UTF-16 units, over it in UTF-8 bytes.
+    const wide = { ...ENTRY, diff: "é".repeat(Math.ceil(CHANGE_DIFF_CACHE_MAX_BYTES * 0.6)) };
+    expect(await writeChangeDiffCache(kv, "prj_1", "main", wide, logger)).toBe(false);
+    const fits = { ...ENTRY, diff: "é".repeat(Math.floor(CHANGE_DIFF_CACHE_MAX_BYTES * 0.4)) };
+    expect(await writeChangeDiffCache(kv, "prj_1", "main", fits, logger)).toBe(true);
+  });
+
   it("removes the tip's older entry when its replacement is over the cap", async () => {
     // A force-push can move the fork point and grow the diff past the cap; the
     // older entry would otherwise be served as stale until it expired.

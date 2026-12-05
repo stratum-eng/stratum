@@ -4633,8 +4633,18 @@ export async function getDiffBetweenRepos(
     AppError
   >
 > {
-  return withDiffBuildSlot(logger, () =>
-    buildDiffBetweenRepos(baseRemote, baseToken, workspaceRemote, workspaceToken, logger, branch),
+  return withDiffBuildSlot(
+    logger,
+    () =>
+      buildDiffBetweenRepos(baseRemote, baseToken, workspaceRemote, workspaceToken, logger, branch),
+    () =>
+      err(
+        new AppError(
+          "Another diff build in this worker has not finished; try again shortly",
+          "DIFF_BUILD_BUSY",
+          503,
+        ),
+      ),
   );
 }
 
@@ -4643,7 +4653,7 @@ export async function getDiffBetweenRepos(
  * memory, about 45 MB live for a large change, and an isolate has 128 MB: two
  * at once (a change page view and that change's evaluation, say) got the
  * isolate killed outright ("Worker exceeded resource limits"), which no code
- * can catch. So builds in one isolate run one at a time.
+ * can catch. So a build never starts while another may still be running.
  */
 let diffBuildHolder: { token: object; since: number } | null = null;
 
@@ -4651,17 +4661,26 @@ let diffBuildHolder: { token: object; since: number } | null = null;
 const diffBuildWaiters = new Set<() => void>();
 
 /**
- * How long a build may hold the slot before a waiting build treats it as
- * abandoned and starts anyway. A build takes seconds. A request cancelled
- * mid-build can have its continuations dropped by the runtime, so its
- * `finally` never runs and it never releases the slot; without this, every
- * later diff build in the isolate would wait on it for good. Measured from when
- * the holder started building, never from when a waiter queued, so a backlog
- * of healthy builds stays one at a time.
+ * How long a build waits for the slot before giving up. It then fails, with
+ * `DIFF_BUILD_BUSY`, rather than start alongside the holder: how long a live
+ * build can run is not bounded tightly enough (two clones, then as many
+ * deepening rounds as the history needs) for any shorter timer to prove the
+ * holder has stopped.
  */
-export const DIFF_BUILD_ABANDONED_AFTER_MS = 60_000;
+export const DIFF_BUILD_WAIT_LIMIT_MS = 90_000;
 
-async function acquireDiffBuildSlot(logger: Logger): Promise<object> {
+/**
+ * How long a holder keeps the slot before it is treated as gone. A request
+ * cancelled mid-build can have its continuations dropped by the runtime, so its
+ * `finally` never runs and it never releases the slot. Fifteen minutes is the
+ * longest any invocation that builds a diff can run (a queue consumer's
+ * wall-clock limit; a page request is long gone by then), so a holder older
+ * than this is not running, and taking over cannot overlap a live build.
+ */
+export const DIFF_BUILD_ABANDONED_AFTER_MS = 15 * 60_000;
+
+/** The slot's token, or null when the wait ran out with the slot still held. */
+async function acquireDiffBuildSlot(logger: Logger): Promise<object | null> {
   const queuedAt = Date.now();
   for (;;) {
     const now = Date.now();
@@ -4680,15 +4699,24 @@ async function acquireDiffBuildSlot(logger: Logger): Promise<object> {
       diffBuildHolder = { token, since: now };
       return token;
     }
-    // Woken by a release, or by this waiter's own timer when the holder would
-    // count as abandoned: never by anything only a cancelled request could run.
+    const giveUpAt = queuedAt + DIFF_BUILD_WAIT_LIMIT_MS;
+    if (now >= giveUpAt) {
+      logger.warn("Diff build gave up waiting for another in this isolate", {
+        waitedMs: now - queuedAt,
+        holderRunningMs: now - holder.since,
+      });
+      return null;
+    }
+    // Woken by a release, or by this waiter's own timer: never by anything only
+    // another (possibly cancelled) request could run.
+    const wakeAt = Math.min(giveUpAt, holder.since + DIFF_BUILD_ABANDONED_AFTER_MS);
     await new Promise<void>((resolve) => {
       const wake = () => {
         clearTimeout(timer);
         diffBuildWaiters.delete(wake);
         resolve();
       };
-      const timer = setTimeout(wake, holder.since + DIFF_BUILD_ABANDONED_AFTER_MS - now);
+      const timer = setTimeout(wake, wakeAt - now);
       diffBuildWaiters.add(wake);
     });
   }
@@ -4702,11 +4730,17 @@ function releaseDiffBuildSlot(token: object): void {
 }
 
 /**
- * Run `build` once no other diff build is running in this isolate, or once the
- * one running has held the slot for {@link DIFF_BUILD_ABANDONED_AFTER_MS}.
+ * Run `build` once no other diff build is running in this isolate. Answers
+ * `busy()` instead, without building, when the slot stays held for
+ * {@link DIFF_BUILD_WAIT_LIMIT_MS}.
  */
-export async function withDiffBuildSlot<T>(logger: Logger, build: () => Promise<T>): Promise<T> {
+export async function withDiffBuildSlot<T>(
+  logger: Logger,
+  build: () => Promise<T>,
+  busy: () => T,
+): Promise<T> {
   const token = await acquireDiffBuildSlot(logger);
+  if (token === null) return busy();
   try {
     return await build();
   } finally {
