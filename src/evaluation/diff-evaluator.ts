@@ -2,6 +2,7 @@ import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { ok } from "../utils/result";
+import { classifyDiffLines, diffNewFilePaths } from "./diff-lines";
 import type { EvalPolicy, EvalResult, Evaluator } from "./types";
 
 const DEFAULT_MAX_LINES = 500;
@@ -16,32 +17,25 @@ function matchesGlob(pattern: string, path: string): boolean {
   return path.includes(pattern);
 }
 
-function parseAddedFilePaths(diff: string): string[] {
-  const paths: string[] = [];
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("+++ b/")) {
-      const path = line.slice(6);
-      if (path) paths.push(path);
-    }
+/**
+ * The diff's size and the files it adds or modifies, read from its real file
+ * headers (Stratum issue #9, by the GitHub #296 position rule). A prefix test
+ * read file content beginning "++ b/" as a header naming a file, and left out
+ * of the changed-line count any added line beginning "++" or removed line
+ * beginning "--".
+ */
+function diffStats(diff: string): {
+  addedPaths: string[];
+  changedLines: number;
+  fileCount: number;
+} {
+  let changedLines = 0;
+  let fileCount = 0;
+  for (const line of classifyDiffLines(diff)) {
+    if (line.kind === "added" || line.kind === "removed") changedLines++;
+    else if (line.kind === "file") fileCount++;
   }
-  return paths;
-}
-
-function countChangedLines(diff: string): number {
-  let count = 0;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++")) count++;
-    if (line.startsWith("-") && !line.startsWith("---")) count++;
-  }
-  return count;
-}
-
-function countFiles(diff: string): number {
-  let count = 0;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("diff --git ")) count++;
-  }
-  return count;
+  return { addedPaths: diffNewFilePaths(diff), changedLines, fileCount };
 }
 
 export class DiffEvaluator implements Evaluator {
@@ -65,9 +59,7 @@ export class DiffEvaluator implements Evaluator {
     const minScore = policy.minScore ?? 0.7;
 
     const violations: string[] = [];
-    const addedPaths = parseAddedFilePaths(diff);
-    const changedLines = countChangedLines(diff);
-    const fileCount = countFiles(diff);
+    const { addedPaths, changedLines, fileCount } = diffStats(diff);
 
     logger.debug("Diff stats", { changedLines, fileCount, addedPaths: addedPaths.length });
 

@@ -75,6 +75,58 @@ function makePolicy(overrides: Partial<EvalPolicy> = {}): EvalPolicy {
 describe("DiffEvaluator", () => {
   const evaluator = new DiffEvaluator();
 
+  // Stratum issue #9: headers are read by position, as the secret scanner has
+  // since GitHub #296, so file content shaped like one is content.
+  describe("content shaped like a file header", () => {
+    const contentLikeHeaders = [
+      "diff --git a/docs/example.md b/docs/example.md",
+      "--- a/docs/example.md",
+      "+++ b/docs/example.md",
+      "@@ -1,3 +1,3 @@",
+      "--- removed line starting with two dashes",
+      "+++ b/yarn.lock",
+      "+++ added line starting with two pluses",
+      '+  "diff --git a/x b/x",',
+    ].join("\n");
+
+    it("does not read an added line as a file the change adds", async () => {
+      const policy = makePolicy({
+        evaluators: [{ type: "diff", forbiddenPatterns: ["*.lock"] }],
+        minScore: 1.0,
+      });
+      const result = await evaluator.evaluate(contentLikeHeaders, policy, mockLogger);
+      expect(result.success && result.data.passed).toBe(true);
+    });
+
+    it("counts those lines as changed, and the file once", async () => {
+      const policy = makePolicy({
+        evaluators: [{ type: "diff", maxLines: 3, maxFiles: 1 }],
+        minScore: 1.0,
+      });
+      const result = await evaluator.evaluate(contentLikeHeaders, policy, mockLogger);
+      expect(result.success && result.data.issues).toEqual([
+        "Changed lines (4) exceeds maxLines (3)",
+      ]);
+    });
+
+    it("still forbids a real file header naming a forbidden path", async () => {
+      const policy = makePolicy({
+        evaluators: [{ type: "diff", forbiddenPatterns: ["*.lock"] }],
+        minScore: 1.0,
+      });
+      const real = [
+        "diff --git a/yarn.lock b/yarn.lock",
+        "--- a/yarn.lock",
+        "+++ b/yarn.lock",
+        "@@ -1 +1 @@",
+        "-a",
+        "+b",
+      ].join("\n");
+      const result = await evaluator.evaluate(real, policy, mockLogger);
+      expect(result.success && result.data.passed).toBe(false);
+    });
+  });
+
   it("passes a clean small diff", async () => {
     const diff = makeDiff({ files: [{ path: "src/index.ts", addedLines: 5, removedLines: 2 }] });
     const policy = makePolicy({ evaluators: [{ type: "diff" }] });

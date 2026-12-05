@@ -199,7 +199,9 @@ of each named evaluator, and an evaluator whose binding is missing runs and
 fails rather than being skipped — so naming `sandbox` on an instance without
 Sandboxes makes every change in that project permanently unmergeable. Recovering
 means editing `.stratum/policy.yaml`, which is itself a protected config file
-requiring a human approval and refusing force-merge.
+requiring a human approval and refusing force-merge. A change counts as editing a
+protected config file only when the diff's own file headers name it: a test
+fixture or a doc that merely shows a policy file's diff is not one.
 
 ### The evaluators
 
@@ -209,7 +211,10 @@ requiring a human approval and refusing force-merge.
 - **`diff`** — pure analysis of the change, no code execution. Caps the number
   of files (`maxFiles`, default 20) and lines (`maxLines`, default 500)
   changed, and can reject diffs touching `forbiddenPatterns` or missing
-  `requiredPatterns`. **Patterns match file paths, not file contents** — `*`
+  `requiredPatterns`. Files and lines are read from the diff's own headers and
+  markers, so a line of content that looks like a diff header (a test fixture,
+  a doc showing a diff) is counted as a changed line, never as a file.
+  **Patterns match file paths, not file contents** — `*`
   is a wildcard and anything else is a substring match, so `node_modules/`
   works and `console.log(` matches nothing. The verdict is **scored, not
   binary**: each violation costs 0.25 off a 1.0 score, and the evaluator
