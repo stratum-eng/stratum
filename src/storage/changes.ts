@@ -472,8 +472,13 @@ function recordableUnder(
     sql.push("status != 'promoted'");
   }
   if (run !== undefined) {
-    sql.push("(eval_requested_at IS NULL OR eval_requested_at <= ?)");
-    bindings.push(run.startedAt);
+    // Not started after this run, in run-order's `startedAfter` order: the
+    // start time, then the run id, so two runs started in the same millisecond
+    // still agree on which is later.
+    sql.push(
+      "(eval_requested_at IS NULL OR eval_requested_at < ? OR (eval_requested_at = ? AND (eval_run_id IS NULL OR eval_run_id <= ?)))",
+    );
+    bindings.push(run.startedAt, run.startedAt, run.id);
   }
   return { sql: sql.join(" AND "), bindings };
 }

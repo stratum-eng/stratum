@@ -9,6 +9,7 @@ import { requestPushMirror } from "../github/mirror";
 import { importPullRequest, toExternalPullRequestView } from "../github/mirror-pulls";
 import { coAuthorTrailers } from "../github/pull-request-content";
 import {
+  type EvaluationReport,
   buildEvaluationReport,
   latestEvaluationReport,
   reportEvaluationToGitHub,
@@ -105,6 +106,7 @@ import {
   ok,
   unauthorized,
 } from "../utils/response";
+import { startedAfter } from "../utils/run-order";
 
 /** The author's login in a pull request GitHub returned, when it names one. */
 function githubLoginOf(pr: unknown): string | undefined {
@@ -2293,13 +2295,11 @@ app.post("/changes/:id/evaluate", async (c) => {
     if (!now.success && now.error.code === "NOT_FOUND") return notFound("Change", id);
     const finalStatus = now.success ? now.data.status : undefined;
     // An evaluation started after this one recorded its verdict first.
-    const supersededBy =
+    if (
       now.success &&
       now.data.evalRequestedAt !== undefined &&
-      now.data.evalRequestedAt > inlineRun.startedAt
-        ? now.data.evalRunId
-        : undefined;
-    if (supersededBy !== undefined) {
+      startedAfter({ startedAt: now.data.evalRequestedAt, id: now.data.evalRunId ?? "" }, inlineRun)
+    ) {
       return c.json(
         {
           error:
@@ -2370,33 +2370,48 @@ app.post("/changes/:id/evaluate", async (c) => {
   //
   // From the committed row, not the one read at entry: a pull request linked
   // while this ran (a promotion held by it, say) is where the verdict belongs.
+  //
+  // Reports of overlapping runs can interleave on GitHub, and GitHub keeps the
+  // last write. So each report re-reads the row after posting, and if another
+  // run's verdict was committed meanwhile, posts that one (rebuilt from what
+  // was stored): whichever report finishes last carries the newest verdict.
+  // A run already superseded before it posts leaves the report to the run
+  // that superseded it. Without a readable row nothing is posted: the next
+  // evaluation or promotion reports.
   const reportEvaluation = (async () => {
-    const committed = await getChange(c.env.DB, logger, id);
-    // A later evaluation committed after this one (of another revision, or
-    // the same one with another verdict): the row is that run's, and so is the
-    // report. Keyed on the run, since two runs can share a revision.
-    if (
-      committed.success &&
-      committed.data.evalRunId !== undefined &&
-      committed.data.evalRunId !== inlineRun.id
-    ) {
-      logger.info("Skipping GitHub report for a superseded evaluation", {
-        changeId: id,
-        runId: inlineRun.id,
-        committedRunId: committed.data.evalRunId,
-      });
-      return;
+    let posted: string | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const committed = await getChange(c.env.DB, logger, id);
+      if (!committed.success) {
+        logger.warn("Skipping GitHub report: the change could not be read", {
+          changeId: id,
+          runId: inlineRun.id,
+        });
+        return;
+      }
+      const row = committed.data;
+      // Absent only where storage predates run ids; this run just wrote it.
+      const rowRunId = row.evalRunId ?? inlineRun.id;
+      if (rowRunId === posted) return;
+      if (posted === undefined && rowRunId !== inlineRun.id) {
+        logger.info("Skipping GitHub report for a superseded evaluation", {
+          changeId: id,
+          runId: inlineRun.id,
+          committedRunId: rowRunId,
+        });
+        return;
+      }
+      let report: EvaluationReport | null = null;
+      if (rowRunId === inlineRun.id) {
+        report = buildEvaluationReport(evalResult, evalRuns);
+      } else {
+        const stored = await listEvalRuns(c.env.DB, logger, id);
+        report = stored.success ? latestEvaluationReport(row, stored.data) : null;
+      }
+      if (report === null) return;
+      await reportEvaluationToGitHub(c.env, row, project, report, logger);
+      posted = rowRunId;
     }
-    const reported = committed.success
-      ? committed.data
-      : { ...change, evaluatedSha, ...(workspaceHeadSha ? { workspaceHeadSha } : {}) };
-    await reportEvaluationToGitHub(
-      c.env,
-      reported,
-      project,
-      buildEvaluationReport(evalResult, evalRuns),
-      logger,
-    );
   })();
   const waitUntil = getWaitUntil(c);
   if (waitUntil) {

@@ -117,7 +117,7 @@ import { loadPolicy } from "../src/evaluation";
 import { GitHubClient } from "../src/github/client";
 import { getAgentByToken } from "../src/storage/agents";
 import { getChange, recordReevaluation, updateChangeStatus } from "../src/storage/changes";
-import { recordEvalRuns } from "../src/storage/eval-runs";
+import { listEvalRuns, recordEvalRuns } from "../src/storage/eval-runs";
 import { getDiffBetweenRepos } from "../src/storage/git-ops";
 import { getProject, getWorkspace } from "../src/storage/state";
 import { getUserByToken } from "../src/storage/users";
@@ -376,6 +376,69 @@ describe("POST /api/changes/:id/evaluate — GitHub verdict reporting", () => {
     expect(res.status).toBe(200);
     expect(recordedRunId).toMatch(/\S/);
     expect(client.postComment).toHaveBeenCalled();
+  });
+
+  it("re-posts the newer verdict when a later run records while this one reports", async () => {
+    // Interleaving: this run reads its own row and starts posting; meanwhile a
+    // later run records its verdict and reads the row as still this run's.
+    // The last post must be the later verdict, not this one.
+    let recordedRunId: string | undefined;
+    vi.mocked(recordReevaluation).mockImplementation(async (_db, _logger, args) => {
+      recordedRunId = args.run?.id;
+      return { success: true, data: { applied: true, runs: [], dismissedReviewerIds: [] } };
+    });
+    vi.mocked(listEvalRuns).mockResolvedValueOnce({
+      success: true,
+      data: [
+        {
+          id: "run_1",
+          changeId: "chg_abc123",
+          evaluatorType: "diff",
+          score: 0.1,
+          passed: false,
+          reason: "later verdict",
+          ranAt: "2026-12-05T10:00:05.000Z",
+          roundId: "erun_zlater",
+        },
+      ],
+    } as unknown as Awaited<ReturnType<typeof listEvalRuns>>);
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: prLinkedChange })
+      .mockImplementation(async () => ({
+        success: true,
+        data:
+          client.postComment.mock.calls.length === 0
+            ? {
+                ...prLinkedChange,
+                evaluatedSha: "ws-oid",
+                ...(recordedRunId !== undefined ? { evalRunId: recordedRunId } : {}),
+              }
+            : {
+                ...prLinkedChange,
+                evaluatedSha: "ws-oid",
+                evalRunId: "erun_zlater",
+                evalScore: 0.1,
+                evalPassed: false,
+              },
+      }));
+
+    const res = await evaluate();
+    expect(res.status).toBe(200);
+    // Two posts, this run's and then the later verdict, which is the last word.
+    expect(client.postComment).toHaveBeenCalledTimes(2);
+    expect(client.postComment.mock.calls[0]?.[0]?.body).not.toContain("later verdict");
+    expect(client.postComment.mock.calls[1]?.[0]?.body).toContain("later verdict");
+  });
+
+  it("posts nothing when the change cannot be read back after recording", async () => {
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: prLinkedChange })
+      .mockResolvedValue({ success: false, error: new NotFoundError("Change", "chg_abc123") });
+
+    await evaluate();
+    expect(client.postComment).not.toHaveBeenCalled();
+    expect(client.updateComment).not.toHaveBeenCalled();
+    expect(client.setStatus).not.toHaveBeenCalled();
   });
 
   it("does not touch GitHub when the change has no linked PR", async () => {

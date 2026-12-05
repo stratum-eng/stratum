@@ -420,7 +420,10 @@ describe("ChangeDetailPage: what the change is", () => {
     });
 
     it("offers to push an accepted follow-up to the same pull request", () => {
-      const html = page({ change: { ...withPr, status: "accepted" }, canReview: true });
+      const html = page({
+        change: { ...withPr, status: "accepted", evaluatedSha: "a".repeat(40) },
+        canReview: true,
+      });
       expect(html).toContain(promoteAction);
       expect(html).toContain("Push to the pull request");
       expect(html).toContain("Open GitHub PR");
@@ -476,14 +479,17 @@ describe("ChangeDetailPage: what the change is", () => {
       expect(unrelated).toContain("could not read the workspace");
     });
 
-    it("does not promise an evaluated-only push when no evaluated revision is recorded", () => {
-      // A legacy change: promotion then pushes the live workspace tip.
+    it("withholds the push when no evaluated revision is recorded", () => {
+      // A legacy change: a push would send the live workspace tip, which
+      // nothing says was evaluated.
       const legacy = page({
         change: { ...withPr, status: "accepted", evaluatedSha: undefined },
         canReview: true,
         diffContext: null,
       });
       expect(legacy).toContain("No evaluated revision is recorded");
+      expect(legacy).not.toContain(promoteAction);
+      expect(legacy).not.toContain("Push to the pull request");
       expect(legacy).not.toContain("could not read the workspace");
       expect(legacy).not.toContain("Pushing sends only the evaluated");
     });

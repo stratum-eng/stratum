@@ -8,6 +8,7 @@ import {
 } from "../src/storage/changes";
 import type { Change } from "../src/types";
 import type { Logger } from "../src/utils/logger";
+import { startedAfter } from "../src/utils/run-order";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 // Inline re-evaluation records its runs, any approval dismissal and its verdict
@@ -288,6 +289,39 @@ describe("recordReevaluation", () => {
     expect(result.success && result.data.applied).toBe(true);
     const read = await getChange(db, logger, change.id);
     expect(read.success && read.data.evalRunId).toBe("erun_2");
+  });
+
+  it("orders two runs started in the same millisecond by run id, whichever records first", async () => {
+    const startedAt = "2026-12-05T10:00:01.000Z";
+    const low = { id: "erun_a", startedAt };
+    const high = { id: "erun_b", startedAt };
+    for (const [firstRun, secondRun] of [
+      [low, high],
+      [high, low],
+    ] as const) {
+      const { db } = makeSqliteD1();
+      const change = await settledChange(db);
+      await recordReevaluation(db, logger, {
+        changeId: change.id,
+        ...verdict,
+        dismissApprovals: false,
+        run: firstRun,
+      });
+      const second = await recordReevaluation(db, logger, {
+        changeId: change.id,
+        ...verdict,
+        dismissApprovals: false,
+        run: secondRun,
+      });
+
+      // The same run's verdict stands in both orders, and the route's
+      // `startedAfter` agrees with the guard about which one that is.
+      expect(second.success && second.data.applied).toBe(secondRun === high);
+      const read = await getChange(db, logger, change.id);
+      expect(read.success && read.data.evalRunId).toBe("erun_b");
+      expect(startedAfter(high, low)).toBe(true);
+      expect(startedAfter(low, high)).toBe(false);
+    }
   });
 
   it.each(["merged", "rejected", "reverted"] as const)(

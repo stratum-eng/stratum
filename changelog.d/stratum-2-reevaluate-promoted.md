@@ -9,3 +9,6 @@
   re-promotion of the same revision, which changes now count in a new `promotionCount` field.
   Of two overlapping inline evaluations of one change, the one that started later now decides;
   the other is refused with `409 EVALUATION_SUPERSEDED` and is not posted to the pull request.
+  The pull request's evaluation comment and commit status end on the verdict that stands, even
+  when the two report at once. The change page offers "Push to the pull request" only for a change
+  with an evaluated revision on record.

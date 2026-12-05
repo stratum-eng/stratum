@@ -509,9 +509,8 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
             change.status === "accepted" &&
             change.evaluatedSha === undefined && (
               <p class="text-muted">
-                No evaluated revision is recorded for this change, so pushing sends the workspace as
-                it is now, whatever was evaluated. Run evaluations again first to push only an
-                evaluated revision.
+                No evaluated revision is recorded for this change, so there is nothing to push yet:
+                only an evaluated revision is pushed. Run evaluations again to record one.
               </p>
             )}
           {hasGithubPr &&
@@ -532,13 +531,16 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                 {/* Follow-up commits (Stratum issue #2): evaluate the
                     workspace's new tip, then push the accepted revision to the
                     same pull request. */}
-                {canReview && change.status === "accepted" && !workspaceAheadOfEvaluation && (
-                  <form method="post" action={`/api/changes/${change.id}/github-pr`}>
-                    <button type="submit" class="btn btn-primary">
-                      Push to the pull request
-                    </button>
-                  </form>
-                )}
+                {canReview &&
+                  change.status === "accepted" &&
+                  change.evaluatedSha !== undefined &&
+                  !workspaceAheadOfEvaluation && (
+                    <form method="post" action={`/api/changes/${change.id}/github-pr`}>
+                      <button type="submit" class="btn btn-primary">
+                        Push to the pull request
+                      </button>
+                    </form>
+                  )}
                 {/* One button, for the next thing to do with the pull request:
                     take it out of draft while it is one, and open it after
                     that. The sentence above links to it either way. */}
