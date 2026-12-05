@@ -8,10 +8,10 @@ import type { Logger } from "../src/utils/logger";
 
 // Stratum issue #7. Asked to review for "leaked credentials", the `llm` gate
 // failed a policy for naming a project secret (`secretRef:
-// WEBHOOK_STRATUM_REVIEW`), which is what the docs tell people to write. Leaks
-// are now the secret scan's job alone, so these tests pin both halves of that
-// split: the model is told to leave leaks alone, and the scan passes a secret's
-// name but still blocks its value.
+// WEBHOOK_STRATUM_REVIEW`), which is what the docs tell people to write. The
+// model is now told a secret's name is a reference, not a value, while still
+// judging credentials written in as values (a low-entropy password can pass the
+// secret scan). The scan passes a secret's name and still blocks its value.
 
 const mockLogger: Logger = {
   trace: vi.fn(),
@@ -66,11 +66,12 @@ async function systemPromptFor(diff: string): Promise<string> {
 }
 
 describe("LLM gate and secret names (#7)", () => {
-  it("does not ask the model to review for leaked credentials", async () => {
+  it("asks the model about credential values, not about leaks in general", async () => {
     const system = await systemPromptFor(NAMES_A_SECRET);
     expect(system).not.toMatch(/review the diff for[^.]*leaked credentials/i);
-    expect(system).toContain("Do not judge whether the diff leaks credentials");
-    expect(system).toContain("secret scan");
+    // A plain password can slip past the entropy-based scan, so values stay in scope.
+    expect(system).toMatch(/credentials written\s+into it as literal values/);
+    expect(system).toContain("connection string");
   });
 
   it("tells the model a secret's name is a reference, not a value", async () => {
