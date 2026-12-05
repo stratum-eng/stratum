@@ -9,6 +9,26 @@ on:
 
 # Note: PR checks are now handled in .github/workflows/pr-checks.yml
 
+# One run at a time, ordered from the moment each run starts (Stratum issue #3).
+#
+# The deploy jobs used to rely only on their own job-level groups with
+# `cancel-in-progress: true`. A run enters a job-level group when it reaches
+# that job, not when it starts, and GitHub cancels whatever is already in the
+# group with no notion of which commit is newer. So a newer commit whose tests
+# finished first was cancelled by an older one, which then deployed, leaving
+# production behind `main` with nothing reporting it.
+#
+# Here runs enter the group as they are created, which is push order. A running
+# run is never cancelled (a deploy killed between its migrations and
+# `wrangler deploy` is its own incident); a waiting one is replaced by the next
+# run to arrive, which is always newer. So the newest commit's run is never the
+# one dropped. The deploy guards below cover the rest: an older run still
+# holding the group, or a re-run of an old run, deploys nothing once `main` has
+# moved on.
+concurrency:
+  group: ci-main-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   test:
     name: Test
@@ -80,9 +100,46 @@ jobs:
   # ========================================================================
   # Staging Deployment with Automatic Migration
   # ========================================================================
+  # Deploy staging only if this run's commit is still main's head (Stratum issue
+  # #3). If main has moved on, the newer commit's run is queued behind this one
+  # and deploys instead: this run skips the deploy, says why in its summary, and
+  # stays green. A job of its own, rather than a step, so a skipped deploy never
+  # records a GitHub deployment of the older commit to the environment.
+  staging-guard:
+    name: Check staging deploy is current
+    needs: test
+    runs-on: ubuntu-latest
+    # Repo guard: see deploy-staging.
+    if: >
+      github.repository == 'stratum-eng/stratum' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    outputs:
+      deploy: ${{ steps.guard.outputs.deploy }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Check this commit is still main's head
+        id: guard
+        run: |
+          HEAD_SHA=""
+          for attempt in 1 2 3; do
+            HEAD_SHA=$(git ls-remote origin refs/heads/main | cut -f1) && [ -n "$HEAD_SHA" ] && break
+            sleep 5
+          done
+          node scripts/deploy-guard.mjs staging "$GITHUB_SHA" "$HEAD_SHA"
+
   deploy-staging:
     name: Deploy to Staging
-    needs: test
+    needs: [test, staging-guard]
     runs-on: ubuntu-latest
     # Repo guard: forks pushing to their own main lack the secrets and
     # environments, so deploys there can only fail. Tests above still run
@@ -90,13 +147,15 @@ jobs:
     if: >
       github.repository == 'stratum-eng/stratum' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      github.ref == 'refs/heads/main'
+      github.ref == 'refs/heads/main' &&
+      needs.staging-guard.outputs.deploy == 'true'
     environment:
       name: staging
       url: ${{ steps.deploy.outputs.url }}
+    # Never cancel a deploy in progress: see the workflow-level group above.
     concurrency:
       group: deploy-staging
-      cancel-in-progress: true
+      cancel-in-progress: false
     permissions:
       issues: write
       contents: read
@@ -186,8 +245,13 @@ jobs:
   # has no required reviewers, so nothing waits for a human here; adding a
   # reviewer to that environment in the repository settings is how to change that.
   # ========================================================================
-  deploy-production:
-    name: Deploy to Production
+  # Deploy production only if this run's commit is still main's head (Stratum issue
+  # #3). If main has moved on, the newer commit's run is queued behind this one
+  # and deploys instead: this run skips the deploy, says why in its summary, and
+  # stays green. A job of its own, rather than a step, so a skipped deploy never
+  # records a GitHub deployment of the older commit to the environment.
+  production-guard:
+    name: Check production deploy is current
     needs: [test, deploy-staging]
     runs-on: ubuntu-latest
     # Repo guard: see deploy-staging.
@@ -195,12 +259,47 @@ jobs:
       github.repository == 'stratum-eng/stratum' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    outputs:
+      deploy: ${{ steps.guard.outputs.deploy }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Check this commit is still main's head
+        id: guard
+        run: |
+          HEAD_SHA=""
+          for attempt in 1 2 3; do
+            HEAD_SHA=$(git ls-remote origin refs/heads/main | cut -f1) && [ -n "$HEAD_SHA" ] && break
+            sleep 5
+          done
+          node scripts/deploy-guard.mjs production "$GITHUB_SHA" "$HEAD_SHA"
+
+  deploy-production:
+    name: Deploy to Production
+    needs: [test, deploy-staging, production-guard]
+    runs-on: ubuntu-latest
+    # Repo guard: see deploy-staging.
+    if: >
+      github.repository == 'stratum-eng/stratum' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' &&
+      needs.production-guard.outputs.deploy == 'true'
     environment:
       name: production
       url: ${{ steps.deploy.outputs.url }}
+    # Shared with the manual redeploy (deploy-production.yml), so the two never
+    # deploy at once. Never cancel one in progress: see the workflow-level group.
     concurrency:
       group: deploy-production
-      cancel-in-progress: true
+      cancel-in-progress: false
     permissions:
       issues: write
       contents: read
