@@ -26,6 +26,13 @@ export interface ReceivePackCommand {
 export interface ReceivePackRequest {
   commands: ReceivePackCommand[];
   capabilities: string[];
+  /**
+   * Shallow-boundary oids a client in a shallow repository (`git clone
+   * --depth N`) announces before its commands. Informational: the proxies
+   * forward the original request bytes, so the backing store still receives
+   * these lines unchanged.
+   */
+  shallow: string[];
 }
 
 export const FLUSH_PKT = encoder.encode("0000");
@@ -61,13 +68,20 @@ const OID_RE = /^[0-9a-f]{40}$/;
 export const ZERO_OID = "0".repeat(40);
 
 /**
- * Parse the command section of a git-receive-pack request body: pkt-lines of
- * `old-oid new-oid refname` (the first carrying `\0capability…`), terminated by
- * a flush-pkt; the packfile that follows is not consumed. Returns an error for
- * malformed framing rather than guessing — the caller fails the push closed.
+ * Parse the command section of a git-receive-pack request body: optional
+ * `shallow <oid>` pkt-lines, then pkt-lines of `old-oid new-oid refname` (the
+ * first carrying `\0capability…`), terminated by a flush-pkt; the packfile that
+ * follows is not consumed. Returns an error for malformed framing rather than
+ * guessing — the caller fails the push closed.
+ *
+ * The grammar is gitprotocol-pack's "Reference Update Request":
+ * `update-request = *shallow ( command-list | push-cert )`. A client pushing
+ * from a shallow clone sends one `shallow` line per boundary commit, and they
+ * come before every command; one after a command is malformed.
  */
 export function parseReceivePackRequest(body: Uint8Array): Result<ReceivePackRequest, AppError> {
   const commands: ReceivePackCommand[] = [];
+  const shallow: string[] = [];
   let capabilities: string[] = [];
   let offset = 0;
 
@@ -89,6 +103,15 @@ export function parseReceivePackRequest(body: Uint8Array): Result<ReceivePackReq
     offset += length;
     if (line.endsWith("\n")) line = line.slice(0, -1);
 
+    if (line.startsWith("shallow ")) {
+      const oid = line.slice("shallow ".length);
+      if (commands.length > 0 || !OID_RE.test(oid)) {
+        return err(new AppError("malformed receive-pack shallow line", "GIT_PROTOCOL", 400));
+      }
+      shallow.push(oid);
+      continue;
+    }
+
     const nul = line.indexOf("\0");
     if (nul >= 0) {
       capabilities = line
@@ -109,7 +132,7 @@ export function parseReceivePackRequest(body: Uint8Array): Result<ReceivePackReq
   if (commands.length === 0) {
     return err(new AppError("receive-pack request contains no commands", "GIT_PROTOCOL", 400));
   }
-  return ok({ commands, capabilities });
+  return ok({ commands, capabilities, shallow });
 }
 
 /** Why (and on which ref) a push was refused by {@link checkWorkspacePushPolicy}. */
