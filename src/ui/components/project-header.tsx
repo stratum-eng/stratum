@@ -23,6 +23,12 @@ interface ProjectHeaderProps {
   active?: ProjectTab;
   /** Settings is only offered to users who can actually open it. */
   canWrite?: boolean;
+  /**
+   * The page renders its own `<h1>` (an issue, a change, "Webhooks"), so the
+   * project name must not be a second one. Without it the project name is the
+   * page's `<h1>`: a section page such as Code or Changes has no other title.
+   */
+  hasPageTitle?: boolean;
   /** Page-level action (e.g. Sync Now) rendered to the right of the breadcrumb. */
   children?: unknown;
 }
@@ -32,7 +38,13 @@ interface ProjectHeaderProps {
  * every project page so switching sections never requires "Back to repo"
  * round-trips through the overview.
  */
-export const ProjectHeader: FC<ProjectHeaderProps> = ({ project, active, canWrite, children }) => {
+export const ProjectHeader: FC<ProjectHeaderProps> = ({
+  project,
+  active,
+  canWrite,
+  hasPageTitle,
+  children,
+}) => {
   const base = `/${project.namespace}/${project.slug}`;
   const tabs: Array<{ key: ProjectTab; label: string; href: string }> = [
     { key: "code", label: "Code", href: base },
@@ -52,15 +64,25 @@ export const ProjectHeader: FC<ProjectHeaderProps> = ({ project, active, canWrit
       : []),
   ];
 
+  const crumb = (
+    <>
+      <span class="project-crumb-namespace">{project.namespace}</span>
+      <span class="project-crumb-sep">/</span>
+      <a class="project-crumb-name" href={base} data-ph="project-crumb">
+        {project.slug}
+      </a>
+    </>
+  );
+
   return (
     <header class="project-header">
       <div class="project-header-row">
         <div class="project-crumb">
-          <span class="project-crumb-namespace">{project.namespace}</span>
-          <span class="project-crumb-sep">/</span>
-          <a class="project-crumb-name" href={base} data-ph="project-crumb">
-            {project.slug}
-          </a>
+          {hasPageTitle ? (
+            <p class="project-crumb-title">{crumb}</p>
+          ) : (
+            <h1 class="project-crumb-title">{crumb}</h1>
+          )}
           {project.visibility === "public" && <span class="badge badge-public">Public</span>}
         </div>
         {children ? <div class="header-actions">{children}</div> : null}
