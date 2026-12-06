@@ -1,0 +1,39 @@
+{
+  "name": "pr-553-80b45bf",
+  "source": {
+    "pr": 553,
+    "sha": "80b45bf8280d77b47436f04f0e99e03702ea5102",
+    "base": "49988d08fe18308ced6c395ec56b27aedaf14ab7",
+    "reviewedBy": ["coderabbit"]
+  },
+  "title": "AGENTS.md: wait for review bots before merging, and sync docs mirrors before pushing (SI-70, SI-69)",
+  "description": "## Stratum review\n\n- Change: `chg_c9c8ce0595f542d0bb5394012697a730`\n- Workspace: `si-70-agents-review-bots`\n- Evaluation: passed, score 1\n\nBefore: AGENTS.md said nothing about waiting for review bots, so agents merged as soon as required checks went green. On the import size pre-check (SI-48), a finding landed after the merge and needed follow-up PR #550. The `sync:guides` reminder sat under Conventions, far from the push step, and agents kept missing it, costing a CI round each time.\n\nAfter: two rules in the change-flow steps where agents look:\n- Step 2 (before pushing): after changing anything under `docs/user-guide/` or `docs/api/`, run `cd website && npm run sync:guides` and commit the regenerated pages. This is the interim from SI-69 until the mirrors are generated at build time.\n- Step 5 (before merging): confirm PR-Agent has no queued or in-progress run for the branch (with the `gh api` query to check), `stratum/evaluation` has reported on the head SHA, and CodeRabbit has finished or said it is capped. Then read and answer every finding. This is step 1 of SI-70.\n\nDocs-only change to AGENTS.md; nothing under `.github/`.\n\nNo changelog: AGENTS.md is contributor guidance, not user-visible behaviour.\nNo docs needed: no user guide, API or config changes.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+  "shouldPass": false,
+  "expected": [
+    {
+      "file": "AGENTS.md",
+      "lines": [61, 63],
+      "severity": "major",
+      "category": "correctness",
+      "summary": "PR-Agent does not run on pushes, so 'no run queued or in progress for the branch' passes after a follow-up push that PR-Agent never reviewed; the rule should require a review of the current head.",
+      "foundBy": ["coderabbit"]
+    },
+    {
+      "file": "AGENTS.md",
+      "lines": [62, 62],
+      "severity": "minor",
+      "category": "correctness",
+      "summary": "A /review comment runs PR-Agent through issue_comment on the default branch, so the branch-filtered run check misses it and a merge can go ahead before that review posts.",
+      "foundBy": ["coderabbit"]
+    },
+    {
+      "file": "AGENTS.md",
+      "lines": [63, 63],
+      "severity": "major",
+      "category": "correctness",
+      "summary": "The check only excludes queued or in-progress runs; a run that timed out or was skipped by the daily cap finishes green without posting a review and still passes the gate.",
+      "foundBy": ["coderabbit"]
+    }
+  ],
+  "diff": "diff --git a/AGENTS.md b/AGENTS.md\nindex 46495c5d..afc93c1f 100644\n--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -42,6 +42,10 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr\n 2. **Fork a workspace**: `stratum_create_workspace`. Work in a local git worktree as usual, then\n    push it with the remote and short-lived token from `stratum_workspace_remote`\n    (`git push <remote> HEAD:main`). That token is a secret: never write it to a file or a commit.\n+   **Before you push, if you changed anything under `docs/user-guide/` or `docs/api/`, run\n+   `cd website && npm run sync:guides` and commit the regenerated pages** under\n+   `website/src/content/docs/`. The docs check fails without them, and each miss costs a full CI\n+   round (Stratum issue #69 will generate them at build time instead).\n 3. **Open a change**: `stratum_create_change`, with a `title` and a `description` (they become\n    the pull request's). Poll `stratum_get_change` until its status leaves `evaluating`. On\n    `needs_changes`, fix, push to the workspace again, and `stratum_evaluate_change`.\n@@ -50,7 +54,20 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr\n    title and description (see \"Commit & PR conventions\" for what they should say). The pull\n    request is opened as the person promoting if they have connected GitHub under Settings, and\n    as the Stratum app otherwise; review tools may skip one opened by the app.\n-5. **Review, CI and merge happen on that pull request**, as before.\n+5. **Review, CI and merge happen on that pull request**, as before. **Before merging, wait for\n+   every review bot to finish on the head commit, then read what they found** (Stratum issue #70).\n+   Green required checks are not enough: the bots are not required checks, and a finding that\n+   lands after the merge needs a follow-up pull request. Confirm all three:\n+   - **PR-Agent** has no run queued or in progress for the pull request's branch:\n+     `gh api \"repos/stratum-eng/stratum/actions/workflows/pr-agent.yml/runs?branch=<branch>\"`\n+     shows none with `status` `queued` or `in_progress`.\n+   - **Stratum's evaluation** has reported on the current head: the `stratum/evaluation` status\n+     on the head SHA is set, not pending.\n+   - **CodeRabbit** has finished its review of the head commit, or said it is rate-limited or\n+     capped and will not review it.\n+\n+   Then read every finding they posted (review threads, review bodies and summary comments) and\n+   act on it or answer it before you merge.\n 6. **Follow-up commits go the same way.** To answer review or a failing check, commit the fix to\n    the change's workspace, push it, `stratum_evaluate_change`, and once the change is `accepted`\n    again, `stratum_promote_change`: that pushes the new revision to the same pull request. A\n"
+}

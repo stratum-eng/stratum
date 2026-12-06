@@ -89,9 +89,27 @@ part of what the baseline measures.
 | `pr-502-0b7ea0f` | Wire Stratum to its CI executor (clean negative) | 0 | |
 | `pr-328-c4b6a3b` | PR-Agent workflow, Aug 29 bake-off (fix commit 5be9781) | 5 | PR-Agent (GLM-5.3, flash), CodeRabbit |
 | `pr-328-3a1afe0` | same PR, later revision (fix commit 62b45c7) | 2 | PR-Agent |
+| `pr-554-1427607` | Email the person a change waits on to promote it, first revision | 10 | CodeRabbit (9), the stratum-review[bot] app (1) |
+| `pr-554-24e4c0b` | same PR, after the first fixes | 1 | CodeRabbit |
+| `pr-563-6fb2683` | Review every push: re-review only the new commits | 8 | CodeRabbit |
+| `pr-542-69c2e20` | Activity, issues and sync line wording | 4 | CodeRabbit |
+| `pr-542-4455c64` | same PR, a later revision | 2 | CodeRabbit |
+| `pr-520-81d3838` | Change page: real names, rendered Markdown | 4 | CodeRabbit |
+| `pr-553-80b45bf` | AGENTS.md: wait for review bots before merging | 3 | CodeRabbit |
+| `pr-543-391e9f4` | Accept pushes from shallow clones | 1 | CodeRabbit |
+| `pr-566-75373ba` | Per-repo switch for inline review comments | 1 | CodeRabbit |
+| `pr-523-28b0c4a` | Change page status labels | 1 | CodeRabbit |
+| `pr-519-bace5cd` | Read policy files natively | 1 | CodeRabbit |
 
 Each file records its source (`pr`, `sha`, `base`), so it can be rebuilt with
 `git diff <base> <sha>`.
+
+The cases from #519 to #566 (Dec 6) are every CodeRabbit finding on that day's merged pull requests
+that the author confirmed, by fixing it or by accepting it for a follow-up, at the revision it was raised
+on. Stratum Review passed all of them with no findings. Findings nobody answered (#512, #513, #515,
+#516) are left out. `base` is the merge base with main at that revision, so the diff is the one the
+reviewers saw. These cases set `shouldPass` by the rule below: only a `major` or worse finding fails
+a change.
 
 **Adding a case.** While CodeRabbit and PR-Agent still review this repository, every finding either
 raises on a pull request becomes a case: the diff at the commit the finding was raised on, the finding
