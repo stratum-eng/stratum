@@ -38,8 +38,14 @@ import {
   loadRepoViewPreferNative,
 } from "../storage/artifacts-reads";
 import { recordAudit } from "../storage/audit";
+import {
+  countChangesByState,
+  listChangeAuthors,
+  listChangePage,
+  loadChangeListFacts,
+} from "../storage/change-list";
 import { listComments, listReviews } from "../storage/change-reviews";
-import { getChange, listChanges } from "../storage/changes";
+import { getChange } from "../storage/changes";
 import { latestChecksForRevision, toCheckRunView } from "../storage/checks";
 import { getChangeCostSummary } from "../storage/costs";
 import { type Deployment, getDeployment, listDeployments } from "../storage/deployments";
@@ -93,6 +99,12 @@ import {
 } from "../storage/users";
 import type { ApiTokenScope, CommitLogEntry, Env, ProjectEntry } from "../types";
 import { getUserNamespace, projectDefaultBranch } from "../types";
+import {
+  CHANGES_PAGE_SIZE,
+  groupChangeRows,
+  parseChangeListFilters,
+  toChangeRowView,
+} from "../ui/change-list-view";
 import { parseUnifiedDiff } from "../ui/components/diff-view";
 import { getFileContent, isValidFilePath } from "../ui/file-content";
 import { ActivityPage } from "../ui/pages/activity";
@@ -1566,6 +1578,75 @@ app.get("/p/:name", async (c) => {
   );
 });
 
+/**
+ * The Changes list (forge #21) for a project the caller can read: one tab of
+ * changes for the URL's filters, the tab counts, and each row's gates,
+ * reviews and author. Shared by the namespaced and legacy routes.
+ */
+async function renderChangesList(
+  c: Context<{ Bindings: Env }>,
+  project: ProjectEntry,
+  userResult: Awaited<ReturnType<typeof getCurrentUser>>,
+  logger: ReturnType<typeof createLogger>,
+): Promise<Response> {
+  const filters = parseChangeListFilters({
+    state: c.req.query("state"),
+    author: c.req.query("author"),
+    q: c.req.query("q"),
+    page: c.req.query("page"),
+  });
+  const scope = { projectId: project.id, projectName: project.name };
+  const query = {
+    ...scope,
+    ...(filters.author !== undefined ? { author: filters.author } : {}),
+    ...(filters.q !== undefined ? { q: filters.q } : {}),
+  };
+  const [pageResult, countsResult, authors, canWrite] = await Promise.all([
+    listChangePage(c.env.DB, logger, {
+      ...query,
+      state: filters.state,
+      limit: CHANGES_PAGE_SIZE,
+      offset: (filters.page - 1) * CHANGES_PAGE_SIZE,
+    }),
+    countChangesByState(c.env.DB, logger, query),
+    listChangeAuthors(c.env.DB, logger, scope),
+    canWriteProject(c.env.DB, project, credentialBindingFrom(c), c.get("userId")),
+  ]);
+  if (!pageResult.success || !countsResult.success) {
+    return c.html(errorPage(500, "Error loading changes. Please try again.", userResult), 500);
+  }
+
+  const { rows, hasMore } = pageResult.data;
+  const facts = await loadChangeListFacts(
+    c.env.DB,
+    logger,
+    rows.map((row) => row.id),
+  );
+  const now = new Date();
+  const layerMode = githubRepoKey(project) !== null;
+  const views = rows.map((row) => ({ row, view: toChangeRowView(row, facts, { now, layerMode }) }));
+  logger.debug("Rendering changes page", { name: project.name, changeCount: rows.length });
+  return c.html(
+    <ChangesPage
+      project={projectRef(project)}
+      canWrite={canWrite}
+      filters={filters}
+      counts={countsResult.data}
+      groups={
+        filters.state === "open"
+          ? groupChangeRows(views, { viewerCanWrite: canWrite, layerMode })
+          : []
+      }
+      rows={filters.state === "open" ? [] : views.map(({ view }) => view)}
+      hasOlder={hasMore}
+      authors={authors}
+      now={now}
+      user={userResult}
+      usageNotice={await usageBannerFor(c, logger)}
+    />,
+  );
+}
+
 // GET /p/:name/changes — Changes list
 app.get("/p/:name/changes", async (c) => {
   const { name } = c.req.param();
@@ -1593,36 +1674,7 @@ app.get("/p/:name/changes", async (c) => {
     return c.html(errorPage(404, `Project '${name}' not found.`, userResult), 404);
   }
 
-  const changesResult = await listChanges(c.env.DB, logger, name, undefined, {
-    projectId: project.id,
-  });
-  if (!changesResult.success) {
-    logger.error("Failed to list changes", changesResult.error);
-    return c.html(errorPage(500, "Error loading changes. Please try again.", userResult), 500);
-  }
-
-  const view = changesResult.data.map((change) => ({
-    id: change.id,
-    project: change.project,
-    workspace: change.workspace,
-    ...(change.title !== undefined ? { title: change.title } : {}),
-    status: change.status,
-    ...(change.evalScore !== undefined ? { evalScore: change.evalScore } : {}),
-    ...(change.evalPassed !== undefined ? { evalPassed: change.evalPassed } : {}),
-    createdAt: change.createdAt,
-  }));
-
-  const canWrite = await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId);
-  logger.debug("Rendering changes page", { name, changeCount: view.length });
-  return c.html(
-    <ChangesPage
-      project={projectRef(project)}
-      changes={view}
-      canWrite={canWrite}
-      user={userResult}
-      usageNotice={await usageBannerFor(c, logger)}
-    />,
-  );
+  return renderChangesList(c, project, userResult, logger);
 });
 
 // GET /changes/:id — Change detail
@@ -1940,35 +1992,7 @@ app.get("/:namespace/:slug/changes", async (c) => {
     return c.html(errorPage(404, `Project '${namespace}/${slug}' not found.`, userResult), 404);
   }
 
-  const changesResult = await listChanges(c.env.DB, logger, project.name, undefined, {
-    projectId: project.id,
-  });
-  if (!changesResult.success) {
-    logger.error("Failed to list changes", changesResult.error);
-    return c.html(errorPage(500, "Error loading changes. Please try again.", userResult), 500);
-  }
-
-  const changes = changesResult.data.map((change) => ({
-    id: change.id,
-    project: change.project,
-    workspace: change.workspace,
-    ...(change.title !== undefined ? { title: change.title } : {}),
-    status: change.status,
-    ...(change.evalScore !== undefined ? { evalScore: change.evalScore } : {}),
-    ...(change.evalPassed !== undefined ? { evalPassed: change.evalPassed } : {}),
-    createdAt: change.createdAt,
-  }));
-
-  const canWrite = await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId);
-  return c.html(
-    <ChangesPage
-      project={projectRef(project)}
-      changes={changes}
-      canWrite={canWrite}
-      user={userResult}
-      usageNotice={await usageBannerFor(c, logger)}
-    />,
-  );
+  return renderChangesList(c, project, userResult, logger);
 });
 
 // GET /:namespace/:slug/activity — Project activity feed
