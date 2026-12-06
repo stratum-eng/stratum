@@ -1,7 +1,14 @@
 import type { MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { Env } from "../types";
-import { ErrorPage, type ErrorPageStatus, currentUser, wantsHtml } from "../ui/pages/error";
+import {
+  ErrorPage,
+  type ErrorPageStatus,
+  backPath,
+  currentUser,
+  isFormSubmission,
+  wantsHtml,
+} from "../ui/pages/error";
 import { createLogger } from "../utils/logger";
 import { setHtmlSecurityHeaders } from "./security-headers";
 
@@ -21,13 +28,20 @@ function pageStatus(status: number): ErrorPageStatus {
  * (SQL, upstream errors), so only 501 — "X is not configured" — is shown, and
  * every other 5xx gets the page's generic hint.
  */
-async function messageFor(res: Response): Promise<string | undefined> {
-  if (res.status >= 500 && res.status !== 501) return undefined;
-  if (res.status === 401) return "Sign in to see this page.";
+async function messageFor(res: Response, form: boolean): Promise<string | undefined> {
+  if (res.status === 401) {
+    return form ? "You're signed out. Sign in, then try again." : "Sign in to see this page.";
+  }
+  // GitHub's own refusal, relayed by the route that wrote it (promotion's
+  // `GITHUB_ERROR`), is what a person pressing Promote needs to read, and it
+  // carries GitHub's message, never ours. Every other 5xx stays hidden.
+  const gatewayShown = form && res.status === 502;
+  if (res.status >= 500 && res.status !== 501 && !gatewayShown) return undefined;
   try {
     const body: unknown = await res.clone().json();
     if (typeof body === "object" && body !== null && "error" in body) {
-      const { error } = body as { error: unknown };
+      const { error, code } = body as { error: unknown; code?: unknown };
+      if (gatewayShown && code !== "GITHUB_ERROR") return undefined;
       if (typeof error === "string" && error.trim()) return error;
     }
   } catch {
@@ -44,19 +58,26 @@ async function messageFor(res: Response): Promise<string | undefined> {
  * page instead, keeping the status. API paths and clients that do not ask for
  * HTML keep the JSON contract untouched.
  *
+ * A form a person submits from a page is covered the same way, `/api/` routes
+ * included, since page forms post to them (Promote, Merge and Reject on the
+ * change page): a refusal shows the page with the route's reason and a way
+ * back to where the form was, instead of the route's JSON.
+ *
  * Registered ahead of `authMiddleware`, so the refusals of every middleware
  * after it (auth, CSRF, org policy, rate limits) are covered too, and behind
  * the analytics and source-offer middlewares, which then see the page.
  */
 export const htmlErrorPagesMiddleware: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
   await next();
-  if (!wantsHtml(c)) return;
+  const form = isFormSubmission(c);
+  if (!form && !wantsHtml(c)) return;
   const res = c.res;
   if (res.status < 400) return;
   if (!(res.headers.get("Content-Type") ?? "").includes("application/json")) return;
 
   const status = pageStatus(res.status);
-  const message = await messageFor(res);
+  const message = await messageFor(res, form);
+  const back = form ? backPath(c) : undefined;
   // No user lookup for a 500: the failure may well be the database itself, so
   // the page does not know who is looking (undefined, not signed out).
   const user = status === 500 ? undefined : await currentUser(c);
@@ -66,7 +87,12 @@ export const htmlErrorPagesMiddleware: MiddlewareHandler<{ Bindings: Env }> = as
 
   setHtmlSecurityHeaders(c);
   const page = await c.html(
-    <ErrorPage status={status} {...(message !== undefined ? { message } : {})} user={user} />,
+    <ErrorPage
+      status={status}
+      {...(message !== undefined ? { message } : {})}
+      user={user}
+      back={back}
+    />,
     res.status as ContentfulStatusCode,
   );
   page.headers.delete("Content-Length");
