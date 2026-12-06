@@ -115,8 +115,8 @@ export const Layout: FC<LayoutProps> = ({
               */}
               <input type="checkbox" id="nav-menu" class="nav-menu-toggle" />
               <label for="nav-menu" class="nav-menu-button">
-                <span class="nav-menu-open">menu</span>
-                <span class="nav-menu-close">close</span>
+                <span class="nav-menu-open">Menu</span>
+                <span class="nav-menu-close">Close</span>
               </label>
             </>
           )}
@@ -129,7 +129,7 @@ export const Layout: FC<LayoutProps> = ({
                   data-ph="nav-new-project"
                   aria-current={current("new")}
                 >
-                  new project
+                  New project
                 </a>
                 {/*
                   The account menu: who is signed in, and the things that belong
@@ -156,7 +156,7 @@ export const Layout: FC<LayoutProps> = ({
                   <div class="nav-user-panel">
                     <p class="nav-user-handle">Signed in as @{user.username}</p>
                     <a href="/settings#account" class="nav-auth-link" data-ph="nav-profile">
-                      profile
+                      Profile
                     </a>
                     <a
                       href="/settings"
@@ -164,11 +164,11 @@ export const Layout: FC<LayoutProps> = ({
                       data-ph="nav-settings"
                       aria-current={current("settings")}
                     >
-                      settings
+                      Settings
                     </a>
                     <form method="post" action="/auth/logout" class="nav-logout-form">
                       <button type="submit" class="nav-auth-link" data-ph="nav-logout">
-                        logout
+                        Log out
                       </button>
                     </form>
                   </div>
@@ -176,7 +176,7 @@ export const Layout: FC<LayoutProps> = ({
               </>
             ) : (
               <a href="/auth/login" class="nav-auth-link" data-ph="nav-sign-in">
-                sign in
+                Sign in
               </a>
             )}
           </div>

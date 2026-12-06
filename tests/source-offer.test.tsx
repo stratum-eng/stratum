@@ -4,12 +4,7 @@ import { renderToString } from "hono/jsx/dom/server";
 import { describe, expect, it } from "vitest";
 import { sourceOfferMiddleware } from "../src/middleware/source-offer";
 import type { Env } from "../src/types";
-import {
-  LICENSE_NAME,
-  SOURCE_FOOTER_HTML,
-  SOURCE_FOOTER_HTML_INLINE,
-  SourceFooter,
-} from "../src/ui/components/source-footer";
+import { LICENSE_NAME, SOURCE_FOOTER_HTML, SourceFooter } from "../src/ui/components/source-footer";
 import { Layout } from "../src/ui/layout";
 import { CSS } from "../src/ui/styles";
 import { STRATUM_SOURCE_URL, STRATUM_VERSION } from "../src/version";
@@ -119,8 +114,7 @@ describe("AGPL §13 source offer", () => {
       const offers =
         contents.split("<SourceFooter />").length -
         1 +
-        (contents.split("${SOURCE_FOOTER_HTML}").length - 1) +
-        (contents.split("${SOURCE_FOOTER_HTML_INLINE}").length - 1);
+        (contents.split("${SOURCE_FOOTER_HTML}").length - 1);
       expect(offers, `${path} renders ${bodies} document(s) but ${offers} source offer(s)`).toBe(
         bodies,
       );
@@ -128,11 +122,7 @@ describe("AGPL §13 source offer", () => {
   });
 
   it("carries the same four facts in every rendering", () => {
-    const renderings = [
-      renderToString(<SourceFooter />),
-      SOURCE_FOOTER_HTML,
-      SOURCE_FOOTER_HTML_INLINE,
-    ];
+    const renderings = [renderToString(<SourceFooter />), SOURCE_FOOTER_HTML];
     for (const html of renderings) {
       expect(html).toContain(`stratum v${STRATUM_VERSION}`);
       expect(html).toContain("AGPL-3.0");
