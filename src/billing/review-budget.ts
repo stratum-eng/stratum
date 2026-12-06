@@ -61,6 +61,9 @@ const MICROS_PER_USD = 1_000_000;
 export interface ModelPrice {
   inputPerMTok: number;
   outputPerMTok: number;
+  /** The rate for input served from the prompt cache, where the model has
+   * one. Absent, cached input is priced as ordinary input. */
+  cachedInputPerMTok?: number;
 }
 
 /**
@@ -68,9 +71,10 @@ export interface ModelPrice {
  * developers.cloudflare.com/workers-ai/platform/pricing (read Dec 6, 2026).
  * Only the starting point. An operator's `REVIEW_MODEL_PRICES` replaces any
  * entry here and adds models this table lacks (SI-60), so a price change or a
- * new model is a configuration change, not a release. Cached-input discounts
- * are ignored: counting cached tokens at the full price over-states spend,
- * which is the safe direction for a cap.
+ * new model is a configuration change, not a release. A cached-input rate is
+ * listed only where Cloudflare publishes one; elsewhere cached input is
+ * counted at the full input price, which over-states spend, the safe
+ * direction for a cap.
  */
 export const DEFAULT_MODEL_PRICES: Readonly<Record<string, ModelPrice>> = Object.freeze({
   "@cf/meta/llama-4-scout-17b-16e-instruct": { inputPerMTok: 0.27, outputPerMTok: 0.85 },
@@ -81,12 +85,20 @@ export const DEFAULT_MODEL_PRICES: Readonly<Record<string, ModelPrice>> = Object
   "@cf/qwen/qwen2.5-coder-32b-instruct": { inputPerMTok: 0.66, outputPerMTok: 1.0 },
   "@cf/qwen/qwen3.8-27b": { inputPerMTok: 0.45, outputPerMTok: 3.2 },
   "@cf/zai-org/glm-4.7-flash": { inputPerMTok: 0.06, outputPerMTok: 0.4 },
-  "@cf/zai-org/glm-5.2": { inputPerMTok: 1.4, outputPerMTok: 4.4 },
-  "@cf/zai-org/glm-5.3": { inputPerMTok: 1.4, outputPerMTok: 4.4 },
-  "@cf/zai-org/glm-5.3-flash": { inputPerMTok: 0.15, outputPerMTok: 0.5 },
-  "@cf/deepseek-ai/deepseek-v4-pro-0813": { inputPerMTok: 1.32, outputPerMTok: 3.96 },
+  "@cf/zai-org/glm-5.2": { inputPerMTok: 1.4, outputPerMTok: 4.4, cachedInputPerMTok: 0.26 },
+  "@cf/zai-org/glm-5.3": { inputPerMTok: 1.4, outputPerMTok: 4.4, cachedInputPerMTok: 0.26 },
+  "@cf/zai-org/glm-5.3-flash": { inputPerMTok: 0.15, outputPerMTok: 0.5, cachedInputPerMTok: 0.03 },
+  "@cf/deepseek-ai/deepseek-v4-pro-0813": {
+    inputPerMTok: 1.32,
+    outputPerMTok: 3.96,
+    cachedInputPerMTok: 0.044,
+  },
   "@cf/deepseek-ai/deepseek-v4.1-flash-1017": { inputPerMTok: 0.3, outputPerMTok: 1.2 },
-  "@cf/moonshotai/kimi-k2.7-code": { inputPerMTok: 0.95, outputPerMTok: 4.0 },
+  "@cf/moonshotai/kimi-k2.7-code": {
+    inputPerMTok: 0.95,
+    outputPerMTok: 4.0,
+    cachedInputPerMTok: 0.19,
+  },
 });
 
 /**
@@ -138,14 +150,22 @@ export function parsePriceTable(raw: string | undefined, logger?: Logger): Price
   const models: Record<string, ModelPrice> = { ...DEFAULT_MODEL_PRICES };
   let fallback = FALLBACK_PRICE;
   for (const [model, entry] of Object.entries(parsed as Record<string, unknown>)) {
-    const rates = entry as { input?: unknown; output?: unknown } | null;
+    const rates = entry as { input?: unknown; output?: unknown; cachedInput?: unknown } | null;
     if (!rates || typeof rates !== "object" || !isRate(rates.input) || !isRate(rates.output)) {
       logger?.warn("REVIEW_MODEL_PRICES entry skipped: needs numeric input and output", {
         model,
       });
       continue;
     }
-    const price = { inputPerMTok: rates.input, outputPerMTok: rates.output };
+    if (rates.cachedInput !== undefined && !isRate(rates.cachedInput)) {
+      logger?.warn("REVIEW_MODEL_PRICES entry skipped: cachedInput must be a number", { model });
+      continue;
+    }
+    const price: ModelPrice = {
+      inputPerMTok: rates.input,
+      outputPerMTok: rates.output,
+      ...(rates.cachedInput !== undefined ? { cachedInputPerMTok: rates.cachedInput } : {}),
+    };
     if (model === "*") fallback = price;
     else models[model] = price;
   }
@@ -163,8 +183,12 @@ export function usdForUsage(
   table: PriceTable = DEFAULT_PRICE_TABLE,
 ): number {
   const price = priceFor(model, table);
+  const cached = Math.min(usage.cachedInputTokens ?? 0, usage.inputTokens);
+  const cachedRate = price.cachedInputPerMTok ?? price.inputPerMTok;
   return (
-    (usage.inputTokens * price.inputPerMTok + usage.outputTokens * price.outputPerMTok) /
+    ((usage.inputTokens - cached) * price.inputPerMTok +
+      cached * cachedRate +
+      usage.outputTokens * price.outputPerMTok) /
     MICROS_PER_USD
   );
 }

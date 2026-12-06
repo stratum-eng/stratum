@@ -125,9 +125,13 @@ export interface AiBinding {
     /**
      * Route the call through an AI Gateway. Documented at
      * developers.cloudflare.com/ai-gateway/usage/providers/workersai.
+     * `extraHeaders` carries `x-session-affinity`, which keeps calls with the
+     * same id on one model instance so its prompt prefix cache can hit
+     * (developers.cloudflare.com/workers-ai/features/prompt-caching).
      */
     runOptions?: {
       gateway?: { id: string; metadata?: Record<string, string | number | boolean> };
+      extraHeaders?: Record<string, string>;
     },
   ): Promise<
     | {
@@ -144,7 +148,13 @@ export interface AiBinding {
          * types, because a binding that omits them must be a cost sample marked
          * `estimated`, not a type error — `usageOrNothing` decides which.
          */
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+          /** Of `prompt_tokens`, how many a prefix cache served, on the models
+           * that report it (the OpenAI chat-completion shape). */
+          prompt_tokens_details?: { cached_tokens?: number };
+        };
         /**
          * The OpenAI chat-completion shape, which current Workers AI models
          * return as well as, or instead of, `response`. Typed `unknown` where

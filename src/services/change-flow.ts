@@ -315,6 +315,12 @@ export async function buildEvaluators(
                           },
                         }
                       : {}),
+                    // One affinity id per project keeps its reviews on one
+                    // model instance, where the shared prefix (system prompt
+                    // and policy context) can come from the prompt cache:
+                    // faster, and billed at the cached rate on models that
+                    // have one (SI-38). Changes nothing the model sees.
+                    sessionAffinity: `stratum-review-${project.id}`,
                   }),
                   {
                     env,

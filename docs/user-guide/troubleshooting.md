@@ -312,8 +312,13 @@ million tokens, with `*` for any model not listed:
 REVIEW_MODEL_PRICES = '{"@cf/meta/llama-4-scout-17b-16e-instruct": {"input": 0.27, "output": 0.85}, "*": {"input": 1.4, "output": 4.4}}'
 ```
 
-An entry that is not two non-negative numbers is ignored and logged, and JSON
-that does not parse leaves the built-in table in force.
+An optional `cachedInput` rate prices input that came from Workers AI's prompt
+cache, on the models that report it; without one, cached input counts at the
+full input price. Review calls carry one session-affinity id per project, so
+repeated reviews of a project can reuse the cached system prompt and policy.
+An entry that is not two non-negative numbers (plus a non-negative
+`cachedInput`, if given) is ignored and logged, and JSON that does not parse
+leaves the built-in table in force.
 
 To have Cloudflare see the same calls, name an AI Gateway in your account in
 `REVIEW_AI_GATEWAY_ID`: review calls are then routed through it, tagged with

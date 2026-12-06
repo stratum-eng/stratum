@@ -17,6 +17,12 @@ export interface Message {
 export interface LlmUsage {
   inputTokens: number;
   outputTokens: number;
+  /**
+   * Of `inputTokens`, how many the provider served from its prompt cache and
+   * billed at the cached-input rate. Present only when the provider reported a
+   * usable count; absent means "none known", priced as full input.
+   */
+  cachedInputTokens?: number;
 }
 
 export interface LlmResponse {
@@ -114,6 +120,13 @@ export interface ProviderOptions {
    * on its log entry (SI-60). Absent, the call goes straight to Workers AI.
    */
   gateway?: { id: string; metadata?: Record<string, string | number | boolean> };
+  /**
+   * Workers AI only: sent as `x-session-affinity`, so calls that share it go to
+   * the same model instance and reuse its cached prompt prefix (SI-38). One id
+   * per project: the system prompt and policy context lead every review of
+   * that project, so they are the prefix that repeats. Absent, no header.
+   */
+  sessionAffinity?: string;
 }
 
 /**
@@ -163,9 +176,15 @@ export class WorkersAiProvider implements LlmProvider {
   async run(model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>> {
     let raw: Awaited<ReturnType<AiBinding["run"]>>;
     try {
+      const runOptions = {
+        ...(this.options.gateway ? { gateway: this.options.gateway } : {}),
+        ...(this.options.sessionAffinity
+          ? { extraHeaders: { "x-session-affinity": this.options.sessionAffinity } }
+          : {}),
+      };
       raw = await withTimeout(
-        this.options.gateway
-          ? this.ai.run(model, { messages }, { gateway: this.options.gateway })
+        Object.keys(runOptions).length > 0
+          ? this.ai.run(model, { messages }, runOptions)
           : this.ai.run(model, { messages }),
         this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         "Workers AI",
@@ -178,7 +197,10 @@ export class WorkersAiProvider implements LlmProvider {
       return err(new LlmProviderResponseError("unexpected stream response"));
     }
 
-    const usage = usageOrNothing(raw.usage?.prompt_tokens, raw.usage?.completion_tokens);
+    const usage = withCachedTokens(
+      usageOrNothing(raw.usage?.prompt_tokens, raw.usage?.completion_tokens),
+      raw.usage?.prompt_tokens_details?.cached_tokens,
+    );
 
     // Workers AI answers in more than one shape, by model. Older models return
     // `{ response: "<text>" }`. Current ones also return an OpenAI chat
@@ -501,4 +523,17 @@ function isTokenCount(value: unknown): value is number {
 function usageOrNothing(input: unknown, output: unknown): { usage?: LlmUsage } {
   if (!isTokenCount(input) || !isTokenCount(output)) return {};
   return { usage: { inputTokens: input, outputTokens: output } };
+}
+
+/**
+ * Attach the cached share of the input, when the provider reported one that
+ * fits inside it. Cached tokens are a subset of `prompt_tokens` in the
+ * chat-completion shape, so a count above the input total is malformed and
+ * dropped: pricing then treats every input token as uncached, which can only
+ * over-count, the safe direction for a spend cap.
+ */
+function withCachedTokens(base: { usage?: LlmUsage }, cached: unknown): { usage?: LlmUsage } {
+  if (!base.usage || !isTokenCount(cached) || cached === 0) return base;
+  if (cached > base.usage.inputTokens) return base;
+  return { usage: { ...base.usage, cachedInputTokens: cached } };
 }
