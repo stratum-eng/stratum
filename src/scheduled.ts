@@ -1,4 +1,5 @@
 import { runBackup } from "./backup/run-backup";
+import { reconcileReviewSpend } from "./billing/review-reconcile";
 import { sweepPushMirrors } from "./github/mirror";
 import { sweepDeletionJobs } from "./queue/deletion-runner";
 import { sweepStaleEvents } from "./queue/event-consumer";
@@ -33,7 +34,8 @@ export type ScheduledJob =
   | "check-deadline-sweep"
   | "mirror-sweep"
   | "deploy-report-sweep"
-  | "evaluation-health";
+  | "evaluation-health"
+  | "review-spend-reconcile";
 
 /** How long a finished import job is kept before `import-cleanup` prunes it. */
 const IMPORT_RETENTION_DAYS = 30;
@@ -57,6 +59,10 @@ const IMPORT_RETENTION_DAYS = 30;
  * `evaluation-health` rides the 06:00 housekeeping: at most four model calls
  * and two counting queries, once a day, which is as often as its alert is
  * worth reading.
+ *
+ * `review-spend-reconcile` (SI-60) rides it too: one D1 sum and one analytics
+ * query, comparing yesterday's recorded AI review spend with AI Gateway's.
+ * Skipped, with a log line, until the gateway and a token are configured.
  *
  * `evaluation-sweep` (#412) is the same shape — one indexed query, a bounded
  * batch of conditional writes and queue sends — and the change it recovers is
@@ -97,6 +103,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "agent-signup-purge",
         "evaluation-health",
         "github-link-state-purge",
+        "review-spend-reconcile",
       ];
     default:
       return [];
@@ -122,6 +129,7 @@ const JOB_RUNNERS: JobRunners = {
   "mirror-sweep": (env, logger) => sweepPushMirrors(env, logger),
   "deploy-report-sweep": (env, logger) => sweepOverdueDeployments(env, logger),
   "evaluation-health": (env, logger) => runEvaluationHealthCheck(env, logger),
+  "review-spend-reconcile": (env, logger) => reconcileReviewSpend(env, logger),
 };
 
 /**

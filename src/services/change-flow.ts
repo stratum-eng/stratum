@@ -302,7 +302,20 @@ export async function buildEvaluators(
                 new BudgetedLlmProvider(
                   // The binding gets the policy's deadline as well as the
                   // evaluator, so neither gives up before the other.
-                  new WorkersAiProvider(env.AI, { timeoutMs: llmTimeoutMs(cfg) }),
+                  new WorkersAiProvider(env.AI, {
+                    timeoutMs: llmTimeoutMs(cfg),
+                    // Through the operator's AI Gateway when one is named, so
+                    // Cloudflare's own logs, prices and spend policies see
+                    // exactly the calls the budgets count (SI-60).
+                    ...(env.REVIEW_AI_GATEWAY_ID?.trim()
+                      ? {
+                          gateway: {
+                            id: env.REVIEW_AI_GATEWAY_ID.trim(),
+                            metadata: { stratum_project: project.id },
+                          },
+                        }
+                      : {}),
+                  }),
                   {
                     env,
                     logger,

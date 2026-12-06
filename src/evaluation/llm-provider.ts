@@ -109,6 +109,11 @@ const HEADER_CONSTRUCTION_FAILED = "provider request headers could not be constr
 export interface ProviderOptions {
   /** Give up on the request after this many milliseconds. */
   timeoutMs?: number;
+  /**
+   * Workers AI only: send the call through this AI Gateway, with this metadata
+   * on its log entry (SI-60). Absent, the call goes straight to Workers AI.
+   */
+  gateway?: { id: string; metadata?: Record<string, string | number | boolean> };
 }
 
 /**
@@ -159,7 +164,9 @@ export class WorkersAiProvider implements LlmProvider {
     let raw: Awaited<ReturnType<AiBinding["run"]>>;
     try {
       raw = await withTimeout(
-        this.ai.run(model, { messages }),
+        this.options.gateway
+          ? this.ai.run(model, { messages }, { gateway: this.options.gateway })
+          : this.ai.run(model, { messages }),
         this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         "Workers AI",
       );
