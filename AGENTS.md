@@ -169,8 +169,8 @@ style preference: a UI change that breaks it is a bug, the same as a failing tes
   for every color, font size, spacing, radius, shadow and duration. No raw hex,
   no one-off sizes, no inline `style=`.
 - **Run `docs/design/REVIEW_CHECKLIST.md` on your own diff** before opening the
-  change, and fix every failure. Section A is mechanical; paste its output (empty
-  is the goal) into the PR description.
+  change, and fix every failure. Section A is mechanical: run `npm run ui:check`
+  and paste its output ("clean" is the goal) into the PR description.
 - **Attach screenshots** of each changed screen at 390px and 1366px wide.
 - **If the design file is wrong or missing a case, change it in the same PR**
   and say why. Don't work around it silently.

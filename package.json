@@ -24,6 +24,7 @@
     "test:smoke": "vitest run tests/smoke/ --reporter=verbose",
     "lint": "biome check src tests",
     "lint:fix": "biome check --write src tests",
+    "ui:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/ui-review-check.ts",
     "typecheck": "tsc --noEmit",
     "release:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/release.ts check",
     "release:latest": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/release.ts latest",

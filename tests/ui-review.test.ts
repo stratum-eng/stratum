@@ -1,0 +1,126 @@
+import { describe, expect, it } from "vitest";
+import {
+  type AddedLine,
+  checkAddedLines,
+  checkNewPages,
+  parseUnifiedDiff,
+} from "../scripts/ui-review";
+
+const at = (text: string, file = "src/ui/pages/example.tsx"): AddedLine => ({
+  file,
+  line: 1,
+  text,
+});
+const ids = (...texts: string[]): string[] =>
+  checkAddedLines(texts.map((t) => at(t))).map((f) => f.id);
+
+describe("checkAddedLines", () => {
+  it("flags raw colors but not token definitions or issue numbers", () => {
+    expect(ids(".x { color: #1a2b3c; }")).toEqual(["A1"]);
+    expect(ids(".x { color: #333; }")).toEqual(["A1"]);
+    expect(ids(".x { background: rgba(0, 0, 0, 0.4); }")).toEqual(["A1"]);
+    expect(ids("  --danger: #f87171;")).toEqual([]);
+    expect(ids("<p>Fixed in PR #495 and issue #423</p>")).toEqual([]);
+    expect(ids('<a href="#main">Skip to content</a>')).toEqual([]);
+  });
+
+  it("flags font sizes and spacing off the scale", () => {
+    expect(ids(".x { font-size: 0.82rem; }")).toEqual(["A2"]);
+    expect(ids(".x { font-size: var(--text-sm); }")).toEqual([]);
+    expect(ids(".x { padding: 0.35rem; }")).toEqual(["A3"]);
+    expect(ids(".x { gap: 6px; }")).toEqual(["A3"]);
+    expect(ids(".x { padding: var(--space-2) var(--space-3); margin: 0; }")).toEqual([]);
+  });
+
+  it("flags inline styles, uppercase labels, removed focus rings and <style> in JSX", () => {
+    expect(ids('<div style={{ width: "40%" }}>')).toEqual(["A4"]);
+    expect(ids(".x { text-transform: uppercase; }")).toEqual(["A5"]);
+    expect(ids(".x:focus { outline: none; }")).toEqual(["A6"]);
+    expect(ids("<style>{css}</style>")).toEqual(["A12"]);
+  });
+
+  it("lets A1 to A4 through with a stated exception, and nothing else", () => {
+    expect(
+      ids("<div style={{ width: `${pct}%` }}> {/* design-exception: computed width */}"),
+    ).toEqual([]);
+    expect(ids("<style>{css}</style> // design-exception: no")).toEqual(["A12"]);
+  });
+
+  it("flags locale dates as blocking and hand-built dates as candidates", () => {
+    expect(ids("{d.toLocaleDateString()}")).toEqual(["A9"]);
+    expect(ids("<time datetime={iso}>{iso}</time>")).toEqual(["A10"]);
+    expect(
+      checkAddedLines([at("<time datetime={iso}>", "src/ui/components/timestamp.tsx")]),
+    ).toEqual([]);
+  });
+
+  it("flags raw enums, ids, unstacked tables and off-system buttons", () => {
+    expect(ids("<td>{change.status}</td>")).toEqual(["A8"]);
+    expect(ids("<li key={comment.id}>")).toEqual([]);
+    expect(ids("const href = `/changes/chg_${id}`;")).toEqual(["A11"]);
+    expect(ids('<table class="data">')).toEqual(["A13"]);
+    expect(ids('<table class="data table-stack">')).toEqual([]);
+    expect(ids('<button class="btn btn-success">')).toEqual(["A15"]);
+    expect(ids('<button class="btn btn-secondary btn-small">')).toEqual([]);
+    expect(ids('  <select name="branch">')).toEqual(["A7"]);
+    expect(ids(".btn-success { background: var(--success-surface); }")).toEqual([]);
+  });
+
+  it("flags Title Case, exclamation marks and filler copy", () => {
+    expect(ids("<span>Merge Change</span>")).toEqual(["A14"]);
+    expect(ids("<span>Merge change</span>")).toEqual([]);
+    expect(ids("<p>Saved it!</p>")).toEqual(["A14"]);
+    expect(ids("<p>Simply connect a repo.</p>")).toEqual(["A16"]);
+    expect(ids("<span>Stratum Review</span>")).toEqual([]);
+  });
+
+  it("ignores comment lines", () => {
+    expect(ids("// was color: #fff before the tokens")).toEqual([]);
+    expect(ids("  * font-size: 13px in the old stylesheet")).toEqual([]);
+  });
+
+  it("marks which findings block", () => {
+    const [raw, candidate] = checkAddedLines([at(".x { color: #fff; }"), at("<select>")]);
+    expect(raw?.blocking).toBe(true);
+    expect(candidate?.blocking).toBe(false);
+  });
+});
+
+describe("checkNewPages", () => {
+  it("asks for a new page to join the accessibility sweep", () => {
+    expect(checkNewPages(["src/ui/pages/new.tsx"], ["src/ui/pages/new.tsx"])).toHaveLength(1);
+    expect(
+      checkNewPages(
+        ["src/ui/pages/new.tsx"],
+        ["src/ui/pages/new.tsx", "tests/helpers/ui-page-sweep.tsx"],
+      ),
+    ).toEqual([]);
+    expect(checkNewPages(["src/ui/components/x.tsx"], [])).toEqual([]);
+  });
+});
+
+describe("parseUnifiedDiff", () => {
+  it("numbers added lines as in the new file", () => {
+    const diff = [
+      "diff --git a/src/ui/a.tsx b/src/ui/a.tsx",
+      "--- a/src/ui/a.tsx",
+      "+++ b/src/ui/a.tsx",
+      "@@ -10,0 +11,2 @@ export const A",
+      "+one",
+      "+two",
+      "@@ -40 +42 @@",
+      "-old",
+      "+new",
+      "diff --git a/src/ui/gone.tsx b/src/ui/gone.tsx",
+      "--- a/src/ui/gone.tsx",
+      "+++ /dev/null",
+      "@@ -1 +0,0 @@",
+      "-bye",
+    ].join("\n");
+    expect(parseUnifiedDiff(diff)).toEqual([
+      { file: "src/ui/a.tsx", line: 11, text: "one" },
+      { file: "src/ui/a.tsx", line: 12, text: "two" },
+      { file: "src/ui/a.tsx", line: 42, text: "new" },
+    ]);
+  });
+});
