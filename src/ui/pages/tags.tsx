@@ -79,21 +79,21 @@ export const TagsPage: FC<TagsProps> = ({
       ) : (
         <div class="card">
           <div class="table-scroll">
-            <table class="table">
+            <table class="table table-stack">
               <thead>
                 <tr>
-                  <th>Tag</th>
-                  <th>Type</th>
-                  <th>Target</th>
-                  <th>Message</th>
-                  <th>Tagger</th>
-                  <th>Tagged</th>
+                  <th scope="col">Tag</th>
+                  <th scope="col">Type</th>
+                  <th scope="col">Target</th>
+                  <th scope="col">Message</th>
+                  <th scope="col">Tagger</th>
+                  <th scope="col">Tagged</th>
                 </tr>
               </thead>
               <tbody>
                 {tags.map((tag) => (
                   <tr key={tag.name}>
-                    <td class="mono">{tag.name}</td>
+                    <td class="mono cell-primary">{tag.name}</td>
                     <td>
                       <span class={`badge ${tag.annotated ? "badge-open" : ""}`}>
                         {tag.annotated ? "annotated" : "lightweight"}
@@ -110,7 +110,7 @@ export const TagsPage: FC<TagsProps> = ({
                         (tag.targetSha ?? tag.oid).slice(0, 7)
                       )}
                     </td>
-                    <td>{tag.message ?? ""}</td>
+                    <td class="cell-block">{tag.message ?? ""}</td>
                     {/* Lightweight tags carry no tagger; blank rather than a
                         placeholder, matching the Message cell above. */}
                     <td>{tag.tagger ?? ""}</td>

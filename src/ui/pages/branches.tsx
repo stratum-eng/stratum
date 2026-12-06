@@ -94,7 +94,7 @@ export const BranchesPage: FC<BranchesProps> = ({
     <Layout title={`Branches — ${project.name}`} user={user}>
       {/* The shared project chrome carries the Branches tab, so the old
           "Back to repo" button is redundant — every section is one click away. */}
-      <ProjectHeader project={project} active="branches" />
+      <ProjectHeader hasPageTitle project={project} active="branches" />
       <div class="page-header">
         <h1>Branches</h1>
       </div>
@@ -117,12 +117,12 @@ export const BranchesPage: FC<BranchesProps> = ({
       ) : (
         <div class="card">
           <div class="table-scroll">
-            <table class="table">
+            <table class="table table-stack">
               <thead>
                 <tr>
-                  <th>Branch</th>
-                  <th>Tip</th>
-                  <th>Browse</th>
+                  <th scope="col">Branch</th>
+                  <th scope="col">Tip</th>
+                  <th scope="col">Browse</th>
                 </tr>
               </thead>
               <tbody>
@@ -130,7 +130,7 @@ export const BranchesPage: FC<BranchesProps> = ({
                   const isDefault = branch.name === defaultBranch;
                   return (
                     <tr key={branch.name}>
-                      <td class="mono">
+                      <td class="mono cell-primary">
                         {branch.name} {isDefault && <span class="badge badge-open">default</span>}
                       </td>
                       <td class="mono">{branch.oid.slice(0, 7)}</td>
