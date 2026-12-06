@@ -778,3 +778,64 @@ describe("ChangeDetailPage: one status vocabulary and one date format (SI-16)", 
     );
   });
 });
+
+describe("ChangeDetailPage waiting on a person to promote (SI-54)", () => {
+  const waitingPage = (promotionWaiting: Record<string, string>) =>
+    renderToString(
+      <ChangeDetailPage
+        change={{
+          ...baseChange,
+          status: "accepted",
+          evaluatedSha: "sha-1",
+          promotionWaiting: promotionWaiting as never,
+        }}
+        evalRuns={[]}
+        provenance={null}
+        canReview
+        layerMode
+        user={null}
+      />,
+    );
+
+  it("says an agent was refused, why, and who was emailed", () => {
+    const html = waitingPage({
+      since: "2026-12-06T12:00:00.000Z",
+      reason: "github_workflows",
+      notifiedUsername: "jordan",
+      notifiedAt: "2026-12-06T12:00:01.000Z",
+      remindedAt: "2026-12-07T12:00:01.000Z",
+    });
+    expect(html).toContain('class="callout callout-warning"');
+    expect(html).toContain("Waiting on a person to promote");
+    expect(html).toContain("tried to promote this change");
+    expect(html).toContain("GitHub workflows (.github/)");
+    expect(html).toContain("@jordan");
+    expect(html).toContain("was emailed");
+    expect(html).toContain("and reminded");
+    // The promote button is still the way forward.
+    expect(html).toContain("Promote to GitHub");
+  });
+
+  it("says when no email has gone out", () => {
+    const html = waitingPage({ since: "2026-12-06T12:00:00.000Z", reason: "protected_config" });
+    expect(html).toContain("merge-protection config");
+    expect(html).toContain("No email has gone out about it.");
+  });
+
+  it("shows nothing for a change that is not accepted", () => {
+    const html = renderToString(
+      <ChangeDetailPage
+        change={{
+          ...baseChange,
+          status: "promoted",
+          promotionWaiting: { since: "2026-12-06T12:00:00.000Z", reason: "github_workflows" },
+        }}
+        evalRuns={[]}
+        provenance={null}
+        canReview
+        user={null}
+      />,
+    );
+    expect(html).not.toContain("Waiting on a person to promote");
+  });
+});

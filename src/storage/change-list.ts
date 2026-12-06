@@ -7,7 +7,7 @@
  * Everything here is read-only and bounded: a page is at most `limit + 1`
  * rows, and the per-row facts are read in two queries over that page's ids.
  */
-import type { Change } from "../types";
+import type { Change, PromotionWaitReason } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
@@ -50,6 +50,11 @@ export interface ChangeListRow {
   githubPrUrl?: string;
   githubPrState?: string;
   githubPrDraft?: boolean;
+  /**
+   * Why the change waits on a person to promote it, when an agent was refused
+   * promoting this evaluated revision (SI-54).
+   */
+  promotionWaitingReason?: PromotionWaitReason;
   /** The newest of the change's own timestamps, its evaluations and its reviews. */
   updatedAt: string;
 }
@@ -174,6 +179,8 @@ interface ListRow {
   github_pr_url: string | null;
   github_pr_state: string | null;
   github_pr_draft: number | null;
+  /** Set only when the record is for the evaluated revision (see the query). */
+  promotion_waiting_reason: string | null;
   updated_at: string;
 }
 
@@ -198,6 +205,12 @@ function toRow(row: ListRow): ChangeListRow {
   if (row.github_pr_url !== null) out.githubPrUrl = row.github_pr_url;
   if (row.github_pr_state !== null) out.githubPrState = row.github_pr_state;
   if (row.github_pr_draft !== null) out.githubPrDraft = row.github_pr_draft === 1;
+  if (
+    row.promotion_waiting_reason === "github_workflows" ||
+    row.promotion_waiting_reason === "protected_config"
+  ) {
+    out.promotionWaitingReason = row.promotion_waiting_reason;
+  }
   return out;
 }
 
@@ -233,6 +246,8 @@ export async function listChangePage(
                 u.username AS author_username, c.eval_passed, c.eval_requested_at,
                 c.touches_protected_config, c.created_at, c.merged_at, c.promoted_at,
                 c.github_pr_number, c.github_pr_url, c.github_pr_state, c.github_pr_draft,
+                CASE WHEN c.status = 'accepted' AND c.promotion_waiting_sha = c.evaluated_sha
+                  THEN c.promotion_waiting_reason END AS promotion_waiting_reason,
                 ${UPDATED_SQL} AS updated_at
          ${FROM_SQL}
          WHERE ${where.clause} AND ${stateSql(query.state)}

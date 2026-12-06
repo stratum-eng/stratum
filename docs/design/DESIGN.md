@@ -355,8 +355,9 @@ and a mono `sm` title in the status color of its meaning (`callout-warning`,
 `callout-danger`; info by default), then one sentence and, where there is
 something to do, a short list under "What you can do". It sits inside the
 card it is about, above the fields, so it lines up with them; it is not a card
-of its own. A refusal is `role="alert"`; a caution the person can act past is
-`role="status"`. It is the same look as a Markdown alert (`.md-alert`), which
+of its own. In answer to a submission, a refusal is `role="alert"` and a
+caution the person can act past is `role="status"`; a callout that is simply
+part of the page (a change waiting on a person to promote it) takes no role. It is the same look as a Markdown alert (`.md-alert`), which
 is for authored text only.
 
 **Badges.** Sentence case, `xs`/500, `sm` radius, label from the label map,

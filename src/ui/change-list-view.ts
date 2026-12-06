@@ -152,6 +152,15 @@ export function changeBlocker(
     parts.push("Gates haven't run yet");
   } else if (row.status === "external") {
     parts.push("Pull request from GitHub · import it to run gates");
+  } else if (row.status === "accepted" && row.promotionWaitingReason !== undefined) {
+    // An agent was refused promoting it (SI-54): say so, because nothing will
+    // move until a person does.
+    parts.push(
+      row.promotionWaitingReason === "github_workflows"
+        ? "Edits GitHub workflows · an agent can't promote it, a person has to"
+        : "Edits merge protection config · an agent can't promote it, a person has to",
+    );
+    level = "warn";
   } else if (row.status === "accepted" && row.touchesProtectedConfig) {
     parts.push(
       layerMode
