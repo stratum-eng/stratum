@@ -16,7 +16,8 @@ export const USAGE_BANNER_CSS = `/* Usage: the 80% banner in the shared chrome, 
 `;
 
 /** The usage page's meters. */
-export const USAGE_METERS_CSS = `.usage-meter { padding: 0.85rem 0; border-bottom: 1px solid var(--divider); }
+export const USAGE_METERS_CSS = `
+.usage-meter { padding: 0.85rem 0; border-bottom: 1px solid var(--divider); }
 .usage-meter:first-of-type { padding-top: 0; }
 .usage-meter:last-child { border-bottom: none; padding-bottom: 0; }
 .usage-meter-head {

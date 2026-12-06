@@ -3,6 +3,8 @@ import {
   type AddedLine,
   checkAddedLines,
   checkNewPages,
+  dropMovedLines,
+  parseRemovedLines,
   parseUnifiedDiff,
 } from "../scripts/ui-review";
 
@@ -200,6 +202,40 @@ describe("parseUnifiedDiff", () => {
       { file: "src/ui/a.tsx", line: 11, text: "one" },
       { file: "src/ui/a.tsx", line: 12, text: "two" },
       { file: "src/ui/a.tsx", line: 42, text: "new" },
+    ]);
+  });
+});
+
+describe("moved lines", () => {
+  const diff = [
+    "diff --git a/src/ui/styles.ts b/src/ui/styles.ts",
+    "--- a/src/ui/styles.ts",
+    "+++ b/src/ui/styles.ts",
+    "@@ -10,2 +9,0 @@",
+    "-.webhook-url { margin-right: 0.5rem; }",
+    "--- a dashed line inside a hunk",
+    "diff --git a/src/ui/css/webhooks.ts b/src/ui/css/webhooks.ts",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/src/ui/css/webhooks.ts",
+    "@@ -0,0 +1,3 @@",
+    "+.webhook-url { margin-right: 0.5rem; }",
+    "+.webhook-url { margin-right: 0.5rem; }",
+    "+.webhook-new { gap: 0.75rem; }",
+  ].join("\n");
+
+  it("reads removed lines from hunks, not file headers", () => {
+    expect(parseRemovedLines(diff)).toEqual([
+      ".webhook-url { margin-right: 0.5rem; }",
+      "-- a dashed line inside a hunk",
+    ]);
+  });
+
+  it("drops one added copy per removed line, so only new text is checked", () => {
+    const kept = dropMovedLines(parseUnifiedDiff(diff), parseRemovedLines(diff));
+    expect(kept.map((l) => [l.line, l.text])).toEqual([
+      [2, ".webhook-url { margin-right: 0.5rem; }"],
+      [3, ".webhook-new { gap: 0.75rem; }"],
     ]);
   });
 });

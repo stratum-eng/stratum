@@ -211,7 +211,6 @@ export const MARKDOWN_FILE_CSS = `/* A Markdown file opens rendered; its source 
   .file-viewer-markdown { padding: var(--space-4); }
   .file-viewer-source > summary { min-height: var(--control-h-touch); padding: 0 var(--space-4); }
 }
-
 `;
 
 /** The repo sync line and the commit table. */
@@ -243,5 +242,4 @@ export const REPO_BEHIND_CSS = `/* Repo page: the cached view is of an earlier c
   border: 1px solid var(--border-strong); border-radius: 6px;
   color: var(--text-muted); font-size: 0.85rem;
 }
-
 `;

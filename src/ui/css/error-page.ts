@@ -2,7 +2,8 @@
 // Where a new rule goes: docs/design/DESIGN.md › "Where styles live".
 
 /** Error pages (not found and the like). */
-export const ERROR_PAGE_CSS = `.error-page { max-width: 30rem; margin: var(--space-16) auto; text-align: center; }
+export const ERROR_PAGE_CSS = `
+.error-page { max-width: 30rem; margin: var(--space-16) auto; text-align: center; }
 /* The code is ornament (aria-hidden; the h1 says it in words), so --text-faint is allowed. */
 .error-page-code {
   font-size: var(--text-display); font-weight: var(--weight-bold); color: var(--text-faint);
