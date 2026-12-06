@@ -88,7 +88,7 @@ export const SIGNUP_PAGE_CSS = `
 						color: #ccc;
 					}
 					.form-label span {
-						color: #666;
+						color: var(--text-muted);
 						font-weight: 400;
 					}
 					.form-input {
@@ -118,7 +118,7 @@ export const SIGNUP_PAGE_CSS = `
 					}
 					.input-hint {
 						font-size: 0.8rem;
-						color: #666;
+						color: var(--text-muted);
 						display: flex;
 						align-items: center;
 						gap: 0.5rem;
@@ -173,8 +173,10 @@ export const SIGNUP_PAGE_CSS = `
 						padding: 0.5rem 0;
 					}
 					.checkbox-input {
-						width: 18px;
-						height: 18px;
+						width: var(--control-check);
+						height: var(--control-check);
+						margin: var(--space-0-5);
+						flex-shrink: 0;
 						accent-color: #7ca9f7;
 						cursor: pointer;
 					}
@@ -218,7 +220,7 @@ export const SIGNUP_PAGE_CSS = `
 				.auth-divider {
 						text-align: center;
 						margin: 1.5rem 0;
-						color: #666;
+						color: var(--text-muted);
 						font-size: 0.85rem;
 						position: relative;
 					}
