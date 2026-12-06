@@ -10,6 +10,7 @@ import type { PromotionWaitReason } from "../../types";
 import { type StatusFacts, changeStatusLabel, toneBadgeClass } from "../change-status";
 import { ActorName } from "../components/actor-name";
 import { CommentBlock, type DiffFile, DiffView, LineCommentThreads } from "../components/diff-view";
+import { INLINE_ACTIONS_SCRIPT } from "../components/inline-actions";
 import { ProjectHeader } from "../components/project-header";
 import { Timestamp } from "../components/timestamp";
 import { checkStatusLabel, describeReviewCost, evaluatorLabel, formatReviewUsd } from "../format";
@@ -119,6 +120,16 @@ interface ChangeDetailProps {
   layerMode?: boolean;
   /** Whether the current user may submit review verdicts. */
   canReview?: boolean;
+  /**
+   * Whether the viewer opened this change, themselves or through their agent.
+   * Their approval never counts toward required approvals (SI-86).
+   */
+  viewerIsAuthor?: boolean;
+  /**
+   * Per-request CSP nonce. With it, the page's actions run in place instead of
+   * leaving the page (SI-87); without it they are plain form posts.
+   */
+  nonce?: string;
   /** Namespaced project ref for the header; legacy changes may lack one. */
   projectRef?: { name: string; namespace: string; slug: string; visibility?: string } | null;
   user?: { id: string; email: string; username: string } | null;
@@ -276,6 +287,9 @@ function checkBadgeClass(status: CheckStatus): string {
   }
 }
 
+/** What the page says once evaluations have been started from it. */
+const EVALUATING_DONE = "The gates are running. Refresh the page to see the verdict.";
+
 const REVIEWABLE_STATUSES = ["open", "evaluating", "needs_changes", "accepted", "approved"];
 
 /** Mirrors MERGEABLE_STATUSES in routes/changes.ts — the API rejects other statuses. */
@@ -418,9 +432,11 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   layerMode = false,
   diffContext = null,
   canReview = false,
+  viewerIsAuthor = false,
   projectRef = null,
   user,
   usageNotice,
+  nonce,
 }) => {
   // Line-anchored comments (and their replies) render as threads beneath the
   // diff; anchorless comments stay in the change-level discussion below.
@@ -469,6 +485,22 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         ? "current"
         : "ahead";
   const workspaceAheadOfEvaluation = workspaceFreshness === "ahead";
+  // Follow-up commits (Stratum issue #2): an accepted revision is pushed to
+  // the pull request the change already has.
+  // Mirrors the promote route: an approved change whose gates passed promotes
+  // like an accepted one (SI-86), so approving never takes Promote away.
+  const promotable =
+    change.status === "accepted" ||
+    change.status === "promoted" ||
+    (change.status === "approved" && change.evalPassed === true);
+  const canPromote = !hasGithubPr && promotable;
+  const canPush =
+    hasGithubPr &&
+    canReview &&
+    (change.status === "accepted" ||
+      (change.status === "approved" && change.evalPassed === true)) &&
+    change.evaluatedSha !== undefined &&
+    !workspaceAheadOfEvaluation;
   const canMerge = !hasGithubPr && canReview && MERGEABLE_STATUSES.includes(change.status);
   const canReject = !TERMINAL_STATUSES.includes(change.status);
   const hasActions = hasGithubPr || canMerge || canReject;
@@ -491,6 +523,22 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     ...(repoPath !== undefined ? { links: { repo: repoPath } } : {}),
   };
 
+  // Merging into Stratum is the next step only where the project's main lives
+  // here; in layer mode Promote is, and Merge follows it unstyled (SI-86).
+  const mergeForm = canMerge ? (
+    <form
+      method="post"
+      action={`/api/changes/${change.id}/merge`}
+      data-inline-action
+      data-done-title="Merged"
+      data-done="This change is on the project's default branch now."
+    >
+      <button type="submit" class={layerMode ? "btn" : "btn btn-primary"} data-pending="Merging…">
+        Merge change
+      </button>
+    </form>
+  ) : null;
+
   return (
     <Layout
       title={`Change ${change.id}`}
@@ -501,7 +549,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
       {projectRef && (
         <ProjectHeader hasPageTitle project={projectRef} active="changes" canWrite={canReview} />
       )}
-      <div class="page-header">
+      <div class="page-header" data-change-region="header">
         <h1>
           {headline} <span class={toneBadgeClass(statusBadge.tone)}>{statusBadge.label}</span>
         </h1>
@@ -553,429 +601,482 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         />
       )}
 
-      {hasActions && (
-        <div class="card">
-          <h2>Actions</h2>
-          {hasGithubPr && fromGithub && (
-            <p class="text-muted">
-              Imported from{" "}
-              <a href={change.githubPrUrl} target="_blank" rel="noreferrer">
-                pull request
-                {githubPrNumber !== undefined && <> #{githubPrNumber}</>}
-              </a>{" "}
-              on GitHub.
-            </p>
-          )}
-          {hasGithubPr && !fromGithub && (
-            <p class="text-muted">
-              This change was promoted to GitHub as{" "}
-              <a href={change.githubPrUrl} target="_blank" rel="noreferrer">
-                pull request
-                {change.githubPrNumber !== undefined && <> #{change.githubPrNumber}</>}
-              </a>
-              {change.githubPrDraft === true && ", still as a draft"}. Review and merging happen
-              there, and Stratum reports this evaluation on the pull request.
-            </p>
-          )}
-          {hasGithubPr &&
-            canReview &&
-            change.status === "accepted" &&
-            workspaceAheadOfEvaluation && (
+      <div data-change-region="actions">
+        {hasActions && (
+          <div class="card">
+            <h2>Actions</h2>
+            {hasGithubPr && fromGithub && (
               <p class="text-muted">
-                The workspace has commits newer than the evaluated revision. Run evaluations again
-                before pushing them to the pull request: only an evaluated revision is pushed.
+                Imported from{" "}
+                <a href={change.githubPrUrl} target="_blank" rel="noreferrer" data-pr-link>
+                  pull request
+                  {githubPrNumber !== undefined && <> #{githubPrNumber}</>}
+                </a>{" "}
+                on GitHub.
               </p>
             )}
-          {hasGithubPr &&
-            canReview &&
-            change.status === "accepted" &&
-            change.evaluatedSha === undefined && (
+            {hasGithubPr && !fromGithub && (
               <p class="text-muted">
-                No evaluated revision is recorded for this change, so there is nothing to push yet:
-                only an evaluated revision is pushed. Run evaluations again to record one.
+                This change was promoted to GitHub as{" "}
+                <a href={change.githubPrUrl} target="_blank" rel="noreferrer" data-pr-link>
+                  pull request
+                  {change.githubPrNumber !== undefined && <> #{change.githubPrNumber}</>}
+                </a>
+                {change.githubPrDraft === true && ", still as a draft"}. Review and merging happen
+                there, and Stratum reports this evaluation on the pull request.
               </p>
             )}
-          {hasGithubPr &&
-            canReview &&
-            change.status === "accepted" &&
-            change.evaluatedSha !== undefined &&
-            workspaceFreshness === "unknown" && (
-              <p class="text-muted">
-                Stratum could not read the workspace just now, so it cannot say whether it has
-                commits newer than the evaluated revision. Pushing sends only the evaluated
-                revision, and is refused if the workspace has moved on: run evaluations again first
-                if it has.
-              </p>
+            {hasGithubPr &&
+              canReview &&
+              change.status === "accepted" &&
+              workspaceAheadOfEvaluation && (
+                <p class="text-muted">
+                  The workspace has commits newer than the evaluated revision. Run evaluations again
+                  before pushing them to the pull request: only an evaluated revision is pushed.
+                </p>
+              )}
+            {hasGithubPr &&
+              canReview &&
+              change.status === "accepted" &&
+              change.evaluatedSha === undefined && (
+                <p class="text-muted">
+                  No evaluated revision is recorded for this change, so there is nothing to push
+                  yet: only an evaluated revision is pushed. Run evaluations again to record one.
+                </p>
+              )}
+            {hasGithubPr &&
+              canReview &&
+              change.status === "accepted" &&
+              change.evaluatedSha !== undefined &&
+              workspaceFreshness === "unknown" && (
+                <p class="text-muted">
+                  Stratum could not read the workspace just now, so it cannot say whether it has
+                  commits newer than the evaluated revision. Pushing sends only the evaluated
+                  revision, and is refused if the workspace has moved on: run evaluations again
+                  first if it has.
+                </p>
+              )}
+            {change.status === "accepted" && change.promotionWaiting !== undefined && (
+              <PromotionWaitingCallout waiting={change.promotionWaiting} />
             )}
-          {change.status === "accepted" && change.promotionWaiting !== undefined && (
-            <PromotionWaitingCallout waiting={change.promotionWaiting} />
-          )}
-          <div class="action-row">
-            {hasGithubPr ? (
-              <>
-                {/* Follow-up commits (Stratum issue #2): evaluate the
+            <div class="action-row">
+              {hasGithubPr ? (
+                <>
+                  {/* Follow-up commits (Stratum issue #2): evaluate the
                     workspace's new tip, then push the accepted revision to the
                     same pull request. */}
-                {canReview &&
-                  change.status === "accepted" &&
-                  change.evaluatedSha !== undefined &&
-                  !workspaceAheadOfEvaluation && (
-                    <form method="post" action={`/api/changes/${change.id}/github-pr`}>
-                      <button type="submit" class="btn btn-primary">
+                  {canPush && (
+                    <form
+                      method="post"
+                      action={`/api/changes/${change.id}/github-pr`}
+                      data-inline-action
+                      data-done-title="Pushed to the pull request"
+                      data-done="The evaluated revision is on the pull request now."
+                      data-done-link
+                    >
+                      <button type="submit" class="btn btn-primary" data-pending="Pushing…">
                         Push to the pull request
                       </button>
                     </form>
                   )}
-                {/* One button, for the next thing to do with the pull request:
+                  {/* One button, for the next thing to do with the pull request:
                     take it out of draft while it is one, and open it after
                     that. The sentence above links to it either way. */}
-                {canMarkReady ? (
-                  <form method="post" action={`/api/changes/${change.id}/github-pr/ready`}>
-                    <button type="submit" class="btn btn-primary">
-                      Mark ready for review
-                    </button>
-                  </form>
-                ) : (
-                  <a
-                    class={change.status === "accepted" && canReview ? "btn" : "btn btn-primary"}
-                    href={change.githubPrUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Open GitHub PR
-                  </a>
-                )}
-                {canReview &&
-                  (change.status === "promoted" ||
-                    change.status === "accepted" ||
-                    change.status === "needs_changes" ||
-                    change.status === "open") && (
-                    <form method="post" action={`/api/changes/${change.id}/evaluate`}>
+                  {canMarkReady ? (
+                    <form
+                      method="post"
+                      action={`/api/changes/${change.id}/github-pr/ready`}
+                      data-inline-action
+                      data-done-title="Marked ready for review"
+                      data-done="GitHub shows the pull request as ready for review."
+                      data-done-link
+                    >
+                      <button type="submit" class="btn btn-primary" data-pending="Marking ready…">
+                        Mark ready for review
+                      </button>
+                    </form>
+                  ) : (
+                    <a
+                      class={change.status === "accepted" && canReview ? "btn" : "btn btn-primary"}
+                      href={change.githubPrUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Open GitHub PR
+                    </a>
+                  )}
+                  {canReview &&
+                    (change.status === "promoted" ||
+                      change.status === "accepted" ||
+                      change.status === "needs_changes" ||
+                      change.status === "open") && (
+                      <form
+                        method="post"
+                        action={`/api/changes/${change.id}/evaluate`}
+                        data-inline-action
+                        data-done-title="Evaluations started"
+                        data-done={EVALUATING_DONE}
+                      >
+                        <button
+                          type="submit"
+                          class={
+                            change.status === "accepted" && workspaceAheadOfEvaluation
+                              ? "btn btn-primary"
+                              : "btn"
+                          }
+                          data-pending="Starting evaluations…"
+                        >
+                          Run evaluations again
+                        </button>
+                      </form>
+                    )}
+                </>
+              ) : (
+                <>
+                  {!layerMode && mergeForm}
+                  {canPromote && (
+                    <form
+                      method="post"
+                      action={`/api/changes/${change.id}/github-pr`}
+                      data-inline-action
+                      data-done-title="Promoted to GitHub"
+                      data-done="This change is now under In review on GitHub in the Changes list."
+                      data-done-link
+                    >
                       <button
                         type="submit"
-                        class={
-                          change.status === "accepted" && workspaceAheadOfEvaluation
-                            ? "btn btn-primary"
-                            : "btn"
-                        }
+                        class={layerMode ? "btn btn-primary" : "btn"}
+                        data-pending="Promoting…"
                       >
+                        Promote to GitHub
+                      </button>
+                    </form>
+                  )}
+                  {/* In layer mode Promote is the next step (SI-86): merging here comes
+                    after it, and is not styled as the next step. */}
+                  {layerMode && mergeForm}
+                  {(change.status === "open" ||
+                    change.status === "evaluating" ||
+                    change.status === "needs_changes") && (
+                    <form
+                      method="post"
+                      action={`/api/changes/${change.id}/evaluate`}
+                      data-inline-action
+                      data-done-title="Evaluations started"
+                      data-done={EVALUATING_DONE}
+                    >
+                      <button type="submit" class="btn" data-pending="Starting evaluations…">
                         Run evaluations again
                       </button>
                     </form>
                   )}
-              </>
-            ) : (
-              <>
-                {canMerge && (
-                  <form method="post" action={`/api/changes/${change.id}/merge`}>
-                    <button type="submit" class="btn btn-primary">
-                      Merge change
-                    </button>
-                  </form>
-                )}
-                {(change.status === "accepted" || change.status === "promoted") && (
-                  <form method="post" action={`/api/changes/${change.id}/github-pr`}>
-                    <button type="submit" class="btn btn-primary">
-                      Promote to GitHub
-                    </button>
-                  </form>
-                )}
-                {(change.status === "open" ||
-                  change.status === "evaluating" ||
-                  change.status === "needs_changes") && (
-                  <form method="post" action={`/api/changes/${change.id}/evaluate`}>
-                    <button type="submit" class="btn">
-                      Run evaluations again
-                    </button>
-                  </form>
-                )}
-              </>
-            )}
-            {canReject && (
-              <form method="post" action={`/api/changes/${change.id}/reject`}>
-                <button type="submit" class="btn btn-danger">
-                  Reject change
-                </button>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
-
-      <div class="card">
-        <dl class="detail-list">
-          <dt>Project</dt>
-          <dd>
-            <a href={`/p/${change.project}`}>{change.project}</a>
-          </dd>
-          <dt>Workspace</dt>
-          <dd>{change.workspace}</dd>
-          <dt>Created</dt>
-          <dd>
-            <Timestamp iso={change.createdAt} />
-          </dd>
-          {change.mergedAt !== undefined && (
-            <>
-              <dt>Merged</dt>
-              <dd>
-                <Timestamp iso={change.mergedAt} />
-              </dd>
-            </>
-          )}
-        </dl>
-      </div>
-
-      <div class="card">
-        <h2>Eval result</h2>
-        {change.status === "evaluating" && (
-          <p class="text-muted">
-            Evaluation in progress. This page refreshes every 10 seconds; the change cannot be
-            merged until the result is recorded.
-          </p>
-        )}
-        <dl class="detail-list">
-          <dt>Score</dt>
-          <dd>{change.evalScore !== undefined ? `${Math.round(change.evalScore * 100)}%` : "—"}</dd>
-          <dt>Passed</dt>
-          <dd>
-            {change.evalPassed !== undefined ? (
-              change.evalPassed ? (
-                <span class="badge badge-approved">passed</span>
-              ) : (
-                <span class="badge badge-rejected">failed</span>
-              )
-            ) : (
-              "—"
-            )}
-          </dd>
-          {change.evalReason !== undefined && (
-            <>
-              <dt>Reason</dt>
-              <dd>{change.evalReason}</dd>
-            </>
-          )}
-        </dl>
-      </div>
-
-      <div class="card">
-        <h2>Evaluator evidence</h2>
-        {evalRuns.length === 0 ? (
-          <div class="empty-state">
-            <p>No evaluator evidence recorded.</p>
-          </div>
-        ) : (
-          <>
-            <p class="text-muted">
-              The latest evaluation
-              {latestRanAt !== undefined && (
-                <>
-                  , run <Timestamp iso={latestRanAt} />
                 </>
               )}
-              {change.evaluatedSha !== undefined && (
-                <>
-                  , of revision <span class="mono">{change.evaluatedSha.slice(0, 12)}</span>
-                </>
+              {canReject && (
+                <form
+                  method="post"
+                  action={`/api/changes/${change.id}/reject`}
+                  data-inline-action
+                  data-done-title="Rejected"
+                  data-done="This change is closed."
+                >
+                  <button type="submit" class="btn btn-danger" data-pending="Rejecting…">
+                    Reject change
+                  </button>
+                </form>
               )}
-              . The result above is this one.
-            </p>
-            <EvalRunTable runs={rounds.latest} />
-            {rounds.stillCounted.length > 0 && (
-              <>
-                <p class="text-muted">
-                  Still counted from an earlier evaluation. The latest one did not run{" "}
-                  {rounds.stillCounted.length === 1 ? "this evaluator" : "these evaluators"}, so
-                  merging is decided on{" "}
-                  {rounds.stillCounted.length === 1 ? "this result" : "these results"} as well.
-                </p>
-                <EvalRunTable runs={rounds.stillCounted} />
-              </>
-            )}
-            {rounds.earlier.length > 0 && (
-              <details class="earlier-runs">
-                <summary>
-                  {plural(rounds.earlier.length, "earlier evaluation")}
-                  {rounds.stillCounted.length === 0
-                    ? ", replaced by the one above"
-                    : ", replaced except for the results shown above"}
-                </summary>
-                {rounds.earlier.map((round) => (
-                  <div key={round[0]?.id}>
-                    <p class="text-muted">
-                      Run {round[0] ? <Timestamp iso={round[0].ranAt} /> : ""}
-                    </p>
-                    <EvalRunTable runs={round} />
-                  </div>
-                ))}
-              </details>
-            )}
-          </>
+            </div>
+          </div>
         )}
       </div>
 
-      {checks.length > 0 && (
+      {/* What an action can change besides the header and the Actions card:
+          merged date, verdict, evidence, checks, provenance (SI-87). */}
+      <div data-change-region="summary">
         <div class="card">
-          <h2>Checks</h2>
-          <p class="text-muted">
-            Reported by the project's runner for revision{" "}
-            <span class="mono">{checks[0]?.revision.slice(0, 12)}</span>. A required check blocks
-            the merge until it has passed.
-          </p>
-          <div class="table-scroll">
-            <table class="table table-stack">
-              <thead>
-                <tr>
-                  <th scope="col">Check</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Summary</th>
-                  {canRerunChecks && <th scope="col">Actions</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {checks.map((check) => (
-                  <tr key={check.id}>
-                    <td class="cell-primary">
-                      {check.name}
-                      {check.attempt > 1 && (
-                        <span class="text-muted"> (attempt {check.attempt})</span>
-                      )}
-                    </td>
-                    <td>
-                      <span class={checkBadgeClass(check.status)}>
-                        {checkStatusLabel(check.status)}
-                      </span>
-                    </td>
-                    <td class="cell-block">
-                      {check.summary ?? "—"}
-                      {check.detailsUrl !== undefined && (
-                        <>
-                          {" "}
-                          <a href={check.detailsUrl} target="_blank" rel="noreferrer noopener">
-                            Details
-                          </a>
-                        </>
-                      )}
-                    </td>
-                    {canRerunChecks && (
-                      <td class="cell-actions">
-                        <form
-                          method="post"
-                          action={`/api/changes/${change.id}/checks/${check.id}/rerun`}
-                        >
-                          <button type="submit" class="btn">
-                            Re-run
-                          </button>
-                        </form>
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {provenance !== null && (
-        <div class="card">
-          <h2>Provenance</h2>
           <dl class="detail-list">
-            <dt>Commit</dt>
-            <dd class="mono">{provenance.commitSha}</dd>
+            <dt>Project</dt>
+            <dd>
+              <a href={`/p/${change.project}`}>{change.project}</a>
+            </dd>
             <dt>Workspace</dt>
-            <dd>{provenance.workspace}</dd>
-            {provenance.agentId !== undefined && (
+            <dd>{change.workspace}</dd>
+            <dt>Created</dt>
+            <dd>
+              <Timestamp iso={change.createdAt} />
+            </dd>
+            {change.mergedAt !== undefined && (
               <>
-                <dt>Agent</dt>
+                <dt>Merged</dt>
                 <dd>
-                  <ActorName type="agent" id={provenance.agentId} names={actors} />
+                  <Timestamp iso={change.mergedAt} />
                 </dd>
               </>
             )}
-            <dt>Merged</dt>
-            <dd>
-              <Timestamp iso={provenance.mergedAt} />
-            </dd>
           </dl>
         </div>
-      )}
 
-      {diff === null && change.status === "evaluating" && (
         <div class="card">
-          <h2>Files changed</h2>
-          <p class="text-muted">
-            The diff appears here once the evaluation finishes. Reload the page then.
-          </p>
-        </div>
-      )}
-      {diff !== null && (
-        <div class="card">
-          <h2>Files changed</h2>
-          <p class="text-muted">
-            {plural(diff.length, "file")} changed, +{additions} −{deletions}
-            {diffContext !== null && diffContext.commits.length > 0 && (
-              <>, in {plural(diffContext.commits.length, "commit")}</>
-            )}
-            .
-            {diffContext !== null && diffContext.behindBy > 0 && (
-              <>
-                {" "}
-                The workspace is {plural(diffContext.behindBy, "commit")} behind{" "}
-                {diffContext.branch}. This is what the workspace changed since it forked at{" "}
-                <span class="mono">{diffContext.forkPoint.slice(0, 12)}</span>; the newer commits on{" "}
-                {diffContext.branch} are not part of it.
-              </>
-            )}
-            {diffContext?.stale === "refreshing" && (
-              <>
-                {" "}
-                {diffContext.branch} has moved since this diff was computed, so it may be out of
-                date; Stratum is refreshing it. Reload in a minute for the current one.
-              </>
-            )}
-            {diffContext?.stale === "behind" && (
-              <>
-                {" "}
-                {diffContext.branch} has moved since this diff was computed, so it may be out of
-                date.
-              </>
-            )}
-            {diffContext?.stale === "unverified" && (
-              <>
-                {" "}
-                Stratum could not check whether {diffContext.branch} has moved since this diff was
-                computed, so it may be out of date.
-              </>
-            )}
-          </p>
-          {diffContext !== null && diffContext.commits.length > 0 && (
-            <ul class="commit-list">
-              {diffContext.commits.map((commit) => (
-                <li key={commit.oid}>
-                  <span class="mono">{commit.oid.slice(0, 12)}</span> {commit.subject}{" "}
-                  <span class="text-muted">({commit.authorName})</span>
-                </li>
-              ))}
-            </ul>
+          <h2>Eval result</h2>
+          {change.status === "evaluating" && (
+            <p class="text-muted">
+              Evaluation in progress. This page refreshes every 10 seconds; the change cannot be
+              merged until the result is recorded.
+            </p>
           )}
-          <DiffView files={diff} />
+          <dl class="detail-list">
+            <dt>Score</dt>
+            <dd>
+              {change.evalScore !== undefined ? `${Math.round(change.evalScore * 100)}%` : "—"}
+            </dd>
+            <dt>Passed</dt>
+            <dd>
+              {change.evalPassed !== undefined ? (
+                change.evalPassed ? (
+                  <span class="badge badge-approved">passed</span>
+                ) : (
+                  <span class="badge badge-rejected">failed</span>
+                )
+              ) : (
+                "—"
+              )}
+            </dd>
+            {change.evalReason !== undefined && (
+              <>
+                <dt>Reason</dt>
+                <dd>{change.evalReason}</dd>
+              </>
+            )}
+          </dl>
         </div>
-      )}
 
-      {lineComments.length > 0 && (
         <div class="card">
-          <h2>Line comments</h2>
-          <LineCommentThreads
-            changeId={change.id}
-            comments={lineComments}
-            files={diff ?? []}
-            canComment={!!user}
-            canResolveAny={canReview}
-            authors={actors}
-            {...(user ? { viewerId: user.id } : {})}
-          />
+          <h2>Evaluator evidence</h2>
+          {evalRuns.length === 0 ? (
+            <div class="empty-state">
+              <p>No evaluator evidence recorded.</p>
+            </div>
+          ) : (
+            <>
+              <p class="text-muted">
+                The latest evaluation
+                {latestRanAt !== undefined && (
+                  <>
+                    , run <Timestamp iso={latestRanAt} />
+                  </>
+                )}
+                {change.evaluatedSha !== undefined && (
+                  <>
+                    , of revision <span class="mono">{change.evaluatedSha.slice(0, 12)}</span>
+                  </>
+                )}
+                . The result above is this one.
+              </p>
+              <EvalRunTable runs={rounds.latest} />
+              {rounds.stillCounted.length > 0 && (
+                <>
+                  <p class="text-muted">
+                    Still counted from an earlier evaluation. The latest one did not run{" "}
+                    {rounds.stillCounted.length === 1 ? "this evaluator" : "these evaluators"}, so
+                    merging is decided on{" "}
+                    {rounds.stillCounted.length === 1 ? "this result" : "these results"} as well.
+                  </p>
+                  <EvalRunTable runs={rounds.stillCounted} />
+                </>
+              )}
+              {rounds.earlier.length > 0 && (
+                <details class="earlier-runs">
+                  <summary>
+                    {plural(rounds.earlier.length, "earlier evaluation")}
+                    {rounds.stillCounted.length === 0
+                      ? ", replaced by the one above"
+                      : ", replaced except for the results shown above"}
+                  </summary>
+                  {rounds.earlier.map((round) => (
+                    <div key={round[0]?.id}>
+                      <p class="text-muted">
+                        Run {round[0] ? <Timestamp iso={round[0].ranAt} /> : ""}
+                      </p>
+                      <EvalRunTable runs={round} />
+                    </div>
+                  ))}
+                </details>
+              )}
+            </>
+          )}
         </div>
-      )}
+
+        {checks.length > 0 && (
+          <div class="card">
+            <h2>Checks</h2>
+            <p class="text-muted">
+              Reported by the project's runner for revision{" "}
+              <span class="mono">{checks[0]?.revision.slice(0, 12)}</span>. A required check blocks
+              the merge until it has passed.
+            </p>
+            <div class="table-scroll">
+              <table class="table table-stack">
+                <thead>
+                  <tr>
+                    <th scope="col">Check</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Summary</th>
+                    {canRerunChecks && <th scope="col">Actions</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {checks.map((check) => (
+                    <tr key={check.id}>
+                      <td class="cell-primary">
+                        {check.name}
+                        {check.attempt > 1 && (
+                          <span class="text-muted"> (attempt {check.attempt})</span>
+                        )}
+                      </td>
+                      <td>
+                        <span class={checkBadgeClass(check.status)}>
+                          {checkStatusLabel(check.status)}
+                        </span>
+                      </td>
+                      <td class="cell-block">
+                        {check.summary ?? "—"}
+                        {check.detailsUrl !== undefined && (
+                          <>
+                            {" "}
+                            <a href={check.detailsUrl} target="_blank" rel="noreferrer noopener">
+                              Details
+                            </a>
+                          </>
+                        )}
+                      </td>
+                      {canRerunChecks && (
+                        <td class="cell-actions">
+                          <form
+                            method="post"
+                            action={`/api/changes/${change.id}/checks/${check.id}/rerun`}
+                            data-inline-action
+                            data-done-title="Re-run requested"
+                            data-done={`The table shows ${check.name}'s new attempt and its status.`}
+                          >
+                            <button type="submit" class="btn" data-pending="Queuing…">
+                              Re-run
+                            </button>
+                          </form>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {provenance !== null && (
+          <div class="card">
+            <h2>Provenance</h2>
+            <dl class="detail-list">
+              <dt>Commit</dt>
+              <dd class="mono">{provenance.commitSha}</dd>
+              <dt>Workspace</dt>
+              <dd>{provenance.workspace}</dd>
+              {provenance.agentId !== undefined && (
+                <>
+                  <dt>Agent</dt>
+                  <dd>
+                    <ActorName type="agent" id={provenance.agentId} names={actors} />
+                  </dd>
+                </>
+              )}
+              <dt>Merged</dt>
+              <dd>
+                <Timestamp iso={provenance.mergedAt} />
+              </dd>
+            </dl>
+          </div>
+        )}
+      </div>
+
+      {/* The diff and its line threads: replaced too, so a page that moved to a
+          newer revision never shows the old code beside the new verdict. */}
+      <div data-change-region="files">
+        {diff === null && change.status === "evaluating" && (
+          <div class="card">
+            <h2>Files changed</h2>
+            <p class="text-muted">
+              The diff appears here once the evaluation finishes. Reload the page then.
+            </p>
+          </div>
+        )}
+        {diff !== null && (
+          <div class="card">
+            <h2>Files changed</h2>
+            <p class="text-muted">
+              {plural(diff.length, "file")} changed, +{additions} −{deletions}
+              {diffContext !== null && diffContext.commits.length > 0 && (
+                <>, in {plural(diffContext.commits.length, "commit")}</>
+              )}
+              .
+              {diffContext !== null && diffContext.behindBy > 0 && (
+                <>
+                  {" "}
+                  The workspace is {plural(diffContext.behindBy, "commit")} behind{" "}
+                  {diffContext.branch}. This is what the workspace changed since it forked at{" "}
+                  <span class="mono">{diffContext.forkPoint.slice(0, 12)}</span>; the newer commits
+                  on {diffContext.branch} are not part of it.
+                </>
+              )}
+              {diffContext?.stale === "refreshing" && (
+                <>
+                  {" "}
+                  {diffContext.branch} has moved since this diff was computed, so it may be out of
+                  date; Stratum is refreshing it. Reload in a minute for the current one.
+                </>
+              )}
+              {diffContext?.stale === "behind" && (
+                <>
+                  {" "}
+                  {diffContext.branch} has moved since this diff was computed, so it may be out of
+                  date.
+                </>
+              )}
+              {diffContext?.stale === "unverified" && (
+                <>
+                  {" "}
+                  Stratum could not check whether {diffContext.branch} has moved since this diff was
+                  computed, so it may be out of date.
+                </>
+              )}
+            </p>
+            {diffContext !== null && diffContext.commits.length > 0 && (
+              <ul class="commit-list">
+                {diffContext.commits.map((commit) => (
+                  <li key={commit.oid}>
+                    <span class="mono">{commit.oid.slice(0, 12)}</span> {commit.subject}{" "}
+                    <span class="text-muted">({commit.authorName})</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <DiffView files={diff} />
+          </div>
+        )}
+
+        {lineComments.length > 0 && (
+          <div class="card">
+            <h2>Line comments</h2>
+            <LineCommentThreads
+              changeId={change.id}
+              comments={lineComments}
+              files={diff ?? []}
+              canComment={!!user}
+              canResolveAny={canReview}
+              authors={actors}
+              {...(user ? { viewerId: user.id } : {})}
+            />
+          </div>
+        )}
+      </div>
 
       {(costs.length > 0 || reviewSpend !== null) && (
         <div class="card">
@@ -989,7 +1090,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         </div>
       )}
 
-      <div class="card">
+      <div class="card" data-change-region="reviews">
         <h2>Reviews</h2>
         {reviews.length === 0 ? (
           <p class="review-empty">No reviews yet.</p>
@@ -1024,45 +1125,84 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           </ul>
         )}
         {canReview && REVIEWABLE_STATUSES.includes(change.status) && (
-          <div class="review-actions">
-            {isEvaluating ? (
-              <p class="text-muted">Approval opens once evaluation has finished.</p>
-            ) : (
-              <form method="post" action={`/api/changes/${change.id}/reviews`}>
-                <input type="hidden" name="verdict" value="approve" />
-                <button type="submit" class="btn btn-primary">
-                  Approve
+          <>
+            {/* In layer mode Approve records a Stratum review and nothing
+                else; Promote is the next step, so Approve is not styled as
+                one (SI-86). */}
+            {layerMode && !isEvaluating && (
+              <p class="text-muted review-help">
+                Approve records your review here, and nothing more. Promote opens the GitHub pull
+                request, and it is reviewed and approved on GitHub.
+              </p>
+            )}
+            {viewerIsAuthor && !isEvaluating && (
+              <p class="text-muted review-help">
+                You opened this change, or your agent did, so your approval doesn't count toward
+                required approvals.
+              </p>
+            )}
+            <div class="review-actions">
+              {isEvaluating ? (
+                <p class="text-muted">Approval opens once evaluation has finished.</p>
+              ) : (
+                <form
+                  method="post"
+                  action={`/api/changes/${change.id}/reviews`}
+                  data-inline-action
+                  data-done-title="Approved"
+                  data-done={
+                    layerMode
+                      ? "Your review is recorded here. It doesn't open the pull request on GitHub."
+                      : "Your review is recorded."
+                  }
+                >
+                  <input type="hidden" name="verdict" value="approve" />
+                  <button
+                    type="submit"
+                    class={layerMode ? "btn" : "btn btn-primary"}
+                    data-pending="Approving…"
+                  >
+                    Approve
+                  </button>
+                </form>
+              )}
+              <form
+                method="post"
+                action={`/api/changes/${change.id}/reviews`}
+                data-inline-action
+                data-done-title="Changes requested"
+                data-done="Your review is recorded. It blocks promoting and merging this change."
+              >
+                <input type="hidden" name="verdict" value="request_changes" />
+                <button type="submit" class="btn btn-danger" data-pending="Requesting changes…">
+                  Request changes
                 </button>
               </form>
-            )}
-            <form method="post" action={`/api/changes/${change.id}/reviews`}>
-              <input type="hidden" name="verdict" value="request_changes" />
-              <button type="submit" class="btn btn-danger">
-                Request changes
-              </button>
-            </form>
-            <form
-              method="post"
-              action={`/api/changes/${change.id}/reviews`}
-              class="comment-form review-comment-form"
-            >
-              <input type="hidden" name="verdict" value="comment" />
-              <textarea
-                name="comment"
-                rows={2}
-                placeholder="Comment without a verdict…"
-                aria-label="Review comment without a verdict"
-                required
-              />
-              <button type="submit" class="btn">
-                Comment
-              </button>
-            </form>
-          </div>
+              <form
+                method="post"
+                action={`/api/changes/${change.id}/reviews`}
+                class="comment-form review-comment-form"
+                data-inline-action
+                data-done-title="Comment posted"
+              >
+                <input type="hidden" name="verdict" value="comment" />
+                <textarea
+                  name="comment"
+                  rows={2}
+                  placeholder="Comment without a verdict…"
+                  aria-label="Review comment without a verdict"
+                  required
+                />
+                <button type="submit" class="btn" data-pending="Posting…">
+                  Comment
+                </button>
+              </form>
+            </div>
+          </>
         )}
       </div>
 
-      <div class="card">
+      <div class="card" data-change-region="comments">
         <h2>Comments</h2>
         {discussionComments.length === 0 ? (
           <p class="review-empty">No comments yet.</p>
@@ -1087,6 +1227,10 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           </form>
         )}
       </div>
+      {/* After every form it enhances, so all of them are in the page. */}
+      {nonce !== undefined && nonce !== "" && (
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: INLINE_ACTIONS_SCRIPT }} />
+      )}
     </Layout>
   );
 };

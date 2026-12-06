@@ -82,7 +82,7 @@ export function changeGroupHint(group: ChangeGroup, layerMode: boolean): string 
   switch (group) {
     case "waiting_on_you":
       return layerMode
-        ? "Gates passed. A person promotes these to a GitHub pull request; agents can't."
+        ? "Gates passed. Promoting opens a GitHub pull request. An agent can promote too, except a change to GitHub workflows or merge protection config, which needs a person."
         : "Gates passed. A maintainer reviews and merges these.";
     case "waiting_on_author":
       return "Gates failed, a reviewer asked for changes, or gates haven't run. The author pushes a fix and gates run again.";

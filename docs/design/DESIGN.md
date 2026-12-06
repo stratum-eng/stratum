@@ -262,6 +262,16 @@ one component. No pills for buttons.
 - `prefers-reduced-motion: reduce` disables all transitions and animations.
 - Loading is shown with text ("Evaluating…") plus a small spinner only where
   a server action is in flight.
+- **Actions that run in place** (the change page, SI-87). A form whose press
+  should not leave the page is still a plain `<form method="post">` that works
+  with JavaScript off; it opts in with `data-inline-action`, and its button
+  names its in-flight text in `data-pending` ("Promoting…"). The one nonce'd
+  script (`src/ui/components/inline-actions.ts`) posts it in the background,
+  swaps in the regions (`data-change-region`) of the page the server renders
+  next, and shows the result at the top of the button's card: a success
+  `.callout-success` that takes focus, titled by `data-done-title`, or a
+  refusal `.callout-danger` with `role="alert"`, focus left on the button.
+  Nothing is rendered on the client. Reuse this pattern; don't write another.
 
 ## Voice & Content Strategy
 

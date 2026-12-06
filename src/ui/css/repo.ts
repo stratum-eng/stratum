@@ -162,6 +162,7 @@ export const REPO_PAGE_CSS = `/* File Viewer */
 }
 .callout-warning { --callout-color: var(--warning-text); }
 .callout-danger { --callout-color: var(--danger-text); }
+.callout-success { --callout-color: var(--success-text); }
 .callout p { margin: var(--space-2) 0; }
 .callout .callout-title {
   margin: 0 0 var(--space-1); color: var(--callout-color);

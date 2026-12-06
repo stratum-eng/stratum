@@ -2662,6 +2662,34 @@ describe("POST /api/changes/:id/github-pr", () => {
   const promote = (body?: unknown) =>
     app.fetch(request("POST", "/api/changes/chg_abc123/github-pr", body ?? {}, USER_AUTH), env);
 
+  describe("an approved change (SI-86)", () => {
+    it("promotes like an accepted one when its gates passed", async () => {
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: { ...acceptedChange, status: "approved", evalPassed: true },
+      });
+      expect((await promote()).status).toBe(200);
+      expect(updateChangeStatus).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        "chg_abc123",
+        "promoted",
+        expect.anything(),
+      );
+    });
+
+    it("is refused when it was approved over failing gates", async () => {
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: { ...acceptedChange, status: "approved", evalPassed: false },
+      });
+      const res = await promote();
+      expect(res.status).toBe(400);
+      expect(await res.text()).toContain("must be accepted before promotion");
+      expect(updateChangeStatus).not.toHaveBeenCalled();
+    });
+  });
+
   describe("posting the verdict to the pull request", () => {
     const run = (evaluatorType: string, passed: boolean, roundId: string) => ({
       id: `evl_${evaluatorType}_${roundId}`,

@@ -819,7 +819,8 @@ only: your existing workflows still run on a promoted pull request, with
 whatever secrets they expose to pull requests, and they run the code the agent
 wrote. Scope those secrets with that in mind.
 
-The change must be `accepted` (or already promoted), and the project
+The change must be `accepted`, or `approved` with its gates passed (`evalPassed`),
+or already promoted, and the project
 must be connected to GitHub with a configured token. Creates a PR — **draft by
 default** — from branch `stratum/{changeId}` and marks the change `promoted`.
 
