@@ -290,7 +290,9 @@ fixture or a doc that merely shows a policy file's diff is not one.
   runs out before every file is read, the review **fails**: its reason starts
   "Partial review, a person must review the rest" and names the files nobody
   reviewed, so a large change is never passed on a part of it. A change made
-  only of left-out files passes without a model call, and the reason says so.
+  only of left-out files gets no model call, and the reason says so; it passes
+  unless something else blocks it, such as a [named check](code-review.md#named-checks)
+  in `error` mode, which has nothing to be answered from.
 
   The reviewer sees the change's title and description as well as the diff,
   marked as the author's own text, so it can judge whether the change does what

@@ -325,6 +325,11 @@ function hardCut(text: string, size: number): string[] {
  * code it is. Whole hunks first; a hunk larger than the room left after the
  * header is split at line boundaries; a single line larger than that is cut.
  */
+/** The old- and new-side start lines of a `@@ -a,b +c,d @@` hunk header. */
+const HUNK_START = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+/** Room kept in each group of a split hunk for its continuation header. */
+const CONTINUATION_RESERVE = 48;
+
 export function sectionPieces(section: DiffFileSection, window: number): string[] {
   const whole = [...section.header, ...section.hunks.flat()].join("\n");
   if (whole.length <= window) return [whole];
@@ -346,27 +351,56 @@ export function sectionPieces(section: DiffFileSection, window: number): string[
       units.push(text);
       continue;
     }
+    // A hunk split across parts keeps its coordinates: every group after the
+    // first opens with a continuation header naming the old- and new-side
+    // lines it starts at, so a part read on its own can still report the
+    // absolute line numbers that findings are anchored to.
+    const start = hasHunks ? HUNK_START.exec(hunk[0] ?? "") : null;
+    let oldLine = start ? Number(start[1]) : 0;
+    let newLine = start ? Number(start[2]) : 0;
+    const groupRoom = start ? room - CONTINUATION_RESERVE : room;
     let group: string[] = [];
     let groupLen = 0;
-    for (const line of hunk) {
-      if (line.length > room) {
-        if (group.length > 0) units.push(group.join("\n"));
-        group = [];
-        groupLen = 0;
+    const flush = () => {
+      if (group.length > 0) units.push(group.join("\n"));
+      group = [];
+      groupLen = 0;
+    };
+    const open = () => {
+      if (!start || units.length === unitsBefore) return;
+      const header = `@@ -${oldLine} +${newLine} @@ (continued)`;
+      group = [header];
+      groupLen = header.length;
+    };
+    const unitsBefore = units.length;
+    hunk.forEach((line, index) => {
+      if (line.length > groupRoom) {
+        flush();
         units.push(...hardCut(line, room));
-        continue;
-      }
-      const add = group.length === 0 ? line.length : line.length + 1;
-      if (groupLen + add > room) {
-        units.push(group.join("\n"));
-        group = [line];
-        groupLen = line.length;
       } else {
-        group.push(line);
-        groupLen += add;
+        const add = group.length === 0 ? line.length : line.length + 1;
+        if (group.length > 0 && groupLen + add > groupRoom) {
+          flush();
+          open();
+          group.push(line);
+          groupLen += group.length === 1 ? line.length : line.length + 1;
+        } else {
+          if (group.length === 0) open();
+          group.push(line);
+          groupLen += group.length === 1 ? line.length : line.length + 1;
+        }
       }
-    }
-    if (group.length > 0) units.push(group.join("\n"));
+      // Advance past this line: context moves both sides, a removal the old,
+      // an addition the new. The hunk's own header line moves neither.
+      if (!start || index === 0) return;
+      const marker = line[0];
+      if (marker === " ") {
+        oldLine++;
+        newLine++;
+      } else if (marker === "-") oldLine++;
+      else if (marker === "+") newLine++;
+    });
+    flush();
   }
   if (units.length === 0) return hardCut(whole, window);
 

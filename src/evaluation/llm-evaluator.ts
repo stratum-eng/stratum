@@ -336,6 +336,9 @@ export class LLMEvaluator implements Evaluator {
       // the follow-up's context (SI-36), the part's scope and its slice of the
       // diff.
       const intent = intentBlock(context?.change);
+      // Named checks are questions about the whole change, and each part sees
+      // only its slice, so every part is also shown what the change touches.
+      const changedFiles = checks.length > 0 ? diffFilePaths(reviewDiff) : [];
       const partCount = plan.parts.length;
       const requests = plan.parts.map((part, index) => {
         const sections = [`Policy context: ${policyContext}`];
@@ -347,7 +350,7 @@ export class LLMEvaluator implements Evaluator {
         if (!plan.passthrough) {
           sections.push(
             checks.length > 0
-              ? `${partScope(plan, index)}\n${PART_CHECKS_RULE}`
+              ? `${partScope(plan, index)}\nEvery file this change touches: ${listNames(changedFiles, NAMES_FOR_CHECKS)}\n${PART_CHECKS_RULE}`
               : partScope(plan, index),
           );
         }
@@ -495,7 +498,18 @@ export class LLMEvaluator implements Evaluator {
         const unread = plan.passthrough ? [] : unreadIssues(plan, outcomes);
         const budgetIssues = plan.passthrough
           ? []
-          : coverageIssues(plan, maxReviewChars, { listReviewed: false });
+          : coverageIssues(plan, maxReviewChars, { listReviewed: false, skippedInReason: false });
+        // What the parts that did answer found is still shown, so a blocker
+        // one of them reported is not lost because another part failed. The
+        // run stays failed and marks nothing as reviewed.
+        const answered = outcomes.filter(
+          (outcome): outcome is Extract<PartOutcome, { kind: "verdict" }> =>
+            outcome.kind === "verdict",
+        );
+        const siblingIssues = [
+          ...sortFindings(answered.flatMap((v) => v.findings)).map(formatFinding),
+          ...neutralizeCheckLines([...new Set(answered.flatMap((v) => v.issues))]),
+        ];
         if (failed.kind === "transport") {
           // One call: the transport error stays an error the caller surfaces,
           // as it always has. Several: the other parts were paid for, so the
@@ -503,6 +517,7 @@ export class LLMEvaluator implements Evaluator {
           if (partCount === 1) return err(failed.error);
           const issues = [
             ...checkLines(failedChecks(checks, "the review stopped before every part answered")),
+            ...siblingIssues,
             ...unread,
             ...budgetIssues,
             ...guidanceNotes,
@@ -520,6 +535,7 @@ export class LLMEvaluator implements Evaluator {
         const where = partCount === 1 ? "" : ` on part ${failedAt + 1} of ${partCount}`;
         const issues = [
           ...checkLines(failedChecks(checks, "the review stopped before every part answered")),
+          ...siblingIssues,
           ...(failed.issues ?? []),
           ...unread,
           ...budgetIssues,
@@ -612,12 +628,24 @@ export class LLMEvaluator implements Evaluator {
         ...open,
         ...checkLines(checkResults),
         ...modelIssues,
-        ...(plan.passthrough ? [] : coverageIssues(plan, maxReviewChars, { listReviewed: true })),
+        ...(plan.passthrough
+          ? []
+          : coverageIssues(plan, maxReviewChars, { listReviewed: true, skippedInReason: true })),
         ...guidanceNotes,
       ];
       // What the next follow-up re-checks: every finding still open, and
       // which of them failed the change. A passing legacy verdict's issues
       // never did.
+      // A follow-up can only re-check findings. When a part rejected the
+      // change with nothing it could re-check (a low score with no blocking
+      // finding), or a named check failed, the change is not marked as
+      // reviewed, so the next push is reviewed whole rather than passing on
+      // the new commits alone.
+      const unrecheckable =
+        checkFailed ||
+        rejecting.some(
+          (v) => !(v.findings.some(blocks) || (v.shape === "legacy" && v.issues.length > 0)),
+        );
       const findings = [...new Set([...open, ...modelIssues])];
       const blocking = [
         ...new Set([
@@ -645,10 +673,11 @@ export class LLMEvaluator implements Evaluator {
         reason,
         ...(issues.length > 0 ? { issues } : {}),
         costs,
-        // Only a review that read everything it was given marks the change as
-        // reviewed that far (SI-36); one the budget stopped leaves the last
-        // mark. Files left out as generated or ignored count as read.
-        ...(incomplete
+        // Only a review that read everything it was given, and whose failure
+        // (if any) a follow-up can re-check, marks the change as reviewed
+        // that far (SI-36); otherwise the last mark stands. Files left out as
+        // generated or ignored count as read.
+        ...(incomplete || unrecheckable
           ? {}
           : {
               review: {
@@ -872,7 +901,9 @@ type ProviderRunOptions = NonNullable<Parameters<LlmProvider["run"]>[2]>;
  * of the change, so a check fails only on what that slice shows.
  */
 const PART_CHECKS_RULE =
-  "Answer each named check from this part alone: fail it only for a problem you can see in this part's diff, because the other parts are reviewed separately.";
+  "Answer each named check for the whole change, judging it from this part's diff together with the list above of every file the change touches: fail a check only when what you can see shows it is not met, because the other parts' diffs are reviewed separately.";
+/** Most file names a part's prompt lists for its named checks. */
+const NAMES_FOR_CHECKS = 200;
 
 /**
  * One result per declared check from every part's answers: met only when no
@@ -971,6 +1002,28 @@ const NAMES_IN_ISSUE = 50;
 /** How many a part's prompt lists. */
 const NAMES_IN_PROMPT = 60;
 
+/** Issue entries one list may take before the rest is only counted. */
+const MAX_ISSUE_GROUPS = 20;
+
+/**
+ * Every name in `names`, as issue entries of at most {@link NAMES_IN_ISSUE}
+ * names each, so whoever reviews the rest can see every file and not only the
+ * first fifty. Past {@link MAX_ISSUE_GROUPS} entries the rest is counted.
+ */
+function issueGroups(label: string, names: readonly string[]): string[] {
+  if (names.length <= NAMES_IN_ISSUE) return [`${label}: ${names.join(", ")}`];
+  const groups: string[][] = [];
+  for (let i = 0; i < names.length; i += NAMES_IN_ISSUE) {
+    groups.push(names.slice(i, i + NAMES_IN_ISSUE));
+  }
+  const shown = groups.slice(0, MAX_ISSUE_GROUPS);
+  const hidden = names.length - shown.length * NAMES_IN_ISSUE;
+  return shown.map((group, index) => {
+    const more = index === shown.length - 1 && hidden > 0 ? `, and ${hidden} more` : "";
+    return `${label} (${index + 1} of ${groups.length}): ${group.join(", ")}${more}`;
+  });
+}
+
 function listNames(names: readonly string[], cap: number): string {
   const shown = names.slice(0, cap).join(", ");
   return names.length > cap ? `${shown} and ${names.length - cap} more` : shown;
@@ -1038,17 +1091,23 @@ function partialHeadline(plan: ReviewPlan, budget: number): string {
 function coverageIssues(
   plan: ReviewPlan,
   budget: number,
-  { listReviewed }: { listReviewed: boolean },
+  { listReviewed, skippedInReason }: { listReviewed: boolean; skippedInReason: boolean },
 ): string[] {
   const issues: string[] = [];
   if (plan.unreviewed.length > 0) {
     issues.push(
-      `Not reviewed (review budget of ${chars(budget)} characters reached): ${listNames(plan.unreviewed, NAMES_IN_ISSUE)}`,
+      ...issueGroups(
+        `Not reviewed (review budget of ${chars(budget)} characters reached)`,
+        plan.unreviewed,
+      ),
     );
   }
   if (plan.partial.length > 0) {
     issues.push(
-      `Reviewed only in part (review budget of ${chars(budget)} characters reached): ${listNames(plan.partial, NAMES_IN_ISSUE)}`,
+      ...issueGroups(
+        `Reviewed only in part (review budget of ${chars(budget)} characters reached)`,
+        plan.partial,
+      ),
     );
   }
   if (
@@ -1056,11 +1115,14 @@ function coverageIssues(
     plan.partial.length + plan.unreviewed.length > 0 &&
     plan.reviewed.length > 8
   ) {
-    issues.push(`Reviewed in full: ${listNames(plan.reviewed, NAMES_IN_ISSUE)}`);
+    issues.push(...issueGroups("Reviewed in full", plan.reviewed));
   }
-  if (plan.skipped.length > NAMES_IN_REASON) {
+  // The reason names up to ten left-out files when it carries the coverage
+  // sentence; a failing verdict's reason does not, so it lists them all here,
+  // kept apart from the files left unread because a part failed.
+  if (plan.skipped.length > (skippedInReason ? NAMES_IN_REASON : 0)) {
     issues.push(
-      `Left out of review (generated, vendored or ignored): ${listNames(plan.skipped, NAMES_IN_ISSUE)}`,
+      ...issueGroups("Left out of review (generated, vendored or ignored)", plan.skipped),
     );
   }
   return issues;
@@ -1082,9 +1144,7 @@ function unreadIssues(plan: ReviewPlan, outcomes: readonly PartOutcome[]): strin
   if (parts.length === 0) return [];
   const which =
     parts.length === 1 ? `part ${parts[0]}` : `parts ${listNames(parts.map(String), parts.length)}`;
-  return [
-    `Not reviewed (no verdict for ${which} of ${plan.parts.length}): ${listNames(labels, NAMES_IN_ISSUE)}`,
-  ];
+  return issueGroups(`Not reviewed (no verdict for ${which} of ${plan.parts.length})`, labels);
 }
 
 /** The policy as the model sees it: `llm` evaluators without their `ignore` globs. */

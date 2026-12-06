@@ -419,6 +419,41 @@ describe("BudgetedLlmProvider", () => {
     expect(await spentMicros("platform", "2026-12")).toBeGreaterThan(0);
   });
 
+  it("counts calls still in flight, so parallel parts cannot both pass a cap only one fits", async () => {
+    const slow: LlmProvider = {
+      run: vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return ok({ text: "{}", usage: { inputTokens: 1, outputTokens: 1 } });
+      }),
+    };
+    const options = { maxOutputTokens: 100_000 };
+    const one = usdForUsage(
+      SCOUT,
+      {
+        inputTokens: Math.ceil(messages.reduce((n, m) => n + m.content.length, 0) / 4),
+        outputTokens: 100_000,
+      },
+      config().prices,
+    );
+    const provider = budgeted(slow, config({ monthlyUsd: one * 1.5, projectDailyUsd: null }));
+    const [first, second] = await Promise.all([
+      provider.run(SCOUT, messages, options),
+      provider.run(SCOUT, messages, options),
+    ]);
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(false);
+    expect(slow.run).toHaveBeenCalledTimes(1);
+    // Once the first has recorded its (small) spend, a later call fits again.
+    expect((await provider.run(SCOUT, messages, options)).success).toBe(true);
+  });
+
+  it("passes the evaluator's call options through to the model", async () => {
+    const inner = fakeProvider();
+    const options = { maxOutputTokens: 3_000, jsonSchema: { type: "object" } };
+    await budgeted(inner).run(SCOUT, messages, options);
+    expect(inner.run).toHaveBeenCalledWith(SCOUT, messages, options);
+  });
+
   it("hands the alert to waitUntil when there is one", async () => {
     const waitUntil = vi.fn();
     const provider = new BudgetedLlmProvider(fakeProvider(), {

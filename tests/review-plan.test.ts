@@ -67,6 +67,7 @@ describe("splitDiffByFile", () => {
     );
     const sections = splitDiffByFile(diff);
     expect(sections).toHaveLength(1);
+    expect(sections[0]?.path).toBe("src/a.ts");
     expect(sections[0]?.hunks[0]).toHaveLength(3);
   });
 
@@ -201,6 +202,42 @@ describe("sectionPieces", () => {
     const pieces = sectionPieces(section, 3_000);
     for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual(3_000);
     expect(pieces.flatMap(addedLines)).toHaveLength(300);
+  });
+
+  it("opens every later piece of a split hunk with its real start lines", () => {
+    const lines = [
+      "diff --git a/src/m.ts b/src/m.ts",
+      "--- a/src/m.ts",
+      "+++ b/src/m.ts",
+      "@@ -100,60 +120,60 @@",
+    ];
+    // Alternate context, removals and additions so both sides advance differently.
+    for (let i = 0; i < 60; i++) {
+      const kind = i % 3 === 0 ? " " : i % 3 === 1 ? "-" : "+";
+      lines.push(`${kind}line ${i} ${"x".repeat(40)}`);
+    }
+    const [section] = splitDiffByFile(lines.join("\n"));
+    if (!section) throw new Error("no section");
+    const pieces = sectionPieces(section, 1_000);
+    expect(pieces.length).toBeGreaterThan(1);
+    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual(1_000);
+    expect(pieces[0]).toContain("\n@@ -100,60 +120,60 @@\n");
+    for (const piece of pieces.slice(1)) {
+      const body = piece.split("\n").slice(3);
+      const header = /^@@ -(\d+) \+(\d+) @@ \(continued\)$/.exec(body[0] ?? "");
+      expect(header).not.toBeNull();
+      // Recount from the original hunk: the first line of this piece is line i.
+      const first = body[1] ?? "";
+      const i = Number(/^.line (\d+) /.exec(first)?.[1]);
+      let oldLine = 100;
+      let newLine = 120;
+      for (let k = 0; k < i; k++) {
+        const kind = k % 3 === 0 ? " " : k % 3 === 1 ? "-" : "+";
+        if (kind !== "+") oldLine++;
+        if (kind !== "-") newLine++;
+      }
+      expect([Number(header?.[1]), Number(header?.[2])]).toEqual([oldLine, newLine]);
+    }
   });
 
   it("cuts a single line longer than the window", () => {

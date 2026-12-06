@@ -83,6 +83,14 @@ function scriptedProvider(
   return { provider, sent, maxInFlight: () => maxInFlight };
 }
 
+/** Every file path the provider was sent a diff for. */
+function sentPaths(provider: LlmProvider): string[] {
+  const calls = (provider.run as ReturnType<typeof vi.fn>).mock.calls as [string, Message[]][];
+  return calls.flatMap(([, messages]) =>
+    [...sentDiff(messages).matchAll(/^diff --git a\/(\S+) /gm)].map((m) => m[1] as string),
+  );
+}
+
 function policy(llm: Partial<LlmEvaluatorConfig> = {}): EvalPolicy {
   return { evaluators: [{ type: "llm", ...llm }] };
 }
@@ -454,7 +462,8 @@ describe("LLMEvaluator — review in parts (SI-34)", () => {
     const calls = (provider.run as ReturnType<typeof vi.fn>).mock.calls as [string, Message[]][];
     for (const [, messages] of calls) {
       const user = messages.find((m) => m.role === "user")?.content ?? "";
-      expect(user).toContain("Answer each named check from this part alone");
+      expect(user).toContain("Answer each named check for the whole change");
+      expect(user).toContain("Every file this change touches: src/a.ts, src/b.ts");
     }
     expect(result.success).toBe(true);
     if (!result.success) return;
@@ -529,6 +538,81 @@ describe("LLMEvaluator — review in parts (SI-34)", () => {
       findings: [stillOpen],
       blocking: [stillOpen],
     });
+  });
+
+  it("keeps the findings of parts that answered when another part fails, and lists the left-out files", async () => {
+    const blocker = {
+      file: "src/a.ts",
+      line: 3,
+      severity: "blocker",
+      category: "security",
+      title: "Token logged",
+      body: "Writes the token to the log.",
+      confidence: 0.95,
+    };
+    const { provider } = scriptedProvider((diff) =>
+      diff.includes("src/a.ts")
+        ? JSON.stringify({ score: 0.2, summary: "A leak.", findings: [blocker] })
+        : "not json",
+    );
+    const result = await new LLMEvaluator(provider).evaluate(
+      joinDiff(fileDiff("src/a.ts", 200), fileDiff("src/b.ts", 200), fileDiff("yarn.lock", 5)),
+      policy({ maxDiffChars: 20_000 }),
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.review).toBeUndefined();
+    const issues = result.data.issues ?? [];
+    expect(issues.some((i) => i.includes("Token logged"))).toBe(true);
+    expect(issues).toContain("Left out of review (generated, vendored or ignored): yarn.lock");
+    expect(issues.some((i) => i.startsWith("Not reviewed (no verdict for part 2 of 2)"))).toBe(
+      true,
+    );
+  });
+
+  it("marks nothing as reviewed when a part rejects the change with no finding to re-check", async () => {
+    const { provider } = scriptedProvider((diff) =>
+      JSON.stringify(
+        diff.includes("src/a.ts")
+          ? { score: 0.3, summary: "Looks risky.", findings: [] }
+          : { score: 0.9, summary: "Fine.", findings: [] },
+      ),
+    );
+    const result = await new LLMEvaluator(provider).evaluate(
+      joinDiff(fileDiff("src/a.ts", 200), fileDiff("src/b.ts", 200)),
+      policy({ maxDiffChars: 20_000, threshold: 0.7 }),
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.review).toBeUndefined();
+  });
+
+  it("lists every unreviewed file, in groups, not only the first fifty", async () => {
+    const files = Array.from({ length: 120 }, (_, i) =>
+      fileDiff(`src/f-${String(i).padStart(3, "0")}.ts`, 30),
+    );
+    const { provider } = scriptedProvider(() => verdict(1, true, "ok"));
+    const result = await new LLMEvaluator(provider).evaluate(
+      joinDiff(...files),
+      policy({ maxDiffChars: 5_000, maxReviewChars: 5_000 }),
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const groups = (result.data.issues ?? []).filter((i) =>
+      i.startsWith("Not reviewed (review budget"),
+    );
+    expect(groups.length).toBeGreaterThan(1);
+    const named = groups.join(", ");
+    for (let i = 0; i < 120; i++) {
+      const path = `src/f-${String(i).padStart(3, "0")}.ts`;
+      const reviewed = sentPaths(provider).includes(path);
+      if (!reviewed) expect(named).toContain(path);
+    }
   });
 
   it("fails on a blocking finding in any part, lists every part's findings most severe first", async () => {

@@ -1,4 +1,5 @@
 import type { FC } from "hono/jsx";
+import { gitHeaderPath, headerPath } from "../../evaluation/diff-lines";
 import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
 import type { ChangeComment } from "../../storage/change-reviews";
 import { renderMarkdown } from "../markdown";
@@ -72,10 +73,12 @@ export function parseUnifiedDiff(diff: string): DiffFile[] {
       // is what gives a file with no hunks at all — an empty new file, a
       // change of mode alone — a section of its own, and keeps its
       // `new file mode` line out of the file above it.
-      const git = /^diff --git a\/(.+) b\/\1$/.exec(line);
-      gitHeader = git?.[1] !== undefined;
-      if (git?.[1] !== undefined) {
-        current = { path: git[1], additions: 0, deletions: 0, lines: [] };
+      // `gitHeaderPath` also reads the quoted form Stratum writes for a name
+      // holding a line break, a tab, a quote or a backslash.
+      const gitPath = line.startsWith("diff --git ") ? gitHeaderPath(line) : undefined;
+      gitHeader = gitPath !== undefined;
+      if (gitPath !== undefined) {
+        current = { path: gitPath, additions: 0, deletions: 0, lines: [] };
         files.push(current);
       }
       continue;
@@ -102,7 +105,9 @@ export function parseUnifiedDiff(diff: string): DiffFile[] {
         continue;
       }
       const rawPath = line.slice(4).trim();
-      const path = rawPath.startsWith("b/") ? rawPath.slice(2) : rawPath;
+      const path =
+        headerPath(line.trimEnd(), "+++ b/") ??
+        (rawPath.startsWith("b/") ? rawPath.slice(2) : rawPath);
       current = { path, additions: 0, deletions: 0, lines: [] };
       files.push(current);
       continue;

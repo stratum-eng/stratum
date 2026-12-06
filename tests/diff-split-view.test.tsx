@@ -189,3 +189,22 @@ describe("DiffView split toggle", () => {
     expect(html).toContain('<th scope="col">Modified</th>');
   });
 });
+
+describe("parseUnifiedDiff with quoted names", () => {
+  it("keeps an empty new file whose name git has to quote", async () => {
+    const { buildUnifiedDiff } = await import("../src/storage/git-ops");
+    const diff = buildUnifiedDiff(new Map(), new Map([['say "hi".txt', ""]]));
+    expect(diff.startsWith('diff --git "a/say \\"hi\\".txt" "b/say \\"hi\\".txt"')).toBe(true);
+    const files = parseUnifiedDiff(diff);
+    expect(files.map((f) => f.path)).toEqual(['say "hi".txt']);
+  });
+
+  it("names an edited file with a line break in its name by its real name", async () => {
+    const { buildUnifiedDiff } = await import("../src/storage/git-ops");
+    const diff = buildUnifiedDiff(new Map([["x\ny.map", "a\n"]]), new Map([["x\ny.map", "b\n"]]));
+    const files = parseUnifiedDiff(diff);
+    expect(files.map((f) => f.path)).toEqual(["x\ny.map"]);
+    expect(files[0]?.additions).toBe(1);
+    expect(files[0]?.deletions).toBe(1);
+  });
+});

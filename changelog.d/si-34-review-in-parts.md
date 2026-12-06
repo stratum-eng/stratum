@@ -16,11 +16,20 @@
   backslash are now quoted the way git quotes them, every diff reader in Stratum reads that form,
   and `git apply` still rebuilds the change from it.
 
+- **The hosted AI review now gets its output budget and JSON schema.** The review budget wrapper
+  on the hosted instance dropped the call's options, so Workers AI answered on its 256-token
+  default without the verdict schema, the `maxOutputTokens` or the `reasoningEffort` a policy set.
+  It now passes them through, and parts of one review that run at once each count the others'
+  admitted estimates against the spend caps, so they cannot together go past a cap that only one
+  fits under.
+
 ### Added
 - **`maxReviewChars` and `ignore` on the `llm` evaluator.** `maxReviewChars` is the cost ceiling:
   the total diff characters one review may read across its calls (default eight windows, at most
   twelve windows or 1,000,000). A change the ceiling stops short of is never passed: the verdict
   fails, says it is a partial review, and names the files nobody reviewed. `ignore` adds globs for
   files the review leaves out, on top of the built-in lockfile, generated and vendored list; it
-  never applies to `.stratum/` or `.github/`. A change made only of such files is passed without a
-  model call, and the reason says so.
+  never applies to `.stratum/` or `.github/`. A change made only of such files gets no model call
+  and the reason says so; it passes unless something else blocks it, such as a named check in
+  `error` mode (which has nothing to be answered from) or an earlier blocking finding a follow-up
+  could not see fixed.
