@@ -772,7 +772,6 @@ far, and is refused with `403 TOKEN_SCOPE_INSUFFICIENT` like any other write.
   the project is a copy of the repository as of its last sync and the pull
   request runs on the repository as it is now: a project that has fallen
   behind is refused until it is synced and the workspace brought up to date.
-  If GitHub cannot be asked, the answer is the same refusal.
 
   This rule covers the workflow files, not the code they run. A workflow that
   builds or tests a pull request runs the change's own code, with whatever
@@ -799,8 +798,23 @@ they wait on. Sending needs the `EMAIL` binding and `EMAIL_FROM_ADDRESS`;
 without them the state is still recorded and shown, and the notice goes out
 once they are set.
 
-The same answer comes back if the repositories cannot be read to check, or the
-change has no evaluated revision on record. This guard covers workflow *files*
+If those comparisons cannot be made for a reason that may pass, the answer is
+`503 PROMOTION_CHECK_UNAVAILABLE` with a `Retry-After`: the project and
+workspace could not be read even after a couple of retries within the request,
+or GitHub could not be reached or answered with a server error (also retried,
+unless GitHub named a wait), or GitHub is rate-limiting (not retried).
+`Retry-After` is 30 seconds, or GitHub's own wait when it named a longer one
+(its `Retry-After`, or a rate limit's reset time; a minute for a rate limit that
+names none), never more than an hour. That is not an answer about the change, so promoting again later
+may still be refused. Nothing was pushed and nobody is emailed. If it keeps
+happening, the instance's operator should look.
+
+Other GitHub failures are refusals, not `503`s, because no retry fixes them:
+when GitHub denies access to the repository (401, a 403 that is not a rate
+limit, 404), or answers with a listing that cannot be read (too large to return
+whole, or missing the tree or an entry's id), the answer is
+`403 PROMOTION_NEEDS_PERSON`. The `403` also comes back if
+the change has no evaluated revision on record. This guard covers workflow *files*
 only: your existing workflows still run on a promoted pull request, with
 whatever secrets they expose to pull requests, and they run the code the agent
 wrote. Scope those secrets with that in mind.

@@ -137,6 +137,19 @@ codes are in the [OpenAPI specification](openapi.yml).
   when the evaluation runs inline, and from re-running a check: the worker was
   still building another change's diff after 90 seconds, and builds one at a
   time. Nothing was recorded; retry. A queued evaluation retries this itself
+- `PROMOTION_CHECK_UNAVAILABLE` — `503`, with `Retry-After`; from
+  `POST /api/changes/{id}/github-pr` with a delegated credential (an agent token,
+  a scoped API token or an OAuth connection). Before such a promotion Stratum
+  compares the change's `.github/` with the project's and with GitHub's, and one
+  of those reads could not be made: the repositories still couldn't be read after
+  retrying, or GitHub was unreachable, failing or rate-limiting. `Retry-After` is
+  30 seconds, or GitHub's own wait when it named a longer one (its `Retry-After`,
+  or a rate limit's reset time; a minute for a rate limit that names none), never
+  more than an hour. The body repeats the wait as
+  `retryAfterSeconds`, and the message says it in words. The check has no answer
+  about the change yet, so a later try may still be refused with
+  `PROMOTION_NEEDS_PERSON`. Nothing was pushed and nobody is emailed: promote
+  again after the wait, and if it keeps happening, tell whoever runs the instance
 - `EVALUATION_MISSING` — `409`; the change's evaluation ended without a verdict
   (it failed closed), so there is no evaluated revision to merge. Refused even
   with `force`. Re-evaluate the change first

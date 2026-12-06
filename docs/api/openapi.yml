@@ -3658,6 +3658,27 @@ paths:
                           pullRequestNumber: { type: integer }
                           pullRequestUrl: { type: string }
 
+        "503":
+          description: |
+            `PROMOTION_CHECK_UNAVAILABLE` — a delegated credential's promotion
+            could not be checked: the `.github/` comparison with the project or
+            with GitHub could not be read (after retrying, or at once for a
+            GitHub rate limit). Not an answer about the change. Nothing was
+            pushed; promote again after `Retry-After` seconds.
+          headers:
+            Retry-After:
+              schema: { type: integer }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    properties:
+                      retryAfterSeconds:
+                        type: integer
+                        description: The same wait as `Retry-After`.
+
   /api/changes/{id}/github-pr/ready:
     parameters:
       - $ref: "#/components/parameters/ChangeId"

@@ -3489,15 +3489,143 @@ describe("POST /api/changes/:id/github-pr", () => {
       );
     });
 
-    it("is refused when the repositories cannot be read to check", async () => {
+    /** SI-75: the check could not run, so the answer is "try again", not "a person must". */
+    const treeReads = () =>
+      fetchMock.mock.calls.filter((call) => String(call[0]).includes("/git/trees/")).length;
+    const checkUnavailable = async (res: Response, opts: { retryAfterAtLeast?: number } = {}) => {
+      expect(res.status).toBe(503);
+      const retryAfter = Number(res.headers.get("Retry-After"));
+      if (opts.retryAfterAtLeast === undefined) expect(retryAfter).toBe(30);
+      else expect(retryAfter).toBeGreaterThanOrEqual(opts.retryAfterAtLeast);
+      expect(retryAfter).toBeLessThanOrEqual(3600);
+      const body = (await res.json()) as {
+        code: string;
+        error: string;
+        retryAfterSeconds: number;
+      };
+      expect(body.code).toBe("PROMOTION_CHECK_UNAVAILABLE");
+      // The wait is in the body and the words too: an MCP client passes on
+      // the message, not the header.
+      expect(body.retryAfterSeconds).toBe(retryAfter);
+      expect(body.error).toContain("try promoting again in");
+      expect(body.error).toContain("not an answer about the change");
+      expect(body.error).not.toContain("has to promote it");
+      expect(pushBranchToRemote).not.toHaveBeenCalled();
+      expect(prCalls()).toEqual([]);
+      // A check that couldn't run is not a person's to answer.
+      expect(recordPromotionWaiting).not.toHaveBeenCalled();
+    };
+
+    it("retries comparing the repositories, and promotes when a retry works", async () => {
+      vi.mocked(rootEntryDiffers)
+        .mockResolvedValueOnce({
+          success: false,
+          error: new AppError("clone failed", "GIT_ERROR", 500),
+        })
+        .mockResolvedValueOnce(githubDir(false));
+
+      expect((await promoteAsAgent()).status).toBe(200);
+      expect(rootEntryDiffers).toHaveBeenCalledTimes(2);
+    });
+
+    it("answers 503 PROMOTION_CHECK_UNAVAILABLE when the repositories still cannot be read", async () => {
       vi.mocked(rootEntryDiffers).mockResolvedValue({
         success: false,
         error: new AppError("clone failed", "GIT_ERROR", 500),
       });
 
+      await checkUnavailable(await promoteAsAgent());
+      expect(rootEntryDiffers).toHaveBeenCalledTimes(3);
+    });
+
+    it("answers 503 PROMOTION_CHECK_UNAVAILABLE when a read token cannot be minted", async () => {
+      vi.mocked(freshRepoToken).mockImplementation(async (_artifacts, remote) =>
+        remote === mockProject.remote
+          ? { success: false, error: new AppError("Artifacts is down", "EXTERNAL_SERVICE", 502) }
+          : { success: true, data: "artifacts-token" },
+      );
+
+      await checkUnavailable(await promoteAsAgent());
+      expect(rootEntryDiffers).not.toHaveBeenCalled();
+    });
+
+    it("answers 503 PROMOTION_CHECK_UNAVAILABLE when GitHub cannot be reached", async () => {
+      fetchMock.mockImplementation(async (url: string) => {
+        if (String(url).includes("/git/trees/")) throw new TypeError("fetch failed");
+        return githubPrCreated(String(url));
+      });
+
+      await checkUnavailable(await promoteAsAgent());
+      expect(treeReads()).toBe(3);
+    });
+
+    it("tries GitHub three times in all when it answers 5xx, not three times its own retries", async () => {
+      answerGitHub(() => new Response("{}", { status: 502 }));
+      await checkUnavailable(await promoteAsAgent());
+      expect(treeReads()).toBe(3);
+    });
+
+    it("honors a GitHub server error's own Retry-After instead of asking again at once", async () => {
+      answerGitHub(() => new Response("{}", { status: 503, headers: { "Retry-After": "600" } }));
+      await checkUnavailable(await promoteAsAgent(), { retryAfterAtLeast: 600 });
+      expect(treeReads()).toBe(1);
+    });
+
+    it("answers a GitHub rate limit at once, with GitHub's own wait", async () => {
+      const resetAt = Math.floor(Date.now() / 1000) + 600;
+      answerGitHub(
+        () =>
+          new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+            status: 403,
+            headers: {
+              "Content-Type": "application/json",
+              "X-RateLimit-Remaining": "0",
+              "X-RateLimit-Reset": String(resetAt),
+            },
+          }),
+      );
+      await checkUnavailable(await promoteAsAgent(), { retryAfterAtLeast: 590 });
+      expect(treeReads()).toBe(1);
+    });
+
+    it("passes on GitHub's own Retry-After for a secondary rate limit, in the words too", async () => {
+      answerGitHub(
+        () =>
+          new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", "Retry-After": "300" },
+          }),
+      );
+      const res = await promoteAsAgent();
+      expect(res.headers.get("Retry-After")).toBe("300");
+      const body = (await res.clone().json()) as { error: string };
+      expect(body.error).toContain("try promoting again in 5 minutes");
+      await checkUnavailable(res, { retryAfterAtLeast: 300 });
+      expect(treeReads()).toBe(1);
+    });
+
+    it("answers a GitHub secondary rate limit at once, asking for at least a minute", async () => {
+      answerGitHub(
+        () =>
+          new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json" },
+          }),
+      );
+      await checkUnavailable(await promoteAsAgent(), { retryAfterAtLeast: 60 });
+      expect(treeReads()).toBe(1);
+    });
+
+    it("is refused, not retried, when GitHub denies access to the tree", async () => {
+      answerGitHub(
+        () =>
+          new Response(JSON.stringify({ message: "Resource not accessible by integration" }), {
+            status: 403,
+            headers: { "Content-Type": "application/json" },
+          }),
+      );
       expect(await refusal(await promoteAsAgent())).toContain("could not be checked");
-      // A check that couldn't run is not a person's to answer.
-      expect(recordPromotionWaiting).not.toHaveBeenCalled();
+      expect(treeReads()).toBe(1);
     });
 
     it("answers 409 STALE_WORKSPACE when the workspace advanced while being checked", async () => {
