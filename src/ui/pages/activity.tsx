@@ -1,5 +1,7 @@
 import type { FC } from "hono/jsx";
+import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
 import type { EventRecord } from "../../storage/events";
+import { ActorName } from "../components/actor-name";
 import { ProjectHeader } from "../components/project-header";
 import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
@@ -14,104 +16,235 @@ interface ActivityProps {
   canWrite?: boolean;
   events: EventRecord[];
   user?: { id: string; email: string; username: string } | null;
+  /** Names for the events' user and agent ids; unresolved ids read as unknown. */
+  actors?: ActorNames;
+  /** Titles of the changes the events name, by change id. */
+  changeTitles?: Record<string, string>;
 }
 
 function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+/** What an activity row says: words, an optional linked object, more words. */
+export interface ActivityLine {
+  lead: string;
+  link?: { href: string; label: string };
+  tail?: string;
+}
+
+/** Where a row's links point and what they're called. */
+export interface ActivityContext {
+  /** The project's path, for issue links ("/@acme/api"). */
+  base?: string;
+  /** Change titles by id; a change without one is shown by its id. */
+  changeTitles?: Record<string, string>;
+}
+
+function shortSha(sha: string | undefined): string | undefined {
+  return sha ? sha.slice(0, 7) : undefined;
+}
+
 /**
- * Outcome-oriented one-liner for an event, e.g. "Change chg_1 evaluated → 0.91
- * passed" — the feed reads as a list of what happened, not of event types.
- *
- * @returns A description of the event and relevant payload details
+ * One row of the feed, verb first, with the object it acted on as a link:
+ * "Merged" [Fix the login redirect] "as abcdef1". A change reads by its title
+ * when the page knows it, otherwise by its id.
  */
-export function describeEvent(event: EventRecord): string {
+export function describeActivity(event: EventRecord, ctx: ActivityContext = {}): ActivityLine {
   const { payload } = event;
   const changeId = asString(payload.changeId);
   const workspace = asString(payload.workspace);
-  const commit = asString(payload.commit);
+  const changeLink = changeId
+    ? { href: `/changes/${changeId}`, label: ctx.changeTitles?.[changeId] ?? changeId }
+    : undefined;
+  const onChange = (lead: string, tail?: string): ActivityLine =>
+    changeLink
+      ? { lead, link: changeLink, ...(tail ? { tail } : {}) }
+      : { lead: `${lead} a change`, ...(tail ? { tail } : {}) };
+  const issueNumber = typeof payload.issueNumber === "number" ? payload.issueNumber : undefined;
+  const issueLink = (label: string) =>
+    issueNumber !== undefined && ctx.base
+      ? { href: `${ctx.base}/issues/${issueNumber}`, label }
+      : undefined;
 
   switch (event.type) {
     case "project.created":
-      return "Project created";
+      return { lead: "Created the project" };
     case "project.imported": {
       const source = asString(payload.sourceUrl);
-      return source ? `Imported from ${source.replace(/^https?:\/\//, "")}` : "Project imported";
+      return {
+        lead: source
+          ? `Imported from ${source.replace(/^https?:\/\//, "")}`
+          : "Imported the project",
+      };
     }
     case "workspace.created":
-      return workspace ? `Workspace ${workspace} created` : "Workspace created";
+      return { lead: workspace ? `Created workspace ${workspace}` : "Created a workspace" };
     case "change.created":
-      return `Change ${changeId ?? "?"} opened${workspace ? ` from ${workspace}` : ""}`;
+      return onChange("Opened", workspace ? `from workspace ${workspace}` : undefined);
     case "change.evaluated": {
-      const score = typeof payload.score === "number" ? payload.score.toFixed(2) : "?";
-      const verdict = payload.passed === true ? "passed" : "failed";
-      return `Change ${changeId ?? "?"} evaluated → ${score} ${verdict}`;
+      const score = typeof payload.score === "number" ? payload.score.toFixed(2) : undefined;
+      return onChange(
+        payload.passed === true ? "Gates passed on" : "Gates failed on",
+        score ? `(score ${score})` : undefined,
+      );
     }
-    case "change.merged":
-      return `Change ${changeId ?? "?"} merged${commit ? ` → ${commit.slice(0, 7)}` : ""}`;
+    case "change.merged": {
+      const sha = shortSha(asString(payload.commit));
+      return onChange("Merged", sha ? `as ${sha}` : undefined);
+    }
     case "change.rejected":
-      return `Change ${changeId ?? "?"} rejected`;
+      return onChange("Rejected");
     case "change.reverted": {
-      const revert = asString(payload.revertCommit);
-      return `Change ${changeId ?? "?"} reverted${revert ? ` → ${revert.slice(0, 7)}` : ""} (post-merge check failed)`;
+      const sha = shortSha(asString(payload.revertCommit));
+      return onChange("Reverted", `${sha ? `as ${sha} ` : ""}after a post-merge check failed`);
     }
     case "change.commented":
-      return `Comment on change ${changeId ?? "?"}`;
-    case "change.reviewed": {
-      const verdict =
+      return onChange("Commented on");
+    case "change.reviewed":
+      return onChange(
         payload.verdict === "approve"
-          ? "approved"
+          ? "Approved"
           : payload.verdict === "comment"
-            ? "commented"
-            : "changes requested";
-      return `Change ${changeId ?? "?"} reviewed → ${verdict}`;
+            ? "Commented on"
+            : "Requested changes on",
+      );
+    case "sync.completed": {
+      const sha = shortSha(asString(payload.commit));
+      return { lead: "Synced from upstream", ...(sha ? { tail: `at ${sha}` } : {}) };
     }
-    case "sync.completed":
-      return `Synced from upstream${commit ? ` → ${commit.slice(0, 7)}` : ""}`;
     case "issue.opened": {
-      const number = typeof payload.issueNumber === "number" ? payload.issueNumber : "?";
       const title = asString(payload.title);
-      return `Issue #${number} opened${title ? `: ${title}` : ""}`;
+      const label = `#${issueNumber ?? "?"}${title ? ` ${title}` : ""}`;
+      const link = issueLink(label);
+      return link ? { lead: "Opened issue", link } : { lead: `Opened issue ${label}` };
     }
     case "issue.commented": {
-      const number = typeof payload.issueNumber === "number" ? payload.issueNumber : "?";
-      return `Comment on issue #${number}`;
+      const link = issueLink(`#${issueNumber ?? "?"}`);
+      return link
+        ? { lead: "Commented on issue", link }
+        : { lead: `Commented on issue #${issueNumber ?? "?"}` };
     }
     case "issue.closed": {
-      const number = typeof payload.issueNumber === "number" ? payload.issueNumber : "?";
-      return `Issue #${number} closed${changeId ? ` by ${changeId}` : ""}`;
+      const by = changeId ? `with ${ctx.changeTitles?.[changeId] ?? changeId}` : undefined;
+      const link = issueLink(`#${issueNumber ?? "?"}`);
+      return link
+        ? { lead: "Closed issue", link, ...(by ? { tail: by } : {}) }
+        : { lead: `Closed issue #${issueNumber ?? "?"}`, ...(by ? { tail: by } : {}) };
     }
     case "mirror.diverged": {
       const repo = asString(payload.repo);
-      return `Push mirror${repo ? ` to ${repo}` : ""} diverged — pushing stopped`;
+      return { lead: `Push mirror${repo ? ` to ${repo}` : ""} diverged, so pushing stopped` };
     }
     case "mirror.failed": {
       const repo = asString(payload.repo);
-      return `Push mirror${repo ? ` to ${repo}` : ""} failed`;
+      return { lead: `Push mirror${repo ? ` to ${repo}` : ""} failed` };
     }
     case "branch.resynced": {
       const repo = asString(payload.repo);
       const branch = asString(payload.branch);
-      const newSha = asString(payload.newSha);
-      return `${branch ?? "Default branch"} resynced${repo ? ` from ${repo}` : ""}${
-        newSha ? ` → ${newSha.slice(0, 7)}` : ""
-      } (break-glass, not evaluated)`;
+      const sha = shortSha(asString(payload.newSha));
+      return {
+        lead: `Resynced ${branch ?? "the default branch"}${repo ? ` from ${repo}` : ""}${
+          sha ? ` to ${sha}` : ""
+        } (break-glass, not evaluated)`,
+      };
     }
-    default:
-      return event.type;
+    default: {
+      const words = event.type.replace(/[._-]+/g, " ").trim();
+      return { lead: words.charAt(0).toUpperCase() + words.slice(1) };
+    }
   }
 }
 
-/** What each kind of actor is called on a page; the stored type is an enum. */
-const ACTOR_LABELS: Record<string, string> = { user: "User", agent: "Agent", system: "System" };
-
-function changeLink(event: EventRecord): string | undefined {
-  const changeId = asString(event.payload.changeId);
-  return changeId ? `/changes/${changeId}` : undefined;
+/** The row as plain text, for a title attribute or a test. */
+export function describeEvent(event: EventRecord, ctx: ActivityContext = {}): string {
+  const line = describeActivity(event, ctx);
+  return [line.lead, line.link?.label, line.tail].filter(Boolean).join(" ");
 }
 
-export const ActivityPage: FC<ActivityProps> = ({ project, events, canWrite, user }) => {
+/** A feed row: one event, or a run of identical system events folded together. */
+interface ActivityRow {
+  event: EventRecord;
+  count: number;
+  /** Every event in the row, newest first; one entry unless folded. */
+  folded: EventRecord[];
+}
+
+/**
+ * Whether two adjacent system events say the same thing. Syncs from upstream
+ * fold even when their commits differ: SI-16 asks for "Synced from upstream ×4"
+ * and the folded row keeps every commit in its tooltip. Anything else folds
+ * only when its payload is identical, so a failure for mirror A next to one
+ * for mirror B stays two rows.
+ */
+function sameSystemEvent(a: EventRecord, b: EventRecord): boolean {
+  if (a.actorType !== "system" || b.actorType !== "system" || a.type !== b.type) return false;
+  if (a.type === "sync.completed") return true;
+  return JSON.stringify(a.payload) === JSON.stringify(b.payload);
+}
+
+/**
+ * Folds consecutive identical system events into one row that keeps the newest
+ * and a count: the same type acting on the same object (see sameSystemEvent).
+ * People's and agents' events are never folded: each is someone doing
+ * something.
+ */
+export function foldActivity(events: EventRecord[]): ActivityRow[] {
+  const rows: ActivityRow[] = [];
+  for (const event of events) {
+    const last = rows[rows.length - 1];
+    if (last !== undefined && sameSystemEvent(last.event, event)) {
+      last.count += 1;
+      last.folded.push(event);
+      continue;
+    }
+    rows.push({ event, count: 1, folded: [event] });
+  }
+  return rows;
+}
+
+/** The folded row's tooltip: how many, and each sync's commit where it has one. */
+function foldTitle(folded: EventRecord[]): string {
+  const shas = folded.flatMap((e) =>
+    typeof e.payload.commit === "string" && e.payload.commit !== ""
+      ? [e.payload.commit.slice(0, 7)]
+      : [],
+  );
+  return `${folded.length} times in a row${shas.length > 0 ? `: ${shas.join(", ")}` : ""}`;
+}
+
+const Actor: FC<{ event: EventRecord; names: ActorNames }> = ({ event, names }) => {
+  if (event.actorType === "system") {
+    return <span class="activity-system">System</span>;
+  }
+  if (event.actorId === undefined) {
+    // Attributed to a person or an agent whose id wasn't recorded: say so,
+    // rather than crediting the system with it.
+    return (
+      <span class="activity-system">
+        {event.actorType === "agent" ? "Unknown agent" : "Unknown user"}
+      </span>
+    );
+  }
+  return (
+    <ActorName
+      type={event.actorType === "agent" ? "agent" : "user"}
+      id={event.actorId}
+      names={names}
+    />
+  );
+};
+
+export const ActivityPage: FC<ActivityProps> = ({
+  project,
+  events,
+  canWrite,
+  user,
+  actors = NO_ACTOR_NAMES,
+  changeTitles = {},
+}) => {
+  const ctx: ActivityContext = { base: `/${project.namespace}/${project.slug}`, changeTitles };
   return (
     <Layout title={`Activity · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="activity" canWrite={canWrite ?? false} />
@@ -122,16 +255,28 @@ export const ActivityPage: FC<ActivityProps> = ({ project, events, canWrite, use
         </div>
       ) : (
         <ul class="activity-list">
-          {events.map((event) => {
-            const link = changeLink(event);
-            const description = describeEvent(event);
+          {foldActivity(events).map(({ event, count, folded }) => {
+            const line = describeActivity(event, ctx);
             return (
               <li key={event.id} class="activity-item">
-                <span class={`activity-actor activity-actor-${event.actorType}`}>
-                  {ACTOR_LABELS[event.actorType] ?? event.actorType}
+                <span class="activity-who">
+                  <Actor event={event} names={actors} />
                 </span>
                 <span class="activity-description">
-                  {link ? <a href={link}>{description}</a> : description}
+                  {line.lead}
+                  {line.link && (
+                    <>
+                      {" "}
+                      <a href={line.link.href}>{line.link.label}</a>
+                    </>
+                  )}
+                  {line.tail && ` ${line.tail}`}
+                  {count > 1 && (
+                    <span class="activity-count" title={foldTitle(folded)}>
+                      {" "}
+                      ×{count}
+                    </span>
+                  )}
                 </span>
                 <span class="activity-time">
                   <Timestamp iso={event.createdAt} />

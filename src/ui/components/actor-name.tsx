@@ -21,7 +21,7 @@ export const ActorName: FC<{ type: "user" | "agent"; id: string; names: ActorNam
   }
   return (
     <span class="actor-name">
-      {names.agents[id] ?? "unknown agent"}{" "}
+      <span class="actor-name-text">{names.agents[id] ?? "unknown agent"}</span>{" "}
       <span class="activity-actor activity-actor-agent">agent</span>
     </span>
   );
