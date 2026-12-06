@@ -58,6 +58,7 @@ describe("checkAddedLines", () => {
       ids(".x { padding: 0.35rem; } /* design-exception: aligns with the 20px box */"),
     ).toEqual([]);
     expect(ids('<p style={{ gap: "6px" }}>design-exception: in text</p>')).toEqual(["A3", "A4"]);
+    expect(ids('<p title="/* design-exception: x */" style={{ width: w }}>')).toEqual(["A4"]);
   });
 
   it("flags locale dates as blocking and hand-built dates as candidates", () => {
@@ -97,6 +98,7 @@ describe("checkAddedLines", () => {
   it("checks the universal selector, which starts with a star like a comment line", () => {
     expect(ids("* { margin: 3px; }")).toEqual(["A3"]);
     expect(ids("*, *::before { letter-spacing: 1px; }")).toEqual(["A5"]);
+    expect(ids("* .foo { color: #f00; }")).toEqual(["A1"]);
   });
 
   it("ignores comment lines", () => {

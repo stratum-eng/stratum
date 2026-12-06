@@ -50,12 +50,27 @@ export const UI_PATHSPECS = [
  */
 export const EXCEPTION_MARKER = "design-exception:";
 
-// A comment's first or continuation line. "* {" and "*, *::before" are the universal
-// selector, not a comment.
-const COMMENT_LINE = /^\s*(\/\/|\/\*|\{\/\*|\*(?!\s*[{,:])(\s|\/|$))/;
+// A comment's first or continuation line. A line holding "{", "}" or ";" is code
+// even when it starts with "*" (the universal selector: "* .foo { ... }").
+const COMMENT_START = /^\s*(\/\/|\/\*|\{\/\*|\*)/;
+const CODE_PUNCTUATION = /[{};]/;
 
-/** The exception marker counts only inside a comment on the line, never in a string. */
-const EXCEPTION_IN_COMMENT = new RegExp(`(\\/\\*|\\/\\/|\\{\\/\\*).*${EXCEPTION_MARKER}`);
+function isCommentLine(text: string): boolean {
+  if (!COMMENT_START.test(text)) return false;
+  // "//" and "{/*" lines are comments whatever they hold; "*" and "/*" ones only without code.
+  if (/^\s*(\/\/|\{\/\*)/.test(text)) return true;
+  return !CODE_PUNCTUATION.test(text.replace(/\/\*.*?\*\//g, ""));
+}
+
+/**
+ * Whether the line explains a deliberate break of A1 to A4 in a comment. String
+ * literals are removed first, so the marker inside a string doesn't count. Erring
+ * this way only reports a finding that a person then clears.
+ */
+function hasExceptionComment(text: string): boolean {
+  const code = text.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g, '""');
+  return new RegExp(`(\\/\\*|\\/\\/|\\{\\/\\*).*${EXCEPTION_MARKER}`).test(code);
+}
 
 /** The line without its trailing comments, which aren't shipped: `/* was #f87171 *\/`. */
 function withoutComments(text: string): string {
@@ -182,9 +197,9 @@ export function checkAddedLines(lines: readonly AddedLine[]): Finding[] {
   const findings: Finding[] = [];
   for (const rule of RULES) {
     for (const added of lines) {
-      if (COMMENT_LINE.test(added.text)) continue;
+      if (isCommentLine(added.text)) continue;
       if (rule.skipFiles?.test(added.file)) continue;
-      if (EXCEPTABLE.has(rule.id) && EXCEPTION_IN_COMMENT.test(added.text)) continue;
+      if (EXCEPTABLE.has(rule.id) && hasExceptionComment(added.text)) continue;
       const code = withoutComments(added.text);
       if (!rule.pattern.test(code)) continue;
       if (rule.unless?.test(code)) continue;
