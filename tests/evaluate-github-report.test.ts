@@ -497,14 +497,14 @@ describe("POST /api/changes/:id/evaluate — GitHub verdict reporting", () => {
     expect(client.postComment.mock.calls[1]?.[0]?.body).toContain("later verdict");
   });
 
-  it("keeps following while more verdicts land than the old three-post limit", async () => {
+  it("keeps following however many verdicts land, and reads back after the last post", async () => {
     let recordedRunId: string | undefined;
     vi.mocked(recordReevaluation).mockImplementation(async (_db, _logger, args) => {
       recordedRunId = args.run?.id;
       return { success: true, data: { applied: true, runs: [], dismissedReviewerIds: [] } };
     });
-    // Each post is overtaken by one more run's verdict, five times over.
-    const later = ["erun_l1", "erun_l2", "erun_l3", "erun_l4", "erun_l5"];
+    // Each post is overtaken by one more run's verdict, a dozen times over.
+    const later = Array.from({ length: 12 }, (_, i) => `erun_l${String(i + 1).padStart(2, "0")}`);
     vi.mocked(listEvalRuns).mockResolvedValue({
       success: true,
       data: later.map((runId) => storedRound(runId, `verdict of ${runId}`)),
@@ -526,7 +526,10 @@ describe("POST /api/changes/:id/evaluate — GitHub verdict reporting", () => {
     const res = await evaluate();
     expect(res.status).toBe(200);
     expect(client.postComment).toHaveBeenCalledTimes(1 + later.length);
-    expect(client.postComment.mock.calls.at(-1)?.[0]?.body).toContain("verdict of erun_l5");
+    expect(client.postComment.mock.calls.at(-1)?.[0]?.body).toContain("verdict of erun_l12");
+    // The last post was read back: one read per post, plus the entry read and
+    // the final read that found nothing newer.
+    expect(vi.mocked(getChange).mock.calls.length).toBe(1 + later.length + 2);
   });
 
   it("posts no results for a standing verdict whose round it cannot identify", async () => {
