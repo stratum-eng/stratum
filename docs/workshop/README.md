@@ -60,7 +60,8 @@ state.
 An open Stratum issue labelled `workshop-pause` (add it with
 `stratum_update_issue` and `add_labels`), or whose title starts with
 `workshop-pause`, stops all new work at the foreman's next run. In-flight builders finish to a safe point (change opened, or
-pull request green) and stop. Remove the label or close the issue to resume.
+pull request green) and stop. Close the issue to resume, or take off both the label and any
+`workshop-pause` title prefix.
 
 ## Out of bounds
 
