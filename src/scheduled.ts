@@ -10,6 +10,7 @@ import { sweepOverdueChecks } from "./services/check-runs";
 import { sweepOverdueDeployments } from "./services/deploy-reports";
 import { runEvaluationHealthCheck } from "./services/evaluation-health";
 import { sweepStuckEvaluations } from "./services/evaluation-run";
+import { sweepPromotionReminders } from "./services/promotion-waiting";
 import { purgeExpiredAgentSignups } from "./storage/agent-signups";
 import { purgeExpiredLinkStates } from "./storage/github-app-link-states";
 import { cleanupOldImports } from "./storage/imports";
@@ -35,7 +36,8 @@ export type ScheduledJob =
   | "mirror-sweep"
   | "deploy-report-sweep"
   | "evaluation-health"
-  | "review-spend-reconcile";
+  | "review-spend-reconcile"
+  | "promotion-reminder-sweep";
 
 /** How long a finished import job is kept before `import-cleanup` prunes it. */
 const IMPORT_RETENTION_DAYS = 30;
@@ -75,6 +77,10 @@ const IMPORT_RETENTION_DAYS = 30;
  * query and a bounded batch of queue sends. With no mirror queue bound it
  * pushes a few mirrors inline instead, which is the only way they move then.
  *
+ * `promotion-reminder-sweep` (SI-54) is one indexed query and a bounded batch
+ * of mails: a change still waiting on a person to promote it a day after they
+ * were told gets one reminder.
+ *
  * `deploy-report-sweep` (#416) is one indexed query and a conditional write per
  * row it finds: a pipeline deployment the CI executor never reported on is
  * failed, so it stops holding its environment.
@@ -91,6 +97,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "check-deadline-sweep",
         "mirror-sweep",
         "deploy-report-sweep",
+        "promotion-reminder-sweep",
       ];
     case "0 4 * * *":
       return ["backup"];
@@ -130,6 +137,7 @@ const JOB_RUNNERS: JobRunners = {
   "deploy-report-sweep": (env, logger) => sweepOverdueDeployments(env, logger),
   "evaluation-health": (env, logger) => runEvaluationHealthCheck(env, logger),
   "review-spend-reconcile": (env, logger) => reconcileReviewSpend(env, logger),
+  "promotion-reminder-sweep": (env, logger) => sweepPromotionReminders(env, logger),
 };
 
 /**

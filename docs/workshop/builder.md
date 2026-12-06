@@ -178,8 +178,9 @@ defect: say so first in your report.
 **Finished:** set the issue's status line to `merged in PR #<n>`, close the issue
 with `stratum_update_issue` (`status: closed`), and report.
 
-**Parked:** set the status line to `parked: <failure class>: <one line>`, leave
-the change and pull request as they are, and report. Failure classes: missing
+**Parked:** set the status line to `parked: <failure class>: <one line>`, add an
+issue comment (`stratum_comment_issue`) saying what you tried and what would
+unblock it, leave the change and pull request as they are, and report. Failure classes: missing
 context, ambiguous spec, scope violation, tooling gap, flaky gate, environment
 failure, budget exceeded, model error.
 

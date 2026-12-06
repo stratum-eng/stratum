@@ -662,9 +662,15 @@ export async function evaluateWorkspace(
   // subject gates the meters and is recorded in the ledger, so resolving it
   // twice would pay for two agent walks and could name two different payers.
   const billingSubject = await resolveBillingSubject(env.DB, logger, project);
-  // Only worth the reads when an AI review will run to use it.
+  // Only worth the reads when an AI review will run to use it. Named review
+  // checks (SI-61) are questions about the whole change, which a diff of the
+  // new commits cannot answer, so a policy with any is reviewed in full.
+  const reviewChecks = policy.review?.checks?.length ?? 0;
+  if (priorReview !== undefined && reviewChecks > 0) {
+    logger.info("Reviewing the whole change: the policy names review checks", { reviewChecks });
+  }
   const incremental =
-    priorReview !== undefined && evaluators.some(({ type }) => type === "llm")
+    priorReview !== undefined && reviewChecks === 0 && evaluators.some(({ type }) => type === "llm")
       ? await planIncrementalReview({
           artifacts: env.ARTIFACTS,
           workspaceRemote,

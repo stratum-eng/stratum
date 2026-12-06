@@ -529,3 +529,70 @@ Your code management platform`;
 
   return { subject, text, html: wrapEmail({ title: subject, body }) };
 }
+
+export interface PromotionWaitingEmailData {
+  /** The change's title, or its workspace when it has none: the author's words. */
+  changeTitle: string;
+  /** "@namespace/slug". */
+  projectRef: string;
+  /** The change page, where the person promotes it. */
+  changeUrl: string;
+  reason: "github_workflows" | "protected_config";
+  /** The 24-hour reminder rather than the first notice. */
+  reminder: boolean;
+}
+
+/** Why only a person may promote, in one plain sentence. */
+export function promotionWaitReasonText(reason: PromotionWaitingEmailData["reason"]): string {
+  return reason === "github_workflows"
+    ? "It changes the repository's GitHub workflows (.github/), which run with the repository's secrets as soon as a pull request opens, so only a person signed in to Stratum can promote it."
+    : "It changes the project's merge-protection config, so only a person signed in to Stratum can promote it.";
+}
+
+/**
+ * "A change is waiting on you to promote it" (SI-54): sent when an agent, or an
+ * API connection acting for this person, was refused promoting a change only a
+ * person may promote, and once more a day later if it still waits. Nothing is
+ * blocked by the mail itself: it names the change, why it needs a person and
+ * where to promote it.
+ */
+export function getPromotionWaitingEmail(data: PromotionWaitingEmailData): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const { changeTitle, projectRef, changeUrl, reason, reminder } = data;
+  const subject = reminder
+    ? `Still waiting on you to promote: ${changeTitle}`
+    : `Waiting on you to promote: ${changeTitle}`;
+  const lead = reminder
+    ? `This change in ${projectRef} has been waiting a day for a person to promote it.`
+    : `An agent or API connection acting for you tried to promote this change in ${projectRef}, and only a person can.`;
+  const why = promotionWaitReasonText(reason);
+
+  const text = `${lead}
+
+${changeTitle}
+
+${why}
+
+Review and promote it: ${changeUrl}
+
+--
+Stratum
+Your code management platform`;
+
+  const font = "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;";
+  const body = `
+    <div class="text-primary" style="${font} font-size: 20px; font-weight: 600; color: #e5e5e5; padding-bottom: 16px;">
+      ${escapeHtml(changeTitle)}
+    </div>
+    <div class="text-secondary" style="${font} font-size: 16px; line-height: 1.6; color: #a0a0a0; padding-bottom: 16px;">
+      ${escapeHtml(lead)} ${escapeHtml(why)}
+    </div>
+    <div style="padding-top: 8px;">
+      <a href="${escapeHtml(changeUrl)}" style="${font} display: inline-block; background: #7ca9f7; color: #0a0a0a; font-size: 16px; font-weight: 600; text-decoration: none; padding: 12px 20px; border-radius: 6px;">Review and promote</a>
+    </div>`;
+
+  return { subject, text, html: wrapEmail({ title: subject, body }) };
+}

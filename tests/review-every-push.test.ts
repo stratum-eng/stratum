@@ -351,4 +351,31 @@ describe("review every push (SI-36)", () => {
     const stored = await getChange(db, logger, id);
     expect(stored.success && stored.data.status).toBe("accepted");
   });
+
+  it("reviews the whole change when the policy names review checks", async () => {
+    vi.mocked(loadPolicy).mockResolvedValue({
+      evaluators: [{ type: "llm" }],
+      review: { checks: [{ name: "docs", mode: "warning", instructions: "Docs are updated." }] },
+    });
+    vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt(TIP_1, FULL_1));
+    answers.push({ score: 0.9, passed: true, reason: "Fine." });
+    const created = await makeApp().fetch(
+      json("POST", "/api/projects/@owner%2Frepo/changes", { workspace: "ws" }),
+      env,
+    );
+    const first = ((await created.json()) as { change: { id: string; evalRunId: string } }).change;
+    await evaluate(first.id, first.evalRunId);
+
+    vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt(TIP_2, FULL_2));
+    vi.mocked(buildReviewDelta).mockResolvedValue({ kind: "delta", diff: DELTA, commits: 1 });
+    answers.push({ score: 0.9, passed: true, reason: "Fine." });
+    const again = await makeApp().fetch(json("POST", `/api/changes/${first.id}/evaluate`), env);
+    const second = ((await again.json()) as { change: { evalRunId: string } }).change;
+    await evaluate(first.id, second.evalRunId);
+
+    expect(buildReviewDelta).not.toHaveBeenCalled();
+    expect(prompts[1]).toContain("reviewedOnce");
+    const rows = await llmRows(first.id);
+    expect(rows.map((row) => row.review?.scope)).toEqual(["full", "full"]);
+  });
 });

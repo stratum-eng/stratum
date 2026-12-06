@@ -17,8 +17,9 @@ except the soak ledger comment in step 8) on `stratum-eng/stratum`.
 
 Stop here and report, doing nothing else, when any of these holds:
 
-- An open Stratum issue's title starts with `workshop-pause` (or it is labelled
-  `workshop-pause`). Report "Paused" and the issue.
+- An open Stratum issue is labelled `workshop-pause` (`stratum_list_issues` with
+  `status: open` and `label: workshop-pause`), or its title starts with
+  `workshop-pause`. Report "Paused" and the issue.
 - The same failure class was recorded three times today on parked tasks (step
   6). Report "Intake paused: <class> ×3" until the engineering manager clears it.
 
@@ -143,8 +144,8 @@ becomes the next P1 and builders don't go around it.
   worth shipping is ready, the day logs zero. That is a valid result.
 - Don't take a contract from the PM's backlog unless it is worth shipping on its
   own merits (a real bug, a real gap in docs, a shipped issue left open).
-- Don't edit anything outside issue bodies' `## Workshop` sections and the
-  soak ledger comment.
+- Don't edit anything outside issue bodies' `## Workshop` sections, comments on
+  the issues you contract or park, and the soak ledger comment.
 
 ## 8. Once a day: friction log and soak ledger
 

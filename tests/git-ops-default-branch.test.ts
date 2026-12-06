@@ -948,11 +948,13 @@ describe("rootEntryDiffers", () => {
     expect(result.success && result.data.differs).toBe(false);
   });
 
-  it("returns the workspace tip it compared, and reads no file contents", async () => {
+  it("returns both tips it compared, and reads no file contents", async () => {
     const fork = { ...workflow, "src/a.ts": "changed\n" };
     const result = await compare(workflow, fork);
     const [tip] = await precomputeShas({ branch: "trunk", commits: [fork] });
+    const [baseTip] = await precomputeShas({ branch: "trunk", commits: [workflow] });
     expect(result.success && result.data.workspaceOid).toBe(tip);
+    expect(result.success && result.data.baseOid).toBe(baseTip);
     expect(h.calls.readBlob).toEqual([]);
     expect(h.calls.clone).toEqual([
       expect.objectContaining({ url: "https://r/fork.git", depth: 1, noCheckout: true }),
