@@ -307,8 +307,9 @@ Evaluators run **off the request** on an instance with an evaluation queue
 the change page's **Refresh** link to see it. A change cannot merge, and cannot
 be approved, while it is `evaluating`; you can still request changes, and that
 request stands even if the evaluation then passes. Every evaluator runs under its own deadline (its configured
-timeout plus a short grace), so one that hangs fails closed on its own and the
-rest still report. See [ADR 009](../adr/009-asynchronous-evaluation.md).
+timeout plus a short grace; for `llm`, three waves of `timeoutMs`, since a large
+diff is reviewed in up to twelve calls four at a time, plus 10 seconds), so one
+that hangs fails closed on its own and the rest still report. See [ADR 009](../adr/009-asynchronous-evaluation.md).
 
 A policy may declare **at most 16 `evaluators:` entries**; more than that is a
 policy error and blocks merges, the same as any other unusable entry. (The
