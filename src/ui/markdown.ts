@@ -1,4 +1,4 @@
-import { Marked, type Tokens } from "marked";
+import { Marked, Renderer, type Tokens } from "marked";
 import sanitizeHtml from "sanitize-html";
 
 const ALLOWED_TAGS = [
@@ -110,6 +110,15 @@ export function headingSlug(text: string): string {
     .replace(/\s/g, "-");
 }
 
+/** Text as HTML, for an image's alt text written out in its place. */
+function escapeText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 /** A heading's visible text from its rendered inline HTML. */
 function plainText(html: string): string {
   return html
@@ -198,10 +207,11 @@ function repoHref(target: { path: string; hash: string }, ctx: MarkdownLinkConte
     return repoHref({ path, hash: path === "" ? "" : target.hash }, { ...ctx, files: undefined });
   // Only a Markdown file renders with prefixed heading ids; a hash on a code
   // file names a line range or nothing, and is kept as written.
+  // The repo root shows its README, so it takes the Markdown prefix too.
   const hash =
     target.hash === ""
       ? ""
-      : isMarkdownPath(target.path)
+      : target.path === "" || isMarkdownPath(target.path)
         ? `#${ANCHOR_PREFIX}${target.hash.toLowerCase()}`
         : `#${target.hash}`;
   if (target.path === "") return `${ctx.repo}${query}${hash}`;
@@ -239,6 +249,10 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
   }
 
   const slugCounts = new Map<string, number>();
+  const usedSlugs = new Set<string>();
+  // How many links the inline parser is inside, so an image in a link (a badge)
+  // never becomes a second, nested link.
+  let linkDepth = 0;
   const marked = new Marked({ gfm: true, breaks: false });
   marked.use({
     renderer: {
@@ -257,11 +271,35 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
         const inner = this.parser.parseInline(token.tokens);
         if (!anchors) return `<h${token.depth}>${inner}</h${token.depth}>\n`;
         const base = headingSlug(plainText(inner));
-        const seen = slugCounts.get(base) ?? 0;
+        if (base === "") return `<h${token.depth}>${inner}</h${token.depth}>\n`;
+        // "Setup", "Setup", "Setup-1" must not give two headings one id.
+        let seen = slugCounts.get(base) ?? 0;
+        let slug = seen === 0 ? base : `${base}-${seen}`;
+        while (usedSlugs.has(slug)) {
+          seen++;
+          slug = `${base}-${seen}`;
+        }
         slugCounts.set(base, seen + 1);
-        const slug = seen === 0 ? base : `${base}-${seen}`;
-        if (slug === "") return `<h${token.depth}>${inner}</h${token.depth}>\n`;
+        usedSlugs.add(slug);
         return `<h${token.depth} id="${ANCHOR_PREFIX}${slug}">${inner}</h${token.depth}>\n`;
+      },
+      link(this: Renderer, token) {
+        linkDepth++;
+        try {
+          return Renderer.prototype.link.call(this, token);
+        } finally {
+          linkDepth--;
+        }
+      },
+      image(token) {
+        // A repo image becomes a link to its file (see the img transform), but
+        // inside a link that would nest anchors and lose the outer
+        // destination, so there it is its alt text, inside the outer link.
+        if (linkDepth === 0 || links === undefined) return false;
+        const target = resolveRepoUrl(token.href, links);
+        if (target?.kind !== "repo" || target.path === "") return false;
+        const name = target.path.split("/").pop() ?? target.path;
+        return escapeText(token.text.trim() !== "" ? token.text : name);
       },
     },
   });
