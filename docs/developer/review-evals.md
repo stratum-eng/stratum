@@ -108,14 +108,15 @@ The cases from #519 to #566 (Dec 6) are every CodeRabbit finding on that day's m
 that the author confirmed, by fixing it or by accepting it for a follow-up, at the revision it was raised
 on. Stratum Review passed all of them with no findings. Findings nobody answered (#512, #513, #515,
 #516) are left out. `base` is the merge base with main at that revision, so the diff is the one the
-reviewers saw. These cases set `shouldPass` by the rule below: only a `major` or worse finding fails
-a change.
+reviewers saw. Every case sets `shouldPass` by the rule below: only a `major` or worse finding fails
+a change. Four earlier cases with only minor findings (#328 3a1afe0, #495 ca3d78a and d3d04f7, #500
+b3773f1) were marked to fail until Dec 6, so verdict accuracy before then is not comparable.
 
 **Adding a case.** While CodeRabbit and PR-Agent still review this repository, every finding either
 raises on a pull request becomes a case: the diff at the commit the finding was raised on, the finding
-anchored at its file and new-side lines, `shouldPass: false` when anything is `major` or worse. A
-pull request every reviewer passed cleanly is a clean negative. `tests/review-eval.test.ts` checks
-every case file's shape.
+anchored at its file and new-side lines, `shouldPass: false` when anything is `major` or worse and
+`true` otherwise. A pull request every reviewer passed cleanly is a clean negative.
+`tests/review-eval.test.ts` checks every case file's shape, and that `shouldPass` follows the rule.
 
 ## Results
 

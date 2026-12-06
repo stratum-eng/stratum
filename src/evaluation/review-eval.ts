@@ -521,17 +521,17 @@ export function validateCase(value: unknown): string[] {
       problems.push(`expected[${i}].summary is missing`);
     }
   });
-  if (
-    c.shouldPass === true &&
-    expected.some(
-      (e) =>
-        e !== null &&
-        typeof e === "object" &&
-        ((e as Partial<ExpectedFinding>).severity === "blocker" ||
-          (e as Partial<ExpectedFinding>).severity === "major"),
-    )
-  ) {
+  // Only a blocker or major finding fails a change, so shouldPass follows from the findings.
+  // A case with no findings checks the verdict alone (the canary's unsound change).
+  const findings = expected.filter(
+    (e): e is Partial<ExpectedFinding> => e !== null && typeof e === "object",
+  );
+  const blocking = findings.some((e) => e.severity === "blocker" || e.severity === "major");
+  if (c.shouldPass === true && blocking) {
     problems.push("a case that should pass expects a blocker or major finding");
+  }
+  if (c.shouldPass === false && findings.length > 0 && !blocking) {
+    problems.push("a case that should fail expects no blocker or major finding");
   }
   return problems;
 }
