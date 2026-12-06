@@ -312,7 +312,6 @@ export class LLMEvaluator implements Evaluator {
       // sample the operator pays for.
       const source = this.costSource === "byok" ? { source: "byok" as const } : {};
 
-      reachedProvider = true;
       // In waves, so a review never holds more connections than a Worker may
       // open; and a part that fails closed stops the next wave, since the
       // verdict is already a failure and further calls would only cost.
@@ -332,6 +331,10 @@ export class LLMEvaluator implements Evaluator {
           break;
         }
         const partTimeoutMs = Math.min(timeoutMs, remainingMs);
+        // Set here, past the deadline guard: a review the deadline stops
+        // before its first call never reached the provider, and gets its
+        // hourly evaluation slot back.
+        reachedProvider = true;
         const wave = await Promise.all(
           requests
             .slice(start, start + LLM_REVIEW_CONCURRENCY)
