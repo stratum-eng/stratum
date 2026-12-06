@@ -213,6 +213,13 @@ or else `GITHUB_SHA`. A self-hosted deploy from outside GitHub Actions sets
 deployment reports `commit: null`. `stratum_whoami` returns the same block as
 `server`.
 
+After each production deploy, `ci.yml` checks that `/api/health/simple`
+reports the commit it deployed, then comments "Deployed to production in run N
+(commit abc1234)" once on every pull request merged since the previous
+successful production deployment (`scripts/deployed-pr-comments.mjs`). A pull
+request whose own run skipped its deploy gets the comment from the run that
+carried it.
+
 ## Pre-Deployment Checklist
 
 ### Code Quality
