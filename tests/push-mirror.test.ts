@@ -618,6 +618,7 @@ beforeEach(async () => {
   cookies.admin = await session("usr_admin");
   cookies.writer = await session("usr_writer");
   cookies.outsider = await session("usr_outsider");
+
   harness.readAdvertisedRefs = async () => ({
     success: true,
     data: {
@@ -957,6 +958,7 @@ describe("mirroring merges", () => {
   it("pushes the default branch at the merged commit after a merge", async () => {
     await configureMirror();
     github.updates = [];
+
     const { res, sha } = await merge();
     expect(res.status).toBe(200);
     expect(((await res.json()) as { commit: string }).commit).toBe(sha);

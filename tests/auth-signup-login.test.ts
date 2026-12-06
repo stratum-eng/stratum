@@ -1198,6 +1198,7 @@ describe("Auth Signup/Login Integration Tests", () => {
           intent: "login",
           createdAt: Date.now(),
         });
+
         const res = await app.fetch(request(`/auth/email/verify?token=${token}`), env);
 
         // A raw GET must not log anyone in: 200 confirm page, no session, token intact.

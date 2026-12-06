@@ -331,7 +331,7 @@ describe("hostile return-to (#410, no open-redirect regression from #376)", () =
   const HOSTILE = [
     "https://evil.example/oauth/authorize?client_id=x",
     "//evil.example/oauth/authorize",
-    "/\\\\evil.example/oauth/authorize",
+    "/\\evil.example/oauth/authorize",
     "/.//evil.example/oauth/authorize",
     "/oauth/authorize/..//evil.example",
     "/%2e//evil.example/oauth/authorize",
