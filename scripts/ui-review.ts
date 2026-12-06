@@ -230,12 +230,20 @@ export function parseUnifiedDiff(diff: string): AddedLine[] {
   const lines: AddedLine[] = [];
   let file: string | null = null;
   let next = 0;
+  // "+++ " is a file header only between "diff --git" and the file's first hunk:
+  // inside a hunk it is an added line that starts with "++ ".
+  let inHeader = false;
   for (const raw of diff.split("\n")) {
-    if (raw.startsWith("+++ ")) {
-      file = raw.startsWith("+++ b/") ? raw.slice(6) : null;
+    if (raw.startsWith("diff --git ")) {
+      inHeader = true;
+      file = null;
       continue;
     }
-    if (raw.startsWith("---")) continue;
+    if (inHeader) {
+      if (raw.startsWith("+++ ")) file = raw.startsWith("+++ b/") ? raw.slice(6) : null;
+      if (!raw.startsWith("@@")) continue;
+      inHeader = false;
+    }
     const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
     if (hunk) {
       next = Number(hunk[1]);

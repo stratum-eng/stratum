@@ -27,6 +27,7 @@ describe("checkAddedLines", () => {
     expect(ids(".x { border: 1px solid #333; }")).toEqual(["A1"]);
     expect(ids(".x { box-shadow: 0 1px 2px #00000033; }")).toEqual(["A1"]);
     expect(ids("<p>Note: see PR #495</p>")).toEqual([]);
+    expect(ids("#face { color: var(--text-primary); }")).toEqual([]);
     expect(ids('<path fill="#f87171" />')).toEqual(["A1"]);
   });
 
@@ -125,6 +126,21 @@ describe("checkNewPages", () => {
 });
 
 describe("parseUnifiedDiff", () => {
+  it("reads an added line that starts with ++ as code, not a file header", () => {
+    const diff = [
+      "diff --git a/src/ui/a.ts b/src/ui/a.ts",
+      "--- a/src/ui/a.ts",
+      "+++ b/src/ui/a.ts",
+      "@@ -1,0 +1,2 @@",
+      "+++ counter;",
+      "+--- divider",
+    ].join("\n");
+    expect(parseUnifiedDiff(diff)).toEqual([
+      { file: "src/ui/a.ts", line: 1, text: "++ counter;" },
+      { file: "src/ui/a.ts", line: 2, text: "--- divider" },
+    ]);
+  });
+
   it("numbers added lines as in the new file", () => {
     const diff = [
       "diff --git a/src/ui/a.tsx b/src/ui/a.tsx",
