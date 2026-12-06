@@ -1,10 +1,10 @@
 /**
- * The forty-one tools the MCP server exposes.
+ * The forty-four tools the MCP server exposes.
  *
  * The full agent contribution loop: create or import a project, read it, fork a
  * workspace, commit, open an evaluation-gated change, re-evaluate it, discuss it
  * in comments, follow it through review to merge or promote it to a GitHub PR,
- * keep an imported project in sync, track issues, and manage organizations and
+ * keep an imported project in sync, track, label and discuss issues, and manage organizations and
  * their teams. Every one is a call into the REST API through `StratumClient`, so
  * Stratum's governance invariants hold over MCP exactly as they do over HTTP —
  * a change cannot merge past failing evaluators, agent tokens cannot submit
@@ -124,6 +124,8 @@ const orgArg = {
 } as const;
 
 const changeIdArg = { type: "string", description: "Change id, e.g. chg_abc123" } as const;
+
+const issueNumberArg = { type: "integer", description: "Issue number" } as const;
 
 const visibilityArg = {
   type: "enum",
@@ -591,7 +593,7 @@ export function buildTools(client: StratumClient): ToolDef[] {
     ),
     tool(
       "stratum_list_issues",
-      "List issues for a Stratum project, optionally filtered by status.",
+      "List issues for a Stratum project, newest first, each with its labels. Filter by status, by one label, or both. Needs read access to the project.",
       {
         project: projectArg,
         status: {
@@ -600,15 +602,30 @@ export function buildTools(client: StratumClient): ToolDef[] {
           description: "Optional status filter",
           optional: true,
         },
+        label: {
+          type: "string",
+          description: "Optional: only issues carrying this exact label",
+          optional: true,
+        },
       },
-      (a) => client.listIssues(parseProjectRef(a.project), a.status),
+      (a) =>
+        client.listIssues(parseProjectRef(a.project), {
+          ...(a.status !== undefined ? { status: a.status } : {}),
+          ...(a.label !== undefined ? { label: a.label } : {}),
+        }),
+    ),
+    tool(
+      "stratum_get_issue",
+      "Get one issue by its number: title, body, status, assignee, linked change and labels. Read it before editing the body with stratum_update_issue, which replaces the whole body. Needs read access to the project.",
+      { project: projectArg, number: issueNumberArg },
+      (a) => client.getIssue(parseProjectRef(a.project), a.number),
     ),
     tool(
       "stratum_update_issue",
-      "Update an issue's status, title, or body by its number.",
+      "Update an issue by its number: status, title, body, or labels. `body` replaces the whole body. Labels are free-form strings (at most 20 per issue, 50 characters each): `labels` replaces the whole set (an empty list clears it), while `add_labels` and `remove_labels` change only the labels they name and keep the rest; pass either `labels` or the add/remove pair, not both. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {
         project: projectArg,
-        number: { type: "integer", description: "Issue number" },
+        number: issueNumberArg,
         status: {
           type: "enum",
           values: ["open", "closed"],
@@ -616,13 +633,77 @@ export function buildTools(client: StratumClient): ToolDef[] {
           optional: true,
         },
         title: { type: "string", description: "New title", optional: true },
-        body: { type: "string", description: "New body", optional: true },
+        body: { type: "string", description: "New body (replaces the whole body)", optional: true },
+        labels: {
+          type: "stringList",
+          description: "The issue's complete new label set; [] removes every label",
+          optional: true,
+        },
+        add_labels: {
+          type: "stringList",
+          description: "Labels to add, keeping the existing ones",
+          optional: true,
+        },
+        remove_labels: {
+          type: "stringList",
+          description: "Labels to remove, keeping the others",
+          optional: true,
+        },
       },
-      (a) =>
-        client.updateIssue(parseProjectRef(a.project), a.number, {
+      async (a) => {
+        const ref = parseProjectRef(a.project);
+        const incremental = a.add_labels !== undefined || a.remove_labels !== undefined;
+        if (incremental && a.labels !== undefined) {
+          throw new InvalidArgumentError(
+            "pass either 'labels' (the whole set) or 'add_labels'/'remove_labels', not both",
+          );
+        }
+        let labels = a.labels;
+        if (incremental) {
+          // Read-modify-write: the API stores the full set, so the current
+          // labels are read first. Two writers racing on one issue's labels can
+          // lose an edit; the issue's labels are small and rarely contended.
+          const current = await client.getIssue(ref, a.number);
+          const remove = new Set((a.remove_labels ?? []).map((l) => l.trim()));
+          labels = [...new Set([...(current.issue.labels ?? []), ...(a.add_labels ?? [])])].filter(
+            (label) => !remove.has(label.trim()),
+          );
+        }
+        return client.updateIssue(ref, a.number, {
           ...(a.status !== undefined ? { status: a.status } : {}),
           ...(a.title !== undefined ? { title: a.title } : {}),
           ...(a.body !== undefined ? { body: a.body } : {}),
+          ...(labels !== undefined ? { labels } : {}),
+        });
+      },
+    ),
+    tool(
+      "stratum_comment_issue",
+      "Add a comment to an issue by its number. Comments are plain Markdown, up to 20,000 characters, and cannot be edited or deleted over MCP. Agent tokens may comment, and the comment is recorded as the agent. Needs read access to the project and a write grant (mcp:write).",
+      {
+        project: projectArg,
+        number: issueNumberArg,
+        body: { type: "string", description: "Comment text (Markdown)" },
+      },
+      (a) => client.commentOnIssue(parseProjectRef(a.project), a.number, a.body),
+    ),
+    tool(
+      "stratum_list_issue_comments",
+      "List an issue's comments oldest first, each with its author (user or agent) and time. Returns up to 100 by default (at most 500 per call); page with `offset`. Needs read access to the project.",
+      {
+        project: projectArg,
+        number: issueNumberArg,
+        limit: {
+          type: "integer",
+          description: "Page size, 1 to 500 (default 100)",
+          optional: true,
+        },
+        offset: { type: "integer", description: "Comments to skip (default 0)", optional: true },
+      },
+      (a) =>
+        client.listIssueComments(parseProjectRef(a.project), a.number, {
+          ...(a.limit !== undefined ? { limit: a.limit } : {}),
+          ...(a.offset !== undefined ? { offset: a.offset } : {}),
         }),
     ),
 

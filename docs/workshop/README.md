@@ -45,8 +45,9 @@ More than two slots waits until the soak passes.
 Every session starts fresh, so state lives where any session can read it:
 
 - **The issue** carries the contract and its claim in a `## Workshop` section at
-  the end of its body (format in `foreman.md`). Until the MCP tools can comment
-  on and label issues, the body is the only place both can write.
+  the end of its body (format in `foreman.md`), so the current state is always
+  in one place. What a person should read but isn't state, such as why a task
+  was parked, goes in an issue comment (`stratum_comment_issue`).
 - **The change** in Stratum carries the gate results and the judge's verdict
   (posted as a change comment).
 - **The pull request** on GitHub carries CI and review.
@@ -56,10 +57,10 @@ state.
 
 ## Kill switch
 
-An open Stratum issue whose title starts with `workshop-pause` (or, once issue
-labels are in the MCP tools, labelled `workshop-pause`) stops all new work at the
-foreman's next run. In-flight builders finish to a safe point (change opened, or
-pull request green) and stop. Close the issue to resume.
+An open Stratum issue labelled `workshop-pause` (add it with
+`stratum_update_issue` and `add_labels`), or whose title starts with
+`workshop-pause`, stops all new work at the foreman's next run. In-flight builders finish to a safe point (change opened, or
+pull request green) and stop. Remove the label or close the issue to resume.
 
 ## Out of bounds
 
