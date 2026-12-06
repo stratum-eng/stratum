@@ -42,6 +42,10 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
 2. **Fork a workspace**: `stratum_create_workspace`. Work in a local git worktree as usual, then
    push it with the remote and short-lived token from `stratum_workspace_remote`
    (`git push <remote> HEAD:main`). That token is a secret: never write it to a file or a commit.
+   **Before you push, if you changed anything under `docs/user-guide/` or `docs/api/`, run
+   `cd website && npm run sync:guides` and commit the regenerated pages** under
+   `website/src/content/docs/`. The docs check fails without them, and each miss costs a full CI
+   round (Stratum issue #69 will generate them at build time instead).
 3. **Open a change**: `stratum_create_change`, with a `title` and a `description` (they become
    the pull request's). Poll `stratum_get_change` until its status leaves `evaluating`. On
    `needs_changes`, fix, push to the workspace again, and `stratum_evaluate_change`.
@@ -50,7 +54,27 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    title and description (see "Commit & PR conventions" for what they should say). The pull
    request is opened as the person promoting if they have connected GitHub under Settings, and
    as the Stratum app otherwise; review tools may skip one opened by the app.
-5. **Review, CI and merge happen on that pull request**, as before.
+5. **Review, CI and merge happen on that pull request**, as before. **Before merging, wait for
+   every review bot to finish on the head commit, then read what they found** (Stratum issue #70).
+   Green required checks are not enough: the bots are not required checks, and a finding that
+   lands after the merge needs a follow-up pull request. Confirm all three:
+   - **PR-Agent** is not running and has reviewed this pull request. No run is waiting:
+     `gh api "repos/stratum-eng/stratum/actions/workflows/pr-agent.yml/runs?status=queued"`
+     and the same with `status=in_progress` both list no runs (read `workflow_runs`; the
+     `total_count` beside it can be stale). Leave the branch filter off: a
+     `/review` comment runs on the default branch, not the pull request's. Then its
+     "PR Reviewer Guide" comment must be on the pull request. A run that finished green may have
+     posted nothing (it hit the daily cap or its 20-minute timeout), and no review is not a clean
+     review: say so on the pull request before merging. PR-Agent does not re-review on push, so
+     if its review names an older commit and later commits changed code, comment `/review -i`
+     and wait for that run too.
+   - **Stratum's evaluation** has reported on the current head: the `stratum/evaluation` status
+     on the head SHA is set, not pending.
+   - **CodeRabbit** has finished its review of the head commit, or said it is rate-limited or
+     capped and will not review it.
+
+   Then read every finding they posted (review threads, review bodies and summary comments) and
+   act on it or answer it before you merge.
 6. **Follow-up commits go the same way.** To answer review or a failing check, commit the fix to
    the change's workspace, push it, `stratum_evaluate_change`, and once the change is `accepted`
    again, `stratum_promote_change`: that pushes the new revision to the same pull request. A
