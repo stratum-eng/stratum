@@ -8,7 +8,7 @@
  * the other half of the read unawaited, so nothing rejects unhandled.
  */
 import type { ArtifactsNamespace, ArtifactsRepo } from "../types";
-import { AppError, ExternalServiceError } from "../utils/errors";
+import { type AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { artifactsRepoNameFromRemote } from "./git-ops";
