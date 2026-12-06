@@ -9,13 +9,13 @@
  */
 
 :root {
-  --accent: #1a3a6e;
+  --accent-surface: #16233d;
   --accent-text: #7ca9f7;
   --bg-panel: #0d0d0d;
   --bg-raised: #1a1a1a;
   --border: #1e1e1e;
   --border-strong: #333333;
-  --font-mono: 'JetBrains Mono', monospace;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --text-muted: #9aa4ad;
   --text-primary: #f0f0f0;
 }
@@ -137,7 +137,7 @@
 }
 
 .nav-auth-link:hover {
-  background: var(--accent);
+  background: var(--accent-surface);
   text-decoration: none;
 }
 
@@ -192,7 +192,7 @@ button.nav-auth-link {
     cursor: pointer;
     user-select: none;
   }
-  .nav-menu-button:hover { background: var(--accent); }
+  .nav-menu-button:hover { background: var(--accent-surface); }
   .nav-menu-toggle:focus-visible ~ .nav-menu-button {
     outline: 2px solid var(--accent-text);
     outline-offset: 2px;
