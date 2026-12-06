@@ -167,6 +167,21 @@ export function describeEvent(event: EventRecord, ctx: ActivityContext = {}): st
 interface ActivityRow {
   event: EventRecord;
   count: number;
+  /** Every event in the row, newest first; one entry unless folded. */
+  folded: EventRecord[];
+}
+
+/**
+ * Whether two adjacent system events say the same thing. Syncs from upstream
+ * fold even when their commits differ: SI-16 asks for "Synced from upstream ×4"
+ * and the folded row keeps every commit in its tooltip. Anything else folds
+ * only when its payload is identical, so a failure for mirror A next to one
+ * for mirror B stays two rows.
+ */
+function sameSystemEvent(a: EventRecord, b: EventRecord): boolean {
+  if (a.actorType !== "system" || b.actorType !== "system" || a.type !== b.type) return false;
+  if (a.type === "sync.completed") return true;
+  return JSON.stringify(a.payload) === JSON.stringify(b.payload);
 }
 
 /**
@@ -178,23 +193,38 @@ export function foldActivity(events: EventRecord[]): ActivityRow[] {
   const rows: ActivityRow[] = [];
   for (const event of events) {
     const last = rows[rows.length - 1];
-    if (
-      last !== undefined &&
-      event.actorType === "system" &&
-      last.event.actorType === "system" &&
-      last.event.type === event.type
-    ) {
+    if (last !== undefined && sameSystemEvent(last.event, event)) {
       last.count += 1;
+      last.folded.push(event);
       continue;
     }
-    rows.push({ event, count: 1 });
+    rows.push({ event, count: 1, folded: [event] });
   }
   return rows;
 }
 
+/** The folded row's tooltip: how many, and each sync's commit where it has one. */
+function foldTitle(folded: EventRecord[]): string {
+  const shas = folded.flatMap((e) =>
+    typeof e.payload.commit === "string" && e.payload.commit !== ""
+      ? [e.payload.commit.slice(0, 7)]
+      : [],
+  );
+  return `${folded.length} times in a row${shas.length > 0 ? `: ${shas.join(", ")}` : ""}`;
+}
+
 const Actor: FC<{ event: EventRecord; names: ActorNames }> = ({ event, names }) => {
-  if (event.actorType === "system" || event.actorId === undefined) {
+  if (event.actorType === "system") {
     return <span class="activity-system">System</span>;
+  }
+  if (event.actorId === undefined) {
+    // Attributed to a person or an agent whose id wasn't recorded: say so,
+    // rather than crediting the system with it.
+    return (
+      <span class="activity-system">
+        {event.actorType === "agent" ? "Unknown agent" : "Unknown user"}
+      </span>
+    );
   }
   return (
     <ActorName
@@ -224,7 +254,7 @@ export const ActivityPage: FC<ActivityProps> = ({
         </div>
       ) : (
         <ul class="activity-list">
-          {foldActivity(events).map(({ event, count }) => {
+          {foldActivity(events).map(({ event, count, folded }) => {
             const line = describeActivity(event, ctx);
             return (
               <li key={event.id} class="activity-item">
@@ -241,7 +271,7 @@ export const ActivityPage: FC<ActivityProps> = ({
                   )}
                   {line.tail && ` ${line.tail}`}
                   {count > 1 && (
-                    <span class="activity-count" title={`${count} times in a row`}>
+                    <span class="activity-count" title={foldTitle(folded)}>
                       {" "}
                       ×{count}
                     </span>

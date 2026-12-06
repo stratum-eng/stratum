@@ -101,6 +101,78 @@ describe("foldActivity", () => {
       ["s4", 1],
     ]);
   });
+
+  it("keeps system events with different payloads apart, except syncs", () => {
+    const rows = foldActivity([
+      makeEvent({ id: "m1", type: "mirror.failed", actorType: "system", payload: { repo: "a" } }),
+      makeEvent({ id: "m2", type: "mirror.failed", actorType: "system", payload: { repo: "b" } }),
+      makeEvent({ id: "m3", type: "mirror.failed", actorType: "system", payload: { repo: "b" } }),
+      makeEvent({
+        id: "s1",
+        type: "sync.completed",
+        actorType: "system",
+        payload: { commit: "aaaaaaa1" },
+      }),
+      makeEvent({
+        id: "s2",
+        type: "sync.completed",
+        actorType: "system",
+        payload: { commit: "bbbbbbb2" },
+      }),
+    ]);
+    expect(rows.map((r) => [r.event.id, r.count])).toEqual([
+      ["m1", 1],
+      ["m2", 2],
+      ["s1", 2],
+    ]);
+  });
+});
+
+describe("ActivityPage actors", () => {
+  it("never credits the system with a person's or an agent's event", () => {
+    const html = renderToString(
+      <ActivityPage
+        project={project}
+        events={[
+          makeEvent({ id: "e1", type: "project.created", actorType: "user" }),
+          makeEvent({
+            id: "e2",
+            type: "workspace.created",
+            actorType: "agent",
+            payload: { workspace: "w" },
+          }),
+        ]}
+        user={null}
+      />,
+    );
+    expect(html).toContain("Unknown user");
+    expect(html).toContain("Unknown agent");
+    expect(html).not.toContain(">System<");
+  });
+
+  it("lists every folded sync's commit on the count", () => {
+    const html = renderToString(
+      <ActivityPage
+        project={project}
+        events={[
+          makeEvent({
+            id: "s1",
+            type: "sync.completed",
+            actorType: "system",
+            payload: { commit: "aaaaaaa1" },
+          }),
+          makeEvent({
+            id: "s2",
+            type: "sync.completed",
+            actorType: "system",
+            payload: { commit: "bbbbbbb2" },
+          }),
+        ]}
+        user={null}
+      />,
+    );
+    expect(html).toContain('title="2 times in a row: aaaaaaa, bbbbbbb"');
+  });
 });
 
 describe("ActivityPage", () => {
