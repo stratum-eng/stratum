@@ -287,8 +287,9 @@ service is configured:
 | Whole instance, per UTC month | $300 | `REVIEW_BUDGET_MONTHLY_USD` |
 | Each project, per UTC day | $2 | `REVIEW_BUDGET_PROJECT_DAILY_USD` |
 
-Spend is priced at Workers AI's list price for the model the policy names (an
-unknown model is priced at the dearest known rate). When a review would carry
+Spend is priced at the list price of the model the policy names, a Workers AI
+model or a third-party model in the built-in table such as `openai/gpt-5.6-luna`
+(an unknown model is priced at the dearest known rate). When a review would carry
 either budget past its cap, the `llm` gate is not run and **fails** with this
 reason, so the change reads `needs changes` and a person has to review it. It
 never passes silently. Re-run the evaluation after the budget resets (00:00 UTC
@@ -304,7 +305,9 @@ month. Crossing `REVIEW_BUDGET_ALERT_PERCENT` (default 50) and 100% of the
 monthly budget raises an operational alert in `OPS_ALERT_PROJECT` and mails
 `OPS_ALERT_EMAIL`; a project's daily crossings are logged.
 
-Prices come from a built-in table of Workers AI list prices.
+Prices come from a built-in table of list prices for Workers AI models and the
+third-party models listed there (GPT-5.6 Luna at $0.20 input and $1.20 output
+per million tokens).
 `REVIEW_MODEL_PRICES` replaces it model by model, as JSON in dollars per
 million tokens, with `*` for any model not listed:
 
