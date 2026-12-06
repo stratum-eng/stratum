@@ -7,13 +7,8 @@ import {
   parseChangeListFilters,
   toChangeRowView,
 } from "../src/ui/change-list-view";
-import {
-  changeGroup,
-  changeState,
-  changeStatusLabel,
-  evaluatorLabel,
-} from "../src/ui/change-status";
-import { formatAbsoluteUtc, formatRelative } from "../src/ui/format";
+import { changeGroup, changeState, changeStatusLabel } from "../src/ui/change-status";
+import { evaluatorLabel, formatAbsoluteUtc, formatRelative } from "../src/ui/format";
 import { ChangesPage } from "../src/ui/pages/changes";
 
 /** The Changes list redesign (forge #21): status words, groups, blockers and the page itself. */

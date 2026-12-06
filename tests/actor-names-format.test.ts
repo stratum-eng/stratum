@@ -74,7 +74,7 @@ describe("resolveActorNames", () => {
 describe("evaluatorLabel", () => {
   it("labels every evaluator type a policy can name", () => {
     expect(evaluatorLabel("secret_scan")).toBe("Secret scan");
-    expect(evaluatorLabel("diff")).toBe("Diff");
+    expect(evaluatorLabel("diff")).toBe("Diff check");
     expect(evaluatorLabel("sandbox")).toBe("Tests");
     expect(evaluatorLabel("llm")).toBe("LLM review");
     expect(evaluatorLabel("webhook")).toBe("Webhook");

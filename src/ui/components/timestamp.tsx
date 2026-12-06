@@ -1,9 +1,21 @@
 import type { FC } from "hono/jsx";
-import { formatDate } from "../format";
+import { formatAbsoluteUtc, formatRelative } from "../format";
 
-/** A date in the shared format, with the exact UTC time on hover. */
-export const Timestamp: FC<{ iso: string; class?: string }> = ({ iso, class: className }) => (
-  <time datetime={iso} title={iso} {...(className !== undefined ? { class: className } : {})}>
-    {formatDate(iso)}
+/**
+ * A date in the one shared format (docs/design/DESIGN.md, "Dates"): relative
+ * under a week ("4h ago"), the written date after that ("Dec 5, 2026"), with
+ * the absolute UTC time on hover. `now` pins the clock for a test.
+ */
+export const Timestamp: FC<{ iso: string; class?: string; now?: Date }> = ({
+  iso,
+  class: className,
+  now,
+}) => (
+  <time
+    datetime={iso}
+    title={formatAbsoluteUtc(iso)}
+    {...(className !== undefined ? { class: className } : {})}
+  >
+    {formatRelative(iso, now)}
   </time>
 );

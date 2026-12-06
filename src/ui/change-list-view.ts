@@ -19,8 +19,8 @@ import {
   changeGroupHint,
   changeGroupTitle,
   changeStatusLabel,
-  evaluatorLabel,
 } from "./change-status";
+import { evaluatorLabel } from "./format";
 
 export const CHANGES_PAGE_SIZE = 50;
 
