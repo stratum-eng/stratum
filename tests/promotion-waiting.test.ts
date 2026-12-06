@@ -6,6 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getPromotionWaitingEmail, promotionWaitReasonText } from "../src/email/templates";
 import {
+  PROMOTION_NOTICE_RETRY_AFTER_MS,
   PROMOTION_REMINDER_AFTER_MS,
   changePageUrl,
   recordPromotionWaiting,
@@ -66,6 +67,13 @@ function record(
     now: T0,
     ...overrides,
   });
+}
+
+function attempted(id: string): string | null {
+  const row = raw
+    .prepare("SELECT promotion_notice_attempted_at AS at FROM changes WHERE id = ?")
+    .get(id) as { at: string | null };
+  return row.at;
 }
 
 function columns(id: string) {
@@ -368,9 +376,16 @@ describe("sweepPromotionReminders", () => {
     expect((await record("chg_1")).notified).toBe(false);
     expect(sent).toEqual([]);
 
-    // The next sweep, not the next refusal, tells the person.
+    // A sweep right after the failure leaves it a while.
     const fiveMinutes = new Date(T0.getTime() + 5 * 60_000);
     expect(await sweepPromotionReminders(env(), logger, fiveMinutes)).toEqual({
+      notified: 0,
+      reminded: 0,
+    });
+
+    // A later sweep, not the next refusal, tells the person.
+    const retried = new Date(T0.getTime() + PROMOTION_NOTICE_RETRY_AFTER_MS);
+    expect(await sweepPromotionReminders(env(), logger, retried)).toEqual({
       notified: 1,
       reminded: 0,
     });
@@ -378,14 +393,15 @@ describe("sweepPromotionReminders", () => {
     expect(sent[0]?.subject).toBe(
       "Waiting on you to promote: Deploy the CI executor from GitHub Actions",
     );
-    expect(columns("chg_1").notified).toBe(fiveMinutes.toISOString());
+    expect(columns("chg_1").notified).toBe(retried.toISOString());
+    expect(attempted("chg_1")).toBeNull();
 
     // The reminder counts from when the notice actually went out.
     expect(await sweepPromotionReminders(env(), logger, dayLater)).toEqual({
       notified: 0,
       reminded: 0,
     });
-    const dayAfterNotice = new Date(fiveMinutes.getTime() + PROMOTION_REMINDER_AFTER_MS);
+    const dayAfterNotice = new Date(retried.getTime() + PROMOTION_REMINDER_AFTER_MS);
     expect(await sweepPromotionReminders(env(), logger, dayAfterNotice)).toEqual({
       notified: 0,
       reminded: 1,
@@ -426,6 +442,44 @@ describe("sweepPromotionReminders", () => {
       reminded: 1,
     });
     expect(sent.map((m) => m.to)).toEqual(["jordan@example.test"]);
+  });
+
+  it("puts notices that keep failing behind the rest, so they cannot fill the batch", async () => {
+    await db
+      .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
+      .bind("usr_bounce", "bounce@example.test", "bounce", "hash3")
+      .run();
+    send.mockImplementation(
+      async (message: { to: string; subject: string; text: string; html: string }) => {
+        if (message.to === "bounce@example.test") throw new Error("mailbox rejects");
+        sent.push(message);
+      },
+    );
+    for (let i = 0; i < 30; i++) {
+      const id = `chg_bounce_${String(i).padStart(2, "0")}`;
+      insertChange(id);
+      await record(id, { userId: "usr_bounce" });
+    }
+    // Recorded later, while email was down, so it has never been tried.
+    insertChange("chg_fresh");
+    await recordPromotionWaiting(env(false), logger, {
+      changeId: "chg_fresh",
+      sha: "sha-1",
+      reason: "github_workflows",
+      userId: "usr_jordan",
+      changeUrl: "https://app.stratum.test/changes/chg_fresh",
+      changeTitle: "t",
+      projectRef: "@acme/app",
+      now: new Date(T0.getTime() + 60_000),
+    });
+
+    const retried = new Date(T0.getTime() + PROMOTION_NOTICE_RETRY_AFTER_MS + 60_000);
+    expect(await sweepPromotionReminders(env(), logger, retried)).toEqual({
+      notified: 1,
+      reminded: 0,
+    });
+    expect(sent.map((m) => m.to)).toEqual(["jordan@example.test"]);
+    expect(columns("chg_fresh").notified).toBe(retried.toISOString());
   });
 
   it("claims nothing for a change re-evaluated after the sweep read it", async () => {

@@ -785,7 +785,7 @@ export async function anonymizeUserContributions(
         `UPDATE changes SET promotion_waiting_since = NULL, promotion_waiting_reason = NULL,
            promotion_waiting_sha = NULL, promotion_waiting_user_id = NULL,
            promotion_waiting_url = NULL, promotion_notified_at = NULL,
-           promotion_reminded_at = NULL
+           promotion_reminded_at = NULL, promotion_notice_attempted_at = NULL
          WHERE promotion_waiting_user_id = ?`,
       )
       .bind(userId)

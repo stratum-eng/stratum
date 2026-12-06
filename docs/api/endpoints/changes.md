@@ -426,7 +426,7 @@ waiting on a person, and Stratum emails the person the credential acts for (an
 agent's owner, for an agent token) with a link to the change page: once per
 evaluated revision, however often the agent (or anyone else) retries, and once
 more if it is still accepted and unpromoted a day later. A notice that could
-not be sent is retried every few minutes until it goes out. The change page and
+not be sent is retried every quarter of an hour until it goes out. The change page and
 the Changes list show it. Promoting clears it. Re-evaluating the same revision
 changes nothing; a refusal at a different evaluated revision starts a new
 notice, to whoever asked that time. The other refusals (a workspace or project

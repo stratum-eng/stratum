@@ -19,8 +19,10 @@ import type { Logger } from "../utils/logger";
 
 /** How long a change waits before the one reminder. */
 export const PROMOTION_REMINDER_AFTER_MS = 24 * 60 * 60 * 1000;
-/** Reminders sent per sweep: the sweep runs every five minutes. */
+/** Notices sent per sweep, of each kind: the sweep runs every five minutes. */
 const REMINDER_BATCH = 25;
+/** How long the sweep leaves a change whose notice failed before trying it again. */
+export const PROMOTION_NOTICE_RETRY_AFTER_MS = 15 * 60 * 1000;
 
 type MailEnv = Pick<Env, "DB" | "EMAIL" | "EMAIL_FROM_ADDRESS">;
 
@@ -78,6 +80,8 @@ export async function recordPromotionWaiting(
            THEN promotion_notified_at ELSE NULL END,
          promotion_reminded_at = CASE WHEN promotion_waiting_sha IS ?
            THEN promotion_reminded_at ELSE NULL END,
+         promotion_notice_attempted_at = CASE WHEN promotion_waiting_sha IS ?
+           THEN promotion_notice_attempted_at ELSE NULL END,
          promotion_waiting_user_id = CASE WHEN promotion_waiting_sha IS ?
            THEN COALESCE(promotion_waiting_user_id, ?) ELSE ? END,
          promotion_waiting_url = CASE WHEN promotion_waiting_sha IS ?
@@ -91,7 +95,8 @@ export async function recordPromotionWaiting(
         args.sha,
         now,
         now,
-        // promotion_notified_at, promotion_reminded_at
+        // promotion_notified_at, promotion_reminded_at, promotion_notice_attempted_at
+        args.sha,
         args.sha,
         args.sha,
         // promotion_waiting_user_id
@@ -194,7 +199,10 @@ async function claimAndSend(
   if ((claimed.meta?.changes ?? 0) === 0) return false;
 
   try {
-    if (await deliver(env.EMAIL, from, env.DB, logger, args)) return true;
+    if (await deliver(env.EMAIL, from, env.DB, logger, args)) {
+      await clearFailedAttempt(env.DB, logger, args.changeId);
+      return true;
+    }
   } catch (error) {
     logger.error("Promotion notice failed to send", undefined, {
       changeId: args.changeId,
@@ -202,10 +210,14 @@ async function claimAndSend(
       error: error instanceof Error ? error.message : String(error),
     });
   }
-  // Not sent: give the claim back, so the next refusal or sweep tries again.
+  // Not sent: give the claim back, so the next refusal or sweep tries again,
+  // and stamp the attempt so the sweep tries others before this one again.
   try {
-    await env.DB.prepare(`UPDATE changes SET ${column} = NULL WHERE id = ? AND ${column} = ?`)
-      .bind(args.changeId, args.now)
+    await env.DB.prepare(
+      `UPDATE changes SET ${column} = NULL, promotion_notice_attempted_at = ?
+       WHERE id = ? AND ${column} = ?`,
+    )
+      .bind(args.now, args.changeId, args.now)
       .run();
   } catch (error) {
     logger.error("Could not release a promotion notice that was not sent", undefined, {
@@ -214,6 +226,23 @@ async function claimAndSend(
     });
   }
   return false;
+}
+
+/** A notice went out: forget an earlier failed attempt. Best effort. */
+async function clearFailedAttempt(db: D1Database, logger: Logger, changeId: string): Promise<void> {
+  try {
+    await db
+      .prepare(
+        "UPDATE changes SET promotion_notice_attempted_at = NULL WHERE id = ? AND promotion_notice_attempted_at IS NOT NULL",
+      )
+      .bind(changeId)
+      .run();
+  } catch (error) {
+    logger.warn("Could not clear a promotion notice's failed attempt", {
+      changeId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /** Sends the claimed notice to the person the record names. False when there is nobody to send it to. */
@@ -275,7 +304,10 @@ interface WaitingRow {
  * waiting a day after its first notice gets its one reminder. Both only while
  * the change is still accepted at the same revision and not promoted (which
  * clears the record), and only for a recipient who still exists, so an erased
- * account cannot hold a batch slot. One indexed query and a bounded batch each.
+ * account cannot hold a batch slot. A change whose last attempt failed waits
+ * `PROMOTION_NOTICE_RETRY_AFTER_MS` and goes behind changes never tried, so
+ * notices that keep failing cannot crowd out the rest. One indexed query and a
+ * bounded batch each.
  */
 export async function sweepPromotionReminders(
   env: MailEnv,
@@ -284,9 +316,13 @@ export async function sweepPromotionReminders(
 ): Promise<{ notified: number; reminded: number }> {
   if (!env.EMAIL || !env.EMAIL_FROM_ADDRESS) return { notified: 0, reminded: 0 };
   const cutoff = new Date(now.getTime() - PROMOTION_REMINDER_AFTER_MS).toISOString();
+  const retryCutoff = new Date(now.getTime() - PROMOTION_NOTICE_RETRY_AFTER_MS).toISOString();
   const stillWaiting = `promotion_waiting_since IS NOT NULL AND promotion_reminded_at IS NULL
        AND status = 'accepted' AND evaluated_sha = promotion_waiting_sha
-       AND EXISTS (SELECT 1 FROM users u WHERE u.id = changes.promotion_waiting_user_id)`;
+       AND EXISTS (SELECT 1 FROM users u WHERE u.id = changes.promotion_waiting_user_id)
+       AND (promotion_notice_attempted_at IS NULL OR promotion_notice_attempted_at <= ?)`;
+  // Never tried first, then the longest since a failed attempt.
+  const tried = "promotion_notice_attempted_at IS NOT NULL, promotion_notice_attempted_at";
   const columns = `id, title, workspace, project, promotion_waiting_sha, promotion_waiting_reason,
             promotion_waiting_url`;
   // A failed read is the cron's to log (runScheduledJobs); each send below
@@ -294,18 +330,18 @@ export async function sweepPromotionReminders(
   const unsent = await env.DB.prepare(
     `SELECT ${columns} FROM changes
      WHERE ${stillWaiting} AND promotion_notified_at IS NULL
-     ORDER BY promotion_waiting_since
+     ORDER BY ${tried}, promotion_waiting_since
      LIMIT ?`,
   )
-    .bind(REMINDER_BATCH)
+    .bind(retryCutoff, REMINDER_BATCH)
     .all<WaitingRow>();
   const due = await env.DB.prepare(
     `SELECT ${columns} FROM changes
      WHERE ${stillWaiting} AND promotion_notified_at <= ?
-     ORDER BY promotion_notified_at
+     ORDER BY ${tried}, promotion_notified_at
      LIMIT ?`,
   )
-    .bind(cutoff, REMINDER_BATCH)
+    .bind(retryCutoff, cutoff, REMINDER_BATCH)
     .all<WaitingRow>();
 
   const nowIso = now.toISOString();

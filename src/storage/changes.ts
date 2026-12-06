@@ -112,6 +112,7 @@ const PROMOTION_WAITING_CLEARED = [
   "promotion_waiting_url = NULL",
   "promotion_notified_at = NULL",
   "promotion_reminded_at = NULL",
+  "promotion_notice_attempted_at = NULL",
 ] as const;
 
 function promotionWaitingFromRow(row: ChangeRow): PromotionWaiting | undefined {

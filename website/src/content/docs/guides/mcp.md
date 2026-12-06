@@ -447,7 +447,7 @@ edits the merge-protection config: `stratum_promote_change` answers
 page. You don't have to watch for it: when the refusal is because the change itself edits
 `.github/` or the merge-protection config, Stratum emails the person the connection acts for (an
 agent's owner, for an agent) with a link to the change, once per evaluated revision (retried every
-few minutes if the mail cannot be sent), and once more if it is still waiting a day later. The change page and the Changes list say it is waiting on a
+quarter of an hour if the mail cannot be sent), and once more if it is still waiting a day later. The change page and the Changes list say it is waiting on a
 person. A refusal an agent can fix itself (the workspace is behind the project, or the project is
 behind GitHub) sends nothing. And it **cannot approve**.
 An approval is the human half of the merge gate, and an OAuth grant is
