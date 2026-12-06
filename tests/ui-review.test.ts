@@ -117,6 +117,12 @@ describe("checkNewPages", () => {
     expect(findings[0]?.blocking).toBe(true);
   });
 
+  it("doesn't count a page named only in a comment", () => {
+    const commented =
+      '// TODO: add "../../src/ui/pages/other"\nimport { A } from "../../src/ui/pages/activity";';
+    expect(checkNewPages(["src/ui/pages/other.tsx"], commented)).toHaveLength(1);
+  });
+
   it("doesn't take a page whose name only starts the same", () => {
     expect(checkNewPages(["src/ui/pages/act.tsx"], sweep)).toHaveLength(1);
   });

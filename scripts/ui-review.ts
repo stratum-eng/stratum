@@ -210,10 +210,10 @@ export function checkNewPages(
   return addedFiles
     .filter((file) => /^src\/ui\/pages\/[^/]+\.tsx$/.test(file))
     .filter((file) => {
-      // The sweep imports "../../src/ui/pages/<name>": match the whole path, quote included.
-      const module = `/${file.replace(/\.tsx$/, "")}`;
-      const source = sweepSource ?? "";
-      return !source.includes(`${module}"`) && !source.includes(`${module}'`);
+      // Covered only by an import of the page's module, not by its path in a comment.
+      const module = file.replace(/\.tsx$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const imported = new RegExp(`^\\s*import\\b[^;]*?from\\s+["'](\\.\\./)+${module}["']`, "m");
+      return !imported.test(sweepSource ?? "");
     })
     .map((file) => ({
       id: "A17",
