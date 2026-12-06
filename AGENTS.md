@@ -101,10 +101,11 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    1. `stratum_sync_project`, then `stratum_get_sync_status` until it has finished, and note its
       `lastSyncedCommit`. The project has to hold the `main` you merge, or the evaluation diffs
       against the older base and `main`'s newer commits read as part of your change.
-   2. In your local checkout, start from the workspace's tip (`git fetch <remote> main`), and check
-      it holds everything on the pull request: fetch `stratum/<change id>` from `origin` and run
-      `git merge-base --is-ancestor <its tip> <the workspace's tip>`. If it doesn't, merge that
-      branch in first, as step 6 says.
+   2. In your local checkout, start from the workspace's tip:
+      `git fetch <remote> main && git checkout -B <your branch> FETCH_HEAD` (a fetch alone leaves
+      the checkout where it was). Then check it holds everything on the pull request:
+      `git fetch origin stratum/<change id> && git merge-base --is-ancestor FETCH_HEAD HEAD`. If
+      it doesn't, merge that branch in first, as step 6 says.
    3. Merge `main` (`git fetch origin main && git merge FETCH_HEAD`), with `FETCH_HEAD` equal to
       that `lastSyncedCommit`; if GitHub's `main` is ahead of it, sync again first. Resolve the
       conflicts and run the checks you would for any commit.
