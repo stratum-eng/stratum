@@ -531,22 +531,22 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
             </p>
           ) : (
             <div class="table-scroll" style="margin-top: 1rem;">
-              <table class="table">
+              <table class="table table-stack">
                 <thead>
                   <tr>
-                    <th>Name</th>
-                    <th>Added</th>
-                    <th>Last updated</th>
-                    <th>Actions</th>
+                    <th scope="col">Name</th>
+                    <th scope="col">Added</th>
+                    <th scope="col">Last updated</th>
+                    <th scope="col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {secrets.map((secret) => (
                     <tr key={secret.name}>
-                      <td class="mono">{secret.name}</td>
-                      <td>{secret.createdAt}</td>
-                      <td>{secret.updatedAt}</td>
-                      <td>
+                      <td class="mono cell-primary">{secret.name}</td>
+                      <td data-label="Added">{secret.createdAt}</td>
+                      <td data-label="Updated">{secret.updatedAt}</td>
+                      <td class="cell-actions">
                         <form
                           method="post"
                           action={`${secretsApi}/${encodeURIComponent(secret.name)}/delete`}
@@ -577,13 +577,16 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
             to confirm.
           </p>
           <form method="post" action={`/api/projects/${project.namespace}/${project.slug}/delete`}>
-            <input
-              type="text"
-              name="confirm"
-              required
-              autocomplete="off"
-              placeholder={`${project.namespace}/${project.slug}`}
-            />
+            <label class="danger-confirm">
+              Project to delete
+              <input
+                type="text"
+                name="confirm"
+                required
+                autocomplete="off"
+                placeholder={`${project.namespace}/${project.slug}`}
+              />
+            </label>
             <button type="submit" class="btn btn-danger">
               Delete project
             </button>
