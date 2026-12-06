@@ -30,6 +30,8 @@ export const CHANGE_PAGE_CSS = `/* Diff file header (diff view) */
 /* The result of an action run in place (SI-87), at the top of its card. */
 .action-result { margin: 0 0 var(--space-4); }
 .btn[aria-disabled="true"] { cursor: progress; }
+/* The other actions while one runs (DESIGN.md › States: disabled is 50%). */
+[data-inline-action] .btn[aria-disabled="true"]:not(:has(.spinner-small)) { opacity: 0.5; }
 .comment-item { padding: 0.6rem 0; border-bottom: 1px solid var(--divider); }
 .comment-meta { display: flex; gap: 0.5rem; align-items: baseline; font-size: 0.8rem; color: var(--text-muted); }
 .comment-body {

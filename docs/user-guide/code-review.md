@@ -142,7 +142,7 @@ curl -X POST https://app.usestratum.dev/api/changes/chg_123/reviews \
 
 | Verdict | Effect on the change |
 |---|---|
-| `approve` | Moves the change to `approved`; counts toward `requiredApprovals`. |
+| `approve` | Moves the change to `approved`; counts toward `requiredApprovals`. An approved change whose gates passed can still be promoted to GitHub: approving doesn't open or approve the pull request. |
 | `request_changes` | Moves the change to `needs_changes`; blocks the merge. |
 | `comment` | Records the text in the discussion. Status untouched. |
 

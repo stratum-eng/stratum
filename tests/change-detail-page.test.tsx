@@ -883,12 +883,15 @@ describe("ChangeDetailPage actions that run in place (SI-87)", () => {
 
   it("runs every action of the page in place, and leaves the comment and import forms alone", () => {
     const html = page({ change: { ...baseChange, status: "open" } });
-    for (const action of [
-      "/api/changes/chg_test123/evaluate",
-      "/api/changes/chg_test123/reject",
-      "/api/changes/chg_test123/reviews",
-    ]) {
+    for (const action of ["/api/changes/chg_test123/evaluate", "/api/changes/chg_test123/reject"]) {
       expect(formTag(html, action)).toContain("data-inline-action");
+    }
+    // The three review forms share an action: check each by its verdict.
+    for (const verdict of ["approve", "request_changes", "comment"]) {
+      const at = html.indexOf(`name="verdict" value="${verdict}"`);
+      expect(at).toBeGreaterThan(-1);
+      const start = html.lastIndexOf("<form", at);
+      expect(html.slice(start, html.indexOf(">", start) + 1)).toContain("data-inline-action");
     }
     expect(formTag(html, "/api/changes/chg_test123/comments")).not.toContain("data-inline-action");
   });
@@ -896,7 +899,7 @@ describe("ChangeDetailPage actions that run in place (SI-87)", () => {
   it("keeps every region in the page, even when it is empty, so a result can replace it", () => {
     for (const status of ["accepted", "merged"]) {
       const html = page({ change: { ...baseChange, status } });
-      for (const region of ["header", "actions", "summary", "reviews"]) {
+      for (const region of ["header", "actions", "summary", "files", "reviews", "comments"]) {
         expect(html).toContain(`data-change-region="${region}"`);
       }
     }
@@ -938,7 +941,8 @@ describe("ChangeDetailPage review actions in layer mode (SI-86)", () => {
     const html = page({ layerMode: true });
     expect(approveButton(html)).toContain('class="btn"');
     expect(approveButton(html)).not.toContain("btn-primary");
-    expect(html).toContain("open or approve the GitHub pull request; Promote does that.");
+    expect(html).toContain("Approve records your review here, and nothing more.");
+    expect(html).toContain("Promote opens the GitHub pull");
   });
 
   it("makes Promote the one primary action of an accepted change", () => {
@@ -947,18 +951,33 @@ describe("ChangeDetailPage review actions in layer mode (SI-86)", () => {
         html.indexOf('data-change-region="actions"'),
         html.indexOf('data-change-region="summary"'),
       );
-    const layer = actions(page({ layerMode: true }));
-    expect(layer.match(/btn btn-primary/g)).toHaveLength(1);
-    expect(layer.indexOf("Promote to GitHub")).toBeLessThan(layer.indexOf("Merge change"));
-    const forge = actions(page({ layerMode: false }));
-    expect(forge.match(/btn btn-primary/g)).toHaveLength(1);
-    expect(forge.indexOf("Merge change")).toBeLessThan(forge.indexOf("Promote to GitHub"));
+    /** The label of the one primary button in the Actions card. */
+    const primary = (html: string) => {
+      const region = actions(html);
+      expect(region.match(/btn btn-primary/g)).toHaveLength(1);
+      const at = region.indexOf("btn btn-primary");
+      return region.slice(region.indexOf(">", at) + 1, region.indexOf("</button>", at)).trim();
+    };
+    const layer = page({ layerMode: true });
+    expect(primary(layer)).toBe("Promote to GitHub");
+    expect(actions(layer).indexOf("Promote to GitHub")).toBeLessThan(
+      actions(layer).indexOf("Merge change"),
+    );
+    expect(primary(page({ layerMode: false }))).toBe("Merge change");
+  });
+
+  it("still offers Promote once the change is approved, but not over failing gates", () => {
+    const promote = 'action="/api/changes/chg_test123/github-pr"';
+    const approved = (evalPassed: boolean) =>
+      page({ layerMode: true, change: { ...baseChange, status: "approved", evalPassed } });
+    expect(approved(true)).toContain(promote);
+    expect(approved(false)).not.toContain(promote);
   });
 
   it("keeps Approve primary when the project merges in Stratum", () => {
     const html = page({ layerMode: false });
     expect(approveButton(html)).toContain("btn btn-primary");
-    expect(html).not.toContain("Promote does that");
+    expect(html).not.toContain("Promote opens the GitHub pull");
   });
 
   it("tells the change's author their approval doesn't count", () => {

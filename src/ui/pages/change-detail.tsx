@@ -487,10 +487,18 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   const workspaceAheadOfEvaluation = workspaceFreshness === "ahead";
   // Follow-up commits (Stratum issue #2): an accepted revision is pushed to
   // the pull request the change already has.
+  // Mirrors the promote route: an approved change whose gates passed promotes
+  // like an accepted one (SI-86), so approving never takes Promote away.
+  const promotable =
+    change.status === "accepted" ||
+    change.status === "promoted" ||
+    (change.status === "approved" && change.evalPassed === true);
+  const canPromote = !hasGithubPr && promotable;
   const canPush =
     hasGithubPr &&
     canReview &&
-    change.status === "accepted" &&
+    (change.status === "accepted" ||
+      (change.status === "approved" && change.evalPassed === true)) &&
     change.evaluatedSha !== undefined &&
     !workspaceAheadOfEvaluation;
   const canMerge = !hasGithubPr && canReview && MERGEABLE_STATUSES.includes(change.status);
@@ -600,7 +608,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
             {hasGithubPr && fromGithub && (
               <p class="text-muted">
                 Imported from{" "}
-                <a href={change.githubPrUrl} target="_blank" rel="noreferrer">
+                <a href={change.githubPrUrl} target="_blank" rel="noreferrer" data-pr-link>
                   pull request
                   {githubPrNumber !== undefined && <> #{githubPrNumber}</>}
                 </a>{" "}
@@ -726,7 +734,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
               ) : (
                 <>
                   {!layerMode && mergeForm}
-                  {(change.status === "accepted" || change.status === "promoted") && (
+                  {canPromote && (
                     <form
                       method="post"
                       action={`/api/changes/${change.id}/github-pr`}
@@ -947,8 +955,8 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                             method="post"
                             action={`/api/changes/${change.id}/checks/${check.id}/rerun`}
                             data-inline-action
-                            data-done-title="Check queued"
-                            data-done={`${check.name} runs again on the same revision.`}
+                            data-done-title="Re-run requested"
+                            data-done={`The table shows ${check.name}'s new attempt and its status.`}
                           >
                             <button type="submit" class="btn" data-pending="Queuing…">
                               Re-run
@@ -989,82 +997,86 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         )}
       </div>
 
-      {diff === null && change.status === "evaluating" && (
-        <div class="card">
-          <h2>Files changed</h2>
-          <p class="text-muted">
-            The diff appears here once the evaluation finishes. Reload the page then.
-          </p>
-        </div>
-      )}
-      {diff !== null && (
-        <div class="card">
-          <h2>Files changed</h2>
-          <p class="text-muted">
-            {plural(diff.length, "file")} changed, +{additions} −{deletions}
+      {/* The diff and its line threads: replaced too, so a page that moved to a
+          newer revision never shows the old code beside the new verdict. */}
+      <div data-change-region="files">
+        {diff === null && change.status === "evaluating" && (
+          <div class="card">
+            <h2>Files changed</h2>
+            <p class="text-muted">
+              The diff appears here once the evaluation finishes. Reload the page then.
+            </p>
+          </div>
+        )}
+        {diff !== null && (
+          <div class="card">
+            <h2>Files changed</h2>
+            <p class="text-muted">
+              {plural(diff.length, "file")} changed, +{additions} −{deletions}
+              {diffContext !== null && diffContext.commits.length > 0 && (
+                <>, in {plural(diffContext.commits.length, "commit")}</>
+              )}
+              .
+              {diffContext !== null && diffContext.behindBy > 0 && (
+                <>
+                  {" "}
+                  The workspace is {plural(diffContext.behindBy, "commit")} behind{" "}
+                  {diffContext.branch}. This is what the workspace changed since it forked at{" "}
+                  <span class="mono">{diffContext.forkPoint.slice(0, 12)}</span>; the newer commits
+                  on {diffContext.branch} are not part of it.
+                </>
+              )}
+              {diffContext?.stale === "refreshing" && (
+                <>
+                  {" "}
+                  {diffContext.branch} has moved since this diff was computed, so it may be out of
+                  date; Stratum is refreshing it. Reload in a minute for the current one.
+                </>
+              )}
+              {diffContext?.stale === "behind" && (
+                <>
+                  {" "}
+                  {diffContext.branch} has moved since this diff was computed, so it may be out of
+                  date.
+                </>
+              )}
+              {diffContext?.stale === "unverified" && (
+                <>
+                  {" "}
+                  Stratum could not check whether {diffContext.branch} has moved since this diff was
+                  computed, so it may be out of date.
+                </>
+              )}
+            </p>
             {diffContext !== null && diffContext.commits.length > 0 && (
-              <>, in {plural(diffContext.commits.length, "commit")}</>
+              <ul class="commit-list">
+                {diffContext.commits.map((commit) => (
+                  <li key={commit.oid}>
+                    <span class="mono">{commit.oid.slice(0, 12)}</span> {commit.subject}{" "}
+                    <span class="text-muted">({commit.authorName})</span>
+                  </li>
+                ))}
+              </ul>
             )}
-            .
-            {diffContext !== null && diffContext.behindBy > 0 && (
-              <>
-                {" "}
-                The workspace is {plural(diffContext.behindBy, "commit")} behind{" "}
-                {diffContext.branch}. This is what the workspace changed since it forked at{" "}
-                <span class="mono">{diffContext.forkPoint.slice(0, 12)}</span>; the newer commits on{" "}
-                {diffContext.branch} are not part of it.
-              </>
-            )}
-            {diffContext?.stale === "refreshing" && (
-              <>
-                {" "}
-                {diffContext.branch} has moved since this diff was computed, so it may be out of
-                date; Stratum is refreshing it. Reload in a minute for the current one.
-              </>
-            )}
-            {diffContext?.stale === "behind" && (
-              <>
-                {" "}
-                {diffContext.branch} has moved since this diff was computed, so it may be out of
-                date.
-              </>
-            )}
-            {diffContext?.stale === "unverified" && (
-              <>
-                {" "}
-                Stratum could not check whether {diffContext.branch} has moved since this diff was
-                computed, so it may be out of date.
-              </>
-            )}
-          </p>
-          {diffContext !== null && diffContext.commits.length > 0 && (
-            <ul class="commit-list">
-              {diffContext.commits.map((commit) => (
-                <li key={commit.oid}>
-                  <span class="mono">{commit.oid.slice(0, 12)}</span> {commit.subject}{" "}
-                  <span class="text-muted">({commit.authorName})</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <DiffView files={diff} />
-        </div>
-      )}
+            <DiffView files={diff} />
+          </div>
+        )}
 
-      {lineComments.length > 0 && (
-        <div class="card">
-          <h2>Line comments</h2>
-          <LineCommentThreads
-            changeId={change.id}
-            comments={lineComments}
-            files={diff ?? []}
-            canComment={!!user}
-            canResolveAny={canReview}
-            authors={actors}
-            {...(user ? { viewerId: user.id } : {})}
-          />
-        </div>
-      )}
+        {lineComments.length > 0 && (
+          <div class="card">
+            <h2>Line comments</h2>
+            <LineCommentThreads
+              changeId={change.id}
+              comments={lineComments}
+              files={diff ?? []}
+              canComment={!!user}
+              canResolveAny={canReview}
+              authors={actors}
+              {...(user ? { viewerId: user.id } : {})}
+            />
+          </div>
+        )}
+      </div>
 
       {(costs.length > 0 || reviewSpend !== null) && (
         <div class="card">
@@ -1119,8 +1131,8 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                 one (SI-86). */}
             {layerMode && !isEvaluating && (
               <p class="text-muted review-help">
-                Approve records your review here. It doesn't open or approve the GitHub pull
-                request; Promote does that.
+                Approve records your review here, and nothing more. Promote opens the GitHub pull
+                request, and it is reviewed and approved on GitHub.
               </p>
             )}
             {viewerIsAuthor && !isEvaluating && (
@@ -1140,7 +1152,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                   data-done-title="Approved"
                   data-done={
                     layerMode
-                      ? "Your review is recorded here. Promote opens the pull request on GitHub."
+                      ? "Your review is recorded here. It doesn't open the pull request on GitHub."
                       : "Your review is recorded."
                   }
                 >
@@ -1190,7 +1202,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         )}
       </div>
 
-      <div class="card">
+      <div class="card" data-change-region="comments">
         <h2>Comments</h2>
         {discussionComments.length === 0 ? (
           <p class="review-empty">No comments yet.</p>

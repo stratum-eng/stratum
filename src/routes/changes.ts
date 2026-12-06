@@ -2922,7 +2922,14 @@ app.post("/changes/:id/github-pr", async (c) => {
 
   // After authorization, not before: the change's state is not the caller's to
   // learn until they may act on it.
-  if (change.status !== "accepted" && change.status !== "promoted") {
+  // An approved change is an accepted one a person has also reviewed: its
+  // gates passed, so it promotes like one (SI-86). Approval can also land on a
+  // change whose gates failed, so for `approved` the verdict must be a pass.
+  const promotable =
+    change.status === "accepted" ||
+    change.status === "promoted" ||
+    (change.status === "approved" && change.evalPassed === true);
+  if (!promotable) {
     return badRequest("Change must be accepted before promotion");
   }
 

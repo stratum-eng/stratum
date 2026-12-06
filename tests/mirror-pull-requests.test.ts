@@ -1701,8 +1701,11 @@ describe("importing", () => {
     expect(page).toContain(`name="headSha" value="${head}"`);
     expect(page).toContain('name="agreementConfirmed"');
     // A plain form post: the change page's in-place script (SI-87) leaves it alone.
-    const importForm = page.slice(page.indexOf(`action="/api/changes/${changeId}/import"`));
-    expect(importForm.slice(0, importForm.indexOf(">"))).not.toContain("data-inline-action");
+    const importAt = page.indexOf(`action="/api/changes/${changeId}/import"`);
+    expect(importAt).toBeGreaterThan(-1);
+    const importStart = page.lastIndexOf("<form", importAt);
+    const importTag = page.slice(importStart, page.indexOf(">", importStart) + 1);
+    expect(importTag).not.toContain("data-inline-action");
     // Someone who cannot import is not offered the control.
     const readOnly = await (await request(`/changes/${changeId}`, cookies.outsider)).text();
     expect(readOnly).not.toContain(`/api/changes/${changeId}/import`);

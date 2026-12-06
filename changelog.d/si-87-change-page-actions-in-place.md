@@ -13,5 +13,8 @@
   change to GitHub workflows or merge protection config.
 
 ### Fixed
+- **Approving a change no longer takes Promote away.** An approved change whose gates passed can
+  be promoted to GitHub like an accepted one; before, approving it moved it to a state the
+  promote step refused.
 - **Approving a change no longer moves its row in the Changes list.** Rows on the Open tab are
   ordered within each group by when the change was opened, not by its latest activity.

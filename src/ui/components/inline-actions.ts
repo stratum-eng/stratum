@@ -10,8 +10,9 @@
  * With JavaScript on, this script submits a form marked `data-inline-action`
  * in the background instead, so the press does not leave the page:
  *
- * - The pressed button shows its `data-pending` text and a spinner, and the
- *   region it sits in is `aria-busy` until the answer comes back.
+ * - The pressed button shows its `data-pending` text and a spinner, the
+ *   region it sits in is `aria-busy`, and every other action is
+ *   `aria-disabled` until the answer comes back: one action at a time.
  * - The request asks for JSON (`Accept: application/json`), so a refusal comes
  *   back as the route's own `{ error, code }` rather than the error page. Its
  *   message is shown in a `role="alert"` callout in the same card, by the same
@@ -46,6 +47,8 @@ export const INLINE_ACTIONS_SCRIPT = `
     "Something went wrong on our side. Reload the page to see where the change stands, then try again.";
   var OFFLINE =
     "Stratum could not be reached. Check your connection, then reload the page to see where the change stands.";
+  var UNREADABLE =
+    "Stratum answered, but the page could not be updated. Reload the page to see where the change stands.";
   var busy = false;
 
   function messageFor(status, body) {
@@ -99,8 +102,38 @@ export const INLINE_ACTIONS_SCRIPT = `
     return region ? region.getAttribute("data-change-region") : null;
   }
 
-  /** Replace every region of the open page with the one the server just rendered. */
-  function swap(doc) {
+  /**
+   * Where each textarea sits, so its draft can follow it into the new page:
+   * its form's action and its name, numbered in page order (several reply
+   * forms can share an action).
+   */
+  function draftKeys(areas) {
+    var seen = {};
+    var keys = [];
+    for (var i = 0; i < areas.length; i++) {
+      var form = areas[i].closest("form");
+      var key = (form ? form.getAttribute("action") : "") + "|" + areas[i].name;
+      seen[key] = (seen[key] || 0) + 1;
+      keys.push(key + "|" + seen[key]);
+    }
+    return keys;
+  }
+
+  /**
+   * Replace every region of the open page with the one the server just
+   * rendered. What someone was typing survives: each textarea keeps its
+   * current text, except that the one whose form was just sent drops the
+   * text that went (and keeps anything typed after it).
+   */
+  function swap(doc, sentForm, sentText) {
+    var drafts = {};
+    var areas = document.querySelectorAll("[data-change-region] textarea");
+    var oldKeys = draftKeys(areas);
+    for (var a = 0; a < areas.length; a++) {
+      var value = areas[a].value;
+      if (areas[a].closest("form") === sentForm && value === sentText) value = "";
+      if (value) drafts[oldKeys[a]] = value;
+    }
     var current = document.querySelectorAll("[data-change-region]");
     var pairs = [];
     for (var i = 0; i < current.length; i++) {
@@ -110,6 +143,12 @@ export const INLINE_ACTIONS_SCRIPT = `
       pairs.push([current[i], document.importNode(next, true)]);
     }
     for (var j = 0; j < pairs.length; j++) pairs[j][0].parentNode.replaceChild(pairs[j][1], pairs[j][0]);
+    var fresh = document.querySelectorAll("[data-change-region] textarea");
+    var newKeys = draftKeys(fresh);
+    for (var f = 0; f < fresh.length; f++) {
+      var kept = drafts[newKeys[f]];
+      if (kept) fresh[f].value = kept;
+    }
     return true;
   }
 
@@ -144,10 +183,21 @@ export const INLINE_ACTIONS_SCRIPT = `
       }
     }
     if (region) region.setAttribute("aria-busy", "true");
+    // One action at a time: the others say they are unavailable rather than
+    // swallowing a press while this one runs.
+    var held = [];
+    var others = document.querySelectorAll("form[data-inline-action] button[type='submit']");
+    for (var k = 0; k < others.length; k++) {
+      if (others[k] !== button && !others[k].hasAttribute("aria-disabled")) {
+        others[k].setAttribute("aria-disabled", "true");
+        held.push(others[k]);
+      }
+    }
 
     function restore() {
       busy = false;
       if (region) region.removeAttribute("aria-busy");
+      for (var h = 0; h < held.length; h++) held[h].removeAttribute("aria-disabled");
       if (button) {
         button.innerHTML = label;
         button.removeAttribute("aria-disabled");
@@ -164,7 +214,7 @@ export const INLINE_ACTIONS_SCRIPT = `
 
     function succeed(html, url) {
       var doc = new DOMParser().parseFromString(html, "text/html");
-      if (!swap(doc)) return reload(url);
+      if (!swap(doc, form, sentText)) return reload(url);
       busy = false;
       var doneTitle = form.getAttribute("data-done-title");
       if (!doneTitle) return;
@@ -198,14 +248,20 @@ export const INLINE_ACTIONS_SCRIPT = `
       box.focus();
     }
 
+    var body = new FormData(form);
+    var sentArea = form.querySelector("textarea");
+    var sentText = sentArea ? sentArea.value : null;
     fetch(form.action, {
       method: "POST",
-      body: new URLSearchParams(new FormData(form)),
+      body: new URLSearchParams(body),
       credentials: "same-origin",
       headers: { Accept: "application/json" },
     }).then(
       function (res) {
         var type = res.headers.get("Content-Type") || "";
+        // Followed a redirect, so the action went through: whatever the page
+        // load after it did is not the action's answer. Load the page.
+        if (res.redirected && !res.ok) return reload(res.url);
         if (res.ok) {
           var landed = res.url ? new URL(res.url) : null;
           if (landed && landed.pathname !== window.location.pathname) return reload(res.url);
@@ -226,7 +282,11 @@ export const INLINE_ACTIONS_SCRIPT = `
       function () {
         fail(OFFLINE);
       },
-    );
+    ).then(undefined, function () {
+      // The answer arrived but could not be read or applied: the action may
+      // have gone through, so it is not sent again. The page says where things stand.
+      fail(UNREADABLE);
+    });
   });
 })();
 `;

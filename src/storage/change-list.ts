@@ -154,8 +154,10 @@ function orderSql(state: ChangeListState): string {
   switch (state) {
     case "open":
       // Within a group, newest opened first. Not `updated_at`: a review or a
-      // comment bumps it, so approving a change moved its row (SI-86).
-      return `${GROUP_RANK_SQL}, c.created_at DESC, c.id`;
+      // comment bumps it, so approving a change moved its row (SI-86). Through
+      // julianday(), because some writers store SQLite's "YYYY-MM-DD HH:MM:SS"
+      // and others ISO 8601, and the two do not order correctly as text.
+      return `${GROUP_RANK_SQL}, julianday(c.created_at) DESC, c.id`;
     case "merged":
       return "COALESCE(c.merged_at, updated_at) DESC, c.id";
     default:
