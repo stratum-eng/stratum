@@ -248,7 +248,7 @@ const GrantActsAs: FC<{ grant: OAuthGrantSummary }> = ({ grant }) => {
 
 const OAuthGrantRow: FC<{ grant: OAuthGrantSummary }> = ({ grant }) => (
   <tr>
-    <td>{grant.clientName}</td>
+    <td class="cell-primary">{grant.clientName}</td>
     <td>
       <code>{grant.clientId}</code>
     </td>
@@ -256,9 +256,11 @@ const OAuthGrantRow: FC<{ grant: OAuthGrantSummary }> = ({ grant }) => (
     <td>
       <GrantActsAs grant={grant} />
     </td>
-    <td>{formatDate(grant.createdAt)}</td>
-    <td>{grant.lastUsedAt === undefined ? "Never used" : formatDate(grant.lastUsedAt)}</td>
-    <td>
+    <td data-label="Connected">{formatDate(grant.createdAt)}</td>
+    <td data-label={grant.lastUsedAt === undefined ? undefined : "Last used"}>
+      {grant.lastUsedAt === undefined ? "Never used" : formatDate(grant.lastUsedAt)}
+    </td>
+    <td class="cell-actions">
       <form method="post" action={`/settings/connections/${grant.id}/revoke`}>
         <button type="submit" class="btn btn-small btn-danger">
           Disconnect
@@ -289,16 +291,20 @@ const ApiTokenRow: FC<{ token: ApiTokenSummary; bindingLabel?: string; now: numb
   const status = tokenStatus(token, now);
   return (
     <tr>
-      <td>{token.name}</td>
+      <td class="cell-primary">{token.name}</td>
       <td>
         <code>{token.tokenPrefix}…</code>
       </td>
       <td>{SCOPE_LABEL[token.scope]}</td>
       <td>{tokenAccessLabel(token, bindingLabel)}</td>
-      <td>{token.expiresAt === undefined ? "Never" : formatDate(token.expiresAt)}</td>
-      <td>{token.lastUsedAt === undefined ? "Never used" : formatDate(token.lastUsedAt)}</td>
+      <td data-label={token.expiresAt === undefined ? undefined : "Expires"}>
+        {token.expiresAt === undefined ? "No expiry" : formatDate(token.expiresAt)}
+      </td>
+      <td data-label={token.lastUsedAt === undefined ? undefined : "Last used"}>
+        {token.lastUsedAt === undefined ? "Never used" : formatDate(token.lastUsedAt)}
+      </td>
       <td>{status}</td>
-      <td>
+      <td class="cell-actions">
         {status === "Revoked" ? (
           "—"
         ) : (
@@ -633,17 +639,19 @@ export const SettingsPage: FC<SettingsPageProps> = ({
           </p>
         ) : (
           <div class="table-scroll">
-            <table class="table">
+            <table class="table table-stack">
               <thead>
                 <tr>
-                  <th>Name</th>
-                  <th>Token</th>
-                  <th>Scope</th>
-                  <th>Access</th>
-                  <th>Expires</th>
-                  <th>Last used</th>
-                  <th>Status</th>
-                  <th />
+                  <th scope="col">Name</th>
+                  <th scope="col">Token</th>
+                  <th scope="col">Scope</th>
+                  <th scope="col">Access</th>
+                  <th scope="col">Expires</th>
+                  <th scope="col">Last used</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">
+                    <span class="visually-hidden">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -753,16 +761,18 @@ export const SettingsPage: FC<SettingsPageProps> = ({
           </p>
         ) : (
           <div class="table-scroll">
-            <table class="table">
+            <table class="table table-stack">
               <thead>
                 <tr>
-                  <th>Application</th>
-                  <th>Client ID</th>
-                  <th>Access</th>
-                  <th>Acts as</th>
-                  <th>Connected</th>
-                  <th>Last used</th>
-                  <th />
+                  <th scope="col">Application</th>
+                  <th scope="col">Client ID</th>
+                  <th scope="col">Access</th>
+                  <th scope="col">Acts as</th>
+                  <th scope="col">Connected</th>
+                  <th scope="col">Last used</th>
+                  <th scope="col">
+                    <span class="visually-hidden">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -812,22 +822,24 @@ export const SettingsPage: FC<SettingsPageProps> = ({
           <p class="settings-help">No agents yet.</p>
         ) : (
           <div class="table-scroll">
-            <table class="table">
+            <table class="table table-stack">
               <thead>
                 <tr>
-                  <th>Name</th>
-                  <th>Model</th>
-                  <th>Created</th>
-                  <th />
+                  <th scope="col">Name</th>
+                  <th scope="col">Model</th>
+                  <th scope="col">Created</th>
+                  <th scope="col">
+                    <span class="visually-hidden">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {agents.map((agent) => (
                   <tr key={agent.id}>
-                    <td>{agent.name}</td>
-                    <td>{agent.model ?? "—"}</td>
-                    <td>{formatDate(agent.createdAt)}</td>
-                    <td>
+                    <td class="cell-primary">{agent.name}</td>
+                    <td>{agent.model ?? "No model"}</td>
+                    <td data-label="Created">{formatDate(agent.createdAt)}</td>
+                    <td class="cell-actions">
                       <form method="post" action={`/settings/agents/${agent.id}/delete`}>
                         <button type="submit" class="btn btn-small btn-danger">
                           Revoke
@@ -879,13 +891,16 @@ export const SettingsPage: FC<SettingsPageProps> = ({
           confirm.
         </p>
         <form method="post" action="/api/users/me/delete">
-          <input
-            type="text"
-            name="confirm"
-            required
-            autocomplete="off"
-            placeholder={user.username}
-          />
+          <label class="danger-confirm">
+            Your username
+            <input
+              type="text"
+              name="confirm"
+              required
+              autocomplete="off"
+              placeholder={user.username}
+            />
+          </label>
           <button type="submit" class="btn btn-danger">
             Delete account
           </button>
