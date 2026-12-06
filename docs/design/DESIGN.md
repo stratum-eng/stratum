@@ -318,8 +318,9 @@ value) and ends with a link to the full list ("View all branches").
 
 **Tabs.** Underlined text tabs, `base` size, 2px `primary` underline on the
 active tab, `aria-current="page"`. When tabs don't fit (phones), the first
-four stay visible and the rest move into a "More ▾" `<details>` menu; the
-active tab is always visible. Never hide overflow with an invisible scroller.
+four stay visible (three below 400px) and the rest move into a "More ▾"
+`<details>` menu; the active tab is always visible. Never hide overflow with
+an invisible scroller.
 
 **Navigation.** The phone menu toggle is an icon button (three-line glyph)
 with `aria-label="Menu"`, 44×44px, no text label, no border. Nav links use
