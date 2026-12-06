@@ -266,8 +266,8 @@ triage, ran at 0.8 to 1.5 a case.
 
 **What we chose.** GPT-5.6 Luna at high effort on the diff alone finds the most for the least: 15.7
 of 65 at about a cent a review, against Terra's 11.3 at nearly five cents. The fuller-hunt prompt and
-both kinds of repository context stay within its round-to-round spread, so none of them is a gain,
-and context costs more. Luna also failed 31 of the 45 reviews of cases that should pass, so it runs
+context with callers and tests overlap its round-to-round spread, and the first repository context
+fell below it (13.3 against 15 to 16), so none of them is a gain, and context costs more. Luna also failed 31 of the 45 reviews of cases that should pass, so it runs
 in advisory mode (PR #596, `advisory: true`): its verdict and findings are posted, and the gate never
 blocks a merge on them. All of these remain far from the launch bar: about 5 of the 22 findings on
 the bar's cases.
