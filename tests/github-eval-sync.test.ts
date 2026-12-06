@@ -21,6 +21,7 @@ import {
   EVALUATION_STATUS_CONTEXT,
   buildEvaluationComment,
   buildEvaluationReport,
+  latestEvaluationReport,
   postEvaluationComment,
   reportEvaluationToGitHub,
   resolveGitHubRepo,
@@ -127,6 +128,52 @@ describe("buildEvaluationReport", () => {
 // ---------------------------------------------------------------------------
 // resolveGitHubRepo — KV-sourced project identity, no D1 join
 // ---------------------------------------------------------------------------
+
+describe("latestEvaluationReport", () => {
+  const round = (runId: string, ranAt: string, reason: string) => ({
+    evaluatorType: "llm",
+    score: 0.5,
+    passed: false,
+    reason,
+    ranAt,
+    roundId: `${ranAt}#${runId}`,
+  });
+  const verdict = { evalScore: 0.5, evalPassed: false };
+
+  it("takes the latest round when no run is named", () => {
+    const report = latestEvaluationReport(verdict, [
+      round("erun_a", "2026-12-05T10:00:01.000Z", "a"),
+      round("erun_b", "2026-12-05T10:00:02.000Z", "b"),
+    ]);
+    expect(report?.results.map((r) => r.reason)).toEqual(["b"]);
+  });
+
+  it("takes the named run's round even when another sorts later", () => {
+    const report = latestEvaluationReport(
+      verdict,
+      [
+        round("erun_a", "2026-12-05T10:00:01.000Z", "a"),
+        round("erun_b", "2026-12-05T10:00:02.000Z", "b"),
+      ],
+      { runId: "erun_a" },
+    );
+    expect(report?.results.map((r) => r.reason)).toEqual(["a"]);
+  });
+
+  it("reports nothing rather than another run's results", () => {
+    const report = latestEvaluationReport(
+      verdict,
+      [
+        {
+          ...round("x", "2026-12-05T10:00:01.000Z", "legacy"),
+          roundId: "2026-12-05T10:00:01.000Z#evr_1",
+        },
+      ],
+      { runId: "erun_a" },
+    );
+    expect(report).toBeNull();
+  });
+});
 
 describe("resolveGitHubRepo", () => {
   it("parses owner/repo from sourceUrl", () => {
@@ -403,6 +450,68 @@ describe("syncChangeStatusToGitHub", () => {
     expect(client.setStatus).toHaveBeenCalledWith(
       expect.objectContaining({ sha: "evaluatedsha456" }),
     );
+  });
+
+  it("sets no status on the PR head for a revision the PR does not carry yet (issue #2)", async () => {
+    const client = makeClient();
+    // Promoted at headsha123, then re-evaluated on a follow-up commit.
+    const change: Change = {
+      ...baseChange,
+      status: "accepted",
+      promotedAt: "2026-01-02T00:00:00.000Z",
+      evaluatedSha: "followup789",
+    };
+
+    const result = await syncChangeStatusToGitHub(
+      {
+        change,
+        owner: "acme",
+        repo: "api",
+        githubToken: "tok",
+        evaluation: { score: 0.1, passed: false },
+      },
+      logger,
+    );
+
+    expect(result.success && result.data).toEqual({ skipped: "unpublished" });
+    expect(client.setStatus).not.toHaveBeenCalled();
+  });
+
+  it("skips an unpublished revision on a pull request first linked by a held-back promotion", async () => {
+    // A promotion a pending run held back records the PR link and head but no
+    // promotedAt, and a later re-push to the existing PR does not set one.
+    const client = makeClient();
+    const change: Change = {
+      ...baseChange,
+      status: "accepted",
+      evaluatedSha: "followup789",
+    };
+    expect(change.promotedAt).toBeUndefined();
+
+    const result = await syncChangeStatusToGitHub(
+      { change, owner: "acme", repo: "api", githubToken: "tok", evaluation },
+      logger,
+    );
+
+    expect(result.success && result.data).toEqual({ skipped: "unpublished" });
+    expect(client.setStatus).not.toHaveBeenCalled();
+  });
+
+  it("sets the status on the PR head once the evaluated revision is the one published", async () => {
+    const client = makeClient();
+    const change: Change = {
+      ...baseChange,
+      status: "promoted",
+      promotedAt: "2026-01-02T00:00:00.000Z",
+      evaluatedSha: "headsha123",
+    };
+
+    await syncChangeStatusToGitHub(
+      { change, owner: "acme", repo: "api", githubToken: "tok", evaluation },
+      logger,
+    );
+
+    expect(client.setStatus).toHaveBeenCalledWith(expect.objectContaining({ sha: "headsha123" }));
   });
 
   it("passes the target url through when given", async () => {
