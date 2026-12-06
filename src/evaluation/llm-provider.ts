@@ -383,8 +383,10 @@ function responsesResult(raw: BindingResult): Result<LlmResponse, AppError> {
       new LlmProviderResponseError(
         reason === "max_output_tokens"
           ? "provider response was truncated at the model's output limit"
-          : `provider response was incomplete${typeof reason === "string" ? ` (${reason})` : ""}`,
-        undefined,
+          : "provider response was incomplete",
+        // The provider's own reason stays in the operator-only cause: the
+        // message becomes the verdict's user-visible why.
+        reason,
         usage.usage,
       ) as AppError,
     );
