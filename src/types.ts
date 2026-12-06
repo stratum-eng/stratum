@@ -234,6 +234,12 @@ export interface Env {
    */
   OPS_ALERT_PROJECT?: string;
   /**
+   * The Worker Version this request runs on (`[version_metadata]` in
+   * wrangler.toml): its id and upload time, reported by `GET /api/health`.
+   * Absent on a deployment that does not declare it. See `src/deployed-build.ts`.
+   */
+  CF_VERSION_METADATA?: WorkerVersionMetadata;
+  /**
    * Where to email an operational alert, when it is first raised and when it
    * clears. Needs the `EMAIL` binding and `EMAIL_FROM_ADDRESS`. Separate from
    * `ADMIN_EMAIL`, which also grants instance administration.

@@ -63,6 +63,17 @@ tag = "v4"
 new_sqlite_classes = ["UsageMeter"]
 
 # Observability - Workers Logs and Traces
+# Stamp the commit being deployed into the bundle, so `GET /api/health` and
+# `stratum_whoami` can say what is live (SI-81). The script reads
+# STRATUM_BUILD_COMMIT, else GITHUB_SHA, and does nothing when neither is set.
+[build]
+command = "node scripts/write-build-commit.mjs"
+
+# The running Worker Version's id and upload time, reported by `/api/health`.
+# A binding, so each [env.<name>] declares its own below.
+[version_metadata]
+binding = "CF_VERSION_METADATA"
+
 [observability]
 enabled = true
 head_sampling_rate = 1.0
@@ -514,6 +525,9 @@ routes = [
   { pattern = "app.usestratum.dev", custom_domain = true }
 ]
 
+[env.production.version_metadata]
+binding = "CF_VERSION_METADATA"
+
 [env.production.observability]
 enabled = true
 head_sampling_rate = 1.0
@@ -744,6 +758,9 @@ routes = [
 ]
 
 # Observability for staging - full sampling for debugging
+[env.staging.version_metadata]
+binding = "CF_VERSION_METADATA"
+
 [env.staging.observability]
 enabled = true
 head_sampling_rate = 1.0

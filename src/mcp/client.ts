@@ -18,6 +18,8 @@
  * soon as the run is enqueued (#412).
  */
 
+import type { DeployedBuild } from "../deployed-build";
+
 interface ApiErrorBody {
   error?: string;
   message?: string;
@@ -494,6 +496,13 @@ export class StratumClient {
           owner: { id: string; username: string };
         }
     >("GET", "/api/users/me");
+  }
+
+  /** What the server is running: release, commit and Worker Version (SI-81),
+   * from the public liveness route. */
+  async deployedBuild() {
+    const body = await this.request<{ deployed?: DeployedBuild }>("GET", "/api/health/simple");
+    return body.deployed ?? null;
   }
 
   /**

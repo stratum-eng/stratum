@@ -178,9 +178,19 @@ export function buildTools(client: StratumClient): ToolDef[] {
   return [
     tool(
       "stratum_whoami",
-      'Identify who this connection acts as. `actingAs: "user"` means work is recorded as the signed-in user, with no agent provenance. `actingAs: "agent"` means the user bound this connection to an agent when they authorized it: work is recorded as that agent (returned with its id and name) acting for its owner. With a bare agent token this returns a 401; agents holding their own token already know who they are.',
+      'Identify who this connection acts as. `actingAs: "user"` means work is recorded as the signed-in user, with no agent provenance. `actingAs: "agent"` means the user bound this connection to an agent when they authorized it: work is recorded as that agent (returned with its id and name) acting for its owner. With a bare agent token this returns a 401; agents holding their own token already know who they are. `server` says what the server is running: `version` (the release), `commit` (the commit it was built from, null if unknown), `versionId` and `deployedAt` (the Worker Version and when it was uploaded). To check whether a commit is live, compare it with `server.commit`.',
       {},
-      () => client.me(),
+      async () => {
+        const [me, server] = await Promise.all([
+          client.me(),
+          // Identity is the point of this tool: a failed read of what the
+          // server runs must not turn it into an error.
+          client
+            .deployedBuild()
+            .catch(() => null),
+        ]);
+        return server === null ? me : { ...me, server };
+      },
     ),
     tool(
       "stratum_get_usage",

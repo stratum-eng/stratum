@@ -220,7 +220,7 @@ exactly what it enforces over REST.
 
 | Tool | What it does |
 |---|---|
-| `stratum_whoami` | Identify who the connection acts as (calls `GET /api/users/me`). `actingAs: "user"` returns your account; `actingAs: "agent"` returns the agent the connection is bound to and the owner it acts for. A bare agent token gets a 401. |
+| `stratum_whoami` | Identify who the connection acts as (calls `GET /api/users/me`). `actingAs: "user"` returns your account; `actingAs: "agent"` returns the agent the connection is bound to and the owner it acts for. A bare agent token gets a 401. `server` says what the instance is running: its release (`version`), the `commit` it was built from (null if unknown), and the Worker Version (`versionId`, `deployedAt`). |
 | `stratum_get_usage` | This account's metered usage against its plan limits for the current period — per-meter consumption, the limit on each, the rate ceilings, and when the period resets. An agent token reports its **owner's** allowance, because that is the account its evaluations are charged to. `organizations` lists what was recorded this period against each organization the account belongs to, for information. |
 | `stratum_list_projects` | List projects in the caller's **own namespace** — org-namespace projects are not included, and an agent (an agent token or a connection bound to an agent) gets an empty list. |
 | `stratum_get_project` | Project metadata — id, namespace, visibility, git remote. |
