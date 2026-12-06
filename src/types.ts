@@ -121,6 +121,10 @@ export interface AiBinding {
     options: {
       messages?: Array<{ role: string; content: string }>;
       prompt?: string;
+      /** Output token cap. Unset, Workers AI stops a text model at 256. */
+      max_tokens?: number;
+      /** JSON mode: https://developers.cloudflare.com/workers-ai/features/json-mode/ */
+      response_format?: { type: "json_object" | "json_schema"; json_schema?: unknown };
     },
     /**
      * Route the call through an AI Gateway. Documented at

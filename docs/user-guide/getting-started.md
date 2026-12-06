@@ -270,6 +270,16 @@ fixture or a doc that merely shows a policy file's diff is not one.
   An unavailable model or unparseable verdict fails closed. Token usage is
   recorded on the change as a cost record — the counts the provider reports,
   or an estimate marked as estimated when a response omits them.
+
+  The reviewer sees the change's title and description as well as the diff,
+  marked as the author's own text, so it can judge whether the change does what
+  it says. It answers with **findings**: each names a file and line, a severity
+  (`blocker`, `major`, `minor` or `nit`), a category and how confident it is.
+  The review **fails** when any finding is a `blocker` or `major` with
+  confidence 0.7 or more, or when its score is below `threshold`; other findings
+  are reported without blocking. Findings are listed on the change page and in
+  the pull request comment, most severe first, the first ten in the open and
+  the rest folded. Each call asks the model for up to 3,000 output tokens.
   **A policy may declare at most one `llm` entry** — a second one is a
   merge-blocking policy error, because the two entries cannot both be the
   configuration in force.

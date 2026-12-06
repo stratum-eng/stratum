@@ -2197,6 +2197,7 @@ app.post("/changes/:id/evaluate", async (c) => {
     workspaceRemote: workspace.remote,
     actorUserId: userId,
     ...(getWaitUntil(c) ? { waitUntil: getWaitUntil(c) } : {}),
+    change: { title: change.title, description: change.description },
   });
   if (!evaluation.success) {
     if (evaluation.error.code === "DIFF_BUILD_BUSY") {

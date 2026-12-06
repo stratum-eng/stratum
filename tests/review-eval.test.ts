@@ -325,6 +325,15 @@ describe("validateCase", () => {
     expect(validateCase(testCase)).toEqual([]);
   });
 
+  it("reports a malformed expected list instead of throwing", () => {
+    expect(validateCase({ ...testCase, expected: {} })).toContain("expected is not a list");
+    expect(validateCase({ ...testCase, expected: "x" })).toContain("expected is not a list");
+    expect(validateCase({ ...testCase, expected: [null, 3] })).toEqual([
+      "expected[0] is not an object",
+      "expected[1] is not an object",
+    ]);
+  });
+
   it("names each problem", () => {
     expect(validateCase(null)).toEqual(["not an object"]);
     expect(

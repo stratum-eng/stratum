@@ -91,12 +91,12 @@ describe("WorkersAiProvider", () => {
     }).run("@cf/model", messages);
     expect(run).toHaveBeenLastCalledWith(
       "@cf/model",
-      { messages },
+      { messages, max_tokens: 3000 },
       { gateway: { id: "stratum-review", metadata: { stratum_project: "proj_1" } } },
     );
 
     await new WorkersAiProvider(ai).run("@cf/model", messages);
-    expect(run).toHaveBeenLastCalledWith("@cf/model", { messages });
+    expect(run).toHaveBeenLastCalledWith("@cf/model", { messages, max_tokens: 3000 });
   });
 
   it("sends one session-affinity header, with or without a gateway (SI-38)", async () => {
@@ -110,7 +110,7 @@ describe("WorkersAiProvider", () => {
     );
     expect(run).toHaveBeenLastCalledWith(
       "@cf/model",
-      { messages },
+      { messages, max_tokens: 3000 },
       { extraHeaders: { "x-session-affinity": "stratum-review-proj_1" } },
     );
 
@@ -120,7 +120,7 @@ describe("WorkersAiProvider", () => {
     }).run("@cf/model", messages);
     expect(run).toHaveBeenLastCalledWith(
       "@cf/model",
-      { messages },
+      { messages, max_tokens: 3000 },
       {
         gateway: { id: "stratum-review" },
         extraHeaders: { "x-session-affinity": "stratum-review-proj_1" },
@@ -231,7 +231,47 @@ describe("WorkersAiProvider", () => {
       { role: "user", content: "usr" },
     ];
     await new WorkersAiProvider(ai).run("@cf/meta/llama", messages);
-    expect(ai.run).toHaveBeenCalledWith("@cf/meta/llama", { messages });
+    expect(ai.run).toHaveBeenCalledWith("@cf/meta/llama", { messages, max_tokens: 3000 });
+  });
+
+  // SI-30: with no max_tokens Workers AI stops a text model at 256 tokens.
+  it("always sends an output budget, the caller's when it names one", async () => {
+    const ai: AiBinding = { run: vi.fn().mockResolvedValue({ response: "{}" }) };
+    await new WorkersAiProvider(ai).run("m", [], { maxOutputTokens: 1500 });
+    expect(ai.run).toHaveBeenCalledWith("m", { messages: [], max_tokens: 1500 });
+  });
+
+  it("sends a JSON schema as JSON mode", async () => {
+    const ai: AiBinding = { run: vi.fn().mockResolvedValue({ response: { score: 1 } }) };
+    const schema = { type: "object" };
+    const result = await new WorkersAiProvider(ai).run("m", [], { jsonSchema: schema });
+    expect(ai.run).toHaveBeenCalledWith("m", {
+      messages: [],
+      max_tokens: 3000,
+      response_format: { type: "json_schema", json_schema: schema },
+    });
+    // JSON mode answers with the object already parsed; the text is its JSON.
+    expect(result.success && result.data.text).toBe('{"score":1}');
+  });
+
+  it("asks again without JSON mode once when the model refuses it", async () => {
+    const run = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("AiError: JSON Mode couldn't be met"))
+      .mockResolvedValueOnce({ response: '{"score":1}' });
+    const ai: AiBinding = { run };
+    const result = await new WorkersAiProvider(ai).run("m", [], { jsonSchema: {} });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1]).toEqual(["m", { messages: [], max_tokens: 3000 }]);
+    expect(result.success && result.data.text).toBe('{"score":1}');
+  });
+
+  it("does not retry a failure that is not about JSON mode", async () => {
+    const run = vi.fn().mockRejectedValue(new Error("capacity exceeded"));
+    const ai: AiBinding = { run };
+    const result = await new WorkersAiProvider(ai).run("m", [], { jsonSchema: {} });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(result.success).toBe(false);
   });
 
   it("a response object with no `response` field yields empty text, not an error", async () => {
@@ -299,7 +339,7 @@ describe("AnthropicProvider — request shape", () => {
     // The value, not just the type: Anthropic accepts `max_tokens: 0` and
     // generates nothing for it, so "is a number" is not the assertion that
     // catches a bound going wrong.
-    expect(body.max_tokens).toBe(1024);
+    expect(body.max_tokens).toBe(3000);
     expect(body.max_tokens).toBe(AnthropicProvider.MAX_TOKENS);
     // The system prompt is a top-level parameter; a system-role message is rejected.
     expect(body.system).toBe("be strict");
@@ -492,7 +532,7 @@ describe("AnthropicProvider — response handling", () => {
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error).toBeInstanceOf(LlmProviderResponseError);
-    expect(result.error.message).toBe("provider response was truncated at the 1024-token limit");
+    expect(result.error.message).toBe("provider response was truncated at the 3000-token limit");
   });
 
   it("a normal `stop_reason` is not mistaken for truncation", async () => {
@@ -591,7 +631,7 @@ describe("OpenAiCompatibleProvider — request shape", () => {
     expect(body.messages).toEqual(messages);
     // `max_completion_tokens`, never the deprecated `max_tokens`: OpenAI's
     // reasoning models reject the latter outright.
-    expect(body.max_completion_tokens).toBe(1024);
+    expect(body.max_completion_tokens).toBe(3000);
     expect(body).not.toHaveProperty("max_tokens");
   });
 
@@ -731,7 +771,7 @@ describe("OpenAiCompatibleProvider — response handling", () => {
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error).toBeInstanceOf(LlmProviderResponseError);
-    expect(result.error.message).toBe("provider response was truncated at the 1024-token limit");
+    expect(result.error.message).toBe("provider response was truncated at the 3000-token limit");
   });
 
   it("a body that dies mid-transfer is a transport error, not a malformed body", async () => {
@@ -1011,7 +1051,7 @@ describe("LLMEvaluator — a truncated verdict was still generated, and billed",
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.data.passed).toBe(false);
-    expect(result.data.reason).toContain("truncated at the 1024-token limit");
+    expect(result.data.reason).toContain("truncated at the 3000-token limit");
     expect(result.data.costs).toEqual([{ kind: "llm_tokens", quantity: 1924, source: "byok" }]);
   });
 

@@ -196,7 +196,7 @@ describe("LLMEvaluator — unparseable responses fail closed", () => {
     if (result.success) {
       expect(result.data.score).toBe(0);
       expect(result.data.passed).toBe(false);
-      expect(result.data.reason).toContain("missing score/passed/reason");
+      expect(result.data.reason).toContain("missing score/summary/findings");
     }
   });
 
