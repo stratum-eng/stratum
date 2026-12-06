@@ -10,9 +10,9 @@ import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
 
-const READ_TOKEN = "stratum_user_11111111111111111111111111111111";
-const WRITE_TOKEN = "stratum_user_22222222222222222222222222222222";
-const LEGACY_TOKEN = "stratum_user_33333333333333333333333333333333";
+const READ_TOKEN = fakeCredential("stratum_user_", "1".repeat(32));
+const WRITE_TOKEN = fakeCredential("stratum_user_", "2".repeat(32));
+const LEGACY_TOKEN = fakeCredential("stratum_user_", "3".repeat(32));
 
 const touched = vi.fn(async () => {});
 
@@ -48,6 +48,7 @@ vi.mock("../src/storage/agents", () => ({
 vi.mock("../src/storage/sessions", () => ({ getSession: vi.fn(), deleteSession: vi.fn() }));
 
 import { authMiddleware } from "../src/middleware/auth";
+import { fakeCredential } from "./helpers/fake-credential";
 
 const env = { DB: {} } as unknown as Env;
 
@@ -140,7 +141,7 @@ describe("last-used recording", () => {
 
 describe("an invalid token", () => {
   it("is a 401, not a scope error", async () => {
-    const res = await call("GET", "stratum_user_00000000000000000000000000000000");
+    const res = await call("GET", fakeCredential("stratum_user_", "0".repeat(32)));
     expect(res.status).toBe(401);
   });
 });

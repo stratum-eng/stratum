@@ -46,6 +46,7 @@ vi.mock("../src/storage/repo-snapshot", async (importActual) => {
 
 import { getCommitLogPreferNative } from "../src/storage/artifacts-reads";
 import { freshRepoToken, getDiffBetweenRepos, readFileFromRepo } from "../src/storage/git-ops";
+import { fakeCredential } from "./helpers/fake-credential";
 
 const logger: Logger = {
   trace: vi.fn(),
@@ -59,11 +60,11 @@ const logger: Logger = {
 
 const ORIGIN = "https://stratum.test";
 const EXECUTOR = "https://ci-executor.test";
-const TOKEN = "stratum_user_11111111111111111111111111111111";
-const OUTSIDER_TOKEN = "stratum_user_22222222222222222222222222222222";
+const TOKEN = fakeCredential("stratum_user_", "1".repeat(32));
+const OUTSIDER_TOKEN = fakeCredential("stratum_user_", "2".repeat(32));
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
-const EXECUTOR_SECRET = "instance-executor-secret-0123456789abcdef";
-const RUNNER_SECRET = "project-runner-signing-key-0123456789";
+const EXECUTOR_SECRET = fakeCredential("instance-executor-secret-", "0123456789abcdef");
+const RUNNER_SECRET = fakeCredential("project-runner-signing-key-", "0123456789");
 const RUNNER_URL = "https://ci.example.com/stratum";
 const PROJECT_REMOTE = "https://acct.artifacts.cloudflare.net/git/x/prj-app.git";
 const WORKSPACE_REMOTE = "https://acct.artifacts.cloudflare.net/git/x/ws-feature.git";
@@ -228,7 +229,7 @@ beforeEach(async () => {
     DB: sqlite.db,
     STATE: makeFakeKV(),
     ARTIFACTS: {} as Env["ARTIFACTS"],
-    DEPLOY_SECRET_KEY: "test-deploy-secret-key-0123456789abcdef",
+    DEPLOY_SECRET_KEY: fakeCredential("test-deploy-secret-key-", "0123456789abcdef"),
     APP_URL: ORIGIN,
     CI_EXECUTOR_URL: EXECUTOR,
     CI_EXECUTOR_SECRET: EXECUTOR_SECRET,

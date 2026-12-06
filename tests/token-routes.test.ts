@@ -34,6 +34,7 @@ import { usersRouter } from "../src/routes/users";
 import { createApiToken, listApiTokens, revokeApiToken } from "../src/storage/api-tokens";
 import { recordAudit } from "../src/storage/audit";
 import { disableLegacyToken, rotateUserToken } from "../src/storage/users";
+import { fakeCredential } from "./helpers/fake-credential";
 
 const env = { DB: {} } as unknown as Env;
 const ctx = {
@@ -111,7 +112,7 @@ describe("POST /api/users/me/tokens", () => {
           scope: "read",
           createdAt: "2026-01-01T00:00:00.000Z",
         },
-        plaintext: "stratum_user_abcd1234abcd1234abcd1234abcd1234",
+        plaintext: fakeCredential("stratum_user_", "abcd1234abcd1234abcd1234abcd1234"),
       },
     } as never);
   });

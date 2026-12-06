@@ -22,6 +22,7 @@ import { createSession } from "../src/storage/sessions";
 import type { Env } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const logger: Logger = {
@@ -670,7 +671,7 @@ describe("token endpoint", () => {
       code_verifier: VERIFIER,
       redirect_uri: REDIRECT,
       client_id: json.client_id,
-      client_secret: "stratum_mcpcs_00000000000000000000000000000000",
+      client_secret: fakeCredential("stratum_mcpcs_", "0".repeat(32)),
     });
     expect(response.status).toBe(401);
     expect(((await response.json()) as { error: string }).error).toBe("invalid_client");
@@ -747,7 +748,7 @@ describe("request hardening", () => {
 
 describe("revocation", () => {
   it("returns 200 whether or not the token existed", async () => {
-    for (const token of ["stratum_mcp_00000000000000000000000000000000", "not-a-token"]) {
+    for (const token of [fakeCredential("stratum_mcp_", "0".repeat(32)), "not-a-token"]) {
       const response = await app.fetch(
         new Request(`${ORIGIN}/oauth/revoke`, {
           method: "POST",

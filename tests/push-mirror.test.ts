@@ -82,6 +82,7 @@ import {
   parseReceivePackRequest,
 } from "../src/utils/git-protocol";
 import type { Logger } from "../src/utils/logger";
+import { pemBlock } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -517,7 +518,7 @@ beforeAll(async () => {
   let binary = "";
   for (const byte of new Uint8Array(der)) binary += String.fromCharCode(byte);
   const lines = btoa(binary).match(/.{1,64}/g) ?? [];
-  privatePem = `-----BEGIN PRIVATE KEY-----\n${lines.join("\n")}\n-----END PRIVATE KEY-----\n`;
+  privatePem = pemBlock("PRIVATE KEY", lines.join("\n"));
 });
 
 beforeEach(async () => {
