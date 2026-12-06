@@ -91,7 +91,7 @@ export function classifyDiffLines(diff: string): DiffLine[] {
 }
 
 /** The path a `--- a/…` / `+++ b/…` header names, or undefined for /dev/null. */
-function headerPath(text: string, prefix: "--- a/" | "+++ b/"): string | undefined {
+export function headerPath(text: string, prefix: "--- a/" | "+++ b/"): string | undefined {
   return text.startsWith(prefix) ? text.slice(prefix.length) || undefined : undefined;
 }
 
@@ -100,7 +100,7 @@ function headerPath(text: string, prefix: "--- a/" | "+++ b/"): string | undefin
  * same path, which is every header Stratum's own diff writes (it has no
  * renames). Split by length rather than at " b/", which a path may contain.
  */
-function gitHeaderPath(text: string): string | undefined {
+export function gitHeaderPath(text: string): string | undefined {
   if (!text.startsWith("diff --git a/")) return undefined;
   const rest = text.slice("diff --git a/".length);
   const half = (rest.length - " b/".length) / 2;
