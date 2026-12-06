@@ -537,6 +537,7 @@ export async function evaluateWorkspace(
     logger,
     branch,
     llmProviderCatalog(env, logger),
+    { artifacts: env.ARTIFACTS },
   );
 
   const diffResult = await getDiffBetweenReposPreferNative(
