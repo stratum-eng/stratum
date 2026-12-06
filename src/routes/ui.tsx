@@ -120,7 +120,7 @@ import {
 } from "../ui/pages/deployments";
 import { ErrorPage, type ErrorPageStatus } from "../ui/pages/error";
 import { FileViewerPage } from "../ui/pages/file-viewer";
-import { HomePage } from "../ui/pages/home";
+import { HomePage, PUBLIC_PROJECT } from "../ui/pages/home";
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../ui/pages/issues";
 import { NewProjectPage, newProjectError } from "../ui/pages/new-project";
 import { ProjectSettingsPage } from "../ui/pages/project-settings";
@@ -278,7 +278,30 @@ async function listDashboardCandidates(
   return ok(projects);
 }
 
-// GET / — Dashboard (list projects)
+/**
+ * The public project the signed-out home links to, when this instance has it
+ * and it is public; a self-hosted instance usually does not. One KV read, for
+ * signed-out visitors only, and a failed read just leaves the link out.
+ */
+async function welcomeProject(
+  env: Env,
+  logger: Logger,
+): Promise<{ namespace: string; slug: string } | null> {
+  try {
+    const result = await getProjectByPath(
+      env.STATE,
+      PUBLIC_PROJECT.namespace,
+      PUBLIC_PROJECT.slug,
+      logger,
+    );
+    return result.success && result.data.visibility === "public" ? PUBLIC_PROJECT : null;
+  } catch (error) {
+    logger.warn("Could not look up the public project for the home page", { error });
+    return null;
+  }
+}
+
+// GET / — Dashboard (list projects); the welcome page when signed out
 app.get("/", async (c) => {
   const userId = c.get("userId");
   const agentOwnerId = c.get("agentOwnerId");
@@ -304,8 +327,9 @@ app.get("/", async (c) => {
   const user = userResult;
   // The dashboard is the caller's personal workspace: it lists only the projects
   // that are theirs (owned + org/team), never the whole instance's public
-  // projects. Signed-out visitors get an empty list and a sign-in prompt; public
-  // projects remain reachable by direct URL.
+  // projects. Signed-out visitors get the welcome page instead, which links the
+  // instance's public showcase project when it has one; other public projects
+  // remain reachable by direct URL.
   const memberProjects = await filterMemberProjects(
     c.env.DB,
     allProjectsResult.data,
@@ -329,8 +353,14 @@ app.get("/", async (c) => {
   }));
 
   logger.debug("Rendering home page", { projectCount: view.length });
+  const publicProject = !user && view.length === 0 ? await welcomeProject(c.env, logger) : null;
   return c.html(
-    <HomePage projects={view} user={user} usageNotice={await usageBannerFor(c, logger)} />,
+    <HomePage
+      projects={view}
+      user={user}
+      usageNotice={await usageBannerFor(c, logger)}
+      publicProject={publicProject}
+    />,
   );
 });
 

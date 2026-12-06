@@ -244,7 +244,8 @@ describe("the branches page fails on the branded error page", () => {
     expect(html).toContain('class="error-page"');
     expect(html).toContain("Something went wrong");
     expect(html).toContain("Error loading branches");
-    expect(html).toContain("Go to dashboard");
+    // A signed-out visitor to a public project: sign in, or back to the home page.
+    expect(html).toContain("Go to home page");
   });
 
   it("answers an invalid project path with the branded 400", async () => {

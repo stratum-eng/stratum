@@ -25,7 +25,7 @@ import {
 import { ErrorPage } from "../../src/ui/pages/error";
 import { FileViewerPage } from "../../src/ui/pages/file-viewer";
 import { GitHubAppSetupPage } from "../../src/ui/pages/github-app-setup";
-import { HomePage } from "../../src/ui/pages/home";
+import { HomePage, PUBLIC_PROJECT } from "../../src/ui/pages/home";
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../../src/ui/pages/issues";
 import { NewProjectPage } from "../../src/ui/pages/new-project";
 import { ProjectSettingsPage } from "../../src/ui/pages/project-settings";
@@ -157,6 +157,11 @@ export function renderAllPages(): RenderedPage[] {
   const pages: Array<[string, () => unknown]> = [
     ["home", () => <HomePage projects={[repoProject]} user={user} />],
     ["home-signed-out", () => <HomePage projects={[]} user={null} />],
+    [
+      "home-signed-out-public-project",
+      () => <HomePage projects={[]} user={null} publicProject={PUBLIC_PROJECT} />,
+    ],
+    ["home-empty", () => <HomePage projects={[]} user={user} />],
     [
       "repo",
       () => (

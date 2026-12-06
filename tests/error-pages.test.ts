@@ -47,7 +47,9 @@ describe("global 404 content negotiation", () => {
     expect(res.headers.get("Content-Type")).toContain("text/html");
     const html = await res.text();
     expect(html).toContain("Page not found");
-    expect(html).toContain("Go to dashboard");
+    // Signed out: the way on is to sign in (SI-18), and "/" is the home page.
+    expect(html).toMatch(/class="btn btn-primary" href="\/auth\/login">\s*Sign in\s*</);
+    expect(html).toContain("Go to home page");
   });
 
   it("keeps JSON for requests without an HTML Accept header", async () => {

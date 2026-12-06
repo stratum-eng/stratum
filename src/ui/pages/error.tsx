@@ -38,8 +38,51 @@ interface ErrorPageProps {
   status: ErrorPageStatus;
   /** Optional specific message, shown in place of the generic hint. */
   message?: string;
-  user?: { id: string; email: string; username: string } | null;
+  /**
+   * Who is looking: the user when signed in, `null` when signed out, and
+   * `undefined` when the page could not tell (a 500, which never looks the
+   * user up). The actions follow it: a signed-out visitor's way on is to sign
+   * in, a signed-in one's is their dashboard.
+   */
+  user?: { id: string; email: string; username: string } | null | undefined;
 }
+
+/**
+ * The page's next steps, one primary. Signed out, "/" is the welcome page, so
+ * the secondary link names it as the home page rather than a dashboard the
+ * visitor does not have.
+ */
+const ErrorActions: FC<{ user: ErrorPageProps["user"] }> = ({ user }) => {
+  if (user) {
+    return (
+      <a class="btn btn-primary" href="/">
+        Go to dashboard
+      </a>
+    );
+  }
+  if (user === null) {
+    return (
+      <>
+        <a class="btn btn-primary" href="/auth/login">
+          Sign in
+        </a>
+        <a class="btn btn-secondary" href="/">
+          Go to home page
+        </a>
+      </>
+    );
+  }
+  return (
+    <>
+      <a class="btn btn-primary" href="/">
+        Go to dashboard
+      </a>
+      <a class="btn btn-secondary" href="/auth/login">
+        Sign in
+      </a>
+    </>
+  );
+};
 
 export const ErrorPage: FC<ErrorPageProps> = ({ status, message, user }) => {
   const copy = STATUS_COPY[status];
@@ -52,14 +95,7 @@ export const ErrorPage: FC<ErrorPageProps> = ({ status, message, user }) => {
         <h1 class="error-page-title">{copy.title}</h1>
         <p class="error-page-hint">{message ?? copy.hint}</p>
         <div class="error-page-actions">
-          <a class="btn btn-primary" href="/">
-            Go to dashboard
-          </a>
-          {!user && (
-            <a class="btn" href="/auth/login">
-              Sign in
-            </a>
-          )}
+          <ErrorActions user={user} />
         </div>
       </div>
     </Layout>
@@ -88,19 +124,24 @@ export function wantsHtml(c: Pick<ErrorContext, "req">): boolean {
   return acceptsHtml(c);
 }
 
-/** Best-effort current user for the error page's nav; never fails the response. */
+/**
+ * Best-effort current user for the error page; never fails the response.
+ * `null` means signed out. A session whose user cannot be loaded is
+ * `undefined` instead: signed in as far as we know, so the page does not tell
+ * them to sign in again.
+ */
 export async function currentUser(
   c: ErrorContext,
-): Promise<{ id: string; email: string; username: string } | null> {
+): Promise<{ id: string; email: string; username: string } | null | undefined> {
   const userId = c.get("userId");
   if (!userId) return null;
   const logger = createLogger({ path: c.req.path, userId });
   try {
     const result = await getUser(c.env.DB, userId, logger);
-    return result.success ? result.data : null;
+    return result.success ? result.data : undefined;
   } catch (err) {
     logger.warn("Could not load the user for an error page", { error: err });
-    return null;
+    return undefined;
   }
 }
 

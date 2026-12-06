@@ -213,7 +213,7 @@ describe("sign-in and sign-up pages", () => {
   it("title and label the sign-in page in sentence case", async () => {
     const html = await (await app.request("/auth/login", {}, env)).text();
     expect(html).toContain("<title>Sign in · Stratum</title>");
-    expect(html).toMatch(/type="submit" class="btn">\s*Sign in\s*</);
+    expect(html).toMatch(/type="submit" class="btn btn-primary auth-shell-submit">\s*Sign in\s*</);
     expect(html).not.toContain("Sign In");
     const sent = await (await app.request("/auth/login?success=login_link_sent", {}, env)).text();
     expect(sent).toMatch(/>\s*Back to home\s*</);

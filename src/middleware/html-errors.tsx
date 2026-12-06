@@ -57,8 +57,9 @@ export const htmlErrorPagesMiddleware: MiddlewareHandler<{ Bindings: Env }> = as
 
   const status = pageStatus(res.status);
   const message = await messageFor(res);
-  // No user lookup for a 500: the failure may well be the database itself.
-  const user = status === 500 ? null : await currentUser(c);
+  // No user lookup for a 500: the failure may well be the database itself, so
+  // the page does not know who is looking (undefined, not signed out).
+  const user = status === 500 ? undefined : await currentUser(c);
   createLogger({ path: c.req.path, method: c.req.method }).debug("Serving a JSON error as a page", {
     status: res.status,
   });
