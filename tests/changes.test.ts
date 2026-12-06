@@ -3240,6 +3240,58 @@ describe("POST /api/changes/:id/github-pr", () => {
       }
     });
 
+    // SI-56: a promoted pull request that conflicts with main is fixed in
+    // place. The agent merges (or rebases onto) the synced project's main in
+    // the workspace, re-evaluates, and promotes again: the new revision goes to
+    // the same branch and pull request, and no new one is opened.
+    it("promotes a change brought up to date with main to its existing pull request (SI-56)", async () => {
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: {
+          ...evaluated,
+          // Re-evaluated after the merge: the fork point is the project's tip.
+          evaluatedSha: "sha-up-to-date",
+          baseSha: "sha-project-new",
+          forkPointSha: "sha-project-new",
+          // The revision on GitHub before the fix, which conflicted with main.
+          githubHeadSha: "sha-conflicting",
+          promotionCount: 1,
+          githubOwner: "acme",
+          githubRepo: "widgets",
+          githubBranch: "stratum/chg_abc123",
+          githubPrNumber: 42,
+          githubPrUrl: "https://github.com/acme/widgets/pull/42",
+          githubPrState: "open",
+        },
+      });
+      vi.mocked(resolveLocalTip).mockResolvedValue({ success: true, data: "sha-up-to-date" });
+      // Its .github is the project's, now that it holds the project's main.
+      vi.mocked(rootEntryDiffers).mockResolvedValue(
+        githubDir(false, "sha-up-to-date", "sha-project-new"),
+      );
+
+      const res = await promoteAsAgent();
+
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { github: Record<string, unknown> };
+      expect(body.github).toMatchObject({ pullRequestNumber: 42 });
+      expect(prCalls()).toEqual([]);
+      // Force: after a rebase the old head is not an ancestor of the new one.
+      expect(pushBranchToRemote).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ remoteRef: "refs/heads/stratum/chg_abc123", force: true }),
+        expect.anything(),
+      );
+      expect(updateChangeStatus).toHaveBeenCalledWith(
+        env.DB,
+        expect.anything(),
+        "chg_abc123",
+        "promoted",
+        { githubHeadSha: "sha-up-to-date", promotedBy: "agent_test" },
+      );
+    });
+
     it("is recorded as the promoter when it re-pushes to a pull request that already exists", async () => {
       vi.mocked(getChange).mockResolvedValue({
         success: true,

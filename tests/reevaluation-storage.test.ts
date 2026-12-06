@@ -3,10 +3,11 @@ import { listReviews } from "../src/storage/change-reviews";
 import {
   createChange,
   getChange,
+  recordGithubPrLink,
   recordReevaluation,
   updateChangeStatus,
 } from "../src/storage/changes";
-import type { Change } from "../src/types";
+import { type Change, isBehindProject } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { startedAfter } from "../src/utils/run-order";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
@@ -438,5 +439,59 @@ describe("recordReevaluation", () => {
 
     expect(result.success && result.data.applied).toBe(true);
     expect(result.success && result.data.dismissedReviewerIds).toEqual([]);
+  });
+
+  // SI-56: a promoted pull request that conflicts with main is fixed in place.
+  // The workspace is brought up to date with the project (merged or rebased),
+  // re-evaluated, and promoted again to the same pull request.
+  it("keeps the pull request when a promoted change is re-evaluated on a newer base (SI-56)", async () => {
+    const { db } = makeSqliteD1();
+    const change = await settledChange(db);
+    await updateChangeStatus(db, logger, change.id, "promoted", {
+      githubHeadSha: "sha-old",
+      baseSha: "main-old",
+      forkPointSha: "main-old",
+    });
+    await recordGithubPrLink(db, logger, change.id, {
+      githubOwner: "acme",
+      githubRepo: "widgets",
+      githubBranch: `stratum/${change.id}`,
+      githubPrNumber: 7,
+      githubPrUrl: "https://github.com/acme/widgets/pull/7",
+      githubPrState: "open",
+    });
+
+    // The workspace now holds main-new: its fork point is the project's tip.
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      opts: {
+        ...verdict.opts,
+        evaluatedSha: "sha-up-to-date",
+        baseSha: "main-new",
+        forkPointSha: "main-new",
+      },
+      dismissApprovals: true,
+      fromPromoted: true,
+      promotion: { count: 1, headSha: "sha-old" },
+    });
+
+    expect(result.success && result.data.applied).toBe(true);
+    const read = await getChange(db, logger, change.id);
+    if (!read.success) throw read.error;
+    expect(read.data).toMatchObject({
+      status: "accepted",
+      evaluatedSha: "sha-up-to-date",
+      baseSha: "main-new",
+      forkPointSha: "main-new",
+      // What promoting again reuses: the same branch and pull request.
+      githubBranch: `stratum/${change.id}`,
+      githubPrNumber: 7,
+      githubPrState: "open",
+      // Still the revision on GitHub until the next promotion pushes this one.
+      githubHeadSha: "sha-old",
+    });
+    // Not behind: promotion and the merge paths take it as it stands.
+    expect(isBehindProject(read.data)).toBe(false);
   });
 });
