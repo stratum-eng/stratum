@@ -1,73 +1,12 @@
 import type { FC } from "hono/jsx";
-import { marked } from "marked";
-import sanitizeHtml from "sanitize-html";
 import type { GitProvider, ImportProgress } from "../../types";
 import { FileTree } from "../components/file-tree";
 import { ImportProgressCard } from "../components/import-progress";
 import { ProjectHeader } from "../components/project-header";
 import { buildFileTree } from "../file-tree";
 import { Layout } from "../layout";
+import { renderMarkdown } from "../markdown";
 import { BranchSwitcher } from "./branches";
-
-marked.setOptions({ gfm: true, breaks: false });
-
-const ALLOWED_README_TAGS = [
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "p",
-  "br",
-  "hr",
-  "ul",
-  "ol",
-  "li",
-  "dl",
-  "dt",
-  "dd",
-  "strong",
-  "em",
-  "del",
-  "code",
-  "pre",
-  "blockquote",
-  "table",
-  "thead",
-  "tbody",
-  "tr",
-  "th",
-  "td",
-  "a",
-  "img",
-  "details",
-  "summary",
-  "div",
-  "span",
-];
-
-function renderReadme(raw: string): string {
-  const html = marked(raw) as string;
-  return sanitizeHtml(html, {
-    allowedTags: ALLOWED_README_TAGS,
-    allowedAttributes: {
-      a: ["href", "title", "target", "rel"],
-      img: ["src", "alt", "title", "width", "height"],
-      code: ["class"],
-      pre: ["class"],
-      td: ["align"],
-      th: ["align"],
-    },
-    allowedSchemes: ["http", "https", "mailto"],
-    transformTags: {
-      a: (tagName, attribs) => ({
-        tagName,
-        attribs: { ...attribs, rel: "noopener noreferrer", target: "_blank" },
-      }),
-    },
-  });
-}
 
 interface RepoProps {
   project: {
@@ -390,10 +329,10 @@ export const RepoPage: FC<RepoProps> = ({
           {readme && (
             <div class="card readme-card">
               <h2>README</h2>
-              {/* renderReadme() runs marked then sanitize-html — safe to inject */}
+              {/* renderMarkdown() runs marked then sanitize-html — safe to inject */}
               <div
                 class="readme-content"
-                dangerouslySetInnerHTML={{ __html: renderReadme(readme) }}
+                dangerouslySetInnerHTML={{ __html: renderMarkdown(readme) }}
               />
             </div>
           )}

@@ -23,6 +23,7 @@ import {
   parseBindingRequest,
   resolveBindingRequest,
 } from "../services/token-binding";
+import { NO_ACTOR_NAMES, resolveActorNames } from "../storage/actor-names";
 import { createAgent, deleteAgent, getAgent, listAgents } from "../storage/agents";
 import {
   type ApiTokenSummary,
@@ -1833,17 +1834,33 @@ app.get("/changes/:id", async (c) => {
   // failing the page); whether the viewer may review; and, for a change from
   // the mirror's pull request, where it came from (#420). Independent of each
   // other and of the diff, so they run together.
-  const [author, canReview, externalResult, usageNotice, loadedDiff] = await Promise.all([
-    change.createdByUserId !== undefined
-      ? getUser(c.env.DB, change.createdByUserId, logger)
-      : Promise.resolve(null),
-    userResult
-      ? canWriteProject(c.env.DB, projectResult.data, credentialBindingFrom(c), userId)
-      : Promise.resolve(false),
-    getExternalPullRequestByChange(c.env.DB, logger, change.id),
-    usageBannerFor(c, logger),
-    diffPromise,
-  ]);
+  const comments = commentsResult.success ? commentsResult.data : [];
+  const reviews = reviewsResult.success ? reviewsResult.data : [];
+  const [author, actorsResult, canReview, externalResult, usageNotice, loadedDiff] =
+    await Promise.all([
+      change.createdByUserId !== undefined
+        ? getUser(c.env.DB, change.createdByUserId, logger)
+        : Promise.resolve(null),
+      // Every reviewer, comment author and agent the page names, in one batch
+      // (SI-24), so it shows `@handle` and agent names instead of ids.
+      resolveActorNames(c.env.DB, logger, {
+        userIds: [
+          ...reviews.map((review) => review.reviewerId),
+          ...comments.filter((cm) => cm.authorType === "user").map((cm) => cm.authorId),
+        ],
+        agentIds: [
+          ...comments.filter((cm) => cm.authorType === "agent").map((cm) => cm.authorId),
+          ...(change.agentId !== undefined ? [change.agentId] : []),
+          ...(provenance?.agentId !== undefined ? [provenance.agentId] : []),
+        ],
+      }),
+      userResult
+        ? canWriteProject(c.env.DB, projectResult.data, credentialBindingFrom(c), userId)
+        : Promise.resolve(false),
+      getExternalPullRequestByChange(c.env.DB, logger, change.id),
+      usageBannerFor(c, logger),
+      diffPromise,
+    ]);
   const diffFiles = loadedDiff?.files ?? null;
   const diffContext = loadedDiff?.context ?? null;
   const externalPullRequest =
@@ -1888,8 +1905,9 @@ app.get("/changes/:id", async (c) => {
       evalRuns={evalRuns}
       checks={checksResult.success ? checksResult.data.map(toCheckRunView) : []}
       provenance={provenance}
-      comments={commentsResult.success ? commentsResult.data : []}
-      reviews={reviewsResult.success ? reviewsResult.data : []}
+      comments={comments}
+      reviews={reviews}
+      actors={actorsResult.success ? actorsResult.data : NO_ACTOR_NAMES}
       costs={costsResult.success ? costsResult.data : []}
       diff={diffFiles}
       externalPullRequest={externalPullRequest}

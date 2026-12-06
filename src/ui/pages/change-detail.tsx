@@ -1,12 +1,17 @@
 import type { FC } from "hono/jsx";
 import type { UsageBannerNotice } from "../../billing/usage-banner";
 import type { ExternalPullRequestView } from "../../github/mirror-pulls";
+import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
 import type { ChangeComment, ChangeReview } from "../../storage/change-reviews";
 import type { CheckRunView, CheckStatus } from "../../storage/checks";
 import type { CostSummaryEntry } from "../../storage/costs";
-import { type DiffFile, DiffView, LineCommentThreads } from "../components/diff-view";
+import { ActorName } from "../components/actor-name";
+import { CommentBlock, type DiffFile, DiffView, LineCommentThreads } from "../components/diff-view";
 import { ProjectHeader } from "../components/project-header";
+import { Timestamp } from "../components/timestamp";
+import { evaluatorLabel } from "../format";
 import { Layout } from "../layout";
+import { renderMarkdown } from "../markdown";
 
 interface ChangeDetailProps {
   change: {
@@ -68,6 +73,12 @@ interface ChangeDetailProps {
   checks?: CheckRunView[];
   comments?: ChangeComment[];
   reviews?: ChangeReview[];
+  /**
+   * Names for every user and agent the page mentions (the change's agent,
+   * reviewers, comment authors), resolved in one batch by the route. Anyone
+   * missing here reads "unknown user" or "unknown agent", never an id.
+   */
+  actors?: ActorNames;
   costs?: CostSummaryEntry[];
   /** Parsed diff between workspace and project; null when unavailable. */
   diff?: DiffFile[] | null;
@@ -173,7 +184,7 @@ const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
       <tbody>
         {runs.map((run) => (
           <tr key={run.id}>
-            <td>{run.evaluatorType}</td>
+            <td>{evaluatorLabel(run.evaluatorType)}</td>
             <td>
               {run.passed ? (
                 <span class="badge badge-approved">passed</span>
@@ -374,6 +385,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   checks = [],
   comments = [],
   reviews = [],
+  actors = NO_ACTOR_NAMES,
   costs = [],
   diff = null,
   externalPullRequest = null,
@@ -397,6 +409,10 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   const deletions = (diff ?? []).reduce((sum, file) => sum + file.deletions, 0);
 
   const hasGithubPr = change.githubPrUrl !== undefined;
+  // A change that started as a pull request on GitHub (issue 420) was imported
+  // from it, not promoted to it.
+  const fromGithub = change.status === "external" || externalPullRequest !== null;
+  const githubPrNumber = change.githubPrNumber ?? externalPullRequest?.number;
   // Offered while the pull request is a draft, and also when that is not known
   // (promoted before the flag was recorded): the action finds nothing to do on
   // one that is already ready.
@@ -433,15 +449,15 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         <h1>
           {headline} <span class={statusBadgeClass(change.status)}>{change.status}</span>
         </h1>
-        <p class="text-muted">
+        <p class="text-muted change-meta">
           <span class="mono">{change.id}</span>
-          {change.openedBy !== undefined && <> · opened by {change.openedBy}</>}
+          {change.openedBy !== undefined && <span> · opened by @{change.openedBy}</span>}
           {change.agentId !== undefined && (
-            <>
+            <span>
               {" "}
-              · agent <span class="mono">{change.agentId}</span>
+              · written by <ActorName type="agent" id={change.agentId} names={actors} />
               {change.agentModel !== undefined && <> ({change.agentModel})</>}
-            </>
+            </span>
           )}
         </p>
         {isPending && !autoRefresh && (
@@ -460,7 +476,13 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
       {change.description !== undefined && (
         <div class="card">
           <h2>Description</h2>
-          <pre class="comment-body">{change.description}</pre>
+          {/* renderMarkdown() runs marked then sanitize-html — safe to inject */}
+          <div
+            class="readme-content markdown-body"
+            dangerouslySetInnerHTML={{
+              __html: renderMarkdown(change.description, { headingOffset: 2 }),
+            }}
+          />
         </div>
       )}
 
@@ -478,7 +500,17 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
       {hasActions && (
         <div class="card">
           <h2>Actions</h2>
-          {hasGithubPr && (
+          {hasGithubPr && fromGithub && (
+            <p class="text-muted">
+              Imported from{" "}
+              <a href={change.githubPrUrl} target="_blank" rel="noreferrer">
+                pull request
+                {githubPrNumber !== undefined && <> #{githubPrNumber}</>}
+              </a>{" "}
+              on GitHub.
+            </p>
+          )}
+          {hasGithubPr && !fromGithub && (
             <p class="text-muted">
               This change was promoted to GitHub as{" "}
               <a href={change.githubPrUrl} target="_blank" rel="noreferrer">
@@ -723,7 +755,9 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
             {provenance.agentId !== undefined && (
               <>
                 <dt>Agent</dt>
-                <dd>{provenance.agentId}</dd>
+                <dd>
+                  <ActorName type="agent" id={provenance.agentId} names={actors} />
+                </dd>
               </>
             )}
             <dt>Merged</dt>
@@ -803,6 +837,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
             files={diff ?? []}
             canComment={!!user}
             canResolveAny={canReview}
+            authors={actors}
             {...(user ? { viewerId: user.id } : {})}
           />
         </div>
@@ -827,16 +862,28 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           <ul class="review-list">
             {reviews.map((review) => (
               <li key={review.id} class="review-item">
-                {review.verdict === "approve" ? (
-                  <span class="badge badge-approved">approved</span>
-                ) : review.verdict === "comment" ? (
-                  <span class="badge">commented</span>
-                ) : (
-                  <span class="badge badge-rejected">changes requested</span>
+                <div class="comment-meta">
+                  {review.verdict === "approve" ? (
+                    <span class="badge badge-approved">approved</span>
+                  ) : review.verdict === "comment" ? (
+                    <span class="badge">commented</span>
+                  ) : (
+                    <span class="badge badge-rejected">changes requested</span>
+                  )}
+                  <span class="review-reviewer">
+                    <ActorName type="user" id={review.reviewerId} names={actors} />
+                  </span>
+                  <Timestamp iso={review.createdAt} class="review-time" />
+                </div>
+                {review.comment && (
+                  // renderMarkdown() runs marked then sanitize-html — safe to inject
+                  <div
+                    class="readme-content markdown-body review-comment"
+                    dangerouslySetInnerHTML={{
+                      __html: renderMarkdown(review.comment, { headingOffset: 2 }),
+                    }}
+                  />
                 )}
-                <span class="review-reviewer mono">{review.reviewerId}</span>
-                {review.comment && <span class="review-comment">{review.comment}</span>}
-                <span class="review-time">{new Date(review.createdAt).toLocaleString()}</span>
               </li>
             ))}
           </ul>
@@ -887,15 +934,8 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         ) : (
           <ul class="comment-list">
             {discussionComments.map((comment) => (
-              <li key={comment.id} class="comment-item">
-                <div class="comment-meta">
-                  <span class={`activity-actor activity-actor-${comment.authorType}`}>
-                    {comment.authorType}
-                  </span>
-                  <span class="mono">{comment.authorId}</span>
-                  <span class="review-time">{new Date(comment.createdAt).toLocaleString()}</span>
-                </div>
-                <pre class="comment-body">{comment.body}</pre>
+              <li key={comment.id}>
+                <CommentBlock comment={comment} authors={actors} />
               </li>
             ))}
           </ul>

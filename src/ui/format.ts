@@ -47,3 +47,28 @@ export function formatAbsoluteUtc(iso: string): string {
   const mm = String(parsed.getUTCMinutes()).padStart(2, "0");
   return `${DATE.format(parsed)}, ${hh}:${mm} UTC`;
 }
+
+/**
+ * What each evaluator is called on a page. The keys are the `type`s a policy
+ * names (`src/services/change-flow.ts` builds one evaluator per type); the
+ * stored `evaluator_type` is the same string.
+ */
+const EVALUATOR_LABELS: Record<string, string> = {
+  secret_scan: "Secret scan",
+  diff: "Diff",
+  sandbox: "Tests",
+  llm: "LLM review",
+  webhook: "Webhook",
+  checks: "Checks",
+};
+
+/**
+ * "Secret scan" for `secret_scan`. A type with no label yet (a newer evaluator
+ * read by an older page) is still shown in words, never as snake_case.
+ */
+export function evaluatorLabel(type: string): string {
+  const known = EVALUATOR_LABELS[type];
+  if (known !== undefined) return known;
+  const words = type.replace(/[_-]+/g, " ").trim();
+  return words === "" ? "Evaluator" : words.charAt(0).toUpperCase() + words.slice(1);
+}
