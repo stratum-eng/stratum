@@ -32,22 +32,14 @@ export const HomePage: FC<HomeProps> = ({ projects, user, usageNotice }) => {
           {user ? (
             <>
               <p>No projects yet.</p>
-              <a
-                href="/new"
-                class="btn btn-primary"
-                style={{ marginTop: "1rem", display: "inline-block" }}
-              >
+              <a href="/new" class="btn btn-primary">
                 Create your first project
               </a>
             </>
           ) : (
             <>
               <p>Sign in to view your projects.</p>
-              <a
-                href="/auth/login"
-                class="btn btn-primary"
-                style={{ marginTop: "1rem", display: "inline-block" }}
-              >
+              <a href="/auth/login" class="btn btn-primary">
                 Sign in
               </a>
             </>

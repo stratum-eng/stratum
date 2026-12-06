@@ -28,6 +28,32 @@ describe("design tokens", () => {
     );
   });
 
+  it("resets before the control rules, so inputs keep their inner padding", () => {
+    // The :where() control rules have no specificity; a reset after them at
+    // equal specificity zeroed every input's padding.
+    const reset = CSS.indexOf(
+      "*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }",
+    );
+    expect(reset).toBeGreaterThan(-1);
+    expect(reset).toBeLessThan(CSS.indexOf(":where(select),"));
+  });
+
+  it("centres every button's label in one control height, links included", () => {
+    // An inline-block link with padding put its label at the top of the 44px
+    // phone box (the dashboard's New project button). Flex centres it the way
+    // a <button> centres its own content.
+    expect(CSS).toMatch(
+      /\.btn \{[^}]*display: inline-flex; align-items: center; justify-content: center;[^}]*min-height: var\(--control-h\);/,
+    );
+    expect(CSS).toMatch(/\.btn-small, \.btn-sm \{[^}]*min-height: var\(--control-h-sm\); \}/);
+    // The phone height has to come after the base rule, which sets the desktop one.
+    expect(
+      CSS.indexOf("@media (max-width: 640px) { .btn { min-height: var(--control-h-touch); } }"),
+    ).toBeGreaterThan(CSS.indexOf(".btn {\n"));
+    // No per-form heights that drift from the control token.
+    expect(CSS).not.toMatch(/\.btn \{ min-height: 2\.5rem; \}/);
+  });
+
   it("styles form controls once, not per form", () => {
     for (const selector of [
       ".settings-form input,",
