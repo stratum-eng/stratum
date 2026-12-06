@@ -796,11 +796,13 @@ or GitHub could not be reached or answered with a server error (also retried),
 or GitHub is rate-limiting (not retried; `Retry-After` is GitHub's own wait, up
 to an hour). That is not an answer about the change, so promoting again later
 may still be refused. Nothing was pushed and nobody is emailed. If it keeps
-happening, the instance's operator should look. Only these GitHub failures get
-the `503`: when GitHub denies access to the repository (401, 403 other than a
-rate limit, 404), or answers with a listing that cannot be read (too large to
-return whole, or missing the tree or an entry's id), no retry fixes it, and the
-answer is `403 PROMOTION_NEEDS_PERSON`. The `403` also comes back if
+happening, the instance's operator should look.
+
+Other GitHub failures are refusals, not `503`s, because no retry fixes them:
+when GitHub denies access to the repository (401, a 403 that is not a rate
+limit, 404), or answers with a listing that cannot be read (too large to return
+whole, or missing the tree or an entry's id), the answer is
+`403 PROMOTION_NEEDS_PERSON`. The `403` also comes back if
 the change has no evaluated revision on record. This guard covers workflow *files*
 only: your existing workflows still run on a promoted pull request, with
 whatever secrets they expose to pull requests, and they run the code the agent
