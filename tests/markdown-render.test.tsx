@@ -339,7 +339,7 @@ describe("ProjectHeader on a phone (SI-14)", () => {
     expect(CSS).toMatch(/\.project-tab \{ min-height: var\(--control-h-touch\)/);
   });
 
-  it("moves the fourth tab into More below 400px, keeping the active tab", () => {
+  it("moves the fourth tab into More below 390px, keeping the active tab", () => {
     const html = header("activity");
     // Activity is active, so on the narrowest phones Issues makes way for it.
     expect(html).toContain(
@@ -350,14 +350,14 @@ describe("ProjectHeader on a phone (SI-14)", () => {
     );
     expect(html).toContain('class="project-tab project-tab-active" data-ph="project-tab-activity"');
     expect(CSS).toMatch(
-      /@media \(max-width: 400px\) \{\s*\.project-tab-overflow-narrow \{ display: none; \}\s*\.project-tabs-more \.menu-item-narrow \{ display: list-item; \}/,
+      /@media \(max-width: 389px\) \{\s*\.project-tab-overflow-narrow \{ display: none; \}\s*\.project-tabs-more \.menu-item-narrow \{ display: list-item; \}/,
     );
     expect(CSS).toMatch(/\.project-tabs-more \.menu-item-narrow \{ display: none; \}/);
   });
 
   it("keeps the menu glyph visible in forced-colors mode", () => {
     expect(CSS).toMatch(
-      /@media \(forced-colors: active\) \{\s*\.nav-menu-glyph,\s*\.nav-menu-glyph::before,\s*\.nav-menu-glyph::after \{ forced-color-adjust: none; background: CanvasText; \}/,
+      /@media \(forced-colors: active\) \{\s*\.nav-menu-button,\s*\.nav-menu-button::before,\s*\.nav-menu-button::after \{ forced-color-adjust: none; \}/,
     );
   });
 
@@ -367,10 +367,15 @@ describe("ProjectHeader on a phone (SI-14)", () => {
         <p>x</p>
       </Layout>,
     );
-    expect(html).toContain('class="nav-menu-toggle" aria-label="Menu"');
-    expect(html).toContain('<span class="nav-menu-glyph" aria-hidden="true"></span>');
-    expect(html).not.toContain(">menu</span>");
+    // The words stay as the button's accessible name; the lines are drawn in CSS.
+    expect(html).toMatch(
+      /<label for="nav-menu" class="nav-menu-button"><span class="nav-menu-open">[Mm]enu<\/span>/,
+    );
+    expect(CSS).toMatch(/\.nav-menu-open,\s*\.nav-menu-close \{\s*position: absolute;/);
+    expect(CSS).toMatch(/\.nav-menu-button::before \{ transform: translateY\(-6px\); \}/);
     expect(CSS).toMatch(/width: var\(--control-h-touch\);\s*height: var\(--control-h-touch\);/);
-    expect(CSS).toMatch(/@media \(hover: hover\) \{\s*\.nav-menu-button:hover/);
+    expect(CSS).toMatch(
+      /@media \(hover: hover\) \{\s*\.nav-menu-button:hover \{ background-color:/,
+    );
   });
 });
