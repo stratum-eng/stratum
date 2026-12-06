@@ -4,6 +4,7 @@
  */
 
 import { Hono } from "hono";
+import { type DeployedBuild, deployedBuild } from "../deployed-build";
 import type { Env } from "../types";
 import { createLogger } from "../utils/logger";
 
@@ -18,6 +19,8 @@ interface HealthCheckResult {
 interface HealthCheckResponse {
   status: "healthy" | "degraded" | "unhealthy";
   timestamp: string;
+  /** What this Worker is running: release, commit and Worker Version (SI-81). */
+  deployed: DeployedBuild;
   checks: {
     database: HealthCheckResult;
     kv: HealthCheckResult;
@@ -215,6 +218,7 @@ app.get("/", async (c) => {
   const response: HealthCheckResponse = {
     status: overallStatus,
     timestamp: new Date().toISOString(),
+    deployed: deployedBuild(c.env),
     checks: {
       database,
       kv,
@@ -239,6 +243,7 @@ app.get("/simple", (c) => {
     status: "ok",
     service: "stratum",
     timestamp: new Date().toISOString(),
+    deployed: deployedBuild(c.env),
   });
 });
 

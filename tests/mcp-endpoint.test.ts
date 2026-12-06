@@ -138,6 +138,10 @@ describe("authentication", () => {
     const reply = await call("stratum_whoami", {}, tokens.data.accessToken);
     expect(reply.error).toBeUndefined();
     expect(resultText(reply)).toContain("alice@test");
+    // What the server runs comes back beside the identity (SI-81), read from
+    // the real public health route.
+    const body = JSON.parse(resultText(reply)) as { server?: Record<string, unknown> };
+    expect(body.server).toMatchObject({ version: SERVER_VERSION, commit: null });
   });
 
   it("refuses a read-only OAuth grant on a write tool, before the tool runs", async () => {

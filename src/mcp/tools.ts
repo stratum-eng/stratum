@@ -176,6 +176,20 @@ function repoNameFromUrl(url: string): string {
   return name;
 }
 
+const WHOAMI_DESCRIPTION =
+  'Identify who this connection acts as. `actingAs: "user"` means work is recorded as the signed-in user, with no agent provenance. `actingAs: "agent"` means the user bound this connection to an agent when they authorized it: work is recorded as that agent (returned with its id and name) acting for its owner. With a bare agent token this returns a 401; agents holding their own token already know who they are. `server` says what the server is running: `version` (the release), `commit` (the commit it was built from, null if unknown), `versionId` and `deployedAt` (the Worker Version and when it was uploaded). To check whether a commit is live, compare it with `server.commit`.';
+
+/**
+ * What `stratum_whoami`'s description says about the tool list it belongs to.
+ * The description is fixed when a client fetches the list and the result is
+ * computed on every call, so a commit here that differs from `server.commit` in
+ * the result is a tool list older than the server (Stratum issue #80).
+ */
+export function toolListStamp(commit: string | null): string {
+  if (commit === null) return "";
+  return ` This tool list came from Stratum commit ${commit.slice(0, 12)}: if \`server.commit\` in the result is a different commit, your tool list is older than the server, so reconnect the Stratum MCP server to see new tools and arguments.`;
+}
+
 /**
  * The full Stratum surface an agent needs to propose governed changes: read a
  * project, fork a workspace, commit, open an eval-gated change, and follow it
@@ -185,14 +199,22 @@ function repoNameFromUrl(url: string): string {
  * refuses an agent token, and the descriptions say so rather than letting a
  * model discover it by retrying.
  */
-export function buildTools(client: StratumClient): ToolDef[] {
+export function buildTools(
+  client: StratumClient,
+  build: { commit: string | null } = { commit: null },
+): ToolDef[] {
   return [
-    tool(
-      "stratum_whoami",
-      'Identify who this connection acts as. `actingAs: "user"` means work is recorded as the signed-in user, with no agent provenance. `actingAs: "agent"` means the user bound this connection to an agent when they authorized it: work is recorded as that agent (returned with its id and name) acting for its owner. With a bare agent token this returns a 401; agents holding their own token already know who they are.',
-      {},
-      () => client.me(),
-    ),
+    tool("stratum_whoami", `${WHOAMI_DESCRIPTION}${toolListStamp(build.commit)}`, {}, async () => {
+      const [me, server] = await Promise.all([
+        client.me(),
+        // Identity is the point of this tool: a failed read of what the
+        // server runs must not turn it into an error.
+        client
+          .deployedBuild()
+          .catch(() => null),
+      ]);
+      return server === null ? me : { ...me, server };
+    }),
     tool(
       "stratum_get_usage",
       "Read this account's metered usage against its plan limits for the current billing period: per-meter consumption (LLM tokens, sandbox time, deploys), the limit on each, the rate ceilings, the period, and when it resets. A limit of -1 means unlimited, 0 means the plan forbids that meter outright; when a limit is unlimited there is no percentage to compute. Figures cover platform-billed usage only — spend on a project's own provider key (BYOK) is billed by that provider and is never counted against these allowances. `usedSource` says where each `used` figure comes from: \"meter\" is the live counter a limit is actually compared against, covering work in any namespace; \"ledger\" means those counters were unavailable and the figures are the usage recorded against this account alone, which excludes work recorded against an organization. `organizations` lists, for each organization this account belongs to, the platform-billed usage recorded against that organization this period (work in an org's namespace is recorded there); it is informational and no limit is checked against it. An agent token reports its OWNER's allowance, because that is the account its evaluations are charged to. Read-only, and the only billing tool there is: nothing here can raise a limit, buy capacity, add a payment method or set a provider key, for the same reason agent tokens cannot submit review verdicts — a spend limit an agent can lift is not a limit. Do not look for one; hand the account owner https://docs.usestratum.dev and let a human do it in a browser.",

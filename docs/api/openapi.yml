@@ -171,6 +171,9 @@ paths:
       operationId: healthSimple
       tags: [health]
       summary: Simple liveness check
+      description: >
+        Answers without touching any dependency, and says which release and
+        commit the deployment runs (`deployed`).
       security: []
       responses:
         "200":
@@ -183,6 +186,7 @@ paths:
                   status: { type: string, example: ok }
                   service: { type: string, example: stratum }
                   timestamp: { type: string, format: date-time }
+                  deployed: { $ref: "#/components/schemas/DeployedBuild" }
 
   /api/projects:
     post:
@@ -8863,14 +8867,42 @@ components:
           example: 12ms
         message: { type: string }
 
+    DeployedBuild:
+      type: object
+      description: >
+        What this deployment is running. Compare `commit` with a commit of
+        your own to tell whether it is live (`npm run is-live` does this).
+      required: [version, commit, versionId, deployedAt]
+      properties:
+        version:
+          type: string
+          example: 0.6.0
+          description: The release.
+        commit:
+          type: string
+          nullable: true
+          description: >
+            The commit the Worker was built from. Null when the build did not
+            know it: a local `wrangler dev`, or a deploy that set neither
+            `STRATUM_BUILD_COMMIT` nor `GITHUB_SHA`.
+        versionId:
+          type: string
+          nullable: true
+          description: The Cloudflare Worker Version, or null where the version metadata binding is not configured.
+        deployedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When that Worker Version was uploaded, or null where the binding is not configured.
     HealthCheckResponse:
       type: object
-      required: [status, timestamp, checks]
+      required: [status, timestamp, deployed, checks]
       properties:
         status:
           type: string
           enum: [healthy, degraded, unhealthy]
         timestamp: { type: string, format: date-time }
+        deployed: { $ref: "#/components/schemas/DeployedBuild" }
         checks:
           type: object
           required: [database, kv, queue, artifacts]
