@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { numberDiffLines } from "../src/evaluation/diff-lines";
 import {
   DEFAULT_LLM_DIFF_WINDOW_CHARS,
   LLM_REVIEW_CONCURRENCY,
@@ -657,13 +658,13 @@ describe("LLMEvaluator — review in parts (SI-34)", () => {
     expect(minor).toBeGreaterThan(major);
   });
 
-  it("keeps the exact single-call prompt for a diff that fits", async () => {
+  it("sends a diff that fits whole, with its new-file line numbers", async () => {
     const { provider } = scriptedProvider(() => verdict(1, true, "ok"));
     const diff = joinDiff(fileDiff("src/a.ts", 5));
     const result = await new LLMEvaluator(provider).evaluate(diff, policy(), logger);
     const calls = (provider.run as ReturnType<typeof vi.fn>).mock.calls as [string, Message[]][];
     const user = calls[0]?.[1].find((m) => m.role === "user")?.content ?? "";
-    expect(user.endsWith(`\n\nDiff to review:\n${diff}`)).toBe(true);
+    expect(user.endsWith(`\n\nDiff to review:\n${numberDiffLines(diff)}`)).toBe(true);
     expect(user).not.toContain("Review scope");
     expect(result.success && result.data.reason).toBe("ok");
   });
