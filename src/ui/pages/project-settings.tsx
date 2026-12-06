@@ -613,13 +613,16 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
             to confirm.
           </p>
           <form method="post" action={`/api/projects/${project.namespace}/${project.slug}/delete`}>
-            <input
-              type="text"
-              name="confirm"
-              required
-              autocomplete="off"
-              placeholder={`${project.namespace}/${project.slug}`}
-            />
+            <label class="danger-confirm">
+              Project to delete
+              <input
+                type="text"
+                name="confirm"
+                required
+                autocomplete="off"
+                placeholder={`${project.namespace}/${project.slug}`}
+              />
+            </label>
             <button type="submit" class="btn btn-danger">
               Delete project
             </button>
