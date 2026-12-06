@@ -329,3 +329,32 @@ describe("protected configuration", () => {
     expect(diffTouchesProtectedConfig(diff)).toBe(true);
   });
 });
+
+describe("review.budgetUsd (SI-38)", () => {
+  it("keeps a positive dollar amount, and never shows it to the reviewer", () => {
+    const guidance = sanitizeReviewConfig({ budgetUsd: 0.05 }, logger);
+    expect(guidance).toEqual({ budgetUsd: 0.05 });
+    expect(renderReviewGuidance(guidance, []).text).toBe("");
+  });
+
+  it("drops zero, a negative amount or text, with a note saying the instance's budgets still apply", () => {
+    for (const value of [0, -1, "0.05", Number.NaN]) {
+      const guidance = sanitizeReviewConfig({ budgetUsd: value }, logger);
+      expect(guidance?.budgetUsd).toBeUndefined();
+      expect(guidance?.notes?.[0]).toMatch(
+        /'review\.budgetUsd' is not (above zero|a number of dollars), so no per-review budget applies/,
+      );
+    }
+  });
+
+  it("is read from the policy file's review block", () => {
+    const parsed = parsePolicyContent(
+      "evaluators:\n  - type: llm\nreview:\n  budgetUsd: 0.25\n",
+      "yaml",
+      logger,
+    );
+    expect(parsed.status).toBe("ok");
+    if (parsed.status !== "ok") return;
+    expect(parsed.policy.review?.budgetUsd).toBe(0.25);
+  });
+});

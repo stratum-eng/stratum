@@ -74,6 +74,12 @@ export interface ReviewGuidance {
    */
   inlineComments?: false;
   /**
+   * `review.budgetUsd`: the most one platform-paid AI review of a change may
+   * spend, in dollars (SI-38). Not guidance to the model either: the budgeted
+   * provider refuses a call that could carry the review past it.
+   */
+  budgetUsd?: number;
+  /**
    * What was dropped or shortened, in words the change's author can act on.
    * Shown with the review's findings, because guidance the maintainers wrote
    * and the reviewer never saw should not disappear silently.
@@ -96,8 +102,8 @@ function chars(n: number): string {
 /**
  * Validate a policy file's `review:` block.
  *
- * A whitelist: `instructions`, `pathInstructions`, `checks` and `inlineComments`
- * are the only keys read, and each value is rebuilt. Returns undefined when there is nothing usable
+ * A whitelist: `instructions`, `pathInstructions`, `checks`, `inlineComments`
+ * and `budgetUsd` are the only keys read, and each value is rebuilt. Returns undefined when there is nothing usable
  * and nothing to say about it.
  */
 export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidance | undefined {
@@ -115,7 +121,8 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
       key !== "instructions" &&
       key !== "pathInstructions" &&
       key !== "checks" &&
-      key !== "inlineComments"
+      key !== "inlineComments" &&
+      key !== "budgetUsd"
     ) {
       logger.warn("Ignoring unknown policy field", { field: `review.${key}` });
       notes.push(`Policy field 'review.${key}' is not recognised, so it was ignored.`);
@@ -196,6 +203,22 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
     // feature off, and the note says the setting was not understood.
     logger.warn("Ignoring policy 'review.inlineComments' that is not true or false");
     notes.push("'review.inlineComments' is not true or false, so inline comments stay on.");
+  }
+
+  if (typeof source.budgetUsd === "number" && Number.isFinite(source.budgetUsd)) {
+    if (source.budgetUsd > 0) {
+      out.budgetUsd = source.budgetUsd;
+    } else {
+      logger.warn("Ignoring policy 'review.budgetUsd' that is not above zero");
+      notes.push(
+        "'review.budgetUsd' is not above zero, so no per-review budget applies; the instance's budgets still do.",
+      );
+    }
+  } else if (source.budgetUsd !== undefined) {
+    logger.warn("Ignoring policy 'review.budgetUsd' that is not a number");
+    notes.push(
+      "'review.budgetUsd' is not a number of dollars, so no per-review budget applies; the instance's budgets still do.",
+    );
   }
 
   if (notes.length > 0) out.notes = notes;

@@ -337,6 +337,18 @@ operational alert, closed again by the next day that agrees. Days under $0.05
 on both sides are not compared. The gateway's cost is Cloudflare's estimate
 from its own token counts and prices, not your invoice.
 
+### `AI review was not run in full: it could pass this project's per-review budget`
+
+The policy's `review.budgetUsd` caps what one AI review of a change may spend,
+and the review's next call to the model could have gone past it. The check
+counts what the review had already spent plus the most the next call could
+cost, so it refuses before the budget is crossed, not after. The gate **fails**
+and asks for a person, as an instance budget refusal does. Raise
+`review.budgetUsd` in `.stratum/policy.yaml` on the base branch and re-run the
+evaluation, or have a person review the change. A large change reviewed in
+parts reaches the cap soonest. See
+[Teaching the AI review your project's rules](/guides/code-review/#teaching-the-ai-review-your-projects-rules).
+
 ## Merging
 
 ### `STALE_BASE` / `STALE_WORKSPACE` / `WORKSPACE_UNVERIFIABLE`
