@@ -478,13 +478,15 @@ const FINDINGS_IN_COMMENT = 60;
 /**
  * One finding as a line of the comment. The text is the model's, and the
  * model reads the diff, so it is held to plain inline text: no HTML (which
- * could close the `<details>` or hide content), no `@` mentions (which would
- * notify people), no line breaks, and a bounded length.
+ * could close the `<details>` or hide content), no Markdown (a link or image
+ * the diff talked the model into), no `@` mentions (which would notify
+ * people), no line breaks, and a bounded length.
  */
 function findingText(issue: string): string {
   const flat = issue.replace(/\s+/g, " ").trim();
   const clipped = flat.length > 600 ? `${flat.slice(0, 599)}…` : flat;
   return clipped
+    .replace(/[\\`*_[\]()!#|~]/g, "\\$&")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")

@@ -823,8 +823,8 @@ describe("buildEvaluationComment", () => {
       ],
     });
     expect(body).toContain("### Findings");
-    const major = body.indexOf("- **llm**: [major] src/a.ts:10-12 Race on promote");
-    const nit = body.indexOf("- **llm**: [nit] src/b.ts:3 Rename x");
+    const major = body.indexOf("- **llm**: \\[major\\] src/a.ts:10-12 Race on promote");
+    const nit = body.indexOf("- **llm**: \\[nit\\] src/b.ts:3 Rename x");
     expect(major).toBeGreaterThan(body.indexOf("### Findings"));
     expect(nit).toBeGreaterThan(major);
     expect(body).not.toContain("<details>");
@@ -863,7 +863,29 @@ describe("buildEvaluationComment", () => {
     });
     expect(body).toContain("&lt;/details&gt;&lt;img src=x&gt;");
     expect(body).not.toContain("@octocat");
-    expect(body).toContain("@\u200boctocat ## Heading");
+    expect(body).toContain("@\u200boctocat \\#\\# Heading");
+  });
+
+  it("keeps Markdown in a finding inert: no links, images or emphasis", () => {
+    const body = buildEvaluationComment({
+      score: 1,
+      passed: true,
+      results: [
+        {
+          evaluatorType: "llm",
+          score: 1,
+          passed: true,
+          reason: "ok",
+          issues: [
+            "[minor] a.ts:1 See [docs](https://evil.example) ![x](https://evil.example/p.png) *now*",
+          ],
+        },
+      ],
+    });
+    expect(body).toContain(
+      "See \\[docs\\]\\(https://evil.example\\) \\!\\[x\\]\\(https://evil.example/p.png\\) \\*now\\*",
+    );
+    expect(body).not.toContain("[docs](");
   });
 
   it("renders no findings section when no evaluator reported one", () => {

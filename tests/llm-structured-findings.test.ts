@@ -113,7 +113,6 @@ describe("parseVerdict", () => {
     expect(v?.findings).toEqual([
       {
         file: "src/x.ts",
-        line: 1,
         severity: "minor",
         category: "general",
         title: "T t",
@@ -140,6 +139,11 @@ describe("formatFinding and sortFindings", () => {
       "[major] src/a.ts:10-14 Off by one: The loop skips the last item. (correctness, confidence 0.9)",
     );
     expect(locateInText(text, ["src/a.ts"])).toEqual({ file: "src/a.ts", line: 10, endLine: 14 });
+  });
+
+  it("names no line when the reviewer gave none", () => {
+    const { line: _line, ...unplaced } = finding();
+    expect(formatFinding(unplaced)).toMatch(/^\[major\] src\/a\.ts Off by one/);
   });
 
   it("orders by severity, then confidence", () => {

@@ -15,7 +15,12 @@ export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
 /** One problem the reviewer reported, where it said it is. */
 export interface ReviewFinding {
   file: string;
-  line: number;
+  /**
+   * The new-side line the reviewer named. Absent when it gave none, or one
+   * that is not a line number: a finding is never shown at a line it did not
+   * name.
+   */
+  line?: number;
   endLine?: number;
   severity: FindingSeverity;
   category: string;
@@ -157,7 +162,7 @@ export function sortFindings(findings: readonly ReviewFinding[]): ReviewFinding[
       FINDING_SEVERITIES.indexOf(a.severity) - FINDING_SEVERITIES.indexOf(b.severity) ||
       b.confidence - a.confidence ||
       a.file.localeCompare(b.file) ||
-      a.line - b.line,
+      (a.line ?? 0) - (b.line ?? 0),
   );
 }
 
@@ -168,9 +173,11 @@ export function sortFindings(findings: readonly ReviewFinding[]): ReviewFinding[
  */
 export function formatFinding(finding: ReviewFinding): string {
   const where =
-    finding.endLine !== undefined && finding.endLine > finding.line
-      ? `${finding.file}:${finding.line}-${finding.endLine}`
-      : `${finding.file}:${finding.line}`;
+    finding.line === undefined
+      ? finding.file
+      : finding.endLine !== undefined && finding.endLine > finding.line
+        ? `${finding.file}:${finding.line}-${finding.endLine}`
+        : `${finding.file}:${finding.line}`;
   const confidence = Math.round(finding.confidence * 100) / 100;
   const body = finding.body.length > 0 ? `: ${finding.body}` : "";
   return `[${finding.severity}] ${where} ${finding.title}${body} (${finding.category}, confidence ${confidence})`;
@@ -198,8 +205,8 @@ function normalizeFinding(raw: unknown): ReviewFinding | null {
     typeof f.file === "string" && f.file.trim().length > 0
       ? oneLine(f.file.replace(/^[ab]\//, ""), MAX_FILE_CHARS)
       : "(unknown file)";
-  const line = positiveInt(f.line) ?? 1;
-  const endLine = positiveInt(f.endLine);
+  const line = positiveInt(f.line);
+  const endLine = line === undefined ? undefined : positiveInt(f.endLine);
   const severity = FINDING_SEVERITIES.includes(f.severity as FindingSeverity)
     ? (f.severity as FindingSeverity)
     : "minor";
@@ -215,8 +222,8 @@ function normalizeFinding(raw: unknown): ReviewFinding | null {
       : "general";
   return {
     file,
-    line,
-    ...(endLine !== undefined && endLine > line ? { endLine } : {}),
+    ...(line !== undefined ? { line } : {}),
+    ...(line !== undefined && endLine !== undefined && endLine > line ? { endLine } : {}),
     severity,
     category,
     title: title.length > 0 ? title : oneLine(body, MAX_TITLE_CHARS),
