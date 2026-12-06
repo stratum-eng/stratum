@@ -17,7 +17,13 @@
  * one.
  */
 import { addIssueComment, listIssueComments } from "../storage/issue-comments";
-import { SYSTEM_AUTHOR_ID, createIssue, listIssues, updateIssue } from "../storage/issues";
+import {
+  type Issue,
+  SYSTEM_AUTHOR_ID,
+  createIssue,
+  listIssues,
+  updateIssue,
+} from "../storage/issues";
 import { getProjectByPath } from "../storage/state";
 import type { Env, ProjectEntry } from "../types";
 import { escapeHtml } from "../utils/html";
@@ -250,7 +256,9 @@ export async function postOpsReport(
   report: { title: string; description: string; heading: string; body: string },
 ): Promise<OpsReportOutcome> {
   const text = `${report.heading}\n\n${report.body}`;
-  logger.info("Operational report", { title: report.title, heading: report.heading });
+  // The whole text, so a report survives in the logs when it could be neither
+  // filed nor mailed.
+  logger.info("Operational report", { title: report.title, heading: report.heading, text });
 
   const outcome = await fileReportComment(env, logger, report, text);
   if (outcome.status !== "already-posted") {
@@ -265,6 +273,36 @@ export async function postOpsReport(
   return outcome;
 }
 
+/** Pages of open issues read looking for a report's standing issue. */
+const REPORT_ISSUE_SCAN_PAGES = 10;
+
+/**
+ * The open, system-filed issue titled `title`, read page by page, so a
+ * standing report issue is found however many newer issues are open. A
+ * duplicate would split the reports and could post a week twice.
+ */
+async function findOpenReportIssue(
+  env: Pick<Env, "DB">,
+  logger: Logger,
+  project: ProjectEntry,
+  title: string,
+): Promise<Issue | null | { why: string }> {
+  for (let page = 0; page < REPORT_ISSUE_SCAN_PAGES; page++) {
+    const open = await listIssues(env.DB, logger, project.name, "open", {
+      ...(project.id ? { projectId: project.id } : {}),
+      limit: OPEN_ISSUE_SCAN_LIMIT,
+      offset: page * OPEN_ISSUE_SCAN_LIMIT,
+    });
+    if (!open.success) return { why: open.error.message };
+    const match = open.data.find(
+      (candidate) => candidate.title === title && candidate.authorId === SYSTEM_AUTHOR_ID,
+    );
+    if (match) return match;
+    if (open.data.length < OPEN_ISSUE_SCAN_LIMIT) return null;
+  }
+  return null;
+}
+
 async function fileReportComment(
   env: OpsAlertEnv,
   logger: Logger,
@@ -275,14 +313,9 @@ async function fileReportComment(
   if ("why" in resolved) return { status: "logged-only", why: resolved.why };
   const { project } = resolved;
 
-  const open = await listIssues(env.DB, logger, project.name, "open", {
-    ...(project.id ? { projectId: project.id } : {}),
-    limit: OPEN_ISSUE_SCAN_LIMIT,
-  });
-  if (!open.success) return { status: "failed", why: open.error.message };
-  let issue = open.data.find(
-    (candidate) => candidate.title === report.title && candidate.authorId === SYSTEM_AUTHOR_ID,
-  );
+  const found = await findOpenReportIssue(env, logger, project, report.title);
+  if (found !== null && "why" in found) return { status: "failed", why: found.why };
+  let issue = found ?? undefined;
   if (!issue) {
     const created = await createIssue(env.DB, logger, {
       project: project.name,

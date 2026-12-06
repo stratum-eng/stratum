@@ -18,7 +18,10 @@
  * dollars, so it is not in these figures. A run that needed no model call (a
  * change that touches only generated or ignored files, such as a lockfile)
  * costs $0 and is counted on its own line, not in the median, so cheap skips do
- * not flatter the cost of a real review.
+ * not flatter the cost of a real review. So is a run refused or failed before
+ * any model call (a budget refusal, for one): it is not a review either. The
+ * two are told apart by the review coverage a skip records and a refusal
+ * does not (`eval_runs.review`).
  */
 import { type OpsAlertEnv, type OpsReportOutcome, postOpsReport } from "../services/ops-alerts";
 import type { Logger } from "../utils/logger";
@@ -51,6 +54,8 @@ export interface ReviewCostRow {
   usd_micros: number;
   llm_tokens: number | null;
   llm_model: string | null;
+  /** 1 when the run recorded what its review covered (a completed review or a skip). */
+  has_review: number;
 }
 
 /**
@@ -66,7 +71,7 @@ export async function readReviewCosts(
 ): Promise<ReviewCostRow[]> {
   const rows = await db
     .prepare(
-      `SELECT usd_micros, llm_tokens, llm_model FROM eval_runs
+      `SELECT usd_micros, llm_tokens, llm_model, review IS NOT NULL AS has_review FROM eval_runs
        WHERE evaluator_type = 'llm' AND ran_at >= ? AND ran_at < ? AND usd_micros IS NOT NULL
        LIMIT ?`,
     )
@@ -86,8 +91,10 @@ export interface CostStats {
 export interface ReviewCostSummary {
   /** Reviews that called a model. */
   overall: CostStats | null;
-  /** Runs that needed no model call: $0 and no tokens. */
+  /** Runs that needed no model call: only generated or ignored files changed. */
   skipped: number;
+  /** Runs refused or failed before any model call, such as a budget refusal. */
+  notRun: number;
   /** Per model, most reviews first. A run from before models were recorded is `null`. */
   byModel: Array<{ model: string | null } & CostStats>;
 }
@@ -120,14 +127,19 @@ function stats(usdMicros: readonly number[]): CostStats {
   };
 }
 
-/** A review that needed no model: nothing charged and no tokens recorded. */
-function isSkip(row: ReviewCostRow): boolean {
+/** No model was called: nothing charged and no tokens recorded. */
+function calledNoModel(row: ReviewCostRow): boolean {
   return row.usd_micros === 0 && row.llm_tokens === null;
+}
+
+/** A review that needed no model: it called none and still recorded its coverage. */
+function isSkip(row: ReviewCostRow): boolean {
+  return calledNoModel(row) && row.has_review === 1;
 }
 
 export function summarizeReviewCosts(rows: readonly ReviewCostRow[]): ReviewCostSummary {
   const reviewed = rows.filter(
-    (row) => Number.isFinite(row.usd_micros) && row.usd_micros >= 0 && !isSkip(row),
+    (row) => Number.isFinite(row.usd_micros) && row.usd_micros >= 0 && !calledNoModel(row),
   );
   const byModel = new Map<string | null, number[]>();
   for (const row of reviewed) {
@@ -139,6 +151,7 @@ export function summarizeReviewCosts(rows: readonly ReviewCostRow[]): ReviewCost
   return {
     overall: reviewed.length > 0 ? stats(reviewed.map((row) => row.usd_micros)) : null,
     skipped: rows.filter(isSkip).length,
+    notRun: rows.filter((row) => calledNoModel(row) && row.has_review !== 1).length,
     byModel: [...byModel.entries()]
       .map(([model, micros]) => ({ model, ...stats(micros) }))
       .sort((a, b) => b.reviews - a.reviews || (a.model ?? "").localeCompare(b.model ?? "")),
@@ -178,14 +191,19 @@ export function reportBody(summary: ReviewCostSummary): string {
       `- **Skipped with no model call:** ${COUNT.format(summary.skipped)} (only generated or ignored files changed), not in the figures above`,
     );
   }
+  if (summary.notRun > 0) {
+    lines.push(
+      `- **Not run:** ${COUNT.format(summary.notRun)} refused or failed before any model call (a budget refusal, for one), not in the figures above`,
+    );
+  }
   if (summary.byModel.length > 0) {
     lines.push(
       "",
-      "| Model | Reviews | Median | Mean |",
-      "|---|---:|---:|---:|",
+      "| Model | Reviews | Median | Mean | 90th percentile | Total |",
+      "|---|---:|---:|---:|---:|---:|",
       ...summary.byModel.map(
         (row) =>
-          `| ${row.model === null ? "Not recorded" : `\`${row.model.replace(/[|`]/g, "")}\``} | ${COUNT.format(row.reviews)} | ${formatReviewDollars(row.medianUsd)} | ${formatReviewDollars(row.meanUsd)} |`,
+          `| ${row.model === null ? "Not recorded" : `\`${row.model.replace(/[|`]/g, "")}\``} | ${COUNT.format(row.reviews)} | ${formatReviewDollars(row.medianUsd)} | ${formatReviewDollars(row.meanUsd)} | ${formatReviewDollars(row.p90Usd)} | ${formatReviewDollars(row.totalUsd)} |`,
       ),
     );
   }
@@ -234,6 +252,7 @@ export async function reportReviewCost(
     week: week.start,
     reviews: summary.overall?.reviews ?? 0,
     skipped: summary.skipped,
+    notRun: summary.notRun,
     medianUsd: summary.overall ? Number(summary.overall.medianUsd.toFixed(6)) : null,
     totalUsd: summary.overall ? Number(summary.overall.totalUsd.toFixed(4)) : 0,
   });

@@ -9,7 +9,7 @@ import {
   summarizeReviewCosts,
 } from "../src/billing/review-cost-report";
 import { listIssueComments } from "../src/storage/issue-comments";
-import { SYSTEM_AUTHOR_ID, listIssues } from "../src/storage/issues";
+import { SYSTEM_AUTHOR_ID, createIssue, listIssues } from "../src/storage/issues";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
@@ -72,6 +72,7 @@ async function addRun(
     tokens?: number | null;
     model?: string | null;
     type?: string;
+    review?: string | null;
   },
 ) {
   runId += 1;
@@ -82,7 +83,7 @@ async function addRun(
     .run();
   await db
     .prepare(
-      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, ran_at, llm_tokens, usd_micros, llm_model) VALUES (?, 'chg_1', ?, 1, 1, 'ok', ?, ?, ?, ?)",
+      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, ran_at, llm_tokens, usd_micros, llm_model, review) VALUES (?, 'chg_1', ?, 1, 1, 'ok', ?, ?, ?, ?, ?)",
     )
     .bind(
       `evl_${runId}`,
@@ -91,6 +92,7 @@ async function addRun(
       run.tokens === undefined ? 1_000 : run.tokens,
       run.usdMicros,
       run.model ?? null,
+      run.review === undefined ? '{"scope":"full","findings":[],"blocking":[]}' : run.review,
     )
     .run();
 }
@@ -111,8 +113,18 @@ describe("reportWeek", () => {
 });
 
 describe("summarizeReviewCosts", () => {
-  const row = (usd: number, model: string | null = SCOUT, tokens: number | null = 1_000) =>
-    ({ usd_micros: usd, llm_tokens: tokens, llm_model: model }) satisfies ReviewCostRow;
+  const row = (
+    usd: number,
+    model: string | null = SCOUT,
+    tokens: number | null = 1_000,
+    hasReview = 1,
+  ) =>
+    ({
+      usd_micros: usd,
+      llm_tokens: tokens,
+      llm_model: model,
+      has_review: hasReview,
+    }) satisfies ReviewCostRow;
 
   it("gives the median, mean, 90th percentile and total of reviews that called a model", () => {
     const summary = summarizeReviewCosts([
@@ -131,6 +143,18 @@ describe("summarizeReviewCosts", () => {
     });
     // A review that needed no model is counted, but not in the median.
     expect(summary.skipped).toBe(1);
+    expect(summary.notRun).toBe(0);
+  });
+
+  it("does not take a run refused before any model call for a skip", () => {
+    // A budget refusal: no model call, and no review coverage recorded.
+    const summary = summarizeReviewCosts([row(2_000), row(0, null, null, 0)]);
+    expect(summary.skipped).toBe(0);
+    expect(summary.notRun).toBe(1);
+    expect(summary.overall?.reviews).toBe(1);
+    expect(reportBody(summary)).toContain(
+      "- **Not run:** 1 refused or failed before any model call",
+    );
   });
 
   it("splits by model, most reviews first, and keeps runs with no model recorded", () => {
@@ -158,18 +182,18 @@ describe("reportBody", () => {
   it("says whether the median is under the $0.06 target, with a row per model", () => {
     const body = reportBody(
       summarizeReviewCosts([
-        { usd_micros: 2_100, llm_tokens: 7_000, llm_model: SCOUT },
-        { usd_micros: 0, llm_tokens: null, llm_model: null },
+        { usd_micros: 2_100, llm_tokens: 7_000, llm_model: SCOUT, has_review: 1 },
+        { usd_micros: 0, llm_tokens: null, llm_model: null, has_review: 1 },
       ]),
     );
     expect(body).toContain("- **Median per review:** $0.0021, under the $0.06 target");
     expect(body).toContain("- **Skipped with no model call:** 1");
-    expect(body).toContain(`| \`${SCOUT}\` | 1 | $0.0021 | $0.0021 |`);
+    expect(body).toContain(`| \`${SCOUT}\` | 1 | $0.0021 | $0.0021 | $0.0021 | $0.0021 |`);
   });
 
   it("says when the median is over the target", () => {
     const body = reportBody(
-      summarizeReviewCosts([{ usd_micros: 90_000, llm_tokens: 1, llm_model: GLM }]),
+      summarizeReviewCosts([{ usd_micros: 90_000, llm_tokens: 1, llm_model: GLM, has_review: 1 }]),
     );
     expect(body).toContain("$0.09, over the $0.06 target");
   });
@@ -231,7 +255,16 @@ describe("reportReviewCost", () => {
       }),
     );
 
-    // The next week goes on the same issue.
+    // The next week goes on the same issue, even behind 250 newer open issues.
+    for (let i = 0; i < 250; i++) {
+      await createIssue(env.DB, logger, {
+        project: project.name,
+        projectId: project.id,
+        title: `Unrelated ${i}`,
+        authorType: "user",
+        authorId: "usr_1",
+      });
+    }
     const next = await reportReviewCost(env, logger, new Date("2026-12-14T06:00:00.000Z"));
     expect(next).toMatchObject({ status: "reported", post: { status: "posted" } });
     const after = await listIssueComments(env.DB, logger, reportIssues[0]?.id ?? "");
