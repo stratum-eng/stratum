@@ -179,19 +179,21 @@ export const SecurityPage: FC<SecurityPageProps> = ({
         <p class="settings-help">You have no passkeys yet.</p>
       ) : (
         <div class="table-scroll">
-          <table class="table">
+          <table class="table table-stack">
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Added</th>
-                <th>Last used</th>
-                <th />
+                <th scope="col">Name</th>
+                <th scope="col">Added</th>
+                <th scope="col">Last used</th>
+                <th scope="col">
+                  <span class="visually-hidden">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
               {passkeys.map((p) => (
                 <tr key={p.id}>
-                  <td>
+                  <td class="cell-primary">
                     <form
                       method="post"
                       action={`/settings/security/passkeys/${p.id}/rename`}
@@ -209,9 +211,11 @@ export const SecurityPage: FC<SecurityPageProps> = ({
                       </button>
                     </form>
                   </td>
-                  <td>{formatDate(p.createdAt)}</td>
-                  <td>{p.lastUsedAt ? formatDate(p.lastUsedAt) : "Never"}</td>
-                  <td>
+                  <td data-label="Added">{formatDate(p.createdAt)}</td>
+                  <td data-label={p.lastUsedAt ? "Last used" : undefined}>
+                    {p.lastUsedAt ? formatDate(p.lastUsedAt) : "Never used"}
+                  </td>
+                  <td class="cell-actions">
                     <form method="post" action={`/settings/security/passkeys/${p.id}/delete`}>
                       <button type="submit" class="btn btn-small btn-danger" disabled={!canChange}>
                         Remove
