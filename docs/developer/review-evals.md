@@ -1,0 +1,115 @@
+# Review evals
+
+How well does the `llm` gate review a change? The daily canary
+(`src/services/evaluation-health.ts`) answers only whether the model is alive and can tell an
+obviously sound diff from an obviously unsound one. This suite answers the reviewer's question:
+on real changes from this repository, how many of the problems other reviewers found does the
+gate find, and how much else does it say?
+
+## Running it
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=… CLOUDFLARE_API_TOKEN=… npm run eval:review
+npm run eval:review -- --case pr-497-286cba5          # one case
+npm run eval:review -- --model @cf/… --judge-model @cf/…
+npm run eval:review -- --provider anthropic --model claude-sonnet-5-5   # ANTHROPIC_API_KEY
+npm run eval:review -- --provider openai --model …    # OPENAI_API_KEY, OPENAI_BASE_URL
+npm run eval:review -- --judge location               # no judge model; see below
+```
+
+It is not part of `npm test`: it calls a real model. A full run is one gate call and one judge call
+per case, a few cents on Scout. The Workers AI token needs only **Workers AI Read**.
+
+Without `--max-diff-chars` or `--timeout-ms` the gate's own defaults apply (24,000 diff characters,
+30 seconds), so a run measures the gate as projects run it, including what it never sees because the
+diff was cut off.
+
+**In CI.** `.github/workflows/review-eval.yml` runs the suite on every ready pull request that
+touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, and on demand from the
+Actions tab (`workflow_dispatch`, optionally with another model). The numbers are in the job summary
+and the per-case JSON is the `review-eval-results` artifact. It is informational: it never blocks a
+merge. Like the preview deploy, it skips drafts and forks, because it runs the pull request's code
+with a Cloudflare token.
+
+Results are written to `tests/review-eval/results/<date>-<model>.json` (or `--out`). Commit the
+ones a decision rests on and add a row to the table below.
+
+## What it measures
+
+Each case in `tests/review-eval/cases/` is a real diff at the revision reviewers saw, with the
+change's title and description, `shouldPass`, and the findings raised on it (`expected`: file, new-side
+line range, severity, category, summary, and who found it).
+
+| Metric | Meaning |
+|---|---|
+| **recall** | Expected findings the reviewer reported *at the right place*: the judge says it is the same problem, and the reported file matches and its line, if given, is within 5 lines of the range. |
+| **recall anywhere** | The same, ignoring where the reviewer said it was. The gap between the two is how often the reviewer finds a problem but cannot point at it. |
+| **false positives per case** | Reported findings that match no expected finding. On clean negatives, everything reported is one. |
+| **verdicts right** | Cases where pass/fail matched `shouldPass`. A run with no verdict counts as wrong. |
+| **tokens, dollars** | Input and output tokens per review, priced from `MODEL_PRICES` in `src/evaluation/review-eval.ts` (no figure for an unpriced model). |
+| **latency** | Median wall time of one gate call. |
+
+**The judge.** Whether a reported finding is "the same problem" as an expected one is decided by a
+model (`--judge-model`, default the reviewer's), given both lists and asked for one-to-one pairs. An
+answer it cannot read matches nothing, so a bad judge scores the reviewer low, never high.
+`--judge location` skips the model and pairs on location alone; it over-counts (a different bug on the
+same lines matches) and is for runs with no judge model.
+
+**Locations.** Until the gate returns structured findings (SI-30), a finding is a bare string and its
+location is whatever path and `:line` the model wrote into it, kept only when the path is one the diff
+touches.
+
+**Known limits.** `expected` is what CodeRabbit, PR-Agent and Stratum Review found, not every bug in
+the change: a real problem nobody listed counts as a false positive. Cases from #495 are large and the
+default window cuts them off, so some expected findings are in text the gate never received; that is
+part of what the baseline measures.
+
+## Cases
+
+| Case | Change | Expected | Found by |
+|---|---|---|---|
+| `pr-495-4a734ef` | Re-evaluate and re-promote a promoted change, first evaluated revision | 5 | CodeRabbit, PR-Agent |
+| `pr-495-ca3d78a` | same PR, a later revision | 1 | CodeRabbit |
+| `pr-495-d3d04f7` | same PR | 2 | CodeRabbit |
+| `pr-495-ce2f66c` | same PR | 4 | CodeRabbit |
+| `pr-495-8945435` | same PR | 4 | CodeRabbit, Stratum Review |
+| `pr-496-4692e9f` | `/api/projects/{namespace}/{slug}/changes` | 4 | CodeRabbit |
+| `pr-497-286cba5` | LLM gate stops judging credential leaks | 1 | PR-Agent |
+| `pr-500-b3773f1` | Workflow that deploys the CI executor | 1 | PR-Agent |
+| `pr-498-adddc36` | Diff header parsing (clean negative) | 0 | |
+| `pr-499-55d342d` | Production deploy ordering (clean negative) | 0 | |
+| `pr-502-0b7ea0f` | Wire Stratum to its CI executor (clean negative) | 0 | |
+| `pr-328-c4b6a3b` | PR-Agent workflow, Aug 29 bake-off (fix commit 5be9781) | 5 | PR-Agent (GLM-5.3, flash), CodeRabbit |
+| `pr-328-3a1afe0` | same PR, later revision (fix commit 62b45c7) | 2 | PR-Agent |
+
+Each file records its source (`pr`, `sha`, `base`), so it can be rebuilt with
+`git diff <base> <sha>`.
+
+**Adding a case.** While CodeRabbit and PR-Agent still review this repository, every finding either
+raises on a pull request becomes a case: the diff at the commit the finding was raised on, the finding
+anchored at its file and new-side lines, `shouldPass: false` when anything is `major` or worse. A
+pull request every reviewer passed cleanly is a clean negative. `tests/review-eval.test.ts` checks
+every case file's shape.
+
+## Results
+
+| Date | Gate | Model / judge | Cases | Recall (anywhere) | FP / case | Verdicts right | Tokens in+out | $ / review | p50 latency |
+|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-05 | production, observed | Scout / by reading | 4 bug-carrying cases (11 findings) | 0% (0%) | 0 | 0 of 4 | 2,332–9,132 total | | |
+
+**2026-12-05, production, observed.** Before the suite existed: what the production `llm` gate said
+when it evaluated #495 (4a734ef), #496 (4692e9f), #497 (286cba5) and #500 (b3773f1), read from the
+changes' evaluation runs. All four passed at score 1.0 with no issues, a one-sentence reason such as
+"The diff appears to be correct and secure, with no leaked credentials or policy violations." Tokens
+are each run's metered total. This is the gap that started the work: 0 of 11 findings, against 12 from
+CodeRabbit and PR-Agent on #495 to #502.
+
+The first full run of the suite on the current gate is the baseline the next row records, from the
+`Review eval` workflow on the pull request that adds it.
+
+## Next
+
+- SI-30: output budget, structured findings with file and line, the change's title and description in
+  the prompt, findings shown on GitHub. Measured against the baseline here.
+- Redo the November model selection (#473) with this suite, scoring quality as well as latency, to
+  choose the model for the asynchronous reviewer.

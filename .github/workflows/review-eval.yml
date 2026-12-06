@@ -1,0 +1,103 @@
+# Review eval suite: how much of what reviewers found does the `llm` gate find?
+#
+# Runs `npm run eval:review` (tests/review-eval/run.ts) against Workers AI and
+# reports recall, false positives per case, verdict accuracy, tokens, dollars
+# and latency in the job summary, with the full per-case JSON as an artifact.
+# What the numbers mean and the recorded results: docs/developer/review-evals.md.
+#
+# Informational, never a merge gate: a weak score is a finding about the
+# reviewer, not about the pull request. The job fails only when the runner
+# itself cannot run (no credentials, a malformed case).
+#
+# Cost: one gate call and one judge call per case, a few cents a run on Scout.
+#
+# Required repository secrets (already used by ci.yml and pr-preview.yml):
+#   CLOUDFLARE_ACCOUNT_ID
+#   CLOUDFLARE_API_TOKEN   - needs Workers AI Read (the REST run endpoint)
+name: Review eval
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "src/evaluation/**"
+      - "src/github/sync.ts"
+      - "tests/review-eval/**"
+      - ".github/workflows/review-eval.yml"
+  # Re-measure main, or try another model, without a pull request.
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Workers AI model to review with (default the gate's)
+        required: false
+        type: string
+      judge_model:
+        description: Workers AI model that judges "same problem" (default the reviewer's)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: review-eval-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    name: Review eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Same trust rule as the preview deploy in pr-preview.yml: this runs the
+    # PR's own code with a Cloudflare token in its environment, so never on a
+    # fork, and never on a draft. Marking a PR ready is a person's step, and it
+    # is the approval for that code to run with the token.
+    if: >
+      github.repository == 'stratum-eng/stratum' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.pull_request.head.repo.full_name == github.repository &&
+         !github.event.pull_request.draft))
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run the suite
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MODEL: ${{ inputs.model }}
+          JUDGE_MODEL: ${{ inputs.judge_model }}
+        run: |
+          set -euo pipefail
+          args=(--out review-eval-results.json)
+          if [ -n "${MODEL:-}" ]; then args+=(--model "$MODEL"); fi
+          if [ -n "${JUDGE_MODEL:-}" ]; then args+=(--judge-model "$JUDGE_MODEL"); fi
+          npm run --silent eval:review -- "${args[@]}" | tee review-eval.txt
+          {
+            echo "## Review eval"
+            echo
+            echo "Commit \`${GITHUB_SHA::7}\`. What these mean: \`docs/developer/review-evals.md\`."
+            echo
+            echo '```'
+            cat review-eval.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-eval-results
+          path: |
+            review-eval-results.json
+            review-eval.txt
+          if-no-files-found: ignore
