@@ -128,6 +128,26 @@ describe("renderMarkdown: relative links (README)", () => {
     expect(html).not.toContain("<img");
   });
 
+  it("keeps a badge's own link when its image is in the repo, with no nested link", () => {
+    const html = renderMarkdown(
+      "[![CI](badges/ci.svg)](https://ci.example/run) ![Logo](logo.png)",
+      {
+        links: README,
+      },
+    );
+    expect(html).toContain(
+      '<a href="https://ci.example/run" rel="noopener noreferrer" target="_blank">CI</a>',
+    );
+    expect(html).not.toContain("badges/ci.svg");
+    // A standalone repo image still links to its file.
+    expect(html).toContain('<a href="/@acme/app/blob/logo.png">Logo</a>');
+  });
+
+  it("points a heading link at the repo root to the README's prefixed anchor", () => {
+    const html = renderMarkdown("[go](./#Quick-Start)", { links: README });
+    expect(html).toContain('<a href="/@acme/app#md-quick-start">go</a>');
+  });
+
   it("still never lets a javascript: destination through", () => {
     const html = renderMarkdown("[x](javascript:alert(1)) [y](JaVaScRiPt:alert(1))", {
       links: README,
@@ -149,6 +169,12 @@ describe("renderMarkdown: heading anchors", () => {
     expect(html).toContain('<h2 id="md-quick-start-1">Quick start</h2>');
     expect(html).toContain('<a href="#md-quick-start">go</a>');
     expect(html).toContain('<a href="#md-quick-start-1">again</a>');
+  });
+
+  it("never gives two headings one id, even when a heading looks like a suffix", () => {
+    const html = renderMarkdown("## Setup\n## Setup\n## Setup-1\n## Setup", { anchors: true });
+    const ids = [...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+    expect(ids).toEqual(["md-setup", "md-setup-1", "md-setup-1-1", "md-setup-2"]);
   });
 
   it("adds no ids unless asked, so two comments on a page cannot repeat one", () => {
@@ -311,6 +337,28 @@ describe("ProjectHeader on a phone (SI-14)", () => {
     expect(CSS).toMatch(/\.project-tab-overflow \{ display: none; \}/);
     expect(CSS).not.toMatch(/\.project-tabs::-webkit-scrollbar/);
     expect(CSS).toMatch(/\.project-tab \{ min-height: var\(--control-h-touch\)/);
+  });
+
+  it("moves the fourth tab into More below 400px, keeping the active tab", () => {
+    const html = header("activity");
+    // Activity is active, so on the narrowest phones Issues makes way for it.
+    expect(html).toContain(
+      'class="project-tab project-tab-overflow-narrow" data-ph="project-tab-issues"',
+    );
+    expect(html).toContain(
+      '<li class="menu-item-narrow"><a class="menu-item" href="/@acme/app/issues">Issues</a></li>',
+    );
+    expect(html).toContain('class="project-tab project-tab-active" data-ph="project-tab-activity"');
+    expect(CSS).toMatch(
+      /@media \(max-width: 400px\) \{\s*\.project-tab-overflow-narrow \{ display: none; \}\s*\.project-tabs-more \.menu-item-narrow \{ display: list-item; \}/,
+    );
+    expect(CSS).toMatch(/\.project-tabs-more \.menu-item-narrow \{ display: none; \}/);
+  });
+
+  it("keeps the menu glyph visible in forced-colors mode", () => {
+    expect(CSS).toMatch(
+      /@media \(forced-colors: active\) \{\s*\.nav-menu-glyph,\s*\.nav-menu-glyph::before,\s*\.nav-menu-glyph::after \{ forced-color-adjust: none; background: CanvasText; \}/,
+    );
   });
 
   it("makes the phone menu toggle a 44px icon button named Menu", () => {
