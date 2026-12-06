@@ -287,9 +287,10 @@ describe("ProjectHeader on a phone (SI-14)", () => {
       expect(html).toMatch(new RegExp(`class="project-tab[^"]*" data-ph="project-tab-${tab}"`));
       expect(html).not.toMatch(new RegExp(`project-tab-overflow" data-ph="project-tab-${tab}"`));
     }
-    expect(html).toContain('<summary class="project-tab project-tabs-more-summary">More</summary>');
-    for (const label of ["Branches", "Tags", "Deploys", "Settings"]) {
-      expect(html).toContain(`class="project-tabs-more-item">${label}</a>`);
+    expect(html).toContain('<details class="menu project-tabs-more">');
+    expect(html).toContain('<summary class="project-tab project-tabs-more-summary">More');
+    for (const tab of ["branches", "tags", "deployments", "settings"]) {
+      expect(html).toContain(`<a class="menu-item" href="/@acme/app/${tab}">`);
     }
   });
 
@@ -301,12 +302,12 @@ describe("ProjectHeader on a phone (SI-14)", () => {
     expect(html).toContain(
       'class="project-tab project-tab-overflow" data-ph="project-tab-activity"',
     );
-    expect(html).toContain('class="project-tabs-more-item">Activity</a>');
-    expect(html).not.toContain('class="project-tabs-more-item">Deploys</a>');
+    expect(html).toContain('<a class="menu-item" href="/@acme/app/activity">Activity</a>');
+    expect(html).not.toContain('<a class="menu-item" href="/@acme/app/deployments">');
   });
 
   it("hides the menu above 640px and the overflow below it, with no hidden scroller", () => {
-    expect(CSS).toMatch(/\.project-tabs-more \{ display: none;/);
+    expect(CSS).toMatch(/\.project-tabs \.project-tabs-more \{ display: none; \}/);
     expect(CSS).toMatch(/\.project-tab-overflow \{ display: none; \}/);
     expect(CSS).not.toMatch(/\.project-tabs::-webkit-scrollbar/);
     expect(CSS).toMatch(/\.project-tab \{ min-height: var\(--control-h-touch\)/);
