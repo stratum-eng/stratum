@@ -185,7 +185,7 @@ vi.mock("../src/storage/provenance", () => ({
   listProvenance: vi.fn(async () => ({ success: true, data: [] })),
 }));
 
-// Give the page content: "Sync Now" is gated on the repo actually having files
+// Give the page content: "Sync now" is gated on the repo actually having files
 // (#304), so a project with an empty tree would hide the button for a reason
 // unrelated to the canSync plumbing these tests cover.
 vi.mock("../src/storage/repo-snapshot", async (importOriginal) => {
