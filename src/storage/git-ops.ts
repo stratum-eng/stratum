@@ -4633,6 +4633,136 @@ export async function getDiffBetweenRepos(
     AppError
   >
 > {
+  return withDiffBuildSlot(
+    logger,
+    () =>
+      buildDiffBetweenRepos(baseRemote, baseToken, workspaceRemote, workspaceToken, logger, branch),
+    () =>
+      err(
+        new AppError(
+          "Another diff build in this worker has not finished; try again shortly",
+          "DIFF_BUILD_BUSY",
+          503,
+        ),
+      ),
+  );
+}
+
+/**
+ * The diff build running in this isolate, if any. A build holds two clones in
+ * memory, about 45 MB live for a large change, and an isolate has 128 MB: two
+ * at once (a change page view and that change's evaluation, say) got the
+ * isolate killed outright ("Worker exceeded resource limits"), which no code
+ * can catch. So a build never starts while another may still be running.
+ *
+ * `beat` is the holder's heartbeat: a timer in the holder's own request
+ * context moves it on every {@link DIFF_BUILD_HEARTBEAT_MS}.
+ */
+let diffBuildHolder: { token: object; beat: number } | null = null;
+
+/** Wakes every build waiting for the slot; each checks again whether it is free. */
+const diffBuildWaiters = new Set<() => void>();
+
+/**
+ * How long a build waits for the slot before giving up. It then fails, with
+ * `DIFF_BUILD_BUSY` (503), rather than start alongside the holder.
+ */
+export const DIFF_BUILD_WAIT_LIMIT_MS = 90_000;
+
+/** How often a holder's heartbeat moves on while its build runs. */
+export const DIFF_BUILD_HEARTBEAT_MS = 5_000;
+
+/**
+ * How long a holder's heartbeat may go quiet before the slot is taken over. A
+ * request cancelled mid-build has its pending continuations and timers dropped
+ * together: its build can no longer run, its `finally` never releases the slot,
+ * and its heartbeat stops. A build that is still running, however long it
+ * takes, keeps beating. So a silent holder has stopped, and taking over cannot
+ * overlap a live build. Six missed beats, to ride out a long synchronous
+ * stretch inside the build.
+ */
+export const DIFF_BUILD_SILENT_AFTER_MS = 30_000;
+
+/** The slot's token, or null when the wait ran out with the slot still held. */
+async function acquireDiffBuildSlot(logger: Logger): Promise<object | null> {
+  const queuedAt = Date.now();
+  for (;;) {
+    const now = Date.now();
+    const holder = diffBuildHolder;
+    if (holder === null || now - holder.beat >= DIFF_BUILD_SILENT_AFTER_MS) {
+      if (holder !== null) {
+        logger.warn("Diff build took over a slot whose holder stopped", {
+          silentMs: now - holder.beat,
+        });
+      } else if (now > queuedAt) {
+        logger.debug("Diff build waited for another in this isolate", {
+          waitedMs: now - queuedAt,
+        });
+      }
+      const token = {};
+      diffBuildHolder = { token, beat: now };
+      return token;
+    }
+    const giveUpAt = queuedAt + DIFF_BUILD_WAIT_LIMIT_MS;
+    if (now >= giveUpAt) {
+      logger.warn("Diff build gave up waiting for another in this isolate", {
+        waitedMs: now - queuedAt,
+      });
+      return null;
+    }
+    // Woken by a release, or by this waiter's own timer: never by anything only
+    // another (possibly cancelled) request could run.
+    const wakeAt = Math.min(giveUpAt, holder.beat + DIFF_BUILD_SILENT_AFTER_MS);
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        diffBuildWaiters.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, wakeAt - now);
+      diffBuildWaiters.add(wake);
+    });
+  }
+}
+
+function releaseDiffBuildSlot(token: object): void {
+  // A holder that was taken over no longer owns the slot: leave it to the new one.
+  if (diffBuildHolder?.token !== token) return;
+  diffBuildHolder = null;
+  for (const wake of [...diffBuildWaiters]) wake();
+}
+
+/**
+ * Run `build` once no other diff build is running in this isolate. Answers
+ * `busy()` instead, without building, when the slot stays held for
+ * {@link DIFF_BUILD_WAIT_LIMIT_MS}.
+ */
+export async function withDiffBuildSlot<T>(
+  logger: Logger,
+  build: () => Promise<T>,
+  busy: () => T,
+): Promise<T> {
+  const token = await acquireDiffBuildSlot(logger);
+  if (token === null) return busy();
+  const heartbeat = setInterval(() => {
+    if (diffBuildHolder?.token === token) diffBuildHolder.beat = Date.now();
+  }, DIFF_BUILD_HEARTBEAT_MS);
+  try {
+    return await build();
+  } finally {
+    clearInterval(heartbeat);
+    releaseDiffBuildSlot(token);
+  }
+}
+
+async function buildDiffBetweenRepos(
+  baseRemote: string,
+  baseToken: string,
+  workspaceRemote: string,
+  workspaceToken: string,
+  logger: Logger,
+  branch: string,
+): ReturnType<typeof getDiffBetweenRepos> {
   logger.debug("Getting diff between repos", { baseRemote, workspaceRemote });
 
   // This runs in a Worker with a fixed memory limit and holds two clones, so

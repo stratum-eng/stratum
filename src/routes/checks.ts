@@ -154,6 +154,9 @@ changeChecks.post("/changes/:id/checks/:checkId/rerun", async (c) => {
   });
   if (!rerun.success) {
     const { message, code, statusCode } = rerun.error;
+    if (code === "DIFF_BUILD_BUSY") {
+      return c.json({ error: message, code }, 503, { "Retry-After": "30" });
+    }
     if (statusCode >= 500) {
       logger.error("Check re-run failed", rerun.error, { changeId: id, checkId });
       return internalError(message);

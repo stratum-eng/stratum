@@ -45,6 +45,13 @@ interface ChangeDetailProps {
     /** The commit the workspace forked from; the diff starts here. */
     forkPoint: string;
     branch: string;
+    /**
+     * Why this diff, read from the cache, may be out of date: it was computed at
+     * an older project tip, with a refresh started (`refreshing`) or not
+     * (`behind`), or the project's tip could not be read (`unverified`). The
+     * counts, and even the fork point, can be out of date.
+     */
+    stale?: "refreshing" | "behind" | "unverified";
   } | null;
   evalRuns: EvalRunView[];
   provenance: {
@@ -725,6 +732,14 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         </div>
       )}
 
+      {diff === null && change.status === "evaluating" && (
+        <div class="card">
+          <h2>Files changed</h2>
+          <p class="text-muted">
+            The diff appears here once the evaluation finishes. Reload the page then.
+          </p>
+        </div>
+      )}
       {diff !== null && (
         <div class="card">
           <h2>Files changed</h2>
@@ -741,6 +756,27 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                 {diffContext.branch}. This is what the workspace changed since it forked at{" "}
                 <span class="mono">{diffContext.forkPoint.slice(0, 12)}</span>; the newer commits on{" "}
                 {diffContext.branch} are not part of it.
+              </>
+            )}
+            {diffContext?.stale === "refreshing" && (
+              <>
+                {" "}
+                {diffContext.branch} has moved since this diff was computed, so it may be out of
+                date; Stratum is refreshing it. Reload in a minute for the current one.
+              </>
+            )}
+            {diffContext?.stale === "behind" && (
+              <>
+                {" "}
+                {diffContext.branch} has moved since this diff was computed, so it may be out of
+                date.
+              </>
+            )}
+            {diffContext?.stale === "unverified" && (
+              <>
+                {" "}
+                Stratum could not check whether {diffContext.branch} has moved since this diff was
+                computed, so it may be out of date.
               </>
             )}
           </p>
