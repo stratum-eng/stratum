@@ -387,7 +387,8 @@ describe("inspectImportSource", () => {
 // ----------------------------------------------------------------------------
 
 const ORIGIN = "https://stratum.test";
-const TOKEN = "stratum_user_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+// Not hex, so the secret scan does not take it for a real token.
+const TOKEN = "stratum_user_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
 const SOURCE = "https://github.com/owner/repo";
 
 let env: Env;
