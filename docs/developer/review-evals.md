@@ -96,6 +96,7 @@ every case file's shape.
 | Date | Gate | Model / judge | Cases | Recall (anywhere) | FP / case | Verdicts right | Tokens in+out | $ / review | p50 latency |
 |---|---|---|---|---|---|---|---|---|---|
 | 2026-12-05 | production, observed | Scout / by reading | 4 bug-carrying cases (11 findings) | 0% (0%) | 0 | 0 of 4 | 2,332–9,132 total | | |
+| 2026-12-06 | before SI-30 (main 4482827 + SI-29) | Scout / Scout | 13 (29 findings) | 0% (0%) | 0.00 | 3 of 13 | 4,829 + 42 | $0.00134 | 3.8 s |
 
 **2026-12-05, production, observed.** Before the suite existed: what the production `llm` gate said
 when it evaluated #495 (4a734ef), #496 (4692e9f), #497 (286cba5) and #500 (b3773f1), read from the
@@ -104,8 +105,11 @@ changes' evaluation runs. All four passed at score 1.0 with no issues, a one-sen
 are each run's metered total. This is the gap that started the work: 0 of 11 findings, against 12 from
 CodeRabbit and PR-Agent on #495 to #502.
 
-The first full run of the suite on the current gate is the baseline the next row records, from the
-`Review eval` workflow on the pull request that adds it.
+**2026-12-06, before SI-30.** The first full run, from the `Review eval` workflow on PR #546. The gate
+passed all 13 cases and reported no finding on any of them, so recall is 0 and the only right verdicts
+are the three clean negatives. About 42 output tokens per answer: Workers AI's 256-token default was
+never even reached, because the prompt asked for one sentence and a list of strings. This is the
+baseline SI-30 is measured against; its own run, on the pull request that adds it, is the next row.
 
 ## Next
 

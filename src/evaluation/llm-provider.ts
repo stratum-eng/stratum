@@ -2,6 +2,7 @@ import type { AiBinding } from "../types";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
+import { LLM_MAX_OUTPUT_TOKENS } from "./limits";
 
 /**
  * One turn of the conversation handed to a provider. Structurally identical to
@@ -50,7 +51,31 @@ export interface LlmResponse {
  * `AppError` for a transport failure.
  */
 export interface LlmProvider {
-  run(model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>>;
+  run(
+    model: string,
+    messages: Message[],
+    options?: RunOptions,
+  ): Promise<Result<LlmResponse, AppError>>;
+}
+
+/**
+ * What a caller asks of one call beyond the conversation (SI-30). Every field
+ * is optional, and a provider that cannot honour one ignores it rather than
+ * failing: the evaluator parses and validates the answer whatever was asked.
+ */
+export interface RunOptions {
+  /**
+   * The most output tokens the answer may use. Defaults to
+   * `LLM_MAX_OUTPUT_TOKENS`, so a caller that names none still gets a real
+   * budget rather than a provider's default (256 on Workers AI).
+   */
+  maxOutputTokens?: number;
+  /**
+   * A JSON Schema the answer should fill. Sent as JSON mode where the provider
+   * supports it (Workers AI's `response_format`). A model that cannot meet it
+   * is asked again once without it, so JSON mode can only help.
+   */
+  jsonSchema?: Record<string, unknown>;
 }
 
 /**
@@ -152,6 +177,17 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number, what: string): Prom
 }
 
 /**
+ * Did Workers AI refuse the request because of JSON mode, rather than fail it?
+ * Matched on the error's message: the binding throws a plain `Error` whose
+ * text names JSON mode when a model cannot take `response_format` or cannot
+ * meet the schema. Anything else stays a transport failure.
+ */
+function isJsonModeRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /json[ _-]?mode|response_format|json_schema/i.test(message);
+}
+
+/**
  * The Workers AI binding, and the default. Behaviour here is deliberately
  * identical to what `LLMEvaluator` did inline before the seam existed:
  * a `ReadableStream` is rejected rather than consumed, and a response object
@@ -173,24 +209,57 @@ export class WorkersAiProvider implements LlmProvider {
     private options: ProviderOptions = {},
   ) {}
 
-  async run(model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>> {
+  async run(
+    model: string,
+    messages: Message[],
+    options: RunOptions = {},
+  ): Promise<Result<LlmResponse, AppError>> {
+    // Always a real budget (SI-30): with none, Workers AI stops a text model at
+    // 256 output tokens, which cut every thorough verdict off mid-object.
+    const request: Parameters<AiBinding["run"]>[1] = {
+      messages,
+      max_tokens: options.maxOutputTokens ?? LLM_MAX_OUTPUT_TOKENS,
+    };
+    const runOptions = {
+      ...(this.options.gateway ? { gateway: this.options.gateway } : {}),
+      ...(this.options.sessionAffinity
+        ? { extraHeaders: { "x-session-affinity": this.options.sessionAffinity } }
+        : {}),
+    };
+    const call = (body: Parameters<AiBinding["run"]>[1]) =>
+      Object.keys(runOptions).length > 0
+        ? this.ai.run(model, body, runOptions)
+        : this.ai.run(model, body);
+    const timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const started = Date.now();
     let raw: Awaited<ReturnType<AiBinding["run"]>>;
     try {
-      const runOptions = {
-        ...(this.options.gateway ? { gateway: this.options.gateway } : {}),
-        ...(this.options.sessionAffinity
-          ? { extraHeaders: { "x-session-affinity": this.options.sessionAffinity } }
-          : {}),
-      };
       raw = await withTimeout(
-        Object.keys(runOptions).length > 0
-          ? this.ai.run(model, { messages }, runOptions)
-          : this.ai.run(model, { messages }),
-        this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+        call(
+          options.jsonSchema
+            ? {
+                ...request,
+                response_format: { type: "json_schema", json_schema: options.jsonSchema },
+              }
+            : request,
+        ),
+        timeoutMs,
         "Workers AI",
       );
     } catch (error) {
-      return err(transportError(error));
+      // JSON mode is not on every model, and a model that has it can still
+      // answer "JSON Mode couldn't be met". Neither is a transport failure: ask
+      // once more without it, inside what is left of the same timeout, and let
+      // the evaluator validate the answer as it always has.
+      const remainingMs = timeoutMs - (Date.now() - started);
+      if (!options.jsonSchema || !isJsonModeRefusal(error) || remainingMs <= 0) {
+        return err(transportError(error));
+      }
+      try {
+        raw = await withTimeout(call(request), remainingMs, "Workers AI");
+      } catch (retryError) {
+        return err(transportError(retryError));
+      }
     }
 
     if (raw instanceof ReadableStream) {
@@ -257,7 +326,11 @@ abstract class HttpLlmProvider implements LlmProvider {
     protected readonly options: ProviderOptions = {},
   ) {}
 
-  abstract run(model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>>;
+  abstract run(
+    model: string,
+    messages: Message[],
+    options?: RunOptions,
+  ): Promise<Result<LlmResponse, AppError>>;
 
   /**
    * POST a JSON body and parse a JSON response, converting every failure into
@@ -335,12 +408,12 @@ abstract class HttpLlmProvider implements LlmProvider {
 }
 
 /**
- * The output budget for one verdict, shared by both HTTP providers so the gate
- * is bounded by the same number whichever one runs it. The evaluator asks for a
- * single small JSON object; a response that needs more than this has stopped
- * answering the question it was asked.
+ * The output budget for one verdict when the caller names none, shared by every
+ * provider so the gate is bounded by the same number whichever one runs it.
+ * The evaluator always names it (`LLM_MAX_OUTPUT_TOKENS`, SI-30); a response
+ * that needs more than this has stopped answering the question it was asked.
  */
-const VERDICT_TOKEN_BUDGET = 1024;
+const VERDICT_TOKEN_BUDGET = LLM_MAX_OUTPUT_TOKENS;
 
 /**
  * Anthropic's Messages API: `POST {baseUrl}/messages`, `x-api-key` plus the
@@ -357,7 +430,12 @@ export class AnthropicProvider extends HttpLlmProvider {
   /** The evaluator asks for one small JSON verdict; `max_tokens` is required. */
   static readonly MAX_TOKENS = VERDICT_TOKEN_BUDGET;
 
-  async run(model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>> {
+  async run(
+    model: string,
+    messages: Message[],
+    options: RunOptions = {},
+  ): Promise<Result<LlmResponse, AppError>> {
+    const maxTokens = options.maxOutputTokens ?? AnthropicProvider.MAX_TOKENS;
     // Anthropic takes the system prompt as a top-level parameter, not as a
     // message with role "system" — a system-role message is rejected.
     const system = messages
@@ -374,7 +452,7 @@ export class AnthropicProvider extends HttpLlmProvider {
       },
       {
         model,
-        max_tokens: AnthropicProvider.MAX_TOKENS,
+        max_tokens: maxTokens,
         ...(system.length > 0 ? { system } : {}),
         messages: turns,
       },
@@ -402,7 +480,7 @@ export class AnthropicProvider extends HttpLlmProvider {
       // it, so an unusable verdict here still costs real tokens.
       return err(
         new LlmProviderResponseError(
-          `provider response was truncated at the ${AnthropicProvider.MAX_TOKENS}-token limit`,
+          `provider response was truncated at the ${maxTokens}-token limit`,
           undefined,
           usageOrNothing(body.usage?.input_tokens, body.usage?.output_tokens).usage,
         ) as AppError,
@@ -439,7 +517,12 @@ export class OpenAiCompatibleProvider extends HttpLlmProvider {
   /** The same budget the Anthropic sibling sends; see `VERDICT_TOKEN_BUDGET`. */
   static readonly MAX_COMPLETION_TOKENS = VERDICT_TOKEN_BUDGET;
 
-  async run(model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>> {
+  async run(
+    model: string,
+    messages: Message[],
+    options: RunOptions = {},
+  ): Promise<Result<LlmResponse, AppError>> {
+    const maxTokens = options.maxOutputTokens ?? OpenAiCompatibleProvider.MAX_COMPLETION_TOKENS;
     // `max_completion_tokens`, never `max_tokens`: OpenAI documents `max_tokens`
     // as deprecated in its favour and "not compatible with o-series models",
     // Groq documents the same deprecation, and OpenRouter and vLLM take either.
@@ -452,7 +535,7 @@ export class OpenAiCompatibleProvider extends HttpLlmProvider {
       {
         model,
         messages,
-        max_completion_tokens: OpenAiCompatibleProvider.MAX_COMPLETION_TOKENS,
+        max_completion_tokens: maxTokens,
       },
     );
     if (!posted.success) return posted;
@@ -480,7 +563,7 @@ export class OpenAiCompatibleProvider extends HttpLlmProvider {
       // Billed, like the Anthropic sibling — see the note there.
       return err(
         new LlmProviderResponseError(
-          `provider response was truncated at the ${OpenAiCompatibleProvider.MAX_COMPLETION_TOKENS}-token limit`,
+          `provider response was truncated at the ${maxTokens}-token limit`,
           undefined,
           usageOrNothing(body.usage?.prompt_tokens, body.usage?.completion_tokens).usage,
         ) as AppError,

@@ -168,6 +168,7 @@ export async function runEvaluationJob(
     workspaceRemote: workspaceResult.data.remote,
     ...(actorUserId !== undefined ? { actorUserId } : {}),
     ...(waitUntil !== undefined ? { waitUntil } : {}),
+    change: { title: change.title, description: change.description },
   });
   if (!evaluation.success) {
     const { message: why, code, statusCode } = evaluation.error;

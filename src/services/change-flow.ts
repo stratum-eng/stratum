@@ -16,6 +16,7 @@ import { llmProviderCatalog } from "../evaluation/llm-providers";
 import type { SandboxRepoAccess } from "../evaluation/sandbox-evaluator";
 import type {
   BillingContext,
+  ChangeIntent,
   EvalPolicy,
   EvalResult,
   EvaluationContext,
@@ -533,6 +534,21 @@ export interface WorkspaceEvaluation {
 }
 
 /**
+ * A change's title and description as the `llm` reviewer is given them, or
+ * undefined when it has neither. Empty strings count as absent, so a change
+ * with no description adds no empty fence to the prompt.
+ */
+function changeIntent(change: ChangeIntent | undefined): ChangeIntent | undefined {
+  const title = change?.title?.trim() ? change.title : undefined;
+  const description = change?.description?.trim() ? change.description : undefined;
+  if (title === undefined && description === undefined) return undefined;
+  return {
+    ...(title !== undefined ? { title } : {}),
+    ...(description !== undefined ? { description } : {}),
+  };
+}
+
+/**
  * Diff a workspace against its project and run the policy's evaluators over
  * it: tokens, policy, diff, evaluators, verdict. Writes nothing.
  *
@@ -554,9 +570,12 @@ export async function evaluateWorkspace(
     /** The user an allowance follows (PRD §4a), when one is known. */
     actorUserId?: string;
     waitUntil?: (promise: Promise<unknown>) => void;
+    /** The change's title and description, shown to the `llm` reviewer (SI-30). */
+    change?: ChangeIntent;
   },
 ): Promise<Result<WorkspaceEvaluation, AppError>> {
   const { project, workspaceRemote, actorUserId, waitUntil } = args;
+  const intent = changeIntent(args.change);
   const [projectReadToken, workspaceReadToken] = await Promise.all([
     freshRepoToken(env.ARTIFACTS, project.remote, "read", logger),
     freshRepoToken(env.ARTIFACTS, workspaceRemote, "read", logger),
@@ -635,6 +654,7 @@ export async function evaluateWorkspace(
   const { evalRuns, evalResult } = await runEvaluation(evaluators, diff, policy, logger, {
     baseSha: mergeBaseOid,
     billing: billingContextFor(billingSubject, project.id, actorUserId),
+    ...(intent ? { change: intent } : {}),
   });
 
   return ok({
@@ -816,6 +836,7 @@ export async function createChangeWithEvaluation(
     // agent-authored one — which is who an allowance follows under PRD §4a.
     ...(createdByUserId !== undefined ? { actorUserId: createdByUserId } : {}),
     ...(waitUntil !== undefined ? { waitUntil } : {}),
+    change: { title: args.title, description: args.description },
   });
   if (!evaluation.success) {
     return err(
