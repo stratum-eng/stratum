@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Issue } from "../src/storage/issues";
 import { IssueDetailPage, IssuesPage } from "../src/ui/pages/issues";
 import { issueStatusLabel, syncStateLabel } from "../src/ui/status-labels";
+import * as cssModule from "../src/ui/styles";
 
 // SI-16: activity, issues and the repo sync line speak the same status
 // vocabulary as the change page.
@@ -63,6 +64,10 @@ describe("shared status labels", () => {
       tone: "success",
     });
     expect(syncStateLabel({})).toEqual({ label: "Not synced", tone: "neutral" });
+    // A sync that landed before an interrupted one reset the status to idle.
+    expect(
+      syncStateLabel({ lastSyncStatus: "idle", lastSyncedAt: "2026-12-06T10:00:00Z" }).label,
+    ).toBe("Up to date");
   });
 });
 
@@ -83,6 +88,12 @@ describe("issues list", () => {
     expect(html).toContain(
       '<a href="/changes/chg_9" class="issues-linked-change">Add dark mode</a>',
     );
+  });
+
+  it("lets a long unbroken change title wrap instead of widening the page", () => {
+    const { CSS } = cssModule;
+    expect(CSS).toMatch(/\.issues-linked-change \{[^}]*overflow-wrap: anywhere/);
+    expect(CSS).toMatch(/\.issue-linked-change \{[^}]*overflow-wrap: anywhere/);
   });
 
   it("falls back to the change id when the title is unknown", () => {

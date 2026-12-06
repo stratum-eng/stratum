@@ -185,9 +185,10 @@ function sameSystemEvent(a: EventRecord, b: EventRecord): boolean {
 }
 
 /**
- * Folds consecutive system events of the same kind ("Synced from upstream"
- * ten times in a row) into one row that keeps the newest and a count. People's
- * and agents' events are never folded: each is someone doing something.
+ * Folds consecutive identical system events into one row that keeps the newest
+ * and a count: the same type acting on the same object (see sameSystemEvent).
+ * People's and agents' events are never folded: each is someone doing
+ * something.
  */
 export function foldActivity(events: EventRecord[]): ActivityRow[] {
   const rows: ActivityRow[] = [];
@@ -258,7 +259,7 @@ export const ActivityPage: FC<ActivityProps> = ({
             const line = describeActivity(event, ctx);
             return (
               <li key={event.id} class="activity-item">
-                <span class="activity-actor">
+                <span class="activity-who">
                   <Actor event={event} names={actors} />
                 </span>
                 <span class="activity-description">

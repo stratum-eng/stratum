@@ -353,13 +353,13 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
       </div>
 
       {issue.linkedChangeId && (
-        <div class="card" style={{ marginTop: "1rem" }}>
-          <p style={{ margin: 0 }}>
+        <div class="card issue-linked-card">
+          <p class="issue-linked-change">
             Linked change:{" "}
             <a href={`/changes/${issue.linkedChangeId}`}>
               {linkedChangeTitle ?? issue.linkedChangeId}
             </a>
-            {issue.status === "open" ? " — this issue closes automatically when it merges." : ""}
+            {issue.status === "open" ? ". This issue closes automatically when it merges." : ""}
           </p>
         </div>
       )}

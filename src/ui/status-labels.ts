@@ -19,16 +19,23 @@ export function issueStatusLabel(status: string): StatusLabel {
 export interface SyncFacts {
   lastSyncStatus?: string | undefined;
   hasUpdates?: boolean | undefined;
+  /** When the last successful sync landed, if one ever has. */
+  lastSyncedAt?: string | undefined;
 }
 
 /**
  * Where a synced project stands with its upstream. A sync in progress wins,
- * then a failure, then upstream commits waiting, then up to date.
+ * then a failure, then upstream commits waiting, then up to date. A project
+ * that has synced before is up to date even when its stored status was reset
+ * to idle (an interrupted sync's cleanup does that), so the badge never says
+ * "Not synced" beside a sync time.
  */
 export function syncStateLabel(facts: SyncFacts): StatusLabel {
   if (facts.lastSyncStatus === "in_progress") return { label: "Syncing", tone: "info" };
   if (facts.lastSyncStatus === "failed") return { label: "Sync failed", tone: "failure" };
   if (facts.hasUpdates === true) return { label: "Updates available", tone: "attention" };
-  if (facts.lastSyncStatus === "success") return { label: "Up to date", tone: "success" };
+  if (facts.lastSyncStatus === "success" || facts.lastSyncedAt) {
+    return { label: "Up to date", tone: "success" };
+  }
   return { label: "Not synced", tone: "neutral" };
 }

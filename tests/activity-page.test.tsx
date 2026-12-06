@@ -219,7 +219,7 @@ describe("ActivityPage", () => {
 
     expect(html).toContain("@alice");
     expect(html).toMatch(
-      /builder\s*<span class="activity-actor activity-actor-agent">agent<\/span>/,
+      /builder<\/span>\s*<span class="activity-actor activity-actor-agent">agent<\/span>/,
     );
     expect(html).toContain('<span class="activity-system">System</span>');
     expect(html).toContain(

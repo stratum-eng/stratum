@@ -734,8 +734,11 @@ ${NAV_CSS}
   border-bottom: 1px solid var(--divider);
   font-size: var(--text-sm);
 }
-.activity-actor { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
-.activity-actor .actor-name { overflow-wrap: normal; }
+.activity-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+/* An agent's long name is clipped, never its "agent" tag. */
+.activity-who .actor-name { display: flex; align-items: baseline; gap: var(--space-1); min-width: 0; overflow-wrap: normal; }
+.activity-who .actor-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.activity-who .activity-actor-agent { flex-shrink: 0; }
 .activity-system { color: var(--text-muted); }
 .activity-description { min-width: 0; color: var(--text-body); overflow-wrap: anywhere; }
 .activity-description a { color: var(--accent-text); text-decoration: none; }
@@ -748,7 +751,7 @@ ${NAV_CSS}
     grid-template-areas: "actor time" "description description";
     row-gap: var(--space-1);
   }
-  .activity-actor { grid-area: actor; }
+  .activity-who { grid-area: actor; }
   .activity-time { grid-area: time; }
   .activity-description { grid-area: description; }
 }
@@ -881,7 +884,9 @@ ${NAV_CSS}
 }
 .issues-title { color: #e8e8e8; text-decoration: none; flex: 1; min-width: 200px; }
 .issues-title:hover { color: var(--accent-text); }
-.issues-linked-change { font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; color: #c4a7ff; }
+.issues-linked-change { font-size: var(--text-xs); color: var(--accent-text); overflow-wrap: anywhere; min-width: 0; }
+.issue-linked-card { margin-top: var(--space-4); }
+.issue-linked-change { margin: 0; overflow-wrap: anywhere; }
 .issues-meta { color: var(--text-muted); font-size: 0.8rem; }
 .issue-status-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
 .issue-body { margin-top: 1rem; }

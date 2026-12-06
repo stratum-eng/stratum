@@ -113,7 +113,11 @@ export const RepoPage: FC<RepoProps> = ({
   const isSyncing = project.lastSyncStatus === "in_progress";
   const hasUpdates = syncStatus?.hasUpdates;
   const syncFailed = project.lastSyncStatus === "failed";
-  const syncState = syncStateLabel({ lastSyncStatus: project.lastSyncStatus, hasUpdates });
+  const syncState = syncStateLabel({
+    lastSyncStatus: project.lastSyncStatus,
+    hasUpdates,
+    lastSyncedAt: project.lastSyncedAt,
+  });
 
   return (
     <Layout title={project.name} user={user}>
