@@ -211,6 +211,8 @@ A release is finished when `gh release view vX.Y.Z` succeeds, not when a workflo
 - Every PR receives an automated AI review (PR-Agent via Cloudflare AI Gateway — see
   `docs/runbooks/ai-review.md`). Its findings are advisory, never a merge gate; collaborators
   can run `/review`, `/improve`, or `/ask <question>` in PR comments.
+- During the Claude Code review trial (Stratum issue SI-63) PRs also get a review from
+  `claude[bot]` (`.github/workflows/claude-review.yml`). Same status: advisory, never a gate.
 
 ## Licensing
 
