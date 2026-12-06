@@ -24,7 +24,7 @@ function card(
 
 describe("ClockTime", () => {
   it("shows the UTC time of day with the full UTC moment on hover", () => {
-    const html = renderToString(<ClockTime iso="2026-12-06T13:42:05.123Z" />);
+    const html = renderToString(<ClockTime value="2026-12-06T13:42:05.123Z" />);
     expect(html).toContain('datetime="2026-12-06T13:42:05.123Z"');
     expect(html).toContain(">13:42:05</time>");
     expect(html).toContain("UTC");
@@ -43,6 +43,18 @@ describe("import log lines", () => {
     expect(html).toContain(">13:42:05</time>");
     expect(html).toContain(">13:42:09</time>");
     expect(html).not.toContain(" ago</time>");
+  });
+
+  it("skips a log line's time it can't read instead of failing the card", () => {
+    const html = card(
+      [
+        { message: "Cloning", level: "info", timestamp: "not a date" },
+        { message: "Indexing", level: "info", timestamp: "2026-12-06T13:42:09.000Z" },
+      ],
+      [],
+    );
+    expect(html).toContain("Cloning");
+    expect(html).toContain(">13:42:09</time>");
   });
 
   it("counts one error as one error", () => {

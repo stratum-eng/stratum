@@ -593,7 +593,7 @@ export const ImportProgressCard: FC<ImportProgressProps> = ({
               {logs.slice(-10).map((log, i) => (
                 <li key={i} class={`log-item log-${log.level}`}>
                   <span class="log-time">
-                    <ClockTime iso={new Date(log.timestamp).toISOString()} />
+                    <ClockTime value={log.timestamp} />
                   </span>
                   <span class="log-message">{log.message}</span>
                 </li>
