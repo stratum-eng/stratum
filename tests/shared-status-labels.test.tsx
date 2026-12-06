@@ -3,7 +3,7 @@ import { renderToString } from "hono/jsx/dom/server";
 import { describe, expect, it } from "vitest";
 import type { Issue } from "../src/storage/issues";
 import { IssueDetailPage, IssuesPage } from "../src/ui/pages/issues";
-import { issueStatusLabel, syncStateLabel } from "../src/ui/status-labels";
+import { issueStatusLabel, syncStateLabel, syncStateLabels } from "../src/ui/status-labels";
 import * as cssModule from "../src/ui/styles";
 
 // SI-16: activity, issues and the repo sync line speak the same status
@@ -52,21 +52,40 @@ describe("shared status labels", () => {
     expect(syncStateLabel({ lastSyncStatus: "in_progress", hasUpdates: true }).label).toBe(
       "Syncing",
     );
-    expect(syncStateLabel({ lastSyncStatus: "failed", hasUpdates: true }).label).toBe(
-      "Sync failed",
-    );
+    expect(syncStateLabel({ lastSyncStatus: "failed" }).label).toBe("Sync failed");
     expect(syncStateLabel({ lastSyncStatus: "success", hasUpdates: true })).toEqual({
       label: "Updates available",
       tone: "attention",
     });
-    expect(syncStateLabel({ lastSyncStatus: "success" })).toEqual({
+    expect(syncStateLabel({ lastSyncStatus: "success", hasUpdates: false })).toEqual({
       label: "Up to date",
       tone: "success",
     });
     expect(syncStateLabel({})).toEqual({ label: "Not synced", tone: "neutral" });
-    // A sync that landed before an interrupted one reset the status to idle.
+  });
+
+  it("keeps the update count's warning beside a failed sync", () => {
+    expect(
+      syncStateLabels({ lastSyncStatus: "failed", hasUpdates: true }).map((l) => l.label),
+    ).toEqual(["Sync failed", "Updates available"]);
+  });
+
+  it("claims no more than it knows about a synced project", () => {
+    // Synced, but no upstream check on record: not "Up to date".
+    expect(syncStateLabel({ lastSyncStatus: "success" })).toEqual({
+      label: "Synced",
+      tone: "neutral",
+    });
+    // An interrupted sync reset the status to idle after an earlier sync landed.
     expect(
       syncStateLabel({ lastSyncStatus: "idle", lastSyncedAt: "2026-12-06T10:00:00Z" }).label,
+    ).toBe("Synced");
+    expect(
+      syncStateLabel({
+        lastSyncStatus: "idle",
+        lastSyncedAt: "2026-12-06T10:00:00Z",
+        hasUpdates: false,
+      }).label,
     ).toBe("Up to date");
   });
 });

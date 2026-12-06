@@ -24,18 +24,32 @@ export interface SyncFacts {
 }
 
 /**
- * Where a synced project stands with its upstream. A sync in progress wins,
- * then a failure, then upstream commits waiting, then up to date. A project
- * that has synced before is up to date even when its stored status was reset
- * to idle (an interrupted sync's cleanup does that), so the badge never says
- * "Not synced" beside a sync time.
+ * Where a synced project stands with its upstream, most pressing first.
+ *
+ * - A sync in progress wins, then a failure. A failure keeps "Updates
+ *   available" beside it when the last check found upstream commits, so the
+ *   reader still sees that the project is behind.
+ * - "Up to date" needs both a recorded sync and an upstream check that found
+ *   nothing new. A project that has synced but whose upstream hasn't been
+ *   checked reads "Synced", which claims no more than is known.
+ * - A project that has synced before never reads "Not synced", even when an
+ *   interrupted sync's cleanup reset its stored status to idle.
  */
-export function syncStateLabel(facts: SyncFacts): StatusLabel {
-  if (facts.lastSyncStatus === "in_progress") return { label: "Syncing", tone: "info" };
-  if (facts.lastSyncStatus === "failed") return { label: "Sync failed", tone: "failure" };
-  if (facts.hasUpdates === true) return { label: "Updates available", tone: "attention" };
-  if (facts.lastSyncStatus === "success" || facts.lastSyncedAt) {
-    return { label: "Up to date", tone: "success" };
+export function syncStateLabels(facts: SyncFacts): StatusLabel[] {
+  const behind: StatusLabel = { label: "Updates available", tone: "attention" };
+  if (facts.lastSyncStatus === "in_progress") return [{ label: "Syncing", tone: "info" }];
+  if (facts.lastSyncStatus === "failed") {
+    const failed: StatusLabel = { label: "Sync failed", tone: "failure" };
+    return facts.hasUpdates === true ? [failed, behind] : [failed];
   }
-  return { label: "Not synced", tone: "neutral" };
+  if (facts.hasUpdates === true) return [behind];
+  const synced = facts.lastSyncStatus === "success" || Boolean(facts.lastSyncedAt);
+  if (synced && facts.hasUpdates === false) return [{ label: "Up to date", tone: "success" }];
+  if (synced) return [{ label: "Synced", tone: "neutral" }];
+  return [{ label: "Not synced", tone: "neutral" }];
+}
+
+/** The most pressing of a project's sync labels. */
+export function syncStateLabel(facts: SyncFacts): StatusLabel {
+  return syncStateLabels(facts)[0] as StatusLabel;
 }

@@ -7,4 +7,5 @@
   it tells rows apart; a linked change shows its title instead of its id, on the list and on the
   issue page.
 - **The repository page's sync card is one line.** "Forked from acme/api · Up to date · synced 4h
-  ago at abcdef1 · auto-sync on" sits under the header, with any sync error beneath it.
+  ago at abcdef1 · auto-sync on" sits under the header, with any sync error beneath it. The badge says "Up to date" only after
+  an upstream check found nothing new, and a failed sync keeps "Updates available" beside it.

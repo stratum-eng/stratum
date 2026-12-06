@@ -8,7 +8,7 @@ import { Timestamp } from "../components/timestamp";
 import { buildFileTree } from "../file-tree";
 import { Layout } from "../layout";
 import { renderMarkdown } from "../markdown";
-import { syncStateLabel } from "../status-labels";
+import { syncStateLabels } from "../status-labels";
 import { BranchSwitcher } from "./branches";
 
 interface RepoProps {
@@ -113,7 +113,7 @@ export const RepoPage: FC<RepoProps> = ({
   const isSyncing = project.lastSyncStatus === "in_progress";
   const hasUpdates = syncStatus?.hasUpdates;
   const syncFailed = project.lastSyncStatus === "failed";
-  const syncState = syncStateLabel({
+  const syncStates = syncStateLabels({
     lastSyncStatus: project.lastSyncStatus,
     hasUpdates,
     lastSyncedAt: project.lastSyncedAt,
@@ -172,7 +172,11 @@ export const RepoPage: FC<RepoProps> = ({
                 : project.sourceUrl?.replace(/^https?:\/\//, "")}
             </a>
           </span>
-          <span class={toneBadgeClass(syncState.tone)}>{syncState.label}</span>
+          {syncStates.map((state) => (
+            <span key={state.label} class={toneBadgeClass(state.tone)}>
+              {state.label}
+            </span>
+          ))}
           {(project.lastSyncedAt || project.autoSyncEnabled) && (
             <span class="repo-sync-when">
               {project.lastSyncedAt && (

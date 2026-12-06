@@ -78,10 +78,28 @@ describe("RepoPage — sync line (SI-16)", () => {
           lastSyncedCommit: "abcdef1234567",
           autoSyncEnabled: true,
         }}
+        syncStatus={{ hasUpdates: false, commitsBehind: 0 }}
       />,
     );
     expect(html).toContain('<span class="badge badge-success">Up to date</span>');
     expect(syncLine(html)).toContain("Up to date synced 4h ago at abcdef1 · auto-sync on");
+  });
+
+  it("(i) keeps 'Updates available' beside a failed sync", () => {
+    const html = renderToString(
+      <RepoPage
+        {...baseProps}
+        project={{
+          ...baseProject,
+          sourceUrl: "https://github.com/acme/api",
+          sourceProvider: "github",
+          lastSyncStatus: "failed",
+        }}
+        syncStatus={{ hasUpdates: true, commitsBehind: 3 }}
+      />,
+    );
+    expect(html).toContain('<span class="badge badge-error">Sync failed</span>');
+    expect(html).toContain('<span class="badge badge-warning">Updates available</span>');
   });
 
   it("(h) shows a failed sync and its error on the line", () => {
@@ -98,6 +116,7 @@ describe("RepoPage — sync line (SI-16)", () => {
       />,
     );
     expect(html).toContain('<span class="badge badge-error">Sync failed</span>');
+    expect(html).not.toContain("Updates available");
     expect(html).toContain("repo-sync-failed");
     expect(html).toContain("upstream unreachable");
   });
