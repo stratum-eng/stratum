@@ -87,15 +87,28 @@ describe("checkAddedLines", () => {
 });
 
 describe("checkNewPages", () => {
-  it("asks for a new page to join the accessibility sweep", () => {
-    expect(checkNewPages(["src/ui/pages/new.tsx"], ["src/ui/pages/new.tsx"])).toHaveLength(1);
-    expect(
-      checkNewPages(
-        ["src/ui/pages/new.tsx"],
-        ["src/ui/pages/new.tsx", "tests/helpers/ui-page-sweep.tsx"],
-      ),
-    ).toEqual([]);
-    expect(checkNewPages(["src/ui/components/x.tsx"], [])).toEqual([]);
+  const sweep = [
+    'import { ActivityPage } from "../../src/ui/pages/activity";',
+    'import { NewPage } from "../../src/ui/pages/new";',
+  ].join("\n");
+
+  it("passes a new page the sweep imports", () => {
+    expect(checkNewPages(["src/ui/pages/new.tsx"], sweep)).toEqual([]);
+  });
+
+  it("flags a new page the sweep doesn't import, even when the sweep changed for another", () => {
+    const findings = checkNewPages(["src/ui/pages/new.tsx", "src/ui/pages/other.tsx"], sweep);
+    expect(findings.map((f) => f.file)).toEqual(["src/ui/pages/other.tsx"]);
+    expect(findings[0]?.blocking).toBe(true);
+  });
+
+  it("doesn't take a page whose name only starts the same", () => {
+    expect(checkNewPages(["src/ui/pages/act.tsx"], sweep)).toHaveLength(1);
+  });
+
+  it("flags every new page when the sweep can't be read, and ignores components", () => {
+    expect(checkNewPages(["src/ui/pages/new.tsx"], null)).toHaveLength(1);
+    expect(checkNewPages(["src/ui/components/x.tsx"], null)).toEqual([]);
   });
 });
 

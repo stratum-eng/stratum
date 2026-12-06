@@ -187,18 +187,26 @@ export function checkAddedLines(lines: readonly AddedLine[]): Finding[] {
 /**
  * A17: a page file the change adds must be rendered by the accessibility
  * sweep (tests/a11y-sweep.test.tsx reads tests/helpers/ui-page-sweep.tsx).
+ * Each new page has to be imported there: editing the sweep for one page
+ * doesn't cover another. `sweepSource` is the sweep file at the head of the
+ * change, or null when it can't be read.
  */
 export function checkNewPages(
   addedFiles: readonly string[],
-  changedFiles: readonly string[],
+  sweepSource: string | null,
 ): Finding[] {
-  if (changedFiles.includes("tests/helpers/ui-page-sweep.tsx")) return [];
   return addedFiles
     .filter((file) => /^src\/ui\/pages\/[^/]+\.tsx$/.test(file))
+    .filter((file) => {
+      // The sweep imports "../../src/ui/pages/<name>": match the whole path, quote included.
+      const module = `/${file.replace(/\.tsx$/, "")}`;
+      const source = sweepSource ?? "";
+      return !source.includes(`${module}"`) && !source.includes(`${module}'`);
+    })
     .map((file) => ({
       id: "A17",
       blocking: true,
-      what: "new page not added to tests/helpers/ui-page-sweep.tsx",
+      what: "new page not imported by tests/helpers/ui-page-sweep.tsx",
       file,
       line: 1,
       text: "",

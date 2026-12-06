@@ -47,9 +47,17 @@ if (uiFiles.length === 0) {
 
 const added = parseUnifiedDiff(git("diff", "-U0", "--no-color", range, "--", ...UI_PATHSPECS));
 const newFiles = git("diff", "--name-only", "--diff-filter=A", range).split("\n").filter(Boolean);
-const allChanged = git("diff", "--name-only", range).split("\n").filter(Boolean);
+let sweepSource: string | null = null;
+try {
+  sweepSource = execFileSync("git", ["show", `${head}:tests/helpers/ui-page-sweep.tsx`], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+} catch {
+  sweepSource = null;
+}
 
-const findings = [...checkAddedLines(added), ...checkNewPages(newFiles, allChanged)];
+const findings = [...checkAddedLines(added), ...checkNewPages(newFiles, sweepSource)];
 if (findings.length === 0) {
   console.log(`UI review check: clean (${uiFiles.length} UI files, ${range})`);
   process.exit(0);
