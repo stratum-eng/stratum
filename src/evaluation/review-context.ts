@@ -592,7 +592,18 @@ export async function gatherReviewContext(
       }
     }
 
-    const second = toRead.size > 0 ? await source.readFiles([...toRead]) : new Map();
+    // Definitions are the optional part: a failed read of the imported files
+    // costs only them, not the instructions and changed files already read.
+    let second = new Map<string, string | null>();
+    if (toRead.size > 0) {
+      try {
+        second = await source.readFiles([...toRead]);
+      } catch (error) {
+        logger.warn("Imported files could not be read for review context; going on without them", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     const textOf = (path: string): string[] | undefined => {
       const changed = files.get(path);
       if (changed) return changed.lines;

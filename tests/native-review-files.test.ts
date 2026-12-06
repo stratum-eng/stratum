@@ -36,14 +36,20 @@ function fakeArtifacts(files: Record<string, string>, opts: { failGet?: boolean 
 }
 
 describe("nativeReviewFiles", () => {
-  it("reads each path at the given commit; missing and failing paths are null", async () => {
+  it("reads each path at the given commit; a missing path is null", async () => {
     const { artifacts, reads } = fakeArtifacts({ "src/a.ts": "export const a = 1;\n" });
     const source = nativeReviewFiles(artifacts, REMOTE, "abc123", logger);
-    const files = await source.readFiles(["src/a.ts", "src/missing.ts", "boom.ts"]);
+    const files = await source.readFiles(["src/a.ts", "src/missing.ts"]);
     expect(files.get("src/a.ts")).toBe("export const a = 1;\n");
     expect(files.get("src/missing.ts")).toBeNull();
-    expect(files.get("boom.ts")).toBeNull();
     expect(reads.every((r) => r.ref === "abc123")).toBe(true);
+  });
+
+  it("rejects when one read throws, rather than returning context without that file", async () => {
+    const { artifacts } = fakeArtifacts({ "src/a.ts": "a" });
+    await expect(
+      nativeReviewFiles(artifacts, REMOTE, "abc", logger).readFiles(["src/a.ts", "boom.ts"]),
+    ).rejects.toThrow(/read failed/);
   });
 
   it("reads in batches and skips a file too large to be context", async () => {

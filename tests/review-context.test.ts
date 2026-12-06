@@ -319,6 +319,22 @@ describe("gatherReviewContext and renderReviewContext", () => {
     expect(text.split(CONTEXT_CLOSE)).toHaveLength(2);
   });
 
+  it("keeps the instructions and changed files when only the imported files fail", async () => {
+    let calls = 0;
+    const flaky: ReviewFileSource = {
+      async readFiles(paths) {
+        calls++;
+        if (calls > 1) throw new Error("second read failed");
+        const files: Record<string, string> = { "AGENTS.md": AGENTS, "src/store/save.ts": STORE };
+        return new Map(paths.map((p) => [p, files[p] ?? null]));
+      },
+    };
+    const material = await gatherReviewContext(DIFF, flaky, logger);
+    expect(material.instructions?.path).toBe("AGENTS.md");
+    expect(material.files.has("src/store/save.ts")).toBe(true);
+    expect(material.definitions).toEqual([]);
+  });
+
   it("gives up quietly when the source cannot read", async () => {
     const failing: ReviewFileSource = {
       readFiles: () => Promise.reject(new Error("binding down")),
