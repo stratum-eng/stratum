@@ -203,6 +203,106 @@ describe("LLMEvaluator — review in parts (SI-34)", () => {
     ]);
   });
 
+  it("names the files no part read when a wave stops the review", async () => {
+    const files = Array.from({ length: 6 }, (_, i) => fileDiff(`src/f${i}.ts`, 200));
+    const { provider } = scriptedProvider((_d, call) =>
+      call === 1 ? "LGTM" : verdict(0.9, true, "ok"),
+    );
+    const result = await new LLMEvaluator(provider).evaluate(
+      joinDiff(...files),
+      policy({ maxDiffChars: 20_000 }),
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.issues).toContain(
+      "Not reviewed (no verdict for parts 2, 5, 6 of 6): src/f1.ts, src/f4.ts, src/f5.ts",
+    );
+    expect(result.data.issues?.some((i) => i.startsWith("Reviewed in full"))).toBe(false);
+  });
+
+  it("names the files no part read when a provider error stops the review", async () => {
+    const files = Array.from({ length: 5 }, (_, i) => fileDiff(`src/f${i}.ts`, 200));
+    const { provider } = scriptedProvider((_d, call) =>
+      call === 0
+        ? err(new ExternalServiceError("LLM", "connection reset"))
+        : verdict(1, true, "ok"),
+    );
+    const result = await new LLMEvaluator(provider).evaluate(
+      joinDiff(...files),
+      policy({ maxDiffChars: 20_000 }),
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.issues).toEqual([
+      "Not reviewed (no verdict for parts 1, 5 of 5): src/f0.ts, src/f4.ts",
+    ]);
+  });
+
+  it("explains a failing verdict with the part that rejected it, not a lower passing one", async () => {
+    const diff = joinDiff(fileDiff("src/a.ts", 300), fileDiff("src/b.ts", 300));
+    const { provider } = scriptedProvider((d) =>
+      d.includes("+src/b.ts:")
+        ? verdict(0.9, false, "src/b.ts breaks the contract.")
+        : verdict(0.75, true, "a is fine."),
+    );
+    const result = await new LLMEvaluator(provider).evaluate(
+      diff,
+      policy({ maxDiffChars: 20_000 }),
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.score).toBe(0.75);
+    expect(result.data.reason.startsWith("src/b.ts breaks the contract.")).toBe(true);
+  });
+
+  it("starts no wave after the review's deadline, even after a slow start", async () => {
+    let clock = 1_000_000;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    try {
+      const files = Array.from({ length: 6 }, (_, i) => fileDiff(`src/f${i}.ts`, 200));
+      const { provider, sent } = scriptedProvider((_d, call) => {
+        if (call === 0) clock += 10_000_000;
+        return verdict(1, true, "ok");
+      });
+      const result = await new LLMEvaluator(provider).evaluate(
+        joinDiff(...files),
+        policy({ maxDiffChars: 20_000 }),
+        logger,
+      );
+      expect(sent).toHaveLength(LLM_REVIEW_CONCURRENCY);
+      expect(result.success).toBe(true);
+      if (!result.success) return;
+      expect(result.data.passed).toBe(false);
+      expect(result.data.reason).toMatch(
+        /^LLM evaluator failed closed on part 5 of 6: the review's deadline of \d+ms passed before this part could start$/,
+      );
+      expect(result.data.issues).toContain(
+        "Not reviewed (no verdict for parts 5, 6 of 6): src/f4.ts, src/f5.ts",
+      );
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("keeps the ignore globs out of the policy the model reads", async () => {
+    const ignore = Array.from({ length: 50 }, (_, i) => `generated-${i}/${"x".repeat(180)}/`);
+    const { provider } = scriptedProvider(() => verdict(1, true, "fine"));
+    const result = await new LLMEvaluator(provider).evaluate(
+      fileDiff("src/a.ts", 3),
+      policy({ ignore }),
+      logger,
+    );
+    expect(result.success && result.data.passed).toBe(true);
+    const messages = vi.mocked(provider.run).mock.calls[0]?.[1] ?? [];
+    const user = messages.find((m) => m.role === "user")?.content ?? "";
+    expect(user).not.toContain("generated-0/");
+  });
+
   it("reports a provider error on one part as a failing verdict that keeps the others' cost", async () => {
     const files = Array.from({ length: 3 }, (_, i) => fileDiff(`src/f${i}.ts`, 200));
     const { provider } = scriptedProvider((_d, call) =>

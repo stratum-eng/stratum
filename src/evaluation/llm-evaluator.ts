@@ -16,6 +16,7 @@ import {
   MAX_LLM_REVIEW_PARTS,
   llmDiffWindowChars,
   llmReviewBudgetChars,
+  llmReviewDeadlineMs,
   llmTimeoutMs,
 } from "./limits";
 import type { LlmProvider, LlmResponse, Message } from "./llm-provider";
@@ -168,10 +169,20 @@ export class LLMEvaluator implements Evaluator {
       const maxDiffChars = llmDiffWindowChars(config);
       const maxReviewChars = llmReviewBudgetChars(config);
       const timeoutMs = llmTimeoutMs(config);
+      // The review's own deadline, from when this call began. The outer one in
+      // `runEvaluation` is this plus a grace period, and it cannot cancel a
+      // call already made, so no wave starts once this has passed and no call
+      // is allowed to run past it: a slow usage-meter reservation must not
+      // buy provider calls whose verdict would arrive after the gate gave up.
+      const reviewDeadlineAt = nowMs + llmReviewDeadlineMs(config);
 
       logger.debug("LLM config", { model, threshold, maxDiffChars, maxReviewChars, timeoutMs });
 
-      const policyContext = JSON.stringify(sanitizePolicy(policy));
+      // The model reads the policy, minus the `llm` evaluators' `ignore`
+      // globs: those only steer the planner, and each part's prompt already
+      // names the files they left out. Kept in, a long but valid list could
+      // fill the size limit below and fail every change, however small.
+      const policyContext = JSON.stringify(sanitizePolicy(withoutIgnoreGlobs(policy)));
       if (policyContext.length > MAX_POLICY_CONTEXT_CHARS) {
         logger.warn("Policy context too large for LLM evaluation, failing closed", {
           policyChars: policyContext.length,
@@ -307,11 +318,32 @@ export class LLMEvaluator implements Evaluator {
       // verdict is already a failure and further calls would only cost.
       const outcomes: PartOutcome[] = [];
       for (let start = 0; start < requests.length; start += LLM_REVIEW_CONCURRENCY) {
+        const remainingMs = reviewDeadlineAt - Date.now();
+        if (remainingMs <= 0) {
+          logger.warn("LLM review deadline passed before a wave could start, failing closed", {
+            part: start + 1,
+            parts: requests.length,
+          });
+          outcomes.push({
+            kind: "failed",
+            how: "closed",
+            why: `the review's deadline of ${llmReviewDeadlineMs(config)}ms passed before this part could start`,
+          });
+          break;
+        }
+        const partTimeoutMs = Math.min(timeoutMs, remainingMs);
         const wave = await Promise.all(
           requests
             .slice(start, start + LLM_REVIEW_CONCURRENCY)
             .map((request) =>
-              this.runPart(model, request.messages, request.estimate, timeoutMs, logger, source),
+              this.runPart(
+                model,
+                request.messages,
+                request.estimate,
+                partTimeoutMs,
+                logger,
+                source,
+              ),
             ),
         );
         outcomes.push(...wave);
@@ -327,25 +359,30 @@ export class LLMEvaluator implements Evaluator {
       const failedAt = outcomes.findIndex((outcome) => outcome.kind !== "verdict");
       const failed = failedAt === -1 ? undefined : outcomes[failedAt];
       if (failed && failed.kind !== "verdict") {
+        // What no part read: parts that failed and parts never started. Kept
+        // apart from what the budget left out, which `coverageIssues` names.
+        const unread = plan.passthrough ? [] : unreadIssues(plan, outcomes);
+        const budgetIssues = plan.passthrough
+          ? []
+          : coverageIssues(plan, maxReviewChars, { listReviewed: false });
         if (failed.kind === "transport") {
           // One call: the transport error stays an error the caller surfaces,
           // as it always has. Several: the other parts were paid for, so the
           // run is a failing verdict that records their cost.
           if (partCount === 1) return err(failed.error);
+          const issues = [...unread, ...budgetIssues];
           return ok({
             score: 0,
             passed: false,
             reason: `LLM evaluator error on part ${failedAt + 1} of ${partCount}: ${failed.error.message}`,
+            ...(issues.length > 0 ? { issues } : {}),
             ...(costs.length > 0 ? { costs } : {}),
           });
         }
         const lead =
           failed.how === "closed" ? "LLM evaluator failed closed" : "LLM evaluator error";
         const where = partCount === 1 ? "" : ` on part ${failedAt + 1} of ${partCount}`;
-        const issues = [
-          ...(failed.issues ?? []),
-          ...(plan.passthrough ? [] : coverageIssues(plan, maxReviewChars)),
-        ];
+        const issues = [...(failed.issues ?? []), ...unread, ...budgetIssues];
         return ok({
           score: 0,
           passed: false,
@@ -360,10 +397,18 @@ export class LLMEvaluator implements Evaluator {
           outcome.kind === "verdict",
       );
       // The weakest part decides: a problem found in one part is a problem in
-      // the change, wherever the other parts landed.
+      // the change, wherever the other parts landed. The score is the lowest
+      // any part gave; the reason comes from a part that rejected the change,
+      // by its own verdict or by the threshold, so a failing gate is explained
+      // by what failed it and not by a lower-scoring part that passed.
       const weakest = verdicts.reduce((low, v) => (v.score < low.score ? v : low));
+      const rejecting = verdicts.filter((v) => !v.passed || v.score < threshold);
+      const explaining =
+        rejecting.length > 0
+          ? rejecting.reduce((low, v) => (v.score < low.score ? v : low))
+          : weakest;
       let score = weakest.score;
-      let passed = verdicts.every((v) => v.passed) && score >= threshold;
+      let passed = rejecting.length === 0;
       const modelIssues = [...new Set(verdicts.flatMap((v) => v.issues))];
 
       if (plan.passthrough) {
@@ -371,14 +416,14 @@ export class LLMEvaluator implements Evaluator {
         return ok({
           score,
           passed,
-          reason: weakest.reason,
+          reason: explaining.reason,
           ...(modelIssues.length > 0 ? { issues: modelIssues } : {}),
           costs,
         });
       }
 
       const incomplete = plan.partial.length + plan.unreviewed.length > 0;
-      let reason = `${weakest.reason} ${coverageSentence(plan)}`;
+      let reason = `${explaining.reason} ${coverageSentence(plan)}`;
       if (incomplete) {
         // A review that ran out of budget has not reviewed the change, so it
         // cannot pass it, whatever the parts it did read looked like. The
@@ -388,7 +433,10 @@ export class LLMEvaluator implements Evaluator {
         score = Math.min(score, Math.max(0, threshold - 0.01));
         reason = `${partialHeadline(plan, maxReviewChars)} ${reason}`;
       }
-      const issues = [...modelIssues, ...coverageIssues(plan, maxReviewChars)];
+      const issues = [
+        ...modelIssues,
+        ...coverageIssues(plan, maxReviewChars, { listReviewed: true }),
+      ];
 
       logger.info("LLM evaluation complete", {
         score,
@@ -745,8 +793,16 @@ function partialHeadline(plan: ReviewPlan, budget: number): string {
   return `Partial review, a person must review the rest. The review budget of ${chars(budget)} characters ran out (${missing.join("; ")}).`;
 }
 
-/** The coverage lists the verdict carries in `issues`, longer than the reason can. */
-function coverageIssues(plan: ReviewPlan, budget: number): string[] {
+/**
+ * The coverage lists the verdict carries in `issues`, longer than the reason
+ * can. `listReviewed` is off when a part produced no verdict, since the plan's
+ * reviewed files are then only what was planned, not what was read.
+ */
+function coverageIssues(
+  plan: ReviewPlan,
+  budget: number,
+  { listReviewed }: { listReviewed: boolean },
+): string[] {
   const issues: string[] = [];
   if (plan.unreviewed.length > 0) {
     issues.push(
@@ -758,7 +814,11 @@ function coverageIssues(plan: ReviewPlan, budget: number): string[] {
       `Reviewed only in part (review budget of ${chars(budget)} characters reached): ${listNames(plan.partial, NAMES_IN_ISSUE)}`,
     );
   }
-  if (plan.partial.length + plan.unreviewed.length > 0 && plan.reviewed.length > 8) {
+  if (
+    listReviewed &&
+    plan.partial.length + plan.unreviewed.length > 0 &&
+    plan.reviewed.length > 8
+  ) {
     issues.push(`Reviewed in full: ${listNames(plan.reviewed, NAMES_IN_ISSUE)}`);
   }
   if (plan.skipped.length > NAMES_IN_REASON) {
@@ -767,4 +827,37 @@ function coverageIssues(plan: ReviewPlan, budget: number): string[] {
     );
   }
   return issues;
+}
+
+/**
+ * The files in parts that produced no verdict: the part that failed, any other
+ * part of its wave that failed, and every part of the waves never started. A
+ * label with a fraction, `src/a.ts (2/3)`, is one piece of a split file.
+ */
+function unreadIssues(plan: ReviewPlan, outcomes: readonly PartOutcome[]): string[] {
+  const parts: number[] = [];
+  const labels: string[] = [];
+  for (const [index, part] of plan.parts.entries()) {
+    if (outcomes[index]?.kind === "verdict") continue;
+    parts.push(index + 1);
+    labels.push(...part.files);
+  }
+  if (parts.length === 0) return [];
+  const which =
+    parts.length === 1 ? `part ${parts[0]}` : `parts ${listNames(parts.map(String), parts.length)}`;
+  return [
+    `Not reviewed (no verdict for ${which} of ${plan.parts.length}): ${listNames(labels, NAMES_IN_ISSUE)}`,
+  ];
+}
+
+/** The policy as the model sees it: `llm` evaluators without their `ignore` globs. */
+function withoutIgnoreGlobs(policy: EvalPolicy): EvalPolicy {
+  return {
+    ...policy,
+    evaluators: policy.evaluators.map((evaluator) => {
+      if (evaluator.type !== "llm" || evaluator.ignore === undefined) return evaluator;
+      const { ignore: _ignore, ...rest } = evaluator;
+      return rest;
+    }),
+  };
 }

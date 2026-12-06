@@ -6,7 +6,9 @@
   left out and listed; the rest is read most important first (`.stratum/`, `.github/`, migrations
   and security-sensitive code, then `src/`, other code, tests, config, docs); a file larger than
   the window is split at hunk boundaries. Every part must pass, and the verdict says which files
-  were reviewed and which were left out. (Stratum issue #34)
+  were reviewed and which were left out. A part that returns no verdict, or a review whose
+  deadline passes before a part can start, fails the gate and names the files no part read; no
+  provider call starts after the review's deadline. (Stratum issue #34)
 
 ### Added
 - **`maxReviewChars` and `ignore` on the `llm` evaluator.** `maxReviewChars` is the cost ceiling:

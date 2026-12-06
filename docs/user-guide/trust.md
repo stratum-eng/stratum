@@ -88,7 +88,7 @@ receiving mail servers.
 
 | Recipient | Triggered by | What it receives |
 |-----------|--------------|------------------|
-| **An LLM provider you bring a key for** (BYOK) | An `llm` evaluator naming a `provider` the operator allowlisted in `LLM_PROVIDERS` | The change's diff (truncated to `maxDiffChars`, default 24,000) and a serialized policy context. **The hosted instance allowlists none**: `LLM_PROVIDERS` is unset, so every `llm` evaluator runs on Workers AI, inside Cloudflare |
+| **An LLM provider you bring a key for** (BYOK) | An `llm` evaluator naming a `provider` the operator allowlisted in `LLM_PROVIDERS` | The change's diff, in calls of at most `maxDiffChars` each (default 24,000), up to `maxReviewChars` across all calls (default eight times `maxDiffChars`, at most 12 calls and 1,000,000 characters), and a serialized policy context with the `ignore` globs removed. Lockfiles, generated and vendored files and anything matching the policy's `ignore` globs are not sent; only their names are, so each call knows what was left out. **The hosted instance allowlists none**: `LLM_PROVIDERS` is unset, so every `llm` evaluator runs on Workers AI, inside Cloudflare |
 | **Your webhook evaluator endpoint** | A `webhook` evaluator in `.stratum/policy.yaml` | The diff, the policy (signing secrets stripped), and `baseSha`. See [CI Integration](ci-integration.md#the-webhook-evaluator-contract) |
 | **Your outbound webhook URLs** | A project webhook subscription | Event payloads for that project |
 | **Cloudflare (your account) or Vercel** | A `deploys:` entry in the policy | The merged tree, uploaded with the project's own credentials. See [Deployments](deployments.md) |

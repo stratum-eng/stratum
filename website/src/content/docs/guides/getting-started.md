@@ -285,8 +285,8 @@ fixture or a doc that merely shows a policy file's diff is not one.
   the like), generated files (`worker-configuration.d.ts`, `*.min.js`, `*.map`,
   snapshots) and vendored or built code (`vendor/`, `node_modules/`, `dist/`),
   plus anything your `ignore` globs match; a glob with no `/` matches the file
-  name in any directory, one ending in `/` a directory, and `**` crosses
-  directories. Nothing under `.stratum/` or `.github/` is ever left out. The
+  name in any directory, one ending in `/` a directory, and a `**` path
+  segment (`docs/**`, `**/gen/`) crosses directories. Nothing under `.stratum/` or `.github/` is ever left out. The
   rest is read most important first: `.stratum/`, `.github/`, migrations and
   security-sensitive code, then `src/`, other code, tests, config and docs. A
   file larger than one call is split at hunk boundaries. The verdict's reason

@@ -106,6 +106,27 @@ describe("compileGlob", () => {
     expect(compileGlob("website/src/content/**")("website/src/content/docs/a.md")).toBe(true);
   });
 
+  it("treats ** inside a segment as *, and a trailing ** as what is inside", () => {
+    expect(compileGlob("src/a**b.ts")("src/axyb.ts")).toBe(true);
+    expect(compileGlob("src/a**b.ts")("src/a/x/b.ts")).toBe(false);
+    expect(compileGlob("gen/**")("gen/x/y.ts")).toBe(true);
+    expect(compileGlob("gen/**")("gen")).toBe(false);
+    expect(compileGlob("a/**/b.ts")("a/b.ts")).toBe(true);
+    expect(compileGlob("a/**/b.ts")("a/x/y/b.ts")).toBe(true);
+    expect(compileGlob("/top.ts")("top.ts")).toBe(true);
+    expect(compileGlob("/top.ts")("src/top.ts")).toBe(false);
+  });
+
+  it("matches a many-star glob against a long path without combinatorial work", () => {
+    // A backtracking regex takes far longer than a test run on this pair.
+    const glob = `${"*a".repeat(24)}*b`;
+    const path = "a".repeat(180);
+    const startedAt = performance.now();
+    expect(compileGlob(glob)(path)).toBe(false);
+    expect(compileGlob(`**/${"*a".repeat(24)}*b/`)(`${"x/".repeat(60)}${path}/c`)).toBe(false);
+    expect(performance.now() - startedAt).toBeLessThan(500);
+  });
+
   it("escapes regular-expression characters in a pattern", () => {
     expect(compileGlob("a+b.(x).ts")("a+b.(x).ts")).toBe(true);
     expect(compileGlob("a+b.(x).ts")("aab.(x).ts")).toBe(false);
@@ -244,6 +265,33 @@ describe("planReview", () => {
     expect(plan.partial).toEqual(["tests/core.test.ts"]);
     expect(plan.unreviewed).toEqual(["docs/guide.md"]);
     expect(plan.reviewedChars).toBeLessThanOrEqual(20_000);
+  });
+
+  it("counts the newline joining two files in a part against the budget", () => {
+    const files = [fileDiff("src/a.ts", 5), fileDiff("src/b.ts", 7), fileDiff("src/c.ts", 9)];
+    const [a, b, c] = splitDiffByFile(joinDiff(...files)).map((section) => section.chars) as [
+      number,
+      number,
+      number,
+    ];
+    const window = a + 1 + b;
+    const exact = a + 1 + b + c;
+    const short = planReview(joinDiff(...files), {
+      windowChars: window,
+      budgetChars: exact - 1,
+      maxParts: 10,
+    });
+    expect(short.parts.reduce((n, part) => n + part.text.length, 0)).toBeLessThanOrEqual(exact - 1);
+    expect(short.reviewed).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(short.unreviewed).toEqual(["src/c.ts"]);
+
+    const enough = planReview(joinDiff(...files), {
+      windowChars: window,
+      budgetChars: exact,
+      maxParts: 10,
+    });
+    expect(enough.reviewed).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]);
+    expect(enough.reviewedChars).toBe(exact);
   });
 
   it("stops at the part cap", () => {

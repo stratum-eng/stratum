@@ -95,13 +95,56 @@ export function isProtectedPath(path: string): boolean {
   return path.startsWith(".stratum/") || path.startsWith(".github/");
 }
 
+/** A `**` segment: zero or more whole path segments. */
+const GLOBSTAR = Symbol("globstar");
+/** A trailing `**` or a directory pattern's contents: one or more segments. */
+const GLOBSTAR_ONE_OR_MORE = Symbol("globstar-one-or-more");
+type GlobSegment = string | typeof GLOBSTAR | typeof GLOBSTAR_ONE_OR_MORE;
+
+/**
+ * Whether one path segment matches one pattern segment, where `*` is any run
+ * of characters and `?` any one. The classic greedy matcher with a single
+ * backtrack point: at most pattern length times segment length steps, however
+ * many stars the pattern has, so a pattern from a policy file cannot make
+ * matching take combinatorial time the way a backtracking regex can.
+ */
+function matchSegment(pattern: string, text: string): boolean {
+  let p = 0;
+  let t = 0;
+  let star = -1;
+  let mark = 0;
+  while (t < text.length) {
+    const pc = pattern[p];
+    if (pc !== undefined && pc !== "*" && (pc === "?" || pc === text[t])) {
+      p++;
+      t++;
+    } else if (pc === "*") {
+      star = p++;
+      mark = t;
+    } else if (star !== -1) {
+      p = star + 1;
+      t = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (pattern[p] === "*") p++;
+  return p === pattern.length;
+}
+
 /**
  * Compile one gitignore-style glob to a matcher for a repo-relative path.
  *
  * - A pattern with no `/` matches the file name in any directory.
  * - A pattern ending in `/` matches everything under a directory of that name,
  *   anywhere (or under that exact path, if it also contains another `/`).
- * - `**` crosses directories, `*` and `?` do not.
+ * - `*` and `?` stay inside one directory. A `**` segment crosses directories;
+ *   `**` inside a segment is an ordinary `*`, as in gitignore.
+ *
+ * Matched segment by segment rather than through a regular expression, with
+ * the work bounded by pattern size times path size: the patterns come from a
+ * repository's policy file, and a regex built from one can backtrack
+ * combinatorially on a path it does not match.
  */
 export function compileGlob(pattern: string): (path: string) => boolean {
   const dirOnly = pattern.endsWith("/");
@@ -110,33 +153,41 @@ export function compileGlob(pattern: string): (path: string) => boolean {
   if (anchored) body = body.slice(1);
   const floating = !anchored && !body.includes("/");
 
-  let source = "";
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i] as string;
-    if (ch === "*") {
-      if (body[i + 1] === "*") {
-        // `**/` matches zero or more directories; a bare `**` anything.
-        if (body[i + 2] === "/") {
-          source += "(?:.*/)?";
-          i += 2;
-        } else {
-          source += ".*";
-          i += 1;
-        }
-      } else {
-        source += "[^/]*";
-      }
-    } else if (ch === "?") {
-      source += "[^/]";
-    } else {
-      source += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-    }
+  const segments: GlobSegment[] = body
+    .split("/")
+    .map((seg) => (seg === "**" ? GLOBSTAR : seg.replace(/\*{2,}/g, "*")));
+  // `a/**` names what is inside `a`, not `a` itself.
+  if (!dirOnly && segments[segments.length - 1] === GLOBSTAR) {
+    segments[segments.length - 1] = GLOBSTAR_ONE_OR_MORE;
   }
+  if (floating) segments.unshift(GLOBSTAR);
+  if (dirOnly) segments.push(GLOBSTAR_ONE_OR_MORE);
 
-  const prefix = floating ? "(?:^|.*/)" : "^";
-  const suffix = dirOnly ? "/.*$" : "$";
-  const re = new RegExp(`${prefix}${source}${suffix}`);
-  return (path) => re.test(path);
+  return (path) => {
+    const parts = path.split("/");
+    const width = parts.length + 1;
+    // 0 unknown, 1 matches, 2 does not: each (segment, part) pair once.
+    const memo = new Uint8Array((segments.length + 1) * width);
+    const match = (si: number, pi: number): boolean => {
+      if (si === segments.length) return pi === parts.length;
+      const key = si * width + pi;
+      const known = memo[key];
+      if (known) return known === 1;
+      const seg = segments[si] as GlobSegment;
+      const rest = parts.length - pi;
+      let result: boolean;
+      if (seg === GLOBSTAR) {
+        result = match(si + 1, pi) || (rest > 0 && match(si, pi + 1));
+      } else if (seg === GLOBSTAR_ONE_OR_MORE) {
+        result = rest > 0 && (match(si + 1, pi + 1) || match(si, pi + 1));
+      } else {
+        result = rest > 0 && matchSegment(seg, parts[pi] as string) && match(si + 1, pi + 1);
+      }
+      memo[key] = result ? 1 : 2;
+      return result;
+    };
+    return match(0, 0);
+  };
 }
 
 /** True when a path matches any of the compiled globs and is not protected. */
@@ -425,14 +476,17 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
     const pieces = sectionPieces(section, window);
     let placed = 0;
     for (const [i, piece] of pieces.entries()) {
-      if (used + piece.length > budget) break;
       const pieceLabel = pieces.length > 1 ? `${label} (${i + 1}/${pieces.length})` : label;
       // First fit: a small file goes into the first part with room for it.
+      // Appending costs the newline that joins it to the part, and the budget
+      // counts that newline too, so the parts never carry more than it allows.
       const target = parts.find(
         (p) => p.len + (p.pieces.length > 0 ? 1 : 0) + piece.length <= window,
       );
+      const cost = target ? (target.pieces.length > 0 ? 1 : 0) + piece.length : piece.length;
+      if (used + cost > budget) break;
       if (target) {
-        target.len += (target.pieces.length > 0 ? 1 : 0) + piece.length;
+        target.len += cost;
         target.pieces.push(piece);
         target.files.push(pieceLabel);
       } else if (parts.length < maxParts) {
@@ -440,7 +494,7 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
       } else {
         break;
       }
-      used += piece.length;
+      used += cost;
       placed++;
     }
     if (placed === pieces.length) reviewed.push(label);
