@@ -618,7 +618,6 @@ beforeEach(async () => {
   cookies.admin = await session("usr_admin");
   cookies.writer = await session("usr_writer");
   cookies.outsider = await session("usr_outsider");
-
   harness.readAdvertisedRefs = async () => ({
     success: true,
     data: {
@@ -887,7 +886,7 @@ describe("configuring a mirror", () => {
     const html = await page.text();
     expect(html).toContain("GitHub mirror");
     expect(html).toContain(MIRROR_REPO);
-    expect(html).toContain("Up to date.");
+    expect(html).toContain('<span class="badge badge-success">Up to date</span>');
     expect(html).toContain(((await source.ref("refs/heads/main")) ?? "").slice(0, 12));
 
     // A writer sees the settings page, without the admin-only mirror card.
@@ -958,7 +957,6 @@ describe("mirroring merges", () => {
   it("pushes the default branch at the merged commit after a merge", async () => {
     await configureMirror();
     github.updates = [];
-
     const { res, sha } = await merge();
     expect(res.status).toBe(200);
     expect(((await res.json()) as { commit: string }).commit).toBe(sha);
