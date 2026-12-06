@@ -11,6 +11,7 @@ import {
   buildJudgeMessages,
   diffFiles,
   dollars,
+  explainCase,
   llmJudge,
   locateInText,
   locationAgrees,
@@ -217,6 +218,14 @@ describe("scoreCase", () => {
       passed: false,
       inputTokens: 100,
     });
+    expect(score.pairs).toHaveLength(2);
+    expect(explainCase(testCase, score)).toEqual([
+      expect.stringMatching(/^ {2}FOUND {5}\[major\] src\/a\.ts:20-24 off by one$/),
+      expect.stringMatching(/^ {12}reported src\/a\.ts:22 /),
+      expect.stringMatching(/^ {2}FOUND {5}\[minor\] docs\/b\.md:1-1 off by one$/),
+      expect.stringMatching(/^ {12}reported \?:\? the doc is wrong/),
+      expect.stringMatching(/^ {2}EXTRA {5}src\/a\.ts:1 /),
+    ]);
   });
 
   it("scores a provider error as nothing found and no verdict", async () => {
@@ -240,6 +249,7 @@ describe("summarize and pricing", () => {
     reported: 3,
     falsePositives: 1,
     matched: [0],
+    pairs: [] as Array<[number, number]>,
     findings: [],
     inputTokens: 1_000,
     outputTokens: 100,
