@@ -332,6 +332,8 @@ export const RepoPage: FC<RepoProps> = ({
                       files: new Set(files),
                     },
                     anchors: true,
+                    // Under the card's "README" <h2>, below the page's <h1> (SI-25).
+                    headingOffset: 2,
                   }),
                 }}
               />
@@ -345,20 +347,26 @@ export const RepoPage: FC<RepoProps> = ({
                 <p>No commits yet.</p>
               </div>
             ) : (
-              <table class="table commit-table">
+              <table class="table table-stack commit-table">
                 <thead>
                   <tr>
-                    <th class="commit-sha">SHA</th>
-                    <th>Message</th>
-                    <th class="commit-author">Author</th>
-                    <th class="commit-date">Date</th>
+                    <th scope="col" class="commit-sha">
+                      SHA
+                    </th>
+                    <th scope="col">Message</th>
+                    <th scope="col" class="commit-author">
+                      Author
+                    </th>
+                    <th scope="col" class="commit-date">
+                      Date
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {log.map((commit) => (
                     <tr key={commit.sha}>
                       <td class="mono commit-sha">{commit.sha.slice(0, 7)}</td>
-                      <td class="commit-message">{commit.message.split("\n")[0]}</td>
+                      <td class="commit-message cell-primary">{commit.message.split("\n")[0]}</td>
                       <td class="commit-author">{commit.author.replace(/<[^>]+>/, "").trim()}</td>
                       <td class="commit-date">
                         {Number.isFinite(commit.timestamp) && (
