@@ -13,6 +13,8 @@ CLOUDFLARE_ACCOUNT_ID=… CLOUDFLARE_API_TOKEN=… npm run eval:review
 npm run eval:review -- --case pr-497-286cba5          # one case
 npm run eval:review -- --model @cf/… --judge-model @cf/…
 npm run eval:review -- --provider anthropic --model claude-sonnet-5-5   # ANTHROPIC_API_KEY
+npm run eval:review -- --provider anthropic --model claude-haiku-5-5#low \
+  --judge-model @cf/openai/gpt-oss-120b   # Claude reviews, Workers AI judges (both credentials)
 npm run eval:review -- --provider openai --model …    # OPENAI_API_KEY, OPENAI_BASE_URL
 npm run eval:review -- --judge location               # no judge model; see below
 ```
@@ -30,7 +32,11 @@ that reviewer's budget unless a flag says otherwise: 120 seconds (the longest a 
 output budget. Held to the gate's 30 seconds and 3,000 tokens, a reasoning model mostly times out or is
 cut off mid-thought, which measures the gate's limits, not the model. `--reasoning-effort` sets how hard
 it thinks; `--model ID#EFFORT` carries both in one value, which is how the workflow's single `model`
-input sets it. `--max-output-tokens` overrides the budget.
+input sets it. `--max-output-tokens` overrides the budget. On Anthropic the effort is sent as
+`output_config.effort` (`none` as `low`), and an `@cf/` judge model is still asked on Workers AI, so a
+Claude candidate is judged by the same model as the Workers AI ones. Candidates review four cases at a time
+(`--concurrency N`; the baseline reviews one at a time), so the whole suite at up to two minutes a case
+fits the workflow's 30-minute limit.
 
 **In CI.** `.github/workflows/review-eval.yml` runs the suite on every ready pull request that
 touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, and on demand from the
@@ -89,15 +95,34 @@ part of what the baseline measures.
 | `pr-502-0b7ea0f` | Wire Stratum to its CI executor (clean negative) | 0 | |
 | `pr-328-c4b6a3b` | PR-Agent workflow, Aug 29 bake-off (fix commit 5be9781) | 5 | PR-Agent (GLM-5.3, flash), CodeRabbit |
 | `pr-328-3a1afe0` | same PR, later revision (fix commit 62b45c7) | 2 | PR-Agent |
+| `pr-554-1427607` | Email the person a change waits on to promote it, first revision | 10 | CodeRabbit (9), the stratum-review[bot] app (1) |
+| `pr-554-24e4c0b` | same PR, after the first fixes | 1 | CodeRabbit |
+| `pr-563-6fb2683` | Review every push: re-review only the new commits | 8 | CodeRabbit |
+| `pr-542-69c2e20` | Activity, issues and sync line wording | 4 | CodeRabbit |
+| `pr-542-4455c64` | same PR, a later revision | 2 | CodeRabbit |
+| `pr-520-81d3838` | Change page: real names, rendered Markdown | 4 | CodeRabbit |
+| `pr-553-80b45bf` | AGENTS.md: wait for review bots before merging | 3 | CodeRabbit |
+| `pr-543-391e9f4` | Accept pushes from shallow clones | 1 | CodeRabbit |
+| `pr-566-75373ba` | Per-repo switch for inline review comments | 1 | CodeRabbit |
+| `pr-523-28b0c4a` | Change page status labels | 1 | CodeRabbit |
+| `pr-519-bace5cd` | Read policy files natively | 1 | CodeRabbit |
 
 Each file records its source (`pr`, `sha`, `base`), so it can be rebuilt with
 `git diff <base> <sha>`.
 
+The cases from #519 to #566 (Dec 6) are every CodeRabbit finding on that day's merged pull requests
+that the author confirmed, by fixing it or by accepting it for a follow-up, at the revision it was raised
+on. Stratum Review passed all of them with no findings. Findings nobody answered (#512, #513, #515,
+#516) are left out. `base` is the merge base with main at that revision, so the diff is the one the
+reviewers saw. Every case sets `shouldPass` by the rule below: only a `major` or worse finding fails
+a change. Four earlier cases with only minor findings (#328 3a1afe0, #495 ca3d78a and d3d04f7, #500
+b3773f1) were marked to fail until Dec 6, so verdict accuracy before then is not comparable.
+
 **Adding a case.** While CodeRabbit and PR-Agent still review this repository, every finding either
 raises on a pull request becomes a case: the diff at the commit the finding was raised on, the finding
-anchored at its file and new-side lines, `shouldPass: false` when anything is `major` or worse. A
-pull request every reviewer passed cleanly is a clean negative. `tests/review-eval.test.ts` checks
-every case file's shape.
+anchored at its file and new-side lines, `shouldPass: false` when anything is `major` or worse and
+`true` otherwise. A pull request every reviewer passed cleanly is a clean negative.
+`tests/review-eval.test.ts` checks every case file's shape, and that `shouldPass` follows the rule.
 
 ## Results
 
@@ -107,6 +132,11 @@ every case file's shape.
 | 2026-12-06 | before SI-30 (main 4482827 + SI-29) | Scout / Scout | 13 (29 findings) | 0% (0%) | 0.00 | 3 of 13 | 4,829 + 42 | $0.00134 | 3.8 s |
 | 2026-12-06 | after SI-30 (PR #552) | Scout / Scout | 13 (29 findings) | 0% (0%) | 0.00 | 3 of 13 | 5,992 + 43 | $0.00165 | 4.1 s |
 | 2026-12-06 | gate budget (30 s, 3,000 tokens), main 317d1e1 | gpt-oss-120b / gpt-oss-120b | 13 (29 findings) | 3.4% (6.9%) | 0.38 | 10 of 13* | 6,062 + 2,357 | $0.00389 | 30.0 s |
+| 2026-12-06 | candidate (120 s, 16,000 tokens), PR #562 | GLM-5.3 high / gpt-oss-120b | 13 (29 findings) | 17.2% (24.1%) | 0.92 | 5 of 13 | 8,437 + 8,567 | $0.04950 | 66 s |
+| 2026-12-06 | candidate, PR #562 | DeepSeek V4.1 Flash high / gpt-oss-120b | 13 (29 findings) | 10.3% (13.8%) | 0.23 | 10 of 13* | 8,810 + 15,450 | $0.02118 | 110 s |
+| 2026-12-06 | candidate, main b7cd45e | DeepSeek V4.1 Flash low / gpt-oss-120b | 13 (29 findings) | 13.8% (17.2%) | 0.08 | 9 of 13* | 8,810 + 14,302 | $0.01981 | 108 s |
+| 2026-12-06 | candidate, main b7cd45e | Qwen 3.8 27B default (xhigh) / gpt-oss-120b | 13 (29 findings) | 0% (0%) | 0.00 | 11 of 13* | 287 + 230 | $0.00087 | 120 s |
+| 2026-12-06 | candidate, PR #562 | gpt-oss-120b high / gpt-oss-120b | 13 (29 findings) | 0% (0%) | 0.00 | 10 of 13* | 556 + 2,107 | $0.00178 | 120 s |
 
 **2026-12-05, production, observed.** Before the suite existed: what the production `llm` gate said
 when it evaluated #495 (4a734ef), #496 (4692e9f), #497 (286cba5) and #500 (b3773f1), read from the
@@ -129,6 +159,16 @@ the constraint; the model is (SI-33).
 their own budget. Six of 13 calls hit the 30-second limit or the 3,000-token cap mid-reasoning, so
 *most of its "right" verdicts are failures-closed, not reviews*: read it as "does not fit the inline
 gate", which is SI-33's premise, not as its quality.
+
+**2026-12-06, Workers AI candidates (SI-33).** Each with the candidate budget, judged by gpt-oss-120b,
+on the 13 cases before the minor-only relabel, so their verdict counts are not comparable with later
+rows and a starred count is mostly failures-closed. None comes near the launch bar of 10 of the 12
+findings CodeRabbit and PR-Agent raised on #495 to #502: GLM-5.3, the best, placed none of them and
+found 2 anywhere; its finds were on the two #328 cases. GLM-5.3 at high effort is the only one that
+answered most cases inside two minutes. DeepSeek V4.1 Flash spent its whole 16,000-token budget
+thinking on 10 or 11 of 13 cases at either effort and returned nothing for them. Qwen 3.8 27B at its
+default effort and gpt-oss-120b at high timed out on nearly every case. Qwen rejects
+`reasoning_effort: high` (it takes `low`, `medium` and its default `xhigh`).
 
 ## Next
 

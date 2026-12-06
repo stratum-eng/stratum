@@ -14,7 +14,7 @@
  * never asks for the rest.
  */
 import type { ToolDef } from "./tools";
-import { toolListing } from "./tools";
+import { STALE_TOOL_LIST_HINT, toolListing } from "./tools";
 
 /** Protocol revisions this server speaks, newest first.
  *
@@ -192,7 +192,11 @@ export async function handleMessage(
         // Method-not-found rather than an error RESULT: the tool does not
         // exist, so nothing ran. Reserving `isError` results for tools that
         // ran and failed keeps "you called something that isn't there" legible.
-        return rpcError(id, JSON_RPC.METHOD_NOT_FOUND, `Unknown tool '${params.name}'`);
+        return rpcError(
+          id,
+          JSON_RPC.METHOD_NOT_FOUND,
+          `Unknown tool '${params.name}'. ${STALE_TOOL_LIST_HINT}`,
+        );
       }
       try {
         return rpcResult(id, await tool.handler(params.arguments ?? {}));

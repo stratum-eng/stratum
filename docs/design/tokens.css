@@ -1,7 +1,7 @@
 /* ============================================================================
    Stratum design tokens — CSS custom properties
    Source of truth: docs/design/stratum.tokens.json (W3C DTCG 2025.10 format).
-   src/ui/styles.ts embeds this file verbatim at its top; keep the two in step.
+   src/ui/css/tokens.ts embeds this file verbatim; keep the two in step.
    Rules: docs/design/DESIGN.md. Never write a raw hex, px font size or
    off-scale spacing value in a stylesheet or inline style; use a token.
    ========================================================================== */

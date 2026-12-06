@@ -330,12 +330,19 @@ describe("a grant bound to a new agent", () => {
 
     const who = await callTool(tokens.access_token, "stratum_whoami");
     expect(who.error).toBeUndefined();
-    const identity = JSON.parse(toolText(who)) as Record<string, unknown>;
+    const { server, ...identity } = JSON.parse(toolText(who)) as Record<string, unknown>;
     expect(identity).toEqual({
       actingAs: "agent",
       agent: { id: agentId, name: "Claude Code" },
       owner: { id: "usr_1", username: "alice" },
     });
+    // Beside the identity, only what the server runs (SI-81), which is public.
+    expect(Object.keys(server as object).sort()).toEqual([
+      "commit",
+      "deployedAt",
+      "version",
+      "versionId",
+    ]);
     // The agent acts for the owner but is not handed their email.
     expect(toolText(who)).not.toContain("alice@test");
 

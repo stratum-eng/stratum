@@ -258,6 +258,18 @@ describe("reviewWasComplete", () => {
       reviewWasComplete([{ passed: false, reason: "Partial review, a person must review" }], [1]),
     ).toBe(false);
     expect(reviewWasComplete([], [])).toBe(false);
+    expect(
+      reviewWasComplete(
+        [
+          {
+            passed: true,
+            reason: "ok",
+            issues: ["Diff truncated for review: evaluated first 48000 of 60412 chars"],
+          },
+        ],
+        [0],
+      ),
+    ).toBe(false);
   });
 });
 

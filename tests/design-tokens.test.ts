@@ -4,7 +4,7 @@ import { CSS } from "../src/ui/styles";
 
 /**
  * docs/design/tokens.css is the design system's CSS (forge #11, #17), and
- * src/ui/styles.ts embeds it at its top. Held in step here so an edit to one
+ * src/ui/css/tokens.ts embeds it, first in the stylesheet. Held in step here so an edit to one
  * that skips the other fails CI rather than drifting.
  */
 const tokensCss = readFileSync(new URL("../docs/design/tokens.css", import.meta.url), "utf8");

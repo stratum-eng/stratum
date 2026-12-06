@@ -356,6 +356,22 @@ describe("AnthropicProvider — request shape", () => {
     expect(body.messages).toEqual([{ role: "user", content: "review this" }]);
   });
 
+  it("sends a reasoning effort as output_config.effort, with none as low, and nothing without one", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () =>
+        jsonResponse(200, { content: [{ type: "text", text: "x" }] }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new AnthropicProvider("https://api.anthropic.com/v1", "k");
+    await provider.run("m", [{ role: "user", content: "u" }], { reasoningEffort: "high" });
+    expect(lastFetchCall().body.output_config).toEqual({ effort: "high" });
+    await provider.run("m", [{ role: "user", content: "u" }], { reasoningEffort: "none" });
+    expect(lastFetchCall().body.output_config).toEqual({ effort: "low" });
+    await provider.run("m", [{ role: "user", content: "u" }]);
+    expect(lastFetchCall().body).not.toHaveProperty("output_config");
+  });
+
   it("omits `system` entirely when no system message was supplied", async () => {
     vi.stubGlobal(
       "fetch",

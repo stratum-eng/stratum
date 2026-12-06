@@ -123,7 +123,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "A4",
     blocking: true,
-    what: "inline style: use a class from src/ui/styles.ts",
+    what: "inline style: use a class from the stylesheet (src/ui/css/)",
     pattern: /\bstyle\s*=\s*(\{|["'])/,
   },
   {
@@ -174,7 +174,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "A12",
     blocking: true,
-    what: "<style> element in JSX: Hono escapes its text; use src/ui/styles.ts",
+    what: "<style> element in JSX: Hono escapes its text; use the stylesheet (src/ui/css/)",
     pattern: /<style[\s>]/,
   },
   {
@@ -294,6 +294,42 @@ export function parseUnifiedDiff(diff: string): AddedLine[] {
     }
   }
   return lines;
+}
+
+/** The text of every line `git diff -U0` removes, across all files. */
+export function parseRemovedLines(diff: string): string[] {
+  const lines: string[] = [];
+  let inHeader = false;
+  for (const raw of diff.split("\n")) {
+    if (raw.startsWith("diff --git ")) {
+      inHeader = true;
+      continue;
+    }
+    if (inHeader) {
+      if (!raw.startsWith("@@")) continue;
+      inHeader = false;
+    }
+    if (raw.startsWith("-")) lines.push(raw.slice(1));
+  }
+  return lines;
+}
+
+/**
+ * Leave out added lines that the same diff removes elsewhere, word for word:
+ * those moved, as when a stylesheet is split into modules (SI-58), and the
+ * checks are about what a change adds, not about old lines in a new place. Each
+ * removed line excuses one added copy, so a line that is moved and also
+ * duplicated still has its extra copy checked.
+ */
+export function dropMovedLines(added: AddedLine[], removed: readonly string[]): AddedLine[] {
+  const pool = new Map<string, number>();
+  for (const text of removed) pool.set(text, (pool.get(text) ?? 0) + 1);
+  return added.filter((line) => {
+    const left = pool.get(line.text) ?? 0;
+    if (left === 0) return true;
+    pool.set(line.text, left - 1);
+    return false;
+  });
 }
 
 export function formatFinding(finding: Finding): string {

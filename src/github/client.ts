@@ -27,6 +27,8 @@ const MAX_DELAY_MS = 32000;
  * timeout rather than relying on the timeout alone to cap retries.
  */
 const DEFAULT_TIMEOUT_MS = 15_000;
+/** The least GitHub asks a client to wait after a secondary rate limit. */
+const SECONDARY_RATE_LIMIT_WAIT_MS = 60_000;
 
 export interface GitHubToken {
   accessToken: string;
@@ -460,6 +462,9 @@ export class GitHubClient {
         networkError?: boolean;
         githubMessage?: string;
         errors?: GithubErrorDetail[];
+        /** GitHub's own `Retry-After`, in ms, when it sent one (a secondary
+         * rate limit or a 429). */
+        retryAfterMs?: number;
       }
   > {
     const maxRetries = requestOpts.maxRetries ?? MAX_RETRIES;
@@ -550,12 +555,16 @@ export class GitHubClient {
         if (isCircuitFailureStatus(response.status)) {
           this.recordCircuit(endpoint, false);
         }
+        const retryAfterSeconds = Number.parseInt(response.headers.get("Retry-After") ?? "", 10);
         return {
           success: false,
           error: `GitHub API error: ${response.status} - ${errorText}`,
           status: response.status,
           githubMessage,
           errors,
+          ...(Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+            ? { retryAfterMs: retryAfterSeconds * 1000 }
+            : {}),
         };
       }
 
@@ -1001,17 +1010,62 @@ export class GitHubClient {
     repo: string,
     ref: string,
     name: string,
-  ): Promise<{ success: true; oid: string | null } | { success: false; error: string }> {
+  ): Promise<
+    | { success: true; oid: string | null }
+    | {
+        success: false;
+        error: string;
+        /** GitHub could not be reached or was overloaded (network, 5xx, rate
+         * limit, open circuit): asking again later may well work. */
+        transient: boolean;
+        /** Set for a rate limit: how long GitHub asks callers to wait, which
+         * is longer than is worth waiting inside one request. */
+        retryAfterMs?: number;
+      }
+  > {
+    // One try: a caller that wants retries decides how many and how long, so
+    // the budget isn't multiplied by this client's own 5xx retries.
     const result = await this.request<{ tree?: unknown; truncated?: unknown }>(
       `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}`,
       {},
-      { timeoutMs: DEFAULT_TIMEOUT_MS },
+      { timeoutMs: DEFAULT_TIMEOUT_MS, maxRetries: 0 },
     );
-    if (!result.success) return { success: false, error: result.error };
+    if (!result.success) {
+      // 429, and a 403 GitHub labels a secondary rate limit, are "slow down",
+      // not "no access" (as in listPage). An ordinary 403 is no access.
+      const secondary =
+        result.status === 429 ||
+        (result.status === 403 && /secondary rate limit/i.test(result.githubMessage ?? ""));
+      if (result.rateLimited === true || secondary) {
+        // GitHub's own wait when it gave one: its Retry-After, or the time
+        // until the primary limit resets. Otherwise at least a minute, which
+        // is what it asks after a secondary limit.
+        const untilReset =
+          result.rateLimitResetAt !== undefined ? result.rateLimitResetAt - Date.now() : 0;
+        return {
+          success: false,
+          error: result.error,
+          transient: true,
+          retryAfterMs: Math.max(
+            result.retryAfterMs ?? 0,
+            untilReset,
+            result.retryAfterMs === undefined ? SECONDARY_RATE_LIMIT_WAIT_MS : 0,
+          ),
+        };
+      }
+      return {
+        success: false,
+        error: result.error,
+        transient: result.networkError === true || result.status === 0 || result.status >= 500,
+        // A server error that names its own wait (a 503 with Retry-After):
+        // honor it rather than asking again a second later.
+        ...(result.retryAfterMs !== undefined ? { retryAfterMs: result.retryAfterMs } : {}),
+      };
+    }
     const { tree, truncated } = result.data;
     // A truncated listing cannot say an entry is absent, and absence is an answer here.
     if (!Array.isArray(tree) || truncated === true) {
-      return { success: false, error: "GitHub returned an unreadable tree" };
+      return { success: false, error: "GitHub returned an unreadable tree", transient: false };
     }
     for (const item of tree) {
       if (typeof item !== "object" || item === null) continue;
@@ -1019,7 +1073,7 @@ export class GitHubClient {
       if (path === name) {
         return typeof sha === "string"
           ? { success: true, oid: sha }
-          : { success: false, error: "GitHub returned an unreadable tree" };
+          : { success: false, error: "GitHub returned an unreadable tree", transient: false };
       }
     }
     return { success: true, oid: null };

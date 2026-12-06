@@ -67,7 +67,12 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    `stratum/<change id>` to GitHub and opens the pull request, as a draft, with the change's
    title and description (see "Commit & PR conventions" for what they should say). The pull
    request is opened as the person promoting if they have connected GitHub under Settings, and
-   as the Stratum app otherwise; review tools may skip one opened by the app.
+   as the Stratum app otherwise; review tools may skip one opened by the app. If it answers
+   "try promoting again in …" (`PROMOTION_CHECK_UNAVAILABLE`), Stratum could not read the
+   repositories to check the change: wait as long as it says (30 seconds if it names no wait),
+   then promote again. It says nothing
+   about the change, so don't hand the change to a person for it; if it keeps happening, say
+   so to the person you are working for.
 5. **Review, CI and merge happen on that pull request**, as before. **Before merging, let the
    review bots finish on the head commit, then read what they found** (Stratum issue #70). Green
    required checks are not enough: the bots are not required checks, and a finding that lands
@@ -95,6 +100,29 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    published. Promoting again force-pushes the workspace's tip over `stratum/<change id>`, so
    first fetch that branch and base the fix on it: a commit that is on the branch but not in the
    workspace is removed from the pull request.
+7. **When the pull request conflicts with `main`, fix it in place**, not as a new change and pull
+   request (Stratum issue #56): a new one loses the review history and runs every gate again. Bring
+   the change's workspace up to date with `main`, then step 6 does the rest:
+   1. `stratum_sync_project`, then `stratum_get_sync_status` until it has finished, and note its
+      `lastSyncedCommit`. The project has to hold the `main` you merge, or the evaluation diffs
+      against the older base and `main`'s newer commits read as part of your change.
+   2. In your local checkout, start from the workspace's tip:
+      `git fetch <remote> main && git checkout -B <your branch> FETCH_HEAD` (a fetch alone leaves
+      the checkout where it was). Then check it holds everything on the pull request:
+      `git fetch origin stratum/<change id> && git merge-base --is-ancestor FETCH_HEAD HEAD`. If
+      it doesn't, merge that branch in first, as step 6 says.
+   3. Merge `main` (`git fetch origin main && git merge FETCH_HEAD`), with `FETCH_HEAD` equal to
+      that `lastSyncedCommit`; if GitHub's `main` is ahead of it, sync again first. Resolve the
+      conflicts and run the checks you would for any commit.
+   4. Push to the workspace (`git push <remote> HEAD:main`). The merge commit extends its tip, so no
+      force-push is needed, and the pull request's review threads stay on their commits.
+   5. `stratum_evaluate_change`; once it is `accepted`, `stratum_promote_change`. The same pull
+      request gets the new revision. Its AI review reads the whole change again: after a merge
+      from the project it can't review only the new commits.
+
+   Prefer the merge to a rebase. The pull request is squash-merged, so the merge commit never
+   reaches `main`, and a rebase would need a force-push to the workspace that step 2 warns
+   against.
 
 The connection must act as a person (`stratum_whoami` reports `actingAs: "user"`) for steps 1
 and 4, and to re-evaluate in step 3; an agent-bound connection is refused there.
@@ -110,7 +138,7 @@ for these and only these:
 
 **Issues and their labels** go through the MCP tools too. `stratum_create_issue` takes `labels`
 (a list); on `stratum_update_issue`, `labels` replaces the whole set while `add_labels` and
-`remove_labels` change only the names they give (exact match), never both at once; and
+`remove_labels` change only the names they give, in one atomic write, never both at once; and
 `stratum_list_issues` filters by one `label`. `stratum_get_issue`, `stratum_comment_issue` and
 `stratum_list_issue_comments` read one issue and its discussion. Setting labels needs a user
 credential with write access; agent tokens are refused.

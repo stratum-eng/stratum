@@ -6,7 +6,7 @@
 // headers, which is exactly what they had while the docs site used Starlight's
 // default. The app splices NAV_CSS into its stylesheet; this script writes the
 // same rules, plus the token values they reference (read out of the app's
-// src/ui/styles.ts), into src/styles/header.css for Starlight to load.
+// src/ui/css/tokens.ts), into src/styles/header.css for Starlight to load.
 // src/components/Header.astro renders the app's markup against them.
 //
 //   node scripts/mirror-header.mjs           # write the mirror
@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 
 const WEBSITE = new URL("../", import.meta.url);
 const NAV_SRC = new URL("../../src/ui/nav-css.ts", import.meta.url);
-const TOKEN_SRC = new URL("../../src/ui/styles.ts", import.meta.url);
+const TOKEN_SRC = new URL("../../src/ui/css/tokens.ts", import.meta.url);
 export const OUT = fileURLToPath(new URL("src/styles/header.css", WEBSITE));
 
 const REPO = new URL("../../", import.meta.url);

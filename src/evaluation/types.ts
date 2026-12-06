@@ -10,6 +10,12 @@ export interface EvalResult {
   reason: string;
   issues?: string[];
   /**
+   * False when the policy turned inline review comments off
+   * (`review.inlineComments: false`, SI-62). Set by `runEvaluation` on the
+   * `llm` run, stored with it, and read by the GitHub report. Absent means on.
+   */
+  inlineReview?: false;
+  /**
    * Resource usage the evaluator incurred, recorded for cost tracking.
    *
    * Structurally a subset of `CostSample` (src/storage/costs.ts) rather than an

@@ -27,6 +27,7 @@ import { orgIpAllowlistMiddleware } from "../middleware/org-ip-allowlist";
 import { orgSecondFactorMiddleware } from "../middleware/org-second-factor";
 import { changesRouter } from "../routes/changes";
 import { changeChecksRouter } from "../routes/checks";
+import { healthRouter } from "../routes/health";
 import { issuesRouter } from "../routes/issues";
 import { orgsRouter } from "../routes/orgs";
 import { projectsRouter } from "../routes/projects";
@@ -80,6 +81,9 @@ api.route("/api/projects", issuesRouter);
 api.route("/api/projects", projectsRouter);
 api.route("/api/workspaces", workspacesRouter);
 api.route("/api/users", usersRouter);
+// Public and account-free; `stratum_whoami` reads what the server runs from
+// `/api/health/simple` (SI-81).
+api.route("/api/health", healthRouter);
 api.route("/api", changesRouter);
 // The list and re-run routes only. The runner's callback (`/api/checks/:id`)
 // authenticates by signature, not by a caller's credential, and has no tool —

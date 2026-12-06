@@ -15,7 +15,9 @@ import {
   UI_PATHSPECS,
   checkAddedLines,
   checkNewPages,
+  dropMovedLines,
   formatFinding,
+  parseRemovedLines,
   parseUnifiedDiff,
 } from "./ui-review.ts";
 
@@ -45,7 +47,9 @@ if (uiFiles.length === 0) {
   process.exit(0);
 }
 
-const added = parseUnifiedDiff(git("diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", range, "--", ...UI_PATHSPECS));
+const uiDiff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", range, "--", ...UI_PATHSPECS);
+// Lines moved within the UI files (a split, a reorder) are not new: check only what is added.
+const added = dropMovedLines(parseUnifiedDiff(uiDiff), parseRemovedLines(uiDiff));
 const newFiles = git("diff", "--name-only", "--diff-filter=A", range).split("\n").filter(Boolean);
 let sweepSource: string | null = null;
 try {

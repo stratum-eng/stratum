@@ -68,11 +68,25 @@ curl -X PATCH https://app.usestratum.dev/api/projects/@acme/billing/issues/42 \
 | `title`, `body` | Same caps as on create. |
 | `status` | `open` or `closed`. |
 | `labels` | Replaces the whole set. Max 20 per issue, 50 characters each. |
+| `addLabels`, `removeLabels` | Change only the labels named and keep the rest. Not together with `labels`. |
 | `assignee` | A user id. Pass `null` to unassign. |
 | `linkedChangeId` | Pass `null` to unlink. |
 
 `labels` is a **replace**, not a merge: send the full list you want the issue to
-end up with. `POST .../issues/{number}/close` exists for the UI button and is a
+end up with. To add or remove a few labels without knowing the rest, send
+`addLabels` and `removeLabels` instead:
+
+```bash
+curl -X PATCH https://app.usestratum.dev/api/projects/@acme/billing/issues/42 \
+  -H "Authorization: Bearer stratum_user_xxxxx" \
+  -H "Content-Type: application/json" \
+  -d '{"addLabels": ["p1"], "removeLabels": ["needs-repro"]}'
+```
+
+Both apply in one atomic write (removals first), so two people editing different
+labels on the same issue at once don't overwrite each other. A name the issue
+doesn't have is ignored. If the result would exceed 20 labels, the request is
+refused with `400` and nothing changes. `POST .../issues/{number}/close` exists for the UI button and is a
 **toggle** — on an already-closed issue it reopens it, and it answers with a
 `302` redirect. Scripts should prefer the idempotent `PATCH {"status": "closed"}`.
 

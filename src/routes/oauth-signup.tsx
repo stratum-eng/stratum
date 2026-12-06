@@ -449,7 +449,7 @@ const COMPLETE_SIGNUP_SCRIPT = `
 		return '';
 	}
 
-	// Classes live in src/ui/styles.ts (.auth-shell-username-status, .is-*).
+	// Classes live in src/ui/css/auth.ts (.auth-shell-username-status, .is-*).
 	function setStatus(kind, message) {
 		status.className = 'auth-shell-username-status' + (kind ? ' is-' + kind : '');
 		status.textContent = '';

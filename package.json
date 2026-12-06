@@ -17,6 +17,7 @@
     "deploy": "wrangler deploy",
     "deploy:production": "wrangler deploy --env=production",
     "deploy:staging": "wrangler deploy --env=staging",
+    "is-live": "node scripts/is-live.mjs",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",

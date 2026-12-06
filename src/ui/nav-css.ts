@@ -2,11 +2,11 @@
  * The site header, shared verbatim between the app and the docs site.
  *
  * app.usestratum.dev renders it from `src/ui/layout.tsx` with this stylesheet
- * spliced into `src/ui/styles.ts`; docs.usestratum.dev renders the same markup
+ * spliced into the app stylesheet (`src/ui/css/layout.ts`); docs.usestratum.dev renders the same markup
  * from `website/src/components/Header.astro` against a generated copy of this
  * file. `website/scripts/mirror-header.mjs` writes that copy into
  * `website/src/styles/header.css` (along with the design tokens the rules below
- * reference, read out of `styles.ts`), and `npm run check:header` in `website/`
+ * reference, read out of `src/ui/css/tokens.ts`), and `npm run check:header` in `website/`
  * fails the build if it has drifted.
  *
  * So: edit the header here. Never edit `website/src/styles/header.css` — the

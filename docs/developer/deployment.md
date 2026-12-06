@@ -189,6 +189,30 @@ jobs:
           command: d1 migrations apply stratum --remote
 ```
 
+### Is my commit live?
+
+A merged pull request's own `CI - Main Branch` run may show its deploy as
+skipped: the deploy guard (`scripts/deploy-guard.mjs`) deploys only `main`'s
+head, so when a newer merge is queued behind it, that run deploys both. Ask the
+deployment instead:
+
+```bash
+npm run is-live -- <commit>              # staging and production
+npm run is-live -- <commit> production   # just one
+```
+
+It reads the commit each deployment was built from (`deployed.commit` in
+`GET /api/health/simple`) and checks that yours is that commit or behind it.
+It prints `yes`, `no` or `unknown` per environment and exits 0, 1 or 2. Set
+`STRATUM_PRODUCTION_URL` or `STRATUM_STAGING_URL` to ask another instance.
+
+`wrangler deploy` stamps the commit into the bundle through the custom build in
+`wrangler.toml` (`scripts/write-build-commit.mjs`), from `STRATUM_BUILD_COMMIT`
+or else `GITHUB_SHA`. A self-hosted deploy from outside GitHub Actions sets
+`STRATUM_BUILD_COMMIT=$(git rev-parse HEAD)` to get the same; without it the
+deployment reports `commit: null`. `stratum_whoami` returns the same block as
+`server`.
+
 ## Pre-Deployment Checklist
 
 ### Code Quality

@@ -326,13 +326,24 @@ export interface Price {
  * budgets charge (src/billing/review-budget.ts, Workers AI list prices), so
  * the suite's dollars per review and the change page's agree (SI-38). A model
  * missing there is reported with no dollar figure rather than a guess.
+ *
+ * Plus Anthropic's list prices for the Claude candidates (SI-33), which only
+ * the suite needs: Stratum never pays for Claude itself, and a project's own
+ * key (BYOK) is not metered, so they stay out of the budget table, whose
+ * fallback is pinned to its dearest entry. Anthropic's prices, Dec 6 (Haiku
+ * 5.5's are for prompts up to 100,000 tokens, which every case is).
  */
-export const MODEL_PRICES: Record<string, Price> = Object.fromEntries(
-  Object.entries(DEFAULT_MODEL_PRICES).map(([model, price]) => [
-    model,
-    { input: price.inputPerMTok, output: price.outputPerMTok },
-  ]),
-);
+export const MODEL_PRICES: Record<string, Price> = {
+  ...Object.fromEntries(
+    Object.entries(DEFAULT_MODEL_PRICES).map(([model, price]) => [
+      model,
+      { input: price.inputPerMTok, output: price.outputPerMTok },
+    ]),
+  ),
+  "claude-opus-5-5": { input: 4, output: 20 },
+  "claude-sonnet-5-5": { input: 2, output: 10 },
+  "claude-haiku-5-5": { input: 0.1, output: 0.5 },
+};
 
 export function dollars(meter: Pick<Meter, "inputTokens" | "outputTokens">, price: Price): number {
   return (meter.inputTokens * price.input + meter.outputTokens * price.output) / 1_000_000;
@@ -521,17 +532,36 @@ export function validateCase(value: unknown): string[] {
       problems.push(`expected[${i}].summary is missing`);
     }
   });
-  if (
-    c.shouldPass === true &&
-    expected.some(
-      (e) =>
-        e !== null &&
-        typeof e === "object" &&
-        ((e as Partial<ExpectedFinding>).severity === "blocker" ||
-          (e as Partial<ExpectedFinding>).severity === "major"),
-    )
-  ) {
+  // Only a blocker or major finding fails a change, so shouldPass follows from the findings.
+  // A case with no findings checks the verdict alone (the canary's unsound change).
+  const findings = expected.filter(
+    (e): e is Partial<ExpectedFinding> => e !== null && typeof e === "object",
+  );
+  const blocking = findings.some((e) => e.severity === "blocker" || e.severity === "major");
+  if (c.shouldPass === true && blocking) {
     problems.push("a case that should pass expects a blocker or major finding");
   }
+  if (c.shouldPass === false && findings.length > 0 && !blocking) {
+    problems.push("a case that should fail expects no blocker or major finding");
+  }
   return problems;
+}
+
+/** Run `work` on every item, at most `limit` at a time; results keep the items' order. */
+export async function mapPool<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await work(items[i] as T);
+    }
+  };
+  const n = Math.max(1, Math.min(Math.floor(limit) || 1, items.length));
+  await Promise.all(Array.from({ length: n }, worker));
+  return results;
 }

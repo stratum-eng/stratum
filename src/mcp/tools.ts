@@ -37,6 +37,17 @@ import type { StratumClient } from "./client";
 import { InvalidArgumentError, parseProjectRef } from "./client";
 import { type SchemaArgs, type ToolSchema, toJsonSchema, validate } from "./schema";
 
+/**
+ * Appended to argument errors and unknown-tool errors (SI-80). An MCP client
+ * reads the tool list once, when it connects, and this server can't tell it the
+ * list changed (`listChanged: false`: the endpoint is stateless, with no stream
+ * to send the notification on). So a session that connected before a deploy
+ * sends arguments shaped by the old list, or misses a new tool, and reads the
+ * refusal as "Stratum can't do this". The hint names the likelier cause.
+ */
+export const STALE_TOOL_LIST_HINT =
+  "If your tool list doesn't show this tool or argument as the server expects it, the list may be older than the server's last deploy: reconnect the Stratum MCP server (or start a new session) and check the tool list again before deciding it can't be done.";
+
 export interface ToolResult {
   content: Array<{ type: "text"; text: string }>;
   isError?: boolean;
@@ -83,7 +94,7 @@ function tool<const S extends ToolSchema>(
           content: [
             {
               type: "text",
-              text: `Invalid arguments for ${name}:\n  - ${parsed.errors.join("\n  - ")}`,
+              text: `Invalid arguments for ${name}:\n  - ${parsed.errors.join("\n  - ")}\n\n${STALE_TOOL_LIST_HINT}`,
             },
           ],
           isError: true,
@@ -165,6 +176,20 @@ function repoNameFromUrl(url: string): string {
   return name;
 }
 
+const WHOAMI_DESCRIPTION =
+  'Identify who this connection acts as. `actingAs: "user"` means work is recorded as the signed-in user, with no agent provenance. `actingAs: "agent"` means the user bound this connection to an agent when they authorized it: work is recorded as that agent (returned with its id and name) acting for its owner. With a bare agent token this returns a 401; agents holding their own token already know who they are. `server` says what the server is running: `version` (the release), `commit` (the commit it was built from, null if unknown), `versionId` and `deployedAt` (the Worker Version and when it was uploaded). To check whether a commit is live, compare it with `server.commit`.';
+
+/**
+ * What `stratum_whoami`'s description says about the tool list it belongs to.
+ * The description is fixed when a client fetches the list and the result is
+ * computed on every call, so a commit here that differs from `server.commit` in
+ * the result is a tool list older than the server (Stratum issue #80).
+ */
+export function toolListStamp(commit: string | null): string {
+  if (commit === null) return "";
+  return ` This tool list came from Stratum commit ${commit.slice(0, 12)}: if \`server.commit\` in the result is a different commit, your tool list is older than the server, so reconnect the Stratum MCP server to see new tools and arguments.`;
+}
+
 /**
  * The full Stratum surface an agent needs to propose governed changes: read a
  * project, fork a workspace, commit, open an eval-gated change, and follow it
@@ -174,14 +199,22 @@ function repoNameFromUrl(url: string): string {
  * refuses an agent token, and the descriptions say so rather than letting a
  * model discover it by retrying.
  */
-export function buildTools(client: StratumClient): ToolDef[] {
+export function buildTools(
+  client: StratumClient,
+  build: { commit: string | null } = { commit: null },
+): ToolDef[] {
   return [
-    tool(
-      "stratum_whoami",
-      'Identify who this connection acts as. `actingAs: "user"` means work is recorded as the signed-in user, with no agent provenance. `actingAs: "agent"` means the user bound this connection to an agent when they authorized it: work is recorded as that agent (returned with its id and name) acting for its owner. With a bare agent token this returns a 401; agents holding their own token already know who they are.',
-      {},
-      () => client.me(),
-    ),
+    tool("stratum_whoami", `${WHOAMI_DESCRIPTION}${toolListStamp(build.commit)}`, {}, async () => {
+      const [me, server] = await Promise.all([
+        client.me(),
+        // Identity is the point of this tool: a failed read of what the
+        // server runs must not turn it into an error.
+        client
+          .deployedBuild()
+          .catch(() => null),
+      ]);
+      return server === null ? me : { ...me, server };
+    }),
     tool(
       "stratum_get_usage",
       "Read this account's metered usage against its plan limits for the current billing period: per-meter consumption (LLM tokens, sandbox time, deploys), the limit on each, the rate ceilings, the period, and when it resets. A limit of -1 means unlimited, 0 means the plan forbids that meter outright; when a limit is unlimited there is no percentage to compute. Figures cover platform-billed usage only — spend on a project's own provider key (BYOK) is billed by that provider and is never counted against these allowances. `usedSource` says where each `used` figure comes from: \"meter\" is the live counter a limit is actually compared against, covering work in any namespace; \"ledger\" means those counters were unavailable and the figures are the usage recorded against this account alone, which excludes work recorded against an organization. `organizations` lists, for each organization this account belongs to, the platform-billed usage recorded against that organization this period (work in an org's namespace is recorded there); it is informational and no limit is checked against it. An agent token reports its OWNER's allowance, because that is the account its evaluations are charged to. Read-only, and the only billing tool there is: nothing here can raise a limit, buy capacity, add a payment method or set a provider key, for the same reason agent tokens cannot submit review verdicts — a spend limit an agent can lift is not a limit. Do not look for one; hand the account owner https://docs.usestratum.dev and let a human do it in a browser.",
@@ -511,7 +544,7 @@ export function buildTools(client: StratumClient): ToolDef[] {
     ),
     tool(
       "stratum_promote_change",
-      "Promote an accepted change to a pull request on the project's linked GitHub repository: pushes the change's branch and opens the PR against the project's default branch (as a draft unless `draft` is false), reusing the PR if one is already open for it. The change must be accepted first, and the project must be imported from GitHub. Needs write access to the project. Agent tokens may promote: the change has already passed its gates, and merging the PR is still decided on GitHub. The exception is a change whose `.github/` differs from the project's, or that edits the project's merge-protection config: it is refused here with PROMOTION_NEEDS_PERSON for an agent token, a read-write scoped API token and an mcp:write OAuth connection (whether it acts as an agent or as a user; without write scope the answer is TOKEN_SCOPE_INSUFFICIENT first), and a person has to promote it signed in on the change page. Only the legacy account-wide user key is not refused. One case has a remedy of your own: when the refusal says `.github/` differs and the change itself does not edit `.github/`, the workspace is behind the project, so bring it up to date and re-evaluate. Nothing you can do lifts the refusal for a change to the merge-protection config. Only a draft can be opened this way: `draft: false` is refused with PROMOTION_NEEDS_PERSON for an agent token, a scoped API token and every OAuth connection, and a person marks the pull request ready on the change page. Promoting again onto a pull request that is already ready (after a review asked for changes) first returns it to draft, so a person marks it ready again. Needs a write grant (mcp:write).",
+      "Promote an accepted change to a pull request on the project's linked GitHub repository: pushes the change's branch and opens the PR against the project's default branch (as a draft unless `draft` is false), reusing the PR if one is already open for it. The change must be accepted first, and the project must be imported from GitHub. Needs write access to the project. Agent tokens may promote: the change has already passed its gates, and merging the PR is still decided on GitHub. The exception is a change whose `.github/` differs from the project's, or that edits the project's merge-protection config: it is refused here with PROMOTION_NEEDS_PERSON for an agent token, a read-write scoped API token and an mcp:write OAuth connection (whether it acts as an agent or as a user; without write scope the answer is TOKEN_SCOPE_INSUFFICIENT first), and a person has to promote it signed in on the change page. Only the legacy account-wide user key is not refused. One case has a remedy of your own: when the refusal says `.github/` differs and the change itself does not edit `.github/`, the workspace is behind the project, so bring it up to date and re-evaluate. Nothing you can do lifts the refusal for a change to the merge-protection config. If the answer says to try promoting again in some time, the check itself could not read the repositories right now (PROMOTION_CHECK_UNAVAILABLE): wait that long and call this again; it says nothing about the change yet, so a later try can still be refused. Only a draft can be opened this way: `draft: false` is refused with PROMOTION_NEEDS_PERSON for an agent token, a scoped API token and every OAuth connection, and a person marks the pull request ready on the change page. Promoting again onto a pull request that is already ready (after a review asked for changes) first returns it to draft, so a person marks it ready again. Needs a write grant (mcp:write).",
       {
         change_id: changeIdArg,
         title: {
@@ -632,7 +665,7 @@ export function buildTools(client: StratumClient): ToolDef[] {
     ),
     tool(
       "stratum_update_issue",
-      "Update an issue by its number: status, title, body, or labels. `body` replaces the whole body. Labels are free-form strings (at most 20 per issue, 50 characters each): `labels` replaces the whole set (an empty list clears it), while `add_labels` and `remove_labels` change only the labels they name and keep the rest; pass either `labels` or the add/remove pair, not both. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Update an issue by its number: status, title, body, or labels. `body` replaces the whole body. Labels are free-form strings (at most 20 per issue, 50 characters each): `labels` replaces the whole set (an empty list clears it), while `add_labels` and `remove_labels` change only the labels they name and keep the rest, in one atomic write; pass either `labels` or the add/remove pair, not both. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {
         project: projectArg,
         number: issueNumberArg,
@@ -668,23 +701,15 @@ export function buildTools(client: StratumClient): ToolDef[] {
             "pass either 'labels' (the whole set) or 'add_labels'/'remove_labels', not both",
           );
         }
-        let labels = a.labels;
-        if (incremental) {
-          // Read-modify-write: the API stores the full set, so the current
-          // labels are read first. Two writers racing on one issue's labels can
-          // lose an edit; the issue's labels are small and rarely contended.
-          const current = await client.getIssue(ref, a.number);
-          // Exact strings, as stored: removing " foo " does not remove "foo".
-          const remove = new Set(a.remove_labels ?? []);
-          labels = [...new Set([...(current.issue.labels ?? []), ...(a.add_labels ?? [])])].filter(
-            (label) => !remove.has(label),
-          );
-        }
+        // add/remove go to the API as they are, which applies them in one atomic
+        // write (SI-77), so two writers on one issue's labels can't lose an edit.
         return client.updateIssue(ref, a.number, {
           ...(a.status !== undefined ? { status: a.status } : {}),
           ...(a.title !== undefined ? { title: a.title } : {}),
           ...(a.body !== undefined ? { body: a.body } : {}),
-          ...(labels !== undefined ? { labels } : {}),
+          ...(a.labels !== undefined ? { labels: a.labels } : {}),
+          ...(a.add_labels !== undefined ? { addLabels: a.add_labels } : {}),
+          ...(a.remove_labels !== undefined ? { removeLabels: a.remove_labels } : {}),
         });
       },
     ),

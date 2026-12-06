@@ -171,6 +171,9 @@ paths:
       operationId: healthSimple
       tags: [health]
       summary: Simple liveness check
+      description: >
+        Answers without touching any dependency, and says which release and
+        commit the deployment runs (`deployed`).
       security: []
       responses:
         "200":
@@ -183,6 +186,7 @@ paths:
                   status: { type: string, example: ok }
                   service: { type: string, example: stratum }
                   timestamp: { type: string, format: date-time }
+                  deployed: { $ref: "#/components/schemas/DeployedBuild" }
 
   /api/projects:
     post:
@@ -2427,8 +2431,24 @@ paths:
                   maxItems: 20
                   items: { type: string, maxLength: 50 }
                   description: |
-                    Replaces the issue's full label set (add/remove by sending the
-                    desired set); [] clears all labels. Omit to leave labels unchanged.
+                    Replaces the issue's full label set; [] clears all labels. Omit to
+                    leave labels unchanged. Not together with addLabels/removeLabels.
+                addLabels:
+                  type: array
+                  maxItems: 20
+                  items: { type: string, maxLength: 50 }
+                  description: |
+                    Labels to add, keeping the rest. Applied with removeLabels in one
+                    atomic write, so concurrent edits to different labels don't
+                    overwrite each other. Refused with 400 if the result would exceed 20.
+                removeLabels:
+                  type: array
+                  maxItems: 20
+                  items: { type: string, maxLength: 50 }
+                  description: |
+                    Labels to remove, keeping the rest. Names are trimmed and matched
+                    exactly (case-sensitive); a name the issue lacks is ignored.
+                    Removals apply before additions.
       responses:
         "200":
           description: Updated issue
@@ -2438,6 +2458,13 @@ paths:
                 type: object
                 properties:
                   issue: { $ref: "#/components/schemas/Issue" }
+                  labelsNotAdded:
+                    type: array
+                    items: { type: string }
+                    description: |
+                      Present only when another writer filled the issue to 20 labels
+                      between this request's cap check and its write: these adds were
+                      left out, and the rest of the edit stands.
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -3630,6 +3657,27 @@ paths:
                           branch: { type: string }
                           pullRequestNumber: { type: integer }
                           pullRequestUrl: { type: string }
+
+        "503":
+          description: |
+            `PROMOTION_CHECK_UNAVAILABLE` — a delegated credential's promotion
+            could not be checked: the `.github/` comparison with the project or
+            with GitHub could not be read (after retrying, or at once for a
+            GitHub rate limit). Not an answer about the change. Nothing was
+            pushed; promote again after `Retry-After` seconds.
+          headers:
+            Retry-After:
+              schema: { type: integer }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    properties:
+                      retryAfterSeconds:
+                        type: integer
+                        description: The same wait as `Retry-After`.
 
   /api/changes/{id}/github-pr/ready:
     parameters:
@@ -8840,14 +8888,42 @@ components:
           example: 12ms
         message: { type: string }
 
+    DeployedBuild:
+      type: object
+      description: >
+        What this deployment is running. Compare `commit` with a commit of
+        your own to tell whether it is live (`npm run is-live` does this).
+      required: [version, commit, versionId, deployedAt]
+      properties:
+        version:
+          type: string
+          example: 0.6.0
+          description: The release.
+        commit:
+          type: string
+          nullable: true
+          description: >
+            The commit the Worker was built from. Null when the build did not
+            know it: a local `wrangler dev`, or a deploy that set neither
+            `STRATUM_BUILD_COMMIT` nor `GITHUB_SHA`.
+        versionId:
+          type: string
+          nullable: true
+          description: The Cloudflare Worker Version, or null where the version metadata binding is not configured.
+        deployedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When that Worker Version was uploaded, or null where the binding is not configured.
     HealthCheckResponse:
       type: object
-      required: [status, timestamp, checks]
+      required: [status, timestamp, deployed, checks]
       properties:
         status:
           type: string
           enum: [healthy, degraded, unhealthy]
         timestamp: { type: string, format: date-time }
+        deployed: { $ref: "#/components/schemas/DeployedBuild" }
         checks:
           type: object
           required: [database, kv, queue, artifacts]

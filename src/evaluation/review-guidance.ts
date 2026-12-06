@@ -68,6 +68,12 @@ export interface ReviewGuidance {
   /** `review.checks`, validated (SI-61). Each is answered pass or fail on every review. */
   checks?: ReviewCheck[];
   /**
+   * `review.inlineComments: false` turns off the inline GitHub review of the
+   * findings (SI-62); only `false` is kept, since on is the default. Not
+   * guidance to the model: `renderReviewGuidance` never shows it.
+   */
+  inlineComments?: false;
+  /**
    * What was dropped or shortened, in words the change's author can act on.
    * Shown with the review's findings, because guidance the maintainers wrote
    * and the reviewer never saw should not disappear silently.
@@ -90,8 +96,8 @@ function chars(n: number): string {
 /**
  * Validate a policy file's `review:` block.
  *
- * A whitelist: `instructions` and `pathInstructions` are the only keys read,
- * and each value is rebuilt. Returns undefined when there is nothing usable
+ * A whitelist: `instructions`, `pathInstructions`, `checks` and `inlineComments`
+ * are the only keys read, and each value is rebuilt. Returns undefined when there is nothing usable
  * and nothing to say about it.
  */
 export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidance | undefined {
@@ -105,7 +111,12 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
   const out: ReviewGuidance = {};
 
   for (const key of Object.keys(source)) {
-    if (key !== "instructions" && key !== "pathInstructions" && key !== "checks") {
+    if (
+      key !== "instructions" &&
+      key !== "pathInstructions" &&
+      key !== "checks" &&
+      key !== "inlineComments"
+    ) {
       logger.warn("Ignoring unknown policy field", { field: `review.${key}` });
       notes.push(`Policy field 'review.${key}' is not recognised, so it was ignored.`);
     }
@@ -176,6 +187,15 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
   } else if (source.checks !== undefined) {
     logger.warn("Ignoring policy 'review.checks' that is not a list");
     notes.push("'review.checks' is not a list, so no check ran.");
+  }
+
+  if (source.inlineComments === false) {
+    out.inlineComments = false;
+  } else if (source.inlineComments !== undefined && source.inlineComments !== true) {
+    // Left on rather than read as off: a typo should not silently turn a
+    // feature off, and the note says the setting was not understood.
+    logger.warn("Ignoring policy 'review.inlineComments' that is not true or false");
+    notes.push("'review.inlineComments' is not true or false, so inline comments stay on.");
   }
 
   if (notes.length > 0) out.notes = notes;
