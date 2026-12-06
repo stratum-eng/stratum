@@ -2285,7 +2285,7 @@ paths:
       operationId: createIssue
       tags: [issues]
       summary: Open an issue
-      description: Anyone who can read the project can open issues. Also accepts form bodies (which redirect on success).
+      description: Anyone who can read the project can open issues. Setting `labels` at the same time needs a user identity with write access (403 otherwise, and nothing is created). Also accepts form bodies (which redirect on success).
       requestBody:
         required: true
         content:
@@ -2299,6 +2299,11 @@ paths:
                 linkedChangeId:
                   type: string
                   description: Must reference a change in this project
+                labels:
+                  type: array
+                  maxItems: 20
+                  items: { type: string, maxLength: 50 }
+                  description: Labels to set; needs a user identity with write access
       responses:
         "201":
           description: Issue created
@@ -2312,6 +2317,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":

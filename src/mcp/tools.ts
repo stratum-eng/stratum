@@ -582,14 +582,24 @@ export function buildTools(client: StratumClient): ToolDef[] {
     // ── Issues ────────────────────────────────────────────────────────────
     tool(
       "stratum_create_issue",
-      "Open an issue on a Stratum project. Linking a change id auto-closes the issue when that change merges.",
+      "Open an issue on a Stratum project. Linking a change id auto-closes the issue when that change merges. Read access is enough to open one, and agent tokens may. `labels` (free-form, at most 20, 50 characters each) is labelling, so it needs a user credential with write access: anyone else passing it is refused and nothing is created. Needs a write grant (mcp:write).",
       {
         project: projectArg,
         title: { type: "string", description: "Issue title" },
         body: { type: "string", description: "Issue body", optional: true },
         linked_change_id: { type: "string", description: "Change id to link", optional: true },
+        labels: {
+          type: "stringList",
+          description: "Labels to set on the new issue",
+          optional: true,
+        },
       },
-      (a) => client.createIssue(parseProjectRef(a.project), a.title, a.body, a.linked_change_id),
+      (a) =>
+        client.createIssue(parseProjectRef(a.project), a.title, {
+          ...(a.body !== undefined ? { body: a.body } : {}),
+          ...(a.linked_change_id !== undefined ? { linkedChangeId: a.linked_change_id } : {}),
+          ...(a.labels !== undefined ? { labels: a.labels } : {}),
+        }),
     ),
     tool(
       "stratum_list_issues",

@@ -997,12 +997,16 @@ Read access is enough to open an issue. Also accepts form-encoded bodies,
 which redirect on success instead of returning JSON.
 
 ```json
-{ "title": "…", "body": "…", "linkedChangeId": "chg_123" }
+{ "title": "…", "body": "…", "linkedChangeId": "chg_123", "labels": ["bug"] }
 ```
 
 `title` max 200 chars, `body` max 20,000. `linkedChangeId` must reference a
-change in the same project. `409 TARGET_DELETING` if the project is being
-deleted.
+change in the same project. `labels` (JSON bodies only; max 20, 50 chars each)
+is labelling, so it needs what `PATCH` needs: a user identity with **write**
+access. Anyone else passing a non-empty `labels` gets `403` and no issue is
+created; without it, read access is still enough. The reply's `issue` carries
+`labels`, empty when none were set. `409 TARGET_DELETING` if the project is
+being deleted.
 
 ### List Issues
 `GET /api/projects/{namespace}/{slug}/issues`
