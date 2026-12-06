@@ -887,7 +887,7 @@ describe("configuring a mirror", () => {
     const html = await page.text();
     expect(html).toContain("GitHub mirror");
     expect(html).toContain(MIRROR_REPO);
-    expect(html).toContain("Up to date.");
+    expect(html).toContain('<span class="badge badge-success">Up to date</span>');
     expect(html).toContain(((await source.ref("refs/heads/main")) ?? "").slice(0, 12));
 
     // A writer sees the settings page, without the admin-only mirror card.

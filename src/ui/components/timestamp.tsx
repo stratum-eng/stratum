@@ -19,3 +19,11 @@ export const Timestamp: FC<{ iso: string; class?: string; now?: Date }> = ({
     {formatRelative(iso, now)}
   </time>
 );
+
+/**
+ * A moment to the minute ("Dec 5, 2026, 18:54 UTC"), for a time that is still
+ * ahead: the relative format only counts backwards.
+ */
+export const AbsoluteTime: FC<{ iso: string }> = ({ iso }) => (
+  <time datetime={iso}>{formatAbsoluteUtc(iso)}</time>
+);

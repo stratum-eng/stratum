@@ -61,7 +61,7 @@ export const ProjectHeader: FC<ProjectHeaderProps> = ({ project, active, canWrit
           <a class="project-crumb-name" href={base} data-ph="project-crumb">
             {project.slug}
           </a>
-          {project.visibility === "public" && <span class="badge badge-public">public</span>}
+          {project.visibility === "public" && <span class="badge badge-public">Public</span>}
         </div>
         {children ? <div class="header-actions">{children}</div> : null}
       </div>

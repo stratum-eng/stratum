@@ -318,6 +318,27 @@ with a filter field when there are more than 10 options.
 active tab, `aria-current="page"`. When tabs don't fit (phones), the first
 four stay visible and the rest move into a "More ▾" `<details>` menu; the
 active tab is always visible. Never hide overflow with an invisible scroller.
+Four is a ceiling, not a promise: where four long labels would not fit beside
+"More" (the settings section tabs at 390px), fewer stay in the row, by
+breakpoint, so the row itself never overflows. `SectionTabs`
+(`src/ui/components/section-tabs.tsx`) does this with no script: each tab is
+in the row and in the menu, and the stylesheet shows it in exactly one.
+
+**Auth shell.** A signed-out page with one job (completing a sign-in,
+approving an account, a message after a magic link) uses `AuthShell`
+(`src/ui/components/auth-shell.tsx`): the wordmark bar, one centered card
+(`bg-card`, `md` radius), the page's title in `xl`, one primary action at full
+width, and the source footer. Never a bare page with its own `<style>`.
+
+**Steps.** A setup that takes several actions in order is a numbered list in
+one card, one row per step: the number in a bordered box, a `md` title, one
+sentence, and that step's control. A finished step says "Done" in a success
+badge. Background that is not needed to act goes in a `<details>` below it,
+with a "Learn more" link to the docs.
+
+**Commands.** A command to run is a `.cli-command` box: mono, `sm`, `bg-panel`,
+selected whole in one click (`user-select: all`). A one-line command wraps at
+its spaces on a phone rather than hiding its end behind a scroll.
 
 **Navigation.** The phone menu toggle is an icon button (three-line glyph)
 with `aria-label="Menu"`, 44×44px, no text label, no border. Nav links use

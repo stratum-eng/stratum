@@ -13,6 +13,7 @@ import type { OAuthGrantSummary } from "../../storage/oauth";
 import type { ApiTokenScope } from "../../types";
 import { MAX_DISPLAY_NAME_LENGTH } from "../../utils/display-name";
 import { FieldError, fieldAttrs } from "../components/field-error";
+import { SectionTabs } from "../components/section-tabs";
 import { formatDate } from "../format";
 import { Layout } from "../layout";
 import { InviteCodesCard } from "./invite-codes";
@@ -514,15 +515,12 @@ export const SettingsPage: FC<SettingsPageProps> = ({
           </a>
         </div>
       </div>
-      <nav class="section-nav" aria-label="Settings sections">
-        {SECTIONS.filter(([id]) => id !== "github" || githubConnection !== undefined).map(
-          ([id, label]) => (
-            <a key={id} href={`#${id}`}>
-              {label}
-            </a>
-          ),
+      <SectionTabs
+        label="Settings sections"
+        tabs={SECTIONS.filter(([id]) => id !== "github" || githubConnection !== undefined).map(
+          ([id, label]) => ({ key: id, label, href: `#${id}` }),
         )}
-      </nav>
+      />
 
       {fieldError ? (
         // An error summary: the same message as under the field, as a link that
@@ -627,7 +625,7 @@ export const SettingsPage: FC<SettingsPageProps> = ({
           Named credentials for the API, the CLI, and git over HTTPS. A read-only token can read and
           clone but never write, a token limited to a project or organization cannot reach anything
           outside it, and each token is revoked on its own.{" "}
-          <a href={`${DOCS}/api/authentication/`}>How tokens work</a>.
+          <a href={`${DOCS}/reference/authentication/`}>How tokens work</a>.
         </p>
         {apiTokens.length === 0 ? (
           <p class="settings-help">
