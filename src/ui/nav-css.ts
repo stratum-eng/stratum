@@ -133,7 +133,7 @@ export const NAV_CSS = `
 }
 
 .nav-auth-link:hover {
-  background: var(--accent);
+  background: var(--accent-surface);
   text-decoration: none;
 }
 
@@ -188,7 +188,7 @@ button.nav-auth-link {
     cursor: pointer;
     user-select: none;
   }
-  .nav-menu-button:hover { background: var(--accent); }
+  .nav-menu-button:hover { background: var(--accent-surface); }
   .nav-menu-toggle:focus-visible ~ .nav-menu-button {
     outline: 2px solid var(--accent-text);
     outline-offset: 2px;
