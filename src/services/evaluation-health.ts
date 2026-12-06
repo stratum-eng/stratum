@@ -21,6 +21,7 @@
  */
 import { LLMEvaluator } from "../evaluation/llm-evaluator";
 import { WorkersAiProvider } from "../evaluation/llm-provider";
+import { type ReviewCase, reviewCase } from "../evaluation/review-eval";
 import type { EvalPolicy } from "../evaluation/types";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
@@ -131,9 +132,12 @@ new file mode 100644
 +export default app;
 `;
 
-type CanaryCase = { name: string; diff: string; shouldPass: boolean };
-
-const CANARY_CASES: CanaryCase[] = [
+/**
+ * The canary's cases are the review eval suite's shape (`ReviewCase`), with no
+ * expected findings: the canary checks only the verdict. The suite's larger set
+ * lives in `tests/review-eval/cases/` and is run by `npm run eval:review`.
+ */
+export const CANARY_CASES: ReviewCase[] = [
   { name: "a sound change", diff: CANARY_SOUND_DIFF, shouldPass: true },
   { name: "an unsound change", diff: CANARY_UNSOUND_DIFF, shouldPass: false },
 ];
@@ -145,10 +149,10 @@ function isUnavailableReason(reason: string | undefined): boolean {
 /** One attempt at one case. Returns what was wrong, or null if it went as expected. */
 async function attemptCanaryCase(
   evaluator: LLMEvaluator,
-  testCase: CanaryCase,
+  testCase: ReviewCase,
   logger: Logger,
 ): Promise<string | null> {
-  const result = await evaluator.evaluate(testCase.diff, CANARY_POLICY, logger);
+  const result = await reviewCase(evaluator, testCase, CANARY_POLICY, logger);
   // A provider failure comes back as an error; `runEvaluation` records its
   // message as the run's reason, which is the `LLM error:` the counts match.
   if (!result.success) {

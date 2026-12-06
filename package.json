@@ -22,6 +22,7 @@
     "test:watch": "vitest",
     "test:integration": "vitest run tests/integration/",
     "test:smoke": "vitest run tests/smoke/ --reporter=verbose",
+    "eval:review": "vite-node --config vitest.config.ts tests/review-eval/run.ts --",
     "lint": "biome check src tests",
     "lint:fix": "biome check --write src tests",
     "typecheck": "tsc --noEmit",
