@@ -205,7 +205,10 @@ as `stratum/check/<name>`, since checks finish after the verdict.
 To answer review on the pull request, push the fix to the change's workspace and
 evaluate the change again, then promote it again once it is accepted: the new
 revision goes to the same pull request, so it reaches GitHub only after passing
-the gates. A verdict on commits the pull request does not have yet updates the
+the gates. Fetch the pull request's branch first and base the fix on it:
+promoting again force-pushes the workspace's tip over that branch, so a commit
+that is on the branch but not in the workspace (an edit made on GitHub, say) is
+removed from the pull request. A verdict on commits the pull request does not have yet updates the
 comment but sets no commit status, since the pull request's head is still the
 earlier revision. Promotion only ever pushes an evaluated revision, so when the
 workspace has commits newer than the one evaluated, the change page offers
