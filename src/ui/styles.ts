@@ -10,6 +10,12 @@ export const CSS = `
    here must be mirrored in src/routes/{login,signup,email-auth}.tsx (the
    deprecated aliases at the end of :root exist for them).
    ========================================================================== */
+
+/* The reset comes before the token block's control rules, not after: those
+   are :where() rules with no specificity, so a later reset zeroed every
+   input's and select's padding and put the text against the border. */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
 :root {
   /* The UI is dark-only today. This line makes every native control
      (select, date input, scrollbar, checkbox) render in its dark form,
@@ -213,8 +219,6 @@ p, li, dd { text-wrap: pretty; }
   .btn, .badge, .card, input, select, textarea { border: 1px solid CanvasText; }
 }
 
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
 body {
   background: var(--bg-page);
   color: var(--text-primary);
@@ -241,7 +245,7 @@ ${NAV_CSS}
   margin-bottom: 1.5rem;
 }
 
-.page-header h1 { font-size: 1.4rem; font-weight: 700; overflow-wrap: anywhere; }
+.page-header h1 { font-size: var(--text-xl); font-weight: var(--weight-bold); line-height: var(--leading-tight); overflow-wrap: anywhere; }
 
 .header-actions {
   display: flex;
@@ -331,8 +335,13 @@ ${NAV_CSS}
 }
 
 .btn {
-  display: inline-block;
-  padding: var(--space-2) var(--space-3);
+  /* One shape for every button and button-styled link: a fixed control
+     height with the label centred in it. Flex, not inline-block, so a link
+     centres its label the way a <button> does, including at the 44px phone
+     height (an inline-block link sat its text at the top of the box). */
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  min-height: var(--control-h);
+  padding: var(--space-1) var(--space-3);
   border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
   background: var(--bg-raised);
@@ -351,9 +360,13 @@ ${NAV_CSS}
 .btn-primary:hover { background: var(--accent-solid-hover); border-color: var(--accent-solid-hover); color: var(--text-on-accent); }
 .btn-danger  { background: var(--danger-surface); border-color: var(--danger-border); color: var(--danger-text); }
 .btn-danger:hover  { background: var(--danger-surface); border-color: var(--danger-text); color: var(--danger-text-soft); }
+/* After the base rule, which sets the desktop height: every button is a 44px target on a phone. */
+@media (max-width: 640px) { .btn { min-height: var(--control-h-touch); } }
 
 .empty-state { padding: 2rem 0; color: var(--text-muted); text-align: center; }
 .empty-state-hint { margin-top: 0.4rem; font-size: 0.85rem; color: var(--text-muted); }
+/* The one next action an empty state offers sits clear of the sentence above it. */
+.empty-state > .btn { margin-top: var(--space-4); }
 
 .file-list { list-style: none; }
 .file-item { padding: 0.3rem 0; border-bottom: 1px solid #161616; font-size: 0.85rem; color: var(--text-body); }
@@ -693,7 +706,9 @@ ${NAV_CSS}
 .webhook-delivery-type { font-family: 'JetBrains Mono', monospace; color: var(--text-body); }
 .webhook-delivery-meta { color: var(--text-muted); }
 .webhook-delivery-time { color: var(--text-muted); margin-left: auto; }
-.btn-small, .btn-sm { font-size: 0.75rem; padding: 0.25rem 0.6rem; min-height: 2rem; }
+.btn-small, .btn-sm { font-size: var(--text-sm); padding: var(--space-1) var(--space-2); min-height: var(--control-h-sm); }
+/* Dense actions grow to a full control on phones: still compact, never under 36px to tap. */
+@media (max-width: 640px) { .btn-small, .btn-sm { min-height: var(--control-h); } }
 
 /* Deployments.
    skipped and superseded share the muted treatment on purpose: neither is a
@@ -872,11 +887,10 @@ ul.settings-help { padding-left: 1.25rem; }
   display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.85rem; color: var(--text-body);
 }
 .settings-form .settings-help { margin: -0.35rem 0 0; }
-.settings-form .btn, .settings-inline-form .btn { align-self: flex-start; min-height: 2.5rem; }
+.settings-form .btn, .settings-inline-form .btn { align-self: flex-start; }
 .settings-inline-form { display: flex; align-items: center; gap: 0.75rem 1.25rem; flex-wrap: wrap; margin-top: 1rem; }
-.settings-inline-form .checkbox-label { min-height: 2.5rem; }
+.settings-inline-form .checkbox-label { min-height: var(--control-h); }
 .settings-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
-.settings-actions .btn { min-height: 2.5rem; }
 input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--accent-text); flex-shrink: 0; cursor: pointer; }
 
 /* Danger zone (project + account deletion) */
@@ -885,7 +899,6 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .danger-zone p { color: var(--text-body); }
 .danger-zone form { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.75rem; }
 .danger-zone input[type="text"] { min-width: 220px; }
-.danger-zone .btn { min-height: 2.5rem; }
 
 /* Sync status (repo page banner + sync page) */
 .sync-status-header {
