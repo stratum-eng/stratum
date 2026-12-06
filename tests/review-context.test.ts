@@ -457,6 +457,31 @@ deleted file mode 100644
     expect(text).not.toContain("src/other/save.ts");
   });
 
+  it("keeps what it found when a read for callers hangs past the search's deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const files: Record<string, string> = {
+        "src/store/save.ts": STORE,
+        "src/api/handle.ts": CALLER,
+      };
+      const source: ReviewFileSource = {
+        async readFiles(paths) {
+          // The search's read of other files hangs; the changed files answer.
+          if (paths.includes("src/api/handle.ts")) return new Promise(() => {});
+          return new Map(paths.map((p) => [p, files[p] ?? null]));
+        },
+        listFiles: async () => Object.keys(files),
+      };
+      const pending = gatherReviewContext(DIFF, source, logger);
+      await vi.advanceTimersByTimeAsync(5_001);
+      const material = await pending;
+      expect(material.files.has("src/store/save.ts")).toBe(true);
+      expect(material.references).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the rest of the context when the file list cannot be read", async () => {
     const { source } = memorySource({ "src/store/save.ts": STORE });
     const failing = { ...source, listFiles: () => Promise.reject(new Error("tree missing")) };

@@ -751,6 +751,23 @@ export function findUses(
   return { path, isTest: TEST_FILE.test(path), uses, regions };
 }
 
+/**
+ * `promise`, or undefined once `deadline` (epoch ms) passes first. The read
+ * itself is not cancelled; its answer, if it comes, is ignored, so a slow or
+ * hung source leaves the search with what it has found so far.
+ */
+async function beforeDeadline<T>(promise: Promise<T>, deadline: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expiry = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), Math.max(0, deadline - Date.now()));
+  });
+  try {
+    return await Promise.race([promise, expiry]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /** Callers in application code first, then tests; within each, those using more of the change. */
 function rankReferences(references: Reference[]): Reference[] {
   const breadth = (r: Reference) => [...r.uses.values()].reduce((n, set) => n + set.size, 0);
@@ -777,7 +794,12 @@ async function findReferences(
   const deadline = Date.now() + SCAN_DEADLINE_MS;
   const changed = [...symbols.keys()];
   const names = [...symbols.values()].flatMap((set) => [...set]);
-  const candidates = (await listFiles())
+  const listed = await beforeDeadline(listFiles(), deadline);
+  if (listed === undefined) {
+    logger.warn("Listing files for review context took too long; no callers searched");
+    return [];
+  }
+  const candidates = listed
     .filter(
       (path) =>
         CODE_FILE.test(path) && !exclude.has(path) && !SKIP(path) && !ignore.some((m) => m(path)),
@@ -797,7 +819,11 @@ async function findReferences(
       start,
       Math.min(start + SCAN_BATCH, start + MAX_SCAN_FILES - scanned),
     );
-    const texts = await source.readFiles(batch);
+    const texts = await beforeDeadline(source.readFiles(batch), deadline);
+    if (texts === undefined) {
+      stopped = "time";
+      break;
+    }
     for (const path of batch) {
       const text = texts.get(path);
       scanned++;
