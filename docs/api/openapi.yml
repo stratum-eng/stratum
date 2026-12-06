@@ -2585,9 +2585,10 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
-  /api/projects/{name}/changes:
+  /api/projects/{namespace}/{slug}/changes:
     parameters:
-      - $ref: "#/components/parameters/ProjectName"
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
     post:
       operationId: createChange
       tags: [changes]
@@ -2682,6 +2683,77 @@ paths:
                     items: { $ref: "#/components/schemas/Change" }
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/projects/{name}/changes:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: { type: string }
+        description: |
+          The project as one segment: `namespace/slug` with the slash encoded
+          (`%40acme%2Fapi`). Creating also accepts a legacy project name;
+          listing does not (see `listChangesLegacy`).
+    get:
+      operationId: listChangesLegacy
+      deprecated: true
+      tags: [changes]
+      summary: List changes (older one-segment form)
+      description: |
+        Same as `GET /api/projects/{namespace}/{slug}/changes`, which new
+        clients should use. Kept working for clients that send the project
+        as one encoded `@namespace%2Fslug` segment. A bare project name in
+        this position is read as `GET /api/projects/{namespace}/{slug}` for a
+        project whose slug is `changes`: it answers with that project when one
+        exists and is readable, and `404` otherwise, never with a list of
+        changes. List with the two-segment form instead.
+      security: [{ bearerAuth: [] }, {}]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, evaluating, external, needs_changes, accepted, approved, promoted, merged, rejected]
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, maximum: 500 }
+      responses:
+        "200":
+          description: Changes, as for the two-segment form
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      operationId: createChangeLegacy
+      deprecated: true
+      tags: [changes]
+      summary: Create a change (older one-segment form)
+      description: |
+        Same as `POST /api/projects/{namespace}/{slug}/changes`, which new
+        clients should use.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspace]
+              properties:
+                workspace: { type: string }
+                title:
+                  type: string
+                  maxLength: 200
+                  description: One line saying what the change does. No line breaks.
+                description:
+                  type: string
+                  maxLength: 20000
+                  description: Why the change exists and what a reviewer should know (markdown source).
+      responses:
+        "201":
+          description: Change created and evaluated inline, as for the two-segment form
+        "202":
+          description: Change created; evaluation queued
         "404":
           $ref: "#/components/responses/NotFound"
 

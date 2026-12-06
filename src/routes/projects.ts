@@ -553,7 +553,14 @@ app.get("/", async (c) => {
 });
 
 // GET /projects/:namespace/:slug - Get a specific project
-app.get("/:namespace/:slug", async (c) => {
+app.get("/:namespace/:slug", async (c, next) => {
+  const { namespace, slug } = c.req.param();
+  // A namespace cannot hold a `/`, so one that does came from a single
+  // segment with an encoded slash: the older `/projects/{namespace%2Fslug}/
+  // changes` form of the change list (Stratum issue #8), which the changes
+  // router serves. Not a project lookup.
+  if (namespace.includes("/")) return next();
+
   const logger = createLogger({
     requestId: crypto.randomUUID(),
     userId: c.get("userId"),
@@ -563,7 +570,6 @@ app.get("/:namespace/:slug", async (c) => {
 
   const userId = c.get("userId");
   const agentOwnerId = c.get("agentOwnerId");
-  const { namespace, slug } = c.req.param();
 
   const projectResult = await getProjectByPath(c.env.STATE, namespace, slug, logger);
   if (!projectResult.success) {

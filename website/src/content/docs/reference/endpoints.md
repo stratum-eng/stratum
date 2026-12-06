@@ -360,14 +360,27 @@ branch. See the [OpenAPI specification](/reference/openapi/) for exact schemas, 
 [Reviews and Comments](#reviews-and-comments-api) for the discussion layer on top of a change.
 
 ### List Changes
-`GET /api/projects/{name}/changes`
+`GET /api/projects/{namespace}/{slug}/changes`
+
+The project goes in two path segments, as in every other project route:
+`/api/projects/@acme/api/changes`. The older one-segment form,
+`/api/projects/{name}/changes`, still works with the project encoded as
+`@acme%2Fapi`, for listing and creating. Before it was fixed, a GET in that
+form was answered by the project route and failed with
+`Project '@acme/api/changes' not found`. Creating in the one-segment form also
+accepts a legacy bare project name. Listing does not: a bare name there, as in
+`/api/projects/@acme/changes`, is read as the project route
+`/api/projects/{namespace}/{slug}` for a project whose slug is `changes`. It
+answers with that project if one exists and you can read it, and `404`
+otherwise; either way it is not a list of changes. List with the two-segment
+form.
 
 `?status=` filters by status. `external` lists the pull requests from the
 project's GitHub mirror that are waiting for a maintainer to
 [import](#import-a-pull-request) them.
 
 ### Create Change
-`POST /api/projects/{name}/changes`
+`POST /api/projects/{namespace}/{slug}/changes`
 
 ```json
 {
