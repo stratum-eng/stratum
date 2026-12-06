@@ -414,4 +414,19 @@ export interface LlmEvaluatorConfig {
    * [`MIN_LLM_TIMEOUT_MS`, `MAX_LLM_TIMEOUT_MS`]; default `DEFAULT_LLM_TIMEOUT_MS`.
    */
   timeoutMs?: number;
+  /**
+   * Output tokens each call may use, reasoning included for a model that
+   * reasons before it answers (SI-33). Clamped by `llmMaxOutputTokens`;
+   * default `LLM_MAX_OUTPUT_TOKENS`.
+   */
+  maxOutputTokens?: number;
+  /**
+   * How hard a reasoning model thinks before answering, where the provider
+   * takes `reasoning_effort` (Workers AI, OpenAI-compatible). Absent, the
+   * model's own default applies.
+   */
+  reasoningEffort?: LlmReasoningEffort;
 }
+
+export const LLM_REASONING_EFFORTS = ["none", "low", "medium", "high"] as const;
+export type LlmReasoningEffort = (typeof LLM_REASONING_EFFORTS)[number];

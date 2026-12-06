@@ -28,13 +28,15 @@ import {
   withReviewNote,
 } from "./review-guidance";
 import { SIGNING_SECRET_NAME_RULE, isSigningSecretName } from "./signing-secret";
-import type {
-  ChecksEvaluatorConfig,
-  EvalPolicy,
-  EvaluatorConfig,
-  LlmEvaluatorConfig,
-  MergePolicy,
-  SandboxEvaluatorConfig,
+import {
+  type ChecksEvaluatorConfig,
+  type EvalPolicy,
+  type EvaluatorConfig,
+  LLM_REASONING_EFFORTS,
+  type LlmEvaluatorConfig,
+  type LlmReasoningEffort,
+  type MergePolicy,
+  type SandboxEvaluatorConfig,
 } from "./types";
 
 const DEFAULT_POLICY: EvalPolicy = {
@@ -788,6 +790,8 @@ const LLM_CONFIG_KEYS = new Set([
   "threshold",
   "maxDiffChars",
   "timeoutMs",
+  "maxOutputTokens",
+  "reasoningEffort",
 ]);
 
 /**
@@ -914,6 +918,26 @@ export function sanitizeLlmConfig(
     logger,
   );
   if (timeoutMs !== undefined) config.timeoutMs = timeoutMs;
+
+  // Left unclamped here, like `maxDiffChars`: `llmMaxOutputTokens` clamps it
+  // where it is spent, so the bound lives with the number it bounds.
+  if (typeof source.maxOutputTokens === "number" && Number.isFinite(source.maxOutputTokens)) {
+    config.maxOutputTokens = source.maxOutputTokens;
+  } else if (source.maxOutputTokens !== undefined) {
+    logger.warn("Ignoring policy field that is not a finite number", {
+      field: "llm.maxOutputTokens",
+      submitted: forLog(source.maxOutputTokens),
+    });
+  }
+
+  if (LLM_REASONING_EFFORTS.includes(source.reasoningEffort as LlmReasoningEffort)) {
+    config.reasoningEffort = source.reasoningEffort as LlmReasoningEffort;
+  } else if (source.reasoningEffort !== undefined) {
+    logger.warn("Ignoring llm.reasoningEffort that is not none, low, medium or high", {
+      field: "llm.reasoningEffort",
+      submitted: forLog(source.reasoningEffort),
+    });
+  }
 
   return config;
 }
