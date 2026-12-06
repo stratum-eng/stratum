@@ -839,3 +839,144 @@ describe("ChangeDetailPage waiting on a person to promote (SI-54)", () => {
     expect(html).not.toContain("Waiting on a person to promote");
   });
 });
+
+describe("ChangeDetailPage actions that run in place (SI-87)", () => {
+  function page(props: Partial<Parameters<typeof ChangeDetailPage>[0]> = {}): string {
+    return renderToString(
+      <ChangeDetailPage
+        change={{ ...baseChange, status: "accepted" }}
+        evalRuns={[]}
+        provenance={null}
+        user={{ id: "usr_1", email: "a@example.com", username: "ana" }}
+        canReview
+        layerMode
+        nonce="n0nce"
+        {...props}
+      />,
+    );
+  }
+
+  /** The opening tag of the form that posts to `action`. */
+  function formTag(html: string, action: string): string {
+    const at = html.indexOf(`action="${action}"`);
+    expect(at).toBeGreaterThan(-1);
+    const start = html.lastIndexOf("<form", at);
+    return html.slice(start, html.indexOf(">", at) + 1);
+  }
+
+  it("runs the script only with the page's nonce, and keeps plain form posts", () => {
+    const html = page();
+    expect(html).toContain('<script nonce="n0nce">');
+    expect(html).toContain('method="post"');
+    expect(page({ nonce: undefined })).not.toContain("<script");
+    expect(page({ nonce: "" })).not.toContain("<script");
+  });
+
+  it("marks Promote with what it shows while running and once done", () => {
+    const tag = formTag(page(), "/api/changes/chg_test123/github-pr");
+    expect(tag).toContain("data-inline-action");
+    expect(tag).toContain('data-done-title="Promoted to GitHub"');
+    expect(tag).toContain("In review on GitHub");
+    expect(tag).toContain("data-done-link");
+    expect(page()).toContain('data-pending="Promoting…"');
+  });
+
+  it("runs every action of the page in place, and leaves the comment and import forms alone", () => {
+    const html = page({ change: { ...baseChange, status: "open" } });
+    for (const action of [
+      "/api/changes/chg_test123/evaluate",
+      "/api/changes/chg_test123/reject",
+      "/api/changes/chg_test123/reviews",
+    ]) {
+      expect(formTag(html, action)).toContain("data-inline-action");
+    }
+    expect(formTag(html, "/api/changes/chg_test123/comments")).not.toContain("data-inline-action");
+  });
+
+  it("keeps every region in the page, even when it is empty, so a result can replace it", () => {
+    for (const status of ["accepted", "merged"]) {
+      const html = page({ change: { ...baseChange, status } });
+      for (const region of ["header", "actions", "summary", "reviews"]) {
+        expect(html).toContain(`data-change-region="${region}"`);
+      }
+    }
+  });
+
+  it("marks the pull request link the result points to", () => {
+    const html = page({
+      change: {
+        ...baseChange,
+        status: "promoted",
+        githubPrUrl: "https://github.com/acme/api/pull/42",
+        githubPrNumber: 42,
+        githubPrState: "open",
+      },
+    });
+    expect(html).toMatch(/href="https:\/\/github.com\/acme\/api\/pull\/42"[^>]*data-pr-link/);
+  });
+});
+
+describe("ChangeDetailPage review actions in layer mode (SI-86)", () => {
+  function page(props: Partial<Parameters<typeof ChangeDetailPage>[0]> = {}): string {
+    return renderToString(
+      <ChangeDetailPage
+        change={{ ...baseChange, status: "accepted" }}
+        evalRuns={[]}
+        provenance={null}
+        user={{ id: "usr_1", email: "a@example.com", username: "ana" }}
+        canReview
+        {...props}
+      />,
+    );
+  }
+  const approveButton = (html: string) => {
+    const at = html.indexOf('value="approve"');
+    return html.slice(html.indexOf("<button", at), html.indexOf(">", html.indexOf("<button", at)));
+  };
+
+  it("makes Promote the next step and says what Approve does", () => {
+    const html = page({ layerMode: true });
+    expect(approveButton(html)).toContain('class="btn"');
+    expect(approveButton(html)).not.toContain("btn-primary");
+    expect(html).toContain("open or approve the GitHub pull request; Promote does that.");
+  });
+
+  it("makes Promote the one primary action of an accepted change", () => {
+    const actions = (html: string) =>
+      html.slice(
+        html.indexOf('data-change-region="actions"'),
+        html.indexOf('data-change-region="summary"'),
+      );
+    const layer = actions(page({ layerMode: true }));
+    expect(layer.match(/btn btn-primary/g)).toHaveLength(1);
+    expect(layer.indexOf("Promote to GitHub")).toBeLessThan(layer.indexOf("Merge change"));
+    const forge = actions(page({ layerMode: false }));
+    expect(forge.match(/btn btn-primary/g)).toHaveLength(1);
+    expect(forge.indexOf("Merge change")).toBeLessThan(forge.indexOf("Promote to GitHub"));
+  });
+
+  it("keeps Approve primary when the project merges in Stratum", () => {
+    const html = page({ layerMode: false });
+    expect(approveButton(html)).toContain("btn btn-primary");
+    expect(html).not.toContain("Promote does that");
+  });
+
+  it("tells the change's author their approval doesn't count", () => {
+    const note = "count toward required approvals";
+    expect(page({ viewerIsAuthor: true })).toContain(note);
+    expect(page({ viewerIsAuthor: false })).not.toContain(note);
+  });
+});
+
+describe("the in-place script", () => {
+  it("is valid script that does nothing where the browser lacks what it needs", async () => {
+    const { INLINE_ACTIONS_SCRIPT } = await import("../src/ui/components/inline-actions");
+    // Parsing it is the check that matters: a syntax error would disable every action's
+    // enhancement silently. Run with no fetch, it returns before touching anything.
+    const run = new Function("window", "Element", "document", INLINE_ACTIONS_SCRIPT);
+    const document = { addEventListener: vi.fn() };
+    run({}, { prototype: { closest: () => null } }, document);
+    expect(document.addEventListener).not.toHaveBeenCalled();
+    expect(INLINE_ACTIONS_SCRIPT).not.toContain("${");
+  });
+});

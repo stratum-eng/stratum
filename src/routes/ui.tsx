@@ -1972,9 +1972,16 @@ app.get("/changes/:id", async (c) => {
         ? { importNotice: importNotice(c.req.query("import")) as string }
         : {})}
       canReview={canReview}
+      viewerIsAuthor={
+        userResult !== null &&
+        userResult !== undefined &&
+        change.createdByUserId !== undefined &&
+        change.createdByUserId === userResult.id
+      }
       projectRef={projectRef(projectResult.data)}
       user={userResult}
       usageNotice={usageNotice}
+      nonce={c.get("cspNonce") ?? ""}
     />,
   );
 });

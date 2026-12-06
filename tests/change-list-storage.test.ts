@@ -205,18 +205,20 @@ describe("listChangePage", () => {
     expect(literal.success && literal.data.rows).toEqual([]);
   });
 
-  it("sorts by the latest activity, including evaluations and reviews", async () => {
+  it("orders a group by when each change was opened, so activity doesn't move a row (SI-86)", async () => {
     addChange({
       id: "c-old-needs",
       status: "needs_changes",
       createdAt: "2026-11-01T10:00:00.000Z",
     });
+    // Newer activity than anything on c-needs: it used to lift this row above it.
     addRun("c-old-needs", "diff", false, "2026-12-04T09:00:00.000Z#evr_1");
     const open = await page("open");
     const authorGroup = open.success
       ? open.data.rows.filter((row) => row.status === "needs_changes").map((row) => row.id)
       : [];
-    expect(authorGroup).toEqual(["c-old-needs", "c-needs"]);
+    expect(authorGroup).toEqual(["c-needs", "c-old-needs"]);
+    // The row still says when it last saw activity.
     const oldNeeds = open.success
       ? open.data.rows.find((row) => row.id === "c-old-needs")
       : undefined;

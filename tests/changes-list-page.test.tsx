@@ -316,3 +316,13 @@ describe("ChangesPage", () => {
     expect(html).toContain("<title>Merged changes · web · Stratum</title>");
   });
 });
+
+describe("the Waiting on you hint in layer mode (SI-86)", () => {
+  it("says an agent can promote, except a change a person has to promote", async () => {
+    const { changeGroupHint } = await import("../src/ui/change-status");
+    const hint = changeGroupHint("waiting_on_you", true);
+    expect(hint).not.toContain("agents can't");
+    expect(hint).toContain("An agent can promote too");
+    expect(hint).toContain("GitHub workflows or merge protection config");
+  });
+});
