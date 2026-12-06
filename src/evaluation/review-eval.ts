@@ -236,6 +236,23 @@ export function buildJudgeMessages(
 }
 
 /**
+ * What identifies an entry of the judge's list across edits to a case: its
+ * kind, place and summary, so an expected finding and a false alarm that say
+ * the same thing stay apart.
+ */
+export function entryKey(entry: ExpectedFinding, falseAlarm: boolean): string {
+  return `${falseAlarm ? "false alarm" : "expected"} ${entry.file}:${entry.lines[0]}-${entry.lines[1]} ${entry.summary}`;
+}
+
+/** The judge's list for a case, as {@link entryKey}s: expected findings, then false alarms. */
+export function knownKeys(testCase: ReviewCase): string[] {
+  return [
+    ...(testCase.expected ?? []).map((e) => entryKey(e, false)),
+    ...(testCase.falseAlarms ?? []).map((a) => entryKey(falseAlarmAsExpected(a), true)),
+  ];
+}
+
+/**
  * A known false alarm in the judge's EXPECTED list. The judge only says
  * whether two findings are the same problem, so it is not told which entries
  * are real; the scoring knows from the index.
@@ -440,8 +457,8 @@ export interface CaseScore {
    */
   pairs: Array<[number, number]>;
   /**
-   * The judge's list, expected findings then false alarms, by summary, as it
-   * was when the case was scored. Re-scoring maps `pairs` through it, since
+   * The judge's list, expected findings then false alarms, by {@link entryKey},
+   * as it was when the case was scored. Re-scoring maps `pairs` through it, since
    * triage may have added or moved entries since. Absent in results written
    * before Dec 6's judge fix.
    */
@@ -502,7 +519,7 @@ export async function scoreCase(
     reason: result.data.reason,
     ...countPairs(expected, findings, pairs),
     pairs,
-    known: known.map((k) => k.summary),
+    known: knownKeys(testCase),
     findings,
   };
 }
@@ -539,8 +556,8 @@ export function countPairs(
 
 /**
  * Re-score a stored case score under the current rules and the case as it is
- * now, keeping the judge's pairs. Each pair is mapped by the summary of the
- * entry it named, so an entry triage added since was never judged and stays
+ * now, keeping the judge's pairs. Each pair is mapped by the
+ * {@link entryKey} of the entry it named (kind, place and summary), so an entry triage added since was never judged and stays
  * unmatched, and a removed one drops its pair. A score stored before Dec 6's
  * judge fix has no such list and is refused rather than mis-scored.
  */
@@ -549,9 +566,7 @@ export function rescoreCase(testCase: ReviewCase, score: CaseScore): CaseScore {
   const current = {
     expected: expected.length,
     shouldPass: testCase.shouldPass,
-    known: [...expected, ...(testCase.falseAlarms ?? []).map(falseAlarmAsExpected)].map(
-      (k) => k.summary,
-    ),
+    known: knownKeys(testCase),
   };
   if (score.error !== undefined) return { ...score, ...current, unlisted: 0 };
   // Without the list the pairs were judged against, an index cannot be tied to
@@ -564,9 +579,9 @@ export function rescoreCase(testCase: ReviewCase, score: CaseScore): CaseScore {
   const then = score.known;
   const used = new Set<number>();
   const pairs = score.pairs.flatMap(([ki, ri]): Array<[number, number]> => {
-    const summary = then[ki];
-    const now = current.known.findIndex((k, i) => !used.has(i) && k === summary);
-    if (summary === undefined || now < 0) return [];
+    const key = then[ki];
+    const now = current.known.findIndex((k, i) => !used.has(i) && k === key);
+    if (key === undefined || now < 0) return [];
     used.add(now);
     return [[now, ri]];
   });

@@ -14,6 +14,7 @@ import {
   diffFiles,
   dollars,
   explainCase,
+  knownKeys,
   llmJudge,
   locateInText,
   locationAgrees,
@@ -249,7 +250,10 @@ describe("scoreCase", () => {
       inputTokens: 100,
     });
     expect(score.pairs).toHaveLength(2);
-    expect(score.known).toEqual(["off by one", "off by one"]);
+    expect(score.known).toEqual([
+      "expected src/a.ts:20-24 off by one",
+      "expected docs/b.md:1-1 off by one",
+    ]);
     expect(explainCase(testCase, score)).toEqual([
       expect.stringMatching(/^ {2}FOUND {5}\[major\] src\/a\.ts:20-24 off by one$/),
       expect.stringMatching(/^ {12}reported src\/a\.ts:22 /),
@@ -337,7 +341,7 @@ describe("rescoreCase", () => {
       falsePositives: 1,
       unlisted: 0,
       matched: [],
-      known: ["off by one", "off by one"],
+      known: knownKeys(testCase),
       pairs: [
         [0, 0],
         [1, 1],
@@ -374,7 +378,7 @@ describe("rescoreCase", () => {
       unlisted: 1,
       matched: [],
       // Judged against [off by one, the alarm]: the alarm was reported.
-      known: ["off by one", "claims two is dead code"],
+      known: knownKeys({ ...testCase, expected: [expected], falseAlarms: [alarm] }),
       pairs: [[1, 0]],
       findings: [
         { file: "src/a.ts", line: 2, text: "src/a.ts:2 dead code" },
@@ -398,7 +402,38 @@ describe("rescoreCase", () => {
       falsePositives: 1,
       unlisted: 1,
       pairs: [[2, 0]],
-      known: ["off by one", "doc drift", "claims two is dead code"],
+      known: knownKeys(now),
+    });
+  });
+
+  it("keeps an expected finding and a false alarm with the same summary apart", () => {
+    const alarm = { file: "src/a.ts", lines: [20, 24] as [number, number], summary: "off by one" };
+    const both: ReviewCase = { ...testCase, expected: [expected], falseAlarms: [alarm] };
+    const keys = knownKeys(both);
+    expect(keys[0]).not.toBe(keys[1]);
+    const stored: CaseScore = {
+      name: "case",
+      shouldPass: false,
+      passed: false,
+      expected: 1,
+      found: 0,
+      foundAnywhere: 0,
+      reported: 1,
+      falsePositives: 1,
+      unlisted: 0,
+      matched: [],
+      known: keys,
+      // The judge paired the report with the false alarm only.
+      pairs: [[1, 0]],
+      findings: [{ file: "src/a.ts", line: 22, text: "src/a.ts:22 off by one" }],
+      inputTokens: 1,
+      outputTokens: 1,
+      latencyMs: 1,
+    };
+    expect(rescoreCase(both, stored)).toMatchObject({
+      found: 0,
+      falsePositives: 1,
+      pairs: [[1, 0]],
     });
   });
 

@@ -36,9 +36,11 @@ than one.
 
 **Re-scoring.** `--rescore FILE` reads a results file, keeps the judge's pairs, and scores them again
 under the current location rules and against the current case files. Each pair is mapped by the
-summary of the entry it named, so an entry triaged since that run stays unmatched there (the judge never
+kind, place and summary of the entry it named, so an entry triaged since that run stays unmatched there (the judge never
 saw it). Results written before Dec 6's judge fix don't record what the judge compared, so they are
-refused; re-score those from their logs' per-case lines instead. No model is called. It writes `FILE.rescored.json`, or `--out`.
+refused: rerun the setting instead. (A candidate's log from Dec 6 on lists each match with the place
+the reviewer gave, which is enough to re-score it by hand; a log without those lines has only totals.)
+No model is called. It writes `FILE.rescored.json`, or `--out`.
 
 With the gate's own model and no flags, the gate's own defaults apply (24,000 diff characters,
 30 seconds, 3,000 output tokens), so a run measures the gate as projects run it, including what it
