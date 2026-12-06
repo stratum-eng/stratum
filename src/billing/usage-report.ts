@@ -36,6 +36,7 @@
  * Read-only throughout: nothing here reserves, settles, records or mutates.
  */
 import { usageMeterName } from "../queue/usage-meter";
+import { listOrgsForUser } from "../storage/orgs";
 import { type MeterKey, getOwnerMeterTotals, isMeterKey, usagePeriod } from "../storage/usage";
 import type { Env } from "../types";
 import { durableObjectNamespace } from "../utils/durable-objects";
@@ -111,6 +112,25 @@ export interface UsageReport {
   resetsAt: string;
   meters: UsageMeterReport[];
   rates: UsageRateReport[];
+  /**
+   * What the ledger recorded this period against each organization the actor
+   * belongs to (SI-53). Work in an org's namespace is recorded against the org,
+   * so without this a person who works only in org projects is shown zero
+   * everywhere while that spend is real. Informational: no allowance is
+   * checked against these figures, and they are `source = 'platform'` only.
+   * Empty when the actor belongs to no organization or the list could not be
+   * read.
+   */
+  organizations: UsageOrgReport[];
+}
+
+/** Platform-paid consumption recorded against one organization this period. */
+export interface UsageOrgReport {
+  orgId: string;
+  slug: string;
+  name: string;
+  /** Totals by meter; a meter with nothing recorded reads 0. */
+  used: Record<MeterKey, number>;
 }
 
 /**
@@ -229,6 +249,8 @@ export async function buildUsageReport(
     if (read.success) byok = read.data;
   }
 
+  const organizations = await readOrgUsage(env, logger, opts.actorUserId, period);
+
   return ok({
     subject: { ownerId: subject.ownerId, ownerType: subject.ownerType },
     usedSource: counter === null ? "ledger" : "meter",
@@ -243,7 +265,42 @@ export async function buildUsageReport(
       const limit = entitlements.rates[rate];
       return { rate, limit, unlimited: !Number.isInteger(limit) || limit === UNLIMITED };
     }),
+    organizations,
   });
+}
+
+/**
+ * The ledger's platform totals for each org the actor is a member of.
+ *
+ * Membership, not ownership, decides who sees an org's figures, the same as
+ * anyone who can open the org's projects can read each change's costs. A
+ * failed read drops that org (or all of them) and logs: these figures sit
+ * beside the allowance, and must not fail the page that shows it.
+ */
+async function readOrgUsage(
+  env: Env,
+  logger: Logger,
+  actorUserId: string,
+  period: string,
+): Promise<UsageOrgReport[]> {
+  const orgs = await listOrgsForUser(env.DB, logger, actorUserId);
+  if (!orgs.success) {
+    logger.warn("Usage report: organizations could not be listed", {
+      actorUserId,
+      error: orgs.error.message,
+    });
+    return [];
+  }
+  const reports: UsageOrgReport[] = [];
+  for (const org of orgs.data) {
+    const totals = await getOwnerMeterTotals(env.DB, logger, org.id, period, "platform");
+    if (!totals.success) continue;
+    const used = Object.fromEntries(
+      METER_KEYS.map((meter) => [meter, totals.data[meter] ?? 0]),
+    ) as Record<MeterKey, number>;
+    reports.push({ orgId: org.id, slug: org.slug, name: org.name, used });
+  }
+  return reports;
 }
 
 /**

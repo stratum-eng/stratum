@@ -554,3 +554,57 @@ describe("stratum_get_usage", () => {
     expect(body.meters.every((m) => m.used !== 9_999)).toBe(true);
   });
 });
+
+describe("buildUsageReport organizations (SI-53)", () => {
+  it("shows review spend recorded against an org the actor belongs to, apart from their own", async () => {
+    // The Dec 6 finding: an org's llm gate spend is recorded against the org,
+    // and a member's usage page showed 0 everywhere because it read only theirs.
+    await db
+      .prepare("INSERT INTO orgs (id, name, slug, owner_id) VALUES (?, ?, ?, ?)")
+      .bind("org_stratum", "Stratum", "stratum", "usr_1")
+      .run();
+    await db
+      .prepare("INSERT INTO org_members (org_id, user_id, role) VALUES (?, ?, ?)")
+      .bind("org_stratum", "usr_1", "admin")
+      .run();
+    await db
+      .prepare("INSERT INTO orgs (id, name, slug, owner_id) VALUES (?, ?, ?, ?)")
+      .bind("org_other", "Other", "other", "usr_1")
+      .run();
+    const seeded = await upsertUsage(
+      db,
+      logger,
+      { ownerId: "org_stratum", ownerType: "org" },
+      PERIOD,
+      [{ meter: "llm_tokens_month", quantity: 464_578, source: "platform" }],
+    );
+    if (!seeded.success) throw seeded.error;
+    // BYOK spend is not the instance's, so it is not in the org's figure either.
+    await upsertUsage(db, logger, { ownerId: "org_stratum", ownerType: "org" }, PERIOD, [
+      { meter: "llm_tokens_month", quantity: 9_999, source: "byok" },
+    ]);
+    // Another org's spend, which usr_1 is not a member of, never appears.
+    await upsertUsage(db, logger, { ownerId: "org_other", ownerType: "org" }, PERIOD, [
+      { meter: "llm_tokens_month", quantity: 7, source: "platform" },
+    ]);
+
+    const report = await buildUsageReport(selfHosted(), logger, { actorUserId: "usr_1", at: AT });
+    if (!report.success) throw report.error;
+
+    expect(report.data.meters.find((m) => m.meter === "llm_tokens_month")?.used).toBe(0);
+    expect(report.data.organizations).toEqual([
+      {
+        orgId: "org_stratum",
+        slug: "stratum",
+        name: "Stratum",
+        used: { llm_tokens_month: 464_578, sandbox_ms_month: 0, deploys_month: 0 },
+      },
+    ]);
+  });
+
+  it("is empty for someone in no organization", async () => {
+    const report = await buildUsageReport(selfHosted(), logger, { actorUserId: "usr_1", at: AT });
+    if (!report.success) throw report.error;
+    expect(report.data.organizations).toEqual([]);
+  });
+});

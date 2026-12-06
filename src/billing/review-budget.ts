@@ -1,0 +1,537 @@
+/**
+ * Dollar budgets for platform-paid AI review (SI-38, SI-53).
+ *
+ * The token meter (`llm_tokens_month`, `enforcement.ts`) is an allowance that
+ * follows a person and binds only when a billing service is configured. These
+ * budgets are something else: the OPERATOR's ceiling on its own Workers AI
+ * bill, which holds on every instance whether or not anyone is billed. Two caps:
+ *
+ * - **Platform, per UTC month.** Every platform-paid review on the instance
+ *   counts, whoever owns the project.
+ * - **Project, per UTC day.** Caps one project's share, so a single busy or
+ *   hostile project cannot spend the month. Namespaces the operator lists as
+ *   its own (`REVIEW_BUDGET_EXEMPT_NAMESPACES`) skip this cap and still count
+ *   toward the month.
+ *
+ * Spend on a project's own provider key (BYOK) is never counted: that is the
+ * project's bill, not the operator's. Only the Workers AI path is wrapped.
+ *
+ * ## Refusing visibly
+ *
+ * A review whose budget is used up must never pass silently. The refusal is an
+ * {@link LlmProviderResponseError}, which the LLM evaluator turns into a FAILING
+ * verdict whose reason is the message below, so the change reads `needs
+ * changes` and says a person has to review it. The message is a constant this
+ * file builds from numbers, never anything a provider sent, as that class
+ * requires.
+ *
+ * ## Check, then record
+ *
+ * The check reads both totals and refuses a call whose estimate would carry
+ * either past its cap; the record adds the actual cost afterwards with a single
+ * UPSERT per scope. There is no reservation, so reviews running at the same
+ * moment can each pass the check and together overshoot a cap by what they
+ * cost — a few cents at today's prices. A reservation would need the Durable
+ * Object meter, which is the billing service's, and these caps must hold
+ * without it.
+ */
+import type { LlmProvider, LlmResponse, LlmUsage, Message } from "../evaluation/llm-provider";
+import { LlmProviderResponseError } from "../evaluation/llm-provider";
+import { type OpsAlertEnv, raiseOpsAlert } from "../services/ops-alerts";
+import type { Env } from "../types";
+import type { AppError } from "../utils/errors";
+import type { Logger } from "../utils/logger";
+import { type Result, err } from "../utils/result";
+
+/** Decided Dec 6, 2026 for the launch cohort. Override per environment. */
+export const DEFAULT_MONTHLY_USD = 300;
+export const DEFAULT_PROJECT_DAILY_USD = 2;
+export const DEFAULT_ALERT_PERCENT = 50;
+
+/**
+ * Upper bound on one review call's answer, matching the evaluator's own
+ * `MAX_OUTPUT_TOKENS`. The check prices a call before it is made, so it needs
+ * the most the answer could cost.
+ */
+const MAX_OUTPUT_TOKENS = 1_000;
+
+const MICROS_PER_USD = 1_000_000;
+
+/** Workers AI list prices in dollars per million tokens. */
+export interface ModelPrice {
+  inputPerMTok: number;
+  outputPerMTok: number;
+}
+
+/**
+ * Workers AI list prices, from developers.cloudflare.com/workers-ai/platform/pricing
+ * (read Dec 6, 2026). Cached-input discounts are ignored: counting cached tokens
+ * at the full price over-states spend, which is the safe direction for a cap.
+ */
+export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = Object.freeze({
+  "@cf/meta/llama-4-scout-17b-16e-instruct": { inputPerMTok: 0.27, outputPerMTok: 0.85 },
+  "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { inputPerMTok: 0.293, outputPerMTok: 2.253 },
+  "@cf/meta/llama-3.1-8b-instruct": { inputPerMTok: 0.282, outputPerMTok: 0.827 },
+  "@cf/openai/gpt-oss-120b": { inputPerMTok: 0.35, outputPerMTok: 0.75 },
+  "@cf/openai/gpt-oss-20b": { inputPerMTok: 0.2, outputPerMTok: 0.3 },
+  "@cf/qwen/qwen2.5-coder-32b-instruct": { inputPerMTok: 0.66, outputPerMTok: 1.0 },
+  "@cf/qwen/qwen3.8-27b": { inputPerMTok: 0.45, outputPerMTok: 3.2 },
+  "@cf/zai-org/glm-4.7-flash": { inputPerMTok: 0.06, outputPerMTok: 0.4 },
+  "@cf/zai-org/glm-5.2": { inputPerMTok: 1.4, outputPerMTok: 4.4 },
+  "@cf/zai-org/glm-5.3": { inputPerMTok: 1.4, outputPerMTok: 4.4 },
+  "@cf/deepseek-ai/deepseek-v4-pro-0813": { inputPerMTok: 1.32, outputPerMTok: 3.96 },
+  "@cf/deepseek-ai/deepseek-v4.1-flash-1017": { inputPerMTok: 0.3, outputPerMTok: 1.2 },
+  "@cf/moonshotai/kimi-k2.7-code": { inputPerMTok: 0.95, outputPerMTok: 4.0 },
+});
+
+/**
+ * The price for a model this table does not list. Set at the dearest listed
+ * model's rates, so a policy that names a new or unknown model is over-counted
+ * and trips the cap early rather than spending past it unnoticed.
+ */
+export const FALLBACK_PRICE: ModelPrice = Object.freeze({ inputPerMTok: 1.4, outputPerMTok: 4.4 });
+
+export function priceFor(model: string): ModelPrice {
+  return MODEL_PRICES[model] ?? FALLBACK_PRICE;
+}
+
+/** Dollars for one call's token counts at the model's list price. */
+export function usdForUsage(model: string, usage: LlmUsage): number {
+  const price = priceFor(model);
+  return (
+    (usage.inputTokens * price.inputPerMTok + usage.outputTokens * price.outputPerMTok) /
+    MICROS_PER_USD
+  );
+}
+
+/** The budgets in force. A `null` cap is switched off. */
+export interface ReviewBudgetConfig {
+  monthlyUsd: number | null;
+  projectDailyUsd: number | null;
+  /** Fraction of a cap whose crossing raises an alert, in (0, 1]. */
+  alertRatio: number;
+  /** Namespaces, without `@` and lower-cased, that skip the per-project daily cap. */
+  exemptNamespaces: readonly string[];
+}
+
+type BudgetEnv = Pick<
+  Env,
+  | "REVIEW_BUDGET_MONTHLY_USD"
+  | "REVIEW_BUDGET_PROJECT_DAILY_USD"
+  | "REVIEW_BUDGET_ALERT_PERCENT"
+  | "REVIEW_BUDGET_EXEMPT_NAMESPACES"
+>;
+
+/**
+ * A cap from its variable: unset or blank is the default, `off` or any
+ * negative number switches it off, and anything unreadable keeps the default
+ * and says so — a typo must not silently remove the operator's ceiling.
+ */
+function parseCap(raw: string | undefined, fallback: number, name: string, logger?: Logger) {
+  const trimmed = raw?.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.toLowerCase() === "off") return null;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) {
+    logger?.warn("Review budget setting is not a number; using the default", {
+      setting: name,
+      fallback,
+    });
+    return fallback;
+  }
+  return value < 0 ? null : value;
+}
+
+export function normalizeNamespace(namespace: string): string {
+  return namespace.trim().replace(/^@/, "").toLowerCase();
+}
+
+export function reviewBudgetConfig(env: Partial<BudgetEnv>, logger?: Logger): ReviewBudgetConfig {
+  const percent = parseCap(
+    env.REVIEW_BUDGET_ALERT_PERCENT,
+    DEFAULT_ALERT_PERCENT,
+    "REVIEW_BUDGET_ALERT_PERCENT",
+    logger,
+  );
+  const alertRatio =
+    percent !== null && percent > 0 && percent <= 100 ? percent / 100 : DEFAULT_ALERT_PERCENT / 100;
+  return {
+    monthlyUsd: parseCap(
+      env.REVIEW_BUDGET_MONTHLY_USD,
+      DEFAULT_MONTHLY_USD,
+      "REVIEW_BUDGET_MONTHLY_USD",
+      logger,
+    ),
+    projectDailyUsd: parseCap(
+      env.REVIEW_BUDGET_PROJECT_DAILY_USD,
+      DEFAULT_PROJECT_DAILY_USD,
+      "REVIEW_BUDGET_PROJECT_DAILY_USD",
+      logger,
+    ),
+    alertRatio,
+    exemptNamespaces: (env.REVIEW_BUDGET_EXEMPT_NAMESPACES ?? "")
+      .split(",")
+      .map(normalizeNamespace)
+      .filter((ns) => ns.length > 0),
+  };
+}
+
+export const PLATFORM_SCOPE = "platform";
+
+export function projectScope(projectId: string): string {
+  return `project:${projectId}`;
+}
+
+/** UTC month, `YYYY-MM`. */
+export function monthPeriod(at: Date): string {
+  return at.toISOString().slice(0, 7);
+}
+
+/** UTC day, `YYYY-MM-DD`. */
+export function dayPeriod(at: Date): string {
+  return at.toISOString().slice(0, 10);
+}
+
+function firstOfNextMonth(at: Date): string {
+  return new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 1))
+    .toISOString()
+    .slice(0, 10);
+}
+
+export function formatUsd(usd: number): string {
+  return `$${usd.toFixed(2)}`;
+}
+
+/** What one project's review is measured against. */
+export interface ReviewBudgetSubject {
+  projectId: string;
+  namespace: string;
+  /** For log lines and alert bodies only. */
+  projectName: string;
+}
+
+export type BudgetDecision =
+  | { admitted: true }
+  | { admitted: false; scope: "platform" | "project"; reason: string };
+
+async function readSpendMicros(db: D1Database, scope: string, period: string): Promise<number> {
+  const row = await db
+    .prepare("SELECT usd_micros FROM review_spend WHERE scope = ? AND period = ?")
+    .bind(scope, period)
+    .first<{ usd_micros: number }>();
+  return row && Number.isFinite(row.usd_micros) ? row.usd_micros : 0;
+}
+
+function dailyCapApplies(config: ReviewBudgetConfig, subject: ReviewBudgetSubject): boolean {
+  return (
+    config.projectDailyUsd !== null &&
+    !config.exemptNamespaces.includes(normalizeNamespace(subject.namespace))
+  );
+}
+
+/**
+ * Whether a review call estimated at `estimateUsd` may run.
+ *
+ * Fails CLOSED on a database error: a cap that admits whatever it cannot read
+ * is no ceiling at all, and the moment the ledger is unreadable is the moment
+ * nothing would count the spend either. The refusal is a failing verdict that
+ * says to re-run, never a pass, so a transient error costs a re-evaluation.
+ */
+export async function checkReviewBudget(
+  db: D1Database,
+  logger: Logger,
+  config: ReviewBudgetConfig,
+  subject: ReviewBudgetSubject,
+  estimateUsd: number,
+  at: Date = new Date(),
+): Promise<BudgetDecision> {
+  const estimate = Math.max(0, Math.round(estimateUsd * MICROS_PER_USD));
+  try {
+    if (config.monthlyUsd !== null) {
+      const cap = Math.round(config.monthlyUsd * MICROS_PER_USD);
+      const spent = await readSpendMicros(db, PLATFORM_SCOPE, monthPeriod(at));
+      if (spent + estimate > cap) {
+        logger.warn("AI review refused: platform monthly budget used up", {
+          project: subject.projectName,
+          spentUsd: spent / MICROS_PER_USD,
+          capUsd: config.monthlyUsd,
+        });
+        return {
+          admitted: false,
+          scope: "platform",
+          reason: `AI review was not run: this instance's AI review budget for ${monthPeriod(at)} is used up (${formatUsd(spent / MICROS_PER_USD)} of ${formatUsd(config.monthlyUsd)}). A person needs to review this change. The budget resets on ${firstOfNextMonth(at)} (UTC); re-run the evaluation then, or use your own provider key.`,
+        };
+      }
+    }
+    if (dailyCapApplies(config, subject) && config.projectDailyUsd !== null) {
+      const cap = Math.round(config.projectDailyUsd * MICROS_PER_USD);
+      const spent = await readSpendMicros(db, projectScope(subject.projectId), dayPeriod(at));
+      if (spent + estimate > cap) {
+        logger.warn("AI review refused: project daily budget used up", {
+          project: subject.projectName,
+          spentUsd: spent / MICROS_PER_USD,
+          capUsd: config.projectDailyUsd,
+        });
+        return {
+          admitted: false,
+          scope: "project",
+          reason: `AI review was not run: this project's daily AI review budget is used up (${formatUsd(spent / MICROS_PER_USD)} of ${formatUsd(config.projectDailyUsd)} today). A person needs to review this change. The budget resets at 00:00 UTC; re-run the evaluation then, or use your own provider key.`,
+        };
+      }
+    }
+    return { admitted: true };
+  } catch (error) {
+    logger.error(
+      "Review budget could not be read; refusing the review",
+      error instanceof Error ? error : new Error(String(error)),
+      { project: subject.projectName },
+    );
+    return {
+      admitted: false,
+      scope: "platform",
+      reason:
+        "AI review was not run: the AI review budget could not be checked just now. A person needs to review this change, or re-run the evaluation to try again.",
+    };
+  }
+}
+
+/** A cap a recording carried past a threshold. */
+export interface BudgetCrossing {
+  scope: "platform" | "project";
+  period: string;
+  /** The threshold crossed, as a fraction of the cap (the alert ratio, or 1). */
+  ratio: number;
+  spentUsd: number;
+  capUsd: number;
+}
+
+async function addSpend(
+  db: D1Database,
+  scope: string,
+  period: string,
+  micros: number,
+  updatedAt: string,
+): Promise<number | null> {
+  const row = await db
+    .prepare(
+      "INSERT INTO review_spend (scope, period, usd_micros, updated_at) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT(scope, period) DO UPDATE SET " +
+        "usd_micros = usd_micros + excluded.usd_micros, updated_at = excluded.updated_at " +
+        "RETURNING usd_micros",
+    )
+    .bind(scope, period, micros, updatedAt)
+    .first<{ usd_micros: number }>();
+  return row && Number.isFinite(row.usd_micros) ? row.usd_micros : null;
+}
+
+/**
+ * The thresholds the total crossed going from `before` to `after`. Edge
+ * triggered from the UPSERT's own `RETURNING`, so of several concurrent
+ * recordings exactly one sees each crossing.
+ */
+function crossings(
+  scope: "platform" | "project",
+  period: string,
+  capUsd: number | null,
+  ratios: readonly number[],
+  before: number,
+  after: number,
+): BudgetCrossing[] {
+  if (capUsd === null || capUsd <= 0) return [];
+  const cap = capUsd * MICROS_PER_USD;
+  return ratios
+    .filter((ratio) => before < cap * ratio && after >= cap * ratio)
+    .map((ratio) => ({ scope, period, ratio, spentUsd: after / MICROS_PER_USD, capUsd }));
+}
+
+/**
+ * Add one call's actual cost to the platform month and the project's day, and
+ * report every threshold that addition crossed. Best-effort: a database error
+ * is logged and the review's verdict stands.
+ */
+export async function recordReviewSpend(
+  db: D1Database,
+  logger: Logger,
+  config: ReviewBudgetConfig,
+  subject: ReviewBudgetSubject,
+  usd: number,
+  at: Date = new Date(),
+): Promise<BudgetCrossing[]> {
+  if (!Number.isFinite(usd) || usd <= 0) return [];
+  // At least one micro-dollar: a call is never free, and rounding a tiny call
+  // to zero would let a flood of them go uncounted.
+  const micros = Math.max(1, Math.round(usd * MICROS_PER_USD));
+  const updatedAt = at.toISOString();
+  const ratios = config.alertRatio < 1 ? [config.alertRatio, 1] : [1];
+  const found: BudgetCrossing[] = [];
+  try {
+    const month = monthPeriod(at);
+    const platformTotal = await addSpend(db, PLATFORM_SCOPE, month, micros, updatedAt);
+    if (platformTotal !== null) {
+      found.push(
+        ...crossings(
+          "platform",
+          month,
+          config.monthlyUsd,
+          ratios,
+          platformTotal - micros,
+          platformTotal,
+        ),
+      );
+    }
+    const day = dayPeriod(at);
+    const projectTotal = await addSpend(
+      db,
+      projectScope(subject.projectId),
+      day,
+      micros,
+      updatedAt,
+    );
+    if (projectTotal !== null && dailyCapApplies(config, subject)) {
+      found.push(
+        ...crossings(
+          "project",
+          day,
+          config.projectDailyUsd,
+          ratios,
+          projectTotal - micros,
+          projectTotal,
+        ),
+      );
+    }
+  } catch (error) {
+    logger.error(
+      "Review spend could not be recorded",
+      error instanceof Error ? error : new Error(String(error)),
+      { project: subject.projectName, usd },
+    );
+  }
+  return found;
+}
+
+function percentOf(ratio: number): string {
+  return `${Math.round(ratio * 100)}%`;
+}
+
+/**
+ * Tell the operator about each crossing. Every crossing is logged; the
+ * platform month's also raises an operational alert (an issue in
+ * `OPS_ALERT_PROJECT`, and mail to `OPS_ALERT_EMAIL`), titled by period and
+ * threshold so each is filed once. A project's daily crossing is logged only:
+ * an issue per busy project per day would bury the alert that matters.
+ */
+export async function announceCrossings(
+  env: OpsAlertEnv,
+  logger: Logger,
+  subject: ReviewBudgetSubject,
+  found: readonly BudgetCrossing[],
+): Promise<void> {
+  for (const crossing of found) {
+    const fields = {
+      event: "review_budget_threshold",
+      scope: crossing.scope,
+      period: crossing.period,
+      thresholdPercent: Math.round(crossing.ratio * 100),
+      spentUsd: Number(crossing.spentUsd.toFixed(4)),
+      capUsd: crossing.capUsd,
+      project: subject.projectName,
+    };
+    if (crossing.scope === "project") {
+      logger.warn("AI review spend crossed a project's daily budget threshold", fields);
+      continue;
+    }
+    logger.warn("AI review spend crossed the platform monthly budget threshold", fields);
+    try {
+      await raiseOpsAlert(env, logger, {
+        title: `AI review spend reached ${percentOf(crossing.ratio)} of the ${formatUsd(crossing.capUsd)} monthly budget (${crossing.period})`,
+        body: [
+          `Platform-paid AI review has spent ${formatUsd(crossing.spentUsd)} of the ${formatUsd(crossing.capUsd)} budget for ${crossing.period} (UTC).`,
+          crossing.ratio >= 1
+            ? "New reviews are refused with a failing verdict that asks for a person until the month rolls over. Raise REVIEW_BUDGET_MONTHLY_USD to lift the cap."
+            : "Reviews still run. At 100% they are refused with a failing verdict that asks for a person.",
+          `The crossing was recorded by a review of ${subject.projectName}.`,
+        ].join("\n\n"),
+      });
+    } catch (error) {
+      logger.error(
+        "Review budget alert could not be raised",
+        error instanceof Error ? error : new Error(String(error)),
+        fields,
+      );
+    }
+  }
+}
+
+/** Rough tokens for a prompt, at the conservative ~4 chars per token. */
+function estimateInputTokens(messages: readonly Message[]): number {
+  return Math.ceil(messages.reduce((sum, m) => sum + m.content.length, 0) / 4);
+}
+
+/**
+ * A Workers AI provider held to the review budgets.
+ *
+ * A wrapper rather than a branch in the evaluator, so the evaluator's own
+ * contract carries the refusal: a {@link LlmProviderResponseError} becomes a
+ * failing verdict with this message as its reason, never a pass and never a
+ * missing gate. Every call is checked, so a review read in several parts stops
+ * at the part that would carry it past a cap.
+ */
+export class BudgetedLlmProvider implements LlmProvider {
+  constructor(
+    private readonly inner: LlmProvider,
+    private readonly opts: {
+      env: OpsAlertEnv;
+      logger: Logger;
+      config: ReviewBudgetConfig;
+      subject: ReviewBudgetSubject;
+      waitUntil?: (promise: Promise<unknown>) => void;
+      now?: () => Date;
+    },
+  ) {}
+
+  async run(model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>> {
+    const { env, logger, config, subject } = this.opts;
+    const now = this.opts.now ?? (() => new Date());
+    const estimate = usdForUsage(model, {
+      inputTokens: estimateInputTokens(messages),
+      outputTokens: MAX_OUTPUT_TOKENS,
+    });
+    const decision = await checkReviewBudget(env.DB, logger, config, subject, estimate, now());
+    if (!decision.admitted) {
+      return err(new LlmProviderResponseError(decision.reason));
+    }
+
+    const result = await this.inner.run(model, messages);
+
+    // What the provider billed, where it said; an estimate where it answered
+    // without counts; nothing for a failure that produced no tokens.
+    let usage: LlmUsage | undefined;
+    if (result.success) {
+      usage = result.data.usage ?? {
+        inputTokens: estimateInputTokens(messages),
+        outputTokens: Math.ceil(result.data.text.length / 4),
+      };
+    } else if (result.error instanceof LlmProviderResponseError) {
+      usage = result.error.usage;
+    }
+    if (usage) {
+      // Awaited: the next part's check must see this part's spend.
+      const found = await recordReviewSpend(
+        env.DB,
+        logger,
+        config,
+        subject,
+        usdForUsage(model, usage),
+        now(),
+      );
+      if (found.length > 0) {
+        // Off the review's clock where the runtime allows: filing an issue
+        // and sending mail must not eat into the deadline the verdict has.
+        const announcing = announceCrossings(env, logger, subject, found);
+        if (this.opts.waitUntil) this.opts.waitUntil(announcing);
+        else await announcing;
+      }
+    }
+    return result;
+  }
+}
