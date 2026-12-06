@@ -261,8 +261,12 @@ fixture or a doc that merely shows a policy file's diff is not one.
 - **`llm`** — sends the diff to an LLM for review against your criteria.
   `model` picks the reviewer (default: `@cf/meta/llama-4-scout-17b-16e-instruct`, which
   the **Workers AI binding** serves); `threshold` is the minimum passing score
-  (0.0–1.0); `maxDiffChars` bounds how much diff is sent (default 24,000, max
-  100,000); `timeoutMs` is how long the reviewer may take (default 30s,
+  (0.0–1.0); `maxDiffChars` bounds how much diff one call sends (default
+  24,000, clamped to 1,000–100,000); `maxReviewChars` bounds how much diff the
+  whole review reads across its calls, the review's cost ceiling (default eight
+  times `maxDiffChars`, clamped to between one and twelve times it and to
+  1,000,000); `ignore` lists globs for files the review leaves out (see below);
+  `timeoutMs` is how long each call may take (default 30s,
   clamped to 1s–120s) — a model that has not answered by then **fails closed**,
   score 0 (a model that reasons before it answers can take longer than the
   default on a large diff, so raise `timeoutMs` if you name one); `provider` runs the review on your own key instead of the
@@ -270,11 +274,28 @@ fixture or a doc that merely shows a policy file's diff is not one.
   An unavailable model or unparseable verdict fails closed. Token usage is
   recorded on the change as a cost record — the counts the provider reports,
   or an estimate marked as estimated when a response omits them.
+
+  **A diff is never truncated.** One larger than `maxDiffChars` is reviewed in
+  parts, up to twelve calls, four at a time, and every part has to pass. The
+  review leaves out lockfiles (`package-lock.json`, `yarn.lock`, `go.sum` and
+  the like), generated files (`worker-configuration.d.ts`, `*.min.js`, `*.map`,
+  snapshots) and vendored or built code (`vendor/`, `node_modules/`, `dist/`),
+  plus anything your `ignore` globs match; a glob with no `/` matches the file
+  name in any directory, one ending in `/` a directory, and a `**` path
+  segment (`docs/**`, `**/gen/`) crosses directories. Nothing under `.stratum/` or `.github/` is ever left out. The
+  rest is read most important first: `.stratum/`, `.github/`, migrations and
+  security-sensitive code, then `src/`, other code, tests, config and docs. A
+  file larger than one call is split at hunk boundaries. The verdict's reason
+  says which files were reviewed and which were left out. When `maxReviewChars`
+  runs out before every file is read, the review **fails**: its reason starts
+  "Partial review, a person must review the rest" and names the files nobody
+  reviewed, so a large change is never passed on a part of it. A change made
+  only of left-out files passes without a model call, and the reason says so.
   **A policy may declare at most one `llm` entry** — a second one is a
   merge-blocking policy error, because the two entries cannot both be the
   configuration in force.
 
-  Those five keys are the *only* keys this entry accepts. It is a whitelist:
+  Those seven keys are the *only* keys this entry accepts. It is a whitelist:
   anything else you write here — including `baseUrl` — is ignored with a
   warning in the instance's logs and never reaches the reviewer. There is
   deliberately no way for a policy file to name an endpoint; a project may
@@ -286,8 +307,9 @@ Evaluators run **off the request** on an instance with an evaluation queue
 the change page's **Refresh** link to see it. A change cannot merge, and cannot
 be approved, while it is `evaluating`; you can still request changes, and that
 request stands even if the evaluation then passes. Every evaluator runs under its own deadline (its configured
-timeout plus a short grace), so one that hangs fails closed on its own and the
-rest still report. See [ADR 009](../adr/009-asynchronous-evaluation.md).
+timeout plus a short grace; for `llm`, three waves of `timeoutMs`, since a large
+diff is reviewed in up to twelve calls four at a time, plus 10 seconds), so one
+that hangs fails closed on its own and the rest still report. See [ADR 009](../adr/009-asynchronous-evaluation.md).
 
 A policy may declare **at most 16 `evaluators:` entries**; more than that is a
 policy error and blocks merges, the same as any other unusable entry. (The

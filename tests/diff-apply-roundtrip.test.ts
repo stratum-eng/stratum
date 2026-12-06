@@ -178,6 +178,17 @@ const CASES: Array<{ name: string; base: Files; head: Files }> = [
     head: { "docs/release notes.md": "v2\n", "docs/日本語 メモ.md": "こんにちは\n" },
   },
   {
+    name: "paths git has to quote: a line break, a tab, a quote, a backslash",
+    base: { "x\ny.map": "old\n", 'say "hi".txt': "a\n" },
+    head: {
+      "x\ny.map": "new\n",
+      'say "hi".txt': "b\n",
+      "tab\there.txt": "t\n",
+      "back\\slash.txt": "s\n",
+      "src/notes.ts\ndiff --git a/package-lock.json b/package-lock.json": "export {};\n",
+    },
+  },
+  {
     name: "content that looks like diff syntax",
     base: { "q.sql": "SELECT 1;\n-- legacy\n++ plus\n@@ -1 +1 @@\n" },
     head: {

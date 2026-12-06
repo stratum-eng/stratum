@@ -127,3 +127,67 @@ export function checkDeadlineMs(config: { deadlineMs?: number } | undefined): nu
   if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_CHECK_DEADLINE_MS;
   return Math.min(MAX_CHECK_DEADLINE_MS, Math.max(MIN_CHECK_DEADLINE_MS, Math.floor(raw)));
 }
+
+/** Diff characters one `llm` call carries when a policy sets no `maxDiffChars`. */
+export const DEFAULT_LLM_DIFF_WINDOW_CHARS = 24_000;
+/**
+ * Bounds for a policy-supplied `llm.maxDiffChars`. The ceiling stops a hostile
+ * policy blowing the model's context or the Worker's memory; the floor stops a
+ * tiny or fractional value feeding the model an effectively empty part.
+ */
+export const MAX_LLM_DIFF_WINDOW_CHARS = 100_000;
+export const MIN_LLM_DIFF_WINDOW_CHARS = 1_000;
+
+/**
+ * Hard cap on model calls in one review (SI-34). A diff larger than the window
+ * is reviewed in parts rather than truncated; this and the character budget
+ * below are what bound the cost of doing so.
+ */
+export const MAX_LLM_REVIEW_PARTS = 12;
+/** Parts' worth of diff a review may read when a policy sets no `maxReviewChars`. */
+export const DEFAULT_LLM_REVIEW_PARTS = 8;
+/** Ceiling for a policy-supplied `llm.maxReviewChars`, whatever the window. */
+export const MAX_LLM_REVIEW_CHARS = 1_000_000;
+/**
+ * Parts reviewed at once. Below the six simultaneous outbound connections a
+ * Worker invocation may hold, so a review never queues behind itself.
+ */
+export const LLM_REVIEW_CONCURRENCY = 4;
+
+/** The per-call diff window an `llm` config asks for, clamped. */
+export function llmDiffWindowChars(config: { maxDiffChars?: number } | undefined): number {
+  const raw = config?.maxDiffChars;
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_LLM_DIFF_WINDOW_CHARS;
+  return Math.min(Math.max(Math.floor(raw), MIN_LLM_DIFF_WINDOW_CHARS), MAX_LLM_DIFF_WINDOW_CHARS);
+}
+
+/**
+ * The total characters of diff an `llm` review may read across all its parts:
+ * the cost ceiling. Never below one window (a review always reads at least as
+ * much as one call did before SI-34), and never more than the part cap can
+ * carry or {@link MAX_LLM_REVIEW_CHARS}.
+ */
+export function llmReviewBudgetChars(
+  config: { maxDiffChars?: number; maxReviewChars?: number } | undefined,
+): number {
+  const window = llmDiffWindowChars(config);
+  const ceiling = Math.min(MAX_LLM_REVIEW_CHARS, window * MAX_LLM_REVIEW_PARTS);
+  const raw = config?.maxReviewChars;
+  const wanted =
+    typeof raw === "number" && Number.isFinite(raw)
+      ? Math.floor(raw)
+      : window * DEFAULT_LLM_REVIEW_PARTS;
+  return Math.min(ceiling, Math.max(window, wanted));
+}
+
+/**
+ * The longest an `llm` review can take: every wave of parallel calls running
+ * to its own timeout. The evaluator's outer deadline is sized from this, so a
+ * review in parts is never cut off by a deadline sized for one call.
+ */
+export function llmReviewDeadlineMs(
+  config: { timeoutMs?: number; maxDiffChars?: number; maxReviewChars?: number } | undefined,
+): number {
+  const waves = Math.ceil(MAX_LLM_REVIEW_PARTS / LLM_REVIEW_CONCURRENCY);
+  return waves * llmTimeoutMs(config);
+}

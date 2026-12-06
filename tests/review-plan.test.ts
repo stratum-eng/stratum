@@ -1,0 +1,342 @@
+import { describe, expect, it } from "vitest";
+import {
+  UNNAMED_SECTION_LABEL,
+  compileGlob,
+  planReview,
+  relevanceTier,
+  sectionPieces,
+  splitDiffByFile,
+} from "../src/evaluation/review-plan";
+import { buildUnifiedDiff } from "../src/storage/git-ops";
+
+/** A git-style diff adding `lines` lines of `width` characters to `path`, in hunks of `perHunk`. */
+function fileDiff(path: string, lines: number, width = 60, perHunk = 50): string {
+  const out = [
+    `diff --git a/${path} b/${path}`,
+    "index 1111111..2222222 100644",
+    `--- a/${path}`,
+    `+++ b/${path}`,
+  ];
+  for (let start = 0; start < lines; start += perHunk) {
+    const count = Math.min(perHunk, lines - start);
+    out.push(`@@ -${start + 1},0 +${start + 1},${count} @@`);
+    for (let i = 0; i < count; i++) {
+      const text = `${path}:${start + i}:`;
+      out.push(`+${text}${"x".repeat(Math.max(0, width - text.length))}`);
+    }
+  }
+  return out.join("\n");
+}
+
+function deletedFileDiff(path: string): string {
+  return [
+    `diff --git a/${path} b/${path}`,
+    "deleted file mode 100644",
+    "index 1111111..0000000",
+    `--- a/${path}`,
+    "+++ /dev/null",
+    "@@ -1,2 +0,0 @@",
+    "-one",
+    "-two",
+  ].join("\n");
+}
+
+const joinDiff = (...files: string[]) => `${files.join("\n")}\n`;
+
+const addedLines = (text: string) =>
+  text.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++ "));
+
+describe("splitDiffByFile", () => {
+  it("names each file by its new side, a deletion by its old side", () => {
+    const diff = joinDiff(fileDiff("src/a.ts", 3), deletedFileDiff("src/gone.ts"));
+    const sections = splitDiffByFile(diff);
+    expect(sections.map((s) => s.path)).toEqual(["src/a.ts", "src/gone.ts"]);
+    expect(sections[0]?.hunks).toHaveLength(1);
+  });
+
+  it("keeps content that looks like a header as content", () => {
+    const diff = joinDiff(
+      [
+        "diff --git a/src/a.ts b/src/a.ts",
+        "--- a/src/a.ts",
+        "+++ b/src/a.ts",
+        "@@ -0,0 +1,2 @@",
+        "+++ b/not-a-file.ts",
+        "+--- a/also-not",
+      ].join("\n"),
+    );
+    const sections = splitDiffByFile(diff);
+    expect(sections).toHaveLength(1);
+    expect(sections[0]?.hunks[0]).toHaveLength(3);
+  });
+
+  it("reads a diff with no headers as one unnamed section", () => {
+    const sections = splitDiffByFile("just some text\nmore text");
+    expect(sections).toHaveLength(1);
+    expect(sections[0]?.path).toBeUndefined();
+    expect(sections[0]?.chars).toBe("just some text\nmore text".length);
+  });
+
+  it("counts a section's characters as its joined text", () => {
+    const one = fileDiff("src/a.ts", 7);
+    const [section] = splitDiffByFile(`${one}\n`);
+    expect(section?.chars).toBe(one.length);
+  });
+});
+
+describe("splitDiffByFile with quoted names", () => {
+  it("names a rename git wrote with quoted names by its new side", () => {
+    const diff = [
+      'diff --git "a/old\\tname.ts" "b/new\\nname.map"',
+      "similarity index 90%",
+      'rename from "old\\tname.ts"',
+      'rename to "new\\nname.map"',
+    ].join("\n");
+    expect(splitDiffByFile(diff)[0]?.path).toBe("new\nname.map");
+  });
+});
+
+describe("compileGlob", () => {
+  it("matches a bare name in any directory", () => {
+    const m = compileGlob("package-lock.json");
+    expect(m("package-lock.json")).toBe(true);
+    expect(m("website/package-lock.json")).toBe(true);
+    expect(m("src/package-lock.json.ts")).toBe(false);
+  });
+
+  it("matches everything under a directory name ending in a slash", () => {
+    const m = compileGlob("vendor/");
+    expect(m("vendor/lib/a.js")).toBe(true);
+    expect(m("pkg/vendor/a.go")).toBe(true);
+    expect(m("src/vendors.ts")).toBe(false);
+  });
+
+  it("keeps * inside one directory and lets ** cross them", () => {
+    expect(compileGlob("docs/*.md")("docs/a.md")).toBe(true);
+    expect(compileGlob("docs/*.md")("docs/x/a.md")).toBe(false);
+    expect(compileGlob("**/*.gen.ts")("src/x/y.gen.ts")).toBe(true);
+    expect(compileGlob("**/*.gen.ts")("y.gen.ts")).toBe(true);
+    expect(compileGlob("website/src/content/**")("website/src/content/docs/a.md")).toBe(true);
+  });
+
+  it("treats ** inside a segment as *, and a trailing ** as what is inside", () => {
+    expect(compileGlob("src/a**b.ts")("src/axyb.ts")).toBe(true);
+    expect(compileGlob("src/a**b.ts")("src/a/x/b.ts")).toBe(false);
+    expect(compileGlob("gen/**")("gen/x/y.ts")).toBe(true);
+    expect(compileGlob("gen/**")("gen")).toBe(false);
+    expect(compileGlob("a/**/b.ts")("a/b.ts")).toBe(true);
+    expect(compileGlob("a/**/b.ts")("a/x/y/b.ts")).toBe(true);
+    expect(compileGlob("/top.ts")("top.ts")).toBe(true);
+    expect(compileGlob("/top.ts")("src/top.ts")).toBe(false);
+  });
+
+  it("matches a many-star glob against a long path without combinatorial work", () => {
+    // A backtracking regex takes far longer than a test run on this pair.
+    const glob = `${"*a".repeat(24)}*b`;
+    const path = "a".repeat(180);
+    const startedAt = performance.now();
+    expect(compileGlob(glob)(path)).toBe(false);
+    expect(compileGlob(`**/${"*a".repeat(24)}*b/`)(`${"x/".repeat(60)}${path}/c`)).toBe(false);
+    expect(performance.now() - startedAt).toBeLessThan(500);
+  });
+
+  it("escapes regular-expression characters in a pattern", () => {
+    expect(compileGlob("a+b.(x).ts")("a+b.(x).ts")).toBe(true);
+    expect(compileGlob("a+b.(x).ts")("aab.(x).ts")).toBe(false);
+  });
+});
+
+describe("relevanceTier", () => {
+  it("puts policy, migrations and sensitive code first and docs last", () => {
+    const paths = [
+      "docs/guide.md",
+      "package.json",
+      "tests/a.test.ts",
+      "cli/src/index.ts",
+      "src/routes/changes.ts",
+      "src/auth/session.ts",
+      "migrations/090_x.sql",
+      ".stratum/policy.yaml",
+    ];
+    const tiers = paths.map(relevanceTier);
+    expect(tiers).toEqual([5, 4, 3, 2, 1, 0, 0, 0]);
+  });
+
+  it("treats a test of sensitive code as a test", () => {
+    expect(relevanceTier("tests/auth.test.ts")).toBe(3);
+  });
+});
+
+describe("sectionPieces", () => {
+  it("splits a large file at hunk boundaries, repeating its header", () => {
+    const [section] = splitDiffByFile(fileDiff("src/big.ts", 400, 60, 50));
+    if (!section) throw new Error("no section");
+    const pieces = sectionPieces(section, 5_000);
+    expect(pieces.length).toBeGreaterThan(1);
+    for (const piece of pieces) {
+      expect(piece.length).toBeLessThanOrEqual(5_000);
+      expect(piece.startsWith("diff --git a/src/big.ts b/src/big.ts\n")).toBe(true);
+    }
+    expect(pieces.flatMap(addedLines)).toHaveLength(400);
+  });
+
+  it("splits a hunk larger than the window at line boundaries", () => {
+    const [section] = splitDiffByFile(fileDiff("src/one-hunk.ts", 300, 60, 300));
+    if (!section) throw new Error("no section");
+    const pieces = sectionPieces(section, 3_000);
+    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual(3_000);
+    expect(pieces.flatMap(addedLines)).toHaveLength(300);
+  });
+
+  it("cuts a single line longer than the window", () => {
+    const pieces = sectionPieces(
+      { path: undefined, header: ["z".repeat(2_500)], hunks: [], chars: 2_500 },
+      1_000,
+    );
+    expect(pieces.map((p) => p.length)).toEqual([1_000, 1_000, 500]);
+  });
+});
+
+describe("planReview", () => {
+  const opts = { windowChars: 10_000, budgetChars: 80_000, maxParts: 12 };
+
+  it("sends a small diff exactly as given", () => {
+    const diff = joinDiff(fileDiff("src/b.ts", 5), fileDiff("src/a.ts", 5));
+    const plan = planReview(diff, opts);
+    expect(plan.passthrough).toBe(true);
+    expect(plan.parts).toEqual([{ text: diff, files: ["src/b.ts", "src/a.ts"] }]);
+    expect(plan.reviewed).toEqual(["src/b.ts", "src/a.ts"]);
+  });
+
+  it("leaves lockfiles and generated files out, and says so", () => {
+    const diff = joinDiff(
+      fileDiff("package-lock.json", 50),
+      fileDiff("src/a.ts", 5),
+      fileDiff("worker-configuration.d.ts", 5),
+      fileDiff("vendor/lib.js", 5),
+    );
+    const plan = planReview(diff, opts);
+    expect(plan.passthrough).toBe(false);
+    expect(plan.skipped).toEqual([
+      "package-lock.json",
+      "worker-configuration.d.ts",
+      "vendor/lib.js",
+    ]);
+    expect(plan.reviewed).toEqual(["src/a.ts"]);
+    expect(plan.parts).toHaveLength(1);
+    expect(plan.parts[0]?.text).not.toContain("package-lock.json");
+  });
+
+  it("reads a file name holding a line break as one name, so it cannot pass for a lockfile", () => {
+    // A name that, written raw, would end the header early and start a
+    // `diff --git` header for a lockfile, so the code below it would be skipped.
+    const odd = "notes.ts\ndiff --git a/yarn.lock b/yarn.lock\nx.ts";
+    const diff = buildUnifiedDiff(
+      new Map(),
+      new Map([
+        [odd, "export const reviewMe = true;\n"],
+        ["x\ny.map", "{}\n"],
+      ]),
+    );
+    const plan = planReview(diff, { ...opts, windowChars: 1_000 });
+    expect(plan.skipped).toEqual(["x\ny.map"]);
+    expect(plan.reviewed).toEqual([odd]);
+    expect(plan.parts.map((p) => p.text).join("\n")).toContain("reviewMe");
+  });
+
+  it("applies the policy's ignore globs, but never to .stratum/ or .github/", () => {
+    const diff = joinDiff(
+      fileDiff(".stratum/policy.yaml", 3),
+      fileDiff(".github/workflows/ci.yml", 3),
+      fileDiff("website/src/content/docs/a.md", 3),
+      fileDiff("src/a.ts", 3),
+    );
+    const plan = planReview(diff, { ...opts, ignore: ["**", "website/src/content/"] });
+    expect(plan.reviewed).toEqual([".stratum/policy.yaml", ".github/workflows/ci.yml"]);
+    expect(plan.skipped).toEqual(["website/src/content/docs/a.md", "src/a.ts"]);
+  });
+
+  it("orders files by relevance, not by path", () => {
+    const diff = joinDiff(
+      fileDiff("docs/a.md", 100),
+      fileDiff("migrations/001.sql", 100),
+      fileDiff("src/z.ts", 100),
+      fileDiff("tests/z.test.ts", 100),
+    );
+    const plan = planReview(diff, { ...opts, windowChars: 7_000 });
+    expect(plan.reviewed).toEqual([
+      "migrations/001.sql",
+      "src/z.ts",
+      "tests/z.test.ts",
+      "docs/a.md",
+    ]);
+    expect(plan.parts[0]?.files[0]).toBe("migrations/001.sql");
+  });
+
+  it("never puts more than a window in one part", () => {
+    const files = Array.from({ length: 40 }, (_, i) =>
+      fileDiff(`src/f${String(i).padStart(2, "0")}.ts`, 3 + ((i * 37) % 90)),
+    );
+    const plan = planReview(joinDiff(...files), { ...opts, budgetChars: 1_000_000, maxParts: 100 });
+    for (const part of plan.parts) expect(part.text.length).toBeLessThanOrEqual(10_000);
+    expect(plan.reviewed).toHaveLength(40);
+    expect(plan.unreviewed).toEqual([]);
+  });
+
+  it("stops at the budget and names what it could not read, least relevant first", () => {
+    const diff = joinDiff(
+      fileDiff("docs/guide.md", 200),
+      fileDiff("src/core.ts", 200),
+      fileDiff("tests/core.test.ts", 200),
+    );
+    // Each file is ~12.5 KB; the budget reaches the first one and a half.
+    const plan = planReview(diff, { windowChars: 5_000, budgetChars: 20_000, maxParts: 12 });
+    expect(plan.reviewed).toEqual(["src/core.ts"]);
+    expect(plan.partial).toEqual(["tests/core.test.ts"]);
+    expect(plan.unreviewed).toEqual(["docs/guide.md"]);
+    expect(plan.reviewedChars).toBeLessThanOrEqual(20_000);
+  });
+
+  it("counts the newline joining two files in a part against the budget", () => {
+    const files = [fileDiff("src/a.ts", 5), fileDiff("src/b.ts", 7), fileDiff("src/c.ts", 9)];
+    const [a, b, c] = splitDiffByFile(joinDiff(...files)).map((section) => section.chars) as [
+      number,
+      number,
+      number,
+    ];
+    const window = a + 1 + b;
+    const exact = a + 1 + b + c;
+    const short = planReview(joinDiff(...files), {
+      windowChars: window,
+      budgetChars: exact - 1,
+      maxParts: 10,
+    });
+    expect(short.parts.reduce((n, part) => n + part.text.length, 0)).toBeLessThanOrEqual(exact - 1);
+    expect(short.reviewed).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(short.unreviewed).toEqual(["src/c.ts"]);
+
+    const enough = planReview(joinDiff(...files), {
+      windowChars: window,
+      budgetChars: exact,
+      maxParts: 10,
+    });
+    expect(enough.reviewed).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]);
+    expect(enough.reviewedChars).toBe(exact);
+  });
+
+  it("stops at the part cap", () => {
+    const files = Array.from({ length: 10 }, (_, i) => fileDiff(`src/f${i}.ts`, 150));
+    const plan = planReview(joinDiff(...files), {
+      windowChars: 10_000,
+      budgetChars: 1_000_000,
+      maxParts: 3,
+    });
+    expect(plan.parts).toHaveLength(3);
+    expect(plan.unreviewed.length + plan.partial.length).toBeGreaterThan(0);
+  });
+
+  it("lists text outside any file header under its own label", () => {
+    const plan = planReview(`preamble\n${fileDiff("src/a.ts", 3)}\n`, opts);
+    expect(plan.reviewed).toEqual([UNNAMED_SECTION_LABEL, "src/a.ts"]);
+  });
+});
