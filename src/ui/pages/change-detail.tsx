@@ -5,11 +5,12 @@ import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
 import type { ChangeComment, ChangeReview } from "../../storage/change-reviews";
 import type { CheckRunView, CheckStatus } from "../../storage/checks";
 import type { CostSummaryEntry } from "../../storage/costs";
+import { type StatusFacts, changeStatusLabel, toneBadgeClass } from "../change-status";
 import { ActorName } from "../components/actor-name";
 import { CommentBlock, type DiffFile, DiffView, LineCommentThreads } from "../components/diff-view";
 import { ProjectHeader } from "../components/project-header";
 import { Timestamp } from "../components/timestamp";
-import { evaluatorLabel } from "../format";
+import { checkStatusLabel, evaluatorLabel } from "../format";
 import { Layout } from "../layout";
 import { renderMarkdown } from "../markdown";
 
@@ -92,6 +93,11 @@ interface ChangeDetailProps {
   requireContributorAgreement?: boolean;
   /** Outcome of the last import attempt, already resolved to a fixed message. */
   importNotice?: string;
+  /**
+   * Whether the project is linked to GitHub, so an accepted change is "Ready
+   * to promote" rather than "Ready to merge" (the Changes list says the same).
+   */
+  layerMode?: boolean;
   /** Whether the current user may submit review verdicts. */
   canReview?: boolean;
   /** Namespaced project ref for the header; legacy changes may lack one. */
@@ -210,31 +216,6 @@ const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
   </div>
 );
 
-function statusBadgeClass(status: string): string {
-  switch (status) {
-    case "open":
-      return "badge badge-open";
-    case "evaluating":
-      return "badge badge-warning";
-    case "external":
-      return "badge badge-queued";
-    case "approved":
-    case "accepted":
-      return "badge badge-approved";
-    case "promoted":
-      return "badge badge-merged";
-    case "needs_changes":
-      return "badge badge-rejected";
-    case "merged":
-      return "badge badge-merged";
-    case "rejected":
-    case "reverted":
-      return "badge badge-rejected";
-    default:
-      return "badge";
-  }
-}
-
 /** The badge class for a check's status, so each state reads at a glance. */
 function checkBadgeClass(status: CheckStatus): string {
   switch (status) {
@@ -324,7 +305,7 @@ const ExternalPullRequestCard: FC<{
             <dt>Imported</dt>
             <dd>
               <code>{pullRequest.importedHeadSha.slice(0, 12)}</code> at{" "}
-              {new Date(pullRequest.importedAt).toLocaleString()}
+              <Timestamp iso={pullRequest.importedAt} />
             </dd>
           </>
         )}
@@ -332,8 +313,7 @@ const ExternalPullRequestCard: FC<{
           <>
             <dt>Contributor agreement</dt>
             <dd>
-              Confirmed by a maintainer at{" "}
-              {new Date(pullRequest.agreementConfirmedAt).toLocaleString()}
+              Confirmed by a maintainer at <Timestamp iso={pullRequest.agreementConfirmedAt} />
             </dd>
           </>
         )}
@@ -391,6 +371,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   externalPullRequest = null,
   requireContributorAgreement = false,
   importNotice,
+  layerMode = false,
   diffContext = null,
   canReview = false,
   projectRef = null,
@@ -403,6 +384,14 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   const discussionComments = comments.filter((comment) => comment.file === undefined);
 
   const headline = headlineFor(change.title, diffContext?.commits, change.workspace);
+  const statusBadge = changeStatusLabel(
+    {
+      status: change.status as StatusFacts["status"],
+      githubPrState: change.githubPrState,
+      githubPrDraft: change.githubPrDraft,
+    },
+    layerMode,
+  );
   const rounds = splitEvalRounds(evalRuns);
   const latestRanAt = rounds.latest[0]?.ranAt;
   const additions = (diff ?? []).reduce((sum, file) => sum + file.additions, 0);
@@ -447,7 +436,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
       {projectRef && <ProjectHeader project={projectRef} active="changes" canWrite={canReview} />}
       <div class="page-header">
         <h1>
-          {headline} <span class={statusBadgeClass(change.status)}>{change.status}</span>
+          {headline} <span class={toneBadgeClass(statusBadge.tone)}>{statusBadge.label}</span>
         </h1>
         <p class="text-muted change-meta">
           <span class="mono">{change.id}</span>
@@ -589,11 +578,15 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           <dt>Workspace</dt>
           <dd>{change.workspace}</dd>
           <dt>Created</dt>
-          <dd>{new Date(change.createdAt).toLocaleString()}</dd>
+          <dd>
+            <Timestamp iso={change.createdAt} />
+          </dd>
           {change.mergedAt !== undefined && (
             <>
               <dt>Merged</dt>
-              <dd>{new Date(change.mergedAt).toLocaleString()}</dd>
+              <dd>
+                <Timestamp iso={change.mergedAt} />
+              </dd>
             </>
           )}
         </dl>
@@ -641,7 +634,11 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           <>
             <p class="text-muted">
               The latest evaluation
-              {latestRanAt !== undefined && <>, run {new Date(latestRanAt).toLocaleString()}</>}
+              {latestRanAt !== undefined && (
+                <>
+                  , run <Timestamp iso={latestRanAt} />
+                </>
+              )}
               {change.evaluatedSha !== undefined && (
                 <>
                   , of revision <span class="mono">{change.evaluatedSha.slice(0, 12)}</span>
@@ -672,7 +669,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                 {rounds.earlier.map((round) => (
                   <div key={round[0]?.id}>
                     <p class="text-muted">
-                      Run {round[0] ? new Date(round[0].ranAt).toLocaleString() : ""}
+                      Run {round[0] ? <Timestamp iso={round[0].ranAt} /> : ""}
                     </p>
                     <EvalRunTable runs={round} />
                   </div>
@@ -711,7 +708,9 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                       )}
                     </td>
                     <td>
-                      <span class={checkBadgeClass(check.status)}>{check.status}</span>
+                      <span class={checkBadgeClass(check.status)}>
+                        {checkStatusLabel(check.status)}
+                      </span>
                     </td>
                     <td>
                       {check.summary ?? "—"}
@@ -761,7 +760,9 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
               </>
             )}
             <dt>Merged</dt>
-            <dd>{new Date(provenance.mergedAt).toLocaleString()}</dd>
+            <dd>
+              <Timestamp iso={provenance.mergedAt} />
+            </dd>
           </dl>
         </div>
       )}
