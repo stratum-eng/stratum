@@ -57,7 +57,7 @@ describe("checkAddedLines", () => {
     expect(
       ids(".x { padding: 0.35rem; } /* design-exception: aligns with the 20px box */"),
     ).toEqual([]);
-    expect(ids('<p style={{ gap: "6px" }}>design-exception: in text</p>')).toEqual(["A4"]);
+    expect(ids('<p style={{ gap: "6px" }}>design-exception: in text</p>')).toEqual(["A3", "A4"]);
   });
 
   it("flags locale dates as blocking and hand-built dates as candidates", () => {
