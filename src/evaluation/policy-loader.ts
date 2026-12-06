@@ -1,6 +1,8 @@
 import YAML from "yaml";
 import { sanitizeDeploys } from "../deploy/config";
 import { readFileFromRepo } from "../storage/git-ops";
+import { readFilesAtBranchNative } from "../storage/native-reads";
+import type { ArtifactsNamespace } from "../types";
 import { type Logger, defaultLogger } from "../utils/logger";
 import { CI_CONFIG_PATH, type CiConfig, ciStepNames, parseCiConfig } from "./ci-config";
 import { diffFilePaths } from "./diff-lines";
@@ -149,6 +151,39 @@ async function readBaseFile(
   }
 }
 
+/** The files {@link loadPolicy} reads off the base branch. */
+const POLICY_YAML_PATH = ".stratum/policy.yaml";
+const POLICY_JSON_PATH = "stratum.config.json";
+
+/**
+ * The base branch's policy files, all read natively at one commit, or null
+ * when the native read failed and each file is to be read by cloning instead.
+ */
+async function readPolicyFilesNative(
+  artifacts: ArtifactsNamespace,
+  remote: string,
+  logger: Logger,
+  branch: string,
+): Promise<Map<string, BaseFileRead> | null> {
+  const paths = [POLICY_YAML_PATH, CI_CONFIG_PATH, POLICY_JSON_PATH];
+  const read = await readFilesAtBranchNative(artifacts, remote, paths, logger, branch).catch(
+    (error: unknown) => ({
+      success: false as const,
+      error: error instanceof Error ? error : new Error(String(error)),
+    }),
+  );
+  if (!read.success) {
+    logger.warn("Falling back to clones to read the policy", { remote, branch });
+    return null;
+  }
+  return new Map(
+    paths.map((path): [string, BaseFileRead] => {
+      const content = read.data.files.get(path) ?? null;
+      return [path, content === null ? { status: "missing" } : { status: "found", content }];
+    }),
+  );
+}
+
 export async function loadPolicy(
   remote: string,
   token: string,
@@ -157,11 +192,30 @@ export async function loadPolicy(
   /** Operator-configured LLM providers a policy may select from. Omitted means
    * none are configured, so any policy naming one fails closed. */
   providers: LlmProviderCatalog = NO_PROVIDERS,
+  options: {
+    /**
+     * Read the files through the Artifacts binding's native reads, without a
+     * clone; a failed native read falls back to cloning. Each clone of a
+     * project costs tens of MB in a 128 MB isolate, and this used to make two.
+     */
+    artifacts?: ArtifactsNamespace;
+  } = {},
 ): Promise<EvalPolicy> {
-  // Started together because each read is its own clone; the policy read is
-  // started FIRST so it stays the first repository read a caller observes.
-  const yamlRead = readBaseFile(remote, token, ".stratum/policy.yaml", logger, branch);
-  const ciRead = readBaseFile(remote, token, CI_CONFIG_PATH, logger, branch);
+  const native =
+    options.artifacts !== undefined
+      ? await readPolicyFilesNative(options.artifacts, remote, logger, branch)
+      : null;
+  const readFile = (path: string): Promise<BaseFileRead> => {
+    const held = native?.get(path);
+    return held !== undefined
+      ? Promise.resolve(held)
+      : readBaseFile(remote, token, path, logger, branch);
+  };
+
+  // Started together because each clone-path read is its own clone; the policy
+  // read is started FIRST so it stays the first repository read a caller observes.
+  const yamlRead = readFile(POLICY_YAML_PATH);
+  const ciRead = readFile(CI_CONFIG_PATH);
   const [yamlFile, ciFile] = await Promise.all([yamlRead, ciRead]);
 
   // The CI file is parsed before the policy because the policy's
@@ -189,7 +243,7 @@ export async function loadPolicy(
         ? parsed.policy
         : malformedPolicy(".stratum/policy.yaml", parsed.reason, logger);
   } else {
-    const jsonFile = await readBaseFile(remote, token, "stratum.config.json", logger, branch);
+    const jsonFile = await readFile(POLICY_JSON_PATH);
     repositoryReadable = repositoryReadable || jsonFile.status !== "failed";
     if (jsonFile.status === "found") {
       const parsed = parsePolicyContent(jsonFile.content, "json", logger, providers, stepNames);
