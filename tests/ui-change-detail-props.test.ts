@@ -263,7 +263,9 @@ describe("GET /changes/:id threads provenance, merge metadata, and issues", () =
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain("<dt>Merged</dt>");
-    expect(html).toContain(new Date("2026-01-03T10:00:00.000Z").toLocaleString());
+    expect(html).toContain(
+      '<time datetime="2026-01-03T10:00:00.000Z" title="Jan 3, 2026, 10:00 UTC">Jan 3, 2026</time>',
+    );
   });
 
   it("omits the merged row when the change has no mergedAt", async () => {
