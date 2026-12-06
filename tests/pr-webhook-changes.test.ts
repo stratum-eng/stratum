@@ -26,6 +26,9 @@ vi.mock("../src/storage/changes", () => ({
   updateChangeStatus: vi.fn().mockResolvedValue({ success: true, data: undefined }),
   recordGithubPrLink: vi.fn().mockResolvedValue({ success: true, data: undefined }),
   markChangeMerged: vi.fn().mockResolvedValue({ success: true, data: { transitioned: true } }),
+  markChangeClosedUnmerged: vi
+    .fn()
+    .mockResolvedValue({ success: true, data: { transitioned: true } }),
   mergeTransitionOpts: (
     change: { evalScore?: number; evalPassed?: boolean; evalReason?: string },
     mergedAt: string,
@@ -50,6 +53,8 @@ import { applyExternalChangesRequested } from "../src/storage/change-reviews";
 import {
   createChange,
   getChangeByGitHubBranch,
+  markChangeClosedUnmerged,
+  markChangeMerged,
   recordGithubPrLink,
   updateChangeStatus,
 } from "../src/storage/changes";
@@ -130,7 +135,7 @@ describe("getChangeByGitHubBranch (real implementation)", () => {
       })),
     } as unknown as D1Database;
 
-    const result = await realFn(db, logger, "proj-1", "ws-1");
+    const result = await realFn(db, logger, { id: "proj-1", displayName: "@o/p" }, "ws-1");
     expect(result).not.toBeNull();
     expect(result?.id).toBe("chg-1");
     expect(result?.githubBranch).toBe("ws-1");
@@ -147,7 +152,12 @@ describe("getChangeByGitHubBranch (real implementation)", () => {
       })),
     } as unknown as D1Database;
 
-    const result = await realFn(db, logger, "proj-1", "nonexistent-branch");
+    const result = await realFn(
+      db,
+      logger,
+      { id: "proj-1", displayName: "@o/p" },
+      "nonexistent-branch",
+    );
     expect(result).toBeNull();
   });
 
@@ -162,7 +172,7 @@ describe("getChangeByGitHubBranch (real implementation)", () => {
       })),
     } as unknown as D1Database;
 
-    const result = await realFn(db, logger, "proj-1", "some-branch");
+    const result = await realFn(db, logger, { id: "proj-1", displayName: "@o/p" }, "some-branch");
     expect(result).toBeNull();
   });
 });
@@ -264,7 +274,7 @@ describe("handlePullRequest", () => {
       success: false,
       error: new Error("not found"),
     } as unknown as Awaited<ReturnType<typeof getProjectByGitHubRepo>>);
-    vi.mocked(updateChangeStatus).mockClear();
+    vi.mocked(markChangeMerged).mockClear();
     await handlePullRequest(env, makePRPayload("closed", "ws-1234", true), logger);
     expect(getProjectByGitHubRepo).toHaveBeenLastCalledWith(
       env,
@@ -273,7 +283,7 @@ describe("handlePullRequest", () => {
       undefined,
       logger,
     );
-    expect(updateChangeStatus).not.toHaveBeenCalled();
+    expect(markChangeMerged).not.toHaveBeenCalled();
   });
 
   // SA-2: the merge gate excludes the change author's own approval, which only
@@ -341,33 +351,50 @@ describe("handlePullRequest", () => {
     );
   });
 
-  it("closed+merged updates status to merged", async () => {
+  it("closed+merged marks the change merged, at GitHub's merge time", async () => {
     vi.mocked(getChangeByGitHubBranch).mockResolvedValue(CHANGE);
 
     const env = makeEnv();
-    await handlePullRequest(env, makePRPayload("closed", "ws-1234", true), logger);
-
-    expect(updateChangeStatus).toHaveBeenCalledWith(
-      env.DB,
+    const payload = makePRPayload("closed", "ws-1234", true);
+    await handlePullRequest(
+      env,
+      {
+        ...payload,
+        pull_request: { ...payload.pull_request, merged_at: "2026-12-05T18:56:27Z" },
+      },
       logger,
-      CHANGE.id,
-      "merged",
-      expect.objectContaining({ githubPrState: "closed" }),
     );
+
+    expect(markChangeMerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
+      mergedAt: "2026-12-05T18:56:27Z",
+    });
+    expect(recordGithubPrLink).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
+      githubPrState: "closed",
+    });
+    expect(updateChangeStatus).not.toHaveBeenCalled();
   });
 
-  it("closed+not merged updates status to rejected", async () => {
+  it("closed+not merged rejects the change through the guarded write", async () => {
     vi.mocked(getChangeByGitHubBranch).mockResolvedValue(CHANGE);
 
     const env = makeEnv();
     await handlePullRequest(env, makePRPayload("closed", "ws-1234", false), logger);
 
-    expect(updateChangeStatus).toHaveBeenCalledWith(
+    expect(markChangeClosedUnmerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id);
+    expect(markChangeMerged).not.toHaveBeenCalled();
+  });
+
+  it("looks the change up by the project's id and display name (issue #20)", async () => {
+    vi.mocked(getChangeByGitHubBranch).mockResolvedValue(CHANGE);
+
+    const env = makeEnv();
+    await handlePullRequest(env, makePRPayload("closed", "ws-1234", true), logger);
+
+    expect(getChangeByGitHubBranch).toHaveBeenCalledWith(
       env.DB,
       logger,
-      CHANGE.id,
-      "rejected",
-      expect.objectContaining({ githubPrState: "closed" }),
+      { id: PROJECT.id, displayName: expect.any(String) },
+      "ws-1234",
     );
   });
 });

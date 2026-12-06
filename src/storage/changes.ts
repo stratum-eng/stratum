@@ -305,27 +305,115 @@ export async function listChanges(
   }
 }
 
+/**
+ * Which project a change belongs to, for lookups that start from a GitHub
+ * event (Stratum issue #20). Changes opened through the API or MCP store the
+ * project's display name (`@ns/slug`) in `project` and its UUID in
+ * `project_id`; webhook-created ones store the UUID in both. `project_id` is
+ * the key. Rows from before it was backfilled (NULL `project_id`) are matched
+ * by either form of `project`.
+ */
+export interface ChangeProjectScope {
+  id: string;
+  displayName: string;
+}
+
+const IN_PROJECT = "(project_id = ? OR (project_id IS NULL AND project IN (?, ?)))";
+
+function inProjectBindings(scope: ChangeProjectScope): string[] {
+  return [scope.id, scope.id, scope.displayName];
+}
+
 export async function getChangeByGitHubBranch(
   db: D1Database,
   logger: Logger,
-  projectId: string,
+  scope: ChangeProjectScope,
   branchName: string,
 ): Promise<Change | null> {
   try {
+    // Newest first: a branch name can be reused by a later change.
     const row = await db
-      .prepare("SELECT * FROM changes WHERE project = ? AND github_branch = ? LIMIT 1")
-      .bind(projectId, branchName)
+      .prepare(
+        `SELECT * FROM changes WHERE github_branch = ? AND ${IN_PROJECT} ORDER BY created_at DESC LIMIT 1`,
+      )
+      .bind(branchName, ...inProjectBindings(scope))
       .first<ChangeRow>();
     if (!row) return null;
-    logger.debug("Change found by GitHub branch", { projectId, branchName, changeId: row.id });
+    logger.debug("Change found by GitHub branch", {
+      projectId: scope.id,
+      branchName,
+      changeId: row.id,
+    });
     return rowToChange(row);
   } catch (error) {
     logger.error(
       "Failed to look up change by GitHub branch",
       error instanceof Error ? error : undefined,
-      { projectId, branchName },
+      { projectId: scope.id, branchName },
     );
     return null;
+  }
+}
+
+/**
+ * A project's promoted changes that have a pull request, oldest promotion
+ * first, for reconciling them with GitHub (Stratum issue #20).
+ */
+export async function listPromotedChanges(
+  db: D1Database,
+  logger: Logger,
+  scope: ChangeProjectScope,
+  limit: number,
+): Promise<Result<Change[], AppError>> {
+  try {
+    const result = await db
+      .prepare(
+        `SELECT * FROM changes WHERE status = 'promoted' AND github_pr_number IS NOT NULL AND ${IN_PROJECT} ORDER BY promoted_at ASC LIMIT ?`,
+      )
+      .bind(...inProjectBindings(scope), limit)
+      .all<ChangeRow>();
+    return ok((result.results ?? []).map(rowToChange));
+  } catch (error) {
+    const appError = new AppError(
+      error instanceof Error ? error.message : "Failed to list promoted changes",
+      "DATABASE_ERROR",
+      500,
+      { operation: "listPromotedChanges", projectId: scope.id },
+    );
+    logger.error("Failed to list promoted changes", appError);
+    return err(appError);
+  }
+}
+
+/**
+ * Close a change whose pull request was closed without merging. Refused (no
+ * row changed) for a change already merged, rejected or reverted, so a late or
+ * replayed event never undoes a merge.
+ */
+export async function markChangeClosedUnmerged(
+  db: D1Database,
+  logger: Logger,
+  id: string,
+): Promise<Result<{ transitioned: boolean }, AppError>> {
+  try {
+    const result = await db
+      .prepare(
+        "UPDATE changes SET status = 'rejected', github_pr_state = 'closed' WHERE id = ? AND status NOT IN ('merged', 'rejected', 'reverted')",
+      )
+      .bind(id)
+      .run();
+    const transitioned = (result.meta?.changes ?? 0) > 0;
+    logger.debug("Change closed-unmerged transition", { changeId: id, transitioned });
+    return ok({ transitioned });
+  } catch (error) {
+    const appError = new AppError(
+      error instanceof Error ? error.message : "Failed to close change",
+      "DATABASE_ERROR",
+      500,
+      { operation: "markChangeClosedUnmerged", changeId: id },
+    );
+    logger.error("Failed to close change", appError);
+    return err(appError);
   }
 }
 

@@ -455,6 +455,16 @@ GitHub's message.
 A change carries `githubPrDraft` once this is known. Marking the pull request
 ready or converting it back to a draft on GitHub updates it too.
 
+When the pull request is closed on GitHub, a promoted change follows it:
+merged becomes `merged` (with GitHub's merge time as `mergedAt`), closed
+without merging becomes `rejected`. A merged change is never moved back. If
+GitHub's webhook does not arrive, Stratum also asks GitHub directly: for up to
+50 promoted changes after each successful sync of the project, and in the
+background when someone opens a promoted change's page (at most once a minute
+per change, and not in the first two minutes after promotion), so the page
+shows the result on its next view. Neither applies to a project that mirrors to
+GitHub, which merges in Stratum.
+
 Once a change has a linked PR, each evaluation posts the verdict to the PR as a
 comment (edited in place on re-evaluation) and as a `stratum/evaluation` commit
 status. Promotion posts the change's latest verdict the same way, on the

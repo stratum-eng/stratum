@@ -5,6 +5,7 @@ import { type UsageBannerNotice, loadUsageBanner } from "../billing/usage-banner
 import { buildUsageReport } from "../billing/usage-report";
 import { githubRepoKey } from "../github/issue-import";
 import { toExternalPullRequestView } from "../github/mirror-pulls";
+import { reconcileOnView } from "../github/pr-reconcile";
 import { resolveResyncSource, resyncSourceRepo } from "../github/resync";
 import { cannotMintLegacyCredential } from "../middleware/auth";
 import { setHtmlSecurityHeaders } from "../middleware/security-headers";
@@ -1664,6 +1665,10 @@ app.get("/changes/:id", async (c) => {
     logger.warn("Change not found or access denied", { id, userId });
     return c.html(errorPage(404, undefined, userResult), 404);
   }
+
+  // A promoted change whose pull request closed without the webhook reaching
+  // us (Stratum issue #20): checked in the background, shown on the next view.
+  reconcileOnView(c.env, logger, projectResult.data, change, getWaitUntil(c));
 
   const [
     evalRunsResult,
