@@ -2,6 +2,7 @@ import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import type { CiConfig } from "./ci-config";
+import type { ReviewGuidance } from "./review-guidance";
 
 export interface EvalResult {
   score: number;
@@ -166,6 +167,12 @@ export interface EvalPolicy {
    * that never runs must be visible, not a `logger.warn` nobody reads.
    */
   deployRejections?: DeployRejection[];
+  /**
+   * Guidance for the `llm` evaluator (SI-37): the policy file's `review:`
+   * block, validated, plus the base branch's `.stratum/review.md`, which only
+   * `loadPolicy` attaches. Advice to the reviewer, never a gate of its own.
+   */
+  review?: ReviewGuidance;
 }
 
 /** Deploy targets the runner can drive. Each is a provider HTTP API. */

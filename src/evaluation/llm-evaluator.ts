@@ -11,10 +11,12 @@ import { ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
+import { diffFilePaths } from "./diff-lines";
 import { LLM_MAX_OUTPUT_TOKENS, llmTimeoutMs } from "./limits";
 import type { LlmProvider, LlmResponse } from "./llm-provider";
 import { LlmProviderResponseError } from "./llm-provider";
 import { VERDICT_SCHEMA, formatFinding, parseVerdict, sortFindings } from "./review-findings";
+import { GUIDANCE_SYSTEM_RULE, renderReviewGuidance } from "./review-guidance";
 import { sanitizePolicy } from "./sanitize-policy";
 import type {
   ChangeIntent,
@@ -217,14 +219,27 @@ export class LLMEvaluator implements Evaluator {
         });
       }
 
+      // The project's own review guidance (SI-37), read from the base branch
+      // and fenced as repository configuration. Path instructions are chosen
+      // by every file the change touches, not only the part that fits.
+      const guidance = renderReviewGuidance(policy.review, diffFilePaths(diff));
+      // What was cut from the guidance or could not be used, listed with the
+      // findings so the author knows what the reviewer did not see.
+      const guidanceNotes = guidance.notes.map((note) => `Review guidance: ${note}`);
+
       // The policy leads, so the cached prompt prefix a project's reviews share
-      // (SI-38) is unchanged; the author's stated intent comes after it.
+      // (SI-38) is unchanged; the guidance is the same for every review of a
+      // project, so it comes next, and the author's stated intent after it.
       const intent = intentBlock(context?.change);
       const sections = [`Policy context: ${policyContext}`];
+      if (guidance.text) sections.push(guidance.text);
       if (intent) sections.push(intent);
       sections.push(`Diff to review:\n${diff.slice(0, maxDiffChars)}`);
       const messages = [
-        { role: "system", content: SYSTEM_PROMPT },
+        {
+          role: "system",
+          content: guidance.text ? `${SYSTEM_PROMPT} ${GUIDANCE_SYSTEM_RULE}` : SYSTEM_PROMPT,
+        },
         { role: "user", content: sections.join("\n\n") },
       ];
 
@@ -420,6 +435,7 @@ export class LLMEvaluator implements Evaluator {
           issues: [
             `Model response (${responseText.length} chars) was not a valid verdict object`,
             ...(truncationNote ? [truncationNote] : []),
+            ...guidanceNotes,
           ],
           costs,
         });
@@ -442,7 +458,11 @@ export class LLMEvaluator implements Evaluator {
         score = Math.min(score, Math.max(0, threshold - 0.01));
       }
       const modelIssues = [...sortFindings(parsed.findings).map(formatFinding), ...parsed.issues];
-      const issues = truncationNote ? [...modelIssues, truncationNote] : modelIssues;
+      const issues = [
+        ...modelIssues,
+        ...(truncationNote ? [truncationNote] : []),
+        ...guidanceNotes,
+      ];
 
       logger.info("LLM evaluation complete", { score, passed, truncated });
 
