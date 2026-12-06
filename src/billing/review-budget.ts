@@ -232,9 +232,10 @@ function dailyCapApplies(config: ReviewBudgetConfig, subject: ReviewBudgetSubjec
 /**
  * Whether a review call estimated at `estimateUsd` may run.
  *
- * Fails OPEN on a database error, and logs it at error level: a D1 hiccup must
- * not fail every review on the instance, and the record that follows the call
- * still counts the spend.
+ * Fails CLOSED on a database error: a cap that admits whatever it cannot read
+ * is no ceiling at all, and the moment the ledger is unreadable is the moment
+ * nothing would count the spend either. The refusal is a failing verdict that
+ * says to re-run, never a pass, so a transient error costs a re-evaluation.
  */
 export async function checkReviewBudget(
   db: D1Database,
@@ -281,11 +282,16 @@ export async function checkReviewBudget(
     return { admitted: true };
   } catch (error) {
     logger.error(
-      "Review budget could not be read; admitting the review",
+      "Review budget could not be read; refusing the review",
       error instanceof Error ? error : new Error(String(error)),
       { project: subject.projectName },
     );
-    return { admitted: true };
+    return {
+      admitted: false,
+      scope: "platform",
+      reason:
+        "AI review was not run: the AI review budget could not be checked just now. A person needs to review this change, or re-run the evaluation to try again.",
+    };
   }
 }
 

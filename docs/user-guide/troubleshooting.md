@@ -294,6 +294,8 @@ reason, so the change reads `needs changes` and a person has to review it. It
 never passes silently. Re-run the evaluation after the budget resets (00:00 UTC
 for a project, the first of the month for the instance), or move the project to
 its own provider key: review on a project's own key (BYOK) is never counted.
+If the budget could not be read at all, the reason says so instead; re-run the
+evaluation.
 
 For operators: `off` or a negative number switches a budget off, and
 `REVIEW_BUDGET_EXEMPT_NAMESPACES` (comma-separated, e.g. `@stratum`) exempts

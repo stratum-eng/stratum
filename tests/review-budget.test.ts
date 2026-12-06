@@ -232,11 +232,13 @@ describe("recordReviewSpend and checkReviewBudget", () => {
     ]);
   });
 
-  it("fails open on a database error, and says so", async () => {
+  it("fails closed on a database error, so an unreadable ledger cannot lift the cap", async () => {
     const broken = makeThrowingD1();
-    expect(await checkReviewBudget(broken, logger, config(), ORG_PROJECT, 1, AT)).toEqual({
-      admitted: true,
-    });
+    const refused = await checkReviewBudget(broken, logger, config(), ORG_PROJECT, 1, AT);
+    expect(refused).toMatchObject({ admitted: false });
+    if (refused.admitted) throw new Error("unreachable");
+    expect(refused.reason).toContain("could not be checked");
+    expect(refused.reason).toContain("A person needs to review this change");
     expect(await recordReviewSpend(broken, logger, config(), ORG_PROJECT, 1, AT)).toEqual([]);
     expect(logger.error).toHaveBeenCalledTimes(2);
   });
