@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { llmReviewDeadlineMs } from "../src/evaluation/limits";
 import type { Evaluator } from "../src/evaluation/types";
 import {
   DEFAULT_EVALUATOR_DEADLINE_MS,
@@ -71,9 +72,11 @@ describe("runEvaluation per-evaluator deadlines (#412)", () => {
   });
 
   it("sits each deadline past the evaluator's own timeout", () => {
+    // A review in parts runs in waves, each wave up to the call timeout.
     expect(evaluatorDeadlineMs({ type: "llm", timeoutMs: 5_000 })).toBe(
-      5_000 + EVALUATOR_DEADLINE_GRACE_MS,
+      llmReviewDeadlineMs({ timeoutMs: 5_000 }) + EVALUATOR_DEADLINE_GRACE_MS,
     );
+    expect(llmReviewDeadlineMs({ timeoutMs: 5_000 })).toBe(15_000);
     expect(evaluatorDeadlineMs({ type: "webhook", url: "https://x", timeoutMs: 2_000 })).toBe(
       2_000 + EVALUATOR_DEADLINE_GRACE_MS,
     );
