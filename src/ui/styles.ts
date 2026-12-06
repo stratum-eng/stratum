@@ -112,6 +112,8 @@ export const CSS = `
   --control-h-touch: 2.75rem; /* 44px: every control at <=640px */
   --control-check: 1.25rem;   /* 20px: checkbox and radio; 24px target with its --space-0-5 margin */
   --content-max: 1100px;
+  /* The page's side margin: .main, and the footer that lines up with it. */
+  --page-gutter: var(--space-6);  /* 24px; 16px at <=640px (below) */
   --prose-max: 72ch;
 
   /* ---- Shape ---- */
@@ -207,6 +209,8 @@ p, li, dd { text-wrap: pretty; }
 }
 
 @media (max-width: 640px) {
+  /* DESIGN.md › Layout: 16px side margins on phones. */
+  :root { --page-gutter: var(--space-4); }
   /* 16px stops iOS Safari zooming the page when a field gets focus. */
   :where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select, textarea) { font-size: var(--text-md); }
   :where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select), .btn { min-height: var(--control-h-touch); }
@@ -241,7 +245,7 @@ ${NAV_CSS}
 .main {
   max-width: var(--content-max);
   margin: 0 auto;
-  padding: var(--space-8) var(--space-6);
+  padding: var(--space-8) var(--page-gutter);
 }
 
 .page-header {
@@ -1466,7 +1470,7 @@ ul.settings-help { padding-left: 1.25rem; }
    side), not its padded box: the rule then spans the content and the text
    starts on the content's left edge at every width. */
 .site-footer {
-  width: min(calc(100% - 2 * var(--space-6)), calc(var(--content-max) - 2 * var(--space-6)));
+  width: min(calc(100% - 2 * var(--page-gutter)), calc(var(--content-max) - 2 * var(--page-gutter)));
   margin: 0 auto; padding: var(--space-6) 0 var(--space-8);
   border-top: 1px solid var(--border);
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
@@ -1764,6 +1768,24 @@ time { white-space: nowrap; }
   margin-top: var(--space-6); padding-top: var(--space-6); border-top: 1px solid var(--border);
   color: var(--text-body); text-align: center;
 }
+/* The sign-up forms (src/routes/signup.tsx, oauth-signup.tsx): the live
+   username check under the field, the field and help text it colours, and
+   the advisory line above the submit button. */
+.auth-shell-username-status {
+  display: flex; align-items: center; gap: var(--space-2);
+  font-size: var(--text-sm); color: var(--text-muted);
+}
+.auth-shell-username-status:empty { display: none; }
+.auth-shell-username-status.is-available { color: var(--success-text); }
+.auth-shell-username-status.is-taken,
+.auth-shell-username-status.is-error { color: var(--danger-text-soft); }
+.auth-shell-field input.is-error { border-color: var(--danger-text-soft); }
+.auth-shell-field input.is-success { border-color: var(--success-text); }
+.auth-shell-help.is-error { color: var(--danger-text-soft); }
+.auth-shell-help.is-success { color: var(--success-text); }
+.auth-shell-form-end { display: flex; flex-direction: column; gap: var(--space-2); }
+.auth-shell-submit-status { color: var(--text-muted); font-size: var(--text-sm); text-align: center; }
+.auth-shell-submit-status:empty { display: none; }
 @media (max-width: 640px) {
   .auth-shell-main { align-items: flex-start; padding: var(--space-6) var(--space-4); }
   .auth-shell-card { padding: var(--space-5); }

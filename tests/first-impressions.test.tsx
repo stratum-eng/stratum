@@ -187,10 +187,17 @@ describe("the sign-in page (SI-18)", () => {
 describe("the footer shares the content column (SI-18)", () => {
   it("uses the main column's width and gutter, so both start on one edge", () => {
     expect(CSS).toMatch(
-      /\.main \{\s*max-width: var\(--content-max\);\s*margin: 0 auto;\s*padding: var\(--space-8\) var\(--space-6\);/,
+      /\.main \{\s*max-width: var\(--content-max\);\s*margin: 0 auto;\s*padding: var\(--space-8\) var\(--page-gutter\);/,
     );
     expect(CSS).toContain(
-      "width: min(calc(100% - 2 * var(--space-6)), calc(var(--content-max) - 2 * var(--space-6)));",
+      "width: min(calc(100% - 2 * var(--page-gutter)), calc(var(--content-max) - 2 * var(--page-gutter)));",
+    );
+  });
+
+  it("narrows the gutter to 16px on phones (SI-74, DESIGN.md › Layout)", () => {
+    expect(CSS).toContain("--page-gutter: var(--space-6);");
+    expect(CSS).toMatch(
+      /@media \(max-width: 640px\) \{\s*\/\*[^*]*\*\/\s*:root \{ --page-gutter: var\(--space-4\); \}/,
     );
   });
 

@@ -2,9 +2,8 @@ import { Hono } from "hono";
 import { telemetryConsentAtSignup } from "../analytics/consent";
 import { betaGateEnabled } from "../beta/gate";
 import type { Env } from "../types";
-import { SourceFooter } from "../ui/components/source-footer";
+import { AuthShell } from "../ui/components/auth-shell";
 import { TelemetryConsentField } from "../ui/components/telemetry-consent";
-import { StylesheetLinks } from "../ui/stylesheet";
 import { inviteFromAuthorizeTarget, pendingOAuthAuthorize } from "../utils/post-login-redirect";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -31,312 +30,70 @@ const SUCCESS_MESSAGES: Record<string, string> = {
   email_sent: "We sent a magic link to finish creating your account. It expires in 15 minutes.",
 };
 
+const GITHUB_ICON_PATH =
+  "M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z";
+const GOOGLE_ICON_PATH =
+  "M12.48 10.92v3.28h7.84c-.24 1.84-.853 3.187-1.787 4.133-1.147 1.147-2.933 2.4-6.053 2.4-4.827 0-8.6-3.893-8.6-8.72s3.773-8.72 8.6-8.72c2.6 0 4.507 1.027 5.907 2.347l2.307-2.307C18.747 1.44 16.133 0 12.48 0 5.867 0 .307 5.387.307 12s5.56 12 12.173 12c3.573 0 6.267-1.173 8.373-3.36 2.16-2.16 2.84-5.213 2.84-7.667 0-.76-.053-1.467-.173-2.053H12.48z";
+
 /**
- * Stylesheet for the signup form. Exported because the "choose your username"
- * step of an OAuth signup (`src/routes/oauth-signup.tsx`) is the same form
- * minus the email field, and must look like the page the user just left.
+ * The username field shared by the email signup form and the "choose your
+ * username" step of an OAuth signup (`src/routes/oauth-signup.tsx`). The ids
+ * are what each page's script looks up: `usernameHint` (help text that turns
+ * red or green), `usernameStatus` (the availability line).
  */
-export const SIGNUP_PAGE_CSS = `
-					.signup-container {
-						max-width: 420px;
-						margin: 3rem auto;
-						padding: 2rem;
-						background: #111;
-						border-radius: 8px;
-						border: 1px solid #1e1e1e;
-					}
-					.signup-header {
-						text-align: center;
-						margin-bottom: 1.5rem;
-					}
-					.signup-badge {
-						display: inline-block;
-						padding: 0.25rem 0.75rem;
-						background: #1a3a6e;
-						color: #7ca9f7;
-						font-size: 0.75rem;
-						font-weight: 600;
-						text-transform: uppercase;
-						letter-spacing: 0.05em;
-						border-radius: 4px;
-						margin-bottom: 1rem;
-					}
-					.signup-title {
-						font-size: 1.5rem;
-						font-weight: 700;
-						color: #f0f0f0;
-						margin-bottom: 0.5rem;
-					}
-					.signup-subtitle {
-						color: #888;
-						font-size: 0.9rem;
-						line-height: 1.5;
-					}
-					.signup-form {
-						display: flex;
-						flex-direction: column;
-						gap: 1.25rem;
-					}
-					.form-group {
-						display: flex;
-						flex-direction: column;
-						gap: 0.5rem;
-					}
-					.form-label {
-						font-size: 0.85rem;
-						font-weight: 500;
-						color: #ccc;
-					}
-					.form-label span {
-						color: var(--text-muted);
-						font-weight: 400;
-					}
-					.form-input {
-						padding: 0.75rem;
-						background: #0a0a0a;
-						border: 1px solid #333;
-						border-radius: 4px;
-						color: #f0f0f0;
-						font-family: inherit;
-						font-size: 0.95rem;
-						transition: border-color 0.15s, box-shadow 0.15s;
-					}
-					.form-input:focus {
-						outline: none;
-						border-color: #7ca9f7;
-						box-shadow: 0 0 0 2px rgba(124, 169, 247, 0.1);
-					}
-					.form-input.error {
-						border-color: #f87171;
-					}
-					.form-input.success {
-						border-color: #4ade80;
-					}
-					.form-input:disabled {
-						opacity: 0.6;
-						cursor: not-allowed;
-					}
-					.input-hint {
-						font-size: 0.8rem;
-						color: var(--text-muted);
-						display: flex;
-						align-items: center;
-						gap: 0.5rem;
-					}
-					.input-hint.error {
-						color: #f87171;
-					}
-					.input-hint.success {
-						color: #4ade80;
-					}
-					.username-status {
-						display: flex;
-						align-items: center;
-						gap: 0.5rem;
-						font-size: 0.85rem;
-						min-height: 1.25rem;
-					}
-					.username-status.checking {
-						color: #f7c97c;
-					}
-					.username-status.available {
-						color: #4ade80;
-					}
-					.username-status.taken {
-						color: #f87171;
-					}
-					.username-status.error {
-						color: #f87171;
-					}
-					.status-icon {
-						width: 16px;
-						height: 16px;
-						display: inline-flex;
-						align-items: center;
-						justify-content: center;
-					}
-					.spinner {
-						width: 14px;
-						height: 14px;
-						border: 2px solid #333;
-						border-top-color: #f7c97c;
-						border-radius: 50%;
-						animation: spin 1s linear infinite;
-					}
-					@keyframes spin {
-						to { transform: rotate(360deg); }
-					}
-					.checkbox-group {
-						display: flex;
-						align-items: center;
-						gap: 0.5rem;
-						padding: 0.5rem 0;
-					}
-					.checkbox-input {
-						width: var(--control-check);
-						height: var(--control-check);
-						margin: var(--space-0-5);
-						flex-shrink: 0;
-						accent-color: #7ca9f7;
-						cursor: pointer;
-					}
-					.checkbox-label {
-						font-size: 0.9rem;
-						color: #ccc;
-						cursor: pointer;
-					}
-					.consent-group .checkbox-group {
-						padding-bottom: 0.25rem;
-					}
-					.submit-btn {
-						padding: 0.875rem;
-						background: #1a3a6e;
-						border: 1px solid #2a5aae;
-						border-radius: 4px;
-						color: #f0f0f0;
-						font-family: inherit;
-						font-size: 1rem;
-						font-weight: 600;
-						cursor: pointer;
-						transition: all 0.15s;
-						margin-top: 0.5rem;
-					}
-					.submit-btn:hover:not(:disabled) {
-						background: #1f4a8e;
-						border-color: #3a6abe;
-					}
-				.submit-btn:disabled {
-					opacity: 0.5;
-					cursor: not-allowed;
-					background: #1a1a1a;
-					border-color: #333;
-				}
-				.submit-status {
-					font-size: 0.85rem;
-					color: #888;
-					min-height: 1.25rem;
-					text-align: center;
-				}
-				.auth-divider {
-						text-align: center;
-						margin: 1.5rem 0;
-						color: var(--text-muted);
-						font-size: 0.85rem;
-						position: relative;
-					}
-					.auth-divider::before,
-					.auth-divider::after {
-						content: "";
-						position: absolute;
-						top: 50%;
-						width: 40%;
-						height: 1px;
-						background: #333;
-					}
-					.auth-divider::before { left: 0; }
-					.auth-divider::after { right: 0; }
-					.github-btn {
-						display: flex;
-						align-items: center;
-						justify-content: center;
-						gap: 0.5rem;
-						padding: 0.75rem;
-						background: #24292e;
-						border: 1px solid #444;
-						border-radius: 4px;
-						color: #f0f0f0;
-						font-family: inherit;
-						font-size: 0.95rem;
-						text-decoration: none;
-						transition: all 0.15s;
-					}
-					.github-btn:hover {
-						background: #2d333b;
-						border-color: #555;
-						text-decoration: none;
-					}
-					.github-icon {
-						width: 20px;
-						height: 20px;
-						fill: currentColor;
-					}
-					.auth-footer {
-						text-align: center;
-						margin-top: 1.5rem;
-						padding-top: 1.5rem;
-						border-top: 1px solid #1e1e1e;
-						color: #888;
-						font-size: 0.9rem;
-					}
-					.auth-footer a {
-						color: #7ca9f7;
-						font-weight: 500;
-					}
-					.alert {
-						padding: 1rem;
-						border-radius: 4px;
-						margin-bottom: 1.5rem;
-						font-size: 0.9rem;
-						line-height: 1.5;
-					}
-					.alert-error {
-						background: rgba(248, 113, 113, 0.1);
-						border: 1px solid rgba(248, 113, 113, 0.3);
-						color: #f87171;
-					}
-					.alert-success {
-						background: rgba(74, 222, 128, 0.1);
-						border: 1px solid rgba(74, 222, 128, 0.3);
-						color: #4ade80;
-					}
-					.success-state {
-						text-align: center;
-						padding: 2rem 1rem;
-					}
-					.success-icon {
-						width: 64px;
-						height: 64px;
-						margin: 0 auto 1.5rem;
-						background: rgba(74, 222, 128, 0.1);
-						border: 2px solid rgba(74, 222, 128, 0.3);
-						border-radius: 50%;
-						display: flex;
-						align-items: center;
-						justify-content: center;
-					}
-					.success-icon svg {
-						width: 32px;
-						height: 32px;
-						color: #4ade80;
-					}
-					.success-title {
-						font-size: 1.25rem;
-						font-weight: 600;
-						color: #f0f0f0;
-						margin-bottom: 0.75rem;
-					}
-					.success-message {
-						color: #888;
-						font-size: 0.95rem;
-						line-height: 1.6;
-						margin-bottom: 1.5rem;
-					}
-					.back-link {
-						display: inline-block;
-						color: #7ca9f7;
-						font-size: 0.9rem;
-						text-decoration: none;
-					}
-					.back-link:hover {
-						text-decoration: underline;
-					}
-					@media (max-width: 480px) {
-						.signup-container {
-							margin: 1rem;
-							padding: 1.5rem;
-						}
-					}
-				`;
+export function UsernameField({
+  value,
+  hint,
+  autofocus,
+}: { value?: string; hint: string; autofocus?: boolean }) {
+  return (
+    <div class="auth-shell-field">
+      <label for="username">Username</label>
+      <input
+        type="text"
+        id="username"
+        name="username"
+        placeholder="johndoe"
+        value={value}
+        required
+        autocomplete="username"
+        autofocus={autofocus}
+        minLength={3}
+        maxLength={39}
+        pattern="^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){2,38}$"
+        title="3-39 characters, lowercase letters, numbers, and hyphens only. Cannot start or end with a hyphen."
+        aria-describedby="usernameHint usernameStatus"
+      />
+      <p class="auth-shell-help" id="usernameHint">
+        {hint}
+      </p>
+      <p class="auth-shell-username-status" id="usernameStatus" aria-live="polite" />
+    </div>
+  );
+}
+
+/** The invite code field, shown only while the closed-beta gate is on. */
+export function InviteCodeField({ value }: { value?: string }) {
+  return (
+    <div class="auth-shell-field">
+      <label for="inviteCode">Invite code</label>
+      <input
+        type="text"
+        id="inviteCode"
+        name="inviteCode"
+        placeholder="ABCDE12345"
+        value={value}
+        required
+        autocomplete="off"
+        spellcheck={false}
+        aria-describedby="inviteCodeHelp"
+      />
+      <p class="auth-shell-help" id="inviteCodeHelp">
+        Required during the beta. A referral link fills it in for you.
+      </p>
+    </div>
+  );
+}
 
 // GET /auth/signup - Show signup form
 app.get("/", (c) => {
@@ -360,199 +117,137 @@ app.get("/", (c) => {
     successCode !== undefined
       ? (SUCCESS_MESSAGES[successCode] ?? "We sent you a magic link.")
       : undefined;
+  // Every /auth/sso route answers 501 until the server-wide SSO secret is set
+  // (see routes/sso.tsx), so the button would lead nowhere without it.
+  const ssoAvailable = Boolean(c.env.SSO_ENCRYPTION_SECRET);
 
   return c.html(
-    <html lang="en">
-      <head>
-        <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Create account · Stratum</title>
-        <link
-          rel="icon"
-          href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='6'%20fill='%230d0d0d'/%3E%3Ctext%20x='16'%20y='23'%20font-family='monospace'%20font-size='20'%20font-weight='700'%20fill='%237ca9f7'%20text-anchor='middle'%3ES%3C/text%3E%3C/svg%3E"
-        />
-        <StylesheetLinks />
-        <style>{SIGNUP_PAGE_CSS}</style>
-      </head>
-      <body>
-        <nav class="nav">
-          <a class="nav-brand" href="/">
-            stratum
-          </a>
-        </nav>
-        <main class="main">
-          <div class="signup-container">
-            {success ? (
-              <div class="success-state">
-                <div class="success-icon">
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    role="img"
-                    aria-label="Success"
-                  >
-                    <title>Success</title>
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
-                </div>
-                <h2 class="success-title">Check your email</h2>
-                <p class="success-message">{success}</p>
-                {pendingAuthorize && (
-                  <p class="success-message">
-                    Open the link in this browser to go straight back to approving your editor. If
-                    you open it somewhere else, your account is still created; just connect your
-                    editor again afterwards.
-                  </p>
-                )}
-                <a href="/" class="back-link">
-                  Back to home
-                </a>
-              </div>
-            ) : (
-              <>
-                <div class="signup-header">
-                  <h1 class="signup-title">Create your account</h1>
-                  <p class="signup-subtitle">
-                    {pendingAuthorize
-                      ? "Create an account to connect your editor. After you confirm your email, you'll come back to approve its access."
-                      : "The agent-first code forge: agents open changes, evaluations gate them, and you approve what merges."}
-                  </p>
-                </div>
-
-                {error && <div class="alert alert-error">{error}</div>}
-
-                <form
-                  class="signup-form"
-                  action="/auth/email/send-signup"
-                  method="post"
-                  id="signupForm"
-                >
-                  <div class="form-group">
-                    <label class="form-label" for="email">
-                      Email address
-                    </label>
-                    <input
-                      type="email"
-                      id="email"
-                      name="email"
-                      class="form-input"
-                      placeholder="you@example.com"
-                      value={prefillEmail}
-                      required
-                      autocomplete="email"
-                    />
-                  </div>
-
-                  <div class="form-group">
-                    <label class="form-label" for="username">
-                      Username <span>(your namespace — fixed while you own projects)</span>
-                    </label>
-                    <input
-                      type="text"
-                      id="username"
-                      name="username"
-                      class="form-input"
-                      placeholder="johndoe"
-                      required
-                      autocomplete="username"
-                      minLength={3}
-                      maxLength={39}
-                      pattern="^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){2,38}$"
-                      title="3-39 characters, lowercase letters, numbers, and hyphens only. Cannot start or end with a hyphen."
-                    />
-                    <div class="input-hint" id="usernameHint">
-                      3-39 characters, lowercase letters, numbers, and hyphens
-                    </div>
-                    <div class="username-status" id="usernameStatus" />
-                  </div>
-
-                  {betaGate ? (
-                    <div class="form-group">
-                      <label class="form-label" for="inviteCode">
-                        Invite code <span>(required during beta)</span>
-                      </label>
-                      <input
-                        type="text"
-                        id="inviteCode"
-                        name="inviteCode"
-                        class="form-input"
-                        placeholder="ABCDE12345"
-                        value={prefillInvite}
-                        required
-                        autocomplete="off"
-                        spellcheck={false}
-                      />
-                      <div class="input-hint">
-                        Have a referral link? Your code is filled in automatically.
-                      </div>
-                    </div>
-                  ) : null}
-
-                  <div class="checkbox-group">
-                    <input
-                      type="checkbox"
-                      id="rememberMe"
-                      name="rememberMe"
-                      value="true"
-                      class="checkbox-input"
-                      checked
-                    />
-                    <label class="checkbox-label" for="rememberMe">
-                      Keep me signed in for 30 days
-                    </label>
-                  </div>
-
-                  {askTelemetryConsent ? <TelemetryConsentField /> : null}
-
-                  <div class="submit-status" id="submitStatus" />
-                  <button type="submit" class="submit-btn" id="submitBtn">
-                    Create account
-                  </button>
-                </form>
-
-                <div class="auth-divider">or</div>
-
-                <a href="/auth/github" class="github-btn">
-                  <svg class="github-icon" viewBox="0 0 24 24" role="img" aria-label="GitHub">
-                    <title>GitHub</title>
-                    <path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z" />
-                  </svg>
-                  Continue with GitHub
-                </a>
-
-                <a href="/auth/google" class="github-btn" style={{ marginTop: "0.5rem" }}>
-                  <svg class="github-icon" viewBox="0 0 24 24" role="img" aria-label="Google">
-                    <title>Google</title>
-                    <path d="M12.48 10.92v3.28h7.84c-.24 1.84-.853 3.187-1.787 4.133-1.147 1.147-2.933 2.4-6.053 2.4-4.827 0-8.6-3.893-8.6-8.72s3.773-8.72 8.6-8.72c2.6 0 4.507 1.027 5.907 2.347l2.307-2.307C18.747 1.44 16.133 0 12.48 0 5.867 0 .307 5.387.307 12s5.56 12 12.173 12c3.573 0 6.267-1.173 8.373-3.36 2.16-2.16 2.84-5.213 2.84-7.667 0-.76-.053-1.467-.173-2.053H12.48z" />
-                  </svg>
-                  Continue with Google
-                </a>
-
-                <a href="/auth/sso" class="github-btn" style={{ marginTop: "0.5rem" }}>
-                  Single sign-on (SSO)
-                </a>
-
-                <div class="auth-footer">
-                  Already have an account? <a href="/auth/login">Sign in</a>
-                </div>
-              </>
-            )}
-          </div>
-        </main>
-
-        <SourceFooter />
-        {!success && (
+    <AuthShell
+      title="Create account"
+      script={
+        success ? undefined : (
           <script
             nonce={c.get("cspNonce") ?? ""}
             dangerouslySetInnerHTML={{
               __html: SIGNUP_SCRIPT,
             }}
           />
-        )}
-      </body>
-    </html>,
+        )
+      }
+    >
+      {success ? (
+        <>
+          <p class="auth-shell-status">Link sent</p>
+          <h1 class="auth-shell-title">Check your email</h1>
+          <p class="auth-shell-lead">{success}</p>
+          {pendingAuthorize && (
+            <p class="auth-shell-lead">
+              Open the link in this browser to go straight back to approving your editor. If you
+              open it somewhere else, your account is still created; just connect your editor again
+              afterwards.
+            </p>
+          )}
+          <div class="auth-shell-actions">
+            <a href="/" class="btn btn-secondary auth-shell-submit">
+              Back to home
+            </a>
+          </div>
+        </>
+      ) : (
+        <>
+          <h1 class="auth-shell-title">Create your account</h1>
+          <p class="auth-shell-lead">
+            {pendingAuthorize
+              ? "Create an account to connect your editor. After you confirm your email, you'll come back to approve its access."
+              : "The agent-first code forge: agents open changes, evaluations gate them, and you approve what merges."}
+          </p>
+
+          {error && (
+            <p class="auth-shell-alert" role="alert">
+              {error}
+            </p>
+          )}
+
+          <form
+            class="auth-shell-form"
+            action="/auth/email/send-signup"
+            method="post"
+            id="signupForm"
+          >
+            <div class="auth-shell-field">
+              <label for="email">Email address</label>
+              <input
+                type="email"
+                id="email"
+                name="email"
+                placeholder="you@example.com"
+                value={prefillEmail}
+                required
+                autocomplete="email"
+              />
+            </div>
+
+            <UsernameField hint="Your namespace: 3-39 lowercase letters, numbers, and hyphens. It's fixed while you own projects." />
+
+            {betaGate ? <InviteCodeField value={prefillInvite} /> : null}
+
+            <div class="auth-shell-check">
+              <input type="checkbox" id="rememberMe" name="rememberMe" value="true" checked />
+              <label for="rememberMe">Keep me signed in for 30 days</label>
+            </div>
+
+            {askTelemetryConsent ? <TelemetryConsentField /> : null}
+
+            <div class="auth-shell-form-end">
+              <p class="auth-shell-submit-status" id="submitStatus" aria-live="polite" />
+              <button type="submit" class="btn btn-primary auth-shell-submit" id="submitBtn">
+                Create account
+              </button>
+            </div>
+          </form>
+
+          <p class="auth-shell-divider">or</p>
+
+          <div class="auth-shell-providers">
+            <a href="/auth/github" class="btn btn-secondary auth-shell-submit">
+              <svg
+                class="auth-shell-icon"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d={GITHUB_ICON_PATH} />
+              </svg>
+              Continue with GitHub
+            </a>
+
+            <a href="/auth/google" class="btn btn-secondary auth-shell-submit">
+              <svg
+                class="auth-shell-icon"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d={GOOGLE_ICON_PATH} />
+              </svg>
+              Continue with Google
+            </a>
+
+            {ssoAvailable && (
+              <a href="/auth/sso" class="btn btn-secondary auth-shell-submit">
+                Single sign-on (SSO)
+              </a>
+            )}
+          </div>
+
+          <p class="auth-shell-alt">
+            Already have an account? <a href="/auth/login">Sign in</a>
+          </p>
+        </>
+      )}
+    </AuthShell>,
   );
 });
 
@@ -599,34 +294,31 @@ const SIGNUP_SCRIPT = `
 		return { valid: true, message: '' };
 	}
 
+	// Classes live in src/ui/styles.ts (.auth-shell-username-status, .is-*).
 	function updateUsernameStatus(status, message) {
-		usernameStatus.className = 'username-status ' + status;
-		
+		usernameStatus.className = 'auth-shell-username-status' + (status ? ' is-' + status : '');
+		usernameStatus.textContent = '';
 		if (status === 'checking') {
-			usernameStatus.innerHTML = '<span class="spinner"></span> Checking availability...';
-		} else if (status === 'available') {
-			usernameStatus.innerHTML = '<span class="status-icon">&#10003;</span> ';
-			usernameStatus.appendChild(document.createTextNode(message));
-		} else if (status === 'taken') {
-			usernameStatus.innerHTML = '<span class="status-icon">&#10007;</span> ';
-			usernameStatus.appendChild(document.createTextNode(message));
-		} else if (status === 'error') {
-			usernameStatus.innerHTML = '<span class="status-icon">&#10007;</span> ';
-			usernameStatus.appendChild(document.createTextNode(message));
-		} else {
-			usernameStatus.innerHTML = '';
+			var spinner = document.createElement('span');
+			spinner.className = 'spinner-small';
+			spinner.setAttribute('aria-hidden', 'true');
+			usernameStatus.appendChild(spinner);
+			usernameStatus.appendChild(document.createTextNode(' Checking availability…'));
+		} else if (status) {
+			var icon = document.createElement('span');
+			icon.setAttribute('aria-hidden', 'true');
+			icon.textContent = status === 'available' ? '\u2713' : '\u2717';
+			usernameStatus.appendChild(icon);
+			usernameStatus.appendChild(document.createTextNode(' ' + message));
 		}
 	}
 
 	function setUsernameInputState(state) {
-		usernameInput.className = 'form-input ' + state;
-		if (state === 'error') {
-			usernameHint.className = 'input-hint error';
-		} else if (state === 'success') {
-			usernameHint.className = 'input-hint success';
-		} else {
-			usernameHint.className = 'input-hint';
-		}
+		usernameInput.classList.toggle('is-error', state === 'error');
+		usernameInput.classList.toggle('is-success', state === 'success');
+		usernameInput.setAttribute('aria-invalid', state === 'error' ? 'true' : 'false');
+		usernameHint.classList.toggle('is-error', state === 'error');
+		usernameHint.classList.toggle('is-success', state === 'success');
 	}
 
 	function checkUsernameAvailability(username) {
@@ -657,7 +349,7 @@ const SIGNUP_SCRIPT = `
 				if (data.available) {
 					isUsernameAvailable = true;
 					usernameTaken = false;
-					updateUsernameStatus('available', 'Username is available!');
+					updateUsernameStatus('available', 'Username is available');
 					setUsernameInputState('success');
 				} else {
 					isUsernameAvailable = false;
@@ -671,8 +363,8 @@ const SIGNUP_SCRIPT = `
 				// If API fails, allow submission anyway (server will validate)
 				isUsernameAvailable = true;
 				usernameTaken = false;
-				updateUsernameStatus('available', 'Looks good!');
-				setUsernameInputState('success');
+				updateUsernameStatus('', '');
+				setUsernameInputState('');
 			}
 			updateSubmitButton();
 		}, 300);
