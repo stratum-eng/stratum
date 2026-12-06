@@ -11,6 +11,7 @@
  *     [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
  *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain]
  *     [--context-chars N] [--out FILE]
+ *   npm run eval:review -- --rescore FILE [--out FILE]
  *
  * With the gate's own model and no other flag, the gate's defaults apply, so a
  * baseline measures the gate as projects run it. Any other model is a candidate
@@ -23,6 +24,16 @@
  * the workflow's 30-minute limit; the baseline reviews one at a time. A
  * candidate's log also lists each case's findings, expected against reported
  * (`--explain`), since the workflow's results file is not always reachable.
+ *
+ * Every setting runs three times by default (`--repeat`), because one run
+ * swings too much to decide anything, and the summary gives the mean of the
+ * rounds with each round's figures beside it. The rounds share one queue, so
+ * three take about as long as one: unless `--concurrency` says otherwise, it
+ * is the per-round figure times the rounds. Findings that match
+ * neither an expected finding nor a known false alarm are listed as unlisted,
+ * for a person to triage into the case. `--rescore FILE` re-scores a results
+ * file under the current rules, keeping its judge's pairs, without calling a
+ * model.
  *
  * Repository context (SI-34) is off by default, as in the gate. `--context-chars N`,
  * or `--model ID+context` (24,000) / `ID+context=N`, turns it on: the reviewer then
@@ -40,7 +51,7 @@
  */
 /// <reference types="vite/client" />
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { MAX_LLM_TIMEOUT_MS } from "../../src/evaluation/limits";
 import { LLMEvaluator } from "../../src/evaluation/llm-evaluator";
 import {
@@ -58,15 +69,19 @@ import {
   type Judge,
   MODEL_PRICES,
   MeteredProvider,
+  type Price,
   type ReviewCase,
+  type RunSummary,
   dollars,
   explainCase,
   llmJudge,
   locationJudge,
   mapPool,
+  rescoreCase,
   reviewCase,
   scoreCase,
-  summarize,
+  spread,
+  summarizeRounds,
   validateCase,
 } from "../../src/evaluation/review-eval";
 import {
@@ -98,10 +113,11 @@ type Args = {
   explain?: boolean;
   contextChars?: number;
   out?: string;
+  rescore?: string;
 };
 
 function parseArgs(argv: string[]): Args {
-  const args: Args = { provider: "workers-ai", cases: [], repeat: 1 };
+  const args: Args = { provider: "workers-ai", cases: [], repeat: DEFAULT_REPEAT };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const value = () => {
@@ -140,10 +156,14 @@ function parseArgs(argv: string[]): Args {
     else if (flag === "--no-explain") args.explain = false;
     else if (flag === "--context-chars") args.contextChars = Number(value());
     else if (flag === "--out") args.out = value();
+    else if (flag === "--rescore") args.rescore = value();
     else throw new Error(`unknown flag ${flag}`);
   }
   return args;
 }
+
+/** Rounds per setting: enough to see the spread, and the mean is what a decision uses. */
+const DEFAULT_REPEAT = 3;
 
 /** `context` (the suggested ceiling) or `context=N` from a `--model` value. */
 function contextChars(value: string): number {
@@ -348,8 +368,123 @@ const quiet = {
 
 const pct = (n: number) => `${(n * 100).toFixed(1)}%`;
 
+/** One round's or the mean's figures in a line, so rounds sit under each other. */
+function roundLine(label: string, r: RunSummary): string {
+  return (
+    `${label.padEnd(8)} placed ${pct(r.recall).padStart(6)}  anywhere ${pct(r.recallAnywhere).padStart(6)}` +
+    `  fp ${r.falsePositivesPerCase.toFixed(2)}  unlisted ${r.unlistedPerCase.toFixed(2)}` +
+    `  verdicts ${pct(r.verdictAccuracy).padStart(6)}` +
+    `${r.dollarsPerReview === undefined ? "" : `  $${r.dollarsPerReview.toFixed(5)}`}`
+  );
+}
+
+/** Print the summary of a run: the mean of its rounds, each round, and the spread. */
+function printSummary(
+  scores: readonly CaseScore[],
+  price: Price | undefined,
+  header: string[],
+): RunSummary {
+  const { mean: summary, rounds } = summarizeRounds(scores, price);
+  console.log("");
+  for (const line of header) console.log(line);
+  console.log(
+    `cases            ${summary.cases} (${summary.expected} expected findings), ${rounds.length} round${rounds.length === 1 ? "" : "s"}`,
+  );
+  const range = (pick: (r: RunSummary) => number) => {
+    const [lo, hi] = spread(rounds, pick);
+    return rounds.length > 1 ? ` (rounds ${pct(lo)} to ${pct(hi)})` : "";
+  };
+  console.log(
+    `recall           ${pct(summary.recall)} at the right place${range((r) => r.recall)}, ${pct(summary.recallAnywhere)} anywhere${range((r) => r.recallAnywhere)}`,
+  );
+  console.log(
+    `false positives  ${summary.falsePositivesPerCase.toFixed(2)} per case (known false alarms reported again)`,
+  );
+  console.log(
+    `unlisted         ${summary.unlistedPerCase.toFixed(2)} per case (on neither list: triage into the cases)`,
+  );
+  console.log(
+    `verdicts right   ${pct(summary.verdictAccuracy)}${range((r) => r.verdictAccuracy)} (${summary.errors} with no verdict)`,
+  );
+  console.log(
+    `tokens           ${summary.inputTokensPerCase.toFixed(0)} in + ${summary.outputTokensPerCase.toFixed(0)} out per review`,
+  );
+  console.log(
+    `dollars          ${summary.dollarsPerReview === undefined ? "unknown (no price for this model)" : `$${summary.dollarsPerReview.toFixed(5)} per review (median $${(summary.dollarsPerReviewMedian ?? 0).toFixed(5)})`}`,
+  );
+  console.log(`latency          ${summary.latencyMsMedian.toFixed(0)} ms median`);
+  if (rounds.length > 1) {
+    console.log("");
+    console.log(roundLine("mean", summary));
+    rounds.forEach((r, i) => console.log(roundLine(`round ${i + 1}`, r)));
+  }
+  return summary;
+}
+
+/** Each unlisted finding, with its case, for a person to triage. */
+function unlistedFindings(scores: readonly CaseScore[]) {
+  return scores.flatMap((s) => {
+    const paired = new Set(s.pairs.map(([, ri]) => ri));
+    return s.findings
+      .filter((_, ri) => !paired.has(ri))
+      .map((f) => ({ case: s.name, round: s.round ?? 0, ...f }));
+  });
+}
+
+function writeResults(out: string | URL, body: Record<string, unknown>): void {
+  const outDir =
+    typeof out === "string" ? out.slice(0, Math.max(0, out.lastIndexOf("/"))) : new URL(".", out);
+  if (outDir !== "") mkdirSync(outDir, { recursive: true });
+  writeFileSync(out, `${JSON.stringify(body, null, 2)}\n`);
+  console.log(`\nresults written to ${typeof out === "string" ? out : out.pathname}`);
+}
+
+/**
+ * `--rescore FILE`: the stored run's judge pairs under today's location and
+ * false-alarm rules, against today's case files. No model is called.
+ */
+function rescore(file: string, outFile: string | undefined): void {
+  const stored = JSON.parse(readFileSync(file, "utf8")) as {
+    model?: string;
+    cases?: CaseScore[];
+  } & Record<string, unknown>;
+  const cases = new Map(loadCases([]).map((c) => [c.name, c]));
+  const scores = (stored.cases ?? []).map((score) => {
+    const testCase = cases.get(score.name);
+    if (testCase === undefined) throw new Error(`no such case: ${score.name}`);
+    const next = rescoreCase(testCase, score);
+    console.log(
+      `${score.name.padEnd(22)} found ${next.found}/${next.expected} (was ${score.found})` +
+        ` anywhere ${next.foundAnywhere} fp ${next.falsePositives} unlisted ${next.unlisted}`,
+    );
+    return next;
+  });
+  const price = stored.model ? MODEL_PRICES[stored.model] : undefined;
+  const summary = printSummary(scores, price, [
+    `rescored         ${file} (${stored.model ?? "unknown model"}), judge pairs kept`,
+  ]);
+  writeResults(outFile ?? `${file}.rescored.json`, {
+    ...stored,
+    rescoredAt: new Date().toISOString(),
+    summary,
+    rounds: summarizeRounds(scores, price).rounds,
+    cases: scores,
+    unlisted: unlistedFindings(scores),
+  });
+}
+
+/** A results file name from the model id: `@cf/meta/x` becomes `meta_x`. */
+function resultsName(model: string): string {
+  const bare = model.startsWith("@cf/") ? model.slice("@cf/".length) : model;
+  return bare.replace(/[^A-Za-z0-9.-]+/g, "_");
+}
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  if (args.rescore !== undefined) {
+    rescore(args.rescore, args.out);
+    return;
+  }
   const { provider, model } = makeProvider(args);
   // A judge model gets its own provider, chosen by its id the same way, so a
   // Claude or OpenAI candidate is judged by the same `@cf/` model as the
@@ -387,110 +522,86 @@ async function main(): Promise<void> {
   const cases = loadCases(args.cases);
   const withContext = (args.contextChars ?? 0) > 0;
   if (withContext) ensureCommits(cases);
-  const scores: CaseScore[] = [];
   const price = MODEL_PRICES[model];
-  const concurrency = args.concurrency ?? (candidate ? CANDIDATE_BUDGET.concurrency : 1);
+  const repeat = Math.max(1, Math.floor(args.repeat) || 1);
+  // Per round: a candidate's four, the baseline's one. The rounds run side by
+  // side, so three take about as long as one and the workflow's 30 minutes
+  // hold whatever `--repeat` is.
+  const concurrency = args.concurrency ?? (candidate ? CANDIDATE_BUDGET.concurrency : 1) * repeat;
 
-  for (let round = 0; round < args.repeat; round++) {
+  // Every round's cases share one queue, so the rounds overlap rather than
+  // wait on each other's slowest case.
+  const work = Array.from({ length: repeat }, (_, round) =>
+    cases.map((testCase) => ({ round, testCase })),
+  ).flat();
+  const scores = await mapPool(work, concurrency, async ({ round, testCase }) => {
     // Each case gets its own meter, so cases reviewed side by side are counted apart.
-    const roundScores = await mapPool(cases, concurrency, async (testCase) => {
-      const metered = new MeteredProvider(provider);
-      const evaluator = new LLMEvaluator(metered);
-      const started = Date.now();
-      const result = await reviewCase(
-        evaluator,
-        testCase,
-        policy,
-        quiet,
-        withContext && testCase.source?.sha ? gitFiles(testCase.source.sha) : undefined,
-      );
-      const latencyMs = Date.now() - started;
-      const usage = {
-        inputTokens: metered.meter.inputTokens,
-        outputTokens: metered.meter.outputTokens,
-        latencyMs,
-      };
-      // One judge call failing (a rate limit, a timeout) must not end the run:
-      // that case is judged by location alone, and the line says so.
-      let judgedBy = "";
-      const score = await scoreCase(testCase, result, judge, usage).catch(async (error) => {
-        judgedBy = ` (judge failed: ${error instanceof Error ? error.message.slice(0, 80) : "error"}; judged by location)`;
-        return scoreCase(testCase, result, locationJudge, usage);
-      });
-      const verdict = score.error ? `ERROR ${score.error}` : score.passed ? "pass" : "fail";
-      console.log(
-        `${testCase.name.padEnd(22)} ${verdict.padEnd(5)} found ${score.found}/${score.expected}` +
-          ` (anywhere ${score.foundAnywhere}) reported ${score.reported} fp ${score.falsePositives}` +
-          ` ${score.inputTokens}+${score.outputTokens} tok` +
-          `${price ? ` $${dollars(score, price).toFixed(5)}` : ""} ${latencyMs} ms${judgedBy}`,
-      );
-      if (args.explain ?? candidate) console.log(explainCase(testCase, score).join("\n"));
-      return score;
+    const metered = new MeteredProvider(provider);
+    const evaluator = new LLMEvaluator(metered);
+    const started = Date.now();
+    const result = await reviewCase(
+      evaluator,
+      testCase,
+      policy,
+      quiet,
+      withContext && testCase.source?.sha ? gitFiles(testCase.source.sha) : undefined,
+    );
+    const latencyMs = Date.now() - started;
+    const usage = {
+      inputTokens: metered.meter.inputTokens,
+      outputTokens: metered.meter.outputTokens,
+      latencyMs,
+    };
+    // One judge call failing (a rate limit, a timeout) must not end the run:
+    // that case is judged by location alone, and the line says so.
+    let judgedBy = "";
+    const scored = await scoreCase(testCase, result, judge, usage).catch(async (error) => {
+      judgedBy = ` (judge failed: ${error instanceof Error ? error.message.slice(0, 80) : "error"}; judged by location)`;
+      return scoreCase(testCase, result, locationJudge, usage);
     });
-    scores.push(...roundScores);
-  }
+    const score: CaseScore = { ...scored, round };
+    const verdict = score.error ? `ERROR ${score.error}` : score.passed ? "pass" : "fail";
+    // A case's lines print together, so cases finishing side by side do not interleave.
+    const lines = [
+      `${repeat > 1 ? `r${round + 1} ` : ""}${testCase.name.padEnd(22)} ${verdict.padEnd(5)} found ${score.found}/${score.expected}` +
+        ` (anywhere ${score.foundAnywhere}) reported ${score.reported} fp ${score.falsePositives} unlisted ${score.unlisted}` +
+        ` ${score.inputTokens}+${score.outputTokens} tok` +
+        `${price ? ` $${dollars(score, price).toFixed(5)}` : ""} ${latencyMs} ms${judgedBy}`,
+    ];
+    if (args.explain ?? candidate) lines.push(...explainCase(testCase, score));
+    console.log(lines.join("\n"));
+    return score;
+  });
 
-  const summary = summarize(scores, price);
-  console.log("");
-  console.log(
+  const summary = printSummary(scores, price, [
     `model            ${args.provider} ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}`,
-  );
-  console.log(
     `budget           ${timeoutMs ?? "gate default"} ms, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens, ${concurrency} at a time`,
-  );
-  console.log(
     `context          ${withContext ? `${args.contextChars} chars per call ceiling, files at each case's commit` : "off (diff alone)"}`,
-  );
-  console.log(
     `judge            ${args.judgeModel === "location" ? "location only" : (args.judgeModel ?? model)}`,
-  );
-  console.log(`cases            ${summary.cases} (${summary.expected} expected findings)`);
-  console.log(
-    `recall           ${pct(summary.recall)} at the right place, ${pct(summary.recallAnywhere)} anywhere`,
-  );
-  console.log(`false positives  ${summary.falsePositivesPerCase.toFixed(2)} per case`);
-  console.log(
-    `verdicts right   ${pct(summary.verdictAccuracy)} (${summary.errors} with no verdict)`,
-  );
-  console.log(
-    `tokens           ${summary.inputTokensPerCase.toFixed(0)} in + ${summary.outputTokensPerCase.toFixed(0)} out per review`,
-  );
-  console.log(
-    `dollars          ${summary.dollarsPerReview === undefined ? "unknown (no price for this model)" : `$${summary.dollarsPerReview.toFixed(5)} per review (median $${(summary.dollarsPerReviewMedian ?? 0).toFixed(5)})`}`,
-  );
-  console.log(`latency          ${summary.latencyMsMedian.toFixed(0)} ms median`);
+  ]);
 
   const out =
     args.out ??
     new URL(
-      `results/${new Date().toISOString().slice(0, 10)}-${model.replace(/^@cf\//, "").replace(/[^A-Za-z0-9.-]+/g, "_")}.json`,
+      `results/${new Date().toISOString().slice(0, 10)}-${resultsName(model)}.json`,
       import.meta.url,
     );
-  const outDir =
-    typeof out === "string" ? out.slice(0, Math.max(0, out.lastIndexOf("/"))) : new URL(".", out);
-  if (outDir !== "") mkdirSync(outDir, { recursive: true });
-  writeFileSync(
-    out,
-    `${JSON.stringify(
-      {
-        ranAt: new Date().toISOString(),
-        provider: args.provider,
-        model,
-        judge: args.judgeModel ?? model,
-        reasoningEffort: args.reasoningEffort ?? null,
-        maxDiffChars: maxDiffChars ?? null,
-        timeoutMs: timeoutMs ?? null,
-        maxOutputTokens: maxOutputTokens ?? null,
-        contextChars: withContext ? args.contextChars : 0,
-        repeat: args.repeat,
-        summary,
-        cases: scores,
-      },
-      null,
-      2,
-    )}\n`,
-  );
-  console.log(`\nresults written to ${typeof out === "string" ? out : out.pathname}`);
+  writeResults(out, {
+    ranAt: new Date().toISOString(),
+    provider: args.provider,
+    model,
+    judge: args.judgeModel ?? model,
+    reasoningEffort: args.reasoningEffort ?? null,
+    maxDiffChars: maxDiffChars ?? null,
+    timeoutMs: timeoutMs ?? null,
+    maxOutputTokens: maxOutputTokens ?? null,
+    contextChars: withContext ? args.contextChars : 0,
+    repeat,
+    summary,
+    rounds: summarizeRounds(scores, price).rounds,
+    cases: scores,
+    unlisted: unlistedFindings(scores),
+  });
 }
 
 main().catch((error: unknown) => {

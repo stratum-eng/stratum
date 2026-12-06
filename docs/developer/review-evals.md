@@ -20,10 +20,27 @@ npm run eval:review -- --model openai/gpt-5.6-luna --judge-model @cf/openai/gpt-
   # billed to the account's AI Gateway credits (Unified Billing)
 npm run eval:review -- --provider openai --model …    # OPENAI_API_KEY, OPENAI_BASE_URL
 npm run eval:review -- --judge location               # no judge model; see below
+npm run eval:review -- --repeat 1                     # one round instead of three
+npm run eval:review -- --rescore results.json         # re-score a stored run, no model called
 ```
 
-It is not part of `npm test`: it calls a real model. A full run is one gate call and one judge call
-per case, a few cents on Scout. The Workers AI token needs only **Workers AI Read**.
+It is not part of `npm test`: it calls a real model. A full run is three rounds of one gate call and
+one judge call per case, a few cents on Scout. The Workers AI token needs only **Workers AI Read**.
+
+**Three rounds.** The same model on the same cases swings widely from run to run: on Dec 6, three
+runs of GPT-5.6 Terra placed 3, 7 and 8 of 65 findings. So every setting runs three times by default
+(`--repeat N`), the summary gives the mean, and each round's figures are printed under it with the
+lowest and highest beside each rate. Compare settings by their means, and treat a difference smaller
+than the rounds' spread as no difference. The rounds share one queue, so three take little longer
+than one.
+
+**Re-scoring.** `--rescore FILE` reads a results file, keeps the judge's pairs, and scores them again
+under the current location rules and against the current case files. Each pair is mapped by the
+kind, place and summary of the entry it named, so an entry triaged since that run stays unmatched there (the judge never
+saw it). Results written before Dec 6's judge fix don't record what the judge compared, so they are
+refused: rerun the setting instead. (A candidate's log from Dec 6 on lists each match with the place
+the reviewer gave, which is enough to re-score it by hand; a log without those lines has only totals.)
+No model is called. It writes `FILE.rescored.json`, or `--out`.
 
 With the gate's own model and no flags, the gate's own defaults apply (24,000 diff characters,
 30 seconds, 3,000 output tokens), so a run measures the gate as projects run it, including what it
@@ -38,8 +55,8 @@ it thinks; `--model ID#EFFORT` carries both in one value, which is how the workf
 input sets it. `--max-output-tokens` overrides the budget. On Anthropic the effort is sent as
 `output_config.effort` (`none` as `low`), and an `@cf/` judge model is still asked on Workers AI, so a
 Claude candidate is judged by the same model as the Workers AI ones. Candidates review four cases at a time
-(`--concurrency N`; the baseline reviews one at a time), so the whole suite at up to two minutes a case
-fits the workflow's 30-minute limit.
+per round and the baseline one (`--concurrency N` sets the total), with the rounds side by side, so the
+whole suite at up to two minutes a case fits the workflow's 30-minute limit.
 
 **Repository context (SI-34).** Off by default, as in the gate: on this suite it did not raise
 recall (PR #589: Terra found 7-8 of 65 with or without it) and adds about half again the input
@@ -70,9 +87,10 @@ line range, severity, category, summary, and who found it).
 
 | Metric | Meaning |
 |---|---|
-| **recall** | Expected findings the reviewer reported *at the right place*: the judge says it is the same problem, and the reported file matches and its line, if given, is within 5 lines of the range. |
+| **recall** | Expected findings the reviewer reported *at a place the author can act on*: the judge says it is the same problem, and the reviewer named either the same file, with its line (if given) within 10 lines of the range, or another file the diff changes (the root cause, or the same defect seen from the other side). |
 | **recall anywhere** | The same, ignoring where the reviewer said it was. The gap between the two is how often the reviewer finds a problem but cannot point at it. |
-| **false positives per case** | Reported findings that match no expected finding. On clean negatives, everything reported is one. |
+| **false positives per case** | Reported findings that match one of the case's known false alarms (`falseAlarms`): claims a person has already triaged as wrong. |
+| **unlisted per case** | Reported findings on neither list. Not a score: `expected` is what other reviewers found, not every bug in the change, so each of these is a question for a person (see Triage below). |
 | **verdicts right** | Cases where pass/fail matched `shouldPass`. A run with no verdict counts as wrong. |
 | **tokens, dollars** | Input and output tokens per review, and dollars per review as a mean and a median (SI-38's target is the median). Priced from the review budgets' built-in table, `DEFAULT_MODEL_PRICES` in `src/billing/review-budget.ts`, so the suite and the change page agree; no figure for a model that table does not list. |
 | **latency** | Median wall time of one gate call. |
@@ -83,14 +101,36 @@ answer it cannot read matches nothing, so a bad judge scores the reviewer low, n
 `--judge location` skips the model and pairs on location alone; it over-counts (a different bug on the
 same lines matches) and is for runs with no judge model.
 
+The judge also sees the case's known false alarms, after the expected findings and unmarked, since
+it answers only "same problem or not"; the scoring knows which indexes are which.
+
 **Locations.** Until the gate returns structured findings (SI-30), a finding is a bare string and its
 location is whatever path and `:line` the model wrote into it, kept only when the path is one the diff
-touches.
+touches. The tolerance was 5 lines until Dec 6, and a finding in another changed file did not count;
+reading Terra's misses showed real finds 7 lines off and root causes named in the file that causes
+them, so both now count.
 
-**Known limits.** `expected` is what CodeRabbit, PR-Agent and Stratum Review found, not every bug in
-the change: a real problem nobody listed counts as a false positive. Cases from #495 are large and the
-default window cuts them off, so some expected findings are in text the gate never received; that is
-part of what the baseline measures.
+**Reading a run's log.** A candidate's log lists, for each case, every expected finding as FOUND,
+OTHERFILE (found, in another changed file), ELSEWHERE (same file, more than 10 lines off), NO PLACE
+(found, with no file named) or MISSED, then each known false alarm reported again as FALSE, then each
+UNLISTED finding.
+
+**Known limits.** Cases from #495 are large and the default window cuts them off, so some expected
+findings are in text the gate never received; that is part of what the baseline measures.
+
+## Triage
+
+Every run lists its unlisted findings, in the log and under `unlisted` in the results file. A person
+reads each against the case's diff and files it in the case:
+
+- **A real problem:** add it to `expected`, with its file, new-side lines, severity and a summary, and
+  `foundBy` naming the reviewer and the run it came from. If it is `major` or worse, the case's
+  `shouldPass` becomes `false`. The next run counts it toward recall.
+- **Wrong:** add it to `falseAlarms`, with what it claimed (`summary`), where it pointed (`file`,
+  `lines`, optional) and `why` it is wrong. The next run that reports it again counts a false positive.
+- **Unsure:** leave it. It stays unlisted and costs the reviewer nothing.
+
+Triage decides what counts, so an agent may propose entries but a person confirms them.
 
 ## Cases
 
@@ -139,6 +179,9 @@ anchored at its file and new-side lines, `shouldPass: false` when anything is `m
 `tests/review-eval.test.ts` checks every case file's shape, and that `shouldPass` follows the rule.
 
 ## Results
+
+Rows before the judge fix on Dec 6 (the 5-line tolerance, and every unmatched finding a false
+positive) were scored under the old rules and are single runs.
 
 | Date | Gate | Model / judge | Cases | Recall (anywhere) | FP / case | Verdicts right | Tokens in+out | $ / review | p50 latency |
 |---|---|---|---|---|---|---|---|---|---|

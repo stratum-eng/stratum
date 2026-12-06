@@ -3,25 +3,32 @@ import { describe, expect, it, vi } from "vitest";
 import type { LlmProvider } from "../src/evaluation/llm-provider";
 import { LlmProviderResponseError } from "../src/evaluation/llm-provider";
 import {
+  type CaseScore,
   type ExpectedFinding,
   type Judge,
   MODEL_PRICES,
   MeteredProvider,
   type ReviewCase,
   buildJudgeMessages,
+  countPairs,
   diffFiles,
   dollars,
   explainCase,
+  knownKeys,
   llmJudge,
   locateInText,
   locationAgrees,
   locationJudge,
   mapPool,
   parseJudgePairs,
+  placed,
   reportedFindings,
+  rescoreCase,
   reviewCase,
   scoreCase,
+  spread,
   summarize,
+  summarizeRounds,
   validateCase,
 } from "../src/evaluation/review-eval";
 import type { EvalResult, Evaluator } from "../src/evaluation/types";
@@ -124,22 +131,29 @@ describe("reportedFindings", () => {
 });
 
 describe("locationAgrees", () => {
-  it("is unknown without a file, no for another file, yes for the file alone", () => {
+  it("is unknown without a file, other-file for another changed file, yes for the file alone", () => {
     expect(locationAgrees({ text: "x" }, expected)).toBe("unknown");
-    expect(locationAgrees({ file: "docs/b.md", text: "x" }, expected)).toBe("no");
+    expect(locationAgrees({ file: "docs/b.md", text: "x" }, expected)).toBe("other-file");
     expect(locationAgrees({ file: "src/a.ts", text: "x" }, expected)).toBe("yes");
   });
 
-  it("accepts lines within the tolerance and rejects lines beyond it", () => {
-    expect(locationAgrees({ file: "src/a.ts", line: 15, text: "x" }, expected)).toBe("yes");
-    expect(locationAgrees({ file: "src/a.ts", line: 29, text: "x" }, expected)).toBe("yes");
-    expect(locationAgrees({ file: "src/a.ts", line: 30, text: "x" }, expected)).toBe("no");
-    expect(locationAgrees({ file: "src/a.ts", line: 1, endLine: 16, text: "x" }, expected)).toBe(
+  it("accepts lines within ten either side and rejects lines beyond", () => {
+    expect(locationAgrees({ file: "src/a.ts", line: 10, text: "x" }, expected)).toBe("yes");
+    expect(locationAgrees({ file: "src/a.ts", line: 34, text: "x" }, expected)).toBe("yes");
+    expect(locationAgrees({ file: "src/a.ts", line: 35, text: "x" }, expected)).toBe("no");
+    expect(locationAgrees({ file: "src/a.ts", line: 1, endLine: 10, text: "x" }, expected)).toBe(
       "yes",
     );
-    expect(locationAgrees({ file: "src/a.ts", line: 1, endLine: 14, text: "x" }, expected)).toBe(
+    expect(locationAgrees({ file: "src/a.ts", line: 1, endLine: 9, text: "x" }, expected)).toBe(
       "no",
     );
+  });
+
+  it("counts as placed in the same lines or in another changed file, not far off or nowhere", () => {
+    expect(placed({ file: "src/a.ts", line: 30, text: "x" }, expected)).toBe(true);
+    expect(placed({ file: "docs/b.md", line: 1, text: "x" }, expected)).toBe(true);
+    expect(placed({ file: "src/a.ts", line: 90, text: "x" }, expected)).toBe(false);
+    expect(placed({ text: "x" }, expected)).toBe(false);
   });
 });
 
@@ -149,6 +163,22 @@ describe("the judge", () => {
     expect(system?.role).toBe("system");
     expect(user?.content).toContain("0. [src/a.ts:20-24] off by one");
     expect(user?.content).toContain("REPORTED:\n0. loop stops early");
+  });
+
+  it("lists a known false alarm with no place by its claim alone", () => {
+    const [, user] = buildJudgeMessages(
+      [
+        expected,
+        {
+          ...expected,
+          file: "",
+          lines: [0, 0],
+          summary: "says the cache leaks",
+        },
+      ],
+      [{ text: "a" }],
+    );
+    expect(user?.content).toContain("1. says the cache leaks");
   });
 
   it("keeps only in-range, one-to-one pairs, and reads JSON wrapped in prose", () => {
@@ -213,19 +243,76 @@ describe("scoreCase", () => {
       found: 1,
       foundAnywhere: 2,
       reported: 3,
-      falsePositives: 1,
+      falsePositives: 0,
+      unlisted: 1,
       matched: [0],
       passed: false,
       inputTokens: 100,
     });
     expect(score.pairs).toHaveLength(2);
+    expect(score.known).toEqual([
+      "expected src/a.ts:20-24 off by one",
+      "expected docs/b.md:1-1 off by one",
+    ]);
     expect(explainCase(testCase, score)).toEqual([
       expect.stringMatching(/^ {2}FOUND {5}\[major\] src\/a\.ts:20-24 off by one$/),
       expect.stringMatching(/^ {12}reported src\/a\.ts:22 /),
-      expect.stringMatching(/^ {2}FOUND {5}\[minor\] docs\/b\.md:1-1 off by one$/),
+      expect.stringMatching(/^ {2}NO PLACE {2}\[minor\] docs\/b\.md:1-1 off by one$/),
       expect.stringMatching(/^ {12}reported \?:\? the doc is wrong/),
-      expect.stringMatching(/^ {2}EXTRA {5}src\/a\.ts:1 /),
+      expect.stringMatching(/^ {2}UNLISTED {2}src\/a\.ts:1 /),
     ]);
+  });
+
+  it("credits the same problem named in another changed file", async () => {
+    const score = await scoreCase(
+      testCase,
+      ok(result(["docs/b.md:1 the root cause: the doc promises it"])),
+      sameIndex,
+      usage,
+    );
+    expect(score).toMatchObject({
+      found: 1,
+      foundAnywhere: 1,
+      unlisted: 0,
+      matched: [0],
+    });
+    expect(explainCase(testCase, score)[0]).toMatch(/^ {2}OTHERFILE /);
+  });
+
+  it("counts only a known false alarm reported again as a false positive", async () => {
+    const withAlarm: ReviewCase = {
+      ...testCase,
+      falseAlarms: [{ file: "src/a.ts", lines: [2, 2], summary: "claims two is dead code" }],
+    };
+    // Expected 0 and the alarm (index 2) are matched; the third finding is on neither list.
+    const judge: Judge = async (known) => {
+      expect(known).toHaveLength(3);
+      expect(known[2]?.summary).toBe("claims two is dead code");
+      return [
+        [0, 0],
+        [2, 1],
+      ];
+    };
+    const score = await scoreCase(
+      withAlarm,
+      ok(result(["src/a.ts:22 off by one", "src/a.ts:2 dead code", "src/a.ts:3 something new"])),
+      judge,
+      usage,
+    );
+    expect(score).toMatchObject({
+      found: 1,
+      foundAnywhere: 1,
+      falsePositives: 1,
+      unlisted: 1,
+      reported: 3,
+    });
+    expect(explainCase(withAlarm, score)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^ {2}FALSE {5}src\/a\.ts:2 /),
+        expect.stringMatching(/^ {12}known false alarm: claims two is dead code/),
+        expect.stringMatching(/^ {2}UNLISTED {2}src\/a\.ts:3 /),
+      ]),
+    );
   });
 
   it("scores a provider error as nothing found and no verdict", async () => {
@@ -240,6 +327,158 @@ describe("scoreCase", () => {
   });
 });
 
+describe("rescoreCase", () => {
+  it("re-scores stored pairs under today's location rules", () => {
+    const stored: CaseScore = {
+      name: "case",
+      shouldPass: false,
+      passed: false,
+      expected: 2,
+      // Scored when the tolerance was five lines and another file did not count.
+      found: 0,
+      foundAnywhere: 2,
+      reported: 3,
+      falsePositives: 1,
+      unlisted: 0,
+      matched: [],
+      known: knownKeys(testCase),
+      pairs: [
+        [0, 0],
+        [1, 1],
+      ],
+      findings: [
+        { file: "src/a.ts", line: 31, text: "src/a.ts:31 off by one" },
+        { file: "src/a.ts", line: 3, text: "src/a.ts:3 the doc is wrong" },
+        { text: "something else" },
+      ],
+      inputTokens: 1,
+      outputTokens: 1,
+      latencyMs: 1,
+    };
+    expect(rescoreCase(testCase, stored)).toMatchObject({
+      found: 2,
+      foundAnywhere: 2,
+      falsePositives: 0,
+      unlisted: 1,
+      matched: [0, 1],
+    });
+  });
+
+  it("maps stored pairs by entry, so an entry triaged since stays unmatched", () => {
+    const alarm = { summary: "claims two is dead code" };
+    const stored: CaseScore = {
+      name: "case",
+      shouldPass: false,
+      passed: false,
+      expected: 1,
+      found: 0,
+      foundAnywhere: 0,
+      reported: 2,
+      falsePositives: 1,
+      unlisted: 1,
+      matched: [],
+      // Judged against [off by one, the alarm]: the alarm was reported.
+      known: knownKeys({ ...testCase, expected: [expected], falseAlarms: [alarm] }),
+      pairs: [[1, 0]],
+      findings: [
+        { file: "src/a.ts", line: 2, text: "src/a.ts:2 dead code" },
+        { file: "docs/b.md", line: 1, text: "docs/b.md:1 something new" },
+      ],
+      inputTokens: 1,
+      outputTokens: 1,
+      latencyMs: 1,
+    };
+    // Triage has since added a real finding ahead of the alarm.
+    const now: ReviewCase = {
+      ...testCase,
+      expected: [expected, { ...expected, summary: "doc drift" }],
+      falseAlarms: [alarm],
+    };
+    const rescored = rescoreCase(now, stored);
+    expect(rescored).toMatchObject({
+      expected: 2,
+      found: 0,
+      foundAnywhere: 0,
+      falsePositives: 1,
+      unlisted: 1,
+      pairs: [[2, 0]],
+      known: knownKeys(now),
+    });
+  });
+
+  it("keeps an expected finding and a false alarm with the same summary apart", () => {
+    const alarm = { file: "src/a.ts", lines: [20, 24] as [number, number], summary: "off by one" };
+    const both: ReviewCase = { ...testCase, expected: [expected], falseAlarms: [alarm] };
+    const keys = knownKeys(both);
+    expect(keys[0]).not.toBe(keys[1]);
+    const stored: CaseScore = {
+      name: "case",
+      shouldPass: false,
+      passed: false,
+      expected: 1,
+      found: 0,
+      foundAnywhere: 0,
+      reported: 1,
+      falsePositives: 1,
+      unlisted: 0,
+      matched: [],
+      known: keys,
+      // The judge paired the report with the false alarm only.
+      pairs: [[1, 0]],
+      findings: [{ file: "src/a.ts", line: 22, text: "src/a.ts:22 off by one" }],
+      inputTokens: 1,
+      outputTokens: 1,
+      latencyMs: 1,
+    };
+    expect(rescoreCase(both, stored)).toMatchObject({
+      found: 0,
+      falsePositives: 1,
+      pairs: [[1, 0]],
+    });
+  });
+
+  it("refuses a score with no record of its judged entries, and takes shouldPass from the case", () => {
+    const old: CaseScore = {
+      name: "case",
+      shouldPass: true,
+      expected: 1,
+      found: 0,
+      foundAnywhere: 0,
+      reported: 0,
+      falsePositives: 0,
+      unlisted: 0,
+      matched: [],
+      pairs: [],
+      findings: [],
+      inputTokens: 1,
+      outputTokens: 1,
+      latencyMs: 1,
+    };
+    expect(() => rescoreCase(testCase, old)).toThrow(/predates re-scoring/);
+    expect(rescoreCase(testCase, { ...old, known: [] })).toMatchObject({
+      shouldPass: false,
+      expected: 2,
+    });
+    expect(rescoreCase(testCase, { ...old, error: "x" })).toMatchObject({
+      shouldPass: false,
+      expected: 2,
+      unlisted: 0,
+    });
+  });
+
+  it("leaves a case with no verdict as nothing found", () => {
+    const counts = countPairs([expected], [], []);
+    expect(counts).toEqual({
+      found: 0,
+      foundAnywhere: 0,
+      reported: 0,
+      falsePositives: 0,
+      unlisted: 0,
+      matched: [],
+    });
+  });
+});
+
 describe("summarize and pricing", () => {
   const base = {
     shouldPass: false,
@@ -248,6 +487,7 @@ describe("summarize and pricing", () => {
     foundAnywhere: 2,
     reported: 3,
     falsePositives: 1,
+    unlisted: 1,
     matched: [0],
     pairs: [] as Array<[number, number]>,
     findings: [],
@@ -280,12 +520,31 @@ describe("summarize and pricing", () => {
       recall: 0.25,
       recallAnywhere: 0.5,
       falsePositivesPerCase: 1,
+      unlistedPerCase: 1,
       verdictAccuracy: 0.5,
       errors: 1,
       inputTokensPerCase: 1_000,
       latencyMsMedian: 25,
     });
     expect(summary.dollarsPerReview).toBeCloseTo(0.002);
+  });
+
+  it("averages rounds and keeps each round's figures for the spread", () => {
+    const one = { ...base, name: "a", passed: false, latencyMs: 10 };
+    const { mean, rounds } = summarizeRounds([
+      { ...one, round: 0, found: 2 },
+      { ...one, round: 1, found: 0 },
+      { ...one, round: 2, found: 1 },
+    ]);
+    expect(rounds.map((r) => r.recall)).toEqual([1, 0, 0.5]);
+    expect(mean).toMatchObject({ cases: 1, expected: 2, recall: 0.5, errors: 0 });
+    const withErrors = summarizeRounds([
+      { ...one, round: 0, error: "x" },
+      { ...one, round: 1, error: "x" },
+    ]);
+    expect(withErrors.mean.errors).toBe(1);
+    expect(spread(rounds, (r) => r.recall)).toEqual([0, 1]);
+    expect(spread([], (r) => r.recall)).toEqual([0, 0]);
   });
 
   it("gives no dollar figure without a price, and zeros for no cases", () => {
@@ -366,9 +625,37 @@ describe("validateCase", () => {
     expect(validateCase({ ...testCase, shouldPass: true })).toEqual([
       "a case that should pass expects a blocker or major finding",
     ]);
-    expect(validateCase({ ...testCase, expected: [{ ...expected, severity: "minor" }] })).toEqual([
-      "a case that should fail expects no blocker or major finding",
+    expect(
+      validateCase({
+        ...testCase,
+        expected: [{ ...expected, severity: "minor" }],
+      }),
+    ).toEqual(["a case that should fail expects no blocker or major finding"]);
+    expect(
+      validateCase({
+        ...testCase,
+        falseAlarms: [
+          { summary: "" },
+          { file: "x", summary: "s" },
+          { summary: "s", lines: [2, 1] },
+          4,
+        ],
+      }),
+    ).toEqual([
+      "falseAlarms[0].summary is missing",
+      "falseAlarms[1].file is not in the diff",
+      "falseAlarms[2].lines is not a range",
+      "falseAlarms[3] is not an object",
     ]);
+    expect(validateCase({ ...testCase, falseAlarms: { summary: "s" } })).toContain(
+      "falseAlarms is not a list",
+    );
+    expect(
+      validateCase({
+        ...testCase,
+        falseAlarms: [{ summary: "claims a leak", file: "src/a.ts" }],
+      }),
+    ).toEqual([]);
     // With no findings the case checks the verdict alone, as the canary's unsound change does.
     expect(validateCase({ ...testCase, expected: [] })).toEqual([]);
   });
