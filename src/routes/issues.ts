@@ -22,7 +22,15 @@ import {
 import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
-import { badRequest, created, internalError, notFound, ok, unauthorized } from "../utils/response";
+import {
+  badRequest,
+  created,
+  forbidden,
+  internalError,
+  notFound,
+  ok,
+  unauthorized,
+} from "../utils/response";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -155,7 +163,7 @@ app.post("/:namespace/:slug/issues", async (c) => {
     return c.json({ error: "Project is being deleted", code: "TARGET_DELETING" }, 409);
   }
 
-  let body: { title?: unknown; body?: unknown; linkedChangeId?: unknown };
+  let body: { title?: unknown; body?: unknown; linkedChangeId?: unknown; labels?: unknown };
   const contentType = c.req.header("content-type") ?? "";
   if (contentType.includes("application/json")) {
     const parsed = await readJsonWithLimit<typeof body>(c, MAX_ISSUE_BODY_BYTES, logger).catch(
@@ -186,6 +194,26 @@ app.post("/:namespace/:slug/issues", async (c) => {
     linkedChangeId = changeResult.data.id;
   }
 
+  // Labels on create are labelling, which PATCH keeps to a user with write
+  // access. Checked before the insert, so a refused call creates nothing.
+  let labels: string[] | undefined;
+  if (body.labels !== undefined) {
+    const parsed = parseLabels(body.labels);
+    if ("error" in parsed) return badRequest(parsed.error);
+    labels = parsed.labels;
+  }
+  if (labels !== undefined && labels.length > 0) {
+    const canLabel =
+      userId !== undefined &&
+      agentId === undefined &&
+      (await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId));
+    if (!canLabel) {
+      return forbidden(
+        "Setting labels needs a user credential with write access to the project; open the issue without labels",
+      );
+    }
+  }
+
   const issueResult = await createIssue(c.env.DB, logger, {
     project: project.name,
     projectId: project.id,
@@ -198,7 +226,13 @@ app.post("/:namespace/:slug/issues", async (c) => {
   if (!issueResult.success) {
     return internalError(issueResult.error.message);
   }
-  const issue = issueResult.data;
+  // `labels` is in the reply as on every other issue read, empty when none were set.
+  let issue: typeof issueResult.data & { labels: string[] } = { ...issueResult.data, labels: [] };
+  if (labels !== undefined && labels.length > 0) {
+    const setResult = await setIssueLabels(c.env.DB, logger, issue.id, labels);
+    if (!setResult.success) return internalError(setResult.error.message);
+    issue = { ...issue, labels: [...setResult.data].sort() };
+  }
 
   const actor: EventActor = agentId
     ? { type: "agent", id: agentId }

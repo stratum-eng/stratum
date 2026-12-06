@@ -214,6 +214,13 @@ export async function compareTrees(
   workspaceRoot: string,
   baseRoot: string,
   budget: DiffReadBudget,
+  /**
+   * Count a file whose blob is equal but whose mode differs (an executable bit,
+   * a file that became a symlink) as changed. Off for the change diff, which
+   * keeps the clone path's rule; on for a follow-up review's delta (SI-36),
+   * which must not hide such a change from the reviewer.
+   */
+  options: { modeChanges?: boolean } = {},
 ): Promise<TreeComparison> {
   const run = limiter(READ_CONCURRENCY);
   const out: TreeComparison = { base: [], workspace: [], gitlinkPaths: [], hasGitmodules: false };
@@ -280,7 +287,13 @@ export async function compareTrees(
         continue;
       }
       // Same blob, whatever its mode: not a change, as on the clone path.
-      if (other && entry.type !== "tree" && other.type !== "tree" && other.hash === entry.hash) {
+      if (
+        other &&
+        entry.type !== "tree" &&
+        other.type !== "tree" &&
+        other.hash === entry.hash &&
+        !(options.modeChanges === true && other.mode !== entry.mode)
+      ) {
         if (entry.type === "gitlink") out.gitlinkPaths.push(path);
         continue;
       }
@@ -308,7 +321,7 @@ export async function compareTrees(
 }
 
 /** `files`' contents as text, decoded the way the clone path decodes them. */
-async function readTexts(
+export async function readTexts(
   repo: ArtifactsRepo,
   files: FileEntry[],
   budget: DiffReadBudget,

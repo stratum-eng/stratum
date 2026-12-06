@@ -485,6 +485,52 @@ describe("LLMEvaluator — review in parts (SI-34)", () => {
     );
   });
 
+  it("on a follow-up in parts, an earlier finding any part resolves is closed and the rest stay open", async () => {
+    const fixed =
+      "[major] src/a.ts:3 Off by one: Reads past the end. (correctness, confidence 0.9)";
+    const open = "[major] src/b.ts:9 Leak: Never closed. (correctness, confidence 0.9)";
+    const { provider } = scriptedProvider((diff) =>
+      JSON.stringify({
+        score: 0.9,
+        summary: "New code is fine.",
+        findings: [],
+        resolved: diff.includes("src/a.ts") ? [1] : [],
+      }),
+    );
+    const newCommits = joinDiff(fileDiff("src/a.ts", 200), fileDiff("src/b.ts", 200));
+    const result = await new LLMEvaluator(provider).evaluate(
+      "the whole change, unread on a follow-up",
+      policy({ maxDiffChars: 20_000 }),
+      logger,
+      {
+        incrementalReview: {
+          sinceSha: "a".repeat(40),
+          diff: newCommits,
+          priorFindings: [fixed, open],
+          priorBlocking: [fixed, open],
+        },
+      },
+    );
+    const calls = (provider.run as ReturnType<typeof vi.fn>).mock.calls as [string, Message[]][];
+    expect(calls).toHaveLength(2);
+    for (const [, messages] of calls) {
+      const user = messages.find((m) => m.role === "user")?.content ?? "";
+      expect(user).toContain("Follow-up review:");
+      expect(user).toContain("1. [major] src/a.ts:3 Off by one");
+    }
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const stillOpen = "[major] src/b.ts Leak: Never closed. (correctness, confidence 0.9)";
+    expect(result.data.passed).toBe(false);
+    expect(result.data.issues?.[0]).toBe(stillOpen);
+    expect(result.data.reason).toContain("1 of 2 earlier findings are still open.");
+    expect(result.data.review).toEqual({
+      scope: "incremental",
+      findings: [stillOpen],
+      blocking: [stillOpen],
+    });
+  });
+
   it("fails on a blocking finding in any part, lists every part's findings most severe first", async () => {
     const finding = (file: string, severity: string, title: string) => ({
       file,

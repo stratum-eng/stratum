@@ -2285,7 +2285,7 @@ paths:
       operationId: createIssue
       tags: [issues]
       summary: Open an issue
-      description: Anyone who can read the project can open issues. Also accepts form bodies (which redirect on success).
+      description: Anyone who can read the project can open issues. Setting `labels` at the same time needs a user identity with write access (403 otherwise, and nothing is created). Also accepts form bodies (which redirect on success).
       requestBody:
         required: true
         content:
@@ -2299,6 +2299,11 @@ paths:
                 linkedChangeId:
                   type: string
                   description: Must reference a change in this project
+                labels:
+                  type: array
+                  maxItems: 20
+                  items: { type: string, maxLength: 50 }
+                  description: Labels to set; needs a user identity with write access
       responses:
         "201":
           description: Issue created
@@ -2312,6 +2317,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
@@ -3178,6 +3185,14 @@ paths:
         (its verdict is discarded), and the response is `202`. Re-evaluating a
         change stuck in `evaluating` is allowed and is the manual recovery.
         Without the queue, evaluation runs inline and the response is `200`.
+
+        When the change already has a finished AI review, the `llm` evaluator
+        reviews only the commits since that review and re-checks its open
+        findings; every other evaluator reads the whole change. The whole
+        change is reviewed again after a rebase or a merge from the default
+        branch, on a re-run with no new commits, and in the other cases the
+        code review guide lists under "Follow-up pushes are reviewed as their
+        new commits". The `llm` run's `review` says what was read.
       responses:
         "202":
           description: Evaluation queued
@@ -7860,6 +7875,34 @@ components:
             millionths of a dollar, at the instance's review prices (cached input
             at its cheaper rate). Present only on platform-paid AI review; a
             review on the project's own provider key has none.
+        review:
+          type: object
+          description: >
+            How far this AI review read the change. Present only on an `llm`
+            run whose verdict covers everything it was given; absent on every
+            other evaluator, on a review that failed closed, timed out, or ran
+            out of budget before every file was read, and on runs recorded
+            before it existed.
+          required: [scope, toSha, findings]
+          properties:
+            scope:
+              type: string
+              enum: [full, incremental]
+              description: "`full`: the whole change. `incremental`: only the commits after `fromSha`."
+            toSha:
+              type: string
+              description: The commit the review read the change up to. Every recorded review carries it.
+            fromSha:
+              type: string
+              description: For an incremental review, the commit the previous review read up to
+            findings:
+              type: array
+              items: { type: string }
+              description: Every finding still open after the review, re-checked by the next one
+            blocking:
+              type: array
+              items: { type: string }
+              description: The findings that fail the change (a subset of `findings`)
 
     CheckRun:
       type: object

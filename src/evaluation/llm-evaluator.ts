@@ -36,6 +36,7 @@ import {
 import {
   type ReviewFinding,
   VERDICT_SCHEMA,
+  blocks,
   formatFinding,
   parseVerdict,
   sortFindings,
@@ -49,6 +50,7 @@ import type {
   EvalResult,
   EvaluationContext,
   Evaluator,
+  IncrementalReviewInput,
   LlmEvaluatorConfig,
 } from "./types";
 
@@ -147,6 +149,27 @@ const SYSTEM_PROMPT = [
   '"title": "<one line>", "body": "<explanation>", "confidence": <0.0-1.0>}]}',
 ].join(" ");
 
+/**
+ * Most earlier findings one follow-up prompt lists (SI-36). A follow-up is only
+ * planned for at most this many (`planIncrementalReview`), so none is left
+ * unlisted and so unresolvable.
+ */
+export const MAX_PRIOR_FINDINGS = 30;
+/** Characters of one earlier finding a follow-up prompt quotes. */
+const MAX_PRIOR_FINDING_CHARS = 600;
+
+/**
+ * The verdict schema for a follow-up review: the same, plus the numbers of the
+ * earlier findings the new commits fix.
+ */
+const INCREMENTAL_VERDICT_SCHEMA: Record<string, unknown> = {
+  ...VERDICT_SCHEMA,
+  properties: {
+    ...(VERDICT_SCHEMA.properties as Record<string, unknown>),
+    resolved: { type: "array", items: { type: "integer", minimum: 1 } },
+  },
+};
+
 export class LLMEvaluator implements Evaluator {
   /** The model used when a policy's `llm` entry names none. */
   static readonly DEFAULT_MODEL = DEFAULT_MODEL;
@@ -216,6 +239,12 @@ export class LLMEvaluator implements Evaluator {
 
       logger.debug("LLM config", { model, threshold, maxDiffChars, maxReviewChars, timeoutMs });
 
+      // A follow-up push is reviewed as its own commits (SI-36), when the
+      // caller found them to stand for the change; otherwise the whole diff.
+      const incremental = context?.incrementalReview;
+      const priorFindings = incremental?.priorFindings ?? [];
+      const reviewDiff = incremental ? incremental.diff : diff;
+
       // The model reads the policy, minus the `llm` evaluators' `ignore`
       // globs: those only steer the planner, and each part's prompt already
       // names the files they left out. Kept in, a long but valid list could
@@ -235,7 +264,7 @@ export class LLMEvaluator implements Evaluator {
       // Never a truncation (SI-34): a diff larger than one call's window is
       // reviewed in parts, most relevant files first, and whatever the budget
       // could not reach is named in a verdict that cannot pass.
-      const plan = planReview(diff, {
+      const plan = planReview(reviewDiff, {
         windowChars: maxDiffChars,
         budgetChars: maxReviewChars,
         maxParts: MAX_LLM_REVIEW_PARTS,
@@ -244,15 +273,16 @@ export class LLMEvaluator implements Evaluator {
 
       // The project's own review guidance (SI-37), read from the base branch
       // and fenced as repository configuration. Path instructions are chosen
-      // by every file the change touches, not only the files in one part, so
-      // every part reads the same guidance.
-      const guidance = renderReviewGuidance(policy.review, diffFilePaths(diff));
+      // by every file the review reads, not only the part that fits: on a
+      // follow-up (SI-36), the files of the new commits.
+      const guidance = renderReviewGuidance(policy.review, diffFilePaths(reviewDiff));
       // What was cut from the guidance or could not be used, listed with the
       // findings so the author knows what the reviewer did not see.
       const guidanceNotes = guidance.notes.map((note) => `Review guidance: ${note}`);
       // Named checks (SI-61), answered in the same call. Each result is an
       // issue line the pull request report reads back for its rows and statuses.
       const checks = policy.review?.checks ?? [];
+      const verdictSchema = incremental ? INCREMENTAL_VERDICT_SCHEMA : VERDICT_SCHEMA;
       const checkLines = (results: ReviewCheckResult[]) => results.map(formatCheckIssue);
       const systemPrompt = [
         SYSTEM_PROMPT,
@@ -262,7 +292,7 @@ export class LLMEvaluator implements Evaluator {
       const runOptions = {
         maxOutputTokens,
         ...(config?.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
-        jsonSchema: checks.length > 0 ? schemaWithChecks(VERDICT_SCHEMA) : VERDICT_SCHEMA,
+        jsonSchema: checks.length > 0 ? schemaWithChecks(verdictSchema) : verdictSchema,
       };
 
       if (plan.parts.length === 0) {
@@ -270,7 +300,9 @@ export class LLMEvaluator implements Evaluator {
         // model would read, so nothing is spent; the reason says what was
         // left out, so the pass is never mistaken for a review. Named checks
         // had nothing to answer from, so each is reported as not met: one in
-        // `error` mode fails the change rather than passing unasked.
+        // `error` mode fails the change rather than passing unasked. On a
+        // follow-up (SI-36), nothing could fix an earlier finding, so every
+        // one stays open, and one that failed the last review fails this one.
         logger.info("LLM evaluation skipped: no reviewable files", {
           skipped: plan.skipped.length,
         });
@@ -278,25 +310,40 @@ export class LLMEvaluator implements Evaluator {
           checks,
           "every changed file is generated, vendored or ignored by policy",
         );
-        const blocked = unanswered.some(checkBlocks);
+        const priorBlocking = new Set(incremental?.priorBlocking ?? []);
+        const open = priorFindings.map(withoutLine);
+        const openBlocking = priorFindings
+          .filter((finding) => priorBlocking.has(finding))
+          .map(withoutLine);
+        const blocked = unanswered.some(checkBlocks) || openBlocking.length > 0;
+        const issues = [...open, ...checkLines(unanswered), ...guidanceNotes];
         return ok({
           score: blocked ? Math.max(0, threshold - 0.01) : 1,
           passed: !blocked,
-          reason: `No AI review needed: every changed file is generated, vendored or ignored by policy (${listNames(plan.skipped, NAMES_IN_REASON)}).`,
-          ...(unanswered.length > 0 ? { issues: checkLines(unanswered) } : {}),
+          reason: `No AI review needed: every changed file is generated, vendored or ignored by policy (${listNames(plan.skipped, NAMES_IN_REASON)}).${openFindingsSentence(open.length, priorFindings.length)}`,
+          ...(issues.length > 0 ? { issues } : {}),
+          review: {
+            scope: incremental ? ("incremental" as const) : ("full" as const),
+            findings: open,
+            blocking: openBlocking,
+          },
         });
       }
 
       // The policy leads, so the cached prompt prefix a project's reviews share
       // (SI-38) is unchanged; the guidance is the same for every review of a
       // project, so it comes next, then the author's stated intent (SI-30),
-      // then the part's scope, then its slice of the diff.
+      // the follow-up's context (SI-36), the part's scope and its slice of the
+      // diff.
       const intent = intentBlock(context?.change);
       const partCount = plan.parts.length;
       const requests = plan.parts.map((part, index) => {
         const sections = [`Policy context: ${policyContext}`];
         if (guidance.text) sections.push(guidance.text);
         if (intent) sections.push(intent);
+        // In the user message, not the system prompt, so a follow-up shares
+        // the cached prefix too.
+        if (incremental) sections.push(followUpBlock(incremental));
         if (!plan.passthrough) {
           sections.push(
             checks.length > 0
@@ -516,43 +563,68 @@ export class LLMEvaluator implements Evaluator {
       // When findings or a check fail a change, the score is held below the
       // threshold so the number and the verdict agree for a policy that
       // weighs scores.
-      if (rejecting.some((v) => v.shape === "findings" && !v.passed) || checkFailed) {
+      const holdScore = () => {
         score = Math.min(score, Math.max(0, threshold - 0.01));
-      }
-      const modelIssues = [
-        ...sortFindings(verdicts.flatMap((v) => v.findings)).map(formatFinding),
-        ...neutralizeCheckLines([...new Set(verdicts.flatMap((v) => v.issues))]),
-      ];
+      };
+      if (rejecting.some((v) => v.shape === "findings" && !v.passed) || checkFailed) holdScore();
 
-      if (plan.passthrough) {
-        logger.info("LLM evaluation complete", { score, passed, parts: 1 });
-        return ok({
-          score,
-          passed,
-          reason: explaining.reason,
-          ...(checkResults.length + modelIssues.length + guidanceNotes.length > 0
-            ? { issues: [...checkLines(checkResults), ...modelIssues, ...guidanceNotes] }
-            : {}),
-          costs,
-        });
+      // An earlier finding stays open unless a part of the follow-up says the
+      // new commits fix it, and an open one that failed the last review fails
+      // this one whatever the new code scored (SI-36). Every open one is
+      // listed again, without the line it was first reported at: the code may
+      // have moved since.
+      const resolved = new Set(verdicts.flatMap((v) => v.resolved));
+      const stillOpen = priorFindings.filter((_, index) => !resolved.has(index + 1));
+      const priorBlocking = new Set(incremental?.priorBlocking ?? []);
+      const open = stillOpen.map(withoutLine);
+      const openBlocking = stillOpen
+        .filter((finding) => priorBlocking.has(finding))
+        .map(withoutLine);
+      if (openBlocking.length > 0) {
+        passed = false;
+        holdScore();
       }
 
+      const sorted = sortFindings(verdicts.flatMap((v) => v.findings));
+      const legacyIssues = neutralizeCheckLines([...new Set(verdicts.flatMap((v) => v.issues))]);
+      const legacyFailing = neutralizeCheckLines([
+        ...new Set(
+          verdicts.filter((v) => v.shape === "legacy" && !v.passed).flatMap((v) => v.issues),
+        ),
+      ]);
+      const modelIssues = [...sorted.map(formatFinding), ...legacyIssues];
+
+      let reason = plan.passthrough
+        ? explaining.reason
+        : `${explaining.reason} ${coverageSentence(plan)}`;
+      reason += openFindingsSentence(open.length, priorFindings.length);
       const incomplete = plan.partial.length + plan.unreviewed.length > 0;
-      let reason = `${explaining.reason} ${coverageSentence(plan)}`;
       if (incomplete) {
         // A review that ran out of budget has not reviewed the change, so it
         // cannot pass it, whatever the parts it did read looked like. The
         // score drops below the threshold too, so the number and the verdict
         // agree for a policy that weighs scores rather than requiring all.
         passed = false;
-        score = Math.min(score, Math.max(0, threshold - 0.01));
+        holdScore();
         reason = `${partialHeadline(plan, maxReviewChars)} ${reason}`;
       }
       const issues = [
+        ...open,
         ...checkLines(checkResults),
         ...modelIssues,
-        ...coverageIssues(plan, maxReviewChars, { listReviewed: true }),
+        ...(plan.passthrough ? [] : coverageIssues(plan, maxReviewChars, { listReviewed: true })),
         ...guidanceNotes,
+      ];
+      // What the next follow-up re-checks: every finding still open, and
+      // which of them failed the change. A passing legacy verdict's issues
+      // never did.
+      const findings = [...new Set([...open, ...modelIssues])];
+      const blocking = [
+        ...new Set([
+          ...openBlocking,
+          ...sorted.filter(blocks).map(formatFinding),
+          ...legacyFailing,
+        ]),
       ];
 
       logger.info("LLM evaluation complete", {
@@ -563,6 +635,8 @@ export class LLMEvaluator implements Evaluator {
         partialFiles: plan.partial.length,
         unreviewedFiles: plan.unreviewed.length,
         skippedFiles: plan.skipped.length,
+        scope: incremental ? "incremental" : "full",
+        openPriorFindings: open.length,
       });
 
       return ok({
@@ -571,6 +645,18 @@ export class LLMEvaluator implements Evaluator {
         reason,
         ...(issues.length > 0 ? { issues } : {}),
         costs,
+        // Only a review that read everything it was given marks the change as
+        // reviewed that far (SI-36); one the budget stopped leaves the last
+        // mark. Files left out as generated or ignored count as read.
+        ...(incomplete
+          ? {}
+          : {
+              review: {
+                scope: incremental ? ("incremental" as const) : ("full" as const),
+                findings,
+                blocking,
+              },
+            }),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -756,6 +842,7 @@ export class LLMEvaluator implements Evaluator {
         issues: parsed.issues,
         shape: parsed.shape,
         checks: parsed.checks,
+        resolved: [...resolvedNumbers(responseText)],
         cost,
       };
     } catch (error) {
@@ -832,6 +919,8 @@ type PartOutcome =
       shape: "findings" | "legacy";
       /** The answer's named-check list as sent, read by `resolveCheckAnswers`. */
       checks?: unknown;
+      /** On a follow-up (SI-36), the earlier findings this part says are fixed, by number. */
+      resolved: number[];
       cost: CostSample;
     }
   | {
@@ -1008,6 +1097,74 @@ function withoutIgnoreGlobs(policy: EvalPolicy): EvalPolicy {
       return rest;
     }),
   };
+}
+
+/**
+ * What a follow-up review is told: it reads only the commits since the last
+ * review, and which earlier findings to re-check, by number.
+ */
+function followUpBlock(incremental: IncrementalReviewInput): string {
+  const lines = [
+    `Follow-up review: this change was already reviewed up to commit ${incremental.sinceSha.slice(0, 12)}.`,
+    "The diff below is only what was pushed since then, not the whole change: review it,",
+    "and do not report code as missing because it is outside this diff.",
+  ];
+  const listed = incremental.priorFindings.slice(0, MAX_PRIOR_FINDINGS);
+  if (listed.length > 0) {
+    lines.push(
+      "These findings remain open from the last review. Add a `resolved` array to your answer with",
+      "the number of each one this diff fixes; leave a finding out unless the diff shows it fixed,",
+      "and do not report these findings again:",
+    );
+    listed.forEach((finding, index) => {
+      const flat = finding.replace(/\s+/g, " ");
+      const text =
+        flat.length > MAX_PRIOR_FINDING_CHARS
+          ? `${flat.slice(0, MAX_PRIOR_FINDING_CHARS)}...`
+          : flat;
+      lines.push(`${index + 1}. ${text}`);
+    });
+  }
+  return lines.join("\n");
+}
+
+/**
+ * The earlier findings a follow-up's answer says are fixed, by number. Only
+ * whole positive numbers count; anything else fixes nothing.
+ */
+function resolvedNumbers(text: string): Set<number> {
+  const trimmed = text.trim();
+  const fenced = /^```[A-Za-z]*\s*\n([\s\S]*?)\n?```$/.exec(trimmed);
+  try {
+    const body: unknown = JSON.parse(fenced?.[1] ?? trimmed);
+    if (body === null || typeof body !== "object" || Array.isArray(body)) return new Set();
+    const list = (body as Record<string, unknown>).resolved;
+    if (!Array.isArray(list)) return new Set();
+    return new Set(
+      list.filter((n): n is number => typeof n === "number" && Number.isInteger(n) && n > 0),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * A finding as `formatFinding` writes it, without its `:line` or `:start-end`.
+ * Any other text, a legacy verdict's bare issue among it, is left as it is.
+ */
+export function withoutLine(finding: string): string {
+  return finding.replace(/^(\[(?:blocker|major|minor|nit)\] \S+?):\d+(?:-\d+)?(?= )/, "$1");
+}
+
+/** The sentence a follow-up's reason ends with about the earlier findings. */
+function openFindingsSentence(open: number, total: number): string {
+  if (total === 0) return "";
+  if (open === 0) {
+    return total === 1
+      ? " The earlier finding is resolved."
+      : ` All ${total} earlier findings are resolved.`;
+  }
+  return ` ${open} of ${total} earlier ${total === 1 ? "finding is" : "findings are"} still open.`;
 }
 
 /** Does the text parse as JSON, after one optional code fence? */

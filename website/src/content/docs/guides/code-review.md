@@ -213,8 +213,8 @@ reply to it and resolve it where they work. The review only comments: it never
 requests changes, so it is not a second gate beside `stratum/evaluation`. Each
 finding is posted once. A later evaluation skips findings already on the pull
 request, open or resolved, and resolves Stratum's open threads whose finding a
-complete review no longer reports; a review that failed, was refused by a
-budget, or read only part of the change resolves nothing. A finding on a line
+complete review no longer reports; a review that failed without findings, was
+refused by a budget, or read only part of the change resolves nothing. A finding on a line
 the pull request's diff does not show is listed in the review's text instead,
 since GitHub only takes comments on those lines. Findings are never posted as
 committable suggestions. Nothing is posted for a verdict on commits the pull
@@ -282,6 +282,46 @@ with. An account that has only ever signed in by email has none yet: sign in
 with GitHub once, using a GitHub account whose verified email is your Stratum
 account's, and the two are linked. The card is absent when the instance's
 operator has not turned the feature on.
+
+## Follow-up pushes are reviewed as their new commits
+
+Every finished AI review (the `llm` evaluator) records the commit it read the
+change up to. When you push more commits to the workspace and re-evaluate, the
+reviewer reads only the diff since that commit, and re-checks every finding the
+last review left open against it. A finding the new commits fix is dropped, and
+its inline comment on the pull request is resolved. One they do not fix is
+listed again, without the line it was first reported at, since the code may
+have moved; if it failed the last review (a confident blocker or major), it
+keeps the change failing even when the new code is clean. A finding that never
+failed the change, such as a nit, does not start failing it later.
+
+The reviewer's reason says how far the change has been reviewed, on the change
+page, in the pull request summary and in the API's `evalRuns`, whose `llm` entry
+carries `review` (`scope`, `toSha`, `fromSha`, `findings`):
+
+```text
+The index is fixed. The earlier finding is resolved. Reviewed up to 2222222: the 1 commit since 1111111, with 1 earlier finding re-checked.
+```
+
+A review that did not finish (it failed closed, timed out, or its
+`maxReviewChars` budget ran out before every file was read) marks nothing. When an earlier review finished at
+another commit, its reason, and the change's own, say which commits after that
+one have not been reviewed. Every other evaluator, the secret scan included, still reads
+the whole change, and a follow-up review counts against the same AI review
+budgets as a full one; it is just smaller.
+
+The whole change is reviewed again instead:
+
+- for the first review of a change;
+- after a rebase, or after merging the default branch into the workspace, since
+  the new tip is then not the reviewed one plus new commits;
+- when you re-evaluate without pushing anything new, which is how to ask for a
+  fresh review of the whole change;
+- after a failing review that named no finding to re-check, or one that left
+  more than 30 open;
+- when the policy names [named review checks](#named-checks), since they are
+  questions about the whole change;
+- when the new commits net to no change, or are no smaller than the change.
 
 ## Teaching the AI review your project's rules
 
