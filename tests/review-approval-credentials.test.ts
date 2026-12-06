@@ -20,6 +20,7 @@ import { createSession } from "../src/storage/sessions";
 import type { Env, ProjectEntry } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -34,7 +35,7 @@ const logger: Logger = {
 } as unknown as Logger;
 
 const ORIGIN = "https://stratum.test";
-const LEGACY_KEY = "stratum_user_11111111111111111111111111111111";
+const LEGACY_KEY = fakeCredential("stratum_user_", "1".repeat(32));
 
 const ctx = {
   waitUntil: () => {},

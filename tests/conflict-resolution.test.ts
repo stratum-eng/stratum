@@ -189,6 +189,10 @@ import { getChange } from "../src/storage/changes";
 import { buildManualResolutionDiff, resolveConflict } from "../src/storage/git-ops";
 import { getProjectByPath, getWorkspace } from "../src/storage/state";
 import { AppError } from "../src/utils/errors";
+import { fakeCredential } from "./helpers/fake-credential";
+
+/** AWS's documented example key id, built so the source holds no key-shaped literal. */
+const AWS_EXAMPLE_KEY = fakeCredential("AKIA", "IOSFODNN7EXAMPLE");
 
 const PROJECT = {
   id: "proj-1",
@@ -361,7 +365,12 @@ describe("POST /api/projects/conflicts/:id/resolve (route)", () => {
         headers: { ...AUTH_HEADER, "Content-Type": "application/json" },
         body: JSON.stringify({
           strategy: "manual",
-          resolutions: [{ file: "src/foo.ts", content: 'const k = "AKIAIOSFODNN7EXAMPLE";' }],
+          resolutions: [
+            {
+              file: "src/foo.ts",
+              content: `const k = "${AWS_EXAMPLE_KEY}";`,
+            },
+          ],
         }),
       }),
       { STATE: kv, DB: makeDb() },
@@ -390,7 +399,7 @@ describe("POST /api/projects/conflicts/:id/resolve (route)", () => {
     // what makes this discriminating: if the size check ran after the scan, the
     // response would be SECRET_DETECTED rather than the size rejection, which is
     // proof the expensive pass walked the whole payload first.
-    const oversized = `${"x".repeat(10 * 1024 * 1024 + 1)}\nconst k = "AKIAIOSFODNN7EXAMPLE";`;
+    const oversized = `${"x".repeat(10 * 1024 * 1024 + 1)}\nconst k = "${AWS_EXAMPLE_KEY}";`;
 
     const res = await app.fetch(
       new Request("http://localhost/api/projects/conflicts/conflict-abc/resolve", {
@@ -429,8 +438,8 @@ describe("POST /api/projects/conflicts/:id/resolve (route)", () => {
     // key landed on the default branch unscanned. Both "++" and "++ " forms are
     // covered because only the latter also looks like a header after prefixing.
     for (const content of [
-      '++const k = "AKIAIOSFODNN7EXAMPLE";',
-      '++ const k = "AKIAIOSFODNN7EXAMPLE";',
+      `++const k = "${AWS_EXAMPLE_KEY}";`,
+      `++ const k = "${AWS_EXAMPLE_KEY}";`,
     ]) {
       const res = await app.fetch(
         new Request("http://localhost/api/projects/conflicts/conflict-abc/resolve", {

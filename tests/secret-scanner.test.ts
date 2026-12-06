@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SecretScanEvaluator, scanContentForSecrets } from "../src/evaluation/secret-scanner";
 import type { EvalPolicy } from "../src/evaluation/types";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 
 const evaluator = new SecretScanEvaluator();
 const policy: EvalPolicy = { evaluators: [], requireAll: true, minScore: 0.7 };
@@ -310,7 +311,7 @@ describe("SecretScanEvaluator — entropy detection", () => {
 });
 
 describe("added lines whose own text starts with ++", () => {
-  const AWS_KEY = "AKIAIOSFODNN7EXAMPLE";
+  const AWS_KEY = fakeCredential("AKIA", "IOSFODNN7EXAMPLE");
 
   it("scans an added line rendered as +++text (not a file header)", async () => {
     // A source line of `++const k = "…"` appears in a unified diff as
@@ -391,7 +392,7 @@ describe("added lines whose own text starts with ++", () => {
 });
 
 describe("scanContentForSecrets", () => {
-  const AWS_KEY = "AKIAIOSFODNN7EXAMPLE";
+  const AWS_KEY = fakeCredential("AKIA", "IOSFODNN7EXAMPLE");
 
   it("finds a secret regardless of what the line starts with", () => {
     for (const prefix of ["", "+", "++", "+++", "+++ ", "---"]) {

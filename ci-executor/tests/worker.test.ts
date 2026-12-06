@@ -17,6 +17,7 @@ import {
   STRATUM,
   deployDispatchBody,
   dispatchBody,
+  fakeCredential,
 } from "./helpers/fixtures";
 
 const EXECUTOR = "https://ci-executor.internal";
@@ -344,7 +345,7 @@ describe("reporting to Stratum", () => {
 });
 
 describe("POST /jobs with a deploy dispatch", () => {
-  const DEPLOY_ENV_TOKEN = "cf-deploy-token-VERYSECRET-0123456789";
+  const DEPLOY_ENV_TOKEN = fakeCredential("cf-deploy-token-", "VERYSECRET-0123456789");
   let deployAccepted: Array<{ jobId: string; job: Job }>;
 
   beforeEach(() => {

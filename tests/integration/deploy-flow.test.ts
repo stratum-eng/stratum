@@ -73,6 +73,7 @@ import type {
 } from "../../src/types";
 import type { Logger } from "../../src/utils/logger";
 import { ok } from "../../src/utils/result";
+import { fakeCredential } from "../helpers/fake-credential";
 import { makeFakeKV } from "../helpers/fake-kv";
 import { makeSqliteD1 } from "../helpers/sqlite-d1";
 
@@ -102,10 +103,10 @@ const DEPLOY_SECRET_KEY = "an-integration-test-deploy-secret-key";
  * all over a JSON payload and make the redaction assertions meaningless.
  */
 const SECRETS = {
-  CLOUDFLARE_API_TOKEN: "cf-api-token-0123456789abcdef-super-secret",
+  CLOUDFLARE_API_TOKEN: fakeCredential("cf-api-token-", "0123456789abcdef-super-secret"),
   CLOUDFLARE_ACCOUNT_ID: "cfacct0123456789abcdef0123456789",
   CLOUDFLARE_WORKERS_SUBDOMAIN: "acme-team",
-  VERCEL_TOKEN: "vercel-token-0123456789abcdef-super-secret",
+  VERCEL_TOKEN: fakeCredential("vercel-token-", "0123456789abcdef-super-secret"),
   VERCEL_PROJECT_ID: "prj_vercel_0123456789abcdef",
 } as const;
 

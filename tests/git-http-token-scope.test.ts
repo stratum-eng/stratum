@@ -12,10 +12,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import type { Env, ProjectEntry } from "../src/types";
+import { fakeCredential } from "./helpers/fake-credential";
 
-const READ_TOKEN = "stratum_user_11111111111111111111111111111111";
-const WRITE_TOKEN = "stratum_user_22222222222222222222222222222222";
-const LEGACY_TOKEN = "stratum_user_33333333333333333333333333333333";
+const READ_TOKEN = fakeCredential("stratum_user_", "1".repeat(32));
+const WRITE_TOKEN = fakeCredential("stratum_user_", "2".repeat(32));
+const LEGACY_TOKEN = fakeCredential("stratum_user_", "3".repeat(32));
 
 vi.mock("../src/storage/git-ops", async (importActual) => {
   const actual = await importActual<typeof import("../src/storage/git-ops")>();

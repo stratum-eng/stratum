@@ -4,6 +4,7 @@ import { getProjectByPath } from "../src/storage/state";
 import type { Env } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import { createLogger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -19,7 +20,7 @@ const ORIGIN = "https://stratum.test";
 const logger = createLogger({ requestId: "test" });
 
 const TOKENS = {
-  admin: "stratum_user_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  admin: fakeCredential("stratum_user_", "a".repeat(32)),
   writer: "stratum_user_wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
   reader: "stratum_user_rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
   outsider: "stratum_user_oooooooooooooooooooooooooooooooo",

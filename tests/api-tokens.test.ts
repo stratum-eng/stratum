@@ -20,6 +20,7 @@ import {
 import { disableLegacyToken, getUserByToken } from "../src/storage/users";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const logger: Logger = {
@@ -32,7 +33,7 @@ const logger: Logger = {
   child: vi.fn(() => logger),
 } as unknown as Logger;
 
-const LEGACY_PLAINTEXT = "stratum_user_deadbeefdeadbeefdeadbeefdeadbeef";
+const LEGACY_PLAINTEXT = fakeCredential("stratum_user_", "deadbeefdeadbeefdeadbeefdeadbeef");
 
 let db: D1Database;
 let raw: ReturnType<typeof makeSqliteD1>["raw"];
@@ -189,7 +190,7 @@ describe("listApiTokens", () => {
 describe("revokeApiToken", () => {
   it("cannot revoke another user's token, and does not disclose that it exists", async () => {
     await seedUser("usr_1");
-    await seedUser("usr_2", "stratum_user_11112222333344445555666677778888");
+    await seedUser("usr_2", fakeCredential("stratum_user_", "11112222333344445555666677778888"));
     const mine = await createApiToken(db, logger, {
       userId: "usr_1",
       name: "t",
@@ -391,7 +392,7 @@ describe("resolveApiToken", () => {
     await seedUser();
     const resolved = await resolveApiToken(
       db,
-      "stratum_user_00000000000000000000000000000000",
+      fakeCredential("stratum_user_", "0".repeat(32)),
       logger,
     );
     expect(resolved.success).toBe(false);

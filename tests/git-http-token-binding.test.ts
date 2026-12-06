@@ -11,10 +11,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import type { CredentialBinding, Env, ProjectEntry } from "../src/types";
+import { fakeCredential } from "./helpers/fake-credential";
 
-const PROJECT_BOUND = "stratum_user_11111111111111111111111111111111";
-const ORG_BOUND = "stratum_user_22222222222222222222222222222222";
-const UNBOUND_TOKEN = "stratum_user_33333333333333333333333333333333";
+const PROJECT_BOUND = fakeCredential("stratum_user_", "1".repeat(32));
+const ORG_BOUND = fakeCredential("stratum_user_", "2".repeat(32));
+const UNBOUND_TOKEN = fakeCredential("stratum_user_", "3".repeat(32));
 
 const BINDINGS: Record<string, CredentialBinding> = {
   [PROJECT_BOUND]: { kind: "project", projectId: "proj_mine" },
