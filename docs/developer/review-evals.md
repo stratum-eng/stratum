@@ -58,6 +58,17 @@ Claude candidate is judged by the same model as the Workers AI ones. Candidates 
 per round and the baseline one (`--concurrency N` sets the total), with the rounds side by side, so the
 whole suite at up to two minutes a case fits the workflow's 30-minute limit.
 
+**Repository context (SI-34).** Off by default, as in the gate: on this suite it did not raise
+recall (PR #589: Terra found 7-8 of 65 with or without it) and adds about half again the input
+tokens. Turn it on per run with `--context-chars N`, or in the workflow's model input with
+`ID+context` (24,000 characters per call) or `ID+context=N`, after any `#EFFORT`
+(`openai/gpt-5.6-terra#high+context`). The reviewer then reads the code around each case as the gate
+would: the changed files or the declarations around each change, the definitions they import, and
+`AGENTS.md`'s rule sections, all at the case's own commit (`source.sha`), read with `git show`.
+Commits the checkout lacks are fetched from `origin` first (CI's checkout is shallow, and keeps its
+credentials for the job); a commit that cannot be fetched stops the run rather than measuring that
+case without context.
+
 **In CI.** `.github/workflows/review-eval.yml` runs the suite on every ready pull request that
 touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, and on demand from the
 Actions tab (`workflow_dispatch`, optionally with another model). The numbers are in the job summary

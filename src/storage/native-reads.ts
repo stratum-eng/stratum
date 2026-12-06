@@ -103,3 +103,45 @@ export async function readFilesAtBranchNative(
     };
   });
 }
+
+/** Files read at once by {@link nativeReviewFiles}, so a review never floods the binding. */
+const REVIEW_READ_BATCH = 16;
+/** Larger blobs are never decoded for review context. */
+const MAX_REVIEW_FILE_BYTES = 256 * 1024;
+
+/**
+ * A review's file source (SI-34): files at one commit of `remote`, read through
+ * the Artifacts binding. A path that is not a file there, or is too large to
+ * be context, maps to null; a binding or read that fails rejects, so the
+ * review goes on with the diff alone rather than with context that silently
+ * lacks a file.
+ */
+export function nativeReviewFiles(
+  artifacts: ArtifactsNamespace,
+  remote: string,
+  ref: string,
+  logger: Logger,
+): { readFiles(paths: readonly string[]): Promise<Map<string, string | null>> } {
+  return {
+    async readFiles(paths) {
+      const result = await withNativeRepo(artifacts, remote, logger, async (repo) => {
+        const texts: (string | null)[] = [];
+        for (let start = 0; start < paths.length; start += REVIEW_READ_BATCH) {
+          const batch = await Promise.all(
+            paths.slice(start, start + REVIEW_READ_BATCH).map(async (path) => {
+              // A path that is not a file is null; a read that throws is the
+              // binding failing, and fails the whole source (see above).
+              const blob = await repo.readFile({ ref, path });
+              if (blob === null || blob.size > MAX_REVIEW_FILE_BYTES) return null;
+              return new TextDecoder().decode(new Uint8Array(await blob.arrayBuffer()));
+            }),
+          );
+          texts.push(...batch);
+        }
+        return texts;
+      });
+      if (!result.success) throw result.error;
+      return new Map(paths.map((path, index) => [path, result.data[index] ?? null]));
+    },
+  };
+}

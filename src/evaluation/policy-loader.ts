@@ -790,6 +790,7 @@ const LLM_CONFIG_KEYS = new Set([
   "threshold",
   "maxDiffChars",
   "maxReviewChars",
+  "contextChars",
   "ignore",
   "timeoutMs",
   "maxOutputTokens",
@@ -923,6 +924,16 @@ export function sanitizeLlmConfig(
     logger.warn("Ignoring policy field that is not a finite number", {
       field: "llm.maxReviewChars",
       submitted: forLog(source.maxReviewChars),
+    });
+  }
+
+  if (typeof source.contextChars === "number" && Number.isFinite(source.contextChars)) {
+    // Clamped by `reviewContextChars` at the point of use, like maxDiffChars.
+    config.contextChars = source.contextChars;
+  } else if (source.contextChars !== undefined) {
+    logger.warn("Ignoring policy field that is not a finite number", {
+      field: "llm.contextChars",
+      submitted: forLog(source.contextChars),
     });
   }
 

@@ -9,7 +9,8 @@
  *   npm run eval:review -- [--provider workers-ai|anthropic|openai] [--model M[#EFFORT]]
  *     [--judge-model M | --judge location] [--case NAME]... [--repeat N]
  *     [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
- *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain] [--out FILE]
+ *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain]
+ *     [--context-chars N] [--out FILE]
  *   npm run eval:review -- --rescore FILE [--out FILE]
  *
  * With the gate's own model and no other flag, the gate's defaults apply, so a
@@ -34,6 +35,11 @@
  * file under the current rules, keeping its judge's pairs, without calling a
  * model.
  *
+ * Repository context (SI-34) is off by default, as in the gate. `--context-chars N`,
+ * or `--model ID+context` (24,000) / `ID+context=N`, turns it on: the reviewer then
+ * reads the code around each case as the gate would, from git at the case's own
+ * commit, fetched from `origin` when the checkout lacks it.
+ *
  * Credentials come from the environment, never from flags:
  *   workers-ai  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Workers AI Read); a model
  *               that is not `@cf/` (`openai/gpt-5.6-luna`) goes to Cloudflare's
@@ -44,6 +50,7 @@
  *   openai      OPENAI_API_KEY     (OPENAI_BASE_URL optional; any compatible server)
  */
 /// <reference types="vite/client" />
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { MAX_LLM_TIMEOUT_MS } from "../../src/evaluation/limits";
 import { LLMEvaluator } from "../../src/evaluation/llm-evaluator";
@@ -53,6 +60,10 @@ import {
   OpenAiCompatibleProvider,
   WorkersAiProvider,
 } from "../../src/evaluation/llm-provider";
+import {
+  type ReviewFileSource,
+  SUGGESTED_REVIEW_CONTEXT_CHARS,
+} from "../../src/evaluation/review-context";
 import {
   type CaseScore,
   type Judge,
@@ -100,6 +111,7 @@ type Args = {
   reasoningEffort?: LlmReasoningEffort;
   concurrency?: number;
   explain?: boolean;
+  contextChars?: number;
   out?: string;
   rescore?: string;
 };
@@ -121,9 +133,13 @@ function parseArgs(argv: string[]): Args {
       }
       args.provider = p;
     } else if (flag === "--model") {
-      const [model, effort] = value().split("#", 2);
+      // `ID[#EFFORT][+context[=N]]`: the workflow's one model input carries the
+      // effort and the repository context too (SI-34), which is off by default.
+      const [spec = "", contextPart] = value().split("+", 2);
+      const [model, effort] = spec.split("#", 2);
       args.model = model;
       if (effort !== undefined) args.reasoningEffort = reasoningEffort(effort);
+      if (contextPart !== undefined) args.contextChars = contextChars(contextPart);
     } else if (flag === "--reasoning-effort") args.reasoningEffort = reasoningEffort(value());
     else if (flag === "--max-output-tokens") args.maxOutputTokens = Number(value());
     else if (flag === "--judge-model") args.judgeModel = value();
@@ -138,6 +154,7 @@ function parseArgs(argv: string[]): Args {
     else if (flag === "--concurrency") args.concurrency = Number(value());
     else if (flag === "--explain") args.explain = true;
     else if (flag === "--no-explain") args.explain = false;
+    else if (flag === "--context-chars") args.contextChars = Number(value());
     else if (flag === "--out") args.out = value();
     else if (flag === "--rescore") args.rescore = value();
     else throw new Error(`unknown flag ${flag}`);
@@ -147,6 +164,14 @@ function parseArgs(argv: string[]): Args {
 
 /** Rounds per setting: enough to see the spread, and the mean is what a decision uses. */
 const DEFAULT_REPEAT = 3;
+
+/** `context` (the suggested ceiling) or `context=N` from a `--model` value. */
+function contextChars(value: string): number {
+  if (value === "context") return SUGGESTED_REVIEW_CONTEXT_CHARS;
+  const match = /^context=(\d+)$/.exec(value);
+  if (!match) throw new Error(`model suffix must be +context or +context=N, not +${value}`);
+  return Number(match[1]);
+}
 
 function reasoningEffort(value: string): LlmReasoningEffort {
   if (!LLM_REASONING_EFFORTS.includes(value as LlmReasoningEffort)) {
@@ -273,6 +298,63 @@ function loadCases(filter: string[]): ReviewCase[] {
   const unknown = filter.filter((name) => !cases.some((c) => c.name === name));
   if (unknown.length > 0) throw new Error(`no such case: ${unknown.join(", ")}`);
   return picked;
+}
+
+/** True when this checkout has `sha` as a commit. */
+function hasCommit(sha: string): boolean {
+  try {
+    execFileSync("git", ["cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Make every case's commit readable, fetching the missing ones from `origin`
+ * (CI's checkout is shallow). A case whose commit cannot be had would be
+ * reviewed without context and skew the comparison, so the run stops instead.
+ */
+function ensureCommits(cases: readonly ReviewCase[]): void {
+  const shas = cases.map((c) => c.source?.sha);
+  const unnamed = cases.filter((_, i) => shas[i] === undefined).map((c) => c.name);
+  if (unnamed.length > 0) {
+    throw new Error(`these cases name no commit to read context at: ${unnamed.join(", ")}`);
+  }
+  const missing = [...new Set(shas as string[])].filter((sha) => !hasCommit(sha));
+  if (missing.length === 0) return;
+  execFileSync("git", ["fetch", "--quiet", "--no-tags", "--depth=1", "origin", ...missing], {
+    stdio: "inherit",
+  });
+  const still = missing.filter((sha) => !hasCommit(sha));
+  if (still.length > 0) {
+    throw new Error(`cannot read these case commits for context: ${still.join(", ")}`);
+  }
+}
+
+/** The gate's file source, from git at one commit. */
+function gitFiles(sha: string): ReviewFileSource {
+  return {
+    async readFiles(paths) {
+      const out = new Map<string, string | null>();
+      for (const path of paths) {
+        try {
+          out.set(
+            path,
+            execFileSync("git", ["show", `${sha}:${path}`], {
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "ignore"],
+              maxBuffer: 1024 * 1024,
+            }),
+          );
+        } catch {
+          // Not a file at that commit: the gate's source says null too.
+          out.set(path, null);
+        }
+      }
+      return out;
+    },
+  };
 }
 
 const quiet = {
@@ -433,10 +515,13 @@ async function main(): Promise<void> {
         ...(maxDiffChars !== undefined ? { maxDiffChars } : {}),
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(args.reasoningEffort !== undefined ? { reasoningEffort: args.reasoningEffort } : {}),
+        ...(args.contextChars !== undefined ? { contextChars: args.contextChars } : {}),
       },
     ],
   };
   const cases = loadCases(args.cases);
+  const withContext = (args.contextChars ?? 0) > 0;
+  if (withContext) ensureCommits(cases);
   const price = MODEL_PRICES[model];
   const repeat = Math.max(1, Math.floor(args.repeat) || 1);
   // Per round: a candidate's four, the baseline's one. The rounds run side by
@@ -454,7 +539,13 @@ async function main(): Promise<void> {
     const metered = new MeteredProvider(provider);
     const evaluator = new LLMEvaluator(metered);
     const started = Date.now();
-    const result = await reviewCase(evaluator, testCase, policy, quiet);
+    const result = await reviewCase(
+      evaluator,
+      testCase,
+      policy,
+      quiet,
+      withContext && testCase.source?.sha ? gitFiles(testCase.source.sha) : undefined,
+    );
     const latencyMs = Date.now() - started;
     const usage = {
       inputTokens: metered.meter.inputTokens,
@@ -485,6 +576,7 @@ async function main(): Promise<void> {
   const summary = printSummary(scores, price, [
     `model            ${args.provider} ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}`,
     `budget           ${timeoutMs ?? "gate default"} ms, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens, ${concurrency} at a time`,
+    `context          ${withContext ? `${args.contextChars} chars per call ceiling, files at each case's commit` : "off (diff alone)"}`,
     `judge            ${args.judgeModel === "location" ? "location only" : (args.judgeModel ?? model)}`,
   ]);
 
@@ -503,6 +595,7 @@ async function main(): Promise<void> {
     maxDiffChars: maxDiffChars ?? null,
     timeoutMs: timeoutMs ?? null,
     maxOutputTokens: maxOutputTokens ?? null,
+    contextChars: withContext ? args.contextChars : 0,
     repeat,
     summary,
     rounds: summarizeRounds(scores, price).rounds,

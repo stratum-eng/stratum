@@ -2,6 +2,7 @@ import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import type { CiConfig } from "./ci-config";
+import type { ReviewFileSource } from "./review-context";
 import type { ReviewGuidance } from "./review-guidance";
 
 export interface EvalResult {
@@ -183,6 +184,12 @@ export interface EvaluationContext {
    * ignores this.
    */
   incrementalReview?: IncrementalReviewInput;
+  /**
+   * Reads files at the revision under review, so the `llm` evaluator can show
+   * the model the code around the change (SI-34). Every other evaluator
+   * ignores it; absent, the review reads the diff alone.
+   */
+  files?: ReviewFileSource;
 }
 
 /** A change's title and description, as its author wrote them. */
@@ -453,6 +460,14 @@ export interface LlmEvaluatorConfig {
    * model's own default applies.
    */
   reasoningEffort?: LlmReasoningEffort;
+  /**
+   * Most characters of repository context one call carries beside its diff
+   * (SI-34): the changed files or the code around each change, definitions of
+   * what the change uses, and the repository's `AGENTS.md` rules. Each call
+   * gets about as much context as diff, within this. Off (`0`) by default;
+   * 24,000 is the suggested value. Clamped by `reviewContextChars`.
+   */
+  contextChars?: number;
 }
 
 export const LLM_REASONING_EFFORTS = ["none", "low", "medium", "high"] as const;
