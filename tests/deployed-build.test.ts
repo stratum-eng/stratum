@@ -12,7 +12,10 @@ import { buildCommit, stampSource } from "../scripts/write-build-commit.mjs";
 import { deployedBuild } from "../src/deployed-build";
 import { BUILD_COMMIT } from "../src/generated/build-commit";
 import buildCommitSource from "../src/generated/build-commit.ts?raw";
+import type { StratumClient } from "../src/mcp/client";
+import { STALE_TOOL_LIST_HINT, buildTools, toolListStamp } from "../src/mcp/tools";
 import { healthRouter } from "../src/routes/health";
+import { mcpServerVersion } from "../src/routes/mcp";
 import type { Env } from "../src/types";
 import { STRATUM_VERSION } from "../src/version";
 
@@ -129,5 +132,49 @@ describe("is-live", () => {
       ]),
     ).toBe(1);
     expect(exitStatus([{ live: false, deployed }, { error: "x" }])).toBe(2);
+  });
+});
+
+describe("telling a stale MCP tool list from the server (SI-80)", () => {
+  const client = {
+    me: async () => ({ actingAs: "user", id: "usr_1" }),
+    deployedBuild: async () => ({
+      version: STRATUM_VERSION,
+      commit: OTHER,
+      versionId: null,
+      deployedAt: null,
+    }),
+  } as unknown as StratumClient;
+  const whoami = (commit: string | null) => {
+    const tool = buildTools(client, { commit }).find((t) => t.name === "stratum_whoami");
+    if (!tool) throw new Error("no whoami");
+    return tool;
+  };
+
+  it("reports the build commit as semver build metadata in serverInfo.version", () => {
+    expect(mcpServerVersion(null)).toBe(STRATUM_VERSION);
+    expect(mcpServerVersion(SHA)).toBe(`${STRATUM_VERSION}+41ee650a2417`);
+  });
+
+  it("stamps whoami's description with the commit the tool list came from", () => {
+    expect(toolListStamp(null)).toBe("");
+    expect(whoami(SHA).description).toContain("came from Stratum commit 41ee650a2417");
+    expect(whoami(null).description).not.toContain("came from Stratum commit");
+  });
+
+  it("returns the server's current commit, to compare with that stamp", async () => {
+    const result = (await whoami(SHA).handler({})) as { content: Array<{ text: string }> };
+    const body = JSON.parse(result.content[0]?.text ?? "{}") as { server: { commit: string } };
+    expect(body.server.commit).toBe(OTHER);
+  });
+
+  it("points an unknown or missing argument at a stale tool list", async () => {
+    const result = (await whoami(SHA).handler({ label: "bug" })) as {
+      content: Array<{ text: string }>;
+      isError: boolean;
+    };
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toContain("unknown argument 'label'");
+    expect(result.content[0]?.text).toContain(STALE_TOOL_LIST_HINT.trim());
   });
 });

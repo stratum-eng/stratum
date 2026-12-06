@@ -17,6 +17,7 @@
 import { Hono } from "hono";
 import type { AnalyticsTracker } from "../analytics/tracker";
 import { trackerForRequest } from "../analytics/tracker";
+import { BUILD_COMMIT } from "../generated/build-commit";
 import { StratumClient } from "../mcp/client";
 import { dispatchApiRequest } from "../mcp/dispatch";
 import { describeMcpAnalytics, describeMcpOutcome } from "../mcp/outcome";
@@ -69,6 +70,17 @@ function recordOutcome(
  * the version a metric is attributed to cannot disagree.
  */
 export const SERVER_VERSION = STRATUM_VERSION;
+
+/**
+ * The version `initialize` reports: the release, plus the commit the Worker was
+ * built from as semver build metadata (`0.6.0+41ee650a2417`) when the build knew
+ * it. A client keeps the tool list it fetched at that handshake, so this is how
+ * its version can be told apart from the server's after a deploy (Stratum
+ * issue #80); `stratum_whoami` reports the server's current commit.
+ */
+export function mcpServerVersion(commit: string | null): string {
+  return commit === null ? SERVER_VERSION : `${SERVER_VERSION}+${commit.slice(0, 12)}`;
+}
 
 /**
  * Cap on a single JSON-RPC body.
@@ -190,7 +202,10 @@ app.post("/mcp", async (c) => {
   const client = new StratumClient(new URL(c.req.url).origin, authorization, (request) =>
     dispatchApiRequest(request, c.env, getExecutionCtx(c), clientIpOf(c)),
   );
-  const ctx = { tools: buildTools(client), serverVersion: SERVER_VERSION };
+  const ctx = {
+    tools: buildTools(client, { commit: BUILD_COMMIT }),
+    serverVersion: mcpServerVersion(BUILD_COMMIT),
+  };
   // The tool names this build actually defines, so an unrecognised name in a
   // client's request is never echoed into the export. Derived from `ctx.tools`
   // rather than from a second list, which would drift.

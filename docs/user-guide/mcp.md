@@ -220,7 +220,7 @@ exactly what it enforces over REST.
 
 | Tool | What it does |
 |---|---|
-| `stratum_whoami` | Identify who the connection acts as (calls `GET /api/users/me`). `actingAs: "user"` returns your account; `actingAs: "agent"` returns the agent the connection is bound to and the owner it acts for. A bare agent token gets a 401. `server` says what the instance is running: its release (`version`), the `commit` it was built from (null if unknown), and the Worker Version (`versionId`, `deployedAt`). |
+| `stratum_whoami` | Identify who the connection acts as (calls `GET /api/users/me`). `actingAs: "user"` returns your account; `actingAs: "agent"` returns the agent the connection is bound to and the owner it acts for. A bare agent token gets a 401. `server` says what the instance is running: its release (`version`), the `commit` it was built from (null if unknown), and the Worker Version (`versionId`, `deployedAt`). The tool's description names the commit your tool list came from; a different `server.commit` means the list is out of date and you should reconnect. |
 | `stratum_get_usage` | This account's metered usage against its plan limits for the current period — per-meter consumption, the limit on each, the rate ceilings, and when the period resets. An agent token reports its **owner's** allowance, because that is the account its evaluations are charged to. `organizations` lists what was recorded this period against each organization the account belongs to, for information. |
 | `stratum_list_projects` | List projects in the caller's **own namespace** — org-namespace projects are not included, and an agent (an agent token or a connection bound to an agent) gets an empty list. |
 | `stratum_get_project` | Project metadata — id, namespace, visibility, git remote. |
@@ -464,6 +464,15 @@ agent token.
   own, so any edge location can answer any call and a reconnect loses nothing.
 - `GET /mcp` returns **405**. This server never initiates messages, so there is
   no server-to-client stream to open; clients treat the 405 as "none offered".
+- **A client keeps the tool list it fetched when it connected**, and this server
+  cannot tell it the list changed (`listChanged` is `false`, since there is no
+  stream to send that on). After a deploy, an older connection can lack new
+  tools and arguments. To tell: `serverInfo.version` in the handshake carries
+  the commit the server was built from as build metadata (`0.6.0+41ee650a2417`),
+  `stratum_whoami`'s description names the commit its tool list came from, and
+  its result reports the server's current `server.commit`. If they differ,
+  reconnect the Stratum MCP server. An argument error for an unknown or missing
+  argument says the same.
 - Protocol versions accepted: `2025-06-18`, `2025-03-26`, `2024-11-05`. An
   explicitly unsupported `Mcp-Protocol-Version` header is a 400; an absent one
   is fine.
