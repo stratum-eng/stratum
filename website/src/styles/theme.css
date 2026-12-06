@@ -81,3 +81,39 @@ h1[id="_top"] {
   font-family: var(--sl-font-mono);
   letter-spacing: -0.01em;
 }
+
+/*
+ * The sidebar's menu button on phones (Starlight's MobileMenuToggle). By
+ * default it is a white disc with a shadow, which on the dark theme reads as a
+ * stray light blob next to the app's header. Draw it the way the app draws its
+ * own phone menu button (DESIGN.md, "Navigation"): a 44px icon button with no
+ * fill, border or shadow, a body-colour glyph, and a raised fill only on hover
+ * where hover exists and while the menu is open. Starlight's grays invert in
+ * the light theme, so the same rules hold there. Unlayered, so these win over
+ * starlight.core.
+ */
+:root {
+  --sl-menu-button-size: 2.75rem;
+}
+starlight-menu-button button {
+  background-color: transparent;
+  color: var(--sl-color-gray-2);
+  border-radius: 4px;
+  box-shadow: none;
+  padding: 0.75rem;
+  transition: background-color 120ms, color 120ms;
+}
+@media (hover: hover) {
+  starlight-menu-button button:hover {
+    background-color: var(--sl-color-gray-6);
+    color: var(--sl-color-white);
+  }
+}
+starlight-menu-button[aria-expanded="true"] button {
+  background-color: var(--sl-color-gray-6);
+  color: var(--sl-color-white);
+}
+starlight-menu-button button:focus-visible {
+  outline: 2px solid var(--sl-color-text-accent);
+  outline-offset: 2px;
+}

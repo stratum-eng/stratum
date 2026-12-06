@@ -13,16 +13,26 @@ import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
 import { diffFilePaths } from "./diff-lines";
 import {
-  LLM_MAX_OUTPUT_TOKENS,
   LLM_REVIEW_CONCURRENCY,
   MAX_LLM_REVIEW_PARTS,
   llmDiffWindowChars,
+  llmMaxOutputTokens,
   llmReviewBudgetChars,
   llmReviewDeadlineMs,
   llmTimeoutMs,
 } from "./limits";
 import type { LlmProvider, LlmResponse, Message } from "./llm-provider";
 import { LlmProviderResponseError } from "./llm-provider";
+import {
+  CHECKS_SYSTEM_RULE,
+  type ReviewCheckResult,
+  checkBlocks,
+  failedChecks,
+  formatCheckIssue,
+  neutralizeCheckLines,
+  resolveCheckAnswers,
+  schemaWithChecks,
+} from "./review-checks";
 import {
   type ReviewFinding,
   VERDICT_SCHEMA,
@@ -58,17 +68,6 @@ const DEFAULT_THRESHOLD = 0.7;
 // pathological policy must not blow the context (or starve the diff), so an
 // oversize one fails closed before any model call.
 const MAX_POLICY_CONTEXT_CHARS = 8_000;
-/**
- * The output budget each call asks the provider for, and reserves.
- *
- * Reserved alongside the input estimate because a reservation has to cover the
- * whole spend before any of it happens, and the response is part of it. Asked
- * for as well as reserved (SI-30): reserving it while sending no limit left
- * Workers AI on its 256-token default, which cut off any verdict with more than
- * a finding or two. Over-reserving is corrected by the settle a few seconds
- * later, while under-reserving is a limit that admits more than it says.
- */
-const MAX_OUTPUT_TOKENS = LLM_MAX_OUTPUT_TOKENS;
 /** How much of a change's description the model is shown. */
 const MAX_INTENT_DESCRIPTION_CHARS = 4_000;
 /** How much of its title. */
@@ -208,6 +207,12 @@ export class LLMEvaluator implements Evaluator {
       // is allowed to run past it: a slow usage-meter reservation must not
       // buy provider calls whose verdict would arrive after the gate gave up.
       const reviewDeadlineAt = nowMs + llmReviewDeadlineMs(config);
+      // The output budget, asked for and reserved alike. Reserved because a
+      // reservation must cover the whole spend before any of it happens, the
+      // answer included; asked for because without a limit Workers AI stops at
+      // 256 tokens (SI-30). Over-reserving is corrected by the settle a few
+      // seconds later; under-reserving would admit more than it says.
+      const maxOutputTokens = llmMaxOutputTokens(config);
 
       logger.debug("LLM config", { model, threshold, maxDiffChars, maxReviewChars, timeoutMs });
 
@@ -245,21 +250,40 @@ export class LLMEvaluator implements Evaluator {
       // What was cut from the guidance or could not be used, listed with the
       // findings so the author knows what the reviewer did not see.
       const guidanceNotes = guidance.notes.map((note) => `Review guidance: ${note}`);
-      const systemPrompt = guidance.text
-        ? `${SYSTEM_PROMPT} ${GUIDANCE_SYSTEM_RULE}`
-        : SYSTEM_PROMPT;
+      // Named checks (SI-61), answered in the same call. Each result is an
+      // issue line the pull request report reads back for its rows and statuses.
+      const checks = policy.review?.checks ?? [];
+      const checkLines = (results: ReviewCheckResult[]) => results.map(formatCheckIssue);
+      const systemPrompt = [
+        SYSTEM_PROMPT,
+        ...(guidance.text ? [GUIDANCE_SYSTEM_RULE] : []),
+        ...(checks.length > 0 ? [CHECKS_SYSTEM_RULE] : []),
+      ].join(" ");
+      const runOptions = {
+        maxOutputTokens,
+        ...(config?.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+        jsonSchema: checks.length > 0 ? schemaWithChecks(VERDICT_SCHEMA) : VERDICT_SCHEMA,
+      };
 
       if (plan.parts.length === 0) {
         // Every file was generated, vendored or ignored. There is nothing a
         // model would read, so nothing is spent; the reason says what was
-        // left out, so the pass is never mistaken for a review.
+        // left out, so the pass is never mistaken for a review. Named checks
+        // had nothing to answer from, so each is reported as not met: one in
+        // `error` mode fails the change rather than passing unasked.
         logger.info("LLM evaluation skipped: no reviewable files", {
           skipped: plan.skipped.length,
         });
+        const unanswered = failedChecks(
+          checks,
+          "every changed file is generated, vendored or ignored by policy",
+        );
+        const blocked = unanswered.some(checkBlocks);
         return ok({
-          score: 1,
-          passed: true,
+          score: blocked ? Math.max(0, threshold - 0.01) : 1,
+          passed: !blocked,
           reason: `No AI review needed: every changed file is generated, vendored or ignored by policy (${listNames(plan.skipped, NAMES_IN_REASON)}).`,
+          ...(unanswered.length > 0 ? { issues: checkLines(unanswered) } : {}),
         });
       }
 
@@ -273,7 +297,13 @@ export class LLMEvaluator implements Evaluator {
         const sections = [`Policy context: ${policyContext}`];
         if (guidance.text) sections.push(guidance.text);
         if (intent) sections.push(intent);
-        if (!plan.passthrough) sections.push(partScope(plan, index));
+        if (!plan.passthrough) {
+          sections.push(
+            checks.length > 0
+              ? `${partScope(plan, index)}\n${PART_CHECKS_RULE}`
+              : partScope(plan, index),
+          );
+        }
         sections.push(`Diff to review:\n${part.text}`);
         const messages = [
           { role: "system", content: systemPrompt },
@@ -282,7 +312,7 @@ export class LLMEvaluator implements Evaluator {
         const promptChars = messages.reduce((sum, m) => sum + m.content.length, 0);
         // An upper bound, as the reservation needs: ~4 chars per token is the
         // conservative direction for English and code, plus the answer.
-        const estimate = Math.ceil(promptChars / 4) + MAX_OUTPUT_TOKENS;
+        const estimate = Math.ceil(promptChars / 4) + maxOutputTokens;
         return { messages, promptChars, estimate };
       });
       const estimate = requests.reduce((sum, r) => sum + r.estimate, 0);
@@ -393,6 +423,7 @@ export class LLMEvaluator implements Evaluator {
                 model,
                 request.messages,
                 request.estimate,
+                runOptions,
                 partTimeoutMs,
                 logger,
                 source,
@@ -423,7 +454,12 @@ export class LLMEvaluator implements Evaluator {
           // as it always has. Several: the other parts were paid for, so the
           // run is a failing verdict that records their cost.
           if (partCount === 1) return err(failed.error);
-          const issues = [...unread, ...budgetIssues, ...guidanceNotes];
+          const issues = [
+            ...checkLines(failedChecks(checks, "the review stopped before every part answered")),
+            ...unread,
+            ...budgetIssues,
+            ...guidanceNotes,
+          ];
           return ok({
             score: 0,
             passed: false,
@@ -435,7 +471,13 @@ export class LLMEvaluator implements Evaluator {
         const lead =
           failed.how === "closed" ? "LLM evaluator failed closed" : "LLM evaluator error";
         const where = partCount === 1 ? "" : ` on part ${failedAt + 1} of ${partCount}`;
-        const issues = [...(failed.issues ?? []), ...unread, ...budgetIssues, ...guidanceNotes];
+        const issues = [
+          ...checkLines(failedChecks(checks, "the review stopped before every part answered")),
+          ...(failed.issues ?? []),
+          ...unread,
+          ...budgetIssues,
+          ...guidanceNotes,
+        ];
         return ok({
           score: 0,
           passed: false,
@@ -460,16 +502,26 @@ export class LLMEvaluator implements Evaluator {
         rejecting.length > 0
           ? rejecting.reduce((low, v) => (v.score < low.score ? v : low))
           : weakest;
+      // Named checks (SI-61): each part answers from its own slice, and a
+      // check is met only when every part that answered it says so. A failing
+      // check in `error` mode fails the change like a blocking finding does;
+      // a `warning` check is reported and never decides anything.
+      const checkResults = combineCheckResults(
+        checks,
+        verdicts.map((v) => resolveCheckAnswers(checks, v.checks)),
+      );
+      const checkFailed = checkResults.some(checkBlocks);
       let score = weakest.score;
-      let passed = rejecting.length === 0;
-      // When findings fail a change, the score is held below the threshold so
-      // the number and the verdict agree for a policy that weighs scores.
-      if (rejecting.some((v) => v.shape === "findings" && !v.passed)) {
+      let passed = rejecting.length === 0 && !checkFailed;
+      // When findings or a check fail a change, the score is held below the
+      // threshold so the number and the verdict agree for a policy that
+      // weighs scores.
+      if (rejecting.some((v) => v.shape === "findings" && !v.passed) || checkFailed) {
         score = Math.min(score, Math.max(0, threshold - 0.01));
       }
       const modelIssues = [
         ...sortFindings(verdicts.flatMap((v) => v.findings)).map(formatFinding),
-        ...new Set(verdicts.flatMap((v) => v.issues)),
+        ...neutralizeCheckLines([...new Set(verdicts.flatMap((v) => v.issues))]),
       ];
 
       if (plan.passthrough) {
@@ -478,8 +530,8 @@ export class LLMEvaluator implements Evaluator {
           score,
           passed,
           reason: explaining.reason,
-          ...(modelIssues.length + guidanceNotes.length > 0
-            ? { issues: [...modelIssues, ...guidanceNotes] }
+          ...(checkResults.length + modelIssues.length + guidanceNotes.length > 0
+            ? { issues: [...checkLines(checkResults), ...modelIssues, ...guidanceNotes] }
             : {}),
           costs,
         });
@@ -497,6 +549,7 @@ export class LLMEvaluator implements Evaluator {
         reason = `${partialHeadline(plan, maxReviewChars)} ${reason}`;
       }
       const issues = [
+        ...checkLines(checkResults),
         ...modelIssues,
         ...coverageIssues(plan, maxReviewChars, { listReviewed: true }),
         ...guidanceNotes,
@@ -583,17 +636,14 @@ export class LLMEvaluator implements Evaluator {
     model: string,
     messages: Message[],
     estimate: number,
+    options: ProviderRunOptions,
     timeoutMs: number,
     logger: Logger,
     source: { source?: "byok" },
   ): Promise<PartOutcome> {
     try {
       const raced = await withDeadline<Result<LlmResponse, AppError>>(
-        () =>
-          this.provider.run(model, messages, {
-            maxOutputTokens: MAX_OUTPUT_TOKENS,
-            jsonSchema: VERDICT_SCHEMA,
-          }),
+        () => this.provider.run(model, messages, options),
         timeoutMs,
       );
 
@@ -705,6 +755,7 @@ export class LLMEvaluator implements Evaluator {
         findings: parsed.findings,
         issues: parsed.issues,
         shape: parsed.shape,
+        checks: parsed.checks,
         cost,
       };
     } catch (error) {
@@ -726,6 +777,43 @@ export class LLMEvaluator implements Evaluator {
 type CostSample = NonNullable<EvalResult["costs"]>[number];
 
 /** What one part's model call came to. */
+/** The options every part's provider call is made with. */
+type ProviderRunOptions = NonNullable<Parameters<LlmProvider["run"]>[2]>;
+
+/**
+ * What a part's model is told about named checks (SI-61): it sees one slice
+ * of the change, so a check fails only on what that slice shows.
+ */
+const PART_CHECKS_RULE =
+  "Answer each named check from this part alone: fail it only for a problem you can see in this part's diff, because the other parts are reviewed separately.";
+
+/**
+ * One result per declared check from every part's answers: met only when no
+ * part that answered it said otherwise, with the first failing part's reason.
+ * A check no part answered keeps the result `resolveCheckAnswers` gave it.
+ */
+function combineCheckResults(
+  checks: readonly { name: string }[],
+  perPart: ReviewCheckResult[][],
+): ReviewCheckResult[] {
+  if (checks.length === 0) return [];
+  return checks.map((check, index) => {
+    const answers = perPart
+      .map((results, part) => ({ part, result: results.find((r) => r.name === check.name) }))
+      .filter((a): a is { part: number; result: ReviewCheckResult } => a.result !== undefined);
+    const failing = answers.find((a) => !a.result.passed);
+    if (failing) {
+      return perPart.length > 1
+        ? {
+            ...failing.result,
+            reason: `Part ${failing.part + 1} of ${perPart.length}: ${failing.result.reason}`,
+          }
+        : failing.result;
+    }
+    return answers[0]?.result ?? (perPart[0]?.[index] as ReviewCheckResult);
+  });
+}
+
 type PartOutcome =
   | {
       kind: "verdict";
@@ -742,6 +830,8 @@ type PartOutcome =
       /** Old-shape issue strings; empty for a structured answer. */
       issues: string[];
       shape: "findings" | "legacy";
+      /** The answer's named-check list as sent, read by `resolveCheckAnswers`. */
+      checks?: unknown;
       cost: CostSample;
     }
   | {

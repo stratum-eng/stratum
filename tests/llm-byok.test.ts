@@ -337,6 +337,21 @@ describe("sanitizeLlmConfig — the policy may select a provider, never describe
     expect(junk.status === "ok" && junk.policy.evaluators[0]).toEqual({ type: "llm" });
   });
 
+  it("keeps maxOutputTokens and a known reasoningEffort (SI-33)", () => {
+    const kept = parsePolicy({
+      evaluators: [{ type: "llm", maxOutputTokens: 16_000, reasoningEffort: "high" }],
+    });
+    expect(kept.status === "ok" && kept.policy.evaluators[0]).toEqual({
+      type: "llm",
+      maxOutputTokens: 16_000,
+      reasoningEffort: "high",
+    });
+    const junk = parsePolicy({
+      evaluators: [{ type: "llm", maxOutputTokens: "lots", reasoningEffort: "extreme" }],
+    });
+    expect(junk.status === "ok" && junk.policy.evaluators[0]).toEqual({ type: "llm" });
+  });
+
   it("fails closed on a provider entry that names no model", () => {
     // The default model id is a Workers AI one (`@cf/meta/llama-4-scout-17b-16e-instruct`).
     // Posted to Anthropic it fails every call — a gate that never runs, found one

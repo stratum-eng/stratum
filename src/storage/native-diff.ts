@@ -25,6 +25,7 @@
  */
 import type { ArtifactsCommitMetadata, ArtifactsNamespace, ArtifactsRepo } from "../types";
 import { AppError } from "../utils/errors";
+import { createIsolateGate } from "../utils/isolate-gate";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import {
@@ -495,6 +496,46 @@ export async function getDiffBetweenReposPreferNative(
   workspaceToken: string,
   logger: Logger,
   branch = "main",
+): ReturnType<typeof getDiffBetweenRepos> {
+  // One diff build at a time per isolate. The native reads are light, but the
+  // clone fallback holds two repositories in memory: about 45 MiB on Stratum's
+  // own repository, and two builds at once (a change page beside the same
+  // change's evaluation) exhausted the 128 MiB isolate with Error 1102 on
+  // Dec 5 (SI-19 postmortem). Gating the whole build, not just the fallback,
+  // keeps a waiting build from starting its fallback mid-way through another.
+  if (diffGate.pending > 0) {
+    logger.info("Waiting for another diff build in this isolate", {
+      waiting: diffGate.pending,
+    });
+  }
+  return diffGate.run(() =>
+    buildDiffPreferNative(
+      artifacts,
+      baseRemote,
+      baseToken,
+      workspaceRemote,
+      workspaceToken,
+      logger,
+      branch,
+    ),
+  );
+}
+
+const diffGate = createIsolateGate();
+
+/** Diff builds running or waiting in this isolate. For tests. */
+export function pendingDiffBuilds(): number {
+  return diffGate.pending;
+}
+
+async function buildDiffPreferNative(
+  artifacts: ArtifactsNamespace | undefined,
+  baseRemote: string,
+  baseToken: string,
+  workspaceRemote: string,
+  workspaceToken: string,
+  logger: Logger,
+  branch: string,
 ): ReturnType<typeof getDiffBetweenRepos> {
   if (artifacts !== undefined) {
     const startedAt = Date.now();

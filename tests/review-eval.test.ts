@@ -169,7 +169,7 @@ describe("the judge", () => {
     const run = vi.fn<LlmProvider["run"]>().mockResolvedValue(ok({ text: '{"pairs":[[0,0]]}' }));
     const judge = llmJudge({ run }, "judge-model");
     expect(await judge([expected], [{ text: "a" }])).toEqual([[0, 0]]);
-    expect(run).toHaveBeenCalledWith("judge-model", expect.any(Array));
+    expect(run).toHaveBeenCalledWith("judge-model", expect.any(Array), { maxOutputTokens: 8_000 });
     expect(await judge([], [{ text: "a" }])).toEqual([]);
     expect(run).toHaveBeenCalledTimes(1);
   });

@@ -205,3 +205,17 @@ export function llmReviewDeadlineMs(
  * 80-150 tokens, so this leaves room for about twenty.
  */
 export const LLM_MAX_OUTPUT_TOKENS = 3_000;
+/** Floor and ceiling for a policy-supplied `llm.maxOutputTokens` (SI-33). */
+export const MIN_LLM_OUTPUT_TOKENS = 500;
+export const MAX_LLM_OUTPUT_TOKENS = 32_000;
+
+/**
+ * The output budget an `llm` config asks for, clamped. A reasoning model
+ * spends its reasoning from the same budget, so one that thinks needs more
+ * than the default to have anything left for the verdict.
+ */
+export function llmMaxOutputTokens(config: { maxOutputTokens?: number } | undefined): number {
+  const raw = config?.maxOutputTokens;
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return LLM_MAX_OUTPUT_TOKENS;
+  return Math.min(MAX_LLM_OUTPUT_TOKENS, Math.max(MIN_LLM_OUTPUT_TOKENS, Math.floor(raw)));
+}

@@ -776,6 +776,20 @@ export async function anonymizeUserContributions(
         .bind(DELETED_USER_SENTINEL, userId)
         .run();
     }
+    // A change waiting on this person to promote it (SI-54) outlives them when
+    // the project is org-owned. Rewriting the recipient to the sentinel would
+    // keep a record nobody can be told about, so the record goes: the change
+    // stays, and the next refusal records whoever asks then.
+    await db
+      .prepare(
+        `UPDATE changes SET promotion_waiting_since = NULL, promotion_waiting_reason = NULL,
+           promotion_waiting_sha = NULL, promotion_waiting_user_id = NULL,
+           promotion_waiting_url = NULL, promotion_notified_at = NULL,
+           promotion_reminded_at = NULL, promotion_notice_attempted_at = NULL
+         WHERE promotion_waiting_user_id = ?`,
+      )
+      .bind(userId)
+      .run();
     logger.info("Anonymized user contributions", { userId });
     return ok(undefined);
   } catch (error) {

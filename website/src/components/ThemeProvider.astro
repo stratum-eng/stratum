@@ -1,0 +1,36 @@
+---
+/**
+ * Dark by default (SI-73). The app is dark-only, so a first visit to the docs
+ * starts dark instead of following the system setting, and moving between the
+ * two does not flash from dark to light.
+ *
+ * Starlight has no config option for a default theme. Its supported way to
+ * change theme handling is to override this component (Overrides reference:
+ * "ThemeProvider: component rendered inside <head> that sets up dark/light
+ * theme support"), so this wraps the default one rather than copying it.
+ *
+ * The script runs before Starlight's own, inline in <head>, so the first paint
+ * is already dark. It acts once per browser, marked by `stratum-theme-default`:
+ * Starlight's picker stores "dark" or "light", and an empty string for "Auto",
+ * and it writes that empty string on every page load until someone picks. So
+ * an empty value from before this change means "never picked", and is moved to
+ * dark once too. After that, a reader who picks Light or Auto keeps it.
+ *
+ * Revisit when the app gets a light theme.
+ */
+import Default from "@astrojs/starlight/components/ThemeProvider.astro";
+---
+
+<script is:inline>
+	try {
+		if (localStorage.getItem("stratum-theme-default") === null) {
+			if (!localStorage.getItem("starlight-theme")) {
+				localStorage.setItem("starlight-theme", "dark");
+			}
+			localStorage.setItem("stratum-theme-default", "dark");
+		}
+	} catch {
+		// Storage blocked: Starlight falls back to the system setting.
+	}
+</script>
+<Default />

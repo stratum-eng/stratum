@@ -316,3 +316,29 @@ describe("gates and reviews", () => {
     expect(facts.gates.size).toBe(0);
   });
 });
+
+describe("a change waiting on a person to promote it (SI-54)", () => {
+  it("carries the reason only while it is about the evaluated revision of an accepted change", async () => {
+    raw
+      .prepare(
+        `UPDATE changes SET evaluated_sha = 'sha-1', promotion_waiting_sha = 'sha-1',
+           promotion_waiting_reason = 'github_workflows', promotion_waiting_since = ?,
+           promotion_waiting_user_id = 'usr-ana'
+         WHERE id = 'c-accepted'`,
+      )
+      .run("2026-12-01T11:00:00.000Z");
+    let result = await page("open");
+    if (!result.success) throw result.error;
+    expect(result.data.rows.find((r) => r.id === "c-accepted")?.promotionWaitingReason).toBe(
+      "github_workflows",
+    );
+
+    // Re-evaluated since: the record is about an older revision.
+    raw.prepare("UPDATE changes SET evaluated_sha = 'sha-2' WHERE id = 'c-accepted'").run();
+    result = await page("open");
+    if (!result.success) throw result.error;
+    expect(
+      result.data.rows.find((r) => r.id === "c-accepted")?.promotionWaitingReason,
+    ).toBeUndefined();
+  });
+});

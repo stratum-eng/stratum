@@ -80,7 +80,9 @@ describe("anonymizeUserContributions", () => {
     const result = await anonymizeUserContributions(db, "usr_1", mockLogger);
     expect(result.success).toBe(true);
 
-    const updates = executed.filter((s) => s.sql.startsWith("UPDATE"));
+    const updates = executed.filter(
+      (s) => s.sql.startsWith("UPDATE") && !s.sql.includes("promotion_waiting"),
+    );
     expect(updates.length).toBe(15);
     for (const stmt of updates) {
       expect(stmt.sql).toMatch(/^UPDATE \w+ SET \w+ = \? WHERE \w+ = \?$/);
@@ -108,6 +110,16 @@ describe("anonymizeUserContributions", () => {
     expect(cols).toContain(
       "UPDATE external_pull_requests SET agreement_confirmed_by = ? WHERE agreement_confirmed_by = ?",
     );
+  });
+
+  it("drops a promotion-waiting record that names the erased person (SI-54)", async () => {
+    const { db, executed } = makeAccountD1();
+    await anonymizeUserContributions(db, "usr_1", mockLogger);
+    const cleared = executed.filter((s) => s.sql.includes("promotion_waiting_user_id = NULL"));
+    expect(cleared).toHaveLength(1);
+    expect(cleared[0]?.sql).toContain("WHERE promotion_waiting_user_id = ?");
+    expect(cleared[0]?.sql).toContain("promotion_notified_at = NULL");
+    expect(cleared[0]?.bindings).toEqual(["usr_1"]);
   });
 });
 

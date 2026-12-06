@@ -481,6 +481,46 @@ export function renderAllPages(): RenderedPage[] {
         }),
     ],
     [
+      // The closed-beta invite codes card (src/ui/pages/invite-codes.tsx) only
+      // renders when a referral service is configured, so it gets its own runs:
+      // codes to share (one redeemed) and the service unreachable.
+      "settings-with-invites",
+      () =>
+        SettingsPage({
+          user: { ...user, createdAt: "2026-11-01T00:00:00.000Z" },
+          usernameChange: "allowed",
+          agents: [],
+          apiTokens: [],
+          oauthGrants: [],
+          oauthGrantsUnavailable: false,
+          telemetryOptOut: false,
+          invites: {
+            status: "ok",
+            codes: [
+              { code: "BETA-7Q2K", redeemedAt: null, redeemedBy: null },
+              { code: "BETA-M4XD", redeemedAt: "2026-12-02T15:04:00.000Z", redeemedBy: "Bo" },
+            ],
+          },
+          shareBaseUrl: "https://app.example.com",
+          nonce: "sweep",
+        }),
+    ],
+    [
+      "settings-invites-unavailable",
+      () =>
+        SettingsPage({
+          user: { ...user, createdAt: "2026-11-01T00:00:00.000Z" },
+          usernameChange: "allowed",
+          agents: [],
+          apiTokens: [],
+          oauthGrants: [],
+          oauthGrantsUnavailable: false,
+          telemetryOptOut: false,
+          invites: { status: "unavailable" },
+          nonce: "sweep",
+        }),
+    ],
+    [
       "security",
       () => (
         <SecurityPage

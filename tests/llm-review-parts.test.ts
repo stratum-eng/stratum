@@ -430,6 +430,61 @@ describe("LLMEvaluator — review in parts (SI-34)", () => {
     );
   });
 
+  it("passes a named check only when every part passes it, and says which part failed it", async () => {
+    const { provider } = scriptedProvider((diff) =>
+      JSON.stringify({
+        score: 0.9,
+        summary: "Fine.",
+        findings: [],
+        checks: [
+          diff.includes("src/b.ts")
+            ? { name: "docs", passed: false, reason: "No docs for the new route." }
+            : { name: "docs", passed: true, reason: "Nothing to document here." },
+        ],
+      }),
+    );
+    const result = await new LLMEvaluator(provider).evaluate(
+      joinDiff(fileDiff("src/a.ts", 200), fileDiff("src/b.ts", 200)),
+      {
+        ...policy({ maxDiffChars: 20_000, threshold: 0.7 }),
+        review: { checks: [{ name: "docs", mode: "error", instructions: "Docs updated." }] },
+      },
+      logger,
+    );
+    const calls = (provider.run as ReturnType<typeof vi.fn>).mock.calls as [string, Message[]][];
+    for (const [, messages] of calls) {
+      const user = messages.find((m) => m.role === "user")?.content ?? "";
+      expect(user).toContain("Answer each named check from this part alone");
+    }
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.score).toBeLessThan(0.7);
+    const checkLines = (result.data.issues ?? []).filter((i) => i.startsWith("[check docs:"));
+    expect(checkLines).toEqual([
+      "[check docs: failed (error)] Part 2 of 2: No docs for the new route.",
+    ]);
+  });
+
+  it("reports declared checks as failed when every file was left out", async () => {
+    const { provider } = scriptedProvider(() => verdict(1, true, "unused"));
+    const result = await new LLMEvaluator(provider).evaluate(
+      joinDiff(fileDiff("package-lock.json", 10)),
+      {
+        ...policy(),
+        review: { checks: [{ name: "docs", mode: "warning", instructions: "Docs updated." }] },
+      },
+      logger,
+    );
+    expect(provider.run).not.toHaveBeenCalled();
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.passed).toBe(true);
+    expect(result.data.issues?.[0]).toMatch(
+      /^\[check docs: failed \(warning\)\] Not evaluated: every changed file/,
+    );
+  });
+
   it("fails on a blocking finding in any part, lists every part's findings most severe first", async () => {
     const finding = (file: string, severity: string, title: string) => ({
       file,

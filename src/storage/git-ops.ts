@@ -4809,7 +4809,10 @@ export async function rootEntryDiffers(
   name: string,
   branch = "main",
 ): Promise<
-  Result<{ differs: boolean; workspaceOid: string; workspaceEntryOid: string | null }, AppError>
+  Result<
+    { differs: boolean; workspaceOid: string; workspaceEntryOid: string | null; baseOid: string },
+    AppError
+  >
 > {
   const tipOnly = { ref: branch, depth: 1, noCheckout: true };
   const workspaceClone = await cloneRepo(workspaceRemote, workspaceToken, logger, tipOnly);
@@ -4835,6 +4838,7 @@ export async function rootEntryDiffers(
     differs: workspace.entry !== base.entry,
     workspaceOid: workspace.tip,
     workspaceEntryOid: workspace.oid,
+    baseOid: base.tip,
   });
 }
 

@@ -1,10 +1,12 @@
 import type { FC } from "hono/jsx";
 import type { UsageBannerNotice } from "../../billing/usage-banner";
+import { promotionWaitReasonText } from "../../email/templates";
 import type { ExternalPullRequestView } from "../../github/mirror-pulls";
 import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
 import type { ChangeComment, ChangeReview } from "../../storage/change-reviews";
 import type { CheckRunView, CheckStatus } from "../../storage/checks";
 import type { CostSummaryEntry } from "../../storage/costs";
+import type { PromotionWaitReason } from "../../types";
 import { type StatusFacts, changeStatusLabel, toneBadgeClass } from "../change-status";
 import { ActorName } from "../components/actor-name";
 import { CommentBlock, type DiffFile, DiffView, LineCommentThreads } from "../components/diff-view";
@@ -13,6 +15,11 @@ import { Timestamp } from "../components/timestamp";
 import { checkStatusLabel, describeReviewCost, evaluatorLabel, formatReviewUsd } from "../format";
 import { Layout } from "../layout";
 import { renderMarkdown } from "../markdown";
+
+/** The change page's "waiting on a person to promote" state (SI-54). */
+export type ChangeDetailPromotionWaiting = NonNullable<
+  ChangeDetailProps["change"]["promotionWaiting"]
+>;
 
 interface ChangeDetailProps {
   change: {
@@ -40,6 +47,18 @@ interface ChangeDetailProps {
     openedBy?: string;
     agentId?: string;
     agentModel?: string;
+    /**
+     * An agent was refused promoting this evaluated revision because only a
+     * person may (SI-54). Passed only while the change is accepted at it.
+     */
+    promotionWaiting?: {
+      since: string;
+      reason: PromotionWaitReason;
+      /** Who was emailed, by username, once a mail has gone out. */
+      notifiedUsername?: string;
+      notifiedAt?: string;
+      remindedAt?: string;
+    };
   };
   /**
    * What the diff was taken from, when the diff could be loaded: the commits
@@ -588,6 +607,9 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                 if it has.
               </p>
             )}
+          {change.status === "accepted" && change.promotionWaiting !== undefined && (
+            <PromotionWaitingCallout waiting={change.promotionWaiting} />
+          )}
           <div class="action-row">
             {hasGithubPr ? (
               <>
@@ -1068,3 +1090,40 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     </Layout>
   );
 };
+
+/**
+ * "Waiting on a person to promote" (SI-54): an agent asked and was refused,
+ * so the change goes nowhere until a person promotes it from this page.
+ */
+const PromotionWaitingCallout: FC<{
+  waiting: ChangeDetailPromotionWaiting;
+}> = ({ waiting }) => (
+  <section class="callout callout-warning" aria-labelledby="promotion-waiting-title">
+    <h3 class="callout-title" id="promotion-waiting-title">
+      Waiting on a person to promote
+    </h3>
+    <p>
+      An agent or API connection tried to promote this change <Timestamp iso={waiting.since} /> and
+      was refused. {promotionWaitReasonText(waiting.reason)}
+    </p>
+    <p>
+      {waiting.notifiedAt !== undefined ? (
+        <>
+          {waiting.notifiedUsername !== undefined
+            ? `@${waiting.notifiedUsername}`
+            : "The person it acts for"}{" "}
+          was emailed <Timestamp iso={waiting.notifiedAt} />
+          {waiting.remindedAt !== undefined && (
+            <>
+              {" "}
+              and reminded <Timestamp iso={waiting.remindedAt} />
+            </>
+          )}
+          .
+        </>
+      ) : (
+        "No email has gone out about it."
+      )}
+    </p>
+  </section>
+);
