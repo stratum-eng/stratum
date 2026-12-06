@@ -127,6 +127,17 @@ export interface PostCommentOpts {
   body: string;
 }
 
+/** One review thread on a pull request, as {@link GitHubClient.listReviewThreads} reads it. */
+export interface ReviewThreadSummary {
+  /** GraphQL id, which the resolve mutation needs. */
+  id: string;
+  isResolved: boolean;
+  /** The first comment's author. GraphQL names a GitHub App without its `[bot]` suffix. */
+  authorLogin: string | null;
+  /** The first comment's body. */
+  body: string;
+}
+
 export interface SetStatusOpts {
   owner: string;
   repo: string;
@@ -1012,6 +1023,181 @@ export class GitHubClient {
       }
     }
     return { success: true, oid: null };
+  }
+
+  /** One page of a pull request's changed files, unparsed (see {@link listRepoIssuesPage}). */
+  async listPullRequestFilesPage(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    page: number,
+    perPage: number,
+  ): Promise<GitHubPageResult> {
+    return this.listPage(
+      `/repos/${owner}/${repo}/pulls/${pullNumber}/files?per_page=${perPage}&page=${page}`,
+    );
+  }
+
+  /** One page of a pull request's reviews, oldest first, unparsed. */
+  async listPullRequestReviewsPage(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    page: number,
+    perPage: number,
+  ): Promise<GitHubPageResult> {
+    return this.listPage(
+      `/repos/${owner}/${repo}/pulls/${pullNumber}/reviews?per_page=${perPage}&page=${page}`,
+    );
+  }
+
+  /** The login that wrote an issue or pull request comment. */
+  async getIssueCommentAuthor(
+    owner: string,
+    repo: string,
+    commentId: number,
+  ): Promise<{ success: true; login: string } | { success: false; error: string }> {
+    const result = await this.request<{ user?: { login?: unknown } | null }>(
+      `/repos/${owner}/${repo}/issues/comments/${commentId}`,
+      {},
+      { timeoutMs: DEFAULT_TIMEOUT_MS },
+    );
+    if (!result.success) return { success: false, error: result.error };
+    const login = result.data.user?.login;
+    return typeof login === "string" && login.length > 0
+      ? { success: true, login }
+      : { success: false, error: "GitHub did not say who wrote the comment" };
+  }
+
+  /**
+   * A pull request's review threads, each with its first comment's author and
+   * body, read through GraphQL because REST has no notion of a thread or of
+   * whether it is resolved. The first 100 threads only; `truncated` says when
+   * there were more, so a caller can tell an unread thread from an absent one.
+   */
+  async listReviewThreads(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+  ): Promise<
+    | { success: true; threads: ReviewThreadSummary[]; truncated: boolean }
+    | { success: false; error: string }
+  > {
+    const result = await this.request<{
+      data?: {
+        repository?: {
+          pullRequest?: {
+            reviewThreads?: {
+              pageInfo?: { hasNextPage?: unknown };
+              nodes?: unknown;
+            };
+          } | null;
+        } | null;
+      };
+      errors?: Array<{ message?: string }>;
+    }>(
+      "/graphql",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query:
+            "query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { id isResolved comments(first: 1) { nodes { author { login } body } } } } } } }",
+          variables: { owner, repo, number: pullNumber },
+        }),
+      },
+      { timeoutMs: DEFAULT_TIMEOUT_MS },
+    );
+    if (!result.success) return { success: false, error: result.error };
+    const refused = result.data.errors?.map((e) => e.message).filter(Boolean) ?? [];
+    if (refused.length > 0) return { success: false, error: refused.join("; ") };
+    const connection = result.data.data?.repository?.pullRequest?.reviewThreads;
+    if (!connection || !Array.isArray(connection.nodes)) {
+      return { success: false, error: "GitHub did not return the pull request's review threads" };
+    }
+    const threads: ReviewThreadSummary[] = [];
+    for (const node of connection.nodes as unknown[]) {
+      if (typeof node !== "object" || node === null) continue;
+      const { id, isResolved, comments } = node as {
+        id?: unknown;
+        isResolved?: unknown;
+        comments?: { nodes?: unknown } | null;
+      };
+      if (typeof id !== "string") continue;
+      const first = Array.isArray(comments?.nodes) ? (comments.nodes[0] as unknown) : undefined;
+      const { author, body } = (typeof first === "object" && first !== null ? first : {}) as {
+        author?: { login?: unknown } | null;
+        body?: unknown;
+      };
+      threads.push({
+        id,
+        isResolved: isResolved === true,
+        authorLogin: typeof author?.login === "string" ? author.login : null,
+        body: typeof body === "string" ? body : "",
+      });
+    }
+    return { success: true, threads, truncated: connection.pageInfo?.hasNextPage === true };
+  }
+
+  /**
+   * Submit a pull request review in one call: a body and any inline comments,
+   * anchored to `commit_id`. One attempt only, as for PR creation: a retried
+   * POST that GitHub had already accepted would post the review twice.
+   */
+  async createReview(opts: {
+    owner: string;
+    repo: string;
+    pull_number: number;
+    commit_id: string;
+    body: string;
+    event: "COMMENT";
+    comments: Array<{ path: string; line: number; side: "RIGHT"; body: string }>;
+  }): Promise<{ success: true; id: number } | { success: false; error: string; status: number }> {
+    const result = await this.request<{ id: number }>(
+      `/repos/${opts.owner}/${opts.repo}/pulls/${opts.pull_number}/reviews`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          commit_id: opts.commit_id,
+          body: opts.body,
+          event: opts.event,
+          comments: opts.comments,
+        }),
+      },
+      { maxRetries: 0, timeoutMs: DEFAULT_TIMEOUT_MS },
+    );
+    if (!result.success) return { success: false, error: result.error, status: result.status };
+    return { success: true, id: result.data.id };
+  }
+
+  /** Mark a review thread resolved. Already resolved is success. */
+  async resolveReviewThread(
+    threadId: string,
+  ): Promise<{ success: true } | { success: false; error: string }> {
+    const result = await this.request<{
+      data?: { resolveReviewThread?: { thread?: { isResolved?: boolean } } };
+      errors?: Array<{ message?: string }>;
+    }>(
+      "/graphql",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query:
+            "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }",
+          variables: { id: threadId },
+        }),
+      },
+      { timeoutMs: DEFAULT_TIMEOUT_MS },
+    );
+    if (!result.success) return { success: false, error: result.error };
+    const refused = result.data.errors?.map((e) => e.message).filter(Boolean) ?? [];
+    if (refused.length > 0) return { success: false, error: refused.join("; ") };
+    if (result.data.data?.resolveReviewThread?.thread?.isResolved !== true) {
+      return { success: false, error: "GitHub did not confirm the thread is resolved" };
+    }
+    return { success: true };
   }
 
   private async listPage(endpoint: string): Promise<GitHubPageResult> {

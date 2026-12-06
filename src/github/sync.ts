@@ -4,7 +4,9 @@
  * After an evaluation completes for a change whose project is GitHub-connected
  * and which has a linked PR, the verdict is reported to GitHub as:
  *   - a PR comment (upserted — a re-evaluation edits the prior comment via the
- *     stored `changes.github_comment_id` instead of posting a new one), and
+ *     stored `changes.github_comment_id` instead of posting a new one),
+ *   - the AI review's findings as an inline review that comments, never blocks
+ *     (`./inline-review.ts`, SI-35), and
  *   - a commit status with context "stratum/evaluation".
  *
  * Project identity lives in KV (`ProjectEntry`) — there is no `projects` D1
@@ -27,6 +29,7 @@ import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { type GitHubAuthEnv, resolveGitHubToken } from "./app-auth";
 import { GitHubClient } from "./client";
+import { postInlineReview } from "./inline-review";
 
 /** The commit-status context Stratum reports evaluation verdicts under. */
 export const EVALUATION_STATUS_CONTEXT = "stratum/evaluation";
@@ -388,6 +391,25 @@ export async function reportEvaluationToGitHub(
         changeId: change.id,
         error: commentResult.error.message,
       });
+    }
+
+    // Findings inline on the pull request's lines (SI-35). Only for the
+    // revision the pull request carries: findings about commits its head does
+    // not have would land on the wrong code.
+    const commitSha = change.githubHeadSha ?? change.evaluatedSha;
+    if (commentResult.success && commitSha && !evaluatedRevisionUnpublished(change)) {
+      await postInlineReview(
+        {
+          client: new GitHubClient(githubToken, logger),
+          owner,
+          repo,
+          pullNumber: change.githubPrNumber,
+          commitSha,
+          evaluation,
+          summaryCommentId: commentResult.data.commentId,
+        },
+        logger,
+      );
     }
 
     const statusResult = await syncChangeStatusToGitHub(
