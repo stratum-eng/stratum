@@ -1,6 +1,7 @@
 import type { FC } from "hono/jsx";
 import type { RepoTagEntry } from "../../storage/git-ops";
 import { ProjectHeader } from "../components/project-header";
+import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
 
 interface TagsProps {
@@ -30,17 +31,20 @@ interface TagsProps {
 }
 
 /**
- * Formats a tagger timestamp as a day, abbreviated month, and year.
+ * A tagger timestamp (epoch seconds) as an ISO string for `<Timestamp>`.
  *
- * @param timestamp - The timestamp in epoch seconds.
- * @returns The formatted date, or an empty string when the timestamp is absent or invalid.
+ * @returns The ISO time, or `undefined` when the timestamp is absent or invalid.
  */
-export function formatTagDate(timestamp: number | undefined): string {
-  if (timestamp === undefined) return "";
+export function tagDateIso(timestamp: number | undefined): string | undefined {
+  if (timestamp === undefined) return undefined;
   const date = new Date(timestamp * 1000);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
+
+const TagDate: FC<{ timestamp: number | undefined }> = ({ timestamp }) => {
+  const iso = tagDateIso(timestamp);
+  return iso === undefined ? null : <Timestamp iso={iso} />;
+};
 
 /**
  * When `truncated` is set the page says so in place, showing how many of the
@@ -96,7 +100,7 @@ export const TagsPage: FC<TagsProps> = ({
                     <td class="mono">{tag.name}</td>
                     <td>
                       <span class={`badge ${tag.annotated ? "badge-open" : ""}`}>
-                        {tag.annotated ? "annotated" : "lightweight"}
+                        {tag.annotated ? "Annotated" : "Lightweight"}
                       </span>
                     </td>
                     <td class="mono">
@@ -104,7 +108,7 @@ export const TagsPage: FC<TagsProps> = ({
                           shown, marked unresolvable, never an error. */}
                       {tag.unresolvable ? (
                         <span class="badge badge-rejected" title={tag.targetSha ?? tag.oid}>
-                          unresolvable
+                          Unresolvable
                         </span>
                       ) : (
                         (tag.targetSha ?? tag.oid).slice(0, 7)
@@ -114,7 +118,9 @@ export const TagsPage: FC<TagsProps> = ({
                     {/* Lightweight tags carry no tagger; blank rather than a
                         placeholder, matching the Message cell above. */}
                     <td>{tag.tagger ?? ""}</td>
-                    <td>{formatTagDate(tag.timestamp)}</td>
+                    <td>
+                      <TagDate timestamp={tag.timestamp} />
+                    </td>
                   </tr>
                 ))}
               </tbody>

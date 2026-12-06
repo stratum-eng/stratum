@@ -73,7 +73,7 @@ describe("RepoPage — 'Prepare a pull request' card (GitHub)", () => {
       />,
     );
     expect(html).toContain("Prepare a pull request");
-    expect(html).toContain("Open Changes");
+    expect(html).toContain("Open changes");
     expect(html).toContain("/@alice/my-repo/changes");
     expect(html).toContain("as a pull request");
   });
@@ -130,7 +130,7 @@ describe("RepoPage — 'Review your changes' card (non-GitHub)", () => {
       />,
     );
     expect(html).toContain("Review your changes");
-    expect(html).toContain("Open Changes");
+    expect(html).toContain("Open changes");
     expect(html).toContain("/@alice/my-repo/changes");
     expect(html).not.toContain("Prepare a pull request");
   });

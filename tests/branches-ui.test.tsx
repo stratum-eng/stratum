@@ -161,7 +161,7 @@ describe("BranchesPage", () => {
     expect(html).toContain("release/2.x");
     expect(html).toContain(DEFAULT_TIP.slice(0, 7));
     expect(html).toContain(FEATURE_TIP.slice(0, 7));
-    expect(html).toContain("default");
+    expect(html).toContain(">Default<");
     // The default branch keeps its bare URL; every other branch carries the ref.
     expect(html).toContain('href="/@owner/repo"');
     expect(html).toContain('href="/@owner/repo?ref=release%2F2.x"');
@@ -274,7 +274,7 @@ describe("UI GET /:namespace/:slug/branches", () => {
     expect(html).toContain("Branches");
     expect(html).toContain("release/2.x");
     expect(html).toContain(DEFAULT_TIP.slice(0, 7));
-    expect(html).toContain("default");
+    expect(html).toContain(">Default<");
   });
 
   it("lists against the project's own default branch, not a hardcoded 'main'", async () => {

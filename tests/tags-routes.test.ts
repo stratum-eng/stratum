@@ -208,14 +208,14 @@ describe("UI GET /:namespace/:slug/tags", () => {
     const html = await res.text();
     expect(html).toContain("Tags");
     expect(html).toContain("v1.0.0");
-    expect(html).toContain("annotated");
+    expect(html).toContain("Annotated");
     expect(html).toContain("First stable release");
     expect(html).toContain("b".repeat(40).slice(0, 7)); // short target sha
     expect(html).toContain("v0.9.0");
-    expect(html).toContain("lightweight");
+    expect(html).toContain("Lightweight");
     // The shallow-degraded tags render, marked — the page does not error.
     expect(html).toContain("ancient");
-    expect(html).toContain("unresolvable");
+    expect(html).toContain("Unresolvable");
     expect(html).toContain("deep");
     // The collector preserves the annotated tagger, so the page must show it.
     expect(html).toContain("Tagger");
@@ -299,11 +299,11 @@ describe("UI GET /:namespace/:slug/tags", () => {
   });
 });
 
-describe("formatTagDate", () => {
-  it("formats an epoch-seconds timestamp and degrades on bad input", async () => {
-    const { formatTagDate } = await import("../src/ui/pages/tags");
-    expect(formatTagDate(1_700_000_100)).toContain("2023");
-    expect(formatTagDate(undefined)).toBe("");
-    expect(formatTagDate(Number.NaN)).toBe("");
+describe("tagDateIso", () => {
+  it("turns an epoch-seconds timestamp into ISO and degrades on bad input", async () => {
+    const { tagDateIso } = await import("../src/ui/pages/tags");
+    expect(tagDateIso(1_700_000_100)).toBe("2023-11-14T22:15:00.000Z");
+    expect(tagDateIso(undefined)).toBeUndefined();
+    expect(tagDateIso(Number.NaN)).toBeUndefined();
   });
 });
