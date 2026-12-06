@@ -17,3 +17,33 @@ export function formatDate(iso: string): string {
   const parsed = new Date(iso);
   return Number.isNaN(parsed.getTime()) ? iso : DATE.format(parsed);
 }
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/**
+ * The one short relative date (docs/design/DESIGN.md, "Dates"): "just now",
+ * "4m ago", "4h ago", "3d ago" under a week, and the written date after that.
+ * Never seconds. An unparseable value is shown verbatim.
+ */
+export function formatRelative(iso: string, now: Date = new Date()): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  const elapsed = now.getTime() - parsed.getTime();
+  if (elapsed < MINUTE) return "just now";
+  if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)}m ago`;
+  if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)}h ago`;
+  if (elapsed < 7 * DAY) return `${Math.floor(elapsed / DAY)}d ago`;
+  return DATE.format(parsed);
+}
+
+/** The absolute UTC time for a `<time title>`: "Dec 5, 2026, 18:54 UTC". */
+export function formatAbsoluteUtc(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso;
+  const hh = String(parsed.getUTCHours()).padStart(2, "0");
+  const mm = String(parsed.getUTCMinutes()).padStart(2, "0");
+  return `${DATE.format(parsed)}, ${hh}:${mm} UTC`;
+}
