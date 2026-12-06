@@ -6,12 +6,18 @@
  * Workers AI). See docs/developer/review-evals.md for how to run it, what the
  * numbers mean, and the recorded results.
  *
- *   npm run eval:review -- [--provider workers-ai|anthropic|openai] [--model M]
+ *   npm run eval:review -- [--provider workers-ai|anthropic|openai] [--model M[#EFFORT]]
  *     [--judge-model M | --judge location] [--case NAME]... [--repeat N]
- *     [--max-diff-chars N] [--timeout-ms N] [--out FILE]
+ *     [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
+ *     [--reasoning-effort none|low|medium|high] [--out FILE]
  *
- * Without --max-diff-chars or --timeout-ms the gate's own defaults apply, so a
- * baseline measures the gate as projects run it.
+ * With the gate's own model and no other flag, the gate's defaults apply, so a
+ * baseline measures the gate as projects run it. Any other model is a candidate
+ * for the reviewer (SI-33) and gets a reviewer's budget unless a flag says
+ * otherwise: the longest timeout a policy allows, the widest diff window, and
+ * 16,000 output tokens, since a reasoning model spends its thinking from them.
+ * `--model ID#EFFORT` is the same as `--model ID --reasoning-effort EFFORT`, so
+ * the workflow's one model input can carry both.
  *
  * Credentials come from the environment, never from flags:
  *   workers-ai  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Workers AI Read)
@@ -20,6 +26,7 @@
  */
 /// <reference types="vite/client" />
 import { mkdirSync, writeFileSync } from "node:fs";
+import { MAX_LLM_TIMEOUT_MS } from "../../src/evaluation/limits";
 import { LLMEvaluator } from "../../src/evaluation/llm-evaluator";
 import {
   AnthropicProvider,
@@ -41,7 +48,11 @@ import {
   summarize,
   validateCase,
 } from "../../src/evaluation/review-eval";
-import type { EvalPolicy } from "../../src/evaluation/types";
+import {
+  type EvalPolicy,
+  LLM_REASONING_EFFORTS,
+  type LlmReasoningEffort,
+} from "../../src/evaluation/types";
 import type { AiBinding } from "../../src/types";
 import type { Logger } from "../../src/utils/logger";
 
@@ -60,6 +71,8 @@ type Args = {
   repeat: number;
   maxDiffChars?: number;
   timeoutMs?: number;
+  maxOutputTokens?: number;
+  reasoningEffort?: LlmReasoningEffort;
   out?: string;
 };
 
@@ -79,7 +92,12 @@ function parseArgs(argv: string[]): Args {
         throw new Error(`unknown provider ${p}`);
       }
       args.provider = p;
-    } else if (flag === "--model") args.model = value();
+    } else if (flag === "--model") {
+      const [model, effort] = value().split("#", 2);
+      args.model = model;
+      if (effort !== undefined) args.reasoningEffort = reasoningEffort(effort);
+    } else if (flag === "--reasoning-effort") args.reasoningEffort = reasoningEffort(value());
+    else if (flag === "--max-output-tokens") args.maxOutputTokens = Number(value());
     else if (flag === "--judge-model") args.judgeModel = value();
     else if (flag === "--judge") {
       const j = value();
@@ -94,6 +112,25 @@ function parseArgs(argv: string[]): Args {
   }
   return args;
 }
+
+function reasoningEffort(value: string): LlmReasoningEffort {
+  if (!LLM_REASONING_EFFORTS.includes(value as LlmReasoningEffort)) {
+    throw new Error(`reasoning effort must be one of ${LLM_REASONING_EFFORTS.join(", ")}`);
+  }
+  return value as LlmReasoningEffort;
+}
+
+/**
+ * A candidate reviewer's budget (SI-33): what an asynchronous review job could
+ * give it, within what a policy may ask for. The inline gate's 30-second,
+ * 3,000-token call is what the baseline measures; holding a reasoning model to
+ * it measures the gate's limits, not the model.
+ */
+const CANDIDATE_BUDGET = {
+  timeoutMs: MAX_LLM_TIMEOUT_MS,
+  maxDiffChars: 100_000,
+  maxOutputTokens: 16_000,
+};
 
 function need(name: string): string {
   const v = process.env[name];
@@ -198,13 +235,20 @@ async function main(): Promise<void> {
   const evaluator = new LLMEvaluator(metered);
   const judge: Judge =
     args.judgeModel === "location" ? locationJudge : llmJudge(provider, args.judgeModel ?? model);
+  const candidate = model !== LLMEvaluator.DEFAULT_MODEL;
+  const timeoutMs = args.timeoutMs ?? (candidate ? CANDIDATE_BUDGET.timeoutMs : undefined);
+  const maxDiffChars = args.maxDiffChars ?? (candidate ? CANDIDATE_BUDGET.maxDiffChars : undefined);
+  const maxOutputTokens =
+    args.maxOutputTokens ?? (candidate ? CANDIDATE_BUDGET.maxOutputTokens : undefined);
   const policy: EvalPolicy = {
     evaluators: [
       {
         type: "llm",
         model,
-        ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
-        ...(args.maxDiffChars !== undefined ? { maxDiffChars: args.maxDiffChars } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(maxDiffChars !== undefined ? { maxDiffChars } : {}),
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+        ...(args.reasoningEffort !== undefined ? { reasoningEffort: args.reasoningEffort } : {}),
       },
     ],
   };
@@ -218,10 +262,17 @@ async function main(): Promise<void> {
       const started = Date.now();
       const result = await reviewCase(evaluator, testCase, policy, quiet);
       const latencyMs = Date.now() - started;
-      const score = await scoreCase(testCase, result, judge, {
+      const usage = {
         inputTokens: metered.meter.inputTokens,
         outputTokens: metered.meter.outputTokens,
         latencyMs,
+      };
+      // One judge call failing (a rate limit, a timeout) must not end the run:
+      // that case is judged by location alone, and the line says so.
+      let judgedBy = "";
+      const score = await scoreCase(testCase, result, judge, usage).catch(async (error) => {
+        judgedBy = ` (judge failed: ${error instanceof Error ? error.message.slice(0, 80) : "error"}; judged by location)`;
+        return scoreCase(testCase, result, locationJudge, usage);
       });
       scores.push(score);
       const verdict = score.error ? `ERROR ${score.error}` : score.passed ? "pass" : "fail";
@@ -229,14 +280,19 @@ async function main(): Promise<void> {
         `${testCase.name.padEnd(22)} ${verdict.padEnd(5)} found ${score.found}/${score.expected}` +
           ` (anywhere ${score.foundAnywhere}) reported ${score.reported} fp ${score.falsePositives}` +
           ` ${score.inputTokens}+${score.outputTokens} tok` +
-          `${price ? ` $${dollars(score, price).toFixed(5)}` : ""} ${latencyMs} ms`,
+          `${price ? ` $${dollars(score, price).toFixed(5)}` : ""} ${latencyMs} ms${judgedBy}`,
       );
     }
   }
 
   const summary = summarize(scores, price);
   console.log("");
-  console.log(`model            ${args.provider} ${model}`);
+  console.log(
+    `model            ${args.provider} ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}`,
+  );
+  console.log(
+    `budget           ${timeoutMs ?? "gate default"} ms, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens`,
+  );
   console.log(
     `judge            ${args.judgeModel === "location" ? "location only" : (args.judgeModel ?? model)}`,
   );
@@ -273,8 +329,10 @@ async function main(): Promise<void> {
         provider: args.provider,
         model,
         judge: args.judgeModel ?? model,
-        maxDiffChars: args.maxDiffChars ?? null,
-        timeoutMs: args.timeoutMs ?? null,
+        reasoningEffort: args.reasoningEffort ?? null,
+        maxDiffChars: maxDiffChars ?? null,
+        timeoutMs: timeoutMs ?? null,
+        maxOutputTokens: maxOutputTokens ?? null,
         repeat: args.repeat,
         summary,
         cases: scores,

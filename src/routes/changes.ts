@@ -28,6 +28,7 @@ import {
 import { dispatchChecks, dispatchTextOf } from "../services/check-runs";
 import { type DispatchOutcome, dispatchEvaluationRun } from "../services/evaluation-run";
 import { dropRejectedConnection, resolvePrAuthor } from "../services/github-pr-author";
+import { changePageUrl, recordPromotionWaiting } from "../services/promotion-waiting";
 import { getCommitLogPreferNative } from "../storage/artifacts-reads";
 import { recordAudit } from "../storage/audit";
 import {
@@ -82,7 +83,7 @@ import { recordProvenance } from "../storage/provenance";
 import { pushMirrorMode } from "../storage/push-mirrors";
 import { getProject, getWorkspace } from "../storage/state";
 import { getProjectSourceUrl } from "../storage/sync";
-import type { Change, Env, ProjectEntry } from "../types";
+import type { Change, Env, ProjectEntry, PromotionWaitReason } from "../types";
 import { isBehindProject, projectDefaultBranch } from "../types";
 import {
   canReadProject,
@@ -2685,8 +2686,11 @@ function staleWorkspaceResponse(
 
 /** Why a delegated credential may not promote a change as it stands. */
 type PromotionRefusal =
-  /** Only a person signed in to the browser may promote it. */
-  | { kind: "needs-person"; reason: string }
+  /** Only a person signed in to the browser may promote it. `waitsOn` is set
+   * when that is the answer as the change stands, so the person is told
+   * (SI-54); absent when the agent can fix it (the workspace is behind) or
+   * the check itself could not run. */
+  | { kind: "needs-person"; reason: string; waitsOn?: PromotionWaitReason }
   /** The workspace moved on from the evaluated revision. Re-evaluating fixes
    * it, and a person is no better placed to promote it than an agent. */
   | { kind: "stale"; currentTip: string };
@@ -2713,11 +2717,18 @@ async function promotionNeedsPerson(
   },
 ): Promise<PromotionRefusal | null> {
   const { change, project, workspaceRemote, workspaceToken, branch, github } = args;
-  const needsPerson = (reason: string): PromotionRefusal => ({ kind: "needs-person", reason });
+  const needsPerson = (reason: string, waitsOn?: PromotionWaitReason): PromotionRefusal => ({
+    kind: "needs-person",
+    reason,
+    ...(waitsOn !== undefined ? { waitsOn } : {}),
+  });
   const askPerson =
     "A person with write access to the project has to promote it, signed in on the change page.";
   if (change.touchesProtectedConfig) {
-    return needsPerson(`This change edits the project's merge-protection config. ${askPerson}`);
+    return needsPerson(
+      `This change edits the project's merge-protection config. ${askPerson}`,
+      "protected_config",
+    );
   }
   if (change.evaluatedSha === undefined) {
     return needsPerson(`This change has no evaluated revision on record. ${askPerson}`);
@@ -2746,6 +2757,15 @@ async function promotionNeedsPerson(
   if (compared.data.differs) {
     return needsPerson(
       `The workspace's ${GITHUB_CONFIG_DIR}/ differs from the project's. A pull request runs the workflows on its own branch with the repository's secrets, as soon as it opens. ${askPerson} If the change does not touch ${GITHUB_CONFIG_DIR}/, the workspace is behind the project: bring it up to date and evaluate again.`,
+      // A workspace that is not behind the project differs only by the
+      // change's own edits, so a person really is what it waits on. One that
+      // is behind may differ by the project's newer commits instead, which
+      // the agent fixes by updating it; telling a person then would be noise.
+      // "Not behind" is known only for the project as evaluated: if the
+      // project has moved since, its newer commits may be the difference.
+      !isBehindProject(change) && compared.data.baseOid === change.baseSha
+        ? "github_workflows"
+        : undefined,
     );
   }
 
@@ -3035,6 +3055,23 @@ app.post("/changes/:id/github-pr", async (c) => {
         agentId,
         reason: refusal.reason,
       });
+      if (refusal.waitsOn !== undefined && change.evaluatedSha !== undefined) {
+        // The person behind the credential: a user's own token or connection,
+        // or the owner of the agent. They have write access, or the request
+        // would not have got this far.
+        const personId = userId ?? agentOwnerId;
+        if (personId !== undefined) {
+          await recordPromotionWaiting(c.env, logger, {
+            changeId: change.id,
+            sha: change.evaluatedSha,
+            reason: refusal.waitsOn,
+            userId: personId,
+            changeUrl: changePageUrl(c.env, c.req.url, change.id),
+            changeTitle: change.title ?? change.workspace,
+            projectRef: change.project,
+          });
+        }
+      }
       return c.json({ error: refusal.reason, code: "PROMOTION_NEEDS_PERSON" }, 403);
     }
   }

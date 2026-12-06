@@ -774,6 +774,22 @@ far, and is refused with `403 TOKEN_SCOPE_INSUFFICIENT` like any other write.
 - **A change to the merge-protection config** (`.stratum/policy.yaml`,
   `stratum.config.json`), which needs a human approval to merge.
 
+When the refusal is because the change itself edits `.github/` (the workspace
+is not behind the project, and the project has not moved since the change was
+evaluated) or the merge-protection config, the change records that it is
+waiting on a person, and Stratum emails the person the credential acts for (an
+agent's owner, for an agent token) with a link to the change page: once per
+evaluated revision, however often the agent (or anyone else) retries, and once
+more if it is still accepted and unpromoted a day later. A notice that could
+not be sent is retried every quarter of an hour until it goes out. The change page and
+the Changes list show it. Promoting clears it. Re-evaluating the same revision
+changes nothing; a refusal at a different evaluated revision starts a new
+notice, to whoever asked that time. The other refusals (a workspace or project
+behind, a check that could not run) send nothing, since a person is not what
+they wait on. Sending needs the `EMAIL` binding and `EMAIL_FROM_ADDRESS`;
+without them the state is still recorded and shown, and the notice goes out
+once they are set.
+
 The same answer comes back if the repositories cannot be read to check, or the
 change has no evaluated revision on record. This guard covers workflow *files*
 only: your existing workflows still run on a promoted pull request, with
@@ -981,12 +997,16 @@ Read access is enough to open an issue. Also accepts form-encoded bodies,
 which redirect on success instead of returning JSON.
 
 ```json
-{ "title": "…", "body": "…", "linkedChangeId": "chg_123" }
+{ "title": "…", "body": "…", "linkedChangeId": "chg_123", "labels": ["bug"] }
 ```
 
 `title` max 200 chars, `body` max 20,000. `linkedChangeId` must reference a
-change in the same project. `409 TARGET_DELETING` if the project is being
-deleted.
+change in the same project. `labels` (JSON bodies only; max 20, 50 chars each)
+is labelling, so it needs what `PATCH` needs: a user identity with **write**
+access. Anyone else passing a non-empty `labels` gets `403` and no issue is
+created; without it, read access is still enough. The reply's `issue` carries
+`labels`, empty when none were set. `409 TARGET_DELETING` if the project is
+being deleted.
 
 ### List Issues
 `GET /api/projects/{namespace}/{slug}/issues`

@@ -349,6 +349,46 @@ Guidance is sent to the model with every review, so it counts toward the
 review's tokens and, on the hosted instance, its cost. It is used only by a
 policy that has an `llm` evaluator.
 
+### Named checks
+
+Guidance steers what the reviewer looks for. A **check** is a question the
+review must answer pass or fail on every change, with a reason, and it can block
+the change:
+
+```yaml
+review:
+  checks:
+    - name: docs                # lowercase letters, digits and hyphens, up to 40
+      mode: warning             # warning (the default) or error
+      instructions: |
+        FAIL when the change alters an API route, an MCP tool, a policy key or the
+        CLI and does not update docs/user-guide/ or docs/api/. PASS when the
+        description has a credible "No docs needed: <reason>" line.
+```
+
+- **Up to five checks**, each with up to 3,000 characters of instructions. They
+  are answered in the same model call as the review, so a check costs prompt
+  text, not an extra call, and they do not count toward the 8,000-character
+  guidance limit.
+- **`error` mode blocks.** A failing `error` check fails the AI review, and so
+  the change, like a blocking finding. A `warning` check is reported and never
+  decides anything.
+- **A check nobody answered has not passed.** When the model leaves a check
+  out, or the review times out or its answer cannot be read, the check is
+  reported as failed, which blocks in `error` mode.
+- **Where results appear.** Each check is listed with its reason among the AI
+  review's findings on the change page. On a promoted change's pull request it
+  gets a row of its own in Stratum's evaluation comment, and a commit status
+  `stratum/review/<name>`: `success` when it passed, `failure` when it failed,
+  whose description says whether it blocks. The status is information: to make
+  GitHub require it, add it to the branch's required checks.
+- A check that cannot be used (a bad name, a repeated name, a `mode` other than
+  `warning` or `error`, no instructions) does not run, and the review's findings
+  say so. The rest of the policy is unaffected.
+
+Checks live in `.stratum/policy.yaml`, so they are read from the base branch
+and a change to them is protected configuration, like the rest of the file.
+
 ## Reference
 
 - [Reviews and comments API](../api/endpoints/reviews.md)

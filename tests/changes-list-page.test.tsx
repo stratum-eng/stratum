@@ -147,6 +147,35 @@ describe("blocker line", () => {
     ).toBe("Edits merge protection config · only a person can promote");
   });
 
+  it("says an agent was refused and a person has to promote it (SI-54)", () => {
+    expect(
+      changeBlocker(
+        row({ id: "a", status: "accepted", promotionWaitingReason: "github_workflows" }),
+        undefined,
+        undefined,
+        NOW,
+        true,
+      ),
+    ).toEqual({
+      text: "Edits GitHub workflows · an agent can't promote it, a person has to",
+      level: "warn",
+    });
+    expect(
+      changeBlocker(
+        row({
+          id: "a",
+          status: "accepted",
+          touchesProtectedConfig: true,
+          promotionWaitingReason: "protected_config",
+        }),
+        undefined,
+        undefined,
+        NOW,
+        true,
+      )?.text,
+    ).toBe("Edits merge protection config · an agent can't promote it, a person has to");
+  });
+
   it("stays silent when nothing needs attention", () => {
     expect(
       changeBlocker(row({ id: "a", status: "accepted" }), undefined, undefined, NOW, true),

@@ -367,9 +367,12 @@ it into files, commits or messages.
 
 | Tool | What it does |
 |---|---|
-| `stratum_create_issue` | Open an issue; linking a change id auto-closes it on merge. |
-| `stratum_list_issues` | List issues, optionally by status. |
-| `stratum_update_issue` | Update status, title, or body by issue number. |
+| `stratum_create_issue` | Open an issue; linking a change id auto-closes it on merge. `labels` sets labels at the same time, which needs a user credential with write access; anyone else passing it is refused and nothing is created. |
+| `stratum_list_issues` | List issues, newest first, each with its labels. Filter by status, by one label, or both. |
+| `stratum_get_issue` | One issue by number, with its body and labels. Read it before replacing the body. |
+| `stratum_update_issue` | Update status, title, body, or labels by issue number. `labels` replaces the whole set (`[]` clears it); `add_labels` and `remove_labels` change only the labels they name. Labels are free-form strings, at most 20 per issue and 50 characters each. Needs write access to the project; user credentials only. |
+| `stratum_comment_issue` | Comment on an issue. Needs read access to the project; agent tokens may comment, and the comment is recorded as the agent. |
+| `stratum_list_issue_comments` | An issue's comments, oldest first, with each author and time. Pages with `limit` (up to 500) and `offset`. |
 
 **Organizations**
 
@@ -409,10 +412,11 @@ them alike. With an **agent token**, or an OAuth connection
   `stratum_create_change`, `stratum_update_change`, `stratum_promote_change`,
   `stratum_comment_change`,
   `stratum_list_change_comments`, `stratum_list_checks`, `stratum_create_issue`,
-  `stratum_list_issues`,
+  `stratum_list_issues`, `stratum_get_issue`, `stratum_comment_issue`,
+  `stratum_list_issue_comments`,
   and `stratum_get_usage` (which reports the **owner's** allowance) — an agent
   can do everything up to and including proposing a gated change, discussing it,
-  opening issues about its work, and, once the gates have accepted the change,
+  opening and discussing issues about its work, and, once the gates have accepted the change,
   promoting it to a GitHub pull request. Address projects by `namespace/slug`
   directly: `stratum_list_projects` returns an **empty list** on an agent
   token or a bound connection rather than the owner's projects. A bare agent
@@ -440,7 +444,12 @@ It cannot promote a change whose `.github/` differs from the project's, or that
 edits the merge-protection config: `stratum_promote_change` answers
 `PROMOTION_NEEDS_PERSON` (with only `mcp:read` it answers
 `TOKEN_SCOPE_INSUFFICIENT` first, as every writing tool does), and you promote that change signed in on the change
-page. And it **cannot approve**.
+page. You don't have to watch for it: when the refusal is because the change itself edits
+`.github/` or the merge-protection config, Stratum emails the person the connection acts for (an
+agent's owner, for an agent) with a link to the change, once per evaluated revision (retried every
+quarter of an hour if the mail cannot be sent), and once more if it is still waiting a day later. The change page and the Changes list say it is waiting on a
+person. A refusal an agent can fix itself (the workspace is behind the project, or the project is
+behind GitHub) sends nothing. And it **cannot approve**.
 An approval is the human half of the merge gate, and an OAuth grant is
 software acting for the human, so `stratum_review_change` with `approve` is
 refused with `SESSION_REQUIRED`; approve on the change page in the browser.

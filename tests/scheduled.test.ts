@@ -23,6 +23,7 @@ const noopRunners: JobRunners = {
   "mirror-sweep": () => Promise.resolve(),
   "deploy-report-sweep": () => Promise.resolve(),
   "review-spend-reconcile": () => Promise.resolve(),
+  "promotion-reminder-sweep": () => Promise.resolve(),
 };
 
 describe("jobsForCron", () => {
@@ -47,7 +48,7 @@ describe("jobsForCron", () => {
     expect(jobs).not.toContain("backup");
   });
 
-  it("runs the event, deletion, import, evaluation, check-deadline, mirror and deploy-report sweeps on the */5 trigger", () => {
+  it("runs the event, deletion, import, evaluation, check-deadline, mirror, deploy-report and promotion-reminder sweeps on the */5 trigger", () => {
     expect(jobsForCron("*/5 * * * *")).toEqual([
       "event-sweep",
       "deletion-sweep",
@@ -57,6 +58,7 @@ describe("jobsForCron", () => {
       "check-deadline-sweep",
       "mirror-sweep",
       "deploy-report-sweep",
+      "promotion-reminder-sweep",
     ]);
   });
 

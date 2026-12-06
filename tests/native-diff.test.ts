@@ -18,6 +18,7 @@ import {
   compareTrees,
   getDiffBetweenReposNative,
   getDiffBetweenReposPreferNative,
+  pendingDiffBuilds,
 } from "../src/storage/native-diff";
 import type {
   ArtifactsCommitMetadata,
@@ -639,6 +640,49 @@ describe("falling back to the clone path", () => {
     );
     expect(result.success && result.data.diff).toContain("+mine");
     expect(git.clone).toHaveBeenCalledTimes(2);
+  });
+
+  it("builds one diff at a time per isolate, so two clone fallbacks never overlap", async () => {
+    await setUp(scenario);
+    const cloneImpl = vi.mocked(git.clone).getMockImplementation();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.mocked(git.clone).mockImplementation(async (opts) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return await cloneImpl?.(opts);
+      } finally {
+        inFlight--;
+      }
+    });
+    const first = getDiffBetweenReposPreferNative(undefined, BASE, "b", WORKSPACE, "w", logger);
+    const second = getDiffBetweenReposPreferNative(undefined, BASE, "b", WORKSPACE, "w", logger);
+    expect(pendingDiffBuilds()).toBe(2);
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.success && a.data.diff).toContain("+mine");
+    expect(b).toEqual(a);
+    expect(git.clone).toHaveBeenCalledTimes(4);
+    // Each build clones two repositories one after the other; a second build
+    // in the same isolate waits rather than adding its clones on top.
+    expect(maxInFlight).toBe(1);
+    expect(pendingDiffBuilds()).toBe(0);
+  });
+
+  it("does not let a failed diff build hold up the next one", async () => {
+    await setUp(scenario);
+    const cloneImpl = vi.mocked(git.clone).getMockImplementation();
+    vi.mocked(git.clone).mockImplementationOnce(async () => {
+      throw new Error("clone failed");
+    });
+    const first = getDiffBetweenReposPreferNative(undefined, BASE, "b", WORKSPACE, "w", logger);
+    vi.mocked(git.clone).mockImplementation(async (opts) => cloneImpl?.(opts));
+    const second = getDiffBetweenReposPreferNative(undefined, BASE, "b", WORKSPACE, "w", logger);
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.success).toBe(false);
+    expect(b.success && b.data.diff).toContain("+mine");
+    expect(pendingDiffBuilds()).toBe(0);
   });
 
   it("gives up natively past its read budget", async () => {

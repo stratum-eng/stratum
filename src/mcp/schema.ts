@@ -10,7 +10,7 @@
  * Rather than carry a validator library plus a schema converter, the field
  * spec here IS the schema: `toJsonSchema` and `validate` are two
  * readings of the same declaration, so they cannot drift. The tool surface only
- * needs strings, enums, integers, booleans and one string map, which is far
+ * needs strings, enums, integers, booleans, string lists and one string map, which is far
  * less than a general validator would give us and exactly what a hand-written
  * one can guarantee.
  *
@@ -24,6 +24,7 @@ export type FieldSpec =
   | { type: "integer"; description: string; optional?: true }
   | { type: "boolean"; description: string; optional?: true }
   | { type: "enum"; values: readonly string[]; description: string; optional?: true }
+  | { type: "stringList"; description: string; optional?: true }
   | { type: "stringMap"; description: string; optional?: true };
 
 export type ToolSchema = Record<string, FieldSpec>;
@@ -37,9 +38,11 @@ type FieldValue<F> = F extends { type: "string" }
       ? boolean
       : F extends { type: "enum"; values: readonly (infer V)[] }
         ? V
-        : F extends { type: "stringMap" }
-          ? Record<string, string>
-          : never;
+        : F extends { type: "stringList" }
+          ? string[]
+          : F extends { type: "stringMap" }
+            ? Record<string, string>
+            : never;
 
 /**
  * The argument object a handler receives: required fields present, optional
@@ -72,6 +75,8 @@ function fieldToJsonSchema(field: FieldSpec): Record<string, unknown> {
       return { type: "boolean", description: field.description };
     case "enum":
       return { type: "string", enum: [...field.values], description: field.description };
+    case "stringList":
+      return { type: "array", items: { type: "string" }, description: field.description };
     case "stringMap":
       return {
         type: "object",
@@ -189,6 +194,24 @@ export function validate<S extends ToolSchema>(schema: S, raw: unknown): Validat
           errors.push(`argument '${name}' must be one of: ${field.values.join(", ")}`);
         } else {
           value[name] = supplied;
+        }
+        break;
+      case "stringList":
+        if (!Array.isArray(supplied)) {
+          errors.push(
+            `argument '${name}' must be an array of strings, got ${describeType(supplied)}`,
+          );
+        } else {
+          const bad = supplied
+            .map((entry, index) => (typeof entry === "string" ? -1 : index))
+            .filter((index) => index >= 0);
+          if (bad.length > 0) {
+            errors.push(
+              `argument '${name}' must contain only strings; these positions are not: ${bad.join(", ")}`,
+            );
+          } else {
+            value[name] = [...supplied] as string[];
+          }
         }
         break;
       case "stringMap":

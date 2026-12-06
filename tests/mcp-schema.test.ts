@@ -147,6 +147,22 @@ describe("validate", () => {
     // `typeof [] === "object"`, so this needs the explicit array check.
     expect(validate(SCHEMA, { ...VALID, files: ["a.txt"] }).ok).toBe(false);
   });
+
+  it("reads a string list as an array of strings in both halves", () => {
+    const schema = { tags: { type: "stringList", description: "Tags" } } satisfies ToolSchema;
+    expect(toJsonSchema(schema).properties.tags).toEqual({
+      type: "array",
+      items: { type: "string" },
+      description: "Tags",
+    });
+    const good = validate(schema, { tags: ["a", "b"] });
+    expect(good.ok && good.value.tags).toEqual(["a", "b"]);
+    expect(validate(schema, { tags: [] }).ok).toBe(true);
+    const notArray = validate(schema, { tags: "a,b" });
+    expect(!notArray.ok && notArray.errors[0]).toContain("must be an array of strings");
+    const mixed = validate(schema, { tags: ["a", 1, null] });
+    expect(!mixed.ok && mixed.errors[0]).toContain("positions are not: 1, 2");
+  });
 });
 
 describe("the published tool surface", () => {
@@ -196,7 +212,7 @@ describe("the published tool surface", () => {
 
   it("renders a listing whose entries are all well-formed", () => {
     const listing = toolListing(tools);
-    expect(listing).toHaveLength(41);
+    expect(listing).toHaveLength(44);
     for (const entry of listing) {
       expect(typeof entry.name).toBe("string");
       expect(typeof entry.description).toBe("string");

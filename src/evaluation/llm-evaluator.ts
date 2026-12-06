@@ -12,9 +12,19 @@ import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
 import { diffFilePaths } from "./diff-lines";
-import { LLM_MAX_OUTPUT_TOKENS, llmTimeoutMs } from "./limits";
+import { llmMaxOutputTokens, llmTimeoutMs } from "./limits";
 import type { LlmProvider, LlmResponse } from "./llm-provider";
 import { LlmProviderResponseError } from "./llm-provider";
+import {
+  CHECKS_SYSTEM_RULE,
+  type ReviewCheckResult,
+  checkBlocks,
+  failedChecks,
+  formatCheckIssue,
+  neutralizeCheckLines,
+  resolveCheckAnswers,
+  schemaWithChecks,
+} from "./review-checks";
 import { VERDICT_SCHEMA, formatFinding, parseVerdict, sortFindings } from "./review-findings";
 import { GUIDANCE_SYSTEM_RULE, renderReviewGuidance } from "./review-guidance";
 import { sanitizePolicy } from "./sanitize-policy";
@@ -49,17 +59,6 @@ const MAX_DIFF_CHARS_FLOOR = 1_000;
 // pathological policy must not blow the context (or starve the diff), so an
 // oversize one fails closed before any model call.
 const MAX_POLICY_CONTEXT_CHARS = 8_000;
-/**
- * The output budget each call asks the provider for, and reserves.
- *
- * Reserved alongside the input estimate because a reservation has to cover the
- * whole spend before any of it happens, and the response is part of it. Asked
- * for as well as reserved (SI-30): reserving it while sending no limit left
- * Workers AI on its 256-token default, which cut off any verdict with more than
- * a finding or two. Over-reserving is corrected by the settle a few seconds
- * later, while under-reserving is a limit that admits more than it says.
- */
-const MAX_OUTPUT_TOKENS = LLM_MAX_OUTPUT_TOKENS;
 /** How much of a change's description the model is shown. */
 const MAX_INTENT_DESCRIPTION_CHARS = 4_000;
 /** How much of its title. */
@@ -199,6 +198,12 @@ export class LLMEvaluator implements Evaluator {
           : DEFAULT_MAX_DIFF_CHARS;
 
       const timeoutMs = llmTimeoutMs(config);
+      // The output budget, asked for and reserved alike. Reserved because a
+      // reservation must cover the whole spend before any of it happens, the
+      // answer included; asked for because without a limit Workers AI stops at
+      // 256 tokens (SI-30). Over-reserving is corrected by the settle a few
+      // seconds later; under-reserving would admit more than it says.
+      const maxOutputTokens = llmMaxOutputTokens(config);
 
       logger.debug("LLM config", { model, threshold, maxDiffChars, timeoutMs });
 
@@ -226,6 +231,10 @@ export class LLMEvaluator implements Evaluator {
       // What was cut from the guidance or could not be used, listed with the
       // findings so the author knows what the reviewer did not see.
       const guidanceNotes = guidance.notes.map((note) => `Review guidance: ${note}`);
+      // Named checks (SI-61), answered in the same call. Each result is an
+      // issue line the pull request report reads back for its rows and statuses.
+      const checks = policy.review?.checks ?? [];
+      const checkLines = (results: ReviewCheckResult[]) => results.map(formatCheckIssue);
 
       // The policy leads, so the cached prompt prefix a project's reviews share
       // (SI-38) is unchanged; the guidance is the same for every review of a
@@ -238,7 +247,11 @@ export class LLMEvaluator implements Evaluator {
       const messages = [
         {
           role: "system",
-          content: guidance.text ? `${SYSTEM_PROMPT} ${GUIDANCE_SYSTEM_RULE}` : SYSTEM_PROMPT,
+          content: [
+            SYSTEM_PROMPT,
+            ...(guidance.text ? [GUIDANCE_SYSTEM_RULE] : []),
+            ...(checks.length > 0 ? [CHECKS_SYSTEM_RULE] : []),
+          ].join(" "),
         },
         { role: "user", content: sections.join("\n\n") },
       ];
@@ -294,8 +307,8 @@ export class LLMEvaluator implements Evaluator {
             // that would have cost 300 — a refusal produced by the estimate
             // rather than by the spend. It is still an upper bound: ~4 chars per
             // token is the conservative direction for English and code, and the
-            // response is covered by MAX_OUTPUT_TOKENS on top.
-            const estimate = Math.ceil(promptChars / 4) + MAX_OUTPUT_TOKENS;
+            // response is covered by maxOutputTokens on top.
+            const estimate = Math.ceil(promptChars / 4) + maxOutputTokens;
             const tokens = await checkMeter(env, logger, {
               subject,
               meter: "llm_tokens_month",
@@ -325,8 +338,9 @@ export class LLMEvaluator implements Evaluator {
       const raced = await withDeadline<Result<LlmResponse, AppError>>(
         () =>
           this.provider.run(model, messages, {
-            maxOutputTokens: MAX_OUTPUT_TOKENS,
-            jsonSchema: VERDICT_SCHEMA,
+            maxOutputTokens,
+            ...(config?.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+            jsonSchema: checks.length > 0 ? schemaWithChecks(VERDICT_SCHEMA) : VERDICT_SCHEMA,
           }),
         timeoutMs,
       );
@@ -338,12 +352,15 @@ export class LLMEvaluator implements Evaluator {
         // upper bound when the provider never said. The ledger records the same
         // number, marked estimated, so the counter and the ledger agree.
         logger.warn("LLM evaluation timed out, failing closed", { timeoutMs, model });
-        const estimate = Math.ceil(promptChars / 4) + MAX_OUTPUT_TOKENS;
+        const estimate = Math.ceil(promptChars / 4) + maxOutputTokens;
         tokensSpent = tokensReserved ?? estimate;
         return ok({
           score: 0,
           passed: false,
           reason: `LLM evaluator failed closed: no verdict within ${timeoutMs}ms`,
+          ...(checks.length > 0
+            ? { issues: checkLines(failedChecks(checks, "the review timed out")) }
+            : {}),
           costs: [{ kind: "llm_tokens", quantity: tokensSpent, estimated: true, ...source }],
         });
       }
@@ -383,6 +400,9 @@ export class LLMEvaluator implements Evaluator {
             score: 0,
             passed: false,
             reason: `LLM evaluator error: ${runResult.error.message}`,
+            ...(checks.length > 0
+              ? { issues: checkLines(failedChecks(checks, "the reviewer's answer was unusable")) }
+              : {}),
             ...(billed
               ? {
                   costs: [
@@ -433,6 +453,7 @@ export class LLMEvaluator implements Evaluator {
           passed: false,
           reason: `LLM evaluator failed closed: ${why}`,
           issues: [
+            ...checkLines(failedChecks(checks, "the review's answer could not be read")),
             `Model response (${responseText.length} chars) was not a valid verdict object`,
             ...(truncationNote ? [truncationNote] : []),
             ...guidanceNotes,
@@ -452,13 +473,22 @@ export class LLMEvaluator implements Evaluator {
       // applies to both. When findings fail a change, the score is held below
       // the threshold so the number and the verdict agree for a policy that
       // weighs scores.
+      // A failing check in `error` mode fails the change like a blocking
+      // finding does, and holds the score below the threshold for the same
+      // reason; a `warning` check is reported and never decides anything.
+      const checkResults = resolveCheckAnswers(checks, parsed.checks);
+      const checkFailed = checkResults.some(checkBlocks);
       let score = parsed.score;
-      const passed = parsed.passed && score >= threshold;
-      if (parsed.shape === "findings" && !parsed.passed) {
+      const passed = parsed.passed && !checkFailed && score >= threshold;
+      if ((parsed.shape === "findings" && !parsed.passed) || checkFailed) {
         score = Math.min(score, Math.max(0, threshold - 0.01));
       }
-      const modelIssues = [...sortFindings(parsed.findings).map(formatFinding), ...parsed.issues];
+      const modelIssues = [
+        ...sortFindings(parsed.findings).map(formatFinding),
+        ...neutralizeCheckLines(parsed.issues),
+      ];
       const issues = [
+        ...checkLines(checkResults),
         ...modelIssues,
         ...(truncationNote ? [truncationNote] : []),
         ...guidanceNotes,

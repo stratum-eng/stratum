@@ -21,6 +21,11 @@
  */
 
 import type { D1Database } from "@cloudflare/workers-types";
+import {
+  REVIEW_CHECK_STATUS_PREFIX,
+  type ReviewCheckResult,
+  parseCheckIssue,
+} from "../evaluation/review-checks";
 import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
 import type { Change, Env, ProjectEntry } from "../types";
@@ -270,7 +275,9 @@ export interface SyncChangeStatusOpts {
   repo: string;
   /** GitHub credential from `resolveGitHubToken` (installation token or PAT). */
   githubToken: string;
-  evaluation: Pick<EvaluationReport, "score" | "passed">;
+  /** With `results`, a status is also set for each named review check (SI-61). */
+  evaluation: Pick<EvaluationReport, "score" | "passed"> &
+    Partial<Pick<EvaluationReport, "results">>;
   targetUrl?: string;
 }
 
@@ -341,6 +348,28 @@ export async function syncChangeStatusToGitHub(
     return err(
       new AppError(`Failed to set commit status: ${statusResult.error}`, "GITHUB_ERROR", 502),
     );
+  }
+
+  // One status per named review check (SI-61), on the same commit. Best
+  // effort on its own: a check status that cannot be set must not hide the
+  // evaluation status, which is the one the merge rules read.
+  for (const check of (evaluation.results ?? []).flatMap(reviewChecksOf)) {
+    const checkStatus = await client.setStatus({
+      owner,
+      repo,
+      sha,
+      state: check.passed ? "success" : "failure",
+      description: checkStatusDescription(check),
+      context: `${REVIEW_CHECK_STATUS_PREFIX}${check.name}`,
+      ...(targetUrl !== undefined ? { target_url: targetUrl } : {}),
+    });
+    if (!checkStatus.success) {
+      logger.warn("Failed to set a review check status on GitHub", {
+        changeId: change.id,
+        check: check.name,
+        error: checkStatus.error,
+      });
+    }
   }
 
   logger.info("Set evaluation commit status on GitHub", {
@@ -441,6 +470,33 @@ export async function reportEvaluationToGitHub(
   }
 }
 
+/**
+ * The named review checks a run answered, read back from its issue lines.
+ * Only the `llm` evaluator answers checks, so only its lines are read: a line
+ * in the same form from another evaluator is not a check result.
+ */
+function reviewChecksOf(result: EvaluatorRunReport): ReviewCheckResult[] {
+  if (result.evaluatorType !== "llm") return [];
+  return (result.issues ?? [])
+    .map(parseCheckIssue)
+    .filter((check): check is ReviewCheckResult => check !== null);
+}
+
+/** GitHub caps a status description at 140 characters. */
+const STATUS_DESCRIPTION_CHARS = 140;
+
+function checkStatusDescription(check: ReviewCheckResult): string {
+  const lead = check.passed
+    ? "Passed"
+    : check.mode === "error"
+      ? "Failed, blocks the change"
+      : "Warning, does not block";
+  const text = `${lead}: ${check.reason}`;
+  return text.length > STATUS_DESCRIPTION_CHARS
+    ? `${text.slice(0, STATUS_DESCRIPTION_CHARS - 1)}…`
+    : text;
+}
+
 /** Escape markdown table cell content and keep it to one line. */
 function tableCell(text: string, maxLength = 200): string {
   const oneLine = text.replace(/\s+/g, " ").replace(/\|/g, "\\|").trim();
@@ -469,12 +525,20 @@ export function buildEvaluationComment(evaluation: EvaluationReport): string {
     lines.push(
       `| ${tableCell(result.evaluatorType)} | ${(result.score * 100).toFixed(1)}% | ${evaluatorStatus} | ${tableCell(result.reason)} |`,
     );
+    // Each named review check (SI-61) is a row of its own under the review
+    // that answered it, not a finding.
+    for (const check of reviewChecksOf(result)) {
+      const icon = check.passed ? "✅" : check.mode === "error" ? "❌" : "⚠️";
+      lines.push(
+        `| ${tableCell(`${result.evaluatorType} › ${check.name} (${check.mode})`)} | — | ${icon} | ${tableCell(check.reason)} |`,
+      );
+    }
   }
 
   const findings = evaluation.results.flatMap((result) =>
-    (result.issues ?? []).map(
-      (issue) => `- **${tableCell(result.evaluatorType, 40)}**: ${findingText(issue)}`,
-    ),
+    (result.issues ?? [])
+      .filter((issue) => parseCheckIssue(issue) === null)
+      .map((issue) => `- **${tableCell(result.evaluatorType, 40)}**: ${findingText(issue)}`),
   );
   if (findings.length > 0) {
     lines.push("", "### Findings", "", ...findings.slice(0, FINDINGS_SHOWN));
