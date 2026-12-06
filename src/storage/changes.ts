@@ -911,7 +911,7 @@ export async function recordReevaluation(
     // stands (`roundOfRun`) rather than whichever round sorts last.
     const roundId = `${ranAt}#${args.run?.id ?? newId("evr")}`;
     const insert = db.prepare(
-      `INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros, review, inline_review) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${recordable.sql})`,
+      `INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros, llm_model, review, inline_review) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${recordable.sql})`,
     );
     const runs: EvalRun[] = [];
     const statements: D1PreparedStatement[] = [];

@@ -101,6 +101,36 @@ describe("ReviewCostEvaluator", () => {
     if (!result.success) return;
     // Scout: 1k in at $0.27/M + 1k out at $0.85/M = $0.00112 per call.
     expect(result.data.usdMicros).toBe(3_360);
+    expect(result.data.llmModel).toBe(SCOUT);
+  });
+
+  it("names every model the review was charged for", async () => {
+    const p = budgeted(provider({ inputTokens: 1_000, outputTokens: 1_000 }));
+    const twoModels: Evaluator = {
+      evaluate: async () => {
+        await p.run(SCOUT, messages);
+        await p.run(GLM, messages);
+        await p.run(SCOUT, messages);
+        return ok({ score: 1, passed: true, reason: "fine" });
+      },
+    };
+    const result = await new ReviewCostEvaluator(twoModels, p).evaluate(
+      "diff",
+      { evaluators: [] },
+      logger,
+    );
+    expect(result.success && result.data.llmModel).toBe([GLM, SCOUT].sort().join(", "));
+  });
+
+  it("names no model when the review needed no model call", async () => {
+    const p = budgeted(provider({ inputTokens: 1, outputTokens: 1 }));
+    const result = await new ReviewCostEvaluator(spending(p, 0), p).evaluate(
+      "diff",
+      { evaluators: [] },
+      logger,
+    );
+    expect(result.success && result.data.usdMicros).toBe(0);
+    expect(result.success && result.data.llmModel).toBeUndefined();
   });
 
   it("does not charge one review for spend recorded before it started", async () => {
@@ -131,6 +161,7 @@ describe("eval run cost columns", () => {
       null,
       null,
       null,
+      null,
     ]);
   });
 
@@ -145,8 +176,9 @@ describe("eval run cost columns", () => {
         { kind: "sandbox_ms", quantity: 9_000 },
       ],
       usdMicros: 1_234.4,
+      llmModel: "@cf/zai-org/glm-5.3",
     };
-    expect(evalRunCostColumns(result)).toEqual([1_500, 1, 1_234]);
+    expect(evalRunCostColumns(result)).toEqual([1_500, 1, 1_234, "@cf/zai-org/glm-5.3"]);
   });
 
   it("are written and read back with the run", async () => {
@@ -164,6 +196,7 @@ describe("eval run cost columns", () => {
           reason: "fine",
           costs: [{ kind: "llm_tokens", quantity: 7_036 }],
           usdMicros: 2_100,
+          llmModel: SCOUT,
         },
       },
       { evaluatorType: "diff", result: { score: 1, passed: true, reason: "ok" } },
@@ -178,8 +211,14 @@ describe("eval run cost columns", () => {
     if (!listed.success) return;
     const llm = listed.data.find((run) => run.evaluatorType === "llm");
     const diff = listed.data.find((run) => run.evaluatorType === "diff");
-    expect(llm).toMatchObject({ llmTokens: 7_036, llmTokensEstimated: false, usdMicros: 2_100 });
+    expect(llm).toMatchObject({
+      llmTokens: 7_036,
+      llmTokensEstimated: false,
+      usdMicros: 2_100,
+      llmModel: SCOUT,
+    });
     expect(diff?.llmTokens).toBeUndefined();
+    expect(diff?.llmModel).toBeUndefined();
     expect(diff?.usdMicros).toBeUndefined();
   });
 });

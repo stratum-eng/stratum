@@ -26,6 +26,8 @@ export interface EvalRun {
   llmTokensEstimated?: boolean;
   /** Dollars the operator paid for this run, in millionths. Platform AI review only. */
   usdMicros?: number;
+  /** The model platform-paid AI review called for this run (SI-38). */
+  llmModel?: string;
   /** What the AI review on this row read (SI-36); `llm` rows only. */
   review?: ReviewCoverage;
   /**
@@ -48,12 +50,12 @@ export function evalRunInlineReviewColumn(result: EvalResult): 0 | null {
 /**
  * The cost columns of an `eval_runs` row, from an evaluator's result, in the
  * order every INSERT binds them: `llm_tokens`, `llm_tokens_estimated`,
- * `usd_micros`. NULL where nothing is known, so an evaluator that calls no
- * model reads as "no model", not as a free one.
+ * `usd_micros`, `llm_model`. NULL where nothing is known, so an evaluator that
+ * calls no model reads as "no model", not as a free one.
  */
 export function evalRunCostColumns(
   result: EvalResult,
-): [number | null, number | null, number | null] {
+): [number | null, number | null, number | null, string | null] {
   const llm = (result.costs ?? []).filter(
     (cost) => cost.kind === "llm_tokens" && Number.isFinite(cost.quantity) && cost.quantity >= 0,
   );
@@ -64,17 +66,19 @@ export function evalRunCostColumns(
     result.usdMicros !== undefined && Number.isFinite(result.usdMicros) && result.usdMicros >= 0
       ? Math.round(result.usdMicros)
       : null;
-  return [tokens, estimated, usd];
+  const model = result.llmModel?.trim() ? result.llmModel.trim() : null;
+  return [tokens, estimated, usd, model];
 }
 
 /** Copy the known cost fields onto a run, as `rowToEvalRun` reads them back. */
 export function withEvalRunCost(run: EvalRun, result: EvalResult): EvalRun {
-  const [tokens, estimated, usd] = evalRunCostColumns(result);
+  const [tokens, estimated, usd, model] = evalRunCostColumns(result);
   if (tokens !== null) {
     run.llmTokens = tokens;
     run.llmTokensEstimated = estimated === 1;
   }
   if (usd !== null) run.usdMicros = usd;
+  if (model !== null) run.llmModel = model;
   return run;
 }
 
@@ -92,6 +96,8 @@ interface EvalRunRow {
   llm_tokens?: number | null;
   llm_tokens_estimated?: number | null;
   usd_micros?: number | null;
+  /** Absent on a database that has not run migration 094. */
+  llm_model?: string | null;
   /** Absent on a database that has not run migration 093. */
   inline_review?: number | null;
   review?: string | null;
@@ -142,6 +148,7 @@ function rowToEvalRun(row: EvalRunRow): EvalRun {
     run.llmTokensEstimated = row.llm_tokens_estimated === 1;
   }
   if (typeof row.usd_micros === "number") run.usdMicros = row.usd_micros;
+  if (typeof row.llm_model === "string" && row.llm_model) run.llmModel = row.llm_model;
   const review = parseReview(row.review);
   if (review !== undefined) run.review = review;
   if (row.inline_review === 0) run.inlineReview = false;
@@ -168,7 +175,7 @@ export async function recordEvalRuns(
 
   try {
     const stmt = db.prepare(
-      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros, review, inline_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros, llm_model, review, inline_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
 
     const runs: EvalRun[] = [];
