@@ -11,9 +11,16 @@ import { ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
-import { llmTimeoutMs } from "./limits";
-import type { LlmProvider, LlmResponse } from "./llm-provider";
+import {
+  LLM_REVIEW_CONCURRENCY,
+  MAX_LLM_REVIEW_PARTS,
+  llmDiffWindowChars,
+  llmReviewBudgetChars,
+  llmTimeoutMs,
+} from "./limits";
+import type { LlmProvider, LlmResponse, Message } from "./llm-provider";
 import { LlmProviderResponseError } from "./llm-provider";
+import { type ReviewPlan, planReview } from "./review-plan";
 import { sanitizePolicy } from "./sanitize-policy";
 import type {
   EvalPolicy,
@@ -35,12 +42,6 @@ import type {
 // answer and did not finish inside the 30-second default on a 13 KB diff.
 const DEFAULT_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const DEFAULT_THRESHOLD = 0.7;
-const DEFAULT_MAX_DIFF_CHARS = 24_000;
-// Policy-supplied window bounds: the ceiling stops a hostile policy blowing the
-// model's context or the Worker's memory; the floor stops a tiny/fractional
-// value feeding the model an effectively empty diff that it would still score.
-const MAX_DIFF_CHARS_CEILING = 100_000;
-const MAX_DIFF_CHARS_FLOOR = 1_000;
 // The serialized policy shares the model's input budget with the diff; a
 // pathological policy must not blow the context (or starve the diff), so an
 // oversize one fails closed before any model call.
@@ -164,22 +165,11 @@ export class LLMEvaluator implements Evaluator {
       const config = policy.evaluators.find((e): e is LlmEvaluatorConfig => e.type === "llm");
       const model = config?.model ?? DEFAULT_MODEL;
       const threshold = config?.threshold ?? DEFAULT_THRESHOLD;
-      const maxDiffChars =
-        typeof config?.maxDiffChars === "number" && Number.isFinite(config.maxDiffChars)
-          ? Math.min(
-              Math.max(Math.floor(config.maxDiffChars), MAX_DIFF_CHARS_FLOOR),
-              MAX_DIFF_CHARS_CEILING,
-            )
-          : DEFAULT_MAX_DIFF_CHARS;
-
+      const maxDiffChars = llmDiffWindowChars(config);
+      const maxReviewChars = llmReviewBudgetChars(config);
       const timeoutMs = llmTimeoutMs(config);
 
-      logger.debug("LLM config", { model, threshold, maxDiffChars, timeoutMs });
-
-      const truncated = diff.length > maxDiffChars;
-      const truncationNote = truncated
-        ? `Diff truncated for review: evaluated first ${maxDiffChars} of ${diff.length} chars`
-        : undefined;
+      logger.debug("LLM config", { model, threshold, maxDiffChars, maxReviewChars, timeoutMs });
 
       const policyContext = JSON.stringify(sanitizePolicy(policy));
       if (policyContext.length > MAX_POLICY_CONTEXT_CHARS) {
@@ -193,15 +183,48 @@ export class LLMEvaluator implements Evaluator {
         });
       }
 
-      const messages = [
-        { role: "system", content: SYSTEM_PROMPT },
-        {
-          role: "user",
-          content: `Policy context: ${policyContext}\n\nDiff to review:\n${diff.slice(0, maxDiffChars)}`,
-        },
-      ];
+      // Never a truncation (SI-34): a diff larger than one call's window is
+      // reviewed in parts, most relevant files first, and whatever the budget
+      // could not reach is named in a verdict that cannot pass.
+      const plan = planReview(diff, {
+        windowChars: maxDiffChars,
+        budgetChars: maxReviewChars,
+        maxParts: MAX_LLM_REVIEW_PARTS,
+        ...(config?.ignore ? { ignore: config.ignore } : {}),
+      });
 
-      const promptChars = messages.reduce((sum, m) => sum + m.content.length, 0);
+      if (plan.parts.length === 0) {
+        // Every file was generated, vendored or ignored. There is nothing a
+        // model would read, so nothing is spent; the reason says what was
+        // left out, so the pass is never mistaken for a review.
+        logger.info("LLM evaluation skipped: no reviewable files", {
+          skipped: plan.skipped.length,
+        });
+        return ok({
+          score: 1,
+          passed: true,
+          reason: `No AI review needed: every changed file is generated, vendored or ignored by policy (${listNames(plan.skipped, NAMES_IN_REASON)}).`,
+        });
+      }
+
+      const partCount = plan.parts.length;
+      const requests = plan.parts.map((part, index) => {
+        const messages = [
+          { role: "system", content: SYSTEM_PROMPT },
+          {
+            role: "user",
+            content: plan.passthrough
+              ? `Policy context: ${policyContext}\n\nDiff to review:\n${part.text}`
+              : `Policy context: ${policyContext}\n\n${partScope(plan, index)}\n\nDiff to review:\n${part.text}`,
+          },
+        ];
+        const promptChars = messages.reduce((sum, m) => sum + m.content.length, 0);
+        // An upper bound, as the reservation needs: ~4 chars per token is the
+        // conservative direction for English and code, plus the answer.
+        const estimate = Math.ceil(promptChars / 4) + MAX_OUTPUT_TOKENS;
+        return { messages, promptChars, estimate };
+      });
+      const estimate = requests.reduce((sum, r) => sum + r.estimate, 0);
 
       // Allowances are consulted HERE, between building the request and making
       // it, and a refusal below returns a FAILING gate rather than an absent
@@ -224,7 +247,8 @@ export class LLMEvaluator implements Evaluator {
           // The burst bound first, and it applies to BYOK too (PRD §4b): the
           // operator still pays for the subrequest and the Worker wall time,
           // whoever owns the tokens. One evaluation, no settle — a rate check
-          // is a reserve that is never given back.
+          // is a reserve that is never given back. A review in parts is still
+          // one evaluation.
           const rate = await checkMeter(env, logger, {
             subject,
             meter: "evaluations_per_hour",
@@ -246,14 +270,12 @@ export class LLMEvaluator implements Evaluator {
           // paying its own provider bill is not spending the hosted allowance,
           // so charging it against one would be charging twice.
           if (this.costSource === "platform") {
-            // The PROMPT that is about to be sent, not the window it is allowed
-            // to fill. Reserving `maxDiffChars` charged a three-line diff ~6,000
-            // tokens up front, so someone with 5,000 left was refused for a call
-            // that would have cost 300 — a refusal produced by the estimate
-            // rather than by the spend. It is still an upper bound: ~4 chars per
-            // token is the conservative direction for English and code, and the
-            // response is covered by MAX_OUTPUT_TOKENS on top.
-            const estimate = Math.ceil(promptChars / 4) + MAX_OUTPUT_TOKENS;
+            // The PROMPTS that are about to be sent, not the window they are
+            // allowed to fill. Reserving `maxDiffChars` charged a three-line
+            // diff ~6,000 tokens up front, so someone with 5,000 left was
+            // refused for a call that would have cost 300 — a refusal produced
+            // by the estimate rather than by the spend. One reservation covers
+            // every part, so a review is admitted whole or not at all.
             const tokens = await checkMeter(env, logger, {
               subject,
               meter: "llm_tokens_month",
@@ -280,155 +302,108 @@ export class LLMEvaluator implements Evaluator {
       const source = this.costSource === "byok" ? { source: "byok" as const } : {};
 
       reachedProvider = true;
-      const raced = await withDeadline<Result<LlmResponse, AppError>>(
-        () => this.provider.run(model, messages),
-        timeoutMs,
-      );
-
-      if (raced === TIMED_OUT) {
-        // Fail closed (#412). The request is out the door and may still be
-        // billed, so the token reservation is NOT refunded: settling it at the
-        // estimate charges what the call could have cost, which is the honest
-        // upper bound when the provider never said. The ledger records the same
-        // number, marked estimated, so the counter and the ledger agree.
-        logger.warn("LLM evaluation timed out, failing closed", { timeoutMs, model });
-        const estimate = Math.ceil(promptChars / 4) + MAX_OUTPUT_TOKENS;
-        tokensSpent = tokensReserved ?? estimate;
-        return ok({
-          score: 0,
-          passed: false,
-          reason: `LLM evaluator failed closed: no verdict within ${timeoutMs}ms`,
-          costs: [{ kind: "llm_tokens", quantity: tokensSpent, estimated: true, ...source }],
-        });
+      // In waves, so a review never holds more connections than a Worker may
+      // open; and a part that fails closed stops the next wave, since the
+      // verdict is already a failure and further calls would only cost.
+      const outcomes: PartOutcome[] = [];
+      for (let start = 0; start < requests.length; start += LLM_REVIEW_CONCURRENCY) {
+        const wave = await Promise.all(
+          requests
+            .slice(start, start + LLM_REVIEW_CONCURRENCY)
+            .map((request) =>
+              this.runPart(model, request.messages, request.estimate, timeoutMs, logger, source),
+            ),
+        );
+        outcomes.push(...wave);
+        if (wave.some((outcome) => outcome.kind !== "verdict")) break;
       }
-      const runResult = raced;
 
-      if (!runResult.success) {
-        // A response that arrived but cannot be used fails the gate closed with
-        // a readable reason; a transport failure stays an error the caller
-        // surfaces. Either way the provider's own message is metadata only and
-        // becomes user-visible: this block interpolates it into the reason
-        // below, and `runEvaluation` copies the message of the error the other
-        // branch returns into a reason of its own.
-        if (runResult.error instanceof LlmProviderResponseError) {
-          // The `cause` is logged, not described. It is the only record of what
-          // the provider actually sent — a `SyntaxError` from `JSON.parse`
-          // quotes the bytes that failed — and attaching it would be pointless
-          // if nothing ever read it. It goes to the OPERATOR's log and never
-          // into the reason below, which is rendered to anyone who can read the
-          // change; the bound keeps a large body out of a log line.
-          const cause = runResult.error.cause;
-          logger.error(
-            `LLM evaluation failed: ${runResult.error.message}`,
-            runResult.error,
-            cause === undefined
-              ? undefined
-              : { cause: String(cause instanceof Error ? cause.message : cause).slice(0, 200) },
-          );
-          // A verdict truncated at the provider's token cap was generated, and
-          // billed. `failClosed` further down records the cost of a response it
-          // could not read, and this is the same case one layer up: without it a
-          // charged call records zero. Only counts the provider actually
-          // REPORTED are recorded — a failure that produced no tokens (a 401, a
-          // refused redirect) carries none and bills nothing.
-          const billed = runResult.error.usage;
-          if (billed) tokensSpent = billed.inputTokens + billed.outputTokens;
+      const costs = combineCosts(outcomes);
+      // What the settle in the `finally` corrects the reservation by. Read off
+      // the same samples the ledger records, so the counter and the ledger
+      // cannot disagree about what one run cost.
+      tokensSpent = costs.reduce((sum, sample) => sum + sample.quantity, 0);
+
+      const failedAt = outcomes.findIndex((outcome) => outcome.kind !== "verdict");
+      const failed = failedAt === -1 ? undefined : outcomes[failedAt];
+      if (failed && failed.kind !== "verdict") {
+        if (failed.kind === "transport") {
+          // One call: the transport error stays an error the caller surfaces,
+          // as it always has. Several: the other parts were paid for, so the
+          // run is a failing verdict that records their cost.
+          if (partCount === 1) return err(failed.error);
           return ok({
             score: 0,
             passed: false,
-            reason: `LLM evaluator error: ${runResult.error.message}`,
-            ...(billed
-              ? {
-                  costs: [
-                    {
-                      kind: "llm_tokens" as const,
-                      quantity: billed.inputTokens + billed.outputTokens,
-                      ...source,
-                    },
-                  ],
-                }
-              : {}),
+            reason: `LLM evaluator error on part ${failedAt + 1} of ${partCount}: ${failed.error.message}`,
+            ...(costs.length > 0 ? { costs } : {}),
           });
         }
-        logger.error("LLM evaluation failed", runResult.error);
-        return err(runResult.error);
-      }
-
-      const responseText = runResult.data.text;
-      const usage = runResult.data.usage;
-      // Real counts when the provider reports them, otherwise ~4 chars/token —
-      // the distinction is per response, not per source. Every provider behind
-      // this seam reports counts when it has them, Workers AI included; a
-      // response that omits them, or reports ones the provider would not trust,
-      // is what keeps a run on the estimate.
-      const costs: EvalResult["costs"] = usage
-        ? [{ kind: "llm_tokens", quantity: usage.inputTokens + usage.outputTokens, ...source }]
-        : [
-            {
-              kind: "llm_tokens",
-              quantity: Math.ceil((promptChars + responseText.length) / 4),
-              estimated: true,
-              ...source,
-            },
-          ];
-      // What the settle in the `finally` corrects the reservation by. Read off
-      // the same sample the ledger records, so the counter and the ledger
-      // cannot disagree about what one run cost.
-      tokensSpent = costs[0]?.quantity ?? 0;
-
-      // A gate whose verdict can't be read has not passed. Never infer a score
-      // from prose ("LGTM") — that let unparseable output half-approve a merge.
-      // Never echo raw model output into the result: the model can quote the
-      // diff, and the diff can contain exactly the secrets this gate catches.
-      const failClosed = (why: string): Result<EvalResult, AppError> => {
-        logger.warn("LLM response unusable, failing closed", { why });
+        const lead =
+          failed.how === "closed" ? "LLM evaluator failed closed" : "LLM evaluator error";
+        const where = partCount === 1 ? "" : ` on part ${failedAt + 1} of ${partCount}`;
+        const issues = [
+          ...(failed.issues ?? []),
+          ...(plan.passthrough ? [] : coverageIssues(plan, maxReviewChars)),
+        ];
         return ok({
           score: 0,
           passed: false,
-          reason: `LLM evaluator failed closed: ${why}`,
-          issues: [
-            `Model response (${responseText.length} chars) was not a valid verdict object`,
-            ...(truncationNote ? [truncationNote] : []),
-          ],
+          reason: `${lead}${where}: ${failed.why}`,
+          ...(issues.length > 0 ? { issues } : {}),
+          ...(costs.length > 0 ? { costs } : {}),
+        });
+      }
+
+      const verdicts = outcomes.filter(
+        (outcome): outcome is Extract<PartOutcome, { kind: "verdict" }> =>
+          outcome.kind === "verdict",
+      );
+      // The weakest part decides: a problem found in one part is a problem in
+      // the change, wherever the other parts landed.
+      const weakest = verdicts.reduce((low, v) => (v.score < low.score ? v : low));
+      let score = weakest.score;
+      let passed = verdicts.every((v) => v.passed) && score >= threshold;
+      const modelIssues = [...new Set(verdicts.flatMap((v) => v.issues))];
+
+      if (plan.passthrough) {
+        logger.info("LLM evaluation complete", { score, passed, parts: 1 });
+        return ok({
+          score,
+          passed,
+          reason: weakest.reason,
+          ...(modelIssues.length > 0 ? { issues: modelIssues } : {}),
           costs,
         });
-      };
-
-      let parsed: { score: unknown; passed: unknown; reason: unknown; issues?: unknown };
-      try {
-        parsed = JSON.parse(responseText) as {
-          score: unknown;
-          passed: unknown;
-          reason: unknown;
-          issues?: unknown;
-        };
-      } catch {
-        return failClosed("response was not valid JSON");
       }
 
-      if (
-        typeof parsed.score !== "number" ||
-        !Number.isFinite(parsed.score) ||
-        typeof parsed.passed !== "boolean" ||
-        typeof parsed.reason !== "string"
-      ) {
-        return failClosed("response JSON missing score/passed/reason fields");
+      const incomplete = plan.partial.length + plan.unreviewed.length > 0;
+      let reason = `${weakest.reason} ${coverageSentence(plan)}`;
+      if (incomplete) {
+        // A review that ran out of budget has not reviewed the change, so it
+        // cannot pass it, whatever the parts it did read looked like. The
+        // score drops below the threshold too, so the number and the verdict
+        // agree for a policy that weighs scores rather than requiring all.
+        passed = false;
+        score = Math.min(score, Math.max(0, threshold - 0.01));
+        reason = `${partialHeadline(plan, maxReviewChars)} ${reason}`;
       }
+      const issues = [...modelIssues, ...coverageIssues(plan, maxReviewChars)];
 
-      const score = Math.min(1, Math.max(0, parsed.score));
-      const passed = parsed.passed && score >= threshold;
-      const modelIssues =
-        Array.isArray(parsed.issues) && parsed.issues.every((i) => typeof i === "string")
-          ? (parsed.issues as string[])
-          : [];
-      const issues = truncationNote ? [...modelIssues, truncationNote] : modelIssues;
-
-      logger.info("LLM evaluation complete", { score, passed, truncated });
+      logger.info("LLM evaluation complete", {
+        score,
+        passed,
+        parts: partCount,
+        reviewedFiles: plan.reviewed.length,
+        partialFiles: plan.partial.length,
+        unreviewedFiles: plan.unreviewed.length,
+        skippedFiles: plan.skipped.length,
+      });
 
       return ok({
         score,
         passed,
-        reason: parsed.reason,
+        reason,
         ...(issues.length > 0 ? { issues } : {}),
         costs,
       });
@@ -485,4 +460,311 @@ export class LLMEvaluator implements Evaluator {
       }
     }
   }
+
+  /**
+   * One model call: one part of the diff, raced against the policy's deadline,
+   * read into a verdict or a reason it could not be. Never throws: a provider
+   * that throws is a transport outcome, so one part's failure cannot discard
+   * the costs of the parts running beside it.
+   */
+  private async runPart(
+    model: string,
+    messages: Message[],
+    estimate: number,
+    timeoutMs: number,
+    logger: Logger,
+    source: { source?: "byok" },
+  ): Promise<PartOutcome> {
+    try {
+      const raced = await withDeadline<Result<LlmResponse, AppError>>(
+        () => this.provider.run(model, messages),
+        timeoutMs,
+      );
+
+      if (raced === TIMED_OUT) {
+        // Fail closed (#412). The request is out the door and may still be
+        // billed, so the token reservation is NOT refunded: settling it at the
+        // estimate charges what the call could have cost, which is the honest
+        // upper bound when the provider never said. The ledger records the
+        // same number, marked estimated, so the counter and the ledger agree.
+        logger.warn("LLM evaluation timed out, failing closed", { timeoutMs, model });
+        return {
+          kind: "failed",
+          how: "closed",
+          why: `no verdict within ${timeoutMs}ms`,
+          cost: { kind: "llm_tokens", quantity: estimate, estimated: true, ...source },
+        };
+      }
+      const runResult = raced;
+
+      if (!runResult.success) {
+        // A response that arrived but cannot be used fails the gate closed with
+        // a readable reason; a transport failure stays an error the caller
+        // surfaces. Either way the provider's own message is metadata only and
+        // becomes user-visible: the evaluator interpolates it into the reason,
+        // and `runEvaluation` copies the message of a returned error into a
+        // reason of its own.
+        if (runResult.error instanceof LlmProviderResponseError) {
+          // The `cause` is logged, not described. It is the only record of what
+          // the provider actually sent — a `SyntaxError` from `JSON.parse`
+          // quotes the bytes that failed — and attaching it would be pointless
+          // if nothing ever read it. It goes to the OPERATOR's log and never
+          // into the reason, which is rendered to anyone who can read the
+          // change; the bound keeps a large body out of a log line.
+          const cause = runResult.error.cause;
+          logger.error(
+            `LLM evaluation failed: ${runResult.error.message}`,
+            runResult.error,
+            cause === undefined
+              ? undefined
+              : { cause: String(cause instanceof Error ? cause.message : cause).slice(0, 200) },
+          );
+          // A verdict truncated at the provider's token cap was generated, and
+          // billed. Only counts the provider actually REPORTED are recorded — a
+          // failure that produced no tokens (a 401, a refused redirect) carries
+          // none and bills nothing.
+          const billed = runResult.error.usage;
+          return {
+            kind: "failed",
+            how: "error",
+            why: runResult.error.message,
+            ...(billed
+              ? {
+                  cost: {
+                    kind: "llm_tokens" as const,
+                    quantity: billed.inputTokens + billed.outputTokens,
+                    ...source,
+                  },
+                }
+              : {}),
+          };
+        }
+        logger.error("LLM evaluation failed", runResult.error);
+        return { kind: "transport", error: runResult.error };
+      }
+
+      const responseText = runResult.data.text;
+      const usage = runResult.data.usage;
+      const promptChars = messages.reduce((sum, m) => sum + m.content.length, 0);
+      // Real counts when the provider reports them, otherwise ~4 chars/token —
+      // the distinction is per response, not per source. Every provider behind
+      // this seam reports counts when it has them, Workers AI included; a
+      // response that omits them, or reports ones the provider would not trust,
+      // is what keeps a run on the estimate.
+      const cost: CostSample = usage
+        ? { kind: "llm_tokens", quantity: usage.inputTokens + usage.outputTokens, ...source }
+        : {
+            kind: "llm_tokens",
+            quantity: Math.ceil((promptChars + responseText.length) / 4),
+            estimated: true,
+            ...source,
+          };
+
+      // A gate whose verdict can't be read has not passed. Never infer a score
+      // from prose ("LGTM") — that let unparseable output half-approve a merge.
+      // Never echo raw model output into the result: the model can quote the
+      // diff, and the diff can contain exactly the secrets this gate catches.
+      const failClosed = (why: string): PartOutcome => {
+        logger.warn("LLM response unusable, failing closed", { why });
+        return {
+          kind: "failed",
+          how: "closed",
+          why,
+          issues: [`Model response (${responseText.length} chars) was not a valid verdict object`],
+          cost,
+        };
+      };
+
+      let parsed: { score: unknown; passed: unknown; reason: unknown; issues?: unknown };
+      try {
+        parsed = JSON.parse(responseText) as {
+          score: unknown;
+          passed: unknown;
+          reason: unknown;
+          issues?: unknown;
+        };
+      } catch {
+        return failClosed("response was not valid JSON");
+      }
+
+      if (
+        parsed === null ||
+        typeof parsed !== "object" ||
+        typeof parsed.score !== "number" ||
+        !Number.isFinite(parsed.score) ||
+        typeof parsed.passed !== "boolean" ||
+        typeof parsed.reason !== "string"
+      ) {
+        return failClosed("response JSON missing score/passed/reason fields");
+      }
+
+      return {
+        kind: "verdict",
+        score: Math.min(1, Math.max(0, parsed.score)),
+        passed: parsed.passed,
+        reason: parsed.reason,
+        issues:
+          Array.isArray(parsed.issues) && parsed.issues.every((i) => typeof i === "string")
+            ? (parsed.issues as string[])
+            : [],
+        cost,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error("LLM evaluation failed", error instanceof Error ? error : new Error(message));
+      return {
+        kind: "transport",
+        error: new ExternalServiceError(
+          "LLM",
+          message,
+          error instanceof Error ? error : undefined,
+        ) as AppError,
+      };
+    }
+  }
+}
+
+/** One recorded cost sample. */
+type CostSample = NonNullable<EvalResult["costs"]>[number];
+
+/** What one part's model call came to. */
+type PartOutcome =
+  | {
+      kind: "verdict";
+      score: number;
+      /** The model's own boolean; the threshold is applied across parts. */
+      passed: boolean;
+      reason: string;
+      issues: string[];
+      cost: CostSample;
+    }
+  | {
+      kind: "failed";
+      /** `closed`: no usable verdict. `error`: the provider's answer was unusable. */
+      how: "closed" | "error";
+      why: string;
+      issues?: string[];
+      cost?: CostSample;
+    }
+  | { kind: "transport"; error: AppError };
+
+/**
+ * The parts' cost samples as the ledger should hold them: one sample of the
+ * counts providers reported and one of estimates, each summed. A single part
+ * yields exactly its own sample.
+ */
+function combineCosts(outcomes: PartOutcome[]): CostSample[] {
+  const samples = outcomes.flatMap((o) => (o.kind !== "transport" && o.cost ? [o.cost] : []));
+  if (samples.length <= 1) return samples;
+  const out: CostSample[] = [];
+  const reported = samples.filter((s) => !s.estimated);
+  const estimated = samples.filter((s) => s.estimated);
+  const base = samples[0] as CostSample;
+  const source = base.source !== undefined ? { source: base.source } : {};
+  if (reported.length > 0) {
+    out.push({
+      kind: "llm_tokens",
+      quantity: reported.reduce((n, s) => n + s.quantity, 0),
+      ...source,
+    });
+  }
+  if (estimated.length > 0) {
+    out.push({
+      kind: "llm_tokens",
+      quantity: estimated.reduce((n, s) => n + s.quantity, 0),
+      estimated: true,
+      ...source,
+    });
+  }
+  return out;
+}
+
+/** How many file names a reason lists before it counts the rest. */
+const NAMES_IN_REASON = 10;
+/** How many an issue lists. */
+const NAMES_IN_ISSUE = 50;
+/** How many a part's prompt lists. */
+const NAMES_IN_PROMPT = 60;
+
+function listNames(names: readonly string[], cap: number): string {
+  const shown = names.slice(0, cap).join(", ");
+  return names.length > cap ? `${shown} and ${names.length - cap} more` : shown;
+}
+
+function chars(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+function files(n: number): string {
+  return n === 1 ? "1 file" : `${n} files`;
+}
+
+/** The scope note a part's prompt carries when it is not the diff as given. */
+function partScope(plan: ReviewPlan, index: number): string {
+  const part = plan.parts[index];
+  const lines: string[] = [];
+  if (plan.parts.length > 1) {
+    lines.push(
+      `Review scope: part ${index + 1} of ${plan.parts.length} of this change's diff, split by file.`,
+      "Each part is reviewed on its own: judge only what this part shows, and do not report code as missing because it is in another part.",
+    );
+  }
+  if (part) lines.push(`Files in this part: ${listNames(part.files, NAMES_IN_PROMPT)}`);
+  if (plan.skipped.length > 0) {
+    lines.push(
+      `Left out of review as generated, vendored or ignored: ${listNames(plan.skipped, 20)}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+/** What the review read, for the verdict's reason. */
+function coverageSentence(plan: ReviewPlan): string {
+  const total = plan.reviewed.length + plan.partial.length + plan.unreviewed.length;
+  const parts = plan.parts.length > 1 ? ` in ${plan.parts.length} parts` : "";
+  const complete = plan.partial.length + plan.unreviewed.length === 0;
+  const names = plan.reviewed.length <= 8 ? `: ${plan.reviewed.join(", ")}` : "";
+  let sentence = complete
+    ? `Reviewed all ${files(total)}${parts}${names}.`
+    : `Reviewed ${plan.reviewed.length} of ${files(total)}${parts}${names}.`;
+  if (plan.skipped.length > 0) {
+    sentence += ` Left out ${files(plan.skipped.length)} as generated, vendored or ignored: ${listNames(plan.skipped, NAMES_IN_REASON)}.`;
+  }
+  return sentence;
+}
+
+/** The first words of a verdict that ran out of budget. */
+function partialHeadline(plan: ReviewPlan, budget: number): string {
+  const missing: string[] = [];
+  if (plan.unreviewed.length > 0) {
+    missing.push(`not reviewed: ${listNames(plan.unreviewed, NAMES_IN_REASON)}`);
+  }
+  if (plan.partial.length > 0) {
+    missing.push(`reviewed only in part: ${listNames(plan.partial, NAMES_IN_REASON)}`);
+  }
+  return `Partial review, a person must review the rest. The review budget of ${chars(budget)} characters ran out (${missing.join("; ")}).`;
+}
+
+/** The coverage lists the verdict carries in `issues`, longer than the reason can. */
+function coverageIssues(plan: ReviewPlan, budget: number): string[] {
+  const issues: string[] = [];
+  if (plan.unreviewed.length > 0) {
+    issues.push(
+      `Not reviewed (review budget of ${chars(budget)} characters reached): ${listNames(plan.unreviewed, NAMES_IN_ISSUE)}`,
+    );
+  }
+  if (plan.partial.length > 0) {
+    issues.push(
+      `Reviewed only in part (review budget of ${chars(budget)} characters reached): ${listNames(plan.partial, NAMES_IN_ISSUE)}`,
+    );
+  }
+  if (plan.partial.length + plan.unreviewed.length > 0 && plan.reviewed.length > 8) {
+    issues.push(`Reviewed in full: ${listNames(plan.reviewed, NAMES_IN_ISSUE)}`);
+  }
+  if (plan.skipped.length > NAMES_IN_REASON) {
+    issues.push(
+      `Left out of review (generated, vendored or ignored): ${listNames(plan.skipped, NAMES_IN_ISSUE)}`,
+    );
+  }
+  return issues;
 }
