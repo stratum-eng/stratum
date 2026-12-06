@@ -79,8 +79,13 @@ export function formatFileBytes(bytes: number): string {
   return `${trimNumber(bytes / (1024 * 1024))} MiB`;
 }
 
+/**
+ * One decimal, rounded up, with a trailing ".0" dropped. Rounding up means a
+ * size just over a limit never reads as the limit itself ("32.1 MiB", not
+ * "32 MiB", for a file refused at 32.01 MiB).
+ */
 function trimNumber(n: number): string {
-  return n >= 10 ? String(Math.round(n)) : String(Math.round(n * 10) / 10);
+  return String(Math.ceil(n * 10 - 1e-9) / 10);
 }
 
 function fileList(files: TreeFile[]): string {
@@ -192,11 +197,20 @@ export function assessImportSize(facts: SourceSizeFacts, depth: number): ImportS
 
   const parts: string[] = [];
   if (historyBytes !== undefined) {
-    parts.push(
-      fullHistory
-        ? `it is about ${formatRepoBytes(historyBytes)} of the ${formatRepoBytes(ARTIFACTS_REPO_LIMIT_BYTES)} limit`
-        : `it is under the ${formatRepoBytes(ARTIFACTS_REPO_LIMIT_BYTES)} limit`,
-    );
+    if (fullHistory) {
+      parts.push(
+        `it is about ${formatRepoBytes(historyBytes)} of the ${formatRepoBytes(ARTIFACTS_REPO_LIMIT_BYTES)} limit`,
+      );
+    } else if (historyBytes <= ARTIFACTS_REPO_LIMIT_BYTES) {
+      // A shallow import holds less than the whole history, so this is proven.
+      parts.push(`it is under the ${formatRepoBytes(ARTIFACTS_REPO_LIMIT_BYTES)} limit`);
+    } else if (tip !== undefined) {
+      // Only the tip was measured: older commits inside the depth can add
+      // files that are no longer there, so say what was measured, not more.
+      parts.push(
+        `its latest files add up to about ${formatRepoBytes(tip.totalBytes)}, and only the latest ${depth} ${depth === 1 ? "commit is" : "commits are"} imported, so it should be under the ${formatRepoBytes(ARTIFACTS_REPO_LIMIT_BYTES)} limit`,
+      );
+    }
   }
   if (tip !== undefined) {
     parts.push(`no file is over ${formatFileBytes(ARTIFACTS_FILE_LIMIT_BYTES)}`);
