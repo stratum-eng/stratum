@@ -266,6 +266,16 @@ describe("WorkersAiProvider", () => {
     expect(result.success && result.data.text).toBe('{"score":1}');
   });
 
+  it("sends a reasoning effort when one is asked for (SI-33)", async () => {
+    const ai: AiBinding = { run: vi.fn().mockResolvedValue({ response: "{}" }) };
+    await new WorkersAiProvider(ai).run("m", [], { reasoningEffort: "low" });
+    expect(ai.run).toHaveBeenCalledWith("m", {
+      messages: [],
+      max_tokens: 3000,
+      reasoning_effort: "low",
+    });
+  });
+
   it("does not retry a failure that is not about JSON mode", async () => {
     const run = vi.fn().mockRejectedValue(new Error("capacity exceeded"));
     const ai: AiBinding = { run };

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { MAX_LLM_OUTPUT_TOKENS, llmMaxOutputTokens } from "../src/evaluation/limits";
 import { LLMEvaluator, intentBlock } from "../src/evaluation/llm-evaluator";
 import { WorkersAiProvider } from "../src/evaluation/llm-provider";
 import { locateInText } from "../src/evaluation/review-eval";
@@ -243,5 +244,27 @@ describe("intentBlock", () => {
     const block = intentBlock({ description: "a".repeat(10_000) }) ?? "";
     expect(block.length).toBeLessThan(4_400);
     expect(block).toContain("[description truncated]");
+  });
+});
+
+// SI-33: a policy can give a reasoning model the budget it needs.
+describe("llm output budget and reasoning effort from policy", () => {
+  it("sends the policy's output budget and reasoning effort, clamped", async () => {
+    const ai = aiAnswering({ score: 1, summary: "ok", findings: [] });
+    await new LLMEvaluator(new WorkersAiProvider(ai)).evaluate(
+      "diff",
+      { evaluators: [{ type: "llm", maxOutputTokens: 99_999, reasoningEffort: "low" }] },
+      logger,
+    );
+    const [, request] = ai.run.mock.calls[0] as [string, Record<string, unknown>];
+    expect(request.max_tokens).toBe(MAX_LLM_OUTPUT_TOKENS);
+    expect(request.reasoning_effort).toBe("low");
+  });
+
+  it("clamps a policy's output budget into range", () => {
+    expect(llmMaxOutputTokens(undefined)).toBe(3000);
+    expect(llmMaxOutputTokens({ maxOutputTokens: 10 })).toBe(500);
+    expect(llmMaxOutputTokens({ maxOutputTokens: 16_000.7 })).toBe(16_000);
+    expect(llmMaxOutputTokens({ maxOutputTokens: Number.NaN })).toBe(3000);
   });
 });

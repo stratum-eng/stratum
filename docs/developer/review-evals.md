@@ -20,9 +20,17 @@ npm run eval:review -- --judge location               # no judge model; see belo
 It is not part of `npm test`: it calls a real model. A full run is one gate call and one judge call
 per case, a few cents on Scout. The Workers AI token needs only **Workers AI Read**.
 
-Without `--max-diff-chars` or `--timeout-ms` the gate's own defaults apply (24,000 diff characters,
-30 seconds), so a run measures the gate as projects run it, including what it never sees because the
-diff was cut off.
+With the gate's own model and no flags, the gate's own defaults apply (24,000 diff characters,
+30 seconds, 3,000 output tokens), so a run measures the gate as projects run it, including what it
+never sees because the diff was cut off.
+
+**Candidates (SI-33).** Any other model is measured as a candidate for an asynchronous reviewer, with
+that reviewer's budget unless a flag says otherwise: 120 seconds (the longest a policy allows),
+100,000 diff characters and 16,000 output tokens, since a reasoning model spends its thinking from the
+output budget. Held to the gate's 30 seconds and 3,000 tokens, a reasoning model mostly times out or is
+cut off mid-thought, which measures the gate's limits, not the model. `--reasoning-effort` sets how hard
+it thinks; `--model ID#EFFORT` carries both in one value, which is how the workflow's single `model`
+input sets it. `--max-output-tokens` overrides the budget.
 
 **In CI.** `.github/workflows/review-eval.yml` runs the suite on every ready pull request that
 touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, and on demand from the
@@ -97,6 +105,8 @@ every case file's shape.
 |---|---|---|---|---|---|---|---|---|---|
 | 2026-12-05 | production, observed | Scout / by reading | 4 bug-carrying cases (11 findings) | 0% (0%) | 0 | 0 of 4 | 2,332–9,132 total | | |
 | 2026-12-06 | before SI-30 (main 4482827 + SI-29) | Scout / Scout | 13 (29 findings) | 0% (0%) | 0.00 | 3 of 13 | 4,829 + 42 | $0.00134 | 3.8 s |
+| 2026-12-06 | after SI-30 (PR #552) | Scout / Scout | 13 (29 findings) | 0% (0%) | 0.00 | 3 of 13 | 5,992 + 43 | $0.00165 | 4.1 s |
+| 2026-12-06 | gate budget (30 s, 3,000 tokens), main 317d1e1 | gpt-oss-120b / gpt-oss-120b | 13 (29 findings) | 3.4% (6.9%) | 0.38 | 10 of 13* | 6,062 + 2,357 | $0.00389 | 30.0 s |
 
 **2026-12-05, production, observed.** Before the suite existed: what the production `llm` gate said
 when it evaluated #495 (4a734ef), #496 (4692e9f), #497 (286cba5) and #500 (b3773f1), read from the
@@ -110,6 +120,15 @@ passed all 13 cases and reported no finding on any of them, so recall is 0 and t
 are the three clean negatives. About 42 output tokens per answer: Workers AI's 256-token default was
 never even reached, because the prompt asked for one sentence and a list of strings. This is the
 baseline SI-30 is measured against; its own run, on the pull request that adds it, is the next row.
+
+**2026-12-06, after SI-30.** Unchanged. With a 3,000-token budget, JSON mode and a schema for
+findings, Scout still answered every case with an empty `findings` list. The output budget was never
+the constraint; the model is (SI-33).
+
+**2026-12-06, gpt-oss-120b on the gate's budget.** A `workflow_dispatch` run before candidates had
+their own budget. Six of 13 calls hit the 30-second limit or the 3,000-token cap mid-reasoning, so
+*most of its "right" verdicts are failures-closed, not reviews*: read it as "does not fit the inline
+gate", which is SI-33's premise, not as its quality.
 
 ## Next
 
