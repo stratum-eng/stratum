@@ -93,6 +93,10 @@ describe("quoted names", () => {
     expect(readQuotedName('"a/x', 0)).toBeUndefined();
     expect(readQuotedName('"a/\\q"', 0)).toBeUndefined();
     expect(readQuotedName('"a/\\8"', 0)).toBeUndefined();
+    // Bytes that are not UTF-8 are refused rather than replaced, so two such
+    // names cannot read as the same one.
+    expect(readQuotedName('"a/\\377.map"', 0)).toBeUndefined();
+    expect(readQuotedName('"a/\\376.map"', 0)).toBeUndefined();
   });
 
   it("reads quoted header names", () => {

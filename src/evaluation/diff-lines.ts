@@ -160,7 +160,7 @@ const C_UNESCAPES: Record<string, number> = {
  * how git writes a non-ASCII name when `core.quotePath` is on.
  *
  * @returns The name and the index just past its closing quote, or undefined
- *   when the quoting is malformed or never closes.
+ *   when the quoting is malformed, never closes, or the bytes are not UTF-8.
  */
 export function readQuotedName(
   text: string,
@@ -173,8 +173,18 @@ export function readQuotedName(
   while (i < text.length) {
     const ch = text[i] as string;
     if (ch === '"') {
-      const name = new TextDecoder().decode(new Uint8Array(bytes));
-      return { name, end: i + 1 };
+      // Fatal decoding: replacing invalid bytes with U+FFFD would let two
+      // different names read as one. A name that is not UTF-8 reads as no name,
+      // which every caller treats as unknown (the planner never skips it).
+      // ignoreBOM keeps a leading byte-order mark as part of the name.
+      try {
+        const name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+          new Uint8Array(bytes),
+        );
+        return { name, end: i + 1 };
+      } catch {
+        return undefined;
+      }
     }
     if (ch === "\\") {
       const next = text[i + 1];

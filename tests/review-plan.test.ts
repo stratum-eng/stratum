@@ -94,6 +94,21 @@ describe("splitDiffByFile with quoted names", () => {
     ].join("\n");
     expect(splitDiffByFile(diff)[0]?.path).toBe("new\nname.map");
   });
+
+  it("leaves a name that is not UTF-8 unnamed, so no exclusion can apply to it", () => {
+    const diff = [
+      'diff --git "a/\\377.map" "b/\\377.map"',
+      "new file mode 100644",
+      "--- /dev/null",
+      '+++ "b/\\377.map"',
+      "@@ -0,0 +1 @@",
+      "+code",
+    ].join("\n");
+    expect(splitDiffByFile(diff)[0]?.path).toBeUndefined();
+    const plan = planReview(diff, { windowChars: 10_000, budgetChars: 80_000, maxParts: 12 });
+    expect(plan.skipped).toEqual([]);
+    expect(plan.parts[0]?.text).toContain("+code");
+  });
 });
 
 describe("compileGlob", () => {
