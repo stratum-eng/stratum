@@ -349,6 +349,16 @@ its spaces on a phone rather than hiding its end behind a scroll.
 with `aria-label="Menu"`, 44×44px, no text label, no border. Nav links use
 sentence case.
 
+**Callouts.** A result or caution about the thing right next to it (the
+import size check on the new-project form) is a `.callout`: a 3px left rule
+and a mono `sm` title in the status color of its meaning (`callout-warning`,
+`callout-danger`; info by default), then one sentence and, where there is
+something to do, a short list under "What you can do". It sits inside the
+card it is about, above the fields, so it lines up with them; it is not a card
+of its own. A refusal is `role="alert"`; a caution the person can act past is
+`role="status"`. It is the same look as a Markdown alert (`.md-alert`), which
+is for authored text only.
+
 **Badges.** Sentence case, `xs`/500, `sm` radius, label from the label map,
 colors from the status table. Badges are for state only, never decoration.
 Don't repeat a badge that the current filter already implies (no "Open" on

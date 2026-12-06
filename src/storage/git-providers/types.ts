@@ -222,6 +222,23 @@ export interface RepoMetadata {
   size?: number;
 }
 
+/** One file at a branch tip, with its size in bytes. */
+export interface TreeFile {
+  path: string;
+  bytes: number;
+}
+
+/** What a branch tip holds, summed from the provider's tree listing. */
+export interface TreeSizes {
+  /** Sum of the listed files' sizes, uncompressed. */
+  totalBytes: number;
+  fileCount: number;
+  /** The provider stopped listing early; the totals cover only what it listed. */
+  truncated: boolean;
+  /** Files at or over the threshold the caller asked about, largest first. */
+  largeFiles: TreeFile[];
+}
+
 /**
  * Factory function type for creating provider clients
  */

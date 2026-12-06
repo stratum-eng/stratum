@@ -88,7 +88,20 @@ function nextUserId(): string {
   return `usr_${seq}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// The import routes ask GitHub for the repository's size (SI-48); answer
+// "not found" so the check is skipped and nothing reaches GitHub. Every other
+// request goes where it would have.
+const realFetch = globalThis.fetch;
+function withoutGitHub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url.startsWith("https://api.github.com/")) {
+    return Promise.resolve(new Response("Not Found", { status: 404 }));
+  }
+  return realFetch(input, init);
+}
+
 beforeEach(() => {
+  vi.stubGlobal("fetch", withoutGitHub);
   const made = makeSqliteD1();
   db = made.db;
   raw = made.raw;
@@ -105,6 +118,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function makeEnv(overrides: Partial<Env> = {}): Env {

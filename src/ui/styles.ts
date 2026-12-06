@@ -1242,6 +1242,29 @@ ul.settings-help { padding-left: 1.25rem; }
 .md-alert-warning { --md-alert-color: var(--warning-text); }
 .md-alert-caution { --md-alert-color: var(--danger-text); }
 
+/* Callout: a result or caution about what is next to it, in the status color
+   its meaning maps to. Same look as a Markdown alert (.md-alert); used outside
+   rendered Markdown, e.g. the import size check on the new-project form. */
+.callout {
+  --callout-color: var(--accent-text);
+  margin: 0 0 var(--space-5); padding: var(--space-2) var(--space-4);
+  border-left: 3px solid var(--callout-color); color: var(--text-body);
+  font-size: var(--text-base); line-height: var(--leading-prose);
+}
+.callout-warning { --callout-color: var(--warning-text); }
+.callout-danger { --callout-color: var(--danger-text); }
+.callout p { margin: var(--space-2) 0; }
+.callout .callout-title {
+  margin: 0 0 var(--space-1); color: var(--callout-color);
+  font-family: var(--font-mono); font-size: var(--text-sm); font-weight: var(--weight-bold);
+}
+.callout .callout-subtitle {
+  margin: var(--space-3) 0 var(--space-1); color: var(--text-primary);
+  font-family: var(--font-mono); font-size: var(--text-sm); font-weight: var(--weight-bold);
+}
+.callout-list { margin: var(--space-1) 0; padding-left: var(--space-5); }
+.callout-list li { margin: var(--space-1) 0; overflow-wrap: anywhere; }
+
 /* user-select: all lets one click grab the whole command — no copy button, no JS. */
 .cli-hint {
   display: inline-block; text-align: left; margin: 0.75rem auto 0.25rem;

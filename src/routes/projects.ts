@@ -13,6 +13,7 @@ import {
   releaseImportLock,
 } from "../middleware/rate-limit";
 import { emitEvent } from "../queue/events";
+import { describeImportSizeCheck, inspectImportSource } from "../services/import-size-check";
 import { syncOrImportProject } from "../services/project-sync";
 import {
   MAX_NATIVE_LOG_DEPTH,
@@ -37,12 +38,7 @@ import {
   listRepoTags,
   resolveBranchRef,
 } from "../storage/git-ops";
-import {
-  buildAuthConfig,
-  parseRepoUrl,
-  resolveAuthConfig,
-  resolveDefaultBranch,
-} from "../storage/git-providers";
+import { buildAuthConfig, parseRepoUrl, resolveAuthConfig } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
 import { finalizeImportSnapshot } from "../storage/import-finalize";
 import {
@@ -769,7 +765,13 @@ app.post(
         }
 
         // Handle both JSON and form data
-        let body: { url?: unknown; branch?: unknown; depth?: unknown; visibility?: unknown };
+        let body: {
+          url?: unknown;
+          branch?: unknown;
+          depth?: unknown;
+          visibility?: unknown;
+          sizeAcknowledgedFor?: unknown;
+        };
         const contentType = c.req.header("content-type") || "";
 
         if (contentType.includes("application/json")) {
@@ -789,6 +791,7 @@ app.post(
             branch: formData.branch,
             depth: formData.depth,
             visibility: formData.visibility,
+            sizeAcknowledgedFor: formData.size_ack,
           };
         }
 
@@ -811,17 +814,24 @@ app.post(
         }
         const depth = depthResult.depth;
 
-        // Resolve the branch to import. An explicitly requested branch is
-        // authoritative; otherwise ask the provider for the repository's real
-        // default branch (falling back to "main" with a warning if the provider
-        // lookup fails — see resolveDefaultBranch for the fail-open rationale).
+        // Resolve the branch to import and check the repository against the
+        // Artifacts limits (SI-48), from one provider lookup. An explicitly
+        // requested branch is authoritative; otherwise the provider's default,
+        // falling back to "main" if the lookup fails (fail-open, as before: a
+        // provider hiccup must not block imports). The verdict is acted on
+        // below, once the visibility is known so a refused form refills it.
         const requestedBranch =
           typeof body.branch === "string" && body.branch.trim().length > 0
             ? body.branch.trim()
             : undefined;
-        const branch =
-          requestedBranch ??
-          (await resolveDefaultBranch(body.url, c.env, logger, { type: "user", id: userId }));
+        const { branch, sizeCheck } = await inspectImportSource(
+          body.url,
+          requestedBranch,
+          depth,
+          c.env,
+          logger,
+          { type: "user", id: userId },
+        );
 
         // Validate visibility if provided
         let visibility: "private" | "public" = "private";
@@ -830,6 +840,37 @@ app.post(
             return badRequest("visibility must be 'private' or 'public'");
           }
           visibility = body.visibility;
+        }
+
+        // Too big for Artifacts: refuse before anything is created, so a person
+        // gets the reason now instead of a failed import later. A warning
+        // stops the form once, to show it; resubmitting with the acknowledgement
+        // for this same URL goes ahead. API and MCP callers get the warning in
+        // the response and are not stopped.
+        const acknowledged =
+          typeof body.sizeAcknowledgedFor === "string" && body.sizeAcknowledgedFor === body.url;
+        if (
+          sizeCheck.verdict === "too_big" ||
+          (sizeCheck.verdict === "warn" && isForm && !acknowledged)
+        ) {
+          await releaseImportLock(c.env.STATE, namespace, slug, logger);
+          logger.info("Import stopped by the size check", {
+            namespace,
+            slug,
+            verdict: sizeCheck.verdict,
+          });
+          if (isForm) {
+            return renderNewProjectPage(
+              c,
+              logger,
+              { sizeCheck, values: { ...formValues, visibility } },
+              sizeCheck.verdict === "too_big" ? 422 : 200,
+            );
+          }
+          return c.json(
+            { error: describeImportSizeCheck(sizeCheck), code: "IMPORT_TOO_LARGE", sizeCheck },
+            422,
+          );
         }
 
         // The same private-project gauge as POST / — an import is another way to
@@ -1052,6 +1093,7 @@ app.post(
           status: "queued",
           source: body.url,
           visibility,
+          sizeCheck,
         });
       } catch (err) {
         logger.error("[import] Error:", err instanceof Error ? err : undefined);

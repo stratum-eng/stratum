@@ -10,6 +10,8 @@ import type {
   ProviderApiResponse,
   ProviderAuthConfig,
   RepoMetadata,
+  TreeFile,
+  TreeSizes,
   UpdateCheckResult,
 } from "./types";
 
@@ -296,6 +298,72 @@ export class GitHubProvider implements GitProviderClient {
 
   getCommitUrl(owner: string, repo: string, sha: string): string {
     return `https://github.com/${owner}/${repo}/commit/${sha}`;
+  }
+
+  /**
+   * Sizes of the files at the tip of `ref`, from one recursive Git trees call,
+   * so an import can be checked against the per-file limit without cloning.
+   * Only the files at or over `largeFileBytes` are kept (the response can list
+   * 100,000 entries). GitHub stops listing past 100,000 entries or 7 MB and
+   * says so with `truncated`; the totals then cover only what was listed.
+   */
+  async getTreeSizes(
+    owner: string,
+    repo: string,
+    ref: string,
+    largeFileBytes: number,
+    auth: ProviderAuthConfig | undefined,
+    logger: Logger,
+    signal?: AbortSignal,
+  ): Promise<ProviderApiResponse<TreeSizes>> {
+    try {
+      const url = this.buildApiUrl(
+        `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`,
+      );
+      const response = await fetch(url, {
+        method: "GET",
+        headers: this.buildHeaders(auth),
+        ...(signal ? { signal } : {}),
+      });
+      if (!response.ok) {
+        return {
+          success: false,
+          error: `GitHub API error: ${response.status}`,
+          statusCode: response.status,
+        };
+      }
+      const data: unknown = await response.json();
+      if (
+        typeof data !== "object" ||
+        data === null ||
+        !Array.isArray((data as { tree?: unknown }).tree)
+      ) {
+        return { success: false, error: "GitHub returned a tree in an unexpected shape" };
+      }
+      const { tree, truncated } = data as { tree: unknown[]; truncated?: unknown };
+      let totalBytes = 0;
+      let fileCount = 0;
+      const largeFiles: TreeFile[] = [];
+      for (const entry of tree) {
+        if (typeof entry !== "object" || entry === null) continue;
+        const { type, path, size } = entry as { type?: unknown; path?: unknown; size?: unknown };
+        if (type !== "blob" || typeof path !== "string" || typeof size !== "number") continue;
+        fileCount++;
+        totalBytes += size;
+        if (size >= largeFileBytes) largeFiles.push({ path, bytes: size });
+      }
+      largeFiles.sort((a, b) => b.bytes - a.bytes);
+      logger.debug("Read GitHub tree sizes", { owner, repo, ref, fileCount, truncated });
+      return {
+        success: true,
+        data: { totalBytes, fileCount, truncated: truncated === true, largeFiles },
+      };
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : "Unknown error",
+      };
+    }
   }
 
   async getDefaultBranch(
