@@ -134,3 +134,125 @@ storage = "sqlite"
 [[r2_buckets]]
 binding = "LOGS"
 bucket_name = "stratum-ci-logs"
+
+# =============================================================================
+# [env.production]: the executor for app.usestratum.dev (Stratum's [env.production]).
+# Deploy with: npx wrangler deploy --env production   (Docker running; forge #10)
+# One executor per Stratum instance: STRATUM_ORIGIN pins where it reports, and
+# it must equal that instance's APP_URL. Named environments inherit no vars and
+# no bindings, so everything above is declared again here. Then:
+#   npx wrangler r2 bucket create stratum-ci-logs
+#   npx wrangler secret put CI_EXECUTOR_SECRET --env production
+# and the same secret on Stratum: wrangler secret put CI_EXECUTOR_SECRET --env production
+# =============================================================================
+[env.production]
+name = "stratum-ci-executor"
+workers_dev = false
+
+[env.production.observability]
+enabled = true
+
+[env.production.vars]
+STRATUM_ORIGIN = "https://app.usestratum.dev"
+CI_MAX_CONCURRENT_JOBS = "2"
+CI_MAX_QUEUED_JOBS = "10"
+CI_DEFAULT_INSTANCE = "standard-1"
+CI_MAX_INSTANCE = "standard-2"
+CI_MAX_JOB_MINUTES = "60"
+CI_ALLOW_PROJECT_HOSTS = "true"
+CI_GIT_HOST_SUFFIX = ".artifacts.cloudflare.net"
+CI_LOG_MAX_BYTES = "1048576"
+DEPLOY_MAX_QUEUED_JOBS = "4"
+# No DEPLOY_TARGETS: this executor holds no deploy credential and refuses every
+# deploy job. .github/workflows/ci.yml remains the path that deploys Stratum.
+
+[[env.production.containers]]
+class_name = "JobRunner"
+scheduling_policy = "durable_object"
+
+[env.production.containers.images.ci]
+dockerfile = "./container/Dockerfile"
+
+[[env.production.containers]]
+class_name = "DeployRunner"
+scheduling_policy = "durable_object"
+
+[env.production.containers.images.deploy]
+dockerfile = "./container/Dockerfile.deploy"
+
+[[env.production.durable_objects.bindings]]
+name = "JOB"
+class_name = "JobRunner"
+
+[[env.production.durable_objects.bindings]]
+name = "DEPLOY_JOB"
+class_name = "DeployRunner"
+
+[[env.production.durable_objects.bindings]]
+name = "COORDINATOR"
+class_name = "Coordinator"
+
+[[env.production.r2_buckets]]
+binding = "LOGS"
+bucket_name = "stratum-ci-logs"
+
+# =============================================================================
+# [env.staging]: the executor for staging.app.usestratum.dev (Stratum's [env.staging]).
+# Deploy with: npx wrangler deploy --env staging   (Docker running; forge #10)
+# One executor per Stratum instance: STRATUM_ORIGIN pins where it reports, and
+# it must equal that instance's APP_URL. Named environments inherit no vars and
+# no bindings, so everything above is declared again here. Then:
+#   npx wrangler r2 bucket create stratum-ci-logs-staging
+#   npx wrangler secret put CI_EXECUTOR_SECRET --env staging
+# and the same secret on Stratum: wrangler secret put CI_EXECUTOR_SECRET --env staging
+# =============================================================================
+[env.staging]
+name = "stratum-ci-executor-staging"
+workers_dev = false
+
+[env.staging.observability]
+enabled = true
+
+[env.staging.vars]
+STRATUM_ORIGIN = "https://staging.app.usestratum.dev"
+CI_MAX_CONCURRENT_JOBS = "2"
+CI_MAX_QUEUED_JOBS = "10"
+CI_DEFAULT_INSTANCE = "standard-1"
+CI_MAX_INSTANCE = "standard-2"
+CI_MAX_JOB_MINUTES = "60"
+CI_ALLOW_PROJECT_HOSTS = "true"
+CI_GIT_HOST_SUFFIX = ".artifacts.cloudflare.net"
+CI_LOG_MAX_BYTES = "1048576"
+DEPLOY_MAX_QUEUED_JOBS = "4"
+# No DEPLOY_TARGETS: this executor holds no deploy credential and refuses every
+# deploy job. .github/workflows/ci.yml remains the path that deploys Stratum.
+
+[[env.staging.containers]]
+class_name = "JobRunner"
+scheduling_policy = "durable_object"
+
+[env.staging.containers.images.ci]
+dockerfile = "./container/Dockerfile"
+
+[[env.staging.containers]]
+class_name = "DeployRunner"
+scheduling_policy = "durable_object"
+
+[env.staging.containers.images.deploy]
+dockerfile = "./container/Dockerfile.deploy"
+
+[[env.staging.durable_objects.bindings]]
+name = "JOB"
+class_name = "JobRunner"
+
+[[env.staging.durable_objects.bindings]]
+name = "DEPLOY_JOB"
+class_name = "DeployRunner"
+
+[[env.staging.durable_objects.bindings]]
+name = "COORDINATOR"
+class_name = "Coordinator"
+
+[[env.staging.r2_buckets]]
+binding = "LOGS"
+bucket_name = "stratum-ci-logs-staging"
