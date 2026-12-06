@@ -95,7 +95,7 @@ export const CSS = `
   /* ---- Space: 4px grid ---- */
   --space-0: 0;
   --space-px: 1px;
-  --space-0-5: 0.125rem; /* 2px  badge vertical padding only */
+  --space-0-5: 0.125rem; /* 2px  badge vertical padding, checkbox margin */
   --space-1: 0.25rem;    /* 4px */
   --space-2: 0.5rem;     /* 8px */
   --space-3: 0.75rem;    /* 12px */
@@ -110,6 +110,7 @@ export const CSS = `
   --control-h: 2.25rem;       /* 36px: buttons, inputs, selects (desktop) */
   --control-h-sm: 1.75rem;    /* 28px: dense table actions; never below 24px (WCAG 2.5.8) */
   --control-h-touch: 2.75rem; /* 44px: every control at <=640px */
+  --control-check: 1.25rem;   /* 20px: checkbox and radio; 24px target with its --space-0-5 margin */
   --content-max: 1100px;
   --prose-max: 72ch;
 
@@ -195,9 +196,14 @@ p, li, dd { text-wrap: pretty; }
   background-repeat: no-repeat;
 }
 
+/* A 20px box with 2px around it: the 24px target WCAG 2.2 SC 2.5.8 asks for,
+   whether or not the control sits in a <label> that widens it further. */
 :where(input[type="checkbox"], input[type="radio"]) {
-  width: 1.15rem; height: 1.15rem;
+  width: var(--control-check); height: var(--control-check);
+  margin: var(--space-0-5);
+  flex-shrink: 0;
   accent-color: var(--accent-solid);
+  cursor: pointer;
 }
 
 @media (max-width: 640px) {
@@ -289,6 +295,58 @@ ${NAV_CSS}
 .table a { color: var(--accent-text); }
 /* Identifiers in a cell stay whole; the table scrolls sideways instead. */
 .table code { white-space: nowrap; }
+.table .cell-num { font-variant-numeric: tabular-nums; }
+/* Long text (an evaluator's reason, a check's summary) is prose, and a row that
+   holds some lines up at the top: a name halfway down a tall row reads as
+   belonging to nothing. */
+.table .cell-block { font-family: var(--font-prose); line-height: var(--leading-prose); max-width: 72ch; }
+.table:has(.cell-block) td { vertical-align: top; }
+/* Each run's evidence is its own table; fixed columns line the tables up. */
+.evidence-table { table-layout: fixed; }
+.evidence-table th:nth-child(1) { width: 10rem; }
+.evidence-table th:nth-child(2) { width: 6.5rem; }
+.evidence-table th:nth-child(3) { width: 5.5rem; }
+
+/* Phone tables (SI-12, DESIGN.md › Layout › Tables). At <=640px a table with
+   more than two columns is a stacked list: one block per row, the .cell-primary
+   cell on the first line, the other cells as meta on the second, a .cell-block
+   cell (long text) on a line of its own and .cell-actions last. A cell whose
+   value means nothing alone names itself with data-label ("Score 92%").
+   The header row stays in the markup, visually hidden, for screen readers. */
+@media (max-width: 640px) {
+  .table-stack, .table-stack tbody { display: block; width: 100%; }
+  .table-stack thead {
+    position: absolute; width: 1px; height: 1px;
+    clip-path: inset(50%); overflow: hidden; white-space: nowrap;
+  }
+  .table-stack tr {
+    display: flex; flex-wrap: wrap; align-items: baseline;
+    gap: var(--space-1) var(--space-3);
+    padding: var(--space-3) 0; border-bottom: 1px solid var(--border);
+  }
+  .table-stack tr:last-child { border-bottom: none; }
+  .table-stack td {
+    display: block; width: auto; max-width: 100%; min-width: 0; padding: 0;
+    border-bottom: none; text-align: left;
+    color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere;
+  }
+  .table-stack td:empty { display: none; }
+  .table-stack td.cell-primary { order: -1; flex-basis: 100%; color: var(--text-primary); font-size: var(--text-base); }
+  .table-stack td.cell-block { flex-basis: 100%; max-width: none; color: var(--text-body); font-size: var(--text-base); }
+  .table-stack td.cell-actions { flex-basis: 100%; }
+  /* Evidence reads "LLM review · failed · Score 41%" on one line, the reason under it. */
+  .table-stack.evidence-table td.cell-primary { flex-basis: auto; font-weight: var(--weight-medium); }
+  .table-stack td[data-label]::before { content: attr(data-label) " "; }
+  /* An identifier keeps to one line and is cut with an ellipsis, never
+     broken one character per line. */
+  .table-stack code {
+    display: inline-block; max-width: 100%; overflow: hidden;
+    text-overflow: ellipsis; vertical-align: bottom;
+  }
+  .table-stack.commit-table td.commit-message {
+    max-width: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+}
 
 /* Sentence case, xs/500 (DESIGN.md "Badges"). */
 .badge {
@@ -763,13 +821,19 @@ ${NAV_CSS}
 .issue-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--text-body); }
 .issue-label { background: #2a2a1a; color: #e0d080; text-decoration: none; text-transform: none; }
 .issue-label:hover { color: #f0e4a0; }
-.issues-search { display: inline-flex; margin-left: auto; }
+.issues-search { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; }
+.issues-search-label { color: var(--text-muted); font-size: var(--text-sm); }
+@media (max-width: 640px) {
+  .issues-search { flex-basis: 100%; margin-left: 0; }
+  /* Sizing only: the field's look comes from the global control rule. */
+  .issues-search > input { flex: 1 1 0; width: 0; min-width: 0; }
+}
 .issue-comments { margin-top: 1.5rem; display: flex; flex-direction: column; gap: 0.75rem; }
 .issue-comments h2 { font-size: 1rem; margin: 0; }
 .issue-comment .issues-meta { margin-bottom: 0.5rem; }
 
 /* Syntax highlighting (server-side lexer) */
-.tok-comment { color: #6a737d; font-style: italic; }
+.tok-comment { color: var(--text-muted); font-style: italic; }
 .tok-string { color: #9ecbff; }
 .tok-number { color: #f8c555; }
 .tok-keyword { color: #f97583; }
@@ -891,13 +955,15 @@ ul.settings-help { padding-left: 1.25rem; }
 .settings-inline-form { display: flex; align-items: center; gap: 0.75rem 1.25rem; flex-wrap: wrap; margin-top: 1rem; }
 .settings-inline-form .checkbox-label { min-height: var(--control-h); }
 .settings-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
-input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--accent-text); flex-shrink: 0; cursor: pointer; }
 
 /* Danger zone (project + account deletion) */
 .danger-zone { border-color: var(--danger-border); }
 .danger-zone h2, .danger-zone h3 { color: var(--error-text); }
 .danger-zone p { color: var(--text-body); }
 .danger-zone form { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.75rem; }
+/* The confirm field's label sits over it, so the delete button lines up with the field. */
+.danger-zone form:has(.danger-confirm) { align-items: flex-end; }
+.danger-confirm { display: flex; flex-direction: column; gap: var(--space-1); color: var(--text-body); font-size: var(--text-sm); }
 .danger-zone input[type="text"] { min-width: 220px; }
 
 /* Sync status (repo page banner + sync page) */
@@ -1014,6 +1080,8 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
   padding: 0.5rem; border-radius: 4px; font-family: inherit;
 }
 .comment-form button { align-self: flex-start; }
+/* A visible label over a single field (DESIGN.md › Form controls). */
+.field-label { display: block; color: var(--text-body); font-size: var(--text-sm); }
 
 /* Change page on a phone (SI-24): every row wraps rather than widening the page. */
 .change-meta { overflow-wrap: anywhere; }
@@ -1091,10 +1159,13 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .readme-card h2 { margin-bottom: 1rem; }
 
 .readme-content { font-family: var(--font-prose); font-size: 0.9rem; line-height: 1.7; color: var(--text-body); }
-.readme-content h1 { font-size: 1.3rem; color: var(--text-primary); margin: 1.25rem 0 0.5rem; border-bottom: 1px solid var(--divider); padding-bottom: 0.3rem; }
-.readme-content h2 { font-size: 1.1rem; color: #e0e0e0; margin: 1.1rem 0 0.4rem; border-bottom: 1px solid var(--bg-raised); padding-bottom: 0.25rem; }
-.readme-content h3 { font-size: 0.95rem; color: #d0d0d0; margin: 0.9rem 0 0.3rem; }
-.readme-content h4, .readme-content h5, .readme-content h6 { color: #bbb; margin: 0.75rem 0 0.25rem; }
+/* README headings render two levels down (# is an <h3>) because the card's
+   "README" is the <h2> they sit under and the page's <h1> is the project
+   (SI-25). Each keeps the look its Markdown level had. */
+.readme-content h3 { font-size: var(--text-lg); color: var(--text-primary); margin: var(--space-5) 0 var(--space-2); border-bottom: 1px solid var(--divider); padding-bottom: var(--space-1); }
+.readme-content h4 { font-size: var(--text-md); color: var(--text-primary); margin: var(--space-4) 0 var(--space-2); border-bottom: 1px solid var(--bg-raised); padding-bottom: var(--space-1); }
+.readme-content h5 { font-size: var(--text-base); color: var(--text-body); margin: var(--space-4) 0 var(--space-1); }
+.readme-content h6 { font-size: var(--text-base); color: var(--text-body); margin: var(--space-3) 0 var(--space-1); }
 .readme-content p { margin: 0.5rem 0; }
 .readme-content a { color: var(--accent-text); }
 .readme-content a:hover { text-decoration: underline; }
@@ -1104,7 +1175,7 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .readme-content blockquote { border-left: 3px solid var(--border-strong); margin: 0.75rem 0; padding: 0.25rem 0 0.25rem 1rem; color: var(--text-muted); }
 .readme-content ul, .readme-content ol { padding-left: 1.5rem; margin: 0.5rem 0; }
 .readme-content li { margin: 0.2rem 0; }
-.readme-content table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin: 0.75rem 0; }
+.readme-content table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: var(--text-sm); margin: var(--space-3) 0; }
 .readme-content th { background: var(--bg-raised); color: var(--text-body); font-weight: 600; text-align: left; padding: 0.4rem 0.6rem; border: 1px solid #2a2a2a; }
 .readme-content td { padding: 0.35rem 0.6rem; border: 1px solid var(--border); color: #bbb; }
 .readme-content tr:nth-child(even) td { background: var(--bg-panel); }
@@ -1128,7 +1199,7 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
   display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 0.25rem 1rem; padding-left: 1.4rem;
 }
-.webhook-events .checkbox-label { font-size: 0.82rem; }
+.webhook-events .checkbox-label { font-size: var(--text-sm); }
 
 .token-reveal-row { display: flex; gap: 0.5rem; align-items: stretch; flex-wrap: wrap; }
 .token-reveal-row .settings-token { flex: 1; min-width: 240px; }
@@ -1177,6 +1248,12 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .project-crumb {
   display: flex; align-items: baseline; gap: 0.4rem;
   font-size: 1.25rem; overflow-wrap: anywhere;
+}
+/* The crumb is the page's <h1> on section pages (SI-25) and a <p> on pages
+   with a title of their own; both read as the crumb, not as a heading. */
+.project-crumb-title {
+  display: flex; align-items: baseline; gap: var(--space-2); flex-wrap: wrap;
+  font-size: var(--text-lg); font-weight: 400; line-height: var(--leading-tight);
 }
 .project-crumb-namespace { color: var(--text-muted); }
 .project-crumb-sep { color: var(--text-faint); }
@@ -1400,7 +1477,9 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
   .changes-filters { flex-direction: column; align-items: stretch; }
   .changes-author .menu-summary { width: 100%; justify-content: space-between; min-height: var(--control-h-touch); }
   .changes-search { width: 100%; }
-  .changes-search input { flex: 1; width: auto; min-width: 0; }
+  /* A zero basis: a field's intrinsic width (about 20 characters) would
+     otherwise set the form's minimum and push the page sideways at 320px. */
+  .changes-search input { flex: 1 1 0; width: 0; min-width: 0; }
   .changes-search .btn { min-height: var(--control-h-touch); }
   .changes-filtered { margin-top: 0; }
   .change-row { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); padding: var(--space-3); }
