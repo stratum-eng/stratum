@@ -1,24 +1,32 @@
 /**
- * The fork-point search behind a change diff, over any source of history.
- *
- * Copied from `git-ops.ts` (`findForkPoint` and the helpers around it), with
- * one difference: the history is read through callbacks instead of from a
- * clone's object store, so the native diff (`native-diff.ts`) runs the same
- * search on commits read through the Artifacts binding. `tests/native-diff.test.ts`
- * holds the two paths to the same answers.
- *
- * TODO(follow-up): have `git-ops.ts` call {@link searchForkPoint} and delete its
- * copy. It was not done here only because this change was shipped through
- * whole-file commits, and `git-ops.ts` is 230 KB.
+ * The fork-point search behind a change diff, over any source of history: a
+ * clone's object store (`getDiffBetweenRepos` in `git-ops.ts`) or commits read
+ * through the Artifacts binding (`native-diff.ts`). Both run this one search,
+ * so they find the same fork point.
  */
 import { AppError } from "../utils/errors";
 import { type Result, err, ok } from "../utils/result";
-import { type ChangeCommit, type DeepenFetch, type ForkPoint, newestFirst } from "./git-ops";
+import type { ChangeCommit, DeepenFetch, ForkPoint } from "./git-ops";
 
-/** History each side starts with; equal to `DIFF_START_DEPTH` in `git-ops.ts`. */
+/**
+ * History each side of a change diff is cloned with. The usual change is a few
+ * commits on top of a project tip that is current or a few commits old, and
+ * this finds where it forked without a second fetch. Measured on an 830-file
+ * repository with the workspace three commits behind, the whole diff peaked at
+ * 49 to 79 MB over seven runs, against 61 to 63 MB with tip-only clones.
+ * Starting the project at its tip and fetching the rest when needed was worse:
+ * 86 MB in the one run measured.
+ */
 export const DIFF_START_DEPTH = 16;
 
-/** The most history either side is given; equal to `DIFF_MAX_HISTORY_DEPTH` in `git-ops.ts`. */
+/**
+ * The most history either side of a change diff is given while looking for the
+ * commit the workspace forked from. This runs in a Worker holding two clones:
+ * measured on an 830-file repository, a clone with no checked-out files keeps
+ * 6 MB at depth 1, 18 MB at depth 50 and 28 MB at depth 100. A merge needs the
+ * same commit inside `DEFAULT_SHALLOW_DEPTH` (`git-ops.ts`), so a workspace further
+ * behind than this could not be merged as it stands either.
+ */
 export const DIFF_MAX_HISTORY_DEPTH = 64;
 
 /** The commits of one side that are present locally, nearest the tip first. */
@@ -32,6 +40,44 @@ export interface KnownHistory {
 }
 
 /**
+ * Order commits so that each comes before every commit it descends from.
+ *
+ * {@link readKnownHistory} lists commits by distance from the tip, and through
+ * a merge commit that can put a commit ahead of one built on top of it: the
+ * short side of the merge is reached first. A reader takes the last entry for
+ * the change's first commit, so the order has to follow ancestry.
+ *
+ * Among commits neither of which descends from the other, the given order is
+ * kept, so the result is the same on every read.
+ */
+export function newestFirst(
+  commits: ChangeCommit[],
+  parents: ReadonlyMap<string, string[]>,
+): ChangeCommit[] {
+  const listed = new Set(commits.map((commit) => commit.oid));
+  const waitingOn = new Map<string, number>(commits.map((commit) => [commit.oid, 0]));
+  for (const commit of commits) {
+    for (const parent of parents.get(commit.oid) ?? []) {
+      if (listed.has(parent)) waitingOn.set(parent, (waitingOn.get(parent) ?? 0) + 1);
+    }
+  }
+  const ordered: ChangeCommit[] = [];
+  const remaining = [...commits];
+  while (remaining.length > 0) {
+    const index = remaining.findIndex((commit) => waitingOn.get(commit.oid) === 0);
+    // Commits cannot form a cycle, so one is always ready; the fallback keeps
+    // a malformed history from looping forever.
+    const [commit] = remaining.splice(index === -1 ? 0 : index, 1);
+    if (commit === undefined) break;
+    ordered.push(commit);
+    for (const parent of parents.get(commit.oid) ?? []) {
+      if (listed.has(parent)) waitingOn.set(parent, (waitingOn.get(parent) ?? 1) - 1);
+    }
+  }
+  return ordered;
+}
+
+/**
  * The commit a workspace forked from, out of what both sides hold locally:
  * a commit on both sides that no other such commit descends from. With more
  * than one (the project was merged into the workspace along the way), the one
@@ -39,7 +85,7 @@ export interface KnownHistory {
  *
  * Within shallow history this can name an older commit than the true fork
  * point when a merge commit in the workspace reaches an old project commit by a
- * shorter path than a newer one. {@link findForkPoint} fetches more history
+ * shorter path than a newer one. {@link searchForkPoint} fetches more history
  * before accepting such an answer; see {@link forkPointIsSettled}.
  */
 function pickForkPoint(workspace: KnownHistory, base: KnownHistory): string | null {
@@ -99,7 +145,7 @@ function forkPointIsSettled(workspace: KnownHistory, baseTip: string, oid: strin
 /**
  * Find the commit a workspace forked from, reading more history on whichever
  * side still has some until the two meet or {@link maxDepth} is reached. The
- * same search as `findForkPoint` in `git-ops.ts`.
+ * search behind `findForkPoint` in `git-ops.ts` and the native diff.
  */
 export async function searchForkPoint(args: {
   readHistory: { workspace: () => Promise<KnownHistory>; base: () => Promise<KnownHistory> };
@@ -163,7 +209,7 @@ export async function searchForkPoint(args: {
 
 /**
  * How far behind the project a workspace is, and the commits it adds (newest
- * first). As `buildDiffBetweenRepos` in `git-ops.ts` works them out.
+ * first), from both sides' history and the fork point found in it.
  */
 export function summarizeFork(
   workspaceHistory: KnownHistory,
