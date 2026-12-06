@@ -468,6 +468,13 @@ export interface LlmEvaluatorConfig {
    * 24,000 is the suggested value. Clamped by `reviewContextChars`.
    */
   contextChars?: number;
+  /**
+   * `true` makes the AI review advisory (SI-33): it still runs, posts its
+   * findings and records its cost, but its verdict never fails the change.
+   * The run's reason says whether it would have failed, so a soak can count
+   * how often a blocking review would have held a change. Off by default.
+   */
+  advisory?: boolean;
 }
 
 export const LLM_REASONING_EFFORTS = ["none", "low", "medium", "high"] as const;

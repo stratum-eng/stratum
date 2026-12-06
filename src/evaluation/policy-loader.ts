@@ -791,6 +791,7 @@ const LLM_CONFIG_KEYS = new Set([
   "maxDiffChars",
   "maxReviewChars",
   "contextChars",
+  "advisory",
   "ignore",
   "timeoutMs",
   "maxOutputTokens",
@@ -924,6 +925,17 @@ export function sanitizeLlmConfig(
     logger.warn("Ignoring policy field that is not a finite number", {
       field: "llm.maxReviewChars",
       submitted: forLog(source.maxReviewChars),
+    });
+  }
+
+  if (typeof source.advisory === "boolean") {
+    if (source.advisory) config.advisory = true;
+  } else if (source.advisory !== undefined) {
+    // Ignored rather than rejected: the safe reading of a malformed switch
+    // is the default, a review that can block.
+    logger.warn("Ignoring policy field that is not a boolean", {
+      field: "llm.advisory",
+      submitted: forLog(source.advisory),
     });
   }
 

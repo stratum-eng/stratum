@@ -418,6 +418,19 @@ export interface EvaluationRun {
   result: EvalResult;
 }
 
+/** Reason prefixes an advisory review's verdict carries, for counting a soak. */
+export const ADVISORY_WOULD_FAIL = "Advisory, would have failed:";
+export const ADVISORY_WOULD_PASS = "Advisory, would have passed:";
+
+/** An AI review's result as an advisory one: passed, with what it decided kept in the reason. */
+export function advisoryResult(result: EvalResult): EvalResult {
+  return {
+    ...result,
+    passed: true,
+    reason: `${result.passed ? ADVISORY_WOULD_PASS : ADVISORY_WOULD_FAIL} ${result.reason}`,
+  };
+}
+
 /**
  * Run every evaluator over a diff and aggregate the verdict, applying the
  * blocking secret-scan override (a failed secret scan fails the aggregate and
@@ -499,6 +512,16 @@ export async function runEvaluation(
   if (policy.review?.inlineComments === false) {
     for (const run of evalRuns) {
       if (run.evaluatorType === "llm") run.result = { ...run.result, inlineReview: false };
+    }
+  }
+
+  // An advisory review (SI-33) never fails the change, whatever it found or
+  // however it failed; its findings and cost still land, and its reason says
+  // what a blocking review would have decided.
+  const llmEntry = policy.evaluators.find((entry) => entry.type === "llm");
+  if (llmEntry?.type === "llm" && llmEntry.advisory === true) {
+    for (const run of evalRuns) {
+      if (run.evaluatorType === "llm") run.result = advisoryResult(run.result);
     }
   }
 
