@@ -52,12 +52,23 @@ export const EXCEPTION_MARKER = "design-exception:";
 
 const COMMENT_LINE = /^\s*(\/\/|\/\*|\*|\{\/\*)/;
 
+/** The line without its trailing comments, which aren't shipped: `/* was #f87171 *\/`. */
+function withoutComments(text: string): string {
+  return text
+    .replace(/\{\/\*.*?\*\/\}/g, "")
+    .replace(/\/\*.*?(\*\/|$)/g, "")
+    .replace(/(^|\s)\/\/.*$/, "$1");
+}
+
 export const RULES: readonly Rule[] = [
   {
     id: "A1",
     blocking: true,
     what: "raw color: use a color token",
-    pattern: /:\s*#[0-9a-f]{3,8}(?![\w-])|#\d*[a-f][0-9a-f]*(?![\w-])|\b(rgba?|hsla?)\(/i,
+    // A hex color in a color-bearing CSS property or SVG paint attribute. A bare "#495"
+    // in prose is an issue number, and "#add" in an href or url(#fade) is an anchor.
+    pattern:
+      /\b(color|background(-color)?|border(-[a-z]+)*|outline(-color)?|fill|stroke|stop-color|(box|text)-shadow|caret-color|accent-color|column-rule(-color)?|text-decoration(-color)?)\s*:[^;}]*?(^|[\s:,])#[0-9a-f]{3,8}(?![\w-])|\b(fill|stroke|stop-color|color)=["']#[0-9a-f]{3,8}["']|\b(rgba?|hsla?)\(/i,
     unless: /^\s*--[a-z0-9-]+\s*:/,
   },
   {
@@ -169,8 +180,9 @@ export function checkAddedLines(lines: readonly AddedLine[]): Finding[] {
       if (COMMENT_LINE.test(added.text)) continue;
       if (rule.skipFiles?.test(added.file)) continue;
       if (EXCEPTABLE.has(rule.id) && added.text.includes(EXCEPTION_MARKER)) continue;
-      if (!rule.pattern.test(added.text)) continue;
-      if (rule.unless?.test(added.text)) continue;
+      const code = withoutComments(added.text);
+      if (!rule.pattern.test(code)) continue;
+      if (rule.unless?.test(code)) continue;
       findings.push({
         id: rule.id,
         blocking: rule.blocking,

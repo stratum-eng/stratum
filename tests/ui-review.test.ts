@@ -22,6 +22,12 @@ describe("checkAddedLines", () => {
     expect(ids("  --danger: #f87171;")).toEqual([]);
     expect(ids("<p>Fixed in PR #495 and issue #423</p>")).toEqual([]);
     expect(ids('<a href="#main">Skip to content</a>')).toEqual([]);
+    expect(ids('<a href="#add">Add a key</a>')).toEqual([]);
+    expect(ids(".x { mask: url(#fade); }")).toEqual([]);
+    expect(ids(".x { border: 1px solid #333; }")).toEqual(["A1"]);
+    expect(ids(".x { box-shadow: 0 1px 2px #00000033; }")).toEqual(["A1"]);
+    expect(ids("<p>Note: see PR #495</p>")).toEqual([]);
+    expect(ids('<path fill="#f87171" />')).toEqual(["A1"]);
   });
 
   it("flags font sizes and spacing off the scale", () => {
@@ -72,6 +78,12 @@ describe("checkAddedLines", () => {
     expect(ids("<p>Saved it!</p>")).toEqual(["A14"]);
     expect(ids("<p>Simply connect a repo.</p>")).toEqual(["A16"]);
     expect(ids("<span>Stratum Review</span>")).toEqual([]);
+  });
+
+  it("ignores trailing comments on a compliant line", () => {
+    expect(ids(".x { color: var(--danger); } /* was #f87171 */")).toEqual([]);
+    expect(ids("const pad = 4; // was padding: 6px")).toEqual([]);
+    expect(ids('<a href="https://example.com">Docs</a>')).toEqual([]);
   });
 
   it("ignores comment lines", () => {

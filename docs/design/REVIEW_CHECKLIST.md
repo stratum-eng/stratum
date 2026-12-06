@@ -31,7 +31,7 @@ and prints one line per hit. It exits 1 when a blocking check fires.
 
 | Check | Kind | What it catches | DESIGN.md |
 | --- | --- | --- | --- |
-| A1 | blocking | Raw color (`#hex` in CSS, `rgb()`, `hsl()`) outside a token definition | Colors |
+| A1 | blocking | Raw color (`#hex` in a color property or SVG paint attribute, `rgb()`, `hsl()`) outside a token definition; trailing comments are ignored | Colors |
 | A2 | blocking | `font-size` with a literal value | Typography |
 | A3 | blocking | `margin`, `padding` or `gap` with a literal length | Layout |
 | A4 | blocking | Inline `style=` | Components |
