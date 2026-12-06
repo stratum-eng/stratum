@@ -501,7 +501,9 @@ describe("native change diff matches the clone path", () => {
     // Only the changed directories were read: the root, `packages`, and the 30
     // package directories on each side (one of them emptied), never `src` or `docs`.
     expect(calls.readTree).toBeLessThanOrEqual(2 + 2 + 30 + 30);
-  });
+    // Builds the same 360-file diff twice (native and cloned). Under coverage on
+    // CI that takes over vitest's 5 s default, so it gets more headroom.
+  }, 30_000);
 
   it("reads only the directories on changed paths", async () => {
     const { native, calls } = await bothWays({
