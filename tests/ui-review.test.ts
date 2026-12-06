@@ -31,6 +31,7 @@ describe("checkAddedLines", () => {
     expect(ids(".x { background: linear-gradient(#f00, 50%, transparent); }")).toEqual(["A1"]);
     expect(ids(".x { background: url(#fade); }")).toEqual([]);
     expect(ids('<path fill="#f87171" />')).toEqual(["A1"]);
+    expect(ids(".x { background-image: linear-gradient(#f00, #000); }")).toEqual(["A1"]);
   });
 
   it("flags font sizes and spacing off the scale", () => {
@@ -38,6 +39,9 @@ describe("checkAddedLines", () => {
     expect(ids(".x { font-size: var(--text-sm); }")).toEqual([]);
     expect(ids(".x { padding: 0.35rem; }")).toEqual(["A3"]);
     expect(ids(".x { gap: 6px; }")).toEqual(["A3"]);
+    expect(ids(".x { margin-top: -2px; }")).toEqual(["A3"]);
+    expect(ids(".x { margin: 0 -0.5rem; }")).toEqual(["A3"]);
+    expect(ids(".x { padding: var(--space-2) var(--space-3); }")).toEqual([]);
     expect(ids(".x { padding: var(--space-2) var(--space-3); margin: 0; }")).toEqual([]);
   });
 

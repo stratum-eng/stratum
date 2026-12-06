@@ -45,7 +45,7 @@ if (uiFiles.length === 0) {
   process.exit(0);
 }
 
-const added = parseUnifiedDiff(git("diff", "-U0", "--no-color", range, "--", ...UI_PATHSPECS));
+const added = parseUnifiedDiff(git("diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", range, "--", ...UI_PATHSPECS));
 const newFiles = git("diff", "--name-only", "--diff-filter=A", range).split("\n").filter(Boolean);
 let sweepSource: string | null = null;
 try {
