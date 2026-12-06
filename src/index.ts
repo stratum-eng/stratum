@@ -10,6 +10,7 @@ import { analyticsMiddleware } from "./middleware/analytics";
 import { authMiddleware } from "./middleware/auth";
 import { configGuardMiddleware } from "./middleware/config-guard";
 import { csrfMiddleware } from "./middleware/csrf";
+import { htmlErrorPagesMiddleware } from "./middleware/html-errors";
 import { orgIpAllowlistMiddleware } from "./middleware/org-ip-allowlist";
 import { orgSecondFactorMiddleware } from "./middleware/org-second-factor";
 import { rateLimitMiddleware } from "./middleware/rate-limit";
@@ -124,6 +125,10 @@ app.use("*", webAnalyticsMiddleware);
 app.use("*", sourceOfferMiddleware);
 app.use("*", configGuardMiddleware);
 app.use("*", analyticsMiddleware);
+// A page navigation that ends on a JSON error gets the branded error page
+// instead (SI-23). Ahead of auth so the refusals of every middleware below it
+// are covered; behind analytics, which records the status either way.
+app.use("*", htmlErrorPagesMiddleware);
 app.use("*", authMiddleware);
 app.use("*", csrfMiddleware);
 // After auth: scopes each org's "require a second factor" policy to that org's
