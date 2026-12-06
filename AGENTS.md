@@ -58,9 +58,16 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    every review bot to finish on the head commit, then read what they found** (Stratum issue #70).
    Green required checks are not enough: the bots are not required checks, and a finding that
    lands after the merge needs a follow-up pull request. Confirm all three:
-   - **PR-Agent** has no run queued or in progress for the pull request's branch:
-     `gh api "repos/stratum-eng/stratum/actions/workflows/pr-agent.yml/runs?branch=<branch>"`
-     shows none with `status` `queued` or `in_progress`.
+   - **PR-Agent** is not running and has reviewed this pull request. No run is waiting:
+     `gh api "repos/stratum-eng/stratum/actions/workflows/pr-agent.yml/runs?status=queued"`
+     and the same with `status=in_progress` both list no runs (read `workflow_runs`; the
+     `total_count` beside it can be stale). Leave the branch filter off: a
+     `/review` comment runs on the default branch, not the pull request's. Then its
+     "PR Reviewer Guide" comment must be on the pull request. A run that finished green may have
+     posted nothing (it hit the daily cap or its 20-minute timeout), and no review is not a clean
+     review: say so on the pull request before merging. PR-Agent does not re-review on push, so
+     if its review names an older commit and later commits changed code, comment `/review -i`
+     and wait for that run too.
    - **Stratum's evaluation** has reported on the current head: the `stratum/evaluation` status
      on the head SHA is set, not pending.
    - **CodeRabbit** has finished its review of the head commit, or said it is rate-limited or
