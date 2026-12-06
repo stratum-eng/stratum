@@ -3,69 +3,214 @@ import { NAV_CSS } from "./nav-css";
 export const CSS = `
 
 /* ============================================================================
-   Design tokens
-   The single source of truth for color. Four text steps, darkest to brightest:
-   faint (decorative only — never for information), muted, body, primary.
-   Every informational step clears WCAG AA (4.5:1) on every surface token;
-   --text-faint deliberately does not, so it must only style ornaments
-   (separators, chrome) whose meaning is carried elsewhere.
+   Design tokens and global control rules: docs/design/tokens.css, verbatim
+   (tests/design-tokens.test.ts holds the two in step). Source of truth is
+   docs/design/stratum.tokens.json; the rules are docs/design/DESIGN.md.
    The standalone auth pages reference these same custom properties, so renames
-   here must be mirrored in src/routes/{login,signup,email-auth}.tsx.
+   here must be mirrored in src/routes/{login,signup,email-auth}.tsx (the
+   deprecated aliases at the end of :root exist for them).
    ========================================================================== */
 :root {
-  /* Surfaces */
-  --bg-page: #0a0a0a;
-  --bg-panel: #0d0d0d;   /* nav bar, inset code panes */
-  --bg-card: #111111;
-  --bg-raised: #1a1a1a;  /* badges, inline code, hover fills */
+  /* The UI is dark-only today. This line makes every native control
+     (select, date input, scrollbar, checkbox) render in its dark form,
+     which is what fixes the white branch <select> on iOS. Remove only when
+     a light theme ships and sets \`light dark\`. */
+  color-scheme: dark;
 
-  /* Borders */
-  --border: #1e1e1e;
-  --divider: #222222;
-  --border-strong: #333333;
-  --border-hover: #444444;
+  /* ---- Surfaces: elevation is expressed by surface step, not shadow ---- */
+  --bg-page: #0a0a0a;     /* level 0: page */
+  --bg-panel: #0d0d0d;    /* level 0.5: nav bar, inset code panes */
+  --bg-card: #111111;     /* level 1: cards */
+  --bg-raised: #1a1a1a;   /* level 2: controls, badges, inline code, hover fill */
+  --bg-overlay: #1f1f1f;  /* level 3: menus, popovers, the only shadowed surface */
+  --bg-hover: #222222;    /* hover fill on level-2 controls */
 
-  /* Text */
-  --text-primary: #f0f0f0;
-  --text-body: #cccccc;
-  --text-muted: #9aa4ad;  /* 7.3:1 on --bg-card */
-  --text-faint: #6e7681;  /* decorative only */
+  /* ---- Borders ----
+     Decorative structure (cards, dividers) may be low contrast.
+     Anything that identifies a control's boundary or state must reach 3:1
+     (WCAG 2.2 SC 1.4.11), so controls use --border-control. */
+  --border: #1e1e1e;          /* card edges, row dividers (decorative) */
+  --divider: #222222;         /* section rules (decorative) */
+  --border-strong: #333333;   /* emphasized decorative edge */
+  --border-control: #636a73;  /* inputs, selects, secondary buttons: 3.6:1 on page, 3.2:1 on raised */
+  --border-hover: #7d858f;    /* control border on hover */
 
-  /* Accent (blue) — "-text" variants are foregrounds, the rest are surfaces */
-  --accent: #1a3a6e;
-  --accent-hover: #1f4a8e;
-  --accent-border: #2a5aae;
-  --accent-text: #7ca9f7;
+  /* ---- Text: four steps; faint is ornament only ---- */
+  --text-primary: #f0f0f0;  /* headings, values */
+  --text-body: #cccccc;     /* running text */
+  --text-muted: #9aa4ad;    /* labels, meta (7.4:1 on card) */
+  --text-faint: #6e7681;    /* separators, decoration only; never information */
+  --text-on-accent: #0a0a0a;
+
+  /* ---- Accent (blue) ---- */
+  --accent-solid: #7ca9f7;        /* primary button fill: dark text on it is 8.4:1 */
+  --accent-solid-hover: #a8c8f8;
+  --accent-text: #7ca9f7;         /* links, active tab, focus ring */
   --accent-text-hover: #a8c8f8;
+  --accent-surface: #16233d;      /* info badge fill; accent-text on it is 6.6:1 */
+  --accent-border: #2a5aae;
+  --focus-ring: #7ca9f7;          /* 8.4:1 on page; outline 2px, offset 2px */
 
-  /* Status foregrounds */
-  --success-text: #4ade80;
-  --error-text: #f87171;
-  --error-text-soft: #fca5a5;
-  --warning-text: #f7c97c;
-  --merged-text: #c084fc;
+  /* ---- Status: each state has a fg, a surface and a border ---- */
+  --success-text: #4ade80;   --success-surface: #1a3d2b;  --success-border: rgba(74, 222, 128, 0.3);
+  --warning-text: #f7c97c;   --warning-surface: #3e3a1a;  --warning-border: rgba(247, 201, 124, 0.3);
+  --danger-text: #f87171;    --danger-surface: #3d1a1a;   --danger-border: #6e2a2a;
+  --danger-text-soft: #fca5a5;
+  --merged-text: #c084fc;    --merged-surface: #2d1a5e;
+  --info-text: var(--accent-text); --info-surface: var(--accent-surface);
+  /* Diff */
+  --diff-add-bg: rgba(74, 222, 128, 0.12); --diff-add-text: #b9f0cd;
+  --diff-del-bg: rgba(248, 113, 113, 0.12); --diff-del-text: #f5c2c2;
+  --diff-gutter-text: #8a8f98;
 
-  /* Status fills */
-  --success-bg: rgba(74, 222, 128, 0.1);
-  --success-border: rgba(74, 222, 128, 0.3);
-  --error-bg: rgba(248, 113, 113, 0.1);
-  --error-border: rgba(248, 113, 113, 0.3);
-  --danger-surface: #3d1a1a;
-  --danger-border: #6e2a2a;
-  --success-surface: #1a3d2b;
-  --warning-surface: #3e3a1a;
-  --merged-surface: #2d1a5e;
-
-  /* UI is mono throughout; long-form prose (READMEs) reads better in a text face. */
-  --font-mono: 'JetBrains Mono', monospace;
+  /* ---- Type ----
+     Two families. Mono is the UI voice; prose is for long-form user content
+     (READMEs, issue and change descriptions, comments). */
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --font-prose: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 
-  /* Aliases the auth pages already reference */
+  /* Seven sizes. Nothing else. (Body is 14px; rem = 16px.) */
+  --text-xs: 0.75rem;     /* 12px  badges, footnotes */
+  --text-sm: 0.8125rem;   /* 13px  meta, table headers, secondary labels */
+  --text-base: 0.875rem;  /* 14px  body, buttons, tabs, controls */
+  --text-md: 1rem;        /* 16px  card titles, h3; inputs on phones */
+  --text-lg: 1.25rem;     /* 20px  page/crumb title, h2 */
+  --text-xl: 1.5rem;      /* 24px  h1 on detail pages */
+  --text-display: 2.5rem; /* 40px  error code, marketing hero only */
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-bold: 700;
+
+  --leading-tight: 1.25;  /* headings */
+  --leading-normal: 1.6;  /* UI text */
+  --leading-prose: 1.7;   /* long-form prose */
+
+  /* ---- Space: 4px grid ---- */
+  --space-0: 0;
+  --space-px: 1px;
+  --space-0-5: 0.125rem; /* 2px  badge vertical padding only */
+  --space-1: 0.25rem;    /* 4px */
+  --space-2: 0.5rem;     /* 8px */
+  --space-3: 0.75rem;    /* 12px */
+  --space-4: 1rem;       /* 16px */
+  --space-5: 1.25rem;    /* 20px  card padding */
+  --space-6: 1.5rem;     /* 24px  section gap */
+  --space-8: 2rem;       /* 32px  page padding (desktop) */
+  --space-12: 3rem;      /* 48px */
+  --space-16: 4rem;      /* 64px */
+
+  /* ---- Size ---- */
+  --control-h: 2.25rem;       /* 36px: buttons, inputs, selects (desktop) */
+  --control-h-sm: 1.75rem;    /* 28px: dense table actions; never below 24px (WCAG 2.5.8) */
+  --control-h-touch: 2.75rem; /* 44px: every control at <=640px */
+  --content-max: 1100px;
+  --prose-max: 72ch;
+
+  /* ---- Shape ---- */
+  --radius-sm: 4px;    /* controls, badges, inline code */
+  --radius-md: 6px;    /* cards, panels, menus */
+  --radius-full: 999px;/* avatars, dot indicators only */
+
+  /* ---- Elevation: one shadow, overlays only ---- */
+  --shadow-overlay: 0 8px 24px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--border-strong);
+
+  /* ---- Motion ---- */
+  --duration-fast: 120ms;  /* hover, color */
+  --duration-base: 180ms;  /* open/close of menus and details */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+
+  /* ---- Breakpoints (reference values; CSS can't use vars in @media) ----
+     phone  <= 640px   tablet <= 960px   desktop > 960px */
+
+  /* ---- Deprecated aliases: kept so the auth pages keep working.
+     Do not use in new code; delete once src/routes/{login,signup,email-auth}
+     reference the names above. ---- */
+  --accent: var(--accent-surface);
+  --accent-hover: #1f4a8e;
+  --error-text: var(--danger-text);
+  --error-text-soft: var(--danger-text-soft);
+  --error-bg: rgba(248, 113, 113, 0.1);
+  --error-border: rgba(248, 113, 113, 0.3);
+  --success-bg: rgba(74, 222, 128, 0.1);
   --bg-primary: var(--bg-page);
   --bg-secondary: var(--bg-card);
   --bg-tertiary: var(--bg-raised);
   --text-secondary: var(--text-muted);
   --text-tertiary: var(--text-muted);
+}
+
+/* ---- Global rules every page gets for free ---- */
+
+/* One focus style for everything focusable (WCAG 2.2 SC 2.4.7, 2.4.11). */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Headings never leave a one-word last line; paragraphs avoid orphans. */
+h1, h2, h3, h4 { text-wrap: balance; }
+p, li, dd { text-wrap: pretty; }
+
+/* Every text field, select and textarea is styled here, not per form.
+   Wrapped in :where() so the rule has no specificity: a component that needs
+   a different control (a visually hidden toggle, a search box's width) wins
+   with a single class, and a page never has to fight these to restyle one. */
+:where(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="submit"], [type="button"], [type="reset"], [type="file"], [type="range"], [type="color"], [type="image"])),
+:where(select),
+:where(textarea) {
+  font: inherit;
+  font-size: var(--text-base);
+  color: var(--text-primary);
+  background-color: var(--bg-page);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  min-height: var(--control-h);
+  padding: 0 var(--space-3);
+}
+:where(textarea) { padding: var(--space-2) var(--space-3); min-height: 6rem; }
+:where(input, select, textarea):hover { border-color: var(--border-hover); }
+:where(input, textarea)::placeholder { color: var(--text-muted); }
+:where(input, select, textarea):disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* A select draws its own chevron (two gradients, no image, CSP-safe). */
+:where(select) {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: var(--space-8);
+  cursor: pointer;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+    linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+  background-position:
+    calc(100% - 15px) 50%,
+    calc(100% - 10px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+:where(input[type="checkbox"], input[type="radio"]) {
+  width: 1.15rem; height: 1.15rem;
+  accent-color: var(--accent-solid);
+}
+
+@media (max-width: 640px) {
+  /* 16px stops iOS Safari zooming the page when a field gets focus. */
+  :where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select, textarea) { font-size: var(--text-md); }
+  :where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select), .btn { min-height: var(--control-h-touch); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* Windows High Contrast / forced colors: keep boundaries visible. */
+@media (forced-colors: active) {
+  .btn, .badge, .card, input, select, textarea { border: 1px solid CanvasText; }
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -74,12 +219,12 @@ body {
   background: var(--bg-page);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
 }
 
 a { color: var(--accent-text); text-decoration: none; }
-a:hover { text-decoration: underline; }
+a:hover { color: var(--accent-text-hover); text-decoration: underline; }
 ${NAV_CSS}
 .main {
   max-width: 1100px;
@@ -141,26 +286,26 @@ ${NAV_CSS}
 /* Identifiers in a cell stay whole; the table scrolls sideways instead. */
 .table code { white-space: nowrap; }
 
+/* Sentence case, xs/500 (DESIGN.md "Badges"). */
 .badge {
   display: inline-block;
   white-space: nowrap;
-  padding: 0.15rem 0.5rem;
-  border-radius: 3px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  padding: var(--space-0-5) var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
   background: var(--bg-raised);
   color: var(--text-muted);
 }
-.badge-open     { background: var(--accent); color: var(--accent-text); }
+.badge-open     { background: var(--info-surface); color: var(--info-text); }
 .badge-approved { background: var(--success-surface); color: var(--success-text); }
 .badge-merged   { background: var(--merged-surface); color: var(--merged-text); }
 .badge-rejected { background: var(--danger-surface); color: var(--error-text); }
 .badge-public   { background: var(--success-surface); color: var(--success-text); margin-left: 0.5rem; font-size: 0.75rem; }
 
 /* Status badges (sync + import cards) */
-.badge-info     { background: var(--accent); color: var(--accent-text); }
+.badge-info     { background: var(--info-surface); color: var(--info-text); }
 .badge-success  { background: var(--success-surface); color: var(--success-text); }
 .badge-warning  { background: var(--warning-surface); color: var(--warning-text); }
 .badge-error    { background: var(--danger-surface); color: var(--error-text); }
@@ -187,22 +332,25 @@ ${NAV_CSS}
 
 .btn {
   display: inline-block;
-  padding: 0.4rem 0.85rem;
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
   background: var(--bg-raised);
-  color: var(--text-body);
+  color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.85rem;
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
   cursor: pointer;
   text-decoration: none;
-  line-height: 1.4;
+  line-height: var(--leading-tight);
+  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }
-.btn:hover { background: #222; color: var(--text-primary); text-decoration: none; }
-.btn-primary { background: var(--accent); border-color: var(--accent-border); color: var(--accent-text); }
-.btn-primary:hover { background: var(--accent-hover); color: var(--accent-text-hover); }
-.btn-danger  { background: var(--danger-surface); border-color: var(--danger-border); color: var(--error-text); }
-.btn-danger:hover  { background: #4d2020; color: var(--error-text-soft); }
+.btn:hover { background: var(--bg-hover); border-color: var(--border-hover); color: var(--text-primary); text-decoration: none; }
+/* The one primary action per region: a solid fill, the most prominent control on the page. */
+.btn-primary { background: var(--accent-solid); border-color: var(--accent-solid); color: var(--text-on-accent); }
+.btn-primary:hover { background: var(--accent-solid-hover); border-color: var(--accent-solid-hover); color: var(--text-on-accent); }
+.btn-danger  { background: var(--danger-surface); border-color: var(--danger-border); color: var(--danger-text); }
+.btn-danger:hover  { background: var(--danger-surface); border-color: var(--danger-text); color: var(--danger-text-soft); }
 
 .empty-state { padding: 2rem 0; color: var(--text-muted); text-align: center; }
 .empty-state-hint { margin-top: 0.4rem; font-size: 0.85rem; color: var(--text-muted); }
@@ -419,8 +567,8 @@ ${NAV_CSS}
   border-top: 1px solid var(--border);
 }
 
-.btn-secondary { background: var(--border); border-color: var(--border-strong); color: var(--text-body); }
-.btn-secondary:hover { background: #2a2a2a; color: var(--text-primary); }
+.btn-secondary { background: var(--bg-raised); border-color: var(--border-control); color: var(--text-primary); }
+.btn-secondary:hover { background: var(--bg-hover); border-color: var(--border-hover); color: var(--text-primary); }
 
 .error-alert {
   margin: 1rem 0;
@@ -532,10 +680,6 @@ ${NAV_CSS}
 /* Webhooks */
 .webhook-form { display: flex; flex-direction: column; gap: 0.75rem; max-width: 480px; }
 .webhook-form > label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--text-body); }
-.webhook-form input {
-  background: var(--bg-card); border: 1px solid var(--border-strong); color: #eee;
-  padding: 0.5rem; border-radius: 4px; font-family: inherit;
-}
 .webhook-help { font-size: 0.8rem; color: var(--text-muted); }
 .webhook-card { margin-top: 1rem; }
 .webhook-card-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
@@ -570,10 +714,6 @@ ${NAV_CSS}
 }
 .secret-form { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: flex-end; }
 .secret-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--text-body); }
-.secret-form input {
-  background: var(--bg-card); border: 1px solid var(--border-strong); color: #eee;
-  padding: 0.5rem; border-radius: 4px; font-family: inherit;
-}
 .btn-link { background: none; border-color: transparent; color: var(--accent-text); }
 
 /* Issues */
@@ -606,17 +746,9 @@ ${NAV_CSS}
 .issue-body-text { white-space: pre-wrap; word-break: break-word; font-family: inherit; margin: 0; }
 .issue-form { display: flex; flex-direction: column; gap: 0.75rem; max-width: 560px; }
 .issue-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--text-body); }
-.issue-form input, .issue-form textarea {
-  background: var(--bg-card); border: 1px solid var(--border-strong); color: #eee;
-  padding: 0.5rem; border-radius: 4px; font-family: inherit;
-}
 .issue-label { background: #2a2a1a; color: #e0d080; text-decoration: none; text-transform: none; }
 .issue-label:hover { color: #f0e4a0; }
 .issues-search { display: inline-flex; margin-left: auto; }
-.issues-search input {
-  background: #111; border: 1px solid #333; color: #eee;
-  padding: 0.25rem 0.5rem; border-radius: 4px; font-family: inherit; font-size: 0.85rem;
-}
 .issue-comments { margin-top: 1.5rem; display: flex; flex-direction: column; gap: 0.75rem; }
 .issue-comments h2 { font-size: 1rem; margin: 0; }
 .issue-comment .issues-meta { margin-bottom: 0.5rem; }
@@ -739,21 +871,6 @@ ul.settings-help { padding-left: 1.25rem; }
 .settings-form label, .settings-agent-form label {
   display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.85rem; color: var(--text-body);
 }
-.settings-form input, .settings-form select,
-.settings-agent-form input, .settings-agent-form select {
-  min-height: 2.5rem; padding: 0.5rem 0.65rem; background: var(--bg-card);
-  border: 1px solid var(--border-strong); border-radius: 4px;
-  color: var(--text-primary); font-family: inherit; font-size: 0.9rem;
-}
-.settings-form select, .settings-agent-form select {
-  appearance: none; -webkit-appearance: none; padding-right: 2rem; cursor: pointer;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%239aa4ad' stroke-width='1.5'/%3E%3C/svg%3E");
-  background-repeat: no-repeat; background-position: right 0.75rem center;
-}
-.settings-form input:focus-visible, .settings-form select:focus-visible,
-.settings-agent-form input:focus-visible, .settings-agent-form select:focus-visible {
-  outline: none; border-color: var(--accent-border); box-shadow: 0 0 0 3px rgba(42, 90, 174, 0.3);
-}
 .settings-form .settings-help { margin: -0.35rem 0 0; }
 .settings-form .btn, .settings-inline-form .btn { align-self: flex-start; min-height: 2.5rem; }
 .settings-inline-form { display: flex; align-items: center; gap: 0.75rem 1.25rem; flex-wrap: wrap; margin-top: 1rem; }
@@ -767,16 +884,8 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .danger-zone h2, .danger-zone h3 { color: var(--error-text); }
 .danger-zone p { color: var(--text-body); }
 .danger-zone form { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.75rem; }
-.danger-zone input[type="text"] {
-  background: var(--bg-page); border: 1px solid var(--border-strong); color: var(--text-primary);
-  padding: 0.4rem 0.6rem; border-radius: 4px; font-family: inherit; font-size: 0.85rem;
-  min-width: 220px; min-height: 2.5rem;
-}
+.danger-zone input[type="text"] { min-width: 220px; }
 .danger-zone .btn { min-height: 2.5rem; }
-.danger-zone input[type="text"]:focus {
-  outline: none; border-color: var(--danger-border);
-  box-shadow: 0 0 0 3px var(--error-bg);
-}
 
 /* Sync status (repo page banner + sync page) */
 .sync-status-header {
@@ -816,10 +925,6 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .error-hint { color: var(--error-text-soft); font-size: 0.8rem; text-decoration: underline dotted; cursor: help; }
 .form-group { margin-bottom: 1rem; }
 .form-group > label { display: block; color: var(--text-body); font-size: 0.85rem; margin-bottom: 0.25rem; }
-.form-group select {
-  background: var(--bg-card); border: 1px solid var(--border-strong); color: #eee;
-  padding: 0.5rem; border-radius: 4px; font-family: inherit; font-size: 0.85rem;
-}
 .form-group select:disabled { color: var(--text-muted); }
 .checkbox-label, .form-group > label.checkbox-label {
   display: flex; align-items: center; gap: 0.5rem; color: var(--text-body); cursor: pointer; margin-bottom: 0;
@@ -829,8 +934,8 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
   margin-top: 0.75rem; padding: 0.6rem 0.75rem; border-radius: 4px;
   background: #1a0a0a; border: 1px solid var(--danger-surface); color: var(--error-text-soft); font-size: 0.85rem;
 }
-.btn-success { background: #1a3d2b; border-color: #2a6e4a; color: #4ade80; }
-.btn-info { background: var(--accent); border-color: var(--accent-border); color: var(--accent-text); }
+.btn-success { background: var(--success-surface); border-color: var(--success-border); color: var(--success-text); }
+.btn-info { background: var(--info-surface); border-color: var(--accent-border); color: var(--info-text); }
 
 /* Conflict resolution */
 .conflict-header {
@@ -1030,16 +1135,7 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .new-project-form .form-field > label:not(.checkbox-label) { display: block; color: var(--text-body); font-size: 0.85rem; margin-bottom: 0.35rem; }
 .new-project-form input[type="text"],
 .new-project-form input[type="url"],
-.new-project-form select {
-  width: 100%; padding: 0.5rem 0.65rem; background: var(--bg-page);
-  border: 1px solid var(--border-strong); border-radius: 4px;
-  color: var(--text-primary); font-family: inherit; font-size: 0.9rem;
-}
-.new-project-form input:focus-visible,
-.new-project-form select:focus-visible {
-  outline: none; border-color: var(--accent-border);
-  box-shadow: 0 0 0 3px rgba(42, 90, 174, 0.3);
-}
+.new-project-form select { width: 100%; }
 
 /* Import-mode fields appear (and blank-only ones hide) with the toggle. */
 .new-project-form .import-only { display: none; }
@@ -1163,6 +1259,6 @@ form textarea[aria-invalid="true"]:not([readonly]) {
   border-color: var(--error-text);
 }
 form input[aria-invalid="true"]:focus-visible, form textarea[aria-invalid="true"]:focus-visible {
-  outline: none; border-color: var(--error-text); box-shadow: 0 0 0 3px var(--error-border);
+  border-color: var(--error-text); outline-color: var(--error-text);
 }
 `;

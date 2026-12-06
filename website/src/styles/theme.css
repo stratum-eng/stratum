@@ -71,7 +71,7 @@
   --border: var(--sl-color-hairline-shade);
   --text-primary: var(--sl-color-white);
   --text-muted: var(--sl-color-gray-3);
-  --accent: var(--sl-color-accent-low);
+  --accent-surface: var(--sl-color-accent-low);
   --accent-text: var(--sl-color-text-accent);
 }
 
