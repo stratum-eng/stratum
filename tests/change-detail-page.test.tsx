@@ -91,7 +91,7 @@ describe("ChangeDetailPage provenance and merge metadata", () => {
         user={null}
       />,
     );
-    expect(html).toContain("<td>Secret scan</td>");
+    expect(html).toContain('<td class="cell-primary">Secret scan</td>');
     expect(html).not.toContain("secret_scan");
     expect(html).toContain("AWS key found in config.ts");
     expect(html).toContain("issue-list");
