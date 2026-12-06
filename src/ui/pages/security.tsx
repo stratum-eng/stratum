@@ -6,6 +6,13 @@ import { Layout } from "../layout";
 import { WEBAUTHN_CLIENT_SCRIPT } from "../webauthn-client";
 import type { SettingsNotice, SettingsUser } from "./settings";
 
+/** One signed-in browser, as the Sessions card lists it. */
+export interface SessionSummary {
+  /** The session this page was loaded with. */
+  current: boolean;
+  expiresAt: string;
+}
+
 /**
  * `/settings/security` — passkeys (the second factor) and recovery codes (#256).
  *
@@ -28,6 +35,8 @@ interface SecurityPageProps {
   freshRecoveryCodes?: string[];
   notice?: SettingsNotice;
   nonce: string;
+  /** Unexpired sessions, newest expiry first; absent when they could not be read. */
+  sessions?: SessionSummary[];
 }
 
 const PAGE_SCRIPT = `(function () {
@@ -106,6 +115,7 @@ export const SecurityPage: FC<SecurityPageProps> = ({
   freshRecoveryCodes,
   notice,
   nonce,
+  sessions,
 }) => (
   <Layout title="Security" user={user} active="settings">
     <div class="page-header">
@@ -255,6 +265,42 @@ export const SecurityPage: FC<SecurityPageProps> = ({
         </form>
       </div>
     )}
+
+    <div class="card" id="sessions">
+      <h2>Sessions</h2>
+      <p class="settings-help">
+        Each sign-in starts a session in that browser. It lasts until it expires or you sign out
+        there.
+      </p>
+      {sessions === undefined ? (
+        <p class="settings-help">
+          Your sessions could not be loaded. Reload the page to try again.
+        </p>
+      ) : sessions.length === 0 ? (
+        <p class="settings-help">No browser is signed in with a session.</p>
+      ) : (
+        <div class="table-scroll">
+          <table class="table">
+            <thead>
+              <tr>
+                <th scope="col">Browser</th>
+                <th scope="col">Expires</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sessions.map((session) => (
+                <tr key={`${session.current}-${session.expiresAt}`}>
+                  <td>{session.current ? "This browser" : "Another browser"}</td>
+                  <td>
+                    <time datetime={session.expiresAt}>{formatDate(session.expiresAt)}</time>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
 
     <script
       nonce={nonce}
