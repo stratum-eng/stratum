@@ -23,7 +23,7 @@ describe("stylesheet parts", () => {
 
   it("uses every module under src/ui/css/, and DESIGN.md's map names each one", () => {
     const dir = new URL("../src/ui/css/", import.meta.url);
-    const modules = readdirSync(dir).filter((name) => name.endsWith(".ts"));
+    const modules = readdirSync(dir, { recursive: true }).filter((name) => name.endsWith(".ts"));
     const assembler = readFileSync(new URL("../src/ui/styles.ts", import.meta.url), "utf8");
     const design = readFileSync(new URL("../docs/design/DESIGN.md", import.meta.url), "utf8");
     for (const name of modules) {
