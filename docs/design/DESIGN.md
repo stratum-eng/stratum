@@ -300,7 +300,7 @@ before it ships.
 
 **Buttons.** Three variants: primary (accent fill, dark text), secondary
 (`bg-raised`, `border-control`), danger (danger surface). Plus a link-style
-`btn-ghost` for tertiary actions. Height `--control-h` (36px), 44px at
+`btn-link` for tertiary actions (`btn-small` shrinks any of them). Height `--control-h` (36px), 44px at
 ≤640px. At most **one primary button per region**. A destructive action is
 never placed next to the primary at equal weight: it goes after a divider,
 in an overflow `<details>` menu, or on the settings page. Actions a viewer
