@@ -315,6 +315,11 @@ branch or the workspace branch) and tags. It lands on the workspace only; open a
 change with `stratum_create_change` to propose merging it, exactly as after
 `stratum_commit`.
 
+A push from a shallow clone (`git clone --depth N`) is accepted. The workspace
+must already have the commit your shallow history starts from, which it does
+when the clone and the workspace come from the same project. If git reports
+missing objects, run `git fetch --unshallow` and push again.
+
 What the credential is, and is not:
 
 - **One workspace, git only.** It works for `git fetch` and `git push`
