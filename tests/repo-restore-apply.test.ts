@@ -284,6 +284,27 @@ describe("a real restore", () => {
   });
 });
 
+describe("releasing the existing repo's RPC objects", () => {
+  it("releases the handle and the token result when the remote can't be read", async () => {
+    const { env, artifacts } = await makeEnv({ existing: true });
+    artifacts.get.mockImplementationOnce(async () => ({
+      name: LIVE_REPO,
+      get remote(): string {
+        return Promise.reject(new Error("stub gone")) as unknown as string;
+      },
+      createToken: vi.fn(async () => ({ plaintext: "tok", [DISPOSE]: tokenDisposed })),
+      [DISPOSE]: repoDisposed,
+    }));
+
+    const result = await applyRepoRestore(env, RUN, PROJECT_ID, { force: true }, logger);
+
+    expect(result.success).toBe(false);
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(repoDisposed).toHaveBeenCalledTimes(1);
+    expect(tokenDisposed).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("which backups it will use", () => {
   it("accepts a good repo in a run marked unhealthy", async () => {
     // makeEnv's run manifest says healthy: false, as one failed repo would make it.

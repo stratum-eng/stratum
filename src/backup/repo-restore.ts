@@ -345,9 +345,16 @@ export async function restoreProjectRepo(
       const tok = await fromPromise(handle.createToken("write"));
       if (!tok.success)
         return err(new AppError("Failed to mint write token", "STORAGE_ERROR", 500));
-      remote = await handle.remote;
-      token = tok.data.plaintext;
-      disposeRpc(tok.data);
+      try {
+        // Awaited because a property of an RPC stub may arrive as a promise.
+        const read = await fromPromise(Promise.resolve(handle.remote));
+        if (!read.success)
+          return err(new AppError(`Failed to read the remote of '${name}'`, "STORAGE_ERROR", 500));
+        remote = read.data;
+        token = tok.data.plaintext;
+      } finally {
+        disposeRpc(tok.data);
+      }
     } finally {
       disposeRpc(handle);
     }
