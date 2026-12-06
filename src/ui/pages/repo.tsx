@@ -189,6 +189,8 @@ export const RepoPage: FC<RepoProps> = ({
             action={`/${project.namespace}/${project.slug}`}
             branchNames={branchNames}
             currentRef={currentRef}
+            defaultBranch={defaultBranch}
+            allBranchesHref={`/${project.namespace}/${project.slug}/branches`}
           />
         )}
       </ProjectHeader>
@@ -331,8 +333,18 @@ export const RepoPage: FC<RepoProps> = ({
               <h2>README</h2>
               {/* renderMarkdown() runs marked then sanitize-html — safe to inject */}
               <div
-                class="readme-content"
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(readme) }}
+                class="markdown-body"
+                dangerouslySetInnerHTML={{
+                  __html: renderMarkdown(readme, {
+                    links: {
+                      repo: `/${project.namespace}/${project.slug}`,
+                      ref: refName,
+                      dir: "",
+                      files: new Set(files),
+                    },
+                    anchors: true,
+                  }),
+                }}
               />
             </div>
           )}
