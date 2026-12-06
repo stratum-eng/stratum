@@ -326,13 +326,24 @@ export interface Price {
  * budgets charge (src/billing/review-budget.ts, Workers AI list prices), so
  * the suite's dollars per review and the change page's agree (SI-38). A model
  * missing there is reported with no dollar figure rather than a guess.
+ *
+ * Plus Anthropic's list prices for the Claude candidates (SI-33), which only
+ * the suite needs: Stratum never pays for Claude itself, and a project's own
+ * key (BYOK) is not metered, so they stay out of the budget table, whose
+ * fallback is pinned to its dearest entry. Anthropic's prices, Dec 6 (Haiku
+ * 5.5's are for prompts up to 100,000 tokens, which every case is).
  */
-export const MODEL_PRICES: Record<string, Price> = Object.fromEntries(
-  Object.entries(DEFAULT_MODEL_PRICES).map(([model, price]) => [
-    model,
-    { input: price.inputPerMTok, output: price.outputPerMTok },
-  ]),
-);
+export const MODEL_PRICES: Record<string, Price> = {
+  ...Object.fromEntries(
+    Object.entries(DEFAULT_MODEL_PRICES).map(([model, price]) => [
+      model,
+      { input: price.inputPerMTok, output: price.outputPerMTok },
+    ]),
+  ),
+  "claude-opus-5-5": { input: 4, output: 20 },
+  "claude-sonnet-5-5": { input: 2, output: 10 },
+  "claude-haiku-5-5": { input: 0.1, output: 0.5 },
+};
 
 export function dollars(meter: Pick<Meter, "inputTokens" | "outputTokens">, price: Price): number {
   return (meter.inputTokens * price.input + meter.outputTokens * price.output) / 1_000_000;

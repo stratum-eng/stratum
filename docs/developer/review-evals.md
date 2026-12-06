@@ -13,6 +13,8 @@ CLOUDFLARE_ACCOUNT_ID=… CLOUDFLARE_API_TOKEN=… npm run eval:review
 npm run eval:review -- --case pr-497-286cba5          # one case
 npm run eval:review -- --model @cf/… --judge-model @cf/…
 npm run eval:review -- --provider anthropic --model claude-sonnet-5-5   # ANTHROPIC_API_KEY
+npm run eval:review -- --provider anthropic --model claude-haiku-5-5#low \
+  --judge-model @cf/openai/gpt-oss-120b   # Claude reviews, Workers AI judges (both credentials)
 npm run eval:review -- --provider openai --model …    # OPENAI_API_KEY, OPENAI_BASE_URL
 npm run eval:review -- --judge location               # no judge model; see below
 ```
@@ -30,7 +32,9 @@ that reviewer's budget unless a flag says otherwise: 120 seconds (the longest a 
 output budget. Held to the gate's 30 seconds and 3,000 tokens, a reasoning model mostly times out or is
 cut off mid-thought, which measures the gate's limits, not the model. `--reasoning-effort` sets how hard
 it thinks; `--model ID#EFFORT` carries both in one value, which is how the workflow's single `model`
-input sets it. `--max-output-tokens` overrides the budget. Candidates review four cases at a time
+input sets it. `--max-output-tokens` overrides the budget. On Anthropic the effort is sent as
+`output_config.effort` (`none` as `low`), and an `@cf/` judge model is still asked on Workers AI, so a
+Claude candidate is judged by the same model as the Workers AI ones. Candidates review four cases at a time
 (`--concurrency N`; the baseline reviews one at a time), so the whole suite at up to two minutes a case
 fits the workflow's 30-minute limit.
 

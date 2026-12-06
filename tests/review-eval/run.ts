@@ -23,7 +23,8 @@
  *
  * Credentials come from the environment, never from flags:
  *   workers-ai  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Workers AI Read)
- *   anthropic   ANTHROPIC_API_KEY  (ANTHROPIC_BASE_URL optional)
+ *   anthropic   ANTHROPIC_API_KEY  (ANTHROPIC_BASE_URL optional); an `@cf/` judge
+ *               model is still asked on Workers AI, with the Cloudflare pair
  *   openai      OPENAI_API_KEY     (OPENAI_BASE_URL optional; any compatible server)
  */
 /// <reference types="vite/client" />
@@ -237,8 +238,17 @@ const pct = (n: number) => `${(n * 100).toFixed(1)}%`;
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const { provider, model } = makeProvider(args);
+  // A Workers AI judge (an `@cf/` model) is asked on Workers AI whatever the
+  // reviewer's provider, so a Claude candidate is judged by the same model as
+  // the Workers AI ones and the recall figures compare.
+  const judgeProvider =
+    args.provider !== "workers-ai" && args.judgeModel?.startsWith("@cf/")
+      ? makeProvider({ ...args, provider: "workers-ai", model: args.judgeModel }).provider
+      : provider;
   const judge: Judge =
-    args.judgeModel === "location" ? locationJudge : llmJudge(provider, args.judgeModel ?? model);
+    args.judgeModel === "location"
+      ? locationJudge
+      : llmJudge(judgeProvider, args.judgeModel ?? model);
   const candidate = model !== LLMEvaluator.DEFAULT_MODEL;
   const timeoutMs = args.timeoutMs ?? (candidate ? CANDIDATE_BUDGET.timeoutMs : undefined);
   const maxDiffChars = args.maxDiffChars ?? (candidate ? CANDIDATE_BUDGET.maxDiffChars : undefined);
