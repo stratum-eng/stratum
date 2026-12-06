@@ -42,6 +42,12 @@ const logger = {
   child: vi.fn(() => logger),
 } as unknown as Logger;
 
+/** Untyped because this repo's `lib` is ES2022. */
+const DISPOSE = (Symbol as unknown as { dispose: symbol }).dispose;
+/** The Artifacts RPC objects a restore over an existing repo must release. */
+const repoDisposed = vi.fn();
+const tokenDisposed = vi.fn();
+
 const RUN = "2026-11-01T04:00:00.000Z";
 const PROJECT_ID = "proj_1";
 const LIVE_REPO = "owner__repo";
@@ -111,7 +117,8 @@ async function makeEnv(opts: { existing?: boolean; complete?: boolean; withPack?
         ? {
             name: LIVE_REPO,
             remote: project.remote,
-            createToken: vi.fn(async () => ({ plaintext: "tok" })),
+            createToken: vi.fn(async () => ({ plaintext: "tok", [DISPOSE]: tokenDisposed })),
+            [DISPOSE]: repoDisposed,
           }
         : null,
     ),
@@ -258,6 +265,7 @@ describe("a real restore", () => {
     expect(result.success).toBe(false);
     if (!result.success) expect(result.error.statusCode).toBe(409);
     expect(mockPush).not.toHaveBeenCalled();
+    expect(repoDisposed).toHaveBeenCalledTimes(1);
   });
 
   it("overwrites with force, and never deletes the repo", async () => {
@@ -269,6 +277,10 @@ describe("a real restore", () => {
     expect(result.success).toBe(true);
     expect(mockPush).toHaveBeenCalled();
     expect(artifacts.delete).not.toHaveBeenCalled();
+    // The repo handle and the token result are RPC objects, released once read.
+    expect(repoDisposed).toHaveBeenCalledTimes(1);
+    expect(tokenDisposed).toHaveBeenCalledTimes(1);
+    expect(mockPush).toHaveBeenCalledWith(expect.objectContaining({ url: project.remote }));
   });
 });
 

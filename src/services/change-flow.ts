@@ -36,6 +36,7 @@ import { recordEvalRuns } from "../storage/eval-runs";
 import { artifactsRepoNameFromRemote, freshRepoToken } from "../storage/git-ops";
 import { getDiffBetweenReposPreferNative } from "../storage/native-diff";
 import { readRepoSnapshot } from "../storage/repo-snapshot";
+import { forkArtifactsRepo } from "../storage/rpc-dispose";
 import { setWorkspace } from "../storage/state";
 import {
   type Change,
@@ -963,9 +964,7 @@ export async function createWorkspaceFork(
   const artifactsRepoName = getArtifactsRepoName(project.namespace, project.slug);
   let remote: string;
   try {
-    const projectRepo = await env.ARTIFACTS.get(artifactsRepoName);
-    const forked = await projectRepo.fork(workspaceName);
-    remote = forked.remote;
+    ({ remote } = await forkArtifactsRepo(env.ARTIFACTS, artifactsRepoName, workspaceName));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error("Failed to fork workspace for push", error instanceof Error ? error : undefined, {

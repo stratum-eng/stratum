@@ -10,6 +10,7 @@ import {
 import { isValidBranchName } from "../storage/git-ops";
 import { MemoryFS } from "../storage/memory-fs";
 import { placeLooseObject, unpackObjects } from "../storage/object-loader";
+import { disposeRpc } from "../storage/rpc-dispose";
 import type { Env } from "../types";
 import { projectDefaultBranch } from "../types";
 import { AppError } from "../utils/errors";
@@ -331,16 +332,27 @@ export async function restoreProjectRepo(
   const repoExists = existing.success && existing.data != null;
 
   if (repoExists) {
-    if (!opts.force) {
-      return err(
-        new AppError(`Repo '${name}' already exists; pass force to overwrite`, "CONFLICT", 409),
-      );
+    // The repo handle and the token result are RPC objects: read what is
+    // needed, then release both, or the runtime warns they were collected
+    // undisposed.
+    const handle = existing.data;
+    try {
+      if (!opts.force) {
+        return err(
+          new AppError(`Repo '${name}' already exists; pass force to overwrite`, "CONFLICT", 409),
+        );
+      }
+      const tok = await fromPromise(handle.createToken("write"));
+      if (!tok.success)
+        return err(new AppError("Failed to mint write token", "STORAGE_ERROR", 500));
+      remote = await handle.remote;
+      token = tok.data.plaintext;
+      disposeRpc(tok.data);
+    } finally {
+      disposeRpc(handle);
     }
-    const tok = await fromPromise(existing.data.createToken("write"));
-    if (!tok.success) return err(new AppError("Failed to mint write token", "STORAGE_ERROR", 500));
-    remote = existing.data.remote;
-    token = tok.data.plaintext;
   } else {
+    if (existing.success) disposeRpc(existing.data);
     const created = await fromPromise(env.ARTIFACTS.create(name));
     if (!created.success)
       return err(new AppError(`Failed to create repo '${name}'`, "STORAGE_ERROR", 500));

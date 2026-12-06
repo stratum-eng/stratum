@@ -17,6 +17,7 @@ import {
   stagedTreeKey,
   stagedTreeShaKey,
 } from "../storage/git-ops";
+import { forkArtifactsRepo } from "../storage/rpc-dispose";
 import {
   deleteWorkspace,
   getProjectById,
@@ -118,8 +119,7 @@ app.post("/:namespace/:slug/workspaces", async (c) => {
 
   // Get the Artifacts repo using the namespaced name
   const artifactsRepoName = getArtifactsRepoName(namespace, slug);
-  const projectRepo = await c.env.ARTIFACTS.get(artifactsRepoName);
-  const forked = await projectRepo.fork(workspaceName);
+  const forked = await forkArtifactsRepo(c.env.ARTIFACTS, artifactsRepoName, workspaceName);
 
   const setResult = await setWorkspace(
     c.env.STATE,
