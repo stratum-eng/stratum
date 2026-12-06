@@ -7,9 +7,20 @@ evaluators:
   - type: diff
     maxLines: 5000
     maxFiles: 200
-  # LLM review as a gate, not a rubber stamp. An unparseable verdict fails
-  # closed; the diff window covers all but the largest changes.
+  # LLM review on GPT-5.6 Luna at high effort (SI-33): on the review eval suite
+  # it placed 15.7 of 65 findings at about $0.011 a review, where Scout placed
+  # none. Advisory while it soaks: it also failed 31 of 45 changes that should
+  # pass, so its verdict is reported ("Advisory, would have failed: ...") and
+  # never blocks the merge. Make it blocking again by deleting `advisory` once
+  # the soak shows its findings get fixed more often than dismissed.
+  # It runs through AI Gateway on the account's Cloudflare credits; the diff
+  # window covers all but the largest changes.
   - type: llm
+    model: openai/gpt-5.6-luna
+    reasoningEffort: high
+    timeoutMs: 120000
+    maxOutputTokens: 16000
+    advisory: true
     threshold: 0.6
     maxDiffChars: 48000
 
