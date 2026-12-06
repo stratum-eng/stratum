@@ -54,27 +54,26 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    title and description (see "Commit & PR conventions" for what they should say). The pull
    request is opened as the person promoting if they have connected GitHub under Settings, and
    as the Stratum app otherwise; review tools may skip one opened by the app.
-5. **Review, CI and merge happen on that pull request**, as before. **Before merging, wait for
-   every review bot to finish on the head commit, then read what they found** (Stratum issue #70).
-   Green required checks are not enough: the bots are not required checks, and a finding that
-   lands after the merge needs a follow-up pull request. Confirm all three:
-   - **PR-Agent** is not running and has reviewed this pull request. No run is waiting:
-     `gh api "repos/stratum-eng/stratum/actions/workflows/pr-agent.yml/runs?status=queued"`
-     and the same with `status=in_progress` both list no runs (read `workflow_runs`; the
-     `total_count` beside it can be stale). Leave the branch filter off: a
-     `/review` comment runs on the default branch, not the pull request's. Then its
-     "PR Reviewer Guide" comment must be on the pull request. A run that finished green may have
-     posted nothing (it hit the daily cap or its 20-minute timeout), and no review is not a clean
-     review: say so on the pull request before merging. PR-Agent does not re-review on push, so
-     if its review names an older commit and later commits changed code, comment `/review -i`
-     and wait for that run too.
-   - **Stratum's evaluation** has reported on the current head: the `stratum/evaluation` status
-     on the head SHA is set, not pending.
-   - **CodeRabbit** has finished its review of the head commit, or said it is rate-limited or
-     capped and will not review it.
+5. **Review, CI and merge happen on that pull request**, as before. **Before merging, let the
+   review bots finish on the head commit, then read what they found** (Stratum issue #70). Green
+   required checks are not enough: the bots are not required checks, and a finding that lands
+   after the merge needs a follow-up pull request.
+   - **Stratum Review is the one that must have run.** Its review and the `stratum/evaluation`
+     status must be on the current head SHA. Jordan's standing rule: "As long as stratum review
+     ran you can ignore coderabbit."
+   - **PR-Agent and CodeRabbit: wait only while a run is in progress.** PR-Agent is running if
+     `gh api "repos/stratum-eng/stratum/actions/workflows/pr-agent.yml/runs?status=in_progress"`
+     or the same with `status=queued` lists any run (read `workflow_runs`; the `total_count`
+     beside it can be stale; leave the branch filter off, since a `/review` comment runs on the
+     default branch). CodeRabbit is running while its summary comment says the review is in
+     progress. If either is capped, rate-limited or out of runs, or finished green without
+     posting a review (PR-Agent's daily cap and its 20-minute timeout both do this), say so in
+     one comment on the pull request and go ahead. Don't hold the merge for a bot that will not
+     run.
 
-   Then read every finding they posted (review threads, review bodies and summary comments) and
-   act on it or answer it before you merge.
+   Then read every finding any bot posted (review threads, review bodies and summary comments),
+   and fix or answer each real one before you merge. A finding on an older commit still counts
+   if the code it points at is unchanged.
 6. **Follow-up commits go the same way.** To answer review or a failing check, commit the fix to
    the change's workspace, push it, `stratum_evaluate_change`, and once the change is `accepted`
    again, `stratum_promote_change`: that pushes the new revision to the same pull request. A
