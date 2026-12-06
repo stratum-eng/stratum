@@ -444,7 +444,12 @@ It cannot promote a change whose `.github/` differs from the project's, or that
 edits the merge-protection config: `stratum_promote_change` answers
 `PROMOTION_NEEDS_PERSON` (with only `mcp:read` it answers
 `TOKEN_SCOPE_INSUFFICIENT` first, as every writing tool does), and you promote that change signed in on the change
-page. And it **cannot approve**.
+page. You don't have to watch for it: when the refusal is because the change itself edits
+`.github/` or the merge-protection config, Stratum emails the person the connection acts for (an
+agent's owner, for an agent) with a link to the change, once per evaluated revision, and once more
+if it is still waiting a day later. The change page and the Changes list say it is waiting on a
+person. A refusal an agent can fix itself (the workspace is behind the project, or the project is
+behind GitHub) sends nothing. And it **cannot approve**.
 An approval is the human half of the merge gate, and an OAuth grant is
 software acting for the human, so `stratum_review_change` with `approve` is
 refused with `SESSION_REQUIRED`; approve on the change page in the browser.

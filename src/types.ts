@@ -987,6 +987,26 @@ export interface Change {
   promotedBy?: string;
   /** How many times the change has been promoted, re-promotions included. */
   promotionCount?: number;
+  /**
+   * An agent tried to promote this change and was refused because only a
+   * person may (SI-54). About one evaluated revision; absent once promoted.
+   */
+  promotionWaiting?: PromotionWaiting;
+}
+
+/** Why a change waits on a person to promote it. */
+export type PromotionWaitReason = "github_workflows" | "protected_config";
+
+export interface PromotionWaiting {
+  /** When an agent was first refused for this revision. */
+  since: string;
+  reason: PromotionWaitReason;
+  /** The evaluated revision the refusal was for. */
+  sha: string;
+  /** The person told: whoever's credential asked. */
+  userId: string;
+  notifiedAt?: string;
+  remindedAt?: string;
 }
 
 // Sync check result for detecting new commits

@@ -110,7 +110,7 @@ import { parseUnifiedDiff } from "../ui/components/diff-view";
 import { getFileContent, isValidFilePath } from "../ui/file-content";
 import { ActivityPage } from "../ui/pages/activity";
 import { BranchesPage } from "../ui/pages/branches";
-import { ChangeDetailPage } from "../ui/pages/change-detail";
+import { ChangeDetailPage, type ChangeDetailPromotionWaiting } from "../ui/pages/change-detail";
 import { ChangesPage } from "../ui/pages/changes";
 import {
   DeploymentDetailPage,
@@ -1905,6 +1905,22 @@ app.get("/changes/:id", async (c) => {
     requireContributorAgreement =
       !mirror.success || mirror.data === null || mirror.data.requireContributorAgreement;
   }
+  // Shown only while it is about the revision on the page (SI-54).
+  const waiting = change.promotionWaiting;
+  let promotionWaiting: ChangeDetailPromotionWaiting | undefined;
+  if (
+    waiting !== undefined &&
+    change.status === "accepted" &&
+    waiting.sha === change.evaluatedSha
+  ) {
+    promotionWaiting = { since: waiting.since, reason: waiting.reason };
+    if (waiting.notifiedAt !== undefined) {
+      promotionWaiting.notifiedAt = waiting.notifiedAt;
+      const notified = await getUser(c.env.DB, waiting.userId, logger);
+      if (notified.success) promotionWaiting.notifiedUsername = notified.data.username;
+    }
+    if (waiting.remindedAt !== undefined) promotionWaiting.remindedAt = waiting.remindedAt;
+  }
   logger.debug("Rendering change detail page", { id });
   return c.html(
     <ChangeDetailPage
@@ -1928,6 +1944,7 @@ app.get("/changes/:id", async (c) => {
         ...(author?.success ? { openedBy: author.data.username } : {}),
         ...(change.agentId !== undefined ? { agentId: change.agentId } : {}),
         ...(change.agentModel !== undefined ? { agentModel: change.agentModel } : {}),
+        ...(promotionWaiting !== undefined ? { promotionWaiting } : {}),
       }}
       diffContext={
         diffContext && { ...diffContext, branch: projectDefaultBranch(projectResult.data) }

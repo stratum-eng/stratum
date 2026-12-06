@@ -195,6 +195,13 @@ vi.mock("../src/merge/post-merge", () => ({
 // Who a promoted pull request is opened as. The app by default, as on a
 // deployment that has not turned the feature on; the cases that are about the
 // author set it themselves.
+// SI-54: what a refusal records and who it emails is the service's own test;
+// here only whether the route asks it to.
+vi.mock("../src/services/promotion-waiting", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/services/promotion-waiting")>()),
+  recordPromotionWaiting: vi.fn(async () => ({ recorded: true, notified: true })),
+}));
+
 vi.mock("../src/services/github-pr-author", () => ({
   resolvePrAuthor: vi.fn(async () => ({ kind: "app", reason: "not_configured" })),
   dropRejectedConnection: vi.fn(async () => undefined),
@@ -234,6 +241,7 @@ import { resetCircuitBreakersForTests } from "../src/github/client";
 import { runPostMergeCheck } from "../src/merge/post-merge";
 import { emitEvent } from "../src/queue/events";
 import { dropRejectedConnection, resolvePrAuthor } from "../src/services/github-pr-author";
+import { recordPromotionWaiting } from "../src/services/promotion-waiting";
 import { getAgent, getAgentByToken } from "../src/storage/agents";
 import { recordAudit } from "../src/storage/audit";
 import {
@@ -3094,6 +3102,8 @@ describe("POST /api/changes/:id/github-pr", () => {
       const reason = await refusal(await promoteAsAgent());
       expect(reason).toContain("on GitHub");
       expect(reason).toContain("Sync the project");
+      // Syncing fixes it, not a person: nobody is told it waits on them.
+      expect(recordPromotionWaiting).not.toHaveBeenCalled();
       // Asked of the base branch the pull request would target.
       expect(fetchMock).toHaveBeenCalledWith(
         "https://api.github.com/repos/acme/widgets/git/trees/develop",
@@ -3325,6 +3335,30 @@ describe("POST /api/changes/:id/github-pr", () => {
       expect(why).toContain("signed in on the change page");
       // Says what to do when the cause is a stale workspace rather than an edit.
       expect(why).toContain("bring it up to date");
+      // SI-54: the agent's owner is told the change waits on them.
+      expect(recordPromotionWaiting).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({
+          changeId: "chg_abc123",
+          sha: "sha-evaluated",
+          reason: "github_workflows",
+          userId: "user_test",
+          changeUrl: expect.stringMatching(/\/changes\/chg_abc123$/),
+        }),
+      );
+    });
+
+    it("tells nobody when .github differs only because the workspace is behind the project", async () => {
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: { ...evaluated, baseSha: "sha-project-now", forkPointSha: "sha-project-then" },
+      });
+      vi.mocked(rootEntryDiffers).mockResolvedValue(githubDir(true));
+
+      await refusal(await promoteAsAgent());
+      // The agent fixes this by bringing the workspace up to date.
+      expect(recordPromotionWaiting).not.toHaveBeenCalled();
     });
 
     it("cannot promote a change to the project's merge-protection config", async () => {
@@ -3334,6 +3368,11 @@ describe("POST /api/changes/:id/github-pr", () => {
       });
 
       expect(await refusal(await promoteAsAgent())).toContain("merge-protection config");
+      expect(recordPromotionWaiting).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.objectContaining({ reason: "protected_config", userId: "user_test" }),
+      );
     });
 
     it("is refused when the repositories cannot be read to check", async () => {
@@ -3343,6 +3382,8 @@ describe("POST /api/changes/:id/github-pr", () => {
       });
 
       expect(await refusal(await promoteAsAgent())).toContain("could not be checked");
+      // A check that couldn't run is not a person's to answer.
+      expect(recordPromotionWaiting).not.toHaveBeenCalled();
     });
 
     it("answers 409 STALE_WORKSPACE when the workspace advanced while being checked", async () => {

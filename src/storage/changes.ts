@@ -1,5 +1,5 @@
 import type { EvalResult } from "../evaluation/types";
-import type { Change } from "../types";
+import type { Change, PromotionWaiting } from "../types";
 import { AppError, NotFoundError } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
@@ -43,6 +43,13 @@ interface ChangeRow {
   promoted_by: string | null;
   /** Added by migration 087; optional so a row from an older schema maps. */
   promotion_count?: number | null;
+  /** Added by migration 090 (SI-54). */
+  promotion_waiting_since?: string | null;
+  promotion_waiting_reason?: string | null;
+  promotion_waiting_sha?: string | null;
+  promotion_waiting_user_id?: string | null;
+  promotion_notified_at?: string | null;
+  promotion_reminded_at?: string | null;
   /** Added by migration 063; optional so a row from an older schema (or a
    * test fixture) still maps. */
   eval_run_id?: string | null;
@@ -89,9 +96,43 @@ function rowToChange(row: ChangeRow): Change {
   if (row.promoted_at !== null) change.promotedAt = row.promoted_at;
   if (row.promoted_by !== null) change.promotedBy = row.promoted_by;
   if (typeof row.promotion_count === "number") change.promotionCount = row.promotion_count;
+  const waiting = promotionWaitingFromRow(row);
+  if (waiting !== undefined) change.promotionWaiting = waiting;
   if (typeof row.eval_run_id === "string") change.evalRunId = row.eval_run_id;
   if (typeof row.eval_requested_at === "string") change.evalRequestedAt = row.eval_requested_at;
   return change;
+}
+
+/** The assignments that forget a change was waiting on a person to promote it. */
+const PROMOTION_WAITING_CLEARED = [
+  "promotion_waiting_since = NULL",
+  "promotion_waiting_reason = NULL",
+  "promotion_waiting_sha = NULL",
+  "promotion_waiting_user_id = NULL",
+  "promotion_waiting_url = NULL",
+  "promotion_notified_at = NULL",
+  "promotion_reminded_at = NULL",
+] as const;
+
+function promotionWaitingFromRow(row: ChangeRow): PromotionWaiting | undefined {
+  const reason = row.promotion_waiting_reason;
+  if (
+    typeof row.promotion_waiting_since !== "string" ||
+    typeof row.promotion_waiting_sha !== "string" ||
+    typeof row.promotion_waiting_user_id !== "string" ||
+    (reason !== "github_workflows" && reason !== "protected_config")
+  ) {
+    return undefined;
+  }
+  const waiting: PromotionWaiting = {
+    since: row.promotion_waiting_since,
+    reason,
+    sha: row.promotion_waiting_sha,
+    userId: row.promotion_waiting_user_id,
+  };
+  if (typeof row.promotion_notified_at === "string") waiting.notifiedAt = row.promotion_notified_at;
+  if (typeof row.promotion_reminded_at === "string") waiting.remindedAt = row.promotion_reminded_at;
+  return waiting;
 }
 
 export async function createChange(
@@ -648,7 +689,11 @@ function buildUpdateChangeStatusStatement(
   // Counted on every write that marks the change promoted, so a re-evaluation
   // can tell that a promotion happened while it ran, even one that published
   // the same revision again (see `recordableUnder`).
-  if (status === "promoted") assignments.push("promotion_count = promotion_count + 1");
+  if (status === "promoted") {
+    assignments.push("promotion_count = promotion_count + 1");
+    // Promoted: nothing waits on a person any more (SI-54).
+    assignments.push(...PROMOTION_WAITING_CLEARED);
+  }
 
   bindings.push(id);
 

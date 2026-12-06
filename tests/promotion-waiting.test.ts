@@ -1,0 +1,312 @@
+/**
+ * SI-54: a change only a person may promote, refused to an agent, is recorded
+ * on the change, its person is emailed once, and reminded once a day later.
+ * Against real SQLite with every migration, so the SQL is the production SQL.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getPromotionWaitingEmail, promotionWaitReasonText } from "../src/email/templates";
+import {
+  PROMOTION_REMINDER_AFTER_MS,
+  changePageUrl,
+  recordPromotionWaiting,
+  sweepPromotionReminders,
+} from "../src/services/promotion-waiting";
+import { getChange, updateChangeStatus } from "../src/storage/changes";
+import type { Env } from "../src/types";
+import { createLogger } from "../src/utils/logger";
+import { makeSqliteD1 } from "./helpers/sqlite-d1";
+
+const logger = createLogger({ requestId: "test" });
+const T0 = new Date("2026-12-06T12:00:00.000Z");
+
+let db: D1Database;
+let raw: ReturnType<typeof makeSqliteD1>["raw"];
+let sent: Array<{ to: string; subject: string; text: string; html: string }>;
+let send: ReturnType<typeof vi.fn>;
+
+function env(withEmail = true): Pick<Env, "DB" | "EMAIL" | "EMAIL_FROM_ADDRESS"> {
+  return withEmail
+    ? {
+        DB: db,
+        EMAIL: { send } as unknown as NonNullable<Env["EMAIL"]>,
+        EMAIL_FROM_ADDRESS: "noreply@stratum.test",
+      }
+    : { DB: db };
+}
+
+function insertChange(
+  id: string,
+  opts: { status?: string; evaluatedSha?: string; title?: string | null } = {},
+): void {
+  raw
+    .prepare(
+      `INSERT INTO changes (id, project, project_id, workspace, title, status, evaluated_sha)
+       VALUES (?, '@acme/app', 'prj_1', 'ws-ci', ?, ?, ?)`,
+    )
+    .run(
+      id,
+      opts.title === undefined ? "Deploy the CI executor from GitHub Actions" : opts.title,
+      opts.status ?? "accepted",
+      opts.evaluatedSha ?? "sha-1",
+    );
+}
+
+function record(
+  changeId: string,
+  overrides: Partial<Parameters<typeof recordPromotionWaiting>[2]> = {},
+) {
+  return recordPromotionWaiting(env(), logger, {
+    changeId,
+    sha: "sha-1",
+    reason: "github_workflows",
+    userId: "usr_jordan",
+    changeUrl: `https://app.stratum.test/changes/${changeId}`,
+    changeTitle: "Deploy the CI executor from GitHub Actions",
+    projectRef: "@acme/app",
+    now: T0,
+    ...overrides,
+  });
+}
+
+function columns(id: string) {
+  return raw
+    .prepare(
+      `SELECT promotion_waiting_since AS since, promotion_waiting_sha AS sha,
+              promotion_waiting_reason AS reason, promotion_notified_at AS notified,
+              promotion_reminded_at AS reminded
+       FROM changes WHERE id = ?`,
+    )
+    .get(id) as Record<string, string | null>;
+}
+
+beforeEach(async () => {
+  const made = makeSqliteD1();
+  db = made.db;
+  raw = made.raw;
+  sent = [];
+  send = vi.fn(async (message: { to: string; subject: string; text: string; html: string }) => {
+    sent.push(message);
+  });
+  await db
+    .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
+    .bind("usr_jordan", "jordan@example.test", "jordan", "hash")
+    .run();
+});
+
+describe("the promotion-waiting email", () => {
+  it("names the change, why a person has to promote it, and where", () => {
+    const mail = getPromotionWaitingEmail({
+      changeTitle: "Deploy the CI executor",
+      projectRef: "@acme/app",
+      changeUrl: "https://app.stratum.test/changes/chg_1",
+      reason: "github_workflows",
+      reminder: false,
+    });
+    expect(mail.subject).toBe("Waiting on you to promote: Deploy the CI executor");
+    expect(mail.text).toContain("An agent or API connection acting for you tried to promote");
+    expect(mail.text).toContain(promotionWaitReasonText("github_workflows"));
+    expect(mail.text).toContain("Review and promote it: https://app.stratum.test/changes/chg_1");
+    expect(mail.html).toContain('href="https://app.stratum.test/changes/chg_1"');
+  });
+
+  it("says it is a reminder the second time, and escapes the change's title", () => {
+    const mail = getPromotionWaitingEmail({
+      changeTitle: "<b>Edit policy</b>",
+      projectRef: "@acme/app",
+      changeUrl: "https://app.stratum.test/changes/chg_1",
+      reason: "protected_config",
+      reminder: true,
+    });
+    expect(mail.subject).toBe("Still waiting on you to promote: <b>Edit policy</b>");
+    expect(mail.text).toContain("has been waiting a day");
+    expect(mail.text).toContain("merge-protection config");
+    expect(mail.html).not.toContain("<b>Edit policy</b>");
+    expect(mail.html).toContain("&lt;b&gt;Edit policy&lt;/b&gt;");
+  });
+});
+
+describe("changePageUrl", () => {
+  it("prefers APP_URL and falls back to the request's origin", () => {
+    expect(
+      changePageUrl({ APP_URL: "https://app.example.com/" }, "http://worker.internal/x", "chg_1"),
+    ).toBe("https://app.example.com/changes/chg_1");
+    expect(changePageUrl({}, "https://app.stratum.test/api/changes/chg_1/github-pr", "chg_1")).toBe(
+      "https://app.stratum.test/changes/chg_1",
+    );
+    expect(changePageUrl({ APP_URL: "not a url" }, "https://app.stratum.test/a", "chg_1")).toBe(
+      "https://app.stratum.test/changes/chg_1",
+    );
+  });
+});
+
+describe("recordPromotionWaiting", () => {
+  it("records the refusal on the change and emails the person once", async () => {
+    insertChange("chg_1");
+    expect(await record("chg_1")).toEqual({ recorded: true, notified: true });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.to).toBe("jordan@example.test");
+    expect(sent[0]?.subject).toBe(
+      "Waiting on you to promote: Deploy the CI executor from GitHub Actions",
+    );
+    expect(columns("chg_1")).toEqual({
+      since: T0.toISOString(),
+      sha: "sha-1",
+      reason: "github_workflows",
+      notified: T0.toISOString(),
+      reminded: null,
+    });
+
+    // The change reads it back.
+    const change = await getChange(db, logger, "chg_1");
+    expect(change.success && change.data.promotionWaiting).toEqual({
+      since: T0.toISOString(),
+      reason: "github_workflows",
+      sha: "sha-1",
+      userId: "usr_jordan",
+      notifiedAt: T0.toISOString(),
+    });
+  });
+
+  it("sends nothing more when an agent retries the same revision, and keeps the first time", async () => {
+    insertChange("chg_1");
+    await record("chg_1");
+    const later = new Date(T0.getTime() + 60_000);
+    expect(await record("chg_1", { now: later })).toEqual({ recorded: true, notified: false });
+    expect(sent).toHaveLength(1);
+    expect(columns("chg_1").since).toBe(T0.toISOString());
+  });
+
+  it("starts over for a new evaluated revision", async () => {
+    insertChange("chg_1");
+    await record("chg_1");
+    raw.prepare("UPDATE changes SET evaluated_sha = 'sha-2' WHERE id = 'chg_1'").run();
+    const later = new Date(T0.getTime() + 3_600_000);
+    expect(await record("chg_1", { sha: "sha-2", now: later })).toEqual({
+      recorded: true,
+      notified: true,
+    });
+    expect(sent).toHaveLength(2);
+    expect(columns("chg_1")).toMatchObject({ since: later.toISOString(), sha: "sha-2" });
+  });
+
+  it("records nothing for a change no longer accepted at that revision", async () => {
+    insertChange("chg_rejected", { status: "rejected" });
+    insertChange("chg_moved", { evaluatedSha: "sha-9" });
+    expect(await record("chg_rejected")).toEqual({ recorded: false, notified: false });
+    expect(await record("chg_moved")).toEqual({ recorded: false, notified: false });
+    expect(sent).toEqual([]);
+  });
+
+  it("records without sending when email is not configured, and sends on the next refusal once it is", async () => {
+    insertChange("chg_1");
+    const result = await recordPromotionWaiting(env(false), logger, {
+      changeId: "chg_1",
+      sha: "sha-1",
+      reason: "protected_config",
+      userId: "usr_jordan",
+      changeUrl: "https://app.stratum.test/changes/chg_1",
+      changeTitle: "t",
+      projectRef: "@acme/app",
+      now: T0,
+    });
+    expect(result).toEqual({ recorded: true, notified: false });
+    expect(columns("chg_1").notified).toBeNull();
+    expect((await record("chg_1")).notified).toBe(true);
+  });
+
+  it("gives the claim back when the send fails, so the next refusal tries again", async () => {
+    insertChange("chg_1");
+    send.mockRejectedValueOnce(new Error("mail is down"));
+    expect(await record("chg_1")).toEqual({ recorded: true, notified: false });
+    expect(columns("chg_1").notified).toBeNull();
+    expect((await record("chg_1")).notified).toBe(true);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("does not send to someone it cannot find, and does not claim the send", async () => {
+    insertChange("chg_1");
+    expect(await record("chg_1", { userId: "usr_gone" })).toEqual({
+      recorded: true,
+      notified: false,
+    });
+    expect(columns("chg_1").notified).toBeNull();
+  });
+
+  it("is forgotten once the change is promoted", async () => {
+    insertChange("chg_1");
+    await record("chg_1");
+    const promoted = await updateChangeStatus(db, logger, "chg_1", "promoted");
+    expect(promoted.success).toBe(true);
+    expect(columns("chg_1")).toEqual({
+      since: null,
+      sha: null,
+      reason: null,
+      notified: null,
+      reminded: null,
+    });
+  });
+});
+
+describe("sweepPromotionReminders", () => {
+  const dayLater = new Date(T0.getTime() + PROMOTION_REMINDER_AFTER_MS);
+
+  it("reminds once, a day after the first notice", async () => {
+    insertChange("chg_1");
+    await record("chg_1");
+
+    expect(
+      await sweepPromotionReminders(env(), logger, new Date(dayLater.getTime() - 60_000)),
+    ).toEqual({
+      reminded: 0,
+    });
+    expect(await sweepPromotionReminders(env(), logger, dayLater)).toEqual({ reminded: 1 });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.subject).toBe(
+      "Still waiting on you to promote: Deploy the CI executor from GitHub Actions",
+    );
+    expect(sent[1]?.text).toContain("https://app.stratum.test/changes/chg_1");
+    expect(columns("chg_1").reminded).toBe(dayLater.toISOString());
+
+    // Only once.
+    const twoDays = new Date(dayLater.getTime() + PROMOTION_REMINDER_AFTER_MS);
+    expect(await sweepPromotionReminders(env(), logger, twoDays)).toEqual({ reminded: 0 });
+    expect(sent).toHaveLength(2);
+  });
+
+  it("does not remind about a change that moved on or was never emailed", async () => {
+    insertChange("chg_rejected");
+    insertChange("chg_reevaluated");
+    insertChange("chg_unsent");
+    await record("chg_rejected");
+    await record("chg_reevaluated");
+    await recordPromotionWaiting(env(false), logger, {
+      changeId: "chg_unsent",
+      sha: "sha-1",
+      reason: "github_workflows",
+      userId: "usr_jordan",
+      changeUrl: "https://app.stratum.test/changes/chg_unsent",
+      changeTitle: "t",
+      projectRef: "@acme/app",
+      now: T0,
+    });
+    raw.prepare("UPDATE changes SET status = 'rejected' WHERE id = 'chg_rejected'").run();
+    raw.prepare("UPDATE changes SET evaluated_sha = 'sha-2' WHERE id = 'chg_reevaluated'").run();
+    sent.length = 0;
+
+    expect(await sweepPromotionReminders(env(), logger, dayLater)).toEqual({ reminded: 0 });
+    expect(sent).toEqual([]);
+  });
+
+  it("falls back to the workspace's name for a change with no title", async () => {
+    insertChange("chg_1", { title: null });
+    await record("chg_1");
+    await sweepPromotionReminders(env(), logger, dayLater);
+    expect(sent[1]?.subject).toBe("Still waiting on you to promote: ws-ci");
+  });
+
+  it("does nothing without email", async () => {
+    insertChange("chg_1");
+    await record("chg_1");
+    expect(await sweepPromotionReminders(env(false), logger, dayLater)).toEqual({ reminded: 0 });
+  });
+});
