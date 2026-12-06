@@ -33,11 +33,8 @@ import {
   resolveBillingSubject,
 } from "../storage/costs";
 import { recordEvalRuns } from "../storage/eval-runs";
-import {
-  artifactsRepoNameFromRemote,
-  freshRepoToken,
-  getDiffBetweenRepos,
-} from "../storage/git-ops";
+import { artifactsRepoNameFromRemote, freshRepoToken } from "../storage/git-ops";
+import { getDiffBetweenReposPreferNative } from "../storage/native-diff";
 import { readRepoSnapshot } from "../storage/repo-snapshot";
 import { setWorkspace } from "../storage/state";
 import {
@@ -542,7 +539,8 @@ export async function evaluateWorkspace(
     llmProviderCatalog(env, logger),
   );
 
-  const diffResult = await getDiffBetweenRepos(
+  const diffResult = await getDiffBetweenReposPreferNative(
+    env.ARTIFACTS,
     project.remote,
     projectReadToken.data,
     workspaceRemote,
