@@ -78,7 +78,7 @@ interface NewProjectProps {
 
 /**
  * One form, two modes. The script only does what markup can't: it points the
- * form at the right endpoint per mode (blank -> POST /new, import ->
+ * form at the right endpoint per mode (blank -> POST /api/projects, import ->
  * the namespaced import endpoint), keeps `required` on the URL field in sync
  * with the mode (a hidden required field would block submission), suggests a
  * project name from a pasted GitHub URL until the user edits the name
@@ -186,7 +186,7 @@ const NEW_PROJECT_SCRIPT = `
         '/api/projects/@' + encodeURIComponent(username) +
         '/' + encodeURIComponent(nameInput.value) + '/import';
     } else {
-      form.action = '/new';
+      form.action = '/api/projects';
     }
   });
 })();
@@ -218,7 +218,13 @@ export const NewProjectPage: FC<NewProjectProps> = ({ user, error, values = {}, 
       )}
 
       <div class="card" style={{ maxWidth: "560px" }}>
-        <form id="new-project-form" method="post" action="/new" class="new-project-form" novalidate>
+        <form
+          id="new-project-form"
+          method="post"
+          action="/api/projects"
+          class="new-project-form"
+          novalidate
+        >
           <div class="mode-toggle" role="radiogroup" aria-label="How to start">
             <label>
               <input type="radio" name="mode" value="blank" checked={!importMode} />

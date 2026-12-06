@@ -40,6 +40,7 @@ import {
   projectDeploymentsRouter,
 } from "./routes/deployments";
 import { emailAuthRouter } from "./routes/email-auth";
+import { NEW_PROJECT_FORM_PATHS, newProjectFormFallback } from "./routes/form-pages";
 import { gitHttpRouter } from "./routes/git-http";
 import { githubAppRouter } from "./routes/github-app";
 import { healthRouter } from "./routes/health";
@@ -280,6 +281,9 @@ app.route("/auth/signup/complete", oauthSignupRouter);
 app.route("/auth/sessions", sessionRouter);
 // Second step of browser sign-in: passkey assertion or recovery code (#256).
 app.route("/auth/2fa", twoFactorRouter);
+// The new-project form posts to these API routes; a refusal must come back as
+// the form, never as JSON (SI-23). Ahead of the routers so it wraps them.
+for (const path of NEW_PROJECT_FORM_PATHS) app.use(path, newProjectFormFallback);
 app.route("/api/projects", webhooksRouter);
 // Before issuesRouter: its `/issues/:number` routes would otherwise see "import".
 app.route("/api/projects", issueImportRouter);
