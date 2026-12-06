@@ -1001,17 +1001,37 @@ export class GitHubClient {
     repo: string,
     ref: string,
     name: string,
-  ): Promise<{ success: true; oid: string | null } | { success: false; error: string }> {
+  ): Promise<
+    | { success: true; oid: string | null }
+    | {
+        success: false;
+        error: string;
+        /** GitHub could not be reached or was overloaded (network, 5xx, rate
+         * limit, open circuit): asking again later may well work. */
+        transient: boolean;
+      }
+  > {
     const result = await this.request<{ tree?: unknown; truncated?: unknown }>(
       `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}`,
       {},
       { timeoutMs: DEFAULT_TIMEOUT_MS },
     );
-    if (!result.success) return { success: false, error: result.error };
+    if (!result.success) {
+      return {
+        success: false,
+        error: result.error,
+        transient:
+          result.networkError === true ||
+          result.rateLimited === true ||
+          result.status === 0 ||
+          result.status === 429 ||
+          result.status >= 500,
+      };
+    }
     const { tree, truncated } = result.data;
     // A truncated listing cannot say an entry is absent, and absence is an answer here.
     if (!Array.isArray(tree) || truncated === true) {
-      return { success: false, error: "GitHub returned an unreadable tree" };
+      return { success: false, error: "GitHub returned an unreadable tree", transient: false };
     }
     for (const item of tree) {
       if (typeof item !== "object" || item === null) continue;
@@ -1019,7 +1039,7 @@ export class GitHubClient {
       if (path === name) {
         return typeof sha === "string"
           ? { success: true, oid: sha }
-          : { success: false, error: "GitHub returned an unreadable tree" };
+          : { success: false, error: "GitHub returned an unreadable tree", transient: false };
       }
     }
     return { success: true, oid: null };

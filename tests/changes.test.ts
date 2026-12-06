@@ -3402,15 +3402,64 @@ describe("POST /api/changes/:id/github-pr", () => {
       );
     });
 
-    it("is refused when the repositories cannot be read to check", async () => {
+    /** SI-75: the check could not run, so the answer is "try again", not "a person must". */
+    const checkUnavailable = async (res: Response) => {
+      expect(res.status).toBe(503);
+      expect(res.headers.get("Retry-After")).toBe("30");
+      const body = (await res.json()) as { code: string; error: string };
+      expect(body.code).toBe("PROMOTION_CHECK_UNAVAILABLE");
+      expect(body.error).toContain("try promoting again");
+      expect(body.error).not.toContain("has to promote it");
+      expect(pushBranchToRemote).not.toHaveBeenCalled();
+      expect(prCalls()).toEqual([]);
+      // A check that couldn't run is not a person's to answer.
+      expect(recordPromotionWaiting).not.toHaveBeenCalled();
+    };
+
+    it("retries comparing the repositories, and promotes when a retry works", async () => {
+      vi.mocked(rootEntryDiffers)
+        .mockResolvedValueOnce({
+          success: false,
+          error: new AppError("clone failed", "GIT_ERROR", 500),
+        })
+        .mockResolvedValueOnce(githubDir(false));
+
+      expect((await promoteAsAgent()).status).toBe(200);
+      expect(rootEntryDiffers).toHaveBeenCalledTimes(2);
+    });
+
+    it("answers 503 PROMOTION_CHECK_UNAVAILABLE when the repositories still cannot be read", async () => {
       vi.mocked(rootEntryDiffers).mockResolvedValue({
         success: false,
         error: new AppError("clone failed", "GIT_ERROR", 500),
       });
 
-      expect(await refusal(await promoteAsAgent())).toContain("could not be checked");
-      // A check that couldn't run is not a person's to answer.
-      expect(recordPromotionWaiting).not.toHaveBeenCalled();
+      await checkUnavailable(await promoteAsAgent());
+      expect(rootEntryDiffers).toHaveBeenCalledTimes(3);
+    });
+
+    it("answers 503 PROMOTION_CHECK_UNAVAILABLE when a read token cannot be minted", async () => {
+      vi.mocked(freshRepoToken).mockImplementation(async (_artifacts, remote) =>
+        remote === mockProject.remote
+          ? { success: false, error: new AppError("Artifacts is down", "EXTERNAL_SERVICE", 502) }
+          : { success: true, data: "artifacts-token" },
+      );
+
+      await checkUnavailable(await promoteAsAgent());
+      expect(rootEntryDiffers).not.toHaveBeenCalled();
+    });
+
+    it("answers 503 PROMOTION_CHECK_UNAVAILABLE when GitHub cannot be reached", async () => {
+      fetchMock.mockImplementation(async (url: string) => {
+        if (String(url).includes("/git/trees/")) throw new TypeError("fetch failed");
+        return githubPrCreated(String(url));
+      });
+
+      await checkUnavailable(await promoteAsAgent());
+      const treeReads = fetchMock.mock.calls.filter((call) =>
+        String(call[0]).includes("/git/trees/"),
+      );
+      expect(treeReads.length).toBeGreaterThan(1);
     });
 
     it("answers 409 STALE_WORKSPACE when the workspace advanced while being checked", async () => {

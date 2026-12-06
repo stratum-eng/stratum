@@ -53,7 +53,10 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    `stratum/<change id>` to GitHub and opens the pull request, as a draft, with the change's
    title and description (see "Commit & PR conventions" for what they should say). The pull
    request is opened as the person promoting if they have connected GitHub under Settings, and
-   as the Stratum app otherwise; review tools may skip one opened by the app.
+   as the Stratum app otherwise; review tools may skip one opened by the app. If it answers
+   "try promoting again in a moment" (`PROMOTION_CHECK_UNAVAILABLE`), Stratum could not read the
+   repositories to check the change: wait half a minute and promote again. It is not a refusal,
+   so don't hand the change to a person for it.
 5. **Review, CI and merge happen on that pull request**, as before. **Before merging, let the
    review bots finish on the head commit, then read what they found** (Stratum issue #70). Green
    required checks are not enough: the bots are not required checks, and a finding that lands

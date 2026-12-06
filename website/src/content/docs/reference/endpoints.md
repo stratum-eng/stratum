@@ -763,7 +763,6 @@ far, and is refused with `403 TOKEN_SCOPE_INSUFFICIENT` like any other write.
   the project is a copy of the repository as of its last sync and the pull
   request runs on the repository as it is now: a project that has fallen
   behind is refused until it is synced and the workspace brought up to date.
-  If GitHub cannot be asked, the answer is the same refusal.
 
   This rule covers the workflow files, not the code they run. A workflow that
   builds or tests a pull request runs the change's own code, with whatever
@@ -790,8 +789,13 @@ they wait on. Sending needs the `EMAIL` binding and `EMAIL_FROM_ADDRESS`;
 without them the state is still recorded and shown, and the notice goes out
 once they are set.
 
-The same answer comes back if the repositories cannot be read to check, or the
-change has no evaluated revision on record. This guard covers workflow *files*
+If the repositories or GitHub cannot be read to make those comparisons, Stratum
+retries a couple of times within the request; if they still cannot be read, the
+answer is `503 PROMOTION_CHECK_UNAVAILABLE` with a `Retry-After`. That is not a
+refusal of the change: nothing was pushed, nobody is emailed, and promoting
+again shortly is the remedy. (A listing GitHub cannot return whole, which no
+retry fixes, is still `403 PROMOTION_NEEDS_PERSON`.) The `403` also comes back
+if the change has no evaluated revision on record. This guard covers workflow *files*
 only: your existing workflows still run on a promoted pull request, with
 whatever secrets they expose to pull requests, and they run the code the agent
 wrote. Scope those secrets with that in mind.

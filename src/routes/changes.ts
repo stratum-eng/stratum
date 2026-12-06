@@ -2685,7 +2685,36 @@ type PromotionRefusal =
   | { kind: "needs-person"; reason: string; waitsOn?: PromotionWaitReason }
   /** The workspace moved on from the evaluated revision. Re-evaluating fixes
    * it, and a person is no better placed to promote it than an agent. */
-  | { kind: "stale"; currentTip: string };
+  | { kind: "stale"; currentTip: string }
+  /** The check itself could not run (a repository or GitHub could not be
+   * read), even after retrying. Not an answer about the change: asking again
+   * shortly is the remedy, and a person is no better placed (SI-75). */
+  | { kind: "unavailable"; reason: string };
+
+/** Pauses before the second and third try of a promotion's file check. */
+const PROMOTION_CHECK_RETRY_DELAYS_MS = [250, 1000] as const;
+/** What a promotion whose check could not run tells the caller to wait. */
+const PROMOTION_CHECK_RETRY_AFTER_SECONDS = 30;
+
+/**
+ * Runs `attempt` up to three times while it reports a failure worth retrying,
+ * pausing between tries. Returns the last result.
+ */
+async function withPromotionCheckRetries<T extends { success: boolean }>(
+  attempt: () => Promise<T>,
+  retryable: (failed: T) => boolean,
+  logger: Logger,
+  what: string,
+): Promise<T> {
+  let result = await attempt();
+  for (const delay of PROMOTION_CHECK_RETRY_DELAYS_MS) {
+    if (result.success || !retryable(result)) return result;
+    logger.warn("Promotion check failed, retrying", { what, delayMs: delay });
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    result = await attempt();
+  }
+  return result;
+}
 
 /**
  * Why this change may not be promoted by the caller's credential, or null if
@@ -2725,9 +2754,14 @@ async function promotionNeedsPerson(
   if (change.evaluatedSha === undefined) {
     return needsPerson(`This change has no evaluated revision on record. ${askPerson}`);
   }
-  const projectToken = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
-  const compared = projectToken.success
-    ? await rootEntryDiffers(
+  const tryAgain = "Nothing is wrong with the change: try promoting again in a moment.";
+  // Reading the two repositories is infrastructure, and it fails now and then
+  // for reasons that are gone a second later: try again before giving up.
+  const compared = await withPromotionCheckRetries(
+    async () => {
+      const projectToken = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
+      if (!projectToken.success) return projectToken;
+      return rootEntryDiffers(
         project.remote,
         projectToken.data,
         workspaceRemote,
@@ -2735,13 +2769,20 @@ async function promotionNeedsPerson(
         logger,
         GITHUB_CONFIG_DIR,
         branch,
-      )
-    : projectToken;
+      );
+    },
+    () => true,
+    logger,
+    "compare .github",
+  );
   if (!compared.success) {
     logger.error("Could not compare .github to check a promotion", compared.error, {
       changeId: change.id,
     });
-    return needsPerson(`The change's files could not be checked right now. ${askPerson}`);
+    return {
+      kind: "unavailable",
+      reason: `The change's ${GITHUB_CONFIG_DIR}/ could not be compared with the project's right now. ${tryAgain}`,
+    };
   }
   if (compared.data.workspaceOid !== change.evaluatedSha) {
     return { kind: "stale", currentTip: compared.data.workspaceOid };
@@ -2766,19 +2807,29 @@ async function promotionNeedsPerson(
   // repository as it is now: a workspace forked from a project that has
   // fallen behind would publish the workflows of that older day, which may be
   // the very ones a later commit on GitHub fixed.
-  const onGitHub = await new GitHubClient(github.token, logger).getRootTreeEntryOid(
-    github.owner,
-    github.repo,
-    github.base,
-    GITHUB_CONFIG_DIR,
+  const gitHub = new GitHubClient(github.token, logger);
+  const onGitHub = await withPromotionCheckRetries(
+    () => gitHub.getRootTreeEntryOid(github.owner, github.repo, github.base, GITHUB_CONFIG_DIR),
+    (failed) => !failed.success && failed.transient,
+    logger,
+    "read .github on GitHub",
   );
   if (!onGitHub.success) {
     logger.error("Could not read .github from GitHub to check a promotion", undefined, {
       changeId: change.id,
       reason: onGitHub.error,
+      transient: onGitHub.transient,
     });
+    if (onGitHub.transient) {
+      return {
+        kind: "unavailable",
+        reason: `The repository's ${GITHUB_CONFIG_DIR}/ on GitHub could not be read right now. ${tryAgain}`,
+      };
+    }
+    // GitHub answered, but not with a tree that can say what .github is (a
+    // listing too large to return whole). Retrying won't change that.
     return needsPerson(
-      `The repository's ${GITHUB_CONFIG_DIR}/ on GitHub could not be checked right now. ${askPerson}`,
+      `The repository's ${GITHUB_CONFIG_DIR}/ on GitHub could not be checked. ${askPerson}`,
     );
   }
   if (onGitHub.oid !== compared.data.workspaceEntryOid) {
@@ -3040,6 +3091,14 @@ app.post("/changes/:id/github-pr", async (c) => {
       // Reachable only if the workspace advanced between the clone checked
       // above and this one. The same answer as that check gives.
       return staleWorkspaceResponse(c, change.evaluatedSha, refusal.currentTip);
+    }
+    if (refusal?.kind === "unavailable") {
+      // Not a refusal of the change: the check could not run. Nothing was
+      // pushed yet, so the caller can simply ask again (SI-75).
+      logger.warn("Promotion check unavailable", { changeId: id, agentId });
+      return c.json({ error: refusal.reason, code: "PROMOTION_CHECK_UNAVAILABLE" }, 503, {
+        "Retry-After": String(PROMOTION_CHECK_RETRY_AFTER_SECONDS),
+      });
     }
     if (refusal) {
       logger.warn("Refusing promotion by a delegated credential", {
