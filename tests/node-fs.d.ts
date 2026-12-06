@@ -14,13 +14,19 @@ declare module "node:fs" {
 
 // tests/review-eval/run.ts reads each case's files with git at the case's commit (SI-34).
 declare module "node:child_process" {
+  interface ExecOptions {
+    stdio?: "ignore" | "inherit" | readonly ("ignore" | "pipe" | "inherit")[];
+    maxBuffer?: number;
+    input?: string;
+  }
   export function execFileSync(
     file: string,
     args: readonly string[],
-    options?: {
-      encoding?: "utf8";
-      stdio?: "ignore" | "inherit" | readonly ("ignore" | "pipe" | "inherit")[];
-      maxBuffer?: number;
-    },
+    options: ExecOptions & { encoding: "utf8" },
   ): string;
+  export function execFileSync(
+    file: string,
+    args: readonly string[],
+    options?: ExecOptions,
+  ): Uint8Array;
 }

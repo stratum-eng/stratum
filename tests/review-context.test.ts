@@ -11,8 +11,11 @@ import {
   MIN_REVIEW_CONTEXT_CHARS,
   type ReviewFileSource,
   SUGGESTED_REVIEW_CONTEXT_CHARS,
+  changedSymbols,
+  declaredName,
   enclosingRegion,
   findDefinition,
+  findUses,
   gatherReviewContext,
   importCandidates,
   isEmptyMaterial,
@@ -345,6 +348,146 @@ describe("gatherReviewContext and renderReviewContext", () => {
     const material = await gatherReviewContext(DIFF, failing, logger);
     expect(isEmptyMaterial(material)).toBe(true);
     expect(renderReviewContext(material, DIFF, 10_000)).toBe("");
+  });
+});
+
+/** A source over fixed files that can also list them, as the gate's and the eval's can. */
+function listingSource(files: Record<string, string>) {
+  const { source, asked } = memorySource(files);
+  return { source: { ...source, listFiles: async () => Object.keys(files) }, asked };
+}
+
+const CALLER = [
+  'import { save } from "../store/save";',
+  "",
+  "export async function handle(id: string): Promise<void> {",
+  "  await save(id);",
+  "}",
+  "",
+].join("\n");
+
+const UNRELATED = [
+  "// Has its own save, and does not import the changed module.",
+  "export function save(): void {}",
+  "save();",
+  "",
+].join("\n");
+
+const SAVE_TEST = [
+  'import { describe, it } from "vitest";',
+  'import * as store from "../src/store/save";',
+  "",
+  'describe("save", () => {',
+  '  it("saves once", async () => {',
+  '    await store.save("a");',
+  "  });",
+  "});",
+  "",
+].join("\n");
+
+describe("callers and tests of what the change touches", () => {
+  it("names the symbol a top-level declaration declares", () => {
+    expect(declaredName("export async function save(id) {")).toBe("save");
+    expect(declaredName("export const LIMIT = 3;")).toBe("LIMIT");
+    expect(declaredName("class Store:")).toBe("Store");
+    expect(declaredName("def handle(x):")).toBe("handle");
+    expect(declaredName("func (s *Server) Serve() {")).toBe("Serve");
+    expect(declaredName("  const inner = 1;")).toBeUndefined();
+  });
+
+  it("finds the declarations a change edits, adds and removes", () => {
+    const diff = `${DIFF}diff --git a/src/store/old.ts b/src/store/old.ts
+deleted file mode 100644
+--- a/src/store/old.ts
++++ /dev/null
+@@ -1,3 +0,0 @@
+-export function legacySave(): void {
+-  return;
+-}
+`;
+    const files = new Map([["src/store/save.ts", { lines: STORE.split("\n") }]]);
+    const symbols = changedSymbols(diff, files);
+    expect([...(symbols.get("src/store/save.ts") ?? [])]).toEqual(["save"]);
+    expect([...(symbols.get("src/store/old.ts") ?? [])]).toEqual(["legacySave"]);
+  });
+
+  it("counts a use only in a file that imports the changed module, skipping the import", () => {
+    const symbols = new Map([["src/store/save.ts", new Set(["save"])]]);
+    const caller = findUses("src/api/handle.ts", CALLER, symbols);
+    expect(caller?.regions).toEqual([{ start: 3, lines: CALLER.split("\n").slice(2, 5) }]);
+    expect(findUses("src/other/save.ts", UNRELATED, symbols)).toBeNull();
+    const test = findUses("tests/save.test.ts", SAVE_TEST, symbols);
+    expect(test?.isTest).toBe(true);
+    expect(test?.uses.get("src/store/save.ts")).toEqual(new Set(["save"]));
+  });
+
+  it("searches a changed file for its own symbols outside what the review shows", () => {
+    const text = [
+      "export function save() {}",
+      "",
+      "export function run() {",
+      "  save();",
+      "}",
+    ].join("\n");
+    const symbols = new Map([["src/a.ts", new Set(["save"])]]);
+    expect(findUses("src/a.ts", text, symbols)?.regions[0]?.start).toBe(3);
+    expect(findUses("src/a.ts", text, symbols, (line) => line >= 3)).toBeNull();
+  });
+
+  it("puts callers before tests and definitions, within the budget", async () => {
+    const { source } = listingSource({
+      "src/store/save.ts": STORE,
+      "src/store/rows.ts": ROWS,
+      "src/api/handle.ts": CALLER,
+      "src/other/save.ts": UNRELATED,
+      "tests/save.test.ts": SAVE_TEST,
+    });
+    const material = await gatherReviewContext(DIFF, source, logger);
+    expect(material.references?.map((r) => r.path)).toEqual([
+      "src/api/handle.ts",
+      "tests/save.test.ts",
+    ]);
+    const text = renderReviewContext(material, DIFF, 12_000);
+    const caller = text.indexOf("Uses of save, in src/api/handle.ts lines 3-5:");
+    const test = text.indexOf("Tests that use save, in tests/save.test.ts lines 4-8:");
+    const definition = text.indexOf("Definition of loadRow");
+    expect(caller).toBeGreaterThan(-1);
+    expect(test).toBeGreaterThan(caller);
+    expect(definition).toBeGreaterThan(test);
+    expect(text).not.toContain("src/other/save.ts");
+  });
+
+  it("keeps what it found when a read for callers hangs past the search's deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const files: Record<string, string> = {
+        "src/store/save.ts": STORE,
+        "src/api/handle.ts": CALLER,
+      };
+      const source: ReviewFileSource = {
+        async readFiles(paths) {
+          // The search's read of other files hangs; the changed files answer.
+          if (paths.includes("src/api/handle.ts")) return new Promise(() => {});
+          return new Map(paths.map((p) => [p, files[p] ?? null]));
+        },
+        listFiles: async () => Object.keys(files),
+      };
+      const pending = gatherReviewContext(DIFF, source, logger);
+      await vi.advanceTimersByTimeAsync(5_001);
+      const material = await pending;
+      expect(material.files.has("src/store/save.ts")).toBe(true);
+      expect(material.references).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the rest of the context when the file list cannot be read", async () => {
+    const { source } = memorySource({ "src/store/save.ts": STORE });
+    const failing = { ...source, listFiles: () => Promise.reject(new Error("tree missing")) };
+    const material = await gatherReviewContext(DIFF, failing, logger);
+    expect(material.files.has("src/store/save.ts")).toBe(true);
+    expect(material.references).toBeUndefined();
   });
 });
 

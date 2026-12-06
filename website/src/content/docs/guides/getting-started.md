@@ -304,11 +304,17 @@ fixture or a doc that merely shows a policy file's diff is not one.
   your repository's `AGENTS.md` (or `CLAUDE.md`), such as its conventions and
   rules, at most 6,000 characters; each changed code or config file, whole when
   it is up to 400 lines, otherwise the declarations that enclose each change;
-  and the definitions of what the change uses from other files in the
-  repository, found from its relative imports. Tests, docs, and the files the
-  review leaves out are not read. A call gets about as much context as diff,
-  never less than 12,000 characters and never more than `contextChars`; what
-  does not fit is left out, the code around each change first to stay. Every
+  the code elsewhere that uses what the change edits, adds or removes (its
+  callers first, then the tests that exercise it), found by searching the
+  repository at that commit for those names in files that import the changed
+  module, and in the changed files themselves; and the definitions of what the
+  change uses from other files, found from its relative imports. Docs and the
+  files the review leaves out are not read. A call gets about as much context
+  as diff, never less than 12,000 characters and never more than
+  `contextChars`; the code around each change goes first, with 40% kept for
+  callers and tests until they are placed, and what does not fit is left out.
+  The search for callers reads at most 1,500 files and stops after five
+  seconds, nearest the change first; files over 512 KB are skipped. Every
   line carries its line number, so findings point at the right line. If the
   files cannot be read, the review goes on with the diff alone. It is off by
   default because on Stratum's own review evals it has not yet found more

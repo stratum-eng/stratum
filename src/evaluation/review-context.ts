@@ -13,7 +13,12 @@
  *    `CLAUDE.md`), the sections that state rules;
  * 2. each changed code file: the whole file when it is small enough, otherwise
  *    the declarations that enclose each change;
- * 3. the definitions of imported symbols that the change uses (on its added
+ * 3. the code elsewhere that uses what the change touches: the callers of
+ *    each function, class or constant the change edits, adds or removes, and
+ *    the tests that exercise it, found by a word-boundary search of the
+ *    repository at that revision, limited to files that import the changed
+ *    module (where the language has imports);
+ * 4. the definitions of imported symbols that the change uses (on its added
  *    lines first, then on the lines around them), read from the files they
  *    are imported from.
  *
@@ -36,6 +41,12 @@ export interface ReviewFileSource {
    * at that revision. May reject; the caller then reviews without context.
    */
   readFiles(paths: readonly string[]): Promise<Map<string, string | null>>;
+  /**
+   * Every file path at that revision, when the source can list them. Without
+   * it the review cannot look for the code that uses what the change touches,
+   * and shows only what the change itself reads.
+   */
+  listFiles?(): Promise<string[]>;
 }
 
 /**
@@ -147,10 +158,23 @@ interface Definition {
 }
 
 /** What a review gathered once, for every part to draw on. */
+/** Where code outside the change uses what the change touches. */
+interface Reference {
+  path: string;
+  /** A test file: ranked after callers in application code. */
+  isTest: boolean;
+  /** The changed files whose symbols it uses, and which symbols. */
+  uses: Map<string, Set<string>>;
+  /** Regions around each use, merged, at most {@link MAX_REFERENCE_REGIONS}. */
+  regions: { start: number; lines: string[] }[];
+}
+
 export interface ReviewContextMaterial {
   instructions?: { path: string; text: string };
   files: Map<string, ChangedFile>;
   definitions: Definition[];
+  /** Callers and tests of what the change touches, best first. */
+  references?: Reference[];
 }
 
 const EMPTY: ReviewContextMaterial = { files: new Map(), definitions: [] };
@@ -160,7 +184,8 @@ export function isEmptyMaterial(material: ReviewContextMaterial): boolean {
   return (
     material.instructions === undefined &&
     material.files.size === 0 &&
-    material.definitions.length === 0
+    material.definitions.length === 0 &&
+    (material.references?.length ?? 0) === 0
   );
 }
 
@@ -173,6 +198,8 @@ interface Hunks {
   addedText: string[];
   /** The unchanged lines the hunks show around them: what the change touches. */
   contextText: string[];
+  /** The removed lines' text, for finding the symbols the change deletes. */
+  removedText: string[];
 }
 
 const HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
@@ -187,6 +214,7 @@ function changedLines(diff: string): Map<string, Hunks> {
       removedAt: [],
       addedText: [],
       contextText: [],
+      removedText: [],
     };
     for (const hunk of section.hunks) {
       const match = HUNK_HEADER.exec(hunk[0] ?? "");
@@ -199,6 +227,7 @@ function changedLines(diff: string): Map<string, Hunks> {
           line++;
         } else if (text.startsWith("-")) {
           entry.removedAt.push(line);
+          entry.removedText.push(text.slice(1));
         } else if (text.startsWith(" ") || text === "") {
           entry.contextText.push(text.slice(1));
           line++;
@@ -323,6 +352,10 @@ export function enclosingRegion(
   lines: readonly string[],
   from: number,
   to: number,
+  limits: { maxLines: number; margin: number } = {
+    maxLines: MAX_REGION_LINES,
+    margin: REGION_MARGIN,
+  },
 ): { start: number; end: number } {
   const last = lines.length;
   let start = Math.min(Math.max(1, from), last);
@@ -339,11 +372,11 @@ export function enclosingRegion(
   let end = Math.min(Math.max(to, start), last);
   while (end < last && !isTopLevelStart(lines[end] ?? "")) end++;
   while (end > start && (lines[end - 1] ?? "").trim() === "") end--;
-  if (end - start + 1 > MAX_REGION_LINES) {
+  if (end - start + 1 > limits.maxLines) {
     // The declaration is long: keep the change and its surroundings instead.
     return {
-      start: Math.max(1, from - REGION_MARGIN),
-      end: Math.min(last, Math.max(from, to) + REGION_MARGIN),
+      start: Math.max(1, from - limits.margin),
+      end: Math.min(last, Math.max(from, to) + limits.margin),
     };
   }
   return { start, end };
@@ -515,6 +548,310 @@ function readable(text: string | null | undefined): text is string {
   return typeof text === "string" && text.length <= MAX_SOURCE_FILE_CHARS && !text.includes("\0");
 }
 
+// --- References: callers and tests ------------------------------------------
+
+/**
+ * Larger files are skipped when looking for uses. Above the context limit,
+ * since only the regions around each use are kept: a long test file is where
+ * many uses are.
+ */
+const MAX_SCAN_FILE_CHARS = 512 * 1024;
+/** Files read when looking for uses, at most, per review. */
+const MAX_SCAN_FILES = 1_500;
+/** Characters read when looking for uses, at most, per review. */
+const MAX_SCAN_CHARS = 16_000_000;
+/**
+ * Files asked for in one read while looking for uses. Small, because the
+ * character cap is checked between reads: one batch can pass it by at most
+ * this many files of {@link MAX_SCAN_FILE_CHARS}, about 8 MB, and a Worker has
+ * 128 MB.
+ */
+const SCAN_BATCH = 16;
+/**
+ * How long the search for uses may take. Within the context read's own limit,
+ * so a slow search leaves a partial list of callers, not no context at all.
+ */
+const SCAN_DEADLINE_MS = 5_000;
+/** Regions shown per file that uses the change, at most. */
+const MAX_REFERENCE_REGIONS = 3;
+/** Files that use the change, kept at most. */
+const MAX_REFERENCES = 40;
+/** A use is shown with its enclosing declaration when that is short, else these lines around it. */
+const REFERENCE_LIMITS = { maxLines: 60, margin: 12 };
+/** The share of a call's context budget kept for callers and tests while the changed code is placed. */
+const REFERENCE_SHARE = 0.4;
+/** Shorter names match too much to search for. */
+const MIN_SYMBOL_LENGTH = 3;
+/** Changed symbols searched for, at most. */
+const MAX_SYMBOLS = 40;
+
+const TEST_FILE = /(^|\/)(tests?|__tests__|spec|e2e)\/|\.(test|spec)\.[A-Za-z0-9]+$/;
+const DECLARATION =
+  /^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|interface|type|const|let|var|enum)\s+([A-Za-z_$][\w$]*)/;
+const OTHER_DECLARATION =
+  /^(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)|^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/;
+const IMPORT_LINE = /^\s*(import\b|export\s+(\*|\{)[^;]*?(\bfrom\b|$))/;
+const NAMESPACE_IMPORT = /import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+)["']/g;
+
+/** Line numbers (1-based) inside import or re-export statements, multi-line ones included. */
+function importLines(lines: readonly string[]): Set<number> {
+  const out = new Set<number>();
+  let open = false;
+  lines.forEach((line, index) => {
+    if (!open && IMPORT_LINE.test(line)) open = true;
+    if (open) {
+      out.add(index + 1);
+      if (/\bfrom\s+["']|^\s*import\s+["']|;\s*$/.test(line)) open = false;
+    }
+  });
+  return out;
+}
+
+/** The name a top-level declaration line declares, if it declares one. */
+export function declaredName(line: string): string | undefined {
+  const match = DECLARATION.exec(line) ?? OTHER_DECLARATION.exec(line);
+  return match?.[1] ?? match?.[2] ?? undefined;
+}
+
+/**
+ * What the change touches, by the file that defines it: names declared on an
+ * added or removed line, and the top-level declaration around each change.
+ */
+export function changedSymbols(
+  diff: string,
+  files: ReadonlyMap<string, { lines: string[] }>,
+): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  let count = 0;
+  const add = (path: string, name: string | undefined) => {
+    if (name === undefined || name.length < MIN_SYMBOL_LENGTH || count >= MAX_SYMBOLS) return;
+    const set = out.get(path) ?? new Set<string>();
+    if (!set.has(name)) {
+      set.add(name);
+      count++;
+    }
+    out.set(path, set);
+  };
+  for (const [path, hunks] of changedLines(diff)) {
+    if (!CODE_FILE.test(path) || SKIP(path)) continue;
+    for (const line of [...hunks.addedText, ...hunks.removedText]) add(path, declaredName(line));
+    const file = files.get(path);
+    if (!file) continue;
+    for (const [from] of changeRuns(hunks)) {
+      let at = Math.min(Math.max(1, from), file.lines.length);
+      while (at > 1 && !isTopLevelStart(file.lines[at - 1] ?? "")) at--;
+      add(path, declaredName(file.lines[at - 1] ?? ""));
+    }
+  }
+  return out;
+}
+
+function proximity(path: string, changed: readonly string[]): number {
+  const parts = path.split("/");
+  let best = 0;
+  for (const other of changed) {
+    const theirs = other.split("/");
+    let shared = 0;
+    while (shared < parts.length - 1 && parts[shared] === theirs[shared]) shared++;
+    best = Math.max(best, shared);
+  }
+  return best;
+}
+
+/**
+ * The names under which `text` (at `path`) can use each changed file's
+ * symbols: through a relative import of that file, or as `ns.name` after a
+ * namespace import. Keyed by changed file; values map a searchable pattern to
+ * the changed symbol it stands for.
+ */
+function importedSymbols(
+  path: string,
+  text: string,
+  symbols: ReadonlyMap<string, ReadonlySet<string>>,
+): Map<string, Map<string, string>> {
+  const out = new Map<string, Map<string, string>>();
+  const resolve = (specifier: string): string | undefined =>
+    importCandidates(path, specifier).find((candidate) => symbols.has(candidate));
+  for (const name of relativeImports(text)) {
+    const target = resolve(name.specifier);
+    if (target === undefined || !symbols.get(target)?.has(name.exported)) continue;
+    const map = out.get(target) ?? new Map<string, string>();
+    map.set(escapeRegExp(name.local), name.exported);
+    out.set(target, map);
+  }
+  for (const match of text.matchAll(NAMESPACE_IMPORT)) {
+    const target = resolve(match[2] ?? "");
+    if (target === undefined) continue;
+    const map = out.get(target) ?? new Map<string, string>();
+    for (const symbol of symbols.get(target) ?? []) {
+      map.set(`${escapeRegExp(match[1] ?? "")}\\.${escapeRegExp(symbol)}`, symbol);
+    }
+    out.set(target, map);
+  }
+  return out;
+}
+
+/**
+ * Where one file uses the changed symbols, or null when it does not. A changed
+ * file is searched too, for its own symbols as well as imported ones, outside
+ * the lines `skip` says the review already shows.
+ */
+export function findUses(
+  path: string,
+  text: string,
+  symbols: ReadonlyMap<string, ReadonlySet<string>>,
+  skip: (line: number) => boolean = () => false,
+): Reference | null {
+  // Script files must import the changed module, so a common name in an
+  // unrelated file is not taken for a caller. Other languages have no import
+  // the search can follow, so a word-boundary match is enough there.
+  const wanted = SCRIPT_FILE.test(path)
+    ? importedSymbols(path, text, symbols)
+    : new Map(
+        [...symbols]
+          .filter(([definer]) => !SCRIPT_FILE.test(definer))
+          .map(([definer, names]) => [
+            definer,
+            new Map([...names].map((n) => [escapeRegExp(n), n] as const)),
+          ]),
+      );
+  // A file's own changed symbols: used elsewhere in the same file.
+  const own = symbols.get(path);
+  if (own && SCRIPT_FILE.test(path)) {
+    const map = wanted.get(path) ?? new Map<string, string>();
+    for (const name of own) map.set(escapeRegExp(name), name);
+    wanted.set(path, map);
+  }
+  if (wanted.size === 0) return null;
+  const patterns = new Map<string, { definer: string; symbol: string }>();
+  for (const [definer, map] of wanted) {
+    for (const [pattern, symbol] of map) patterns.set(pattern, { definer, symbol });
+  }
+  const regex = new RegExp(`(?<![\\w$.])(${[...patterns.keys()].join("|")})(?![\\w$])`);
+  const lines = splitLines(text);
+  const imports = importLines(lines);
+  const hits: number[] = [];
+  const uses = new Map<string, Set<string>>();
+  lines.forEach((line, index) => {
+    if (imports.has(index + 1) || skip(index + 1)) return;
+    // A symbol's own declaration is not a use of it.
+    const declared = declaredName(line);
+    if (declared !== undefined && own?.has(declared)) return;
+    const match = regex.exec(line);
+    if (!match) return;
+    hits.push(index + 1);
+    // Which pattern matched, to record the symbol it stands for.
+    for (const [pattern, use] of patterns) {
+      if (new RegExp(`(?<![\\w$.])${pattern}(?![\\w$])`).test(line)) {
+        const set = uses.get(use.definer) ?? new Set<string>();
+        set.add(use.symbol);
+        uses.set(use.definer, set);
+      }
+    }
+  });
+  if (hits.length === 0) return null;
+  const regions = mergeRanges(hits.map((l) => enclosingRegion(lines, l, l, REFERENCE_LIMITS)))
+    .slice(0, MAX_REFERENCE_REGIONS)
+    .map((r) => ({ start: r.start, lines: lines.slice(r.start - 1, r.end) }));
+  return { path, isTest: TEST_FILE.test(path), uses, regions };
+}
+
+/**
+ * `promise`, or undefined once `deadline` (epoch ms) passes first. The read
+ * itself is not cancelled; its answer, if it comes, is ignored, so a slow or
+ * hung source leaves the search with what it has found so far.
+ */
+async function beforeDeadline<T>(promise: Promise<T>, deadline: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expiry = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), Math.max(0, deadline - Date.now()));
+  });
+  try {
+    return await Promise.race([promise, expiry]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** Callers in application code first, then tests; within each, those using more of the change. */
+function rankReferences(references: Reference[]): Reference[] {
+  const breadth = (r: Reference) => [...r.uses.values()].reduce((n, set) => n + set.size, 0);
+  const size = (r: Reference) => r.regions.reduce((n, region) => n + region.lines.length, 0);
+  return references.sort(
+    (a, b) => Number(a.isTest) - Number(b.isTest) || breadth(b) - breadth(a) || size(a) - size(b),
+  );
+}
+
+/**
+ * Look through the repository for code that uses the changed symbols. Best
+ * effort within {@link SCAN_DEADLINE_MS} and the read caps: the files nearest
+ * the change are read first, so a partial search still finds the likeliest
+ * callers.
+ */
+async function findReferences(
+  source: ReviewFileSource,
+  listFiles: () => Promise<string[]>,
+  symbols: ReadonlyMap<string, ReadonlySet<string>>,
+  exclude: ReadonlySet<string>,
+  ignore: readonly ((path: string) => boolean)[],
+  logger: Logger,
+): Promise<Reference[]> {
+  const deadline = Date.now() + SCAN_DEADLINE_MS;
+  const changed = [...symbols.keys()];
+  const names = [...symbols.values()].flatMap((set) => [...set]);
+  const listed = await beforeDeadline(listFiles(), deadline);
+  if (listed === undefined) {
+    logger.warn("Listing files for review context took too long; no callers searched");
+    return [];
+  }
+  const candidates = listed
+    .filter(
+      (path) =>
+        CODE_FILE.test(path) && !exclude.has(path) && !SKIP(path) && !ignore.some((m) => m(path)),
+    )
+    .map((path, index) => ({ path, index, near: proximity(path, changed) }))
+    .sort((a, b) => b.near - a.near || a.index - b.index)
+    .map(({ path }) => path);
+  const found: Reference[] = [];
+  let scanned = 0;
+  let chars = 0;
+  let stopped = "";
+  for (let start = 0; start < candidates.length; start += SCAN_BATCH) {
+    if (Date.now() > deadline) stopped = "time";
+    else if (scanned >= MAX_SCAN_FILES || chars >= MAX_SCAN_CHARS) stopped = "size";
+    if (stopped !== "") break;
+    const batch = candidates.slice(
+      start,
+      Math.min(start + SCAN_BATCH, start + MAX_SCAN_FILES - scanned),
+    );
+    const texts = await beforeDeadline(source.readFiles(batch), deadline);
+    if (texts === undefined) {
+      stopped = "time";
+      break;
+    }
+    for (const path of batch) {
+      const text = texts.get(path);
+      scanned++;
+      if (typeof text !== "string" || text.length > MAX_SCAN_FILE_CHARS || text.includes("\0")) {
+        continue;
+      }
+      chars += text.length;
+      // Cheap first: a file that names no changed symbol cannot use one.
+      if (!names.some((name) => text.includes(name))) continue;
+      const reference = findUses(path, text, symbols);
+      if (reference) found.push(reference);
+    }
+  }
+  logger.info("Review context: looked for uses of the change", {
+    symbols: names.length,
+    candidates: candidates.length,
+    scanned,
+    found: found.length,
+    ...(stopped !== "" ? { stopped } : {}),
+  });
+  return rankReferences(found).slice(0, MAX_REFERENCES);
+}
+
 // --- Gathering ----------------------------------------------------------------
 
 export interface GatherOptions {
@@ -644,10 +981,52 @@ export async function gatherReviewContext(
       }
     }
 
+    // Callers and tests: the optional part again, so a failed or slow search
+    // costs only them.
+    let references: Reference[] = [];
+    const symbols = changedSymbols(diff, files);
+    // Uses inside the changed files themselves, outside the code around each
+    // change that the review already shows: a caller in the same file is the
+    // likeliest to depend on what the change did.
+    for (const file of files.values()) {
+      const hunks = changes.get(file.path);
+      if (!hunks) continue;
+      const shown = mergeRanges(
+        changeRuns(hunks).map(([from, to]) => enclosingRegion(file.lines, from, to)),
+      );
+      const reference = findUses(file.path, file.lines.join("\n"), symbols, (line) =>
+        shown.some((r) => line >= r.start && line <= r.end),
+      );
+      if (reference) references.push(reference);
+    }
+    if (source.listFiles && symbols.size > 0) {
+      const listFiles = source.listFiles.bind(source);
+      try {
+        const elsewhere = await findReferences(
+          source,
+          listFiles,
+          symbols,
+          // Changed files read above were searched already; a changed test
+          // (not read as context) is searched like any other file.
+          new Set([...files.keys(), ...deleted]),
+          ignore,
+          logger,
+        );
+        references = [...references, ...elsewhere];
+      } catch (error) {
+        logger.warn("Uses of the change could not be searched for review context", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
     return {
       ...(instructions ? { instructions } : {}),
       files,
       definitions: [...definitions.values()],
+      ...(references.length > 0
+        ? { references: rankReferences(references).slice(0, MAX_REFERENCES) }
+        : {}),
     };
   } catch (error) {
     logger.warn("Review context could not be read; reviewing the diff alone", {
@@ -680,7 +1059,8 @@ interface Block {
  * The context for one part: as much of the material as `budgetChars` allows,
  * for the files in `partDiff`. Empty when the budget or the material has
  * nothing to give. Chosen in this order, each item whole or not at all: the
- * instructions, the declarations around each change, the definitions the added
+ * instructions, the declarations around each change, the code elsewhere that
+ * uses what the part changes (callers, then tests), the definitions the added
  * lines use (most used first), then whole changed files in place of their
  * regions, smallest first.
  */
@@ -692,6 +1072,8 @@ export function renderReviewContext(
   if (budgetChars <= 0 || isEmptyMaterial(material)) return "";
   const changes = changedLines(partDiff);
   const paths = [...changes.keys()].filter((path) => material.files.has(path));
+  /** Every file this part changes, deleted ones included: their callers matter most. */
+  const inPartChanged = new Set(changes.keys());
   const overhead = CONTEXT_OPEN.length + CONTEXT_CLOSE.length + 2;
   let remaining = budgetChars - overhead;
   const blocks: Block[] = [];
@@ -714,8 +1096,18 @@ export function renderReviewContext(
     }
   }
 
-  // Regions first: the code around every change, for every file in the part.
-  const regionBlocks = new Map<string, Block>();
+  // The code around every change, for every file in the part, a region at a
+  // time. While callers wait to be placed, the regions leave them a share of
+  // the budget (REFERENCE_SHARE), then take what is left in a second pass:
+  // callers are what a cross-function bug needs, and a large change to one
+  // file must not crowd out the rest.
+  const hasReferences = (material.references ?? []).some((reference) =>
+    [...reference.uses.keys()].some((definer) => inPartChanged.has(definer)),
+  );
+  const reserve = hasReferences ? Math.floor(budgetChars * REFERENCE_SHARE) : 0;
+  const pending: { path: string; order: number; text: string }[] = [];
+  const regionBlocks = new Map<string, Block[]>();
+  const regionCount = new Map<string, number>();
   paths.forEach((path, fileIndex) => {
     const file = material.files.get(path);
     const hunks = changes.get(path);
@@ -723,13 +1115,52 @@ export function renderReviewContext(
     const ranges = mergeRanges(
       changeRuns(hunks).map(([from, to]) => enclosingRegion(file.lines, from, to)),
     );
-    const parts = ranges.map(
-      (r) =>
-        `${path} lines ${r.start}-${r.end}:\n${numbered(file.lines.slice(r.start - 1, r.end), r.start)}`,
-    );
-    const block = { order: 100 + fileIndex, text: defang(parts.join("\n\n")) };
-    if (take(block)) regionBlocks.set(path, block);
+    regionCount.set(path, ranges.length);
+    ranges.forEach((r, regionIndex) => {
+      pending.push({
+        path,
+        order: 100 + fileIndex + regionIndex / 1000,
+        text: defang(
+          `${path} lines ${r.start}-${r.end}:\n${numbered(file.lines.slice(r.start - 1, r.end), r.start)}`,
+        ),
+      });
+    });
   });
+  const placeRegions = (keep: number) => {
+    for (let i = 0; i < pending.length; ) {
+      const region = pending[i] as (typeof pending)[number];
+      if (region.text.length + 2 <= remaining - keep && take(region)) {
+        regionBlocks.set(region.path, [...(regionBlocks.get(region.path) ?? []), region]);
+        pending.splice(i, 1);
+      } else i++;
+    }
+  };
+  placeRegions(reserve);
+
+  // Code elsewhere that uses what this part changes: callers, then tests.
+  (material.references ?? []).forEach((reference, index) => {
+    const symbols = [...reference.uses]
+      .filter(([definer]) => inPartChanged.has(definer))
+      .flatMap(([, set]) => [...set]);
+    if (symbols.length === 0) return;
+    const what = reference.isTest ? "Tests that use" : "Uses of";
+    const head = `${what} ${[...new Set(symbols)].join(", ")}, in ${reference.path}`;
+    const render = (regions: Reference["regions"]) =>
+      defang(
+        regions
+          .map(
+            (r) =>
+              `${head} lines ${r.start}-${r.start + r.lines.length - 1}:\n${numbered(r.lines, r.start)}`,
+          )
+          .join("\n\n"),
+      );
+    const order = (reference.isTest ? 700 : 500) + index;
+    if (!take({ order, text: render(reference.regions) }) && reference.regions.length > 1) {
+      take({ order, text: render(reference.regions.slice(0, 1)) });
+    }
+  });
+
+  placeRegions(0);
 
   // Definitions the part's added lines use, most used first.
   const inPart = new Set(paths);
@@ -757,15 +1188,15 @@ export function renderReviewContext(
     .filter((f): f is ChangedFile => f !== undefined && f.lines.length <= WHOLE_FILE_MAX_LINES)
     .sort((a, b) => a.lines.length - b.lines.length);
   for (const file of wholeCandidates) {
+    const regions = regionBlocks.get(file.path) ?? [];
+    // Only a file shown in full by region already, or not at all, becomes whole.
+    if (regions.length > 0 && regions.length !== regionCount.get(file.path)) continue;
     const text = defang(`${file.path}, whole file:\n${numbered(file.lines, 1)}`);
-    const region = regionBlocks.get(file.path);
-    const freed = region ? region.text.length + 2 : 0;
+    const freed = regions.reduce((n, region) => n + region.text.length + 2, 0);
     if (text.length + 2 > remaining + freed) continue;
-    if (region) {
-      remaining += freed;
-      blocks.splice(blocks.indexOf(region), 1);
-    }
-    take({ order: region?.order ?? 100 + paths.indexOf(file.path), text });
+    for (const region of regions) blocks.splice(blocks.indexOf(region), 1);
+    remaining += freed;
+    take({ order: regions[0]?.order ?? 100 + paths.indexOf(file.path), text });
   }
 
   if (blocks.length === 0) return "";
