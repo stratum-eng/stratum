@@ -27,13 +27,12 @@ import {
 import { usernameNamespaceTaken } from "../storage/project-namespace";
 import { createUser, getUserByEmail, getUserByUsername } from "../storage/users";
 import type { Env } from "../types";
-import { SOURCE_FOOTER_HTML_INLINE } from "../ui/components/source-footer";
-import { TELEMETRY_CONSENT_HTML_INLINE } from "../ui/components/telemetry-consent";
+import { AuthShell } from "../ui/components/auth-shell";
+import { TelemetryConsentField } from "../ui/components/telemetry-consent";
 import { auditAuthFailure } from "../utils/auth-audit";
 import { hashToken } from "../utils/crypto";
 import { durableObjectNamespace } from "../utils/durable-objects";
 import { getWaitUntil } from "../utils/execution-ctx";
-import { escapeHtml } from "../utils/html";
 import { type Logger, createLogger } from "../utils/logger";
 import {
   RECONNECT_EDITOR_PATH,
@@ -643,7 +642,6 @@ app.get("/verify", async (c) => {
   if (!token) {
     return emailAuthRedirect(c, "error", "invalid_link");
   }
-  const safeToken = escapeHtml(token);
 
   // An agent-requested signup asks for the code the agent showed its human.
   // Peeking does not consume, so a link scanner fetching this page spends
@@ -654,35 +652,54 @@ app.get("/verify", async (c) => {
   if (peeked.success && peeked.data?.intent === "agent-signup") {
     const wrongCode = c.req.query("error") === "wrong_code";
     return c.html(
-      `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Approve your agent's signup</title></head>
-<body style="font-family:system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1rem;text-align:center">
-<h1 style="font-size:1.25rem">Approve your new Stratum account</h1>
-<p style="color:#555">Enter the code your agent showed you. If no agent of yours showed you a code, close this page: someone else asked for this account.</p>
-${wrongCode ? '<p role="alert" style="color:#b00020">That code doesn\'t match. Check what your agent showed you and try again.</p>' : ""}
-<form method="POST" action="/auth/email/verify">
-<input type="hidden" name="token" value="${safeToken}">
-<label for="userCode" style="display:block;margin-bottom:0.5rem">Code from your agent</label>
-<input id="userCode" name="userCode" required autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" style="font:1.25rem ui-monospace,monospace;letter-spacing:0.15em;text-align:center;padding:0.5rem;width:12rem;margin-bottom:1rem">
-<br>
-${telemetryConsentAtSignup(c.env) ? TELEMETRY_CONSENT_HTML_INLINE : ""}
-<button type="submit" style="padding:0.6rem 1.4rem;font-size:1rem;border:0;border-radius:0.5rem;background:#111;color:#fff;cursor:pointer">Approve and create account</button>
-</form>
-${SOURCE_FOOTER_HTML_INLINE}
-</body></html>`,
+      <AuthShell title="Approve your new account">
+        <h1 class="auth-shell-title">Approve your new Stratum account</h1>
+        <p class="auth-shell-lead">
+          Enter the code your agent showed you. If no agent of yours showed you a code, close this
+          page: someone else asked for this account.
+        </p>
+        {wrongCode && (
+          <p class="auth-shell-alert" role="alert">
+            That code doesn't match. Check what your agent showed you and try again.
+          </p>
+        )}
+        <form method="post" action="/auth/email/verify" class="auth-shell-form">
+          <input type="hidden" name="token" value={token} />
+          <div class="auth-shell-field">
+            <label for="userCode">Code from your agent</label>
+            <input
+              id="userCode"
+              name="userCode"
+              class="auth-shell-code"
+              required
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck={false}
+              placeholder="XXXX-XXXX"
+            />
+          </div>
+          {telemetryConsentAtSignup(c.env) && <TelemetryConsentField />}
+          <button type="submit" class="btn btn-primary auth-shell-submit">
+            Approve and create account
+          </button>
+        </form>
+      </AuthShell>,
     );
   }
 
   return c.html(
-    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Complete sign-in</title></head>
-<body style="font-family:system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1rem;text-align:center">
-<h1 style="font-size:1.25rem">Complete your sign-in</h1>
-<p style="color:#555">Click below to finish signing in to Stratum.</p>
-<form method="POST" action="/auth/email/verify">
-<input type="hidden" name="token" value="${safeToken}">
-<button type="submit" style="padding:0.6rem 1.4rem;font-size:1rem;border:0;border-radius:0.5rem;background:#111;color:#fff;cursor:pointer">Continue</button>
-</form>
-${SOURCE_FOOTER_HTML_INLINE}
-</body></html>`,
+    <AuthShell title="Complete your sign-in">
+      <h1 class="auth-shell-title">Complete your sign-in</h1>
+      <p class="auth-shell-lead">
+        One more step: continue to finish signing in to Stratum in this browser.
+      </p>
+      <form method="post" action="/auth/email/verify" class="auth-shell-form">
+        <input type="hidden" name="token" value={token} />
+        <button type="submit" class="btn btn-primary auth-shell-submit">
+          Continue to Stratum
+        </button>
+      </form>
+    </AuthShell>,
   );
 });
 
@@ -692,16 +709,24 @@ ${SOURCE_FOOTER_HTML_INLINE}
 // way to finish it is from the device the editor is running on.
 app.get("/reconnect", (c) => {
   const signedUp = c.req.query("signed") === "up";
-  const heading = signedUp ? "You're signed up" : "You're signed in";
   return c.html(
-    `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${heading} — reconnect your editor</title></head>
-<body style="font-family:system-ui,sans-serif;max-width:28rem;margin:4rem auto;padding:0 1rem;text-align:center">
-<h1 style="font-size:1.25rem">${heading}. Reconnect your editor.</h1>
-<p style="color:#555">You were connecting an editor or agent to Stratum, but this link was opened in a different browser from the one that started, so we can't finish that connection here.</p>
-<p style="color:#555">Go back to your editor and connect the Stratum MCP server again. It will open the approval screen on that device, where you can sign in with the same email.</p>
-<p><a href="/">Continue to Stratum</a></p>
-${SOURCE_FOOTER_HTML_INLINE}
-</body></html>`,
+    <AuthShell title="Reconnect your editor">
+      <p class="auth-shell-status">{signedUp ? "You're signed up." : "You're signed in."}</p>
+      <h1 class="auth-shell-title">Reconnect your editor</h1>
+      <p class="auth-shell-lead">
+        You were connecting an editor or agent to Stratum, but this link was opened in a different
+        browser from the one that started, so the connection can't finish here.
+      </p>
+      <p class="auth-shell-lead">
+        Go back to your editor and connect the Stratum MCP server again. It opens the approval
+        screen on that device, where you sign in with the same email.
+      </p>
+      <div class="auth-shell-actions">
+        <a class="btn btn-secondary auth-shell-submit" href="/">
+          Continue to Stratum
+        </a>
+      </div>
+    </AuthShell>,
   );
 });
 
