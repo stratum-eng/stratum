@@ -6,6 +6,7 @@
  * pages it renders.
  */
 import { renderToString } from "hono/jsx/dom/server";
+import type { UsageReport } from "../../src/billing/usage-report";
 import type { ChangeListFacts, ChangeListRow } from "../../src/storage/change-list";
 import type { Deployment } from "../../src/storage/deployments";
 import type { EventRecord } from "../../src/storage/events";
@@ -480,16 +481,19 @@ export function renderAllPages(): RenderedPage[] {
       () => (
         <UsagePage
           user={user}
-          report={{
-            subject: { ownerId: "usr_1", ownerType: "user" },
-            usedSource: "ledger",
-            plan: "unlimited",
-            metered: false,
-            period: "2026-12",
-            resetsAt: "2027-01-01T00:00:00.000Z",
-            meters: [],
-            rates: [],
-          }}
+          report={
+            {
+              subject: { ownerId: "usr_1", ownerType: "user" },
+              usedSource: "ledger",
+              plan: "unlimited",
+              metered: false,
+              period: "2026-12",
+              resetsAt: "2027-01-01T00:00:00.000Z",
+              meters: [],
+              rates: [],
+              organizations: [],
+            } as UsageReport
+          }
         />
       ),
     ],
