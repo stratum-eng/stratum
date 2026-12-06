@@ -68,7 +68,7 @@ export const RULES: readonly Rule[] = [
     // A hex color in a color-bearing CSS property or SVG paint attribute. A bare "#495"
     // in prose is an issue number, and "#add" in an href or url(#fade) is an anchor.
     pattern:
-      /\b(color|background(-color)?|border(-[a-z]+)*|outline(-color)?|fill|stroke|stop-color|(box|text)-shadow|caret-color|accent-color|column-rule(-color)?|text-decoration(-color)?)\s*:[^;}]*?(^|[\s:,])#[0-9a-f]{3,8}(?![\w-])|\b(fill|stroke|stop-color|color)=["']#[0-9a-f]{3,8}["']|\b(rgba?|hsla?)\(/i,
+      /\b(color|background(-color)?|border(-[a-z]+)*|outline(-color)?|fill|stroke|stop-color|(box|text)-shadow|caret-color|accent-color|column-rule(-color)?|text-decoration(-color)?)\s*:[^;}]*?(^|[\s:,]|(?<!url)\()#[0-9a-f]{3,8}(?![\w-])|\b(fill|stroke|stop-color|color)=["']#[0-9a-f]{3,8}["']|\b(rgba?|hsla?)\(/i,
     unless: /^\s*--[a-z0-9-]+\s*:/,
   },
   {

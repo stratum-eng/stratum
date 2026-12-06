@@ -143,8 +143,9 @@ check (Docs & Changelog, the package suites) must be green too. A
 
 When it is ready, and your brief carries the owner's standing approval to merge:
 mark the pull request ready for review (on the change page, with `gh pr ready <n>`,
-or, in a Claude Code cloud session where GraphQL is closed,
-`gh api -X POST repos/stratum-eng/stratum/pulls/<n>/ccr/ready_for_review`), check
+or, in a Claude Code cloud session where GraphQL is closed, that session's GitHub
+proxy route `gh api -X POST repos/stratum-eng/stratum/pulls/<n>/ccr/ready_for_review`;
+GitHub's own REST API has no endpoint for this), check
 the four conditions again (marking ready starts the per-PR preview and can add
 checks), then squash-merge (`gh api -X PUT
 repos/stratum-eng/stratum/pulls/<n>/merge -f merge_method=squash`). If your brief

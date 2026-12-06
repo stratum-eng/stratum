@@ -28,6 +28,8 @@ describe("checkAddedLines", () => {
     expect(ids(".x { box-shadow: 0 1px 2px #00000033; }")).toEqual(["A1"]);
     expect(ids("<p>Note: see PR #495</p>")).toEqual([]);
     expect(ids("#face { color: var(--text-primary); }")).toEqual([]);
+    expect(ids(".x { background: linear-gradient(#f00, 50%, transparent); }")).toEqual(["A1"]);
+    expect(ids(".x { background: url(#fade); }")).toEqual([]);
     expect(ids('<path fill="#f87171" />')).toEqual(["A1"]);
   });
 
