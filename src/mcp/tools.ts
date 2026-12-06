@@ -37,6 +37,17 @@ import type { StratumClient } from "./client";
 import { InvalidArgumentError, parseProjectRef } from "./client";
 import { type SchemaArgs, type ToolSchema, toJsonSchema, validate } from "./schema";
 
+/**
+ * Appended to argument errors and unknown-tool errors (SI-80). An MCP client
+ * reads the tool list once, when it connects, and this server can't tell it the
+ * list changed (`listChanged: false`: the endpoint is stateless, with no stream
+ * to send the notification on). So a session that connected before a deploy
+ * sends arguments shaped by the old list, or misses a new tool, and reads the
+ * refusal as "Stratum can't do this". The hint names the likelier cause.
+ */
+export const STALE_TOOL_LIST_HINT =
+  "If your tool list doesn't show this tool or argument as the server expects it, the list may be older than the server's last deploy: reconnect the Stratum MCP server (or start a new session) and check the tool list again before deciding it can't be done.";
+
 export interface ToolResult {
   content: Array<{ type: "text"; text: string }>;
   isError?: boolean;
@@ -83,7 +94,7 @@ function tool<const S extends ToolSchema>(
           content: [
             {
               type: "text",
-              text: `Invalid arguments for ${name}:\n  - ${parsed.errors.join("\n  - ")}`,
+              text: `Invalid arguments for ${name}:\n  - ${parsed.errors.join("\n  - ")}\n\n${STALE_TOOL_LIST_HINT}`,
             },
           ],
           isError: true,

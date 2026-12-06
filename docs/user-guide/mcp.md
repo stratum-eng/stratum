@@ -472,6 +472,12 @@ agent token.
   violation, so a calling agent knows whether to fix its input or its
   expectations. Argument errors list **every** problem at once rather than the
   first.
+- **A client keeps the tool list it got when it connected.** The server can't
+  announce a changed list (it has no stream to send on), so a session that
+  connected before a deploy won't see tools or arguments added since, and may
+  send a list argument as a string. Argument errors and "Unknown tool" errors
+  say so: reconnect the Stratum MCP server, or start a new session, and check the
+  tool list again before deciding something can't be done.
 - With an evaluation queue, `stratum_create_change` returns as soon as the
   change exists, in status `evaluating`; the gates run afterwards. Poll
   `stratum_get_change` until the status is `accepted` or `needs_changes` before
