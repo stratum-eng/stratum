@@ -464,8 +464,8 @@ export interface LlmEvaluatorConfig {
    * Most characters of repository context one call carries beside its diff
    * (SI-34): the changed files or the code around each change, definitions of
    * what the change uses, and the repository's `AGENTS.md` rules. Each call
-   * gets about as much context as diff, within this. `0` turns it off.
-   * Clamped by `reviewContextChars`; default `DEFAULT_REVIEW_CONTEXT_CHARS`.
+   * gets about as much context as diff, within this. Off (`0`) by default;
+   * 24,000 is the suggested value. Clamped by `reviewContextChars`.
    */
   contextChars?: number;
 }

@@ -24,9 +24,10 @@
  * candidate's log also lists each case's findings, expected against reported
  * (`--explain`), since the workflow's results file is not always reachable.
  *
- * The reviewer reads the repository around each case as the gate does (SI-34):
- * files come from git at the case's own commit, fetched from `origin` when the
- * checkout lacks it. `--context-chars 0` reviews the diff alone, as before.
+ * Repository context (SI-34) is off by default, as in the gate. `--context-chars N`,
+ * or `--model ID+context` (24,000) / `ID+context=N`, turns it on: the reviewer then
+ * reads the code around each case as the gate would, from git at the case's own
+ * commit, fetched from `origin` when the checkout lacks it.
  *
  * Credentials come from the environment, never from flags:
  *   workers-ai  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Workers AI Read); a model
@@ -48,7 +49,10 @@ import {
   OpenAiCompatibleProvider,
   WorkersAiProvider,
 } from "../../src/evaluation/llm-provider";
-import type { ReviewFileSource } from "../../src/evaluation/review-context";
+import {
+  type ReviewFileSource,
+  SUGGESTED_REVIEW_CONTEXT_CHARS,
+} from "../../src/evaluation/review-context";
 import {
   type CaseScore,
   type Judge,
@@ -113,9 +117,13 @@ function parseArgs(argv: string[]): Args {
       }
       args.provider = p;
     } else if (flag === "--model") {
-      const [model, effort] = value().split("#", 2);
+      // `ID[#EFFORT][+context[=N]]`: the workflow's one model input carries the
+      // effort and the repository context too (SI-34), which is off by default.
+      const [spec = "", contextPart] = value().split("+", 2);
+      const [model, effort] = spec.split("#", 2);
       args.model = model;
       if (effort !== undefined) args.reasoningEffort = reasoningEffort(effort);
+      if (contextPart !== undefined) args.contextChars = contextChars(contextPart);
     } else if (flag === "--reasoning-effort") args.reasoningEffort = reasoningEffort(value());
     else if (flag === "--max-output-tokens") args.maxOutputTokens = Number(value());
     else if (flag === "--judge-model") args.judgeModel = value();
@@ -135,6 +143,14 @@ function parseArgs(argv: string[]): Args {
     else throw new Error(`unknown flag ${flag}`);
   }
   return args;
+}
+
+/** `context` (the suggested ceiling) or `context=N` from a `--model` value. */
+function contextChars(value: string): number {
+  if (value === "context") return SUGGESTED_REVIEW_CONTEXT_CHARS;
+  const match = /^context=(\d+)$/.exec(value);
+  if (!match) throw new Error(`model suffix must be +context or +context=N, not +${value}`);
+  return Number(match[1]);
 }
 
 function reasoningEffort(value: string): LlmReasoningEffort {
@@ -369,7 +385,7 @@ async function main(): Promise<void> {
     ],
   };
   const cases = loadCases(args.cases);
-  const withContext = args.contextChars !== 0;
+  const withContext = (args.contextChars ?? 0) > 0;
   if (withContext) ensureCommits(cases);
   const scores: CaseScore[] = [];
   const price = MODEL_PRICES[model];
@@ -423,7 +439,7 @@ async function main(): Promise<void> {
     `budget           ${timeoutMs ?? "gate default"} ms, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens, ${concurrency} at a time`,
   );
   console.log(
-    `context          ${withContext ? `${args.contextChars ?? "gate default"} chars per call ceiling, files at each case's commit` : "off (diff alone)"}`,
+    `context          ${withContext ? `${args.contextChars} chars per call ceiling, files at each case's commit` : "off (diff alone)"}`,
   );
   console.log(
     `judge            ${args.judgeModel === "location" ? "location only" : (args.judgeModel ?? model)}`,
@@ -465,7 +481,7 @@ async function main(): Promise<void> {
         maxDiffChars: maxDiffChars ?? null,
         timeoutMs: timeoutMs ?? null,
         maxOutputTokens: maxOutputTokens ?? null,
-        contextChars: withContext ? (args.contextChars ?? "default") : 0,
+        contextChars: withContext ? args.contextChars : 0,
         repeat: args.repeat,
         summary,
         cases: scores,
