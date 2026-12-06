@@ -19,6 +19,7 @@ import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import type { LlmProvider, LlmResponse, Message, RunOptions } from "./llm-provider";
+import type { ReviewFileSource } from "./review-context";
 import type { EvalPolicy, EvalResult, Evaluator } from "./types";
 
 export type Severity = "blocker" | "major" | "minor" | "nit";
@@ -47,6 +48,8 @@ export interface ReviewCase {
   description?: string;
   shouldPass: boolean;
   expected?: ExpectedFinding[];
+  /** Where the case came from: the suite's cases name the commit reviewed. */
+  source?: { pr?: number; sha?: string; base?: string; reviewedBy?: string[] };
 }
 
 /** A finding the reviewer reported, with the location it gave, if any. */
@@ -66,15 +69,21 @@ export function reviewCase(
   testCase: ReviewCase,
   policy: EvalPolicy,
   logger: Logger,
+  files?: ReviewFileSource,
 ): Promise<Result<EvalResult, AppError>> {
   // The title and description go to the reviewer as they would for a real
-  // change (SI-30), so a case measures the gate as it runs.
+  // change (SI-30), so a case measures the gate as it runs; so do the files at
+  // the case's commit, when the caller can read them (SI-34).
   const change = {
     ...(testCase.title !== undefined ? { title: testCase.title } : {}),
     ...(testCase.description !== undefined ? { description: testCase.description } : {}),
   };
-  return Object.keys(change).length > 0
-    ? evaluator.evaluate(testCase.diff, policy, logger, { change })
+  const context = {
+    ...(Object.keys(change).length > 0 ? { change } : {}),
+    ...(files ? { files } : {}),
+  };
+  return Object.keys(context).length > 0
+    ? evaluator.evaluate(testCase.diff, policy, logger, context)
     : evaluator.evaluate(testCase.diff, policy, logger);
 }
 

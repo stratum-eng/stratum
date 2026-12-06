@@ -525,7 +525,8 @@ describe("createChangeWithEvaluation passes the project through", () => {
         ownerType: "user",
         projectId: "proj_abc",
         actorUserId: "user_alice",
-      },
+      }, // The files the AI review reads around the change (SI-34).
+      files: { readFiles: expect.any(Function) },
     });
   });
 
@@ -616,7 +617,8 @@ describe("POST /api/changes/:id/evaluate passes the project through", () => {
         ownerType: "user",
         projectId: "proj_abc",
         actorUserId: "user_alice",
-      },
+      }, // The files the AI review reads around the change (SI-34).
+      files: { readFiles: expect.any(Function) },
     });
   });
 });

@@ -11,3 +11,16 @@ declare module "node:fs" {
   export function mkdirSync(path: string | URL, options?: { recursive?: boolean }): void;
   export function writeFileSync(path: string | URL, data: string): void;
 }
+
+// tests/review-eval/run.ts reads each case's files with git at the case's commit (SI-34).
+declare module "node:child_process" {
+  export function execFileSync(
+    file: string,
+    args: readonly string[],
+    options?: {
+      encoding?: "utf8";
+      stdio?: "ignore" | "inherit" | readonly ("ignore" | "pipe" | "inherit")[];
+      maxBuffer?: number;
+    },
+  ): string;
+}

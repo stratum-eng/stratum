@@ -41,6 +41,7 @@ import {
 import { recordEvalRuns } from "../storage/eval-runs";
 import { artifactsRepoNameFromRemote, freshRepoToken } from "../storage/git-ops";
 import { getDiffBetweenReposPreferNative } from "../storage/native-diff";
+import { nativeReviewFiles } from "../storage/native-reads";
 import { readRepoSnapshot } from "../storage/repo-snapshot";
 import { forkArtifactsRepo } from "../storage/rpc-dispose";
 import { setWorkspace } from "../storage/state";
@@ -698,6 +699,11 @@ export async function evaluateWorkspace(
     billing: billingContextFor(billingSubject, project.id, actorUserId),
     ...(intent ? { change: intent } : {}),
     ...(incremental !== null ? { incrementalReview: incremental.input } : {}),
+    // The code around the change, read at the evaluated commit (SI-34). Only
+    // the `llm` evaluator reads it, and only on demand.
+    ...(evaluators.some(({ type }) => type === "llm")
+      ? { files: nativeReviewFiles(env.ARTIFACTS, workspaceRemote, evaluatedSha, logger) }
+      : {}),
   });
   const stamped = stampReviews(evaluated.evalRuns, {
     tipSha: evaluatedSha,

@@ -34,6 +34,15 @@ import {
   schemaWithChecks,
 } from "./review-checks";
 import {
+  CONTEXT_SYSTEM_RULE,
+  type ReviewContextMaterial,
+  type ReviewFileSource,
+  gatherReviewContext,
+  partContextBudget,
+  renderReviewContext,
+  reviewContextChars,
+} from "./review-context";
+import {
   type ReviewFinding,
   VERDICT_SCHEMA,
   blocks,
@@ -148,6 +157,32 @@ const SYSTEM_PROMPT = [
   '"line": <n>, "endLine": <n>, "severity": "<blocker|major|minor|nit>", "category": "<word>",',
   '"title": "<one line>", "body": "<explanation>", "confidence": <0.0-1.0>}]}',
 ].join(" ");
+
+/**
+ * How long reading the repository context may take before the review goes on
+ * without it. Reads are a few RPCs; this only bounds a source that hangs.
+ */
+const CONTEXT_READ_TIMEOUT_MS = 10_000;
+
+/** {@link gatherReviewContext} within {@link CONTEXT_READ_TIMEOUT_MS}. */
+async function readContext(
+  diff: string,
+  files: ReviewFileSource,
+  logger: Logger,
+  ignore: readonly string[] | undefined,
+): Promise<ReviewContextMaterial | undefined> {
+  const material = await withDeadline(
+    () => gatherReviewContext(diff, files, logger, ignore ? { ignore } : {}),
+    CONTEXT_READ_TIMEOUT_MS,
+  );
+  if (material === TIMED_OUT) {
+    logger.warn("Review context took too long to read; reviewing the diff alone", {
+      timeoutMs: CONTEXT_READ_TIMEOUT_MS,
+    });
+    return undefined;
+  }
+  return material;
+}
 
 /**
  * Most earlier findings one follow-up prompt lists (SI-36). A follow-up is only
@@ -336,6 +371,27 @@ export class LLMEvaluator implements Evaluator {
       // the follow-up's context (SI-36), the part's scope and its slice of the
       // diff.
       const intent = intentBlock(context?.change);
+      // Repository context (SI-34): read once for the whole review, then each
+      // part gets what concerns its own files, about as much context as diff.
+      // A help, never a gate: no source, a failed read or a slow one reviews
+      // the diff alone, as before.
+      const contextCeiling = reviewContextChars(config);
+      const material =
+        context?.files && contextCeiling > 0
+          ? await readContext(reviewDiff, context.files, logger, config?.ignore)
+          : undefined;
+      const partContexts = plan.parts.map((part) =>
+        material
+          ? renderReviewContext(
+              material,
+              part.text,
+              partContextBudget(part.text.length, contextCeiling),
+            )
+          : "",
+      );
+      const requestSystemPrompt = partContexts.some((text) => text !== "")
+        ? `${systemPrompt} ${CONTEXT_SYSTEM_RULE}`
+        : systemPrompt;
       // Named checks are questions about the whole change, and each part sees
       // only its slice, so every part is also shown what the change touches.
       const changedFiles = checks.length > 0 ? diffFilePaths(reviewDiff) : [];
@@ -354,9 +410,11 @@ export class LLMEvaluator implements Evaluator {
               : partScope(plan, index),
           );
         }
+        const partContext = partContexts[index] ?? "";
+        if (partContext !== "") sections.push(partContext);
         sections.push(`Diff to review:\n${part.text}`);
         const messages = [
-          { role: "system", content: systemPrompt },
+          { role: "system", content: requestSystemPrompt },
           { role: "user", content: sections.join("\n\n") },
         ];
         const promptChars = messages.reduce((sum, m) => sum + m.content.length, 0);

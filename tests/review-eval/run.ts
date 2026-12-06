@@ -9,7 +9,8 @@
  *   npm run eval:review -- [--provider workers-ai|anthropic|openai] [--model M[#EFFORT]]
  *     [--judge-model M | --judge location] [--case NAME]... [--repeat N]
  *     [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
- *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--out FILE]
+ *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--context-chars N]
+ *     [--out FILE]
  *
  * With the gate's own model and no other flag, the gate's defaults apply, so a
  * baseline measures the gate as projects run it. Any other model is a candidate
@@ -21,6 +22,10 @@
  * a time (`--concurrency`), so 24 cases at up to two minutes each finish inside
  * the workflow's 30-minute limit; the baseline reviews one at a time.
  *
+ * The reviewer reads the repository around each case as the gate does (SI-34):
+ * files come from git at the case's own commit, fetched from `origin` when the
+ * checkout lacks it. `--context-chars 0` reviews the diff alone, as before.
+ *
  * Credentials come from the environment, never from flags:
  *   workers-ai  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Workers AI Read); a model
  *               that is not `@cf/` (`openai/gpt-5.6-luna`) goes to Cloudflare's
@@ -31,6 +36,7 @@
  *   openai      OPENAI_API_KEY     (OPENAI_BASE_URL optional; any compatible server)
  */
 /// <reference types="vite/client" />
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { MAX_LLM_TIMEOUT_MS } from "../../src/evaluation/limits";
 import { LLMEvaluator } from "../../src/evaluation/llm-evaluator";
@@ -40,6 +46,7 @@ import {
   OpenAiCompatibleProvider,
   WorkersAiProvider,
 } from "../../src/evaluation/llm-provider";
+import type { ReviewFileSource } from "../../src/evaluation/review-context";
 import {
   type CaseScore,
   type Judge,
@@ -81,6 +88,7 @@ type Args = {
   maxOutputTokens?: number;
   reasoningEffort?: LlmReasoningEffort;
   concurrency?: number;
+  contextChars?: number;
   out?: string;
 };
 
@@ -116,6 +124,7 @@ function parseArgs(argv: string[]): Args {
     else if (flag === "--max-diff-chars") args.maxDiffChars = Number(value());
     else if (flag === "--timeout-ms") args.timeoutMs = Number(value());
     else if (flag === "--concurrency") args.concurrency = Number(value());
+    else if (flag === "--context-chars") args.contextChars = Number(value());
     else if (flag === "--out") args.out = value();
     else throw new Error(`unknown flag ${flag}`);
   }
@@ -249,6 +258,63 @@ function loadCases(filter: string[]): ReviewCase[] {
   return picked;
 }
 
+/** True when this checkout has `sha` as a commit. */
+function hasCommit(sha: string): boolean {
+  try {
+    execFileSync("git", ["cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Make every case's commit readable, fetching the missing ones from `origin`
+ * (CI's checkout is shallow). A case whose commit cannot be had would be
+ * reviewed without context and skew the comparison, so the run stops instead.
+ */
+function ensureCommits(cases: readonly ReviewCase[]): void {
+  const shas = cases.map((c) => c.source?.sha);
+  const unnamed = cases.filter((_, i) => shas[i] === undefined).map((c) => c.name);
+  if (unnamed.length > 0) {
+    throw new Error(`these cases name no commit to read context at: ${unnamed.join(", ")}`);
+  }
+  const missing = [...new Set(shas as string[])].filter((sha) => !hasCommit(sha));
+  if (missing.length === 0) return;
+  execFileSync("git", ["fetch", "--quiet", "--no-tags", "--depth=1", "origin", ...missing], {
+    stdio: "inherit",
+  });
+  const still = missing.filter((sha) => !hasCommit(sha));
+  if (still.length > 0) {
+    throw new Error(`cannot read these case commits for context: ${still.join(", ")}`);
+  }
+}
+
+/** The gate's file source, from git at one commit. */
+function gitFiles(sha: string): ReviewFileSource {
+  return {
+    async readFiles(paths) {
+      const out = new Map<string, string | null>();
+      for (const path of paths) {
+        try {
+          out.set(
+            path,
+            execFileSync("git", ["show", `${sha}:${path}`], {
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "ignore"],
+              maxBuffer: 1024 * 1024,
+            }),
+          );
+        } catch {
+          // Not a file at that commit: the gate's source says null too.
+          out.set(path, null);
+        }
+      }
+      return out;
+    },
+  };
+}
+
 const quiet = {
   debug: () => {},
   info: () => {},
@@ -292,10 +358,13 @@ async function main(): Promise<void> {
         ...(maxDiffChars !== undefined ? { maxDiffChars } : {}),
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(args.reasoningEffort !== undefined ? { reasoningEffort: args.reasoningEffort } : {}),
+        ...(args.contextChars !== undefined ? { contextChars: args.contextChars } : {}),
       },
     ],
   };
   const cases = loadCases(args.cases);
+  const withContext = args.contextChars !== 0;
+  if (withContext) ensureCommits(cases);
   const scores: CaseScore[] = [];
   const price = MODEL_PRICES[model];
   const concurrency = args.concurrency ?? (candidate ? CANDIDATE_BUDGET.concurrency : 1);
@@ -306,7 +375,13 @@ async function main(): Promise<void> {
       const metered = new MeteredProvider(provider);
       const evaluator = new LLMEvaluator(metered);
       const started = Date.now();
-      const result = await reviewCase(evaluator, testCase, policy, quiet);
+      const result = await reviewCase(
+        evaluator,
+        testCase,
+        policy,
+        quiet,
+        withContext && testCase.source?.sha ? gitFiles(testCase.source.sha) : undefined,
+      );
       const latencyMs = Date.now() - started;
       const usage = {
         inputTokens: metered.meter.inputTokens,
@@ -339,6 +414,9 @@ async function main(): Promise<void> {
   );
   console.log(
     `budget           ${timeoutMs ?? "gate default"} ms, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens, ${concurrency} at a time`,
+  );
+  console.log(
+    `context          ${withContext ? `${args.contextChars ?? "gate default"} chars per call ceiling, files at each case's commit` : "off (diff alone)"}`,
   );
   console.log(
     `judge            ${args.judgeModel === "location" ? "location only" : (args.judgeModel ?? model)}`,
@@ -380,6 +458,7 @@ async function main(): Promise<void> {
         maxDiffChars: maxDiffChars ?? null,
         timeoutMs: timeoutMs ?? null,
         maxOutputTokens: maxOutputTokens ?? null,
+        contextChars: withContext ? (args.contextChars ?? "default") : 0,
         repeat: args.repeat,
         summary,
         cases: scores,
