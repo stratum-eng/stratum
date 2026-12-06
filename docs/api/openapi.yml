@@ -7876,7 +7876,7 @@ components:
             other evaluator, on a review that failed closed, timed out, ran out
             of budget or read a truncated diff, and on runs recorded before it
             existed.
-          required: [scope, findings]
+          required: [scope, toSha, findings]
           properties:
             scope:
               type: string
@@ -7884,7 +7884,7 @@ components:
               description: "`full`: the whole change. `incremental`: only the commits after `fromSha`."
             toSha:
               type: string
-              description: The commit the review read the change up to
+              description: The commit the review read the change up to. Every recorded review carries it.
             fromSha:
               type: string
               description: For an incremental review, the commit the previous review read up to
