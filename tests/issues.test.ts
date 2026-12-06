@@ -7,6 +7,7 @@ import type { EventRecord } from "../src/storage/events";
 import { addIssueComment, listIssueComments } from "../src/storage/issue-comments";
 import {
   MAX_D1_BINDS,
+  editIssueLabels,
   getLabelsForIssues,
   listIssueLabels,
   setIssueLabels,
@@ -655,6 +656,89 @@ describe("issue labels API", () => {
     expect(tooMany.status).toBe(400);
   });
 
+  it("adds and removes only the labels named, keeping the rest (SI-77)", async () => {
+    const { json, openIssue } = await makeIssuesApp();
+    await openIssue("Bug");
+    await json("PATCH", `${API}/1`, { labels: ["bug", "p2"] }, OWNER_AUTH);
+
+    const added = await json("PATCH", `${API}/1`, { addLabels: ["ui", "bug"] }, OWNER_AUTH);
+    expect(added.status).toBe(200);
+    expect((await jsonOf(added)).issue.labels).toEqual(["bug", "p2", "ui"]);
+
+    const both = await json(
+      "PATCH",
+      `${API}/1`,
+      { addLabels: ["p1"], removeLabels: ["p2", "missing"] },
+      OWNER_AUTH,
+    );
+    expect((await jsonOf(both)).issue.labels).toEqual(["bug", "p1", "ui"]);
+
+    // Names are trimmed like on set, so a padded name removes the stored label.
+    const removed = await json("PATCH", `${API}/1`, { removeLabels: [" ui "] }, OWNER_AUTH);
+    expect((await jsonOf(removed)).issue.labels).toEqual(["bug", "p1"]);
+
+    // Removing a label and adding it back in one edit leaves it on.
+    const swapped = await json(
+      "PATCH",
+      `${API}/1`,
+      { addLabels: ["bug"], removeLabels: ["bug"] },
+      OWNER_AUTH,
+    );
+    expect((await jsonOf(swapped)).issue.labels).toEqual(["bug", "p1"]);
+  });
+
+  it("doesn't lose a concurrent writer's label, as a read-modify-write would", async () => {
+    const { json, openIssue } = await makeIssuesApp();
+    await openIssue("Bug");
+    // Two clients each read ["bug"], then edit different labels.
+    await json("PATCH", `${API}/1`, { labels: ["bug"] }, OWNER_AUTH);
+    await json("PATCH", `${API}/1`, { addLabels: ["p1"] }, OWNER_AUTH);
+    const second = await json("PATCH", `${API}/1`, { addLabels: ["ui"] }, OWNER_AUTH);
+    expect((await jsonOf(second)).issue.labels).toEqual(["bug", "p1", "ui"]);
+  });
+
+  it("refuses add/remove with labels, bad lists, and an edit past the cap, writing nothing", async () => {
+    const { json, openIssue } = await makeIssuesApp();
+    await openIssue("Bug");
+    const nineteen = Array.from({ length: 19 }, (_, i) => `l${String(i).padStart(2, "0")}`);
+    await json("PATCH", `${API}/1`, { labels: nineteen }, OWNER_AUTH);
+
+    const mixed = await json("PATCH", `${API}/1`, { labels: ["a"], addLabels: ["b"] }, OWNER_AUTH);
+    expect(mixed.status).toBe(400);
+
+    for (const body of [
+      { addLabels: "bug" },
+      { addLabels: [""] },
+      { removeLabels: [42] },
+      { removeLabels: Array.from({ length: 21 }, (_, i) => `x${i}`) },
+    ]) {
+      expect((await json("PATCH", `${API}/1`, body, OWNER_AUTH)).status).toBe(400);
+    }
+
+    // 19 + 2 is past the cap: refused before the title is touched.
+    const over = await json(
+      "PATCH",
+      `${API}/1`,
+      { title: "Renamed", addLabels: ["a", "b"] },
+      OWNER_AUTH,
+    );
+    expect(over.status).toBe(400);
+    expect(await over.text()).toContain("would leave 21");
+    const detail = await jsonOf(await json("GET", `${API}/1`, undefined, OWNER_AUTH));
+    expect(detail.issue.title).toBe("Bug");
+    expect(detail.issue.labels).toEqual(nineteen);
+
+    // Making room in the same edit is fine.
+    const fits = await json(
+      "PATCH",
+      `${API}/1`,
+      { addLabels: ["a", "b"], removeLabels: ["l00"] },
+      OWNER_AUTH,
+    );
+    expect(fits.status).toBe(200);
+    expect((await jsonOf(fits)).issue.labels).toHaveLength(20);
+  });
+
   it("filters the listing by ?label= and returns labels on list + detail", async () => {
     const { json, openIssue } = await makeIssuesApp();
     await openIssue("Crash");
@@ -990,6 +1074,9 @@ describe("issue routes: database failures surface as 500s", () => {
 
     swap(/DELETE FROM issue_labels/);
     expect((await json("PATCH", `${API}/1`, { labels: ["bug"] }, OWNER_AUTH)).status).toBe(500);
+    expect((await json("PATCH", `${API}/1`, { removeLabels: ["bug"] }, OWNER_AUTH)).status).toBe(
+      500,
+    );
 
     swap(/FROM issue_labels/);
     expect((await json("PATCH", `${API}/1`, { title: "x" }, OWNER_AUTH)).status).toBe(500);
@@ -1200,6 +1287,33 @@ describe("issue comments + labels storage", () => {
     expect(empty.success && empty.data).toEqual({});
   });
 
+  it("editIssueLabels holds the cap inside the write and reports what didn't fit", async () => {
+    const { db } = makeSqliteD1();
+    const issue = await seedRealIssue(db);
+    await setIssueLabels(db, mockLogger, issue.id, ["a", "b"]);
+
+    // Another writer filled the issue after the caller checked the cap: the
+    // removal still lands, one add fits in the room it made, the other doesn't.
+    const edited = await editIssueLabels(
+      db,
+      mockLogger,
+      issue.id,
+      { add: ["c", "d", "a"], remove: ["b"] },
+      2,
+    );
+    expect(edited.success && edited.data).toEqual({ labels: ["a", "c"], notAdded: ["d"] });
+
+    const stored = await listIssueLabels(db, mockLogger, issue.id);
+    expect(stored.success && stored.data).toEqual(["a", "c"]);
+  });
+
+  it("editIssueLabels refuses a removal list past D1's bind ceiling", async () => {
+    const { db } = makeSqliteD1();
+    const remove = Array.from({ length: MAX_D1_BINDS }, (_, i) => `r${i}`);
+    const edited = await editIssueLabels(db, mockLogger, "iss_x", { add: [], remove }, 20);
+    expect(!edited.success && edited.error.code).toBe("VALIDATION_ERROR");
+  });
+
   it("getLabelsForIssues chunks its IN (...) list to respect D1's bind ceiling", async () => {
     const { db } = makeSqliteD1();
     // D1 caps bound parameters per query, so a page larger than that ceiling must
@@ -1305,6 +1419,9 @@ describe("issue comments + labels storage", () => {
 
     const set = await setIssueLabels(bad, mockLogger, "iss_x", ["bug"]);
     expect(!set.success && set.error.code).toBe("DATABASE_ERROR");
+
+    const edit = await editIssueLabels(bad, mockLogger, "iss_x", { add: ["bug"], remove: [] }, 20);
+    expect(!edit.success && edit.error.code).toBe("DATABASE_ERROR");
 
     const labels = await listIssueLabels(bad, mockLogger, "iss_x");
     expect(!labels.success && labels.error.code).toBe("DATABASE_ERROR");

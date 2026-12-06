@@ -2427,8 +2427,24 @@ paths:
                   maxItems: 20
                   items: { type: string, maxLength: 50 }
                   description: |
-                    Replaces the issue's full label set (add/remove by sending the
-                    desired set); [] clears all labels. Omit to leave labels unchanged.
+                    Replaces the issue's full label set; [] clears all labels. Omit to
+                    leave labels unchanged. Not together with addLabels/removeLabels.
+                addLabels:
+                  type: array
+                  maxItems: 20
+                  items: { type: string, maxLength: 50 }
+                  description: |
+                    Labels to add, keeping the rest. Applied with removeLabels in one
+                    atomic write, so concurrent edits to different labels don't
+                    overwrite each other. Refused with 400 if the result would exceed 20.
+                removeLabels:
+                  type: array
+                  maxItems: 20
+                  items: { type: string, maxLength: 50 }
+                  description: |
+                    Labels to remove, keeping the rest. Names are trimmed and matched
+                    exactly (case-sensitive); a name the issue lacks is ignored.
+                    Removals apply before additions.
       responses:
         "200":
           description: Updated issue
@@ -2438,6 +2454,13 @@ paths:
                 type: object
                 properties:
                   issue: { $ref: "#/components/schemas/Issue" }
+                  labelsNotAdded:
+                    type: array
+                    items: { type: string }
+                    description: |
+                      Present only when another writer filled the issue to 20 labels
+                      between this request's cap check and its write: these adds were
+                      left out, and the rest of the edit stands.
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":

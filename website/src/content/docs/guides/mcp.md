@@ -374,7 +374,7 @@ it into files, commits or messages.
 | `stratum_create_issue` | Open an issue; linking a change id auto-closes it on merge. `labels` sets labels at the same time, which needs a user credential with write access; anyone else passing it is refused and nothing is created. |
 | `stratum_list_issues` | List issues, newest first, each with its labels. Filter by status, by one label, or both. |
 | `stratum_get_issue` | One issue by number, with its body and labels. Read it before replacing the body. |
-| `stratum_update_issue` | Update status, title, body, or labels by issue number. `labels` replaces the whole set (`[]` clears it); `add_labels` and `remove_labels` change only the labels they name. Labels are free-form strings, at most 20 per issue and 50 characters each. Needs write access to the project; user credentials only. |
+| `stratum_update_issue` | Update status, title, body, or labels by issue number. `labels` replaces the whole set (`[]` clears it); `add_labels` and `remove_labels` change only the labels they name, in one atomic write, so concurrent edits to different labels don't overwrite each other. Labels are free-form strings, at most 20 per issue and 50 characters each. Needs write access to the project; user credentials only. |
 | `stratum_comment_issue` | Comment on an issue. Needs read access to the project; agent tokens may comment, and the comment is recorded as the agent. |
 | `stratum_list_issue_comments` | An issue's comments, oldest first, with each author and time. Pages with `limit` (up to 500) and `offset`. |
 

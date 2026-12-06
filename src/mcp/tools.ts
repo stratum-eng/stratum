@@ -632,7 +632,7 @@ export function buildTools(client: StratumClient): ToolDef[] {
     ),
     tool(
       "stratum_update_issue",
-      "Update an issue by its number: status, title, body, or labels. `body` replaces the whole body. Labels are free-form strings (at most 20 per issue, 50 characters each): `labels` replaces the whole set (an empty list clears it), while `add_labels` and `remove_labels` change only the labels they name and keep the rest; pass either `labels` or the add/remove pair, not both. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Update an issue by its number: status, title, body, or labels. `body` replaces the whole body. Labels are free-form strings (at most 20 per issue, 50 characters each): `labels` replaces the whole set (an empty list clears it), while `add_labels` and `remove_labels` change only the labels they name and keep the rest, in one atomic write; pass either `labels` or the add/remove pair, not both. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {
         project: projectArg,
         number: issueNumberArg,
@@ -668,23 +668,15 @@ export function buildTools(client: StratumClient): ToolDef[] {
             "pass either 'labels' (the whole set) or 'add_labels'/'remove_labels', not both",
           );
         }
-        let labels = a.labels;
-        if (incremental) {
-          // Read-modify-write: the API stores the full set, so the current
-          // labels are read first. Two writers racing on one issue's labels can
-          // lose an edit; the issue's labels are small and rarely contended.
-          const current = await client.getIssue(ref, a.number);
-          // Exact strings, as stored: removing " foo " does not remove "foo".
-          const remove = new Set(a.remove_labels ?? []);
-          labels = [...new Set([...(current.issue.labels ?? []), ...(a.add_labels ?? [])])].filter(
-            (label) => !remove.has(label),
-          );
-        }
+        // add/remove go to the API as they are, which applies them in one atomic
+        // write (SI-77), so two writers on one issue's labels can't lose an edit.
         return client.updateIssue(ref, a.number, {
           ...(a.status !== undefined ? { status: a.status } : {}),
           ...(a.title !== undefined ? { title: a.title } : {}),
           ...(a.body !== undefined ? { body: a.body } : {}),
-          ...(labels !== undefined ? { labels } : {}),
+          ...(a.labels !== undefined ? { labels: a.labels } : {}),
+          ...(a.add_labels !== undefined ? { addLabels: a.add_labels } : {}),
+          ...(a.remove_labels !== undefined ? { removeLabels: a.remove_labels } : {}),
         });
       },
     ),
