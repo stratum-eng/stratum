@@ -336,23 +336,37 @@ function ensureCommits(cases: readonly ReviewCase[]): void {
 function gitFiles(sha: string): ReviewFileSource {
   return {
     async readFiles(paths) {
-      const out = new Map<string, string | null>();
+      // One `git cat-file --batch` for the lot: a search for callers reads
+      // hundreds of files per case, and a process each would dominate the run.
+      const out = new Map<string, string | null>(paths.map((path) => [path, null]));
+      if (paths.length === 0) return out;
+      const bytes = execFileSync("git", ["cat-file", "--batch"], {
+        input: `${paths.map((path) => `${sha}:${path}`).join("\n")}\n`,
+        maxBuffer: 256 * 1024 * 1024,
+      });
+      const decoder = new TextDecoder();
+      let at = 0;
       for (const path of paths) {
-        try {
-          out.set(
-            path,
-            execFileSync("git", ["show", `${sha}:${path}`], {
-              encoding: "utf8",
-              stdio: ["ignore", "pipe", "ignore"],
-              maxBuffer: 1024 * 1024,
-            }),
-          );
-        } catch {
-          // Not a file at that commit: the gate's source says null too.
-          out.set(path, null);
-        }
+        const eol = bytes.indexOf(10, at);
+        if (eol === -1) break;
+        const header = decoder.decode(bytes.subarray(at, eol));
+        at = eol + 1;
+        // "<oid> <type> <size>", or "<spec> missing" for a path that is not there.
+        const [, type, size] = header.split(" ");
+        if (type === undefined || size === undefined) continue;
+        const length = Number(size);
+        if (type === "blob") out.set(path, decoder.decode(bytes.subarray(at, at + length)));
+        at += length + 1;
       }
       return out;
+    },
+    async listFiles() {
+      return execFileSync("git", ["ls-tree", "-r", "--name-only", sha], {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      })
+        .split("\n")
+        .filter((line) => line !== "");
     },
   };
 }

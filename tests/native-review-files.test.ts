@@ -16,6 +16,15 @@ const logger: Logger = {
 const REMOTE = "https://acct.artifacts.cloudflare.net/git/ns/ws-repo.git";
 
 /** An Artifacts binding over one repository's files at one commit. */
+const trees: Record<string, { name: string; type: string; hash: string; mode: string }[]> = {
+  root: [
+    { name: "src", type: "tree", hash: "t-src", mode: "40000" },
+    { name: "run.sh", type: "exec", hash: "b1", mode: "100755" },
+    { name: "vendor", type: "gitlink", hash: "g1", mode: "160000" },
+  ],
+  "t-src": [{ name: "a.ts", type: "blob", hash: "b2", mode: "100644" }],
+};
+
 function fakeArtifacts(files: Record<string, string>, opts: { failGet?: boolean } = {}) {
   const reads: { ref: string; path: string }[] = [];
   const artifacts = {
@@ -23,6 +32,8 @@ function fakeArtifacts(files: Record<string, string>, opts: { failGet?: boolean 
       if (opts.failGet) throw new Error("binding down");
       return {
         info: async () => ({ name: "ws-repo", remote: REMOTE, defaultBranch: "main" }),
+        readCommit: async (hash: string) => (hash === "missing" ? null : { treeHash: "root" }),
+        readTree: async (hash: string) => trees[hash] ?? null,
         readFile: async (args: { ref: string; path: string }) => {
           reads.push(args);
           if (args.path === "boom.ts") throw new Error("read failed");
@@ -56,7 +67,7 @@ describe("nativeReviewFiles", () => {
     const many = Object.fromEntries(
       Array.from({ length: 40 }, (_, i) => [`f${i}.ts`, `// ${i}\n`]),
     );
-    const { artifacts } = fakeArtifacts({ ...many, "big.ts": "x".repeat(300 * 1024) });
+    const { artifacts } = fakeArtifacts({ ...many, "big.ts": "x".repeat(1100 * 1024) });
     const files = await nativeReviewFiles(artifacts, REMOTE, "abc", logger).readFiles([
       ...Object.keys(many),
       "big.ts",
@@ -70,5 +81,14 @@ describe("nativeReviewFiles", () => {
     await expect(
       nativeReviewFiles(artifacts, REMOTE, "abc", logger).readFiles(["src/a.ts"]),
     ).rejects.toThrow(/Native repository read failed/);
+  });
+
+  it("lists every file at the commit, walking tree by tree", async () => {
+    const { artifacts } = fakeArtifacts({});
+    const list = await nativeReviewFiles(artifacts, REMOTE, "abc", logger).listFiles();
+    expect(list.sort()).toEqual(["run.sh", "src/a.ts"]);
+    await expect(
+      nativeReviewFiles(artifacts, REMOTE, "missing", logger).listFiles(),
+    ).rejects.toThrow(/missing/);
   });
 });

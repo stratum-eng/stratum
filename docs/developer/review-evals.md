@@ -63,7 +63,8 @@ recall (PR #589: Terra found 7-8 of 65 with or without it) and adds about half a
 tokens. Turn it on per run with `--context-chars N`, or in the workflow's model input with
 `ID+context` (24,000 characters per call) or `ID+context=N`, after any `#EFFORT`
 (`openai/gpt-5.6-terra#high+context`). The reviewer then reads the code around each case as the gate
-would: the changed files or the declarations around each change, the definitions they import, and
+would: the changed files or the declarations around each change, the callers and tests of what the
+change touches (from `git ls-tree` and a word-boundary search), the definitions they import, and
 `AGENTS.md`'s rule sections, all at the case's own commit (`source.sha`), read with `git show`.
 Commits the checkout lacks are fetched from `origin` first (CI's checkout is shallow, and keeps its
 credentials for the job); a commit that cannot be fetched stops the run rather than measuring that

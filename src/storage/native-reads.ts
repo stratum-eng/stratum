@@ -106,12 +106,15 @@ export async function readFilesAtBranchNative(
 
 /** Files read at once by {@link nativeReviewFiles}, so a review never floods the binding. */
 const REVIEW_READ_BATCH = 16;
-/** Larger blobs are never decoded for review context. */
-const MAX_REVIEW_FILE_BYTES = 256 * 1024;
+/** Directories walked to list a review's files, at most: a monorepo beyond it gets no callers. */
+const MAX_REVIEW_TREES = 5_000;
+/** Larger blobs are never decoded for review context (or searched for uses of a change). */
+const MAX_REVIEW_FILE_BYTES = 1024 * 1024;
 
 /**
  * A review's file source (SI-34): files at one commit of `remote`, read through
- * the Artifacts binding. A path that is not a file there, or is too large to
+ * the Artifacts binding, and the list of every file there (walked tree by
+ * tree), for finding the code that uses what a change touches. A path that is not a file there, or is too large to
  * be context, maps to null; a binding or read that fails rejects, so the
  * review goes on with the diff alone rather than with context that silently
  * lacks a file.
@@ -121,8 +124,43 @@ export function nativeReviewFiles(
   remote: string,
   ref: string,
   logger: Logger,
-): { readFiles(paths: readonly string[]): Promise<Map<string, string | null>> } {
+): {
+  readFiles(paths: readonly string[]): Promise<Map<string, string | null>>;
+  listFiles(): Promise<string[]>;
+} {
   return {
+    async listFiles() {
+      const result = await withNativeRepo(artifacts, remote, logger, async (repo) => {
+        const commit = await repo.readCommit(ref);
+        if (!commit) throw new Error(`commit ${ref} is missing`);
+        const paths: string[] = [];
+        let level: { hash: string; prefix: string }[] = [{ hash: commit.treeHash, prefix: "" }];
+        let trees = 0;
+        while (level.length > 0) {
+          const next: { hash: string; prefix: string }[] = [];
+          for (let start = 0; start < level.length; start += REVIEW_READ_BATCH) {
+            const batch = level.slice(start, start + REVIEW_READ_BATCH);
+            trees += batch.length;
+            if (trees > MAX_REVIEW_TREES)
+              throw new Error(`more than ${MAX_REVIEW_TREES} directories`);
+            const entries = await Promise.all(batch.map((tree) => repo.readTree(tree.hash)));
+            entries.forEach((list, index) => {
+              const prefix = batch[index]?.prefix ?? "";
+              if (!list) throw new Error(`tree under ${prefix || "/"} is missing`);
+              for (const entry of list) {
+                const path = `${prefix}${entry.name}`;
+                if (entry.type === "tree") next.push({ hash: entry.hash, prefix: `${path}/` });
+                else if (entry.type === "blob" || entry.type === "exec") paths.push(path);
+              }
+            });
+          }
+          level = next;
+        }
+        return paths;
+      });
+      if (!result.success) throw result.error;
+      return result.data;
+    },
     async readFiles(paths) {
       const result = await withNativeRepo(artifacts, remote, logger, async (repo) => {
         const texts: (string | null)[] = [];
