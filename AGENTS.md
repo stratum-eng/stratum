@@ -95,6 +95,29 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    published. Promoting again force-pushes the workspace's tip over `stratum/<change id>`, so
    first fetch that branch and base the fix on it: a commit that is on the branch but not in the
    workspace is removed from the pull request.
+7. **When the pull request conflicts with `main`, fix it in place**, not as a new change and pull
+   request (Stratum issue #56): a new one loses the review history and runs every gate again. Bring
+   the change's workspace up to date with `main`, then step 6 does the rest:
+   1. `stratum_sync_project`, then `stratum_get_sync_status` until it has finished, and note its
+      `lastSyncedCommit`. The project has to hold the `main` you merge, or the evaluation diffs
+      against the older base and `main`'s newer commits read as part of your change.
+   2. In your local checkout, start from the workspace's tip:
+      `git fetch <remote> main && git checkout -B <your branch> FETCH_HEAD` (a fetch alone leaves
+      the checkout where it was). Then check it holds everything on the pull request:
+      `git fetch origin stratum/<change id> && git merge-base --is-ancestor FETCH_HEAD HEAD`. If
+      it doesn't, merge that branch in first, as step 6 says.
+   3. Merge `main` (`git fetch origin main && git merge FETCH_HEAD`), with `FETCH_HEAD` equal to
+      that `lastSyncedCommit`; if GitHub's `main` is ahead of it, sync again first. Resolve the
+      conflicts and run the checks you would for any commit.
+   4. Push to the workspace (`git push <remote> HEAD:main`). The merge commit extends its tip, so no
+      force-push is needed, and the pull request's review threads stay on their commits.
+   5. `stratum_evaluate_change`; once it is `accepted`, `stratum_promote_change`. The same pull
+      request gets the new revision. Its AI review reads the whole change again: after a merge
+      from the project it can't review only the new commits.
+
+   Prefer the merge to a rebase. The pull request is squash-merged, so the merge commit never
+   reaches `main`, and a rebase would need a force-push to the workspace that step 2 warns
+   against.
 
 The connection must act as a person (`stratum_whoami` reports `actingAs: "user"`) for steps 1
 and 4, and to re-evaluate in step 3; an agent-bound connection is refused there.
