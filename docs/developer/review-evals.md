@@ -32,12 +32,13 @@ runs of GPT-5.6 Terra placed 3, 7 and 8 of 65 findings. So every setting runs th
 (`--repeat N`), the summary gives the mean, and each round's figures are printed under it with the
 lowest and highest beside each rate. Compare settings by their means, and treat a difference smaller
 than the rounds' spread as no difference. The rounds share one queue, so three take little longer
-than one when cases run side by side.
+than one.
 
 **Re-scoring.** `--rescore FILE` reads a results file, keeps the judge's pairs, and scores them again
-under the current location rules and against the current case files (so a newly triaged false alarm
-is not applied to an old run: its report stays unlisted). No model is called. It writes
-`FILE.rescored.json`, or `--out`.
+under the current location rules and against the current case files. Each pair is mapped by the
+summary of the entry it named, so an entry triaged since that run stays unmatched there (the judge never
+saw it). Results written before Dec 6's judge fix name no entries, so a case whose findings have changed
+since is refused. No model is called. It writes `FILE.rescored.json`, or `--out`.
 
 With the gate's own model and no flags, the gate's own defaults apply (24,000 diff characters,
 30 seconds, 3,000 output tokens), so a run measures the gate as projects run it, including what it
@@ -52,8 +53,8 @@ it thinks; `--model ID#EFFORT` carries both in one value, which is how the workf
 input sets it. `--max-output-tokens` overrides the budget. On Anthropic the effort is sent as
 `output_config.effort` (`none` as `low`), and an `@cf/` judge model is still asked on Workers AI, so a
 Claude candidate is judged by the same model as the Workers AI ones. Candidates review four cases at a time
-(`--concurrency N`; the baseline reviews one at a time), so the whole suite at up to two minutes a case
-fits the workflow's 30-minute limit.
+per round and the baseline one (`--concurrency N` sets the total), with the rounds side by side, so the
+whole suite at up to two minutes a case fits the workflow's 30-minute limit.
 
 **In CI.** `.github/workflows/review-eval.yml` runs the suite on every ready pull request that
 touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, and on demand from the

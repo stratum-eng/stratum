@@ -165,7 +165,8 @@ export const LINE_TOLERANCE = 10;
 /**
  * Does a reported location agree with an expected one? `unknown` when the
  * reviewer gave no file: that is not a wrong location, it is none.
- * `other-file` when it names another file the diff changes: once the judge
+ * `other-file` when it names another file: reported locations come from
+ * {@link locateInText}, which keeps only files the diff changes. Once the judge
  * says it is the same problem, that is the root cause or the symptom seen from
  * the other side, and the author still knows where to look.
  */
@@ -438,6 +439,13 @@ export interface CaseScore {
    * not. Indexes past the expected list are the case's false alarms, in order.
    */
   pairs: Array<[number, number]>;
+  /**
+   * The judge's list, expected findings then false alarms, by summary, as it
+   * was when the case was scored. Re-scoring maps `pairs` through it, since
+   * triage may have added or moved entries since. Absent in results written
+   * before Dec 6's judge fix.
+   */
+  known?: string[];
   /** Which run of the suite this is, from 0, when it was run more than once. */
   round?: number;
   findings: ReportedFinding[];
@@ -494,6 +502,7 @@ export async function scoreCase(
     reason: result.data.reason,
     ...countPairs(expected, findings, pairs),
     pairs,
+    known: known.map((k) => k.summary),
     findings,
   };
 }
@@ -529,15 +538,48 @@ export function countPairs(
 }
 
 /**
- * Re-score a stored case score under the current rules, keeping the judge's
- * pairs. A score stored before false alarms existed has every pair in range of
- * `expected`, so its old false positives become unlisted.
+ * Re-score a stored case score under the current rules and the case as it is
+ * now, keeping the judge's pairs. Each pair is mapped by the summary of the
+ * entry it named, so an entry triage added since was never judged and stays
+ * unmatched, and a removed one drops its pair. A score stored before the
+ * judge fix has no list of entries; its pairs can be trusted only while the
+ * case still has exactly the findings it had then (false alarms did not exist),
+ * so a changed case is refused rather than mis-scored.
  */
 export function rescoreCase(testCase: ReviewCase, score: CaseScore): CaseScore {
-  if (score.error !== undefined) return { ...score, unlisted: 0 };
+  const expected = testCase.expected ?? [];
+  const current = {
+    expected: expected.length,
+    shouldPass: testCase.shouldPass,
+    known: [...expected, ...(testCase.falseAlarms ?? []).map(falseAlarmAsExpected)].map(
+      (k) => k.summary,
+    ),
+  };
+  if (score.error !== undefined) return { ...score, ...current, unlisted: 0 };
+  let pairs: Array<[number, number]>;
+  if (score.known === undefined) {
+    if (score.expected !== expected.length) {
+      throw new Error(
+        `${score.name}: the case has changed since this run (${score.expected} expected findings then, ${expected.length} now), so its pairs cannot be re-scored`,
+      );
+    }
+    pairs = score.pairs;
+  } else {
+    const then = score.known;
+    const used = new Set<number>();
+    pairs = score.pairs.flatMap(([ki, ri]): Array<[number, number]> => {
+      const summary = then[ki];
+      const now = current.known.findIndex((k, i) => !used.has(i) && k === summary);
+      if (summary === undefined || now < 0) return [];
+      used.add(now);
+      return [[now, ri]];
+    });
+  }
   return {
     ...score,
-    ...countPairs(testCase.expected ?? [], score.findings, score.pairs),
+    ...current,
+    ...countPairs(expected, score.findings, pairs),
+    pairs,
   };
 }
 

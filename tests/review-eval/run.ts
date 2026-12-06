@@ -27,7 +27,8 @@
  * Every setting runs three times by default (`--repeat`), because one run
  * swings too much to decide anything, and the summary gives the mean of the
  * rounds with each round's figures beside it. The rounds share one queue, so
- * three take about as long as `concurrency` allows. Findings that match
+ * three take about as long as one: unless `--concurrency` says otherwise, it
+ * is the per-round figure times the rounds. Findings that match
  * neither an expected finding nor a known false alarm are listed as unlisted,
  * for a person to triage into the case. `--rescore FILE` re-scores a results
  * file under the current rules, keeping its judge's pairs, without calling a
@@ -363,10 +364,19 @@ function writeResults(out: string | URL, body: Record<string, unknown>): void {
 function rescore(file: string, outFile: string | undefined): void {
   const stored = JSON.parse(readFileSync(file, "utf8")) as {
     model?: string;
+    repeat?: number;
     cases?: CaseScore[];
   } & Record<string, unknown>;
   const cases = new Map(loadCases([]).map((c) => [c.name, c]));
-  const scores = (stored.cases ?? []).map((score) => {
+  // Results written before rounds were recorded hold each round's cases in
+  // order, so the round follows from the position.
+  const saved = stored.cases ?? [];
+  const repeat = Math.max(1, Math.floor(stored.repeat ?? 1));
+  const perRound = Math.ceil(saved.length / repeat) || 1;
+  const withRounds = saved.map((s, i) =>
+    s.round === undefined ? { ...s, round: Math.floor(i / perRound) } : s,
+  );
+  const scores = withRounds.map((score) => {
     const testCase = cases.get(score.name);
     if (testCase === undefined) throw new Error(`no such case: ${score.name}`);
     const next = rescoreCase(testCase, score);
@@ -437,8 +447,11 @@ async function main(): Promise<void> {
   };
   const cases = loadCases(args.cases);
   const price = MODEL_PRICES[model];
-  const concurrency = args.concurrency ?? (candidate ? CANDIDATE_BUDGET.concurrency : 1);
   const repeat = Math.max(1, Math.floor(args.repeat) || 1);
+  // Per round: a candidate's four, the baseline's one. The rounds run side by
+  // side, so three take about as long as one and the workflow's 30 minutes
+  // hold whatever `--repeat` is.
+  const concurrency = args.concurrency ?? (candidate ? CANDIDATE_BUDGET.concurrency : 1) * repeat;
 
   // Every round's cases share one queue, so the rounds overlap rather than
   // wait on each other's slowest case.

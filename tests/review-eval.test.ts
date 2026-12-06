@@ -249,6 +249,7 @@ describe("scoreCase", () => {
       inputTokens: 100,
     });
     expect(score.pairs).toHaveLength(2);
+    expect(score.known).toEqual(["off by one", "off by one"]);
     expect(explainCase(testCase, score)).toEqual([
       expect.stringMatching(/^ {2}FOUND {5}\[major\] src\/a\.ts:20-24 off by one$/),
       expect.stringMatching(/^ {12}reported src\/a\.ts:22 /),
@@ -355,6 +356,77 @@ describe("rescoreCase", () => {
       falsePositives: 0,
       unlisted: 1,
       matched: [0, 1],
+    });
+  });
+
+  it("maps stored pairs by entry, so an entry triaged since stays unmatched", () => {
+    const alarm = { summary: "claims two is dead code" };
+    const stored: CaseScore = {
+      name: "case",
+      shouldPass: false,
+      passed: false,
+      expected: 1,
+      found: 0,
+      foundAnywhere: 0,
+      reported: 2,
+      falsePositives: 1,
+      unlisted: 1,
+      matched: [],
+      // Judged against [off by one, the alarm]: the alarm was reported.
+      known: ["off by one", "claims two is dead code"],
+      pairs: [[1, 0]],
+      findings: [
+        { file: "src/a.ts", line: 2, text: "src/a.ts:2 dead code" },
+        { file: "docs/b.md", line: 1, text: "docs/b.md:1 something new" },
+      ],
+      inputTokens: 1,
+      outputTokens: 1,
+      latencyMs: 1,
+    };
+    // Triage has since added a real finding ahead of the alarm.
+    const now: ReviewCase = {
+      ...testCase,
+      expected: [expected, { ...expected, summary: "doc drift" }],
+      falseAlarms: [alarm],
+    };
+    const rescored = rescoreCase(now, stored);
+    expect(rescored).toMatchObject({
+      expected: 2,
+      found: 0,
+      foundAnywhere: 0,
+      falsePositives: 1,
+      unlisted: 1,
+      pairs: [[2, 0]],
+      known: ["off by one", "doc drift", "claims two is dead code"],
+    });
+  });
+
+  it("refuses an old score whose case has changed, and takes shouldPass from the case", () => {
+    const old: CaseScore = {
+      name: "case",
+      shouldPass: true,
+      expected: 1,
+      found: 0,
+      foundAnywhere: 0,
+      reported: 0,
+      falsePositives: 0,
+      unlisted: 0,
+      matched: [],
+      pairs: [],
+      findings: [],
+      inputTokens: 1,
+      outputTokens: 1,
+      latencyMs: 1,
+    };
+    expect(() => rescoreCase(testCase, old)).toThrow(/has changed since this run/);
+    expect(rescoreCase(testCase, { ...old, expected: 2 })).toMatchObject({
+      shouldPass: false,
+      expected: 2,
+    });
+    expect(rescoreCase(testCase, { ...old, error: "x" })).toMatchObject({
+      shouldPass: false,
+      expected: 2,
+      unlisted: 0,
     });
   });
 
