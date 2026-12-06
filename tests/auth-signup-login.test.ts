@@ -1198,14 +1198,14 @@ describe("Auth Signup/Login Integration Tests", () => {
           intent: "login",
           createdAt: Date.now(),
         });
-
         const res = await app.fetch(request(`/auth/email/verify?token=${token}`), env);
 
         // A raw GET must not log anyone in: 200 confirm page, no session, token intact.
         expect(res.status).toBe(200);
         expect(res.headers.get("set-cookie")).toBeNull();
         const html = await res.text();
-        expect(html).toContain('method="POST"');
+        // HTML form methods are case-insensitive; the page writes "post".
+        expect(html).toMatch(/<form method="post" action="\/auth\/email\/verify"/i);
         expect(html).toContain(token);
         expect(magicStore.has(token)).toBe(true);
       });
