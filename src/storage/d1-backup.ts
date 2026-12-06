@@ -69,6 +69,10 @@ export const BACKUP_TABLES: readonly string[] = [
   // exist and hand everybody else their month back. Declares no foreign keys,
   // so its position here is only to sit beside the ledger it derives from.
   "usage_periods",
+  // The operator's AI review spend against its dollar budgets (migration 088).
+  // Backed up for the same reason as `usage_periods`: a restore that lost it
+  // would hand the instance its month's review budget back.
+  "review_spend",
   "events",
   "sync_history",
   "issues",

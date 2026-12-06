@@ -5,6 +5,7 @@ import type { IssueImportRun } from "../../storage/github-issue-import";
 import type { ProjectSecretSummary } from "../../storage/project-secrets";
 import { FieldError, fieldAttrs } from "../components/field-error";
 import { ProjectHeader } from "../components/project-header";
+import { AbsoluteTime, Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
 
 interface ProjectSettingsProps {
@@ -84,39 +85,65 @@ interface ProjectSettingsProps {
   user?: { id: string; email: string; username: string } | null;
 }
 
-/** What a mirror state means, in the words the settings page uses. */
+type MirrorState = PushMirrorView["state"];
+
+/** Each mirror state as a status badge: its name in words and the color of its meaning. */
+const MIRROR_STATE_BADGE: Record<MirrorState, { label: string; tone: string }> = {
+  idle: { label: "Idle", tone: "" },
+  pushing: { label: "Pushing", tone: "badge-info" },
+  ok: { label: "Up to date", tone: "badge-success" },
+  retrying: { label: "Retrying", tone: "badge-warning" },
+  failed: { label: "Failed", tone: "badge-error" },
+  diverged: { label: "Diverged", tone: "badge-warning" },
+};
+
+/** The mirror's state as a badge; a disabled mirror reads "Disabled" whatever its last state. */
+const MirrorStateBadge: FC<{ mirror: PushMirrorView }> = ({ mirror }) => {
+  const { label, tone } = mirror.enabled
+    ? MIRROR_STATE_BADGE[mirror.state]
+    : { label: "Disabled", tone: "" };
+  return <span class={tone ? `badge ${tone}` : "badge"}>{label}</span>;
+};
+
+/** What the mirror's state means, after the badge that names it. */
 function describeMirrorState(mirror: PushMirrorView): string {
-  if (!mirror.enabled) return "Disabled — nothing is pushed.";
+  if (!mirror.enabled) return "Nothing is pushed.";
   switch (mirror.state) {
     case "idle":
-      return mirror.pending ? "Waiting for its first push." : "Idle.";
+      return mirror.pending ? "Waiting for its first push." : "Nothing to push.";
     case "pushing":
-      return "Pushing now.";
+      return "A push is running now.";
     case "ok":
-      return mirror.pending ? "Up to date as of the last push; another is queued." : "Up to date.";
+      return mirror.pending
+        ? "Another push is queued."
+        : "GitHub has everything as of the last push.";
     case "retrying":
-      return `The last push failed; retrying (attempt ${mirror.attempts + 1}).`;
+      return `The last push failed; this is attempt ${mirror.attempts + 1}.`;
     case "failed":
-      return "Failed. The next merge retries it, or resume it below.";
+      return "The next merge retries it, or resume it below.";
     case "diverged":
-      return "Diverged — the GitHub repository has history this project does not. Pushing is stopped until you resume the mirror.";
+      return "The GitHub repository has history this project does not. Pushing is stopped until you resume the mirror.";
   }
 }
 
 /** One line describing an import run's state, counters included. */
-function describeRun(run: IssueImportRun): string {
+const RunSummary: FC<{ run: IssueImportRun }> = ({ run }) => {
   const counts = `${run.issuesCreated} created, ${run.issuesUpdated} updated, ${run.commentsImported} comments, ${run.pullsSkipped} pull requests skipped`;
   switch (run.status) {
     case "queued":
-      return "Queued — waiting for the import worker.";
+      return <>Queued — waiting for the import worker.</>;
     case "running":
-      return `Running (${counts}).`;
+      return <>Running ({counts}).</>;
     case "completed":
-      return `Completed ${new Date(run.completedAt ?? run.updatedAt).toLocaleString()} (${counts}).`;
+      return (
+        <>
+          Completed <Timestamp iso={run.completedAt ?? run.updatedAt} /> ({counts}).
+        </>
+      );
     case "failed":
-      return `Failed (${counts}).`;
+      return <>Failed ({counts}).</>;
   }
-}
+};
 
 export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   project,
@@ -140,11 +167,11 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   // back to this page rather than JSON.
   const secretsApi = `/api/projects/${project.namespace}/${project.slug}/secrets`;
   return (
-    <Layout title={`Settings — ${project.name}`} user={user}>
+    <Layout title={`Settings · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="settings" canWrite={true} />
 
       <div class="card">
-        <h3 style={{ marginTop: 0 }}>General</h3>
+        <h3 class="settings-card-title">General</h3>
         <dl class="detail-list">
           <dt>Name</dt>
           <dd>{project.name}</dd>
@@ -153,15 +180,17 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
             {project.namespace}/{project.slug}
           </dd>
           <dt>Visibility</dt>
-          <dd>{project.visibility ?? "private"}</dd>
+          <dd>{project.visibility === "public" ? "Public" : "Private"}</dd>
           <dt>Created</dt>
-          <dd>{new Date(project.createdAt).toLocaleDateString()}</dd>
+          <dd>
+            <Timestamp iso={project.createdAt} />
+          </dd>
         </dl>
       </div>
 
       {project.sourceUrl && (
         <div class="card">
-          <h3 style={{ marginTop: 0 }}>Upstream sync</h3>
+          <h3 class="settings-card-title">Upstream sync</h3>
           <p class="settings-help">
             This project was imported from{" "}
             <a href={project.sourceUrl} target="_blank" rel="noopener noreferrer">
@@ -179,7 +208,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
 
       {mirrorUnavailable && (
         <div class="card" id="mirror">
-          <h3 style={{ marginTop: 0 }}>GitHub mirror</h3>
+          <h3 class="settings-card-title">GitHub mirror</h3>
           <p class="settings-help" role="alert">
             The mirror's settings could not be read just now, so they are not shown and cannot be
             changed from this page, and the resync control is not shown either. Nothing has been
@@ -190,20 +219,26 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
 
       {mirror && (
         <div class="card" id="mirror">
-          <h3 style={{ marginTop: 0 }}>GitHub mirror</h3>
-          <p class="settings-help">
-            Keep a read-only copy of this project on GitHub. After every merge, Stratum pushes{" "}
-            <code>{mirror.defaultBranch}</code> and the project's tags to the repository below. It
-            only ever fast-forwards: it never force-pushes and never deletes a branch or tag there.
-            While the mirror is enabled the project does not sync from its source or open GitHub
-            pull requests.
-          </p>
+          <h3 class="settings-card-title">GitHub mirror</h3>
+          <p class="settings-help">Keep a read-only copy of this project on GitHub.</p>
+          <ul class="settings-help settings-points">
+            <li>
+              After every merge, Stratum pushes <code>{mirror.defaultBranch}</code> and the
+              project's tags to the repository below.
+            </li>
+            <li>It only fast-forwards: it never force-pushes or deletes a branch or tag there.</li>
+            <li>
+              While it is enabled, the project does not sync from its source or open GitHub pull
+              requests.
+            </li>
+          </ul>
           {mirror.notice !== undefined && <p class="settings-help">{mirror.notice}</p>}
           {mirror.current && (
             <dl class="detail-list">
               <dt>Status</dt>
-              <dd>
-                <strong>{mirror.current.state}</strong> — {describeMirrorState(mirror.current)}
+              <dd class="mirror-status">
+                <MirrorStateBadge mirror={mirror.current} />{" "}
+                <span>{describeMirrorState(mirror.current)}</span>
               </dd>
               <dt>Mirror</dt>
               <dd>
@@ -216,8 +251,12 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
                 {mirror.current.lastPushedSha !== null ? (
                   <>
                     <code>{mirror.current.lastPushedSha.slice(0, 12)}</code>
-                    {mirror.current.lastPushedAt !== null &&
-                      ` at ${new Date(mirror.current.lastPushedAt).toLocaleString()}`}
+                    {mirror.current.lastPushedAt !== null && (
+                      <>
+                        {" "}
+                        <Timestamp iso={mirror.current.lastPushedAt} />
+                      </>
+                    )}
                   </>
                 ) : (
                   "Nothing yet"
@@ -226,13 +265,17 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
               {mirror.current.lastAttemptAt !== null && (
                 <>
                   <dt>Last attempt</dt>
-                  <dd>{new Date(mirror.current.lastAttemptAt).toLocaleString()}</dd>
+                  <dd>
+                    <Timestamp iso={mirror.current.lastAttemptAt} />
+                  </dd>
                 </>
               )}
               {mirror.current.nextAttemptAt !== null && (
                 <>
                   <dt>Next retry</dt>
-                  <dd>{new Date(mirror.current.nextAttemptAt).toLocaleString()}</dd>
+                  <dd>
+                    <AbsoluteTime iso={mirror.current.nextAttemptAt} />
+                  </dd>
                 </>
               )}
               {mirror.current.lastError !== null && (
@@ -246,64 +289,67 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
           <form
             method="post"
             action={`/api/projects/${project.namespace}/${project.slug}/mirror`}
-            class="secret-form"
+            class="mirror-form"
           >
-            <div class="secret-field">
-              <label>
-                GitHub repository
-                <input
-                  type="text"
-                  name="repo"
-                  placeholder="owner/repository"
-                  value={mirror.current?.repo ?? ""}
-                  required
-                  autocomplete="off"
-                />
-              </label>
+            <div class="mirror-field">
+              <label for="mirror-repo">GitHub repository</label>
+              <input
+                id="mirror-repo"
+                type="text"
+                name="repo"
+                placeholder="owner/repository"
+                value={mirror.current?.repo ?? ""}
+                required
+                autocomplete="off"
+              />
             </div>
-            <div class="secret-field">
-              <label>
-                Enabled
+            <div class="mirror-field">
+              <label class="checkbox-label">
                 <input
                   type="checkbox"
                   name="enabled"
                   checked={mirror.current ? mirror.current.enabled : true}
                 />
+                Enabled
               </label>
             </div>
-            <div class="secret-field">
-              <label>
-                Accept pull requests
+            <div class="mirror-field">
+              <label class="checkbox-label">
                 <input
                   type="checkbox"
                   name="acceptPullRequests"
+                  aria-describedby="mirror-prs-help"
                   checked={mirror.current?.acceptPullRequests ?? false}
                 />
+                Accept pull requests
               </label>
-              <p class="settings-help">
+              <p class="settings-help mirror-field-help" id="mirror-prs-help">
                 A pull request opened against <code>{mirror.defaultBranch}</code> on the mirror
                 becomes an external change here. Nothing runs on it, and it cannot merge, until a
                 maintainer imports it. Needs the GitHub App's Pull requests permission (read and
-                write) and its <code>pull_request</code> webhook event.
+                write) and its Pull request webhook event.
               </p>
             </div>
-            <div class="secret-field">
-              <label>
-                Require a contributor agreement
+            <div class="mirror-field">
+              <label class="checkbox-label">
                 <input
                   type="checkbox"
                   name="requireContributorAgreement"
+                  aria-describedby="mirror-cla-help"
                   checked={mirror.current?.requireContributorAgreement ?? false}
                 />
+                Require a contributor agreement
               </label>
-              <p class="settings-help">
+              <p class="settings-help mirror-field-help" id="mirror-cla-help">
                 The maintainer importing a pull request must confirm that its author has agreed to
                 the project's contributor agreement. The confirmation is recorded in the audit log.
               </p>
             </div>
-            <button type="submit" class="btn">
-              {mirror.current ? "Save mirror" : "Set up mirror"}
-            </button>
+            <div>
+              <button type="submit" class="btn btn-primary">
+                {mirror.current ? "Save mirror" : "Set up mirror"}
+              </button>
+            </div>
           </form>
           {mirror.current && (
             <div class="action-row">
@@ -332,7 +378,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
 
       {resync && (
         <div class="card" id="resync">
-          <h3 style={{ marginTop: 0 }}>Break-glass: resync from GitHub</h3>
+          <h3 class="settings-card-title">Break-glass: resync from GitHub</h3>
           <p class="settings-help">
             For after an incident in which a fix had to land on GitHub because this project could
             not merge. A resync fast-forwards <code>{resync.defaultBranch}</code> to the same branch
@@ -367,7 +413,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
             <form
               method="post"
               action={`/api/projects/${project.namespace}/${project.slug}/resync`}
-              class="secret-form"
+              class="settings-stack-form"
             >
               <p class="settings-help">
                 Source:{" "}
@@ -381,33 +427,33 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
                 ({resync.source.kind === "mirror" ? "this project's push mirror" : "linked source"}
                 ). Type <code>{resync.source.repo}</code> to confirm.
               </p>
-              <div class="secret-field">
-                <label>
-                  Confirm repository
-                  <input
-                    type="text"
-                    name="confirm"
-                    placeholder={resync.source.repo}
-                    required
-                    autocomplete="off"
-                  />
-                </label>
+              <div class="mirror-field">
+                <label for="resync-confirm">Confirm repository</label>
+                <input
+                  id="resync-confirm"
+                  type="text"
+                  name="confirm"
+                  placeholder={resync.source.repo}
+                  required
+                  autocomplete="off"
+                />
               </div>
-              <div class="secret-field">
-                <label>
-                  Expected commit (optional)
-                  <input
-                    type="text"
-                    name="expected_sha"
-                    placeholder="full 40-character SHA of the commit you reviewed"
-                    pattern="[0-9a-fA-F]{40}"
-                    autocomplete="off"
-                  />
-                </label>
+              <div class="mirror-field">
+                <label for="resync-expected-sha">Expected commit (optional)</label>
+                <input
+                  id="resync-expected-sha"
+                  type="text"
+                  name="expected_sha"
+                  placeholder="Full 40-character SHA of the commit you reviewed"
+                  pattern="[0-9a-fA-F]{40}"
+                  autocomplete="off"
+                />
               </div>
-              <button type="submit" class="btn btn-danger">
-                Resync from GitHub
-              </button>
+              <div>
+                <button type="submit" class="btn btn-danger">
+                  Resync from GitHub
+                </button>
+              </div>
             </form>
           ) : (
             <p class="settings-help">
@@ -420,7 +466,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
 
       {issueImport && (
         <div class="card" id="issue-import">
-          <h3 style={{ marginTop: 0 }}>Import GitHub issues</h3>
+          <h3 class="settings-card-title">Import GitHub issues</h3>
           <p class="settings-help">
             Copy the issues of <code>{issueImport.githubRepo}</code> — titles, descriptions, state,
             labels and comments, each linked back to GitHub — into this project's issue tracker.
@@ -430,7 +476,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
           {issueImport.notice !== undefined && <p class="settings-help">{issueImport.notice}</p>}
           {issueImport.latestRun && (
             <p class="settings-help">
-              Last import: {describeRun(issueImport.latestRun)}
+              Last import: <RunSummary run={issueImport.latestRun} />
               {issueImport.latestRun.message !== undefined && ` ${issueImport.latestRun.message}`}
             </p>
           )}
@@ -446,7 +492,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
       )}
 
       <div class="card">
-        <h3 style={{ marginTop: 0 }}>Webhooks</h3>
+        <h3 class="settings-card-title">Webhooks</h3>
         <p class="settings-help">
           Deliver signed JSON payloads to your endpoints when events happen in this project.
         </p>
@@ -458,7 +504,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
       </div>
 
       <div class="card">
-        <h3 style={{ marginTop: 0 }}>Deployments</h3>
+        <h3 class="settings-card-title">Deployments</h3>
         <p class="settings-help">
           Post-merge deploys declared under <code>deploys:</code> in{" "}
           <code>.stratum/policy.yaml</code>, with their history and log tails.
@@ -472,7 +518,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
 
       {canManageSecrets && (
         <div class="card" id="secrets">
-          <h3 style={{ marginTop: 0 }}>Deploy secrets</h3>
+          <h3 class="settings-card-title">Deploy secrets</h3>
           <p class="settings-help">
             Provider credentials the deploy runner resolves by name from a deploy's{" "}
             <code>secrets:</code> list. Values are encrypted at rest and are never shown again — not
@@ -520,54 +566,44 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
           </form>
 
           {secretsUnavailable ? (
-            <p class="settings-help settings-help-error" style="margin-top: 1rem;">
+            <p class="settings-help settings-help-error settings-after-form">
               Could not load this project's secrets. They are still stored — this is a read failure,
               not an empty list. Reload the page; adding a secret under an existing name would
               replace it.
             </p>
           ) : secrets === undefined || secrets.length === 0 ? (
-            <p class="settings-help" style="margin-top: 1rem;">
+            <p class="settings-help settings-after-form">
               No deploy secrets stored for this project.
             </p>
           ) : (
-            <div class="table-scroll" style="margin-top: 1rem;">
-              <table class="table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Added</th>
-                    <th>Last updated</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {secrets.map((secret) => (
-                    <tr key={secret.name}>
-                      <td class="mono">{secret.name}</td>
-                      <td>{secret.createdAt}</td>
-                      <td>{secret.updatedAt}</td>
-                      <td>
-                        <form
-                          method="post"
-                          action={`${secretsApi}/${encodeURIComponent(secret.name)}/delete`}
-                        >
-                          <button type="submit" class="btn btn-small btn-danger">
-                            Delete
-                          </button>
-                        </form>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ul class="secret-list settings-after-form">
+              {secrets.map((secret) => (
+                <li key={secret.name} class="secret-row">
+                  <div class="secret-row-main">
+                    <span class="secret-row-name">{secret.name}</span>
+                    <span class="secret-row-meta">
+                      Added <Timestamp iso={secret.createdAt} /> · updated{" "}
+                      <Timestamp iso={secret.updatedAt} />
+                    </span>
+                  </div>
+                  <form
+                    method="post"
+                    action={`${secretsApi}/${encodeURIComponent(secret.name)}/delete`}
+                  >
+                    <button type="submit" class="btn btn-danger">
+                      Delete
+                    </button>
+                  </form>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       )}
 
       {isOwner && (
         <div class="card danger-zone">
-          <h3 style={{ marginTop: 0 }}>Danger Zone</h3>
+          <h3 class="settings-card-title">Danger zone</h3>
           <p>
             Permanently delete this project and every byte tied to it — repo, forks, changes, and
             all metadata. This cannot be undone. Type{" "}
@@ -577,13 +613,16 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
             to confirm.
           </p>
           <form method="post" action={`/api/projects/${project.namespace}/${project.slug}/delete`}>
-            <input
-              type="text"
-              name="confirm"
-              required
-              autocomplete="off"
-              placeholder={`${project.namespace}/${project.slug}`}
-            />
+            <label class="danger-confirm">
+              Project to delete
+              <input
+                type="text"
+                name="confirm"
+                required
+                autocomplete="off"
+                placeholder={`${project.namespace}/${project.slug}`}
+              />
+            </label>
             <button type="submit" class="btn btn-danger">
               Delete project
             </button>

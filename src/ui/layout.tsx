@@ -85,7 +85,7 @@ export const Layout: FC<LayoutProps> = ({
         {refreshSeconds !== undefined && (
           <meta http-equiv="refresh" content={String(refreshSeconds)} />
         )}
-        <title>{title} — Stratum</title>
+        <title>{title} · Stratum</title>
         <link
           rel="icon"
           href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='6'%20fill='%230d0d0d'/%3E%3Ctext%20x='16'%20y='23'%20font-family='monospace'%20font-size='20'%20font-weight='700'%20fill='%237ca9f7'%20text-anchor='middle'%3ES%3C/text%3E%3C/svg%3E"
@@ -115,8 +115,8 @@ export const Layout: FC<LayoutProps> = ({
               */}
               <input type="checkbox" id="nav-menu" class="nav-menu-toggle" />
               <label for="nav-menu" class="nav-menu-button">
-                <span class="nav-menu-open">menu</span>
-                <span class="nav-menu-close">close</span>
+                <span class="nav-menu-open">Menu</span>
+                <span class="nav-menu-close">Close</span>
               </label>
             </>
           )}
@@ -129,7 +129,7 @@ export const Layout: FC<LayoutProps> = ({
                   data-ph="nav-new-project"
                   aria-current={current("new")}
                 >
-                  new project
+                  New project
                 </a>
                 {/*
                   The account menu: who is signed in, and the things that belong
@@ -156,7 +156,7 @@ export const Layout: FC<LayoutProps> = ({
                   <div class="nav-user-panel">
                     <p class="nav-user-handle">Signed in as @{user.username}</p>
                     <a href="/settings#account" class="nav-auth-link" data-ph="nav-profile">
-                      profile
+                      Profile
                     </a>
                     <a
                       href="/settings"
@@ -164,11 +164,11 @@ export const Layout: FC<LayoutProps> = ({
                       data-ph="nav-settings"
                       aria-current={current("settings")}
                     >
-                      settings
+                      Settings
                     </a>
                     <form method="post" action="/auth/logout" class="nav-logout-form">
                       <button type="submit" class="nav-auth-link" data-ph="nav-logout">
-                        logout
+                        Log out
                       </button>
                     </form>
                   </div>
@@ -176,7 +176,7 @@ export const Layout: FC<LayoutProps> = ({
               </>
             ) : (
               <a href="/auth/login" class="nav-auth-link" data-ph="nav-sign-in">
-                sign in
+                Sign in
               </a>
             )}
           </div>

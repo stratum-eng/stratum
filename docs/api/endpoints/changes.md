@@ -5,14 +5,27 @@ branch. See the [OpenAPI specification](../openapi.yml) for exact schemas, and
 [Reviews and Comments](reviews.md) for the discussion layer on top of a change.
 
 ## List Changes
-`GET /api/projects/{name}/changes`
+`GET /api/projects/{namespace}/{slug}/changes`
+
+The project goes in two path segments, as in every other project route:
+`/api/projects/@acme/api/changes`. The older one-segment form,
+`/api/projects/{name}/changes`, still works with the project encoded as
+`@acme%2Fapi`, for listing and creating. Before it was fixed, a GET in that
+form was answered by the project route and failed with
+`Project '@acme/api/changes' not found`. Creating in the one-segment form also
+accepts a legacy bare project name. Listing does not: a bare name there, as in
+`/api/projects/@acme/changes`, is read as the project route
+`/api/projects/{namespace}/{slug}` for a project whose slug is `changes`. It
+answers with that project if one exists and you can read it, and `404`
+otherwise; either way it is not a list of changes. List with the two-segment
+form.
 
 `?status=` filters by status. `external` lists the pull requests from the
 project's GitHub mirror that are waiting for a maintainer to
 [import](#import-a-pull-request) them.
 
 ## Create Change
-`POST /api/projects/{name}/changes`
+`POST /api/projects/{namespace}/{slug}/changes`
 
 ```json
 {
@@ -126,8 +139,7 @@ account of the change and no gate reads it. Returns `{ "change": … }`.
 ## Re-evaluate
 `POST /api/changes/{id}/evaluate`
 
-Users only. Merged, rejected, promoted and reverted changes cannot be
-re-evaluated. An
+Users only. Merged, rejected and reverted changes cannot be re-evaluated. An
 `external` change answers `409 EXTERNAL_NOT_IMPORTED`:
 [importing](#import-a-pull-request) it is what starts its evaluation.
 
@@ -138,10 +150,48 @@ never overwrite a newer revision's result. Re-evaluating a change that is stuck
 in `evaluating` is allowed, and is the manual way to recover it. Without the
 queue the evaluation runs inline and answers `200` with the verdict.
 
+A **promoted** change can be re-evaluated: this is how follow-up commits to its
+pull request pass the gates. Push them to the change's workspace and evaluate it.
+The change moves to `accepted` or `needs_changes` like any other; an accepted one
+is [promoted](#promote-to-a-github-pr) again, which pushes the new
+revision to the same pull request. Until then the pull request keeps the revision
+it had. The new verdict is posted to it as a comment, but no commit status is set
+on its head, which is a different revision; promoting posts the status for the
+revision it publishes.
+
 An inline evaluation records its results, its verdict and any approval
-dismissal together, or not at all. If the change was merged, rejected,
-promoted or reverted while it ran, none of them is recorded, the change keeps that
-decision, and the answer is `409 CHANGE_FINALIZED` with the change's `status`.
+dismissal together, or not at all. None of them is recorded, the change keeps
+its status, and the answer is `409 CHANGE_FINALIZED` with the change's `status`
+when, while it ran, the change was:
+
+- merged, rejected or reverted;
+- promoted, when it had not been promoted before the evaluation began;
+- promoted again, when it had been: any promotion recorded while the evaluation
+  ran counts, including one that pushed the same revision again, and whatever
+  the change's status is by the time the evaluation finishes.
+
+An evaluation of a promoted change that no promotion overtook replaces
+`promoted` with its verdict, as described above.
+
+Of two evaluations of the same change that overlap, the one that **started
+later** decides, even when both judged the same revision. Two runs started in
+the same millisecond are ordered by run id. An inline evaluation is refused with
+`409 EVALUATION_SUPERSEDED`, with the change's `status`, when by the time it
+finishes the change carries a run that started after it:
+
+- a later inline evaluation that has already recorded its verdict. An inline
+  evaluation is recorded only when it finishes, so an earlier one that finishes
+  first is recorded, and may be posted to the pull request before the later one
+  finishes. The later one's verdict then replaces it, there and on the pull
+  request;
+- a queued evaluation, or a stuck-evaluation sweep re-dispatching a change still
+  `evaluating`. Those name their run as soon as they start, so `status` can
+  still be `evaluating`.
+
+Nothing of a refused evaluation is recorded or posted to the pull request, and
+it dispatches no checks. An evaluation that is recorded dispatches its checks
+only while the change still names it, so one superseded in the meantime does
+not end the checks of the run that replaced it.
 The evaluation's cost is still recorded, since it was spent. A change deleted
 while it ran answers `404`.
 
@@ -466,8 +516,9 @@ shows the result on its next view. Neither applies to a project that mirrors to
 GitHub, which merges in Stratum.
 
 Once a change has a linked PR, each evaluation posts the verdict to the PR as a
-comment (edited in place on re-evaluation) and as a `stratum/evaluation` commit
-status. Promotion posts the change's latest verdict the same way, on the
+comment (edited in place on re-evaluation), and as a `stratum/evaluation` commit
+status when the revision it evaluated is the PR's head. A verdict on commits the
+PR does not carry yet updates only the comment. Promotion posts the change's latest verdict the same way, on the
 revision it pushed, since the change was evaluated before the PR existed. That
 post is best-effort and not retried: if it fails, the promotion still succeeds,
 and promoting again re-posts it.

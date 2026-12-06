@@ -46,7 +46,7 @@ import {
   loadChangeListFacts,
 } from "../storage/change-list";
 import { listComments, listReviews } from "../storage/change-reviews";
-import { getChange } from "../storage/changes";
+import { getChange, getChangesByIds } from "../storage/changes";
 import { latestChecksForRevision, toCheckRunView } from "../storage/checks";
 import { getChangeCostSummary } from "../storage/costs";
 import { type Deployment, getDeployment, listDeployments } from "../storage/deployments";
@@ -120,7 +120,7 @@ import {
 } from "../ui/pages/deployments";
 import { ErrorPage, type ErrorPageStatus } from "../ui/pages/error";
 import { FileViewerPage } from "../ui/pages/file-viewer";
-import { HomePage } from "../ui/pages/home";
+import { HomePage, PUBLIC_PROJECT } from "../ui/pages/home";
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../ui/pages/issues";
 import { NewProjectPage, newProjectError } from "../ui/pages/new-project";
 import { ProjectSettingsPage } from "../ui/pages/project-settings";
@@ -278,7 +278,30 @@ async function listDashboardCandidates(
   return ok(projects);
 }
 
-// GET / — Dashboard (list projects)
+/**
+ * The public project the signed-out home links to, when this instance has it
+ * and it is public; a self-hosted instance usually does not. One KV read, for
+ * signed-out visitors only, and a failed read just leaves the link out.
+ */
+async function welcomeProject(
+  env: Env,
+  logger: Logger,
+): Promise<{ namespace: string; slug: string } | null> {
+  try {
+    const result = await getProjectByPath(
+      env.STATE,
+      PUBLIC_PROJECT.namespace,
+      PUBLIC_PROJECT.slug,
+      logger,
+    );
+    return result.success && result.data.visibility === "public" ? PUBLIC_PROJECT : null;
+  } catch (error) {
+    logger.warn("Could not look up the public project for the home page", { error });
+    return null;
+  }
+}
+
+// GET / — Dashboard (list projects); the welcome page when signed out
 app.get("/", async (c) => {
   const userId = c.get("userId");
   const agentOwnerId = c.get("agentOwnerId");
@@ -304,8 +327,9 @@ app.get("/", async (c) => {
   const user = userResult;
   // The dashboard is the caller's personal workspace: it lists only the projects
   // that are theirs (owned + org/team), never the whole instance's public
-  // projects. Signed-out visitors get an empty list and a sign-in prompt; public
-  // projects remain reachable by direct URL.
+  // projects. Signed-out visitors get the welcome page instead, which links the
+  // instance's public showcase project when it has one; other public projects
+  // remain reachable by direct URL.
   const memberProjects = await filterMemberProjects(
     c.env.DB,
     allProjectsResult.data,
@@ -329,8 +353,14 @@ app.get("/", async (c) => {
   }));
 
   logger.debug("Rendering home page", { projectCount: view.length });
+  const publicProject = !user && view.length === 0 ? await welcomeProject(c.env, logger) : null;
   return c.html(
-    <HomePage projects={view} user={user} usageNotice={await usageBannerFor(c, logger)} />,
+    <HomePage
+      projects={view}
+      user={user}
+      usageNotice={await usageBannerFor(c, logger)}
+      publicProject={publicProject}
+    />,
   );
 });
 
@@ -2809,6 +2839,37 @@ async function loadProjectPage(
   return { project: projectResult.data, user };
 }
 
+/**
+ * The title of each change the deployments link to, in one query, so a row
+ * names the change rather than its id. Scoped to the project: a change id on a
+ * deployment row is never used to read another project's change. A failed
+ * lookup is logged and the page renders without the titles.
+ */
+export async function deploymentChangeTitles(
+  db: D1Database,
+  logger: ReturnType<typeof createLogger>,
+  project: { id: string; name: string },
+  deployments: { changeId?: string }[],
+): Promise<Record<string, string>> {
+  const ids = [
+    ...new Set(deployments.flatMap((d) => (d.changeId !== undefined ? [d.changeId] : []))),
+  ];
+  if (ids.length === 0) return {};
+  const result = await getChangesByIds(db, logger, ids);
+  if (!result.success) return {};
+  const titles: Record<string, string> = {};
+  for (const change of result.data) {
+    // Rows written before project ids carry only the name.
+    const sameProject =
+      change.projectId !== undefined
+        ? change.projectId === project.id
+        : change.project === project.name;
+    if (!sameProject) continue;
+    titles[change.id] = change.title ?? change.workspace;
+  }
+  return titles;
+}
+
 // GET /:namespace/:slug/deployments — Post-merge deploy history
 //
 // Readable by anyone who can read the project, like Activity. `logTail` is the
@@ -2849,6 +2910,7 @@ app.get("/:namespace/:slug/deployments", async (c) => {
       deployments={result.data.map((deployment) => stripLogTail(deployment, canWrite))}
       canWrite={canWrite}
       user={user}
+      changeTitles={await deploymentChangeTitles(c.env.DB, logger, project, result.data)}
     />,
   );
 });
@@ -2886,12 +2948,33 @@ app.get("/:namespace/:slug/deployments/:id", async (c) => {
     return c.html(errorPage(404, `Deployment '${id}' not found.`, user), 404);
   }
 
+  const deployment = result.data;
+  const [changeTitles, names] = await Promise.all([
+    deploymentChangeTitles(c.env.DB, logger, project, [deployment]),
+    resolveActorNames(c.env.DB, logger, {
+      userIds: [
+        ...(deployment.requestedByType === "user" && deployment.requestedById !== undefined
+          ? [deployment.requestedById]
+          : []),
+        ...(deployment.approvedBy !== undefined ? [deployment.approvedBy] : []),
+      ],
+      agentIds:
+        deployment.requestedByType === "agent" && deployment.requestedById !== undefined
+          ? [deployment.requestedById]
+          : [],
+    }),
+  ]);
+  const changeTitle =
+    deployment.changeId !== undefined ? changeTitles[deployment.changeId] : undefined;
+
   return c.html(
     <DeploymentDetailPage
       project={projectRef(project)}
-      deployment={stripLogTail(result.data, canWrite)}
+      deployment={stripLogTail(deployment, canWrite)}
       canWrite={canWrite}
       user={user}
+      names={names.success ? names.data : NO_ACTOR_NAMES}
+      {...(changeTitle !== undefined ? { changeTitle } : {})}
     />,
   );
 });

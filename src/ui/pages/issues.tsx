@@ -2,7 +2,9 @@ import type { FC } from "hono/jsx";
 import type { IssueComment } from "../../storage/issue-comments";
 import { type Issue, SYSTEM_AUTHOR_ID } from "../../storage/issues";
 import { ProjectHeader } from "../components/project-header";
+import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
+import { renderMarkdown } from "../markdown";
 
 interface ProjectRef {
   name: string;
@@ -115,6 +117,9 @@ const GitHubBackLink: FC<{ href: string; label: string }> = ({ href, label }) =>
 const statusBadge = (status: Issue["status"]) =>
   status === "open" ? "badge badge-open" : "badge badge-merged";
 
+/** The badge's words: the stored status is an enum. */
+const statusLabel = (status: Issue["status"]) => (status === "open" ? "Open" : "Closed");
+
 /**
  * `keep` carries the filters a label link must not discard — the status tab and
  * the search text. The label itself is replaced, not accumulated, so the caller
@@ -173,7 +178,7 @@ export const IssuesPage: FC<IssuesPageProps> = ({
     return params ? `${base}?${params}` : base;
   };
   return (
-    <Layout title={`Issues — ${project.name}`} user={user}>
+    <Layout title={`Issues · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="issues" canWrite={canWrite}>
         {canWrite && (
           <a class="btn btn-primary" href={`${base}/new`}>
@@ -195,7 +200,16 @@ export const IssuesPage: FC<IssuesPageProps> = ({
         <form method="get" action={base} class="issues-search">
           {filter !== "open" && <input type="hidden" name="status" value={filter} />}
           {activeLabel && <input type="hidden" name="label" value={activeLabel} />}
-          <input type="search" name="q" placeholder="Search issues…" value={query ?? ""} />
+          <label class="issues-search-label" for="issues-q">
+            Search
+          </label>
+          <input
+            id="issues-q"
+            type="search"
+            name="q"
+            placeholder="Title or text"
+            value={query ?? ""}
+          />
         </form>
         {activeLabel && (
           <span class="issues-meta">
@@ -222,7 +236,7 @@ export const IssuesPage: FC<IssuesPageProps> = ({
         <ul class="issues-list">
           {issues.map((issue) => (
             <li key={issue.id} class="issues-item">
-              <span class={statusBadge(issue.status)}>{issue.status}</span>
+              <span class={statusBadge(issue.status)}>{statusLabel(issue.status)}</span>
               <a href={`${base}/${issue.number}`} class="issues-title">
                 #{issue.number} {issue.title}
               </a>
@@ -233,8 +247,7 @@ export const IssuesPage: FC<IssuesPageProps> = ({
                 </a>
               )}
               <span class="issues-meta">
-                opened {new Date(issue.createdAt).toLocaleDateString()} by{" "}
-                {authorLabel(issue, authors)}
+                opened <Timestamp iso={issue.createdAt} /> by {authorLabel(issue, authors)}
                 {issue.assignee
                   ? ` · assigned to ${authors[issue.assignee] ?? issue.assignee}`
                   : ""}
@@ -248,6 +261,21 @@ export const IssuesPage: FC<IssuesPageProps> = ({
     </Layout>
   );
 };
+
+/**
+ * An issue body or comment as formatted text (SI-13): most are written in
+ * Markdown, by people and by agents, and read as noise when shown raw.
+ * Relative links open the project's files on its default branch.
+ */
+const IssueText: FC<{ text: string; repo: string }> = ({ text, repo }) => (
+  // renderMarkdown() runs marked then sanitize-html — safe to inject
+  <div
+    class="markdown-body"
+    dangerouslySetInnerHTML={{
+      __html: renderMarkdown(text, { headingOffset: 2, links: { repo } }),
+    }}
+  />
+);
 
 interface IssueDetailPageProps {
   project: ProjectRef;
@@ -277,8 +305,8 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
   const base = `/${project.namespace}/${project.slug}/issues`;
   const apiBase = `/api/projects/${project.namespace}/${project.slug}/issues`;
   return (
-    <Layout title={`#${issue.number} ${issue.title} — ${project.name}`} user={user}>
-      <ProjectHeader project={project} active="issues" canWrite={canWrite} />
+    <Layout title={`#${issue.number} ${issue.title} · ${project.name}`} user={user}>
+      <ProjectHeader hasPageTitle project={project} active="issues" canWrite={canWrite} />
       <div class="page-header">
         <h1>
           #{issue.number} {issue.title}
@@ -286,12 +314,19 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
       </div>
 
       <div class="issue-status-row">
-        <span class={statusBadge(issue.status)}>{issue.status}</span>
+        <span class={statusBadge(issue.status)}>{statusLabel(issue.status)}</span>
         <LabelChips labels={labels} base={base} />
         <span class="issues-meta">
-          opened {new Date(issue.createdAt).toLocaleString()} by {authorLabel(issue, authors)}
+          opened <Timestamp iso={issue.createdAt} /> by {authorLabel(issue, authors)}
           {issue.assignee ? ` · assigned to ${authors[issue.assignee] ?? issue.assignee}` : ""}
-          {issue.closedAt ? ` · closed ${new Date(issue.closedAt).toLocaleString()}` : ""}
+          {issue.closedAt ? (
+            <>
+              {" · closed "}
+              <Timestamp iso={issue.closedAt} />
+            </>
+          ) : (
+            ""
+          )}
           {systemCloseNote(issue)}
           {issue.externalUrl !== undefined && (
             <>
@@ -319,7 +354,11 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
       )}
 
       <div class="card issue-body">
-        {issue.body ? <pre class="issue-body-text">{issue.body}</pre> : <p>No description.</p>}
+        {issue.body ? (
+          <IssueText text={issue.body} repo={`/${project.namespace}/${project.slug}`} />
+        ) : (
+          <p>No description.</p>
+        )}
       </div>
 
       <div class="issue-comments">
@@ -331,7 +370,7 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
         {comments.map((comment) => (
           <div key={comment.id} class="card issue-comment">
             <div class="issues-meta">
-              {authorLabel(comment, authors)} · {new Date(comment.createdAt).toLocaleString()}
+              {authorLabel(comment, authors)} · <Timestamp iso={comment.createdAt} />
               {comment.externalUrl !== undefined && (
                 <>
                   {" · "}
@@ -339,7 +378,7 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
                 </>
               )}
             </div>
-            <pre class="issue-body-text">{comment.body}</pre>
+            <IssueText text={comment.body} repo={`/${project.namespace}/${project.slug}`} />
           </div>
         ))}
         <PageNav
@@ -377,12 +416,8 @@ interface NewIssuePageProps {
 export const NewIssuePage: FC<NewIssuePageProps> = ({ project, user }) => {
   const apiBase = `/api/projects/${project.namespace}/${project.slug}/issues`;
   return (
-    <Layout title={`New issue — ${project.name}`} user={user}>
-      <ProjectHeader project={project} active="issues" canWrite={true}>
-        <a class="btn" href={`/${project.namespace}/${project.slug}/issues`}>
-          Cancel
-        </a>
-      </ProjectHeader>
+    <Layout title={`New issue · ${project.name}`} user={user}>
+      <ProjectHeader hasPageTitle project={project} active="issues" canWrite={true} />
       <div class="page-header">
         <h1>New issue</h1>
       </div>
@@ -401,9 +436,14 @@ export const NewIssuePage: FC<NewIssuePageProps> = ({ project, user }) => {
             Linked change ID (optional — issue closes when it merges)
             <input type="text" name="linkedChangeId" placeholder="chg_…" />
           </label>
-          <button type="submit" class="btn btn-primary">
-            Open issue
-          </button>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">
+              Open issue
+            </button>
+            <a class="btn btn-secondary" href={`/${project.namespace}/${project.slug}/issues`}>
+              Cancel
+            </a>
+          </div>
         </form>
       </div>
     </Layout>

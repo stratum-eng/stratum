@@ -1,3 +1,4 @@
+import { BudgetedLlmProvider, reviewBudgetConfig } from "../billing/review-budget";
 import {
   CompositeEvaluator,
   DiffEvaluator,
@@ -36,6 +37,7 @@ import { recordEvalRuns } from "../storage/eval-runs";
 import { artifactsRepoNameFromRemote, freshRepoToken } from "../storage/git-ops";
 import { getDiffBetweenReposPreferNative } from "../storage/native-diff";
 import { readRepoSnapshot } from "../storage/repo-snapshot";
+import { forkArtifactsRepo } from "../storage/rpc-dispose";
 import { setWorkspace } from "../storage/state";
 import {
   type Change,
@@ -295,9 +297,39 @@ export async function buildEvaluators(
             {
               type: "llm",
               evaluator: new LLMEvaluator(
-                // The binding gets the policy's deadline as well as the
-                // evaluator, so neither gives up before the other.
-                new WorkersAiProvider(env.AI, { timeoutMs: llmTimeoutMs(cfg) }),
+                // Held to the operator's dollar budgets (SI-38): a review past
+                // the platform month or the project's day fails, visibly,
+                // instead of spending. BYOK above is never wrapped — that
+                // spend is the project's own bill.
+                new BudgetedLlmProvider(
+                  // The binding gets the policy's deadline as well as the
+                  // evaluator, so neither gives up before the other.
+                  new WorkersAiProvider(env.AI, {
+                    timeoutMs: llmTimeoutMs(cfg),
+                    // Through the operator's AI Gateway when one is named, so
+                    // Cloudflare's own logs, prices and spend policies see
+                    // exactly the calls the budgets count (SI-60).
+                    ...(env.REVIEW_AI_GATEWAY_ID?.trim()
+                      ? {
+                          gateway: {
+                            id: env.REVIEW_AI_GATEWAY_ID.trim(),
+                            metadata: { stratum_project: project.id },
+                          },
+                        }
+                      : {}),
+                  }),
+                  {
+                    env,
+                    logger,
+                    config: reviewBudgetConfig(env, logger),
+                    subject: {
+                      projectId: project.id,
+                      namespace: project.namespace ?? "",
+                      projectName,
+                    },
+                    ...(waitUntil !== undefined ? { waitUntil } : {}),
+                  },
+                ),
                 "platform",
                 enforcement,
               ),
@@ -965,9 +997,7 @@ export async function createWorkspaceFork(
   const artifactsRepoName = getArtifactsRepoName(project.namespace, project.slug);
   let remote: string;
   try {
-    const projectRepo = await env.ARTIFACTS.get(artifactsRepoName);
-    const forked = await projectRepo.fork(workspaceName);
-    remote = forked.remote;
+    ({ remote } = await forkArtifactsRepo(env.ARTIFACTS, artifactsRepoName, workspaceName));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error("Failed to fork workspace for push", error instanceof Error ? error : undefined, {

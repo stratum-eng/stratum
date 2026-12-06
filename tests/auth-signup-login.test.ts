@@ -1205,7 +1205,8 @@ describe("Auth Signup/Login Integration Tests", () => {
         expect(res.status).toBe(200);
         expect(res.headers.get("set-cookie")).toBeNull();
         const html = await res.text();
-        expect(html).toContain('method="POST"');
+        // HTML form methods are case-insensitive; the page writes "post".
+        expect(html).toMatch(/<form method="post" action="\/auth\/email\/verify"/i);
         expect(html).toContain(token);
         expect(magicStore.has(token)).toBe(true);
       });

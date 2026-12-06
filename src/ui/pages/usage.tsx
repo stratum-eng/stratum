@@ -1,6 +1,11 @@
 import type { FC } from "hono/jsx";
 import type { UsageBannerNotice } from "../../billing/usage-banner";
-import type { UsageMeterReport, UsageRateReport, UsageReport } from "../../billing/usage-report";
+import type {
+  UsageMeterReport,
+  UsageOrgReport,
+  UsageRateReport,
+  UsageReport,
+} from "../../billing/usage-report";
 import { meterTitle } from "../../billing/usage-report";
 import { formatDate } from "../format";
 import { Layout } from "../layout";
@@ -95,6 +100,31 @@ const MeterRow: FC<{ entry: UsageMeterReport }> = ({ entry }) => {
   );
 };
 
+const OrgMeterRow: FC<{ meter: keyof UsageOrgReport["used"]; quantity: number }> = ({
+  meter,
+  quantity,
+}) => (
+  <>
+    <dt>{meterTitle(meter)}</dt>
+    <dd>{formatQuantity(meter, quantity)}</dd>
+  </>
+);
+
+/**
+ * One organization's recorded consumption (SI-53). A plain list, never a bar:
+ * no allowance is measured against these figures, and a bar would say one is.
+ */
+const OrgRow: FC<{ org: UsageOrgReport }> = ({ org }) => (
+  <>
+    <h3>{org.name}</h3>
+    <dl class="detail-list">
+      {(Object.keys(org.used) as Array<keyof UsageOrgReport["used"]>).map((meter) => (
+        <OrgMeterRow key={meter} meter={meter} quantity={org.used[meter]} />
+      ))}
+    </dl>
+  </>
+);
+
 const RateRow: FC<{ entry: UsageRateReport }> = ({ entry }) => (
   <>
     <dt>{RATE_TITLE[entry.rate] ?? entry.rate}</dt>
@@ -149,6 +179,20 @@ export const UsagePage: FC<UsagePageProps> = ({ user, report, usageNotice }) => 
         <MeterRow key={entry.meter} entry={entry} />
       ))}
     </div>
+
+    {report.organizations.length > 0 && (
+      <div class="card" id="organizations">
+        <h2>Recorded against your organizations</h2>
+        <p class="settings-help">
+          Work in an organization's namespace is recorded against the organization, so it is not in
+          the figures above. These are this period's totals for each organization you belong to,
+          paid by this instance. No allowance is checked against them.
+        </p>
+        {report.organizations.map((org) => (
+          <OrgRow key={org.orgId} org={org} />
+        ))}
+      </div>
+    )}
 
     <div class="card" id="rates">
       <h2>Rate limits</h2>

@@ -199,15 +199,12 @@ export const NewProjectPage: FC<NewProjectProps> = ({ user, error, values = {}, 
   const nameError = error?.field === "name" ? error.message : undefined;
 
   return (
-    <Layout title="New Project" user={user} active="new">
+    <Layout title="New project" user={user} active="new">
       {/* Username for the import endpoint path — read by the form script. */}
       <div data-username={username} style="display:none" id="user-data" />
 
       <div class="page-header">
         <h1>New project</h1>
-        <a class="btn" href="/">
-          Cancel
-        </a>
       </div>
 
       {/* A form-wide refusal (the plan limit) has no field to sit under. */}
@@ -292,10 +289,17 @@ export const NewProjectPage: FC<NewProjectProps> = ({ user, error, values = {}, 
             </label>
           </div>
 
-          <button type="submit" class="btn btn-primary">
-            <span class="submit-label-blank">Create project</span>
-            <span class="submit-label-import">Import project</span>
-          </button>
+          {/* Cancel sits with the submit it backs out of, not in the page header,
+              which on a phone is a screen away from the bottom of the form. */}
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary">
+              <span class="submit-label-blank">Create project</span>
+              <span class="submit-label-import">Import project</span>
+            </button>
+            <a class="btn btn-secondary" href="/">
+              Cancel
+            </a>
+          </div>
         </form>
       </div>
 

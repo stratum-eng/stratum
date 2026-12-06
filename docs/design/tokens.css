@@ -84,7 +84,7 @@
   /* ---- Space: 4px grid ---- */
   --space-0: 0;
   --space-px: 1px;
-  --space-0-5: 0.125rem; /* 2px  badge vertical padding only */
+  --space-0-5: 0.125rem; /* 2px  badge vertical padding, checkbox margin */
   --space-1: 0.25rem;    /* 4px */
   --space-2: 0.5rem;     /* 8px */
   --space-3: 0.75rem;    /* 12px */
@@ -99,6 +99,7 @@
   --control-h: 2.25rem;       /* 36px: buttons, inputs, selects (desktop) */
   --control-h-sm: 1.75rem;    /* 28px: dense table actions; never below 24px (WCAG 2.5.8) */
   --control-h-touch: 2.75rem; /* 44px: every control at <=640px */
+  --control-check: 1.25rem;   /* 20px: checkbox and radio; 24px target with its --space-0-5 margin */
   --content-max: 1100px;
   --prose-max: 72ch;
 
@@ -184,9 +185,14 @@ p, li, dd { text-wrap: pretty; }
   background-repeat: no-repeat;
 }
 
+/* A 20px box with 2px around it: the 24px target WCAG 2.2 SC 2.5.8 asks for,
+   whether or not the control sits in a <label> that widens it further. */
 :where(input[type="checkbox"], input[type="radio"]) {
-  width: 1.15rem; height: 1.15rem;
+  width: var(--control-check); height: var(--control-check);
+  margin: var(--space-0-5);
+  flex-shrink: 0;
   accent-color: var(--accent-solid);
+  cursor: pointer;
 }
 
 @media (max-width: 640px) {

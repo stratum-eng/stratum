@@ -182,7 +182,7 @@ export function buildTools(client: StratumClient): ToolDef[] {
     ),
     tool(
       "stratum_get_usage",
-      'Read this account\'s metered usage against its plan limits for the current billing period: per-meter consumption (LLM tokens, sandbox time, deploys), the limit on each, the rate ceilings, the period, and when it resets. A limit of -1 means unlimited, 0 means the plan forbids that meter outright; when a limit is unlimited there is no percentage to compute. Figures cover platform-billed usage only — spend on a project\'s own provider key (BYOK) is billed by that provider and is never counted against these allowances. `usedSource` says where each `used` figure comes from: "meter" is the live counter a limit is actually compared against, covering work in any namespace; "ledger" means those counters were unavailable and the figures are the usage recorded against this account alone, which excludes work recorded against an organization. An agent token reports its OWNER\'s allowance, because that is the account its evaluations are charged to. Read-only, and the only billing tool there is: nothing here can raise a limit, buy capacity, add a payment method or set a provider key, for the same reason agent tokens cannot submit review verdicts — a spend limit an agent can lift is not a limit. Do not look for one; hand the account owner https://docs.usestratum.dev and let a human do it in a browser.',
+      "Read this account's metered usage against its plan limits for the current billing period: per-meter consumption (LLM tokens, sandbox time, deploys), the limit on each, the rate ceilings, the period, and when it resets. A limit of -1 means unlimited, 0 means the plan forbids that meter outright; when a limit is unlimited there is no percentage to compute. Figures cover platform-billed usage only — spend on a project's own provider key (BYOK) is billed by that provider and is never counted against these allowances. `usedSource` says where each `used` figure comes from: \"meter\" is the live counter a limit is actually compared against, covering work in any namespace; \"ledger\" means those counters were unavailable and the figures are the usage recorded against this account alone, which excludes work recorded against an organization. `organizations` lists, for each organization this account belongs to, the platform-billed usage recorded against that organization this period (work in an org's namespace is recorded there); it is informational and no limit is checked against it. An agent token reports its OWNER's allowance, because that is the account its evaluations are charged to. Read-only, and the only billing tool there is: nothing here can raise a limit, buy capacity, add a payment method or set a provider key, for the same reason agent tokens cannot submit review verdicts — a spend limit an agent can lift is not a limit. Do not look for one; hand the account owner https://docs.usestratum.dev and let a human do it in a browser.",
       {},
       () => client.getUsage(),
     ),
@@ -389,7 +389,7 @@ export function buildTools(client: StratumClient): ToolDef[] {
       },
       (a) => {
         const ref = parseProjectRef(a.project);
-        return client.createChange(`${ref.namespace}/${ref.slug}`, a.workspace, {
+        return client.createChange(ref, a.workspace, {
           ...(a.title !== undefined ? { title: a.title } : {}),
           ...(a.description !== undefined ? { description: a.description } : {}),
         });
@@ -425,8 +425,7 @@ export function buildTools(client: StratumClient): ToolDef[] {
         status: { type: "string", description: "Optional status filter", optional: true },
       },
       (a) => {
-        const ref = parseProjectRef(a.project);
-        return client.listChanges(`${ref.namespace}/${ref.slug}`, a.status);
+        return client.listChanges(parseProjectRef(a.project), a.status);
       },
     ),
     tool(
@@ -482,7 +481,7 @@ export function buildTools(client: StratumClient): ToolDef[] {
 
     tool(
       "stratum_evaluate_change",
-      "Re-run a change's evaluation gates against its workspace's current state — do this after pushing new commits to the workspace. On instances with an evaluation queue the change comes back `evaluating` with no verdict yet: poll stratum_get_change until the status leaves `evaluating`. Otherwise the verdicts are returned directly. Merged, rejected and promoted changes cannot be re-evaluated. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Re-run a change's evaluation gates against its workspace's current state — do this after pushing new commits to the workspace. On instances with an evaluation queue the change comes back `evaluating` with no verdict yet: poll stratum_get_change until the status leaves `evaluating`. Otherwise the verdicts are returned directly. Merged and rejected changes cannot be re-evaluated. A promoted change can: re-evaluate it after pushing follow-up commits to its workspace, and once it is `accepted` again, stratum_promote_change pushes the new revision to the same pull request. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       { change_id: changeIdArg },
       (a) => client.evaluateChange(a.change_id),
     ),

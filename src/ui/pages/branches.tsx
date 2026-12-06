@@ -5,49 +5,83 @@ import { ProjectHeader } from "../components/project-header";
 import { Layout } from "../layout";
 
 interface BranchSwitcherProps {
-  /** Where the form submits — the page the reader is already on, so switching
-   * branches keeps them on the same view rather than bouncing them to the root. */
+  /** The page the reader is on. Each branch links back to it with `?ref=`, so
+   * switching branches keeps them on the same view rather than bouncing them
+   * to the root. */
   action: string;
-  /** Branch names to offer. Empty renders nothing at all: a select with no
-   * options is worse than no switcher, and the listing is allowed to fail
+  /** Branch names to offer. Empty renders nothing at all: a menu with no
+   * branches is worse than no menu, and the listing is allowed to fail
    * without taking the page down with it. */
   branchNames: string[];
-  /** The branch currently being browsed, preselected in the dropdown. */
+  /** The branch currently being browsed, shown in the summary and checked. */
   currentRef: string;
+  /** The project's default branch, whose links stay bare (see `refQuery`). */
+  defaultBranch?: string;
+  /** The project's branches page, for "View all branches" past the cap. */
+  allBranchesHref?: string;
 }
 
+/** How many branches the menu lists before it points to the branches page. */
+export const BRANCH_MENU_LIMIT = 10;
+
 /**
- * Switches branches with a plain GET form: the browser serialises the `<select>`
- * into `?ref=<name>` and navigates, so no client-side JavaScript is involved —
- * which is the house rule for this UI (AGENTS.md), not a preference.
+ * The branch picker (SI-14): the shared `<details>` menu (DESIGN.md, "Pickers";
+ * the Changes author filter is the other one) whose summary names the branch
+ * on screen ("main ▾") and whose panel lists each branch as a link to
+ * `?ref=<name>` on the same page. No client script, which is the house rule for
+ * this UI (AGENTS.md), and no `<select>` plus a "Switch" button
+ * (DESIGN.md, "Pickers").
  *
- * A GET form replaces the query string wholesale, which is exactly right here:
- * `ref` is the only parameter these views read, so nothing is silently dropped.
+ * The listing comes in the remote's order with the default branch first; past
+ * {@link BRANCH_MENU_LIMIT} it shows that many and links to the branches page,
+ * keeping the branch on screen in the list either way.
  */
-export const BranchSwitcher: FC<BranchSwitcherProps> = ({ action, branchNames, currentRef }) => {
+export const BranchSwitcher: FC<BranchSwitcherProps> = ({
+  action,
+  branchNames,
+  currentRef,
+  defaultBranch,
+  allBranchesHref,
+}) => {
   if (branchNames.length === 0) return <></>;
 
   // The current ref can be missing from the listing when it was truncated at
-  // MAX_BRANCHES; showing the dropdown with nothing selected would misreport
-  // which branch is on screen, so it is added back rather than dropped.
-  const options = branchNames.includes(currentRef) ? branchNames : [currentRef, ...branchNames];
+  // MAX_BRANCHES; a menu that did not list the branch on screen would misreport
+  // where the reader is, so it is added back rather than dropped.
+  const all = branchNames.includes(currentRef) ? branchNames : [currentRef, ...branchNames];
+  let shown = all.slice(0, BRANCH_MENU_LIMIT);
+  if (!shown.includes(currentRef)) shown = [...shown.slice(0, BRANCH_MENU_LIMIT - 1), currentRef];
+  const more = all.length > shown.length;
 
   return (
-    <form class="branch-switcher" method="get" action={action} style="display:inline;">
-      <label for="branch-switcher-ref" style="margin-right:0.35rem;">
-        Branch
-      </label>
-      <select id="branch-switcher-ref" name="ref">
-        {options.map((name) => (
-          <option key={name} value={name} selected={name === currentRef}>
-            {name}
-          </option>
-        ))}
-      </select>
-      <button type="submit" class="btn">
-        Switch
-      </button>
-    </form>
+    <details class="menu ref-picker">
+      <summary class="menu-summary">
+        <span class="visually-hidden">Branch: </span>
+        <span class="ref-picker-current">{currentRef}</span>
+        <span class="menu-chevron" aria-hidden="true" />
+      </summary>
+      <div class="menu-panel">
+        <p class="menu-heading">Switch branch</p>
+        <ul class="menu-list">
+          {shown.map((name) => (
+            <li key={name}>
+              <a
+                class="menu-item"
+                href={`${action}${refQuery(name === defaultBranch ? undefined : name)}`}
+                aria-current={name === currentRef ? "true" : undefined}
+              >
+                {name}
+              </a>
+            </li>
+          ))}
+        </ul>
+        {more && allBranchesHref !== undefined && (
+          <a class="menu-footer" href={allBranchesHref}>
+            View all branches
+          </a>
+        )}
+      </div>
+    </details>
   );
 };
 
@@ -91,10 +125,10 @@ export const BranchesPage: FC<BranchesProps> = ({
   user,
 }) => {
   return (
-    <Layout title={`Branches — ${project.name}`} user={user}>
+    <Layout title={`Branches · ${project.name}`} user={user}>
       {/* The shared project chrome carries the Branches tab, so the old
           "Back to repo" button is redundant — every section is one click away. */}
-      <ProjectHeader project={project} active="branches" />
+      <ProjectHeader hasPageTitle project={project} active="branches" />
       <div class="page-header">
         <h1>Branches</h1>
       </div>
@@ -117,12 +151,12 @@ export const BranchesPage: FC<BranchesProps> = ({
       ) : (
         <div class="card">
           <div class="table-scroll">
-            <table class="table">
+            <table class="table table-stack">
               <thead>
                 <tr>
-                  <th>Branch</th>
-                  <th>Tip</th>
-                  <th>Browse</th>
+                  <th scope="col">Branch</th>
+                  <th scope="col">Tip</th>
+                  <th scope="col">Browse</th>
                 </tr>
               </thead>
               <tbody>
@@ -130,8 +164,8 @@ export const BranchesPage: FC<BranchesProps> = ({
                   const isDefault = branch.name === defaultBranch;
                   return (
                     <tr key={branch.name}>
-                      <td class="mono">
-                        {branch.name} {isDefault && <span class="badge badge-open">default</span>}
+                      <td class="mono cell-primary">
+                        {branch.name} {isDefault && <span class="badge badge-open">Default</span>}
                       </td>
                       <td class="mono">{branch.oid.slice(0, 7)}</td>
                       <td>

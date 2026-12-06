@@ -233,9 +233,12 @@ Three weights: 400, 500, 700. Map:
 - **Breakpoints**: phone ≤640px, tablet ≤960px, desktop >960px. Design phone
   first; each page is checked at 320, 390 and 1366 wide.
 - **Tables** on phones: a table with more than two columns becomes a stacked
-  list (one block per row: primary text on line one, meta on line two). A
-  table that must stay a table (diffs, evidence) scrolls inside its own
-  container with a visible edge fade, and the first column stays readable.
+  list (one block per row: primary text on line one, meta on line two). Give
+  it the `table-stack` class and mark its cells (see Components › Lists and
+  tables). Evaluator evidence stacks too: name, badge and score on one line,
+  the reason under it in prose. A table that must stay a table (diffs) scrolls
+  inside its own container with a visible edge fade, and the first column
+  stays readable.
 - **Alignment**: the footer, nav content and page content share one left edge.
 
 ## Elevation & Depth
@@ -312,12 +315,35 @@ sit under the field in `danger` text with `aria-describedby`.
 **Pickers (branch, ref, filter).** A choice that navigates is a list of links
 in a `<details>` menu, not a `<select>` plus a "Switch" button. The summary
 shows the current value and a chevron ("main ▾"); the panel is an overlay
-with a filter field when there are more than 10 options.
+listing each option as a link, the current one checked. A filter field needs
+script, so past 10 options the panel lists 10 (always including the current
+value) and ends with a link to the full list ("View all branches").
 
 **Tabs.** Underlined text tabs, `base` size, 2px `primary` underline on the
 active tab, `aria-current="page"`. When tabs don't fit (phones), the first
 four stay visible and the rest move into a "More ▾" `<details>` menu; the
 active tab is always visible. Never hide overflow with an invisible scroller.
+Four is a ceiling, not a promise: where four long labels would not fit beside
+"More" (the settings section tabs at 390px), fewer stay in the row, by
+breakpoint, so the row itself never overflows. `SectionTabs`
+(`src/ui/components/section-tabs.tsx`) does this with no script: each tab is
+in the row and in the menu, and the stylesheet shows it in exactly one.
+
+**Auth shell.** A signed-out page with one job (completing a sign-in,
+approving an account, a message after a magic link) uses `AuthShell`
+(`src/ui/components/auth-shell.tsx`): the wordmark bar, one centered card
+(`bg-card`, `md` radius), the page's title in `xl`, one primary action at full
+width, and the source footer. Never a bare page with its own `<style>`.
+
+**Steps.** A setup that takes several actions in order is a numbered list in
+one card, one row per step: the number in a bordered box, a `md` title, one
+sentence, and that step's control. A finished step says "Done" in a success
+badge. Background that is not needed to act goes in a `<details>` below it,
+with a "Learn more" link to the docs.
+
+**Commands.** A command to run is a `.cli-command` box: mono, `sm`, `bg-panel`,
+selected whole in one click (`user-select: all`). A one-line command wraps at
+its spaces on a phone rather than hiding its end behind a scroll.
 
 **Navigation.** The phone menu toggle is an icon button (three-line glyph)
 with `aria-label="Menu"`, 44×44px, no text label, no border. Nav links use
@@ -336,12 +362,34 @@ text is a row, not a card.
 on clickable rows; the whole row is one link target when the row is one
 object. Numbers right-aligned with tabular figures. Long text wraps; IDs and
 paths never wrap mid-token (they truncate with an ellipsis and a `title`).
+Header cells carry `scope="col"`; an actions column's header is a visually
+hidden "Actions". A table that stacks on phones (`table-stack`) marks one
+`cell-primary` per row (line one), long text as `cell-block` (its own line,
+prose, and the row aligns to the top on every width), and the actions cell as
+`cell-actions` (last line). A meta cell whose value means nothing alone
+("92%", a date) names itself with `data-label="Score"`; leave the label off
+when the value already says it ("Never used").
 
 **Markdown.** All user- or agent-authored long text (README, issue body,
 comment, change description, evaluator reason) renders through the one
-sanitized Markdown renderer with GitHub-flavored extensions, including
-alerts (`> [!NOTE]`) and relative links resolved against the repo and ref.
-Showing raw Markdown syntax is a bug.
+sanitized Markdown renderer (`src/ui/markdown.ts`, class `markdown-body`)
+with GitHub-flavored extensions. Showing raw Markdown syntax is a bug.
+
+- Prose font, `base` size, `leading-prose`; running text stops at 72ch, code
+  blocks and tables may use the full width and scroll in their own box.
+- Alerts (`> [!NOTE]`) are callouts: a 3px left rule and a mono title in the
+  status color of their meaning. Note and Important use info, Tip success,
+  Warning warning, Caution danger. Important is not purple: that color means
+  merged and nothing else.
+- Task lists keep their state as disabled checkboxes; no other input survives.
+- Relative links resolve against the repo and the ref being browsed: a file
+  opens its blob page, a directory its README (or the file tree), and `#section`
+  the heading's `md-`-prefixed id. In a README or Markdown file they resolve
+  from that file's directory and `/path` means the repo root; in text written
+  on the site (issues, comments, descriptions) `/path` stays a site link.
+- An image stored in the repo shows as a link to the file until the app can
+  serve a file's raw bytes.
+- Markdown files open rendered, with their source in a disclosure below.
 
 **Code and diffs.** Mono, `sm`, `bg-panel`, own horizontal scroll, line
 numbers in `diff-gutter-text`. Split view is offered only above 960px.
@@ -379,7 +427,16 @@ break:
 - 2.4.7 / 2.4.11 focus visible and not obscured; 2.1.1 everything works by
   keyboard (native elements do this for free).
 - 2.5.8 target size: at least 24×24px everywhere; Stratum's own rule is 44px
-  for primary touch targets at ≤640px.
+  for primary touch targets at ≤640px. Checkboxes and radios are
+  `--control-check` (20px) with a `--space-0-5` margin: a 24px target.
+- One `<h1>` per page. On a project section page (Code, Changes, Issues,
+  Activity, Tags, Settings) it is the project crumb in `ProjectHeader`; a page
+  with a title of its own passes `hasPageTitle` and the crumb becomes a `<p>`.
+  Markdown under a page heading renders with `headingOffset`, so a README's
+  `# Title` is never a second `<h1>`.
+- `tests/a11y-sweep.test.tsx` renders every page and fails on a missing or
+  extra `<h1>`, an unlabelled control or a table that does not stack. A new
+  page goes into `tests/helpers/ui-page-sweep.tsx`.
 - 2.4.2 every page has a descriptive `<title>`; 4.1.2 custom controls
   (`<details>` menus) expose name and state.
 - Respect `prefers-reduced-motion` and `forced-colors`.

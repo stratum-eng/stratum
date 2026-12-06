@@ -122,6 +122,13 @@ export interface AiBinding {
       messages?: Array<{ role: string; content: string }>;
       prompt?: string;
     },
+    /**
+     * Route the call through an AI Gateway. Documented at
+     * developers.cloudflare.com/ai-gateway/usage/providers/workersai.
+     */
+    runOptions?: {
+      gateway?: { id: string; metadata?: Record<string, string | number | boolean> };
+    },
   ): Promise<
     | {
         /** The text, for most models. Some return the JSON they wrote already
@@ -216,6 +223,50 @@ export interface Env {
    * `ADMIN_EMAIL`, which also grants instance administration.
    */
   OPS_ALERT_EMAIL?: string;
+  /**
+   * The operator's ceiling on platform-paid AI review, in dollars per UTC
+   * month across the instance. Unset is $300; `off` or a negative number
+   * switches it off. See `src/billing/review-budget.ts`.
+   */
+  REVIEW_BUDGET_MONTHLY_USD?: string;
+  /**
+   * Platform-paid AI review per project per UTC day, in dollars. Unset is $2;
+   * `off` or a negative number switches it off.
+   */
+  REVIEW_BUDGET_PROJECT_DAILY_USD?: string;
+  /** Percent of either budget whose crossing is reported. Unset is 50. */
+  REVIEW_BUDGET_ALERT_PERCENT?: string;
+  /**
+   * Comma-separated namespaces (`@stratum`) whose projects skip the daily
+   * per-project budget. Their spend still counts toward the monthly one.
+   */
+  REVIEW_BUDGET_EXEMPT_NAMESPACES?: string;
+  /**
+   * Prices that review budgets charge, as JSON: model id to
+   * `{"input": <$ per M tokens>, "output": <$ per M tokens>}`, with `*` for
+   * any model not listed. Replaces the built-in table entry by entry (SI-60).
+   */
+  REVIEW_MODEL_PRICES?: string;
+  /**
+   * An AI Gateway in this account that platform-paid review calls are routed
+   * through, so Cloudflare logs, prices and can cap them independently of
+   * Stratum's own accounting (SI-60). Unset, calls go straight to Workers AI.
+   * The gateway must exist and, if it has policies, allow this traffic.
+   */
+  REVIEW_AI_GATEWAY_ID?: string;
+  /**
+   * This instance's Cloudflare account id, for the daily review-spend
+   * reconciliation's analytics query. Not a secret.
+   */
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  /**
+   * A Cloudflare API token with Account Analytics Read, for the daily
+   * reconciliation of recorded review spend against AI Gateway's own figures.
+   * Unset, the reconciliation is skipped and says so in the log.
+   */
+  REVIEW_RECONCILE_API_TOKEN?: string;
+  /** Percent difference that raises the reconciliation alert. Unset is 10. */
+  REVIEW_RECONCILE_DRIFT_PERCENT?: string;
   /**
    * Which deployment this is ("production", "staging", a self-hoster's own
    * label). Attached to every analytics event. Without it a staging deploy's
@@ -924,6 +975,8 @@ export interface Change {
   githubCommentId?: number;
   promotedAt?: string;
   promotedBy?: string;
+  /** How many times the change has been promoted, re-promotions included. */
+  promotionCount?: number;
 }
 
 // Sync check result for detecting new commits

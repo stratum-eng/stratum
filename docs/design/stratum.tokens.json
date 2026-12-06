@@ -695,6 +695,13 @@
         "unit": "rem"
       }
     },
+    "control-check": {
+      "$description": "Checkbox and radio box. With a space-0-5 margin on each side its target is 24px (WCAG 2.5.8).",
+      "$value": {
+        "value": 1.25,
+        "unit": "rem"
+      }
+    },
     "content-max": {
       "$value": {
         "value": 1100,

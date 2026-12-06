@@ -310,13 +310,14 @@ export class StratumClient {
   // ── Changes ─────────────────────────────────────────────────────────────
 
   async createChange(
-    projectName: string,
+    ref: ProjectRef,
     workspace: string,
     text: { title?: string; description?: string } = {},
   ) {
     return this.request<unknown>(
       "POST",
-      `/api/projects/${encodeURIComponent(projectName)}/changes`,
+      // Two segments, like every project route (Stratum issue #8).
+      `${projectPath(ref)}/changes`,
       {
         workspace,
         ...(text.title !== undefined ? { title: text.title } : {}),
@@ -332,12 +333,11 @@ export class StratumClient {
     });
   }
 
-  async listChanges(projectName: string, status?: string) {
+  async listChanges(ref: ProjectRef, status?: string) {
     const query = status ? `?status=${encodeURIComponent(status)}` : "";
-    return this.request<{ changes: unknown[] }>(
-      "GET",
-      `/api/projects/${encodeURIComponent(projectName)}/changes${query}`,
-    );
+    // `namespace/slug` as one encoded segment was answered by the project
+    // route, which read the slug as `changes` (Stratum issue #8).
+    return this.request<{ changes: unknown[] }>("GET", `${projectPath(ref)}/changes${query}`);
   }
 
   async getChange(id: string) {

@@ -113,6 +113,38 @@ describe("GET /settings/usage", () => {
     expect(html).not.toContain("<script");
   });
 
+  it("lists spend recorded against the reader's organizations, without a bar (SI-53)", async () => {
+    await db
+      .prepare("INSERT INTO orgs (id, name, slug, owner_id) VALUES (?, ?, ?, ?)")
+      .bind("org_1", "Acme", "acme", "usr_1")
+      .run();
+    await db
+      .prepare("INSERT INTO org_members (org_id, user_id, role) VALUES (?, ?, ?)")
+      .bind("org_1", "usr_1", "admin")
+      .run();
+    const seeded = await upsertUsage(
+      db,
+      silent,
+      { ownerId: "org_1", ownerType: "org" },
+      usagePeriod(),
+      [{ meter: "llm_tokens_month", quantity: 464_578, source: "platform" }],
+    );
+    if (!seeded.success) throw seeded.error;
+
+    const res = await makeApp().fetch(get(), env);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain("Recorded against your organizations");
+    expect(html).toContain("Acme");
+    expect(html).toContain("464,578");
+    expect(html).not.toContain("progress-fill");
+  });
+
+  it("has no organizations card for someone in no organization", async () => {
+    const res = await makeApp().fetch(get(), env);
+    expect(await res.text()).not.toContain("Recorded against your organizations");
+  });
+
   it("draws the bar, and only the bar, for a finite allowance", async () => {
     // The other half of the assertion above: on a metered instance the same
     // page DOES render a fill, so "no fill when unlimited" is a fact about the

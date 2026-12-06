@@ -60,12 +60,12 @@ const InviteCodeRow: FC<{ entry: InviteCodeStatus; index: number; shareBaseUrl?:
   const codeId = `invite-code-${index}`;
   return (
     <tr>
-      <td>
+      <td class="cell-primary">
         <code class="mono" id={codeId}>
           {entry.code}
         </code>
       </td>
-      <td>
+      <td class="cell-block">
         {link === null ? (
           <span class="text-muted">—</span>
         ) : (
@@ -84,7 +84,7 @@ const InviteCodeRow: FC<{ entry: InviteCodeStatus; index: number; shareBaseUrl?:
           <span class="badge badge-open">Available</span>
         )}
       </td>
-      <td>
+      <td class="cell-actions">
         {redeemed ? (
           <span class="text-muted">—</span>
         ) : (
@@ -136,13 +136,15 @@ export const InviteCodesCard: FC<{
             {codes.length === 1 ? "code is" : "codes are"} still available.
           </p>
           <div class="table-scroll">
-            <table class="table">
+            <table class="table table-stack">
               <thead>
                 <tr>
-                  <th>Code</th>
-                  <th>Share link</th>
-                  <th>Status</th>
-                  <th />
+                  <th scope="col">Code</th>
+                  <th scope="col">Share link</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">
+                    <span class="visually-hidden">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>

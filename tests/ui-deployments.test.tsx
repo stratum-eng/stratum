@@ -1,6 +1,7 @@
 /** @jsxImportSource hono/jsx */
 import { renderToString } from "hono/jsx/dom/server";
 import { describe, expect, it } from "vitest";
+import { deploymentChangeTitles } from "../src/routes/ui";
 import type { Deployment, DeploymentStatus } from "../src/storage/deployments";
 import type { ProjectSecretSummary } from "../src/storage/project-secrets";
 import {
@@ -9,9 +10,13 @@ import {
   RollbackConfirmPage,
   canRollBackTo,
   deploymentStatusClass,
+  deploymentStatusLabel,
+  deploymentTargetLabel,
+  deploymentTitle,
   formatDuration,
 } from "../src/ui/pages/deployments";
 import { ProjectSettingsPage } from "../src/ui/pages/project-settings";
+import { createLogger } from "../src/utils/logger";
 
 // Task 8 of the post-merge deployments feature. Three properties this suite
 // exists to hold: a secret value can never reach the HTML, the Approve button
@@ -59,13 +64,13 @@ describe("deploymentStatusClass", () => {
   // "skipped" means nothing was configured to deploy, which is the normal state
   // of most projects — it must not borrow the failure palette.
   it("does not style skipped or superseded as failures", () => {
-    expect(deploymentStatusClass("skipped")).toBe("badge-skipped");
-    expect(deploymentStatusClass("superseded")).toBe("badge-superseded");
-    expect(deploymentStatusClass("failed")).toBe("badge-failed");
+    expect(deploymentStatusClass("skipped")).toBe("badge-neutral");
+    expect(deploymentStatusClass("superseded")).toBe("badge-neutral");
+    expect(deploymentStatusClass("failed")).toBe("badge-error");
     expect(deploymentStatusClass("skipped")).not.toBe(deploymentStatusClass("failed"));
   });
 
-  it("gives every status its own visual treatment class", () => {
+  it("gives every status a class from the shared status palette", () => {
     const statuses: DeploymentStatus[] = [
       "pending_approval",
       "queued",
@@ -134,12 +139,13 @@ describe("DeploymentsPage — rows", () => {
   );
 
   it("shows status, name, target, short commit and duration", () => {
-    expect(html).toContain("badge-failed");
+    expect(html).toContain("badge-error");
+    expect(html).toContain(">Failed<");
     expect(html).toContain("production");
-    expect(html).toContain("vercel");
+    expect(html).toContain("Vercel");
     expect(html).toContain("abcdef1");
     expect(html).toContain("2.5s");
-    expect(html).toContain("attempt 2");
+    expect(html).toContain("Attempt 2");
   });
 
   it("links each row to its detail view", () => {
@@ -222,7 +228,7 @@ describe("deploy pipelines in the UI (#416)", () => {
 
   it("marks a rollback, and links it to the deployment it put back", () => {
     const rollback = makeDeployment({ id: "dep_2", target: "pipeline", rollbackOf: "dep_1" });
-    expect(renderList([rollback], false)).toContain("rollback");
+    expect(renderList([rollback], false)).toContain(">Rollback<");
     expect(renderDetail(rollback, false)).toContain('href="/@alice/my-repo/deployments/dep_1"');
   });
 
@@ -416,5 +422,265 @@ describe("ProjectSettingsPage — deploy secrets", () => {
 
     expect(html).toContain("VERCEL_TOKEN");
     expect(html).not.toContain("Could not load this project");
+  });
+});
+
+// SI-26: dates, titles, words for every status and target, a list that fits a
+// phone, and names in place of ids.
+describe("deployments read like the rest of the product (SI-26)", () => {
+  const user = { users: { u1: "alice", u2: "bob" }, agents: { agt_1: "Release bot" } };
+
+  it("puts every status in sentence case, never the wire value", () => {
+    expect(deploymentStatusLabel("pending_approval")).toBe("Pending approval");
+    expect(deploymentStatusLabel("superseded")).toBe("Superseded");
+    const html = renderList([makeDeployment({ status: "pending_approval" })], true);
+    expect(html).toContain(">Pending approval<");
+    expect(html).not.toContain("pending_approval<");
+    expect(html).not.toContain("pending approval");
+  });
+
+  it("names targets in words", () => {
+    expect(deploymentTargetLabel("cloudflare-workers")).toBe("Cloudflare Workers");
+    expect(deploymentTargetLabel("pipeline")).toBe("CI pipeline");
+    expect(deploymentTargetLabel("unresolved")).toBe("No target");
+    expect(deploymentTargetLabel("fly_io")).toBe("Fly io");
+  });
+
+  it("titles a deployment by what it is, and heads the page with its name", () => {
+    expect(deploymentTitle({ name: "worker", target: "cloudflare-workers" })).toBe(
+      "Deploy of worker to Cloudflare Workers",
+    );
+    expect(deploymentTitle({ name: "production", target: "pipeline" })).toBe(
+      "Deploy of production through the CI pipeline",
+    );
+    expect(deploymentTitle({ name: "site", target: "unresolved" })).toBe("Deploy of site");
+    const html = renderToString(
+      <DeploymentDetailPage
+        project={project}
+        deployment={makeDeployment({
+          name: "worker",
+          target: "cloudflare-workers",
+          status: "failed",
+        })}
+        canWrite={false}
+        user={null}
+      />,
+    );
+    expect(html).toContain(
+      "<title>Deploy of worker to Cloudflare Workers · my-repo · Stratum</title>",
+    );
+    expect(html).toMatch(
+      /<h1[^>]*><span>worker deploy<\/span><span class="badge badge-error">Failed<\/span><\/h1>/,
+    );
+  });
+
+  it("shows dates in the shared format with the exact time on hover, never raw ISO", () => {
+    const createdAt = "2026-09-01T10:00:00.000Z";
+    const completedAt = "2026-09-01T10:01:00.000Z";
+    const deployment = makeDeployment({ createdAt, completedAt });
+    for (const html of [
+      renderList([deployment], true),
+      renderToString(
+        <DeploymentDetailPage
+          project={project}
+          deployment={deployment}
+          canWrite={true}
+          user={null}
+        />,
+      ),
+      renderToString(<RollbackConfirmPage project={project} deployment={deployment} user={null} />),
+    ]) {
+      expect(html).toMatch(/<time datetime="2026-09-01T10:0[01]:00\.000Z"/);
+      expect(html).toContain("Sep 1, 2026");
+      expect(html).toContain('title="Sep 1, 2026, 10:0');
+      expect(html).not.toMatch(/>2026-09-01T/);
+    }
+  });
+
+  it("lays the list out as rows that stack on a phone, not a table that runs off it", () => {
+    const html = renderList([makeDeployment(), makeDeployment({ id: "dep_2" })], true);
+    expect(html).not.toContain("<table");
+    expect(html).toContain('class="deploy-list"');
+    expect(html.match(/class="deploy-row"/g)).toHaveLength(2);
+    expect(renderList([makeDeployment()], false)).toContain("deploy-list-readonly");
+  });
+
+  it("names the linked change by its title, in the list and on the detail page", () => {
+    const deployment = makeDeployment({ changeId: "chg_1" });
+    const list = renderToString(
+      <DeploymentsPage
+        project={project}
+        deployments={[deployment]}
+        canWrite={false}
+        user={null}
+        changeTitles={{ chg_1: "Move the worker to the new queue" }}
+      />,
+    );
+    expect(list).toContain("Move the worker to the new queue");
+    const detail = renderToString(
+      <DeploymentDetailPage
+        project={project}
+        deployment={deployment}
+        canWrite={false}
+        user={null}
+        changeTitle="Move the worker to the new queue"
+      />,
+    );
+    expect(detail).toContain('<a href="/changes/chg_1">Move the worker to the new queue</a>');
+    expect(detail).not.toContain(">chg_1<");
+    // A title that could not be read still links, but never shows the id.
+    const untitled = renderToString(
+      <DeploymentDetailPage
+        project={project}
+        deployment={deployment}
+        canWrite={false}
+        user={null}
+      />,
+    );
+    expect(untitled).toContain('<a href="/changes/chg_1">View the change</a>');
+  });
+
+  it("names who started and approved it, never an id or 'system'", () => {
+    const merged = renderToString(
+      <DeploymentDetailPage
+        project={project}
+        deployment={makeDeployment({ changeId: "chg_1" })}
+        canWrite={false}
+        user={null}
+      />,
+    );
+    expect(merged).toContain("Automatic, after merge");
+    expect(merged).not.toContain(">system<");
+
+    const retried = renderToString(
+      <DeploymentDetailPage
+        project={project}
+        deployment={makeDeployment({
+          requestedByType: "user",
+          requestedById: "u1",
+          approvedBy: "u2",
+        })}
+        canWrite={false}
+        user={null}
+        names={user}
+      />,
+    );
+    expect(retried).toContain("@alice");
+    expect(retried).toContain("@bob");
+    expect(retried).not.toContain(">u1<");
+
+    const byAgent = renderToString(
+      <DeploymentDetailPage
+        project={project}
+        deployment={makeDeployment({ requestedByType: "agent", requestedById: "agt_1" })}
+        canWrite={false}
+        user={null}
+        names={user}
+      />,
+    );
+    expect(byAgent).toContain("Release bot");
+
+    const unknown = renderToString(
+      <DeploymentDetailPage
+        project={project}
+        deployment={makeDeployment({ requestedByType: "user", requestedById: "u9" })}
+        canWrite={false}
+        user={null}
+        names={user}
+      />,
+    );
+    expect(unknown).toContain("unknown user");
+    expect(unknown).not.toContain("u9");
+  });
+
+  it("has no inline styles", () => {
+    const html = renderToString(
+      <DeploymentDetailPage
+        project={project}
+        deployment={makeDeployment({ logTail: "boom" })}
+        canWrite={true}
+        user={null}
+      />,
+    );
+    expect(html).not.toContain("style=");
+  });
+});
+
+describe("deploymentChangeTitles", () => {
+  const logger = createLogger({ path: "/test" });
+  function dbWith(rows: Record<string, unknown>[]) {
+    const calls: unknown[][] = [];
+    const db = {
+      prepare: () => ({
+        bind: (...args: unknown[]) => {
+          calls.push(args);
+          return { all: async () => ({ results: rows }) };
+        },
+      }),
+    } as unknown as D1Database;
+    return { db, calls };
+  }
+  const row = (o: Record<string, unknown>) => ({
+    id: "chg_1",
+    project: "my-repo",
+    project_id: "prj_1",
+    workspace: "ws-queue",
+    status: "merged",
+    agent_id: null,
+    base_sha: null,
+    created_at: "2026-09-01T10:00:00.000Z",
+    title: "Move the worker to the new queue",
+    ...o,
+  });
+
+  it("looks the titles up in one query, once per change", async () => {
+    const { db, calls } = dbWith([row({})]);
+    const titles = await deploymentChangeTitles(db, logger, { id: "prj_1", name: "my-repo" }, [
+      { changeId: "chg_1" },
+      { changeId: "chg_1" },
+      {},
+    ]);
+    expect(titles).toEqual({ chg_1: "Move the worker to the new queue" });
+    expect(calls).toEqual([["chg_1"]]);
+  });
+
+  it("falls back to the workspace name for an untitled change", async () => {
+    const { db } = dbWith([row({ title: null })]);
+    expect(
+      await deploymentChangeTitles(db, logger, { id: "prj_1", name: "my-repo" }, [
+        { changeId: "chg_1" },
+      ]),
+    ).toEqual({ chg_1: "ws-queue" });
+  });
+
+  it("never names another project's change", async () => {
+    const { db } = dbWith([
+      row({ project_id: "prj_other" }),
+      row({ id: "chg_2", project_id: null, project: "someone-else" }),
+    ]);
+    expect(
+      await deploymentChangeTitles(db, logger, { id: "prj_1", name: "my-repo" }, [
+        { changeId: "chg_1" },
+        { changeId: "chg_2" },
+      ]),
+    ).toEqual({});
+  });
+
+  it("makes no query when nothing links a change, and survives a failed one", async () => {
+    const { db, calls } = dbWith([]);
+    expect(
+      await deploymentChangeTitles(db, logger, { id: "prj_1", name: "my-repo" }, [{}]),
+    ).toEqual({});
+    expect(calls).toEqual([]);
+    const broken = {
+      prepare: () => {
+        throw new Error("d1 down");
+      },
+    } as unknown as D1Database;
+    expect(
+      await deploymentChangeTitles(broken, logger, { id: "prj_1", name: "my-repo" }, [
+        { changeId: "chg_1" },
+      ]),
+    ).toEqual({});
   });
 });

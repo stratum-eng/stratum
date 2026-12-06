@@ -1,4 +1,6 @@
 import type { FC } from "hono/jsx";
+import type { ActorNames } from "../../storage/actor-names";
+import { NO_ACTOR_NAMES } from "../../storage/actor-names";
 import {
   type Deployment,
   type DeploymentStatus,
@@ -6,7 +8,9 @@ import {
   TERMINAL_DEPLOYMENT_STATUSES,
   UNRESOLVED_TARGET,
 } from "../../storage/deployments";
+import { ActorName } from "../components/actor-name";
 import { ProjectHeader } from "../components/project-header";
+import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
 
 interface DeploymentsProject {
@@ -27,6 +31,12 @@ interface DeploymentsPageProps {
    */
   canWrite: boolean;
   user?: PageUser;
+  /**
+   * The title of each linked change, keyed by change id, so a row names the
+   * change people know rather than its id. A change missing here (deleted, or
+   * the lookup failed) is simply not named.
+   */
+  changeTitles?: Record<string, string>;
 }
 
 interface DeploymentDetailPageProps {
@@ -34,10 +44,15 @@ interface DeploymentDetailPageProps {
   deployment: Deployment;
   canWrite: boolean;
   user?: PageUser;
+  /** The linked change's title, when it has one and could be read. */
+  changeTitle?: string;
+  /** Who requested and approved it, by name. Ids that did not resolve read "unknown user". */
+  names?: ActorNames;
 }
 
 /**
- * Badge class per status, reusing the palette the rest of the UI already uses.
+ * Badge class per status, from the status palette in docs/design/DESIGN.md:
+ * waiting on a person is "needs attention", in flight is "in progress".
  *
  * `skipped` deliberately reads as neutral, not as a failure: it means the merge
  * had nothing configured to deploy, which is the normal state of most projects.
@@ -46,25 +61,64 @@ interface DeploymentDetailPageProps {
 export function deploymentStatusClass(status: DeploymentStatus): string {
   switch (status) {
     case "pending_approval":
-      return "badge-pending-approval";
+      return "badge-warning";
     case "queued":
-      return "badge-queued";
     case "running":
-      return "badge-running";
+      return "badge-info";
     case "succeeded":
-      return "badge-succeeded";
+      return "badge-success";
     case "failed":
-      return "badge-failed";
+      return "badge-error";
     case "superseded":
-      return "badge-superseded";
     case "skipped":
-      return "badge-skipped";
+      return "badge-neutral";
   }
 }
 
-/** "pending approval" reads better than the wire value in a badge. */
+const STATUS_LABELS: Record<DeploymentStatus, string> = {
+  pending_approval: "Pending approval",
+  queued: "Queued",
+  running: "Running",
+  succeeded: "Succeeded",
+  failed: "Failed",
+  superseded: "Superseded",
+  skipped: "Skipped",
+};
+
+/** "Pending approval" for `pending_approval`: a status in words, never the wire value. */
 export function deploymentStatusLabel(status: DeploymentStatus): string {
-  return status.replace(/_/g, " ");
+  return STATUS_LABELS[status] ?? sentence(status);
+}
+
+const TARGET_LABELS: Record<string, string> = {
+  "cloudflare-pages": "Cloudflare Pages",
+  "cloudflare-workers": "Cloudflare Workers",
+  vercel: "Vercel",
+  [PIPELINE_TARGET]: "CI pipeline",
+  [UNRESOLVED_TARGET]: "No target",
+};
+
+/** "Cloudflare Workers" for `cloudflare-workers`; an unknown target still reads as words. */
+export function deploymentTargetLabel(target: string): string {
+  return TARGET_LABELS[target] ?? sentence(target);
+}
+
+function sentence(value: string): string {
+  const words = value.replace(/[_-]+/g, " ").trim();
+  return words === "" ? value : words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * What a deployment is called in a page title: "Deploy of worker to
+ * Cloudflare Workers". A pipeline runs on the CI executor rather than going
+ * *to* a provider, and a row that never chose a target goes nowhere.
+ */
+export function deploymentTitle(deployment: Pick<Deployment, "name" | "target">): string {
+  if (deployment.target === UNRESOLVED_TARGET) return `Deploy of ${deployment.name}`;
+  if (deployment.target === PIPELINE_TARGET) {
+    return `Deploy of ${deployment.name} through the CI pipeline`;
+  }
+  return `Deploy of ${deployment.name} to ${deploymentTargetLabel(deployment.target)}`;
 }
 
 export function isTerminalStatus(status: DeploymentStatus): boolean {
@@ -94,7 +148,7 @@ export function canRollBackTo(deployment: Deployment): boolean {
   return deployment.status === "succeeded" && deployment.target !== UNRESOLVED_TARGET;
 }
 
-/** A recorded version, shortened for a table cell. The full value is in the title. */
+/** A recorded version, shortened for a list row. The full value is in the title. */
 function shortVersion(version: string): string {
   return version.length > 12 ? `${version.slice(0, 12)}…` : version;
 }
@@ -175,16 +229,34 @@ const RowActions: FC<{ deployment: Deployment }> = ({ deployment }) => {
   return null;
 };
 
+/** The commit as a short, selectable token with the full sha on hover. */
+const Commit: FC<{ sha: string }> = ({ sha }) => (
+  <code class="deploy-sha" title={sha}>
+    {shortSha(sha)}
+  </code>
+);
+
+/** Who started a deployment: a person or agent by name, or the merge that queued it. */
+const RequestedBy: FC<{ deployment: Deployment; names: ActorNames }> = ({ deployment, names }) => {
+  if (deployment.requestedByType !== "system" && deployment.requestedById !== undefined) {
+    return (
+      <ActorName type={deployment.requestedByType} id={deployment.requestedById} names={names} />
+    );
+  }
+  return <>{deployment.changeId !== undefined ? "Automatic, after merge" : "Automatic"}</>;
+};
+
 export const DeploymentsPage: FC<DeploymentsPageProps> = ({
   project,
   deployments,
   canWrite,
   user,
+  changeTitles = {},
 }) => {
   const base = `/${project.namespace}/${project.slug}/deployments`;
   return (
-    <Layout title={`Deployments — ${project.name}`} user={user}>
-      <ProjectHeader project={project} active="deployments" canWrite={canWrite} />
+    <Layout title={`Deployments · ${project.name}`} user={user}>
+      <ProjectHeader hasPageTitle project={project} active="deployments" canWrite={canWrite} />
       <div class="page-header">
         <h1>Deployments</h1>
       </div>
@@ -192,62 +264,65 @@ export const DeploymentsPage: FC<DeploymentsPageProps> = ({
       {deployments.length === 0 ? (
         <EmptyState />
       ) : (
-        <div class="card">
-          <div class="table-scroll">
-            <table class="table">
-              <thead>
-                <tr>
-                  <th>Status</th>
-                  <th>Name</th>
-                  <th>Target</th>
-                  <th>Commit</th>
-                  <th>Version</th>
-                  <th>Duration</th>
-                  <th>Created</th>
-                  {canWrite && <th>Actions</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {deployments.map((deployment) => (
-                  <tr key={deployment.id}>
-                    <td>
-                      <a href={`${base}/${deployment.id}`}>
-                        <span class={`badge ${deploymentStatusClass(deployment.status)}`}>
-                          {deploymentStatusLabel(deployment.status)}
-                        </span>
-                      </a>
-                    </td>
-                    <td>
-                      {deployment.name}
-                      {deployment.attempt > 1 && (
-                        <span class="deploy-attempt"> · attempt {deployment.attempt}</span>
-                      )}
-                      {deployment.rollbackOf !== undefined && (
-                        <span class="deploy-attempt"> · rollback</span>
-                      )}
-                    </td>
-                    <td class={deployment.target === UNRESOLVED_TARGET ? "deploy-target-none" : ""}>
-                      {deployment.target}
-                    </td>
-                    <td class="mono" title={deployment.commitSha}>
-                      {shortSha(deployment.commitSha)}
-                    </td>
-                    <td class="mono" title={deployment.version}>
-                      {deployment.version !== undefined ? shortVersion(deployment.version) : "—"}
-                    </td>
-                    <td>{formatDuration(deployment.durationMs)}</td>
-                    <td>{deployment.createdAt}</td>
-                    {canWrite && (
-                      <td>
-                        <RowActions deployment={deployment} />
-                      </td>
+        // One block per deployment rather than a table: a seven-column table
+        // ran off a phone. Desktop lays each row out as a grid; at <=640px the
+        // row stacks (status and time, name, meta, actions).
+        <ul class={canWrite ? "deploy-list" : "deploy-list deploy-list-readonly"}>
+          {deployments.map((deployment) => {
+            const changeTitle =
+              deployment.changeId !== undefined ? changeTitles[deployment.changeId] : undefined;
+            const unresolved = deployment.target === UNRESOLVED_TARGET;
+            return (
+              <li key={deployment.id} class="deploy-row">
+                <div class="deploy-row-status">
+                  <span class={`badge ${deploymentStatusClass(deployment.status)}`}>
+                    {deploymentStatusLabel(deployment.status)}
+                  </span>
+                </div>
+                <div class="deploy-row-main">
+                  <a class="deploy-row-name" href={`${base}/${deployment.id}`}>
+                    {deployment.name}
+                  </a>
+                  <div class="deploy-row-meta">
+                    <span class={`deploy-row-mi${unresolved ? " deploy-target-none" : ""}`}>
+                      {deploymentTargetLabel(deployment.target)}
+                    </span>
+                    <span class="deploy-row-mi">
+                      <Commit sha={deployment.commitSha} />
+                    </span>
+                    {deployment.version !== undefined && (
+                      <span class="deploy-row-mi" title={deployment.version}>
+                        Version {shortVersion(deployment.version)}
+                      </span>
                     )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                    {deployment.attempt > 1 && (
+                      <span class="deploy-row-mi">Attempt {deployment.attempt}</span>
+                    )}
+                    {deployment.rollbackOf !== undefined && (
+                      <span class="deploy-row-mi">Rollback</span>
+                    )}
+                  </div>
+                  {changeTitle !== undefined && (
+                    <div class="deploy-row-change" title={changeTitle}>
+                      {changeTitle}
+                    </div>
+                  )}
+                </div>
+                <div class="deploy-row-duration">
+                  {deployment.durationMs !== undefined && formatDuration(deployment.durationMs)}
+                </div>
+                <div class="deploy-row-when">
+                  <Timestamp iso={deployment.createdAt} />
+                </div>
+                {canWrite && (
+                  <div class="deploy-row-actions">
+                    <RowActions deployment={deployment} />
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
       )}
     </Layout>
   );
@@ -258,14 +333,16 @@ export const DeploymentDetailPage: FC<DeploymentDetailPageProps> = ({
   deployment,
   canWrite,
   user,
+  changeTitle,
+  names = NO_ACTOR_NAMES,
 }) => {
   const base = `/${project.namespace}/${project.slug}/deployments`;
   return (
-    <Layout title={`${deployment.name} deployment — ${project.name}`} user={user}>
-      <ProjectHeader project={project} active="deployments" canWrite={canWrite} />
+    <Layout title={`${deploymentTitle(deployment)} · ${project.name}`} user={user}>
+      <ProjectHeader hasPageTitle project={project} active="deployments" canWrite={canWrite} />
       <div class="page-header">
-        <h1>
-          {deployment.name}{" "}
+        <h1 class="deploy-title">
+          <span>{deployment.name} deploy</span>
           <span class={`badge ${deploymentStatusClass(deployment.status)}`}>
             {deploymentStatusLabel(deployment.status)}
           </span>
@@ -276,45 +353,82 @@ export const DeploymentDetailPage: FC<DeploymentDetailPageProps> = ({
       </div>
 
       <div class="card">
-        <dl class="detail-list">
+        {deployment.reason !== undefined && (
+          <p
+            class={`deploy-reason${deployment.status === "failed" ? " deploy-reason-failed" : ""}`}
+          >
+            {deployment.reason}
+          </p>
+        )}
+        <dl class="detail-list deploy-details">
           <dt>Target</dt>
-          <dd>{deployment.target}</dd>
+          <dd class={deployment.target === UNRESOLVED_TARGET ? "deploy-target-none" : ""}>
+            {deploymentTargetLabel(deployment.target)}
+          </dd>
+          {deployment.changeId !== undefined && (
+            <>
+              <dt>Change</dt>
+              <dd>
+                <a href={`/changes/${deployment.changeId}`}>{changeTitle ?? "View the change"}</a>
+              </dd>
+            </>
+          )}
           <dt>Commit</dt>
-          <dd class="mono">{deployment.commitSha}</dd>
-          <dt>Attempt</dt>
-          <dd>{deployment.attempt}</dd>
+          <dd>
+            <code class="deploy-sha-full">{deployment.commitSha}</code>
+          </dd>
           {deployment.version !== undefined && (
             <>
               <dt>Version</dt>
-              <dd class="mono">{deployment.version}</dd>
+              <dd>
+                <code class="deploy-sha-full">{deployment.version}</code>
+              </dd>
             </>
           )}
           {deployment.rollbackOf !== undefined && (
             <>
-              <dt>Rollback to</dt>
+              <dt>Rolls back to</dt>
               <dd>
-                <a href={`${base}/${deployment.rollbackOf}`}>{deployment.rollbackOf}</a>
+                <a href={`${base}/${deployment.rollbackOf}`}>An earlier deploy</a>
               </dd>
             </>
           )}
-          <dt>Requested by</dt>
-          <dd>{deployment.requestedById ?? deployment.requestedByType}</dd>
+          {deployment.attempt > 1 && (
+            <>
+              <dt>Attempt</dt>
+              <dd>{deployment.attempt}</dd>
+            </>
+          )}
+          <dt>Started by</dt>
+          <dd>
+            <RequestedBy deployment={deployment} names={names} />
+          </dd>
           {deployment.approvedBy !== undefined && (
             <>
               <dt>Approved by</dt>
-              <dd>{deployment.approvedBy}</dd>
+              <dd>
+                <ActorName type="user" id={deployment.approvedBy} names={names} />
+              </dd>
             </>
           )}
-          <dt>Created</dt>
-          <dd>{deployment.createdAt}</dd>
+          <dt>Started</dt>
+          <dd>
+            <Timestamp iso={deployment.createdAt} />
+          </dd>
           {deployment.completedAt !== undefined && (
             <>
-              <dt>Completed</dt>
-              <dd>{deployment.completedAt}</dd>
+              <dt>Finished</dt>
+              <dd>
+                <Timestamp iso={deployment.completedAt} />
+              </dd>
             </>
           )}
-          <dt>Duration</dt>
-          <dd>{formatDuration(deployment.durationMs)}</dd>
+          {deployment.durationMs !== undefined && (
+            <>
+              <dt>Duration</dt>
+              <dd>{formatDuration(deployment.durationMs)}</dd>
+            </>
+          )}
           {deployment.url !== undefined && (
             <>
               <dt>URL</dt>
@@ -325,17 +439,7 @@ export const DeploymentDetailPage: FC<DeploymentDetailPageProps> = ({
               </dd>
             </>
           )}
-          {deployment.changeId !== undefined && (
-            <>
-              <dt>Change</dt>
-              <dd>
-                <a href={`/changes/${deployment.changeId}`}>{deployment.changeId}</a>
-              </dd>
-            </>
-          )}
         </dl>
-
-        {deployment.reason !== undefined && <p class="deploy-reason">{deployment.reason}</p>}
 
         {canWrite && (
           <div class="action-row">
@@ -364,7 +468,7 @@ export const DeploymentDetailPage: FC<DeploymentDetailPageProps> = ({
           provider payload — so its absence is the normal case, not an error. */}
       {deployment.logTail !== undefined && (
         <div class="card">
-          <h3 style={{ marginTop: 0 }}>Log tail</h3>
+          <h2 class="deploy-log-title">Log tail</h2>
           <p class="settings-help">
             {deployment.target === PIPELINE_TARGET
               ? "How each step ended, and the end of the last step's output."
@@ -397,8 +501,8 @@ export const RollbackConfirmPage: FC<RollbackConfirmPageProps> = ({
 }) => {
   const base = `/${project.namespace}/${project.slug}/deployments`;
   return (
-    <Layout title={`Roll back ${deployment.name} — ${project.name}`} user={user}>
-      <ProjectHeader project={project} active="deployments" canWrite={true} />
+    <Layout title={`Roll back ${deployment.name} · ${project.name}`} user={user}>
+      <ProjectHeader hasPageTitle project={project} active="deployments" canWrite={true} />
       <div class="page-header">
         <h1>Roll back {deployment.name}</h1>
       </div>
@@ -409,15 +513,21 @@ export const RollbackConfirmPage: FC<RollbackConfirmPageProps> = ({
         </p>
         <dl class="detail-list">
           <dt>Commit</dt>
-          <dd class="mono">{deployment.commitSha}</dd>
+          <dd>
+            <code class="deploy-sha-full">{deployment.commitSha}</code>
+          </dd>
           {deployment.version !== undefined && (
             <>
               <dt>Version</dt>
-              <dd class="mono">{deployment.version}</dd>
+              <dd>
+                <code class="deploy-sha-full">{deployment.version}</code>
+              </dd>
             </>
           )}
           <dt>Deployed</dt>
-          <dd>{deployment.completedAt ?? deployment.createdAt}</dd>
+          <dd>
+            <Timestamp iso={deployment.completedAt ?? deployment.createdAt} />
+          </dd>
         </dl>
         <p class="deploy-reason">
           <strong>Database migrations are not undone.</strong> Migrations are forward-only: the
