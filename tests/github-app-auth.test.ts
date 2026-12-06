@@ -12,6 +12,7 @@ import {
 import { handleInstallationChange } from "../src/github/webhooks";
 import { resolveAuthConfig } from "../src/storage/git-providers";
 import type { Logger } from "../src/utils/logger";
+import { pemBlock } from "./helpers/fake-credential";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const logger: Logger = {
@@ -54,7 +55,7 @@ function toBase64(bytes: Uint8Array): string {
 
 function toPem(der: ArrayBuffer): string {
   const lines = toBase64(new Uint8Array(der)).match(/.{1,64}/g) ?? [];
-  return `-----BEGIN PRIVATE KEY-----\n${lines.join("\n")}\n-----END PRIVATE KEY-----\n`;
+  return pemBlock("PRIVATE KEY", lines.join("\n"));
 }
 
 function base64UrlDecode(part: string): Uint8Array {
@@ -211,8 +212,7 @@ describe("createAppJwt", () => {
   it("refuses a PKCS#1 key with an actionable message", async () => {
     const result = await createAppJwt({
       GITHUB_APP_ID: "1",
-      GITHUB_APP_PRIVATE_KEY:
-        "-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----",
+      GITHUB_APP_PRIVATE_KEY: pemBlock("RSA PRIVATE KEY", "MIIB").trimEnd(),
     });
     expect(!result.success && result.error.code).toBe("GITHUB_APP_KEY_INVALID");
     expect(!result.success && result.error.message).toContain("pkcs8");

@@ -15,6 +15,7 @@ import { deleteAccountCascade } from "../src/storage/deletion";
 import type { Env } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -42,7 +43,12 @@ beforeEach(async () => {
 
   await db
     .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
-    .bind("usr_1", "u@test", "u", await hashToken("stratum_user_aaaabbbbccccddddeeeeffff00001111"))
+    .bind(
+      "usr_1",
+      "u@test",
+      "u",
+      await hashToken(fakeCredential("stratum_user_", "aaaabbbbccccddddeeeeffff00001111")),
+    )
     .run();
   vi.clearAllMocks();
 });
@@ -84,7 +90,7 @@ describe("account erasure with API tokens", () => {
         "usr_2",
         "v@test",
         "v",
-        await hashToken("stratum_user_22223333444455556666777788889999"),
+        await hashToken(fakeCredential("stratum_user_", "22223333444455556666777788889999")),
       )
       .run();
     await createApiToken(db, logger, { userId: "usr_1", name: "mine", scope: "read" });

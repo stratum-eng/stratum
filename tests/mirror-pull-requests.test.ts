@@ -216,6 +216,7 @@ import {
   parseReceivePackRequest,
 } from "../src/utils/git-protocol";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential, pemBlock } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -235,9 +236,9 @@ const PROJECT_REMOTE = "https://acct.artifacts.cloudflare.net/git/x/acme__app.gi
 const MIRROR_REPO = "acme-gh/app-mirror";
 const INSTALLATION_ID = 77;
 const SCOPED_TOKEN = "ghs_scoped_to_one_repo";
-const WEBHOOK_SECRET = "webhook-secret-for-tests-0123456789";
+const WEBHOOK_SECRET = fakeCredential("webhook-secret-for-tests-", "0123456789");
 const EXECUTOR = "https://ci-executor.test";
-const EXECUTOR_SECRET = "ci-executor-secret-0123456789abcdef0123456789";
+const EXECUTOR_SECRET = fakeCredential("ci-executor-secret-", "0123456789abcdef0123456789");
 
 const maintainer = { name: "Maintainer", email: "maintainer@acme.test" };
 const contributor = { name: "Casey Contributor", email: "casey@example.com" };
@@ -955,7 +956,7 @@ beforeAll(async () => {
   let binary = "";
   for (const byte of new Uint8Array(der)) binary += String.fromCharCode(byte);
   const lines = btoa(binary).match(/.{1,64}/g) ?? [];
-  privatePem = `-----BEGIN PRIVATE KEY-----\n${lines.join("\n")}\n-----END PRIVATE KEY-----\n`;
+  privatePem = pemBlock("PRIVATE KEY", lines.join("\n"));
 });
 
 beforeEach(async () => {
@@ -1044,7 +1045,7 @@ beforeEach(async () => {
     GITHUB_APP_PRIVATE_KEY: privatePem,
     GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
     APP_URL: ORIGIN,
-    DEPLOY_SECRET_KEY: "test-deploy-secret-key-0123456789abcdef",
+    DEPLOY_SECRET_KEY: fakeCredential("test-deploy-secret-key-", "0123456789abcdef"),
     ARTIFACTS: {
       get: async () => ({
         fork: async (name: string) => {

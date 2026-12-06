@@ -425,7 +425,7 @@ describe("RepoDO.mergeViaR2 sha-keyed staged trees (#124)", () => {
   const EVAL_TREE = "e".repeat(40);
   const NEWER_TREE = "f".repeat(40);
   const LATEST_KEY = "repos/proj_1/ws/ws_1";
-  const SHA_KEY = "staged-sha/proj_1/ws_1/pinned-sha";
+  const SHA_STAGED_PATH = "staged-sha/proj_1/ws_1/pinned-sha";
 
   let deleted: string[];
   let bucket: { delete: ReturnType<typeof vi.fn> };
@@ -455,7 +455,9 @@ describe("RepoDO.mergeViaR2 sha-keyed staged trees (#124)", () => {
 
   it("re-push between eval and merge: consumes the sha-keyed (evaluated) tree, not the newer latest tree", async () => {
     vi.mocked(loadStagedTree).mockImplementation(async (_bucket, key: string) =>
-      key === SHA_KEY ? { treeOid: EVAL_TREE, objects: [] } : { treeOid: NEWER_TREE, objects: [] },
+      key === SHA_STAGED_PATH
+        ? { treeOid: EVAL_TREE, objects: [] }
+        : { treeOid: NEWER_TREE, objects: [] },
     );
     const { ctx, store } = makeCtx();
     const repo = new RepoDO(ctx, r2env);
@@ -464,7 +466,7 @@ describe("RepoDO.mergeViaR2 sha-keyed staged trees (#124)", () => {
 
     expect(result).toEqual({ success: true, commit: "r2-commit", transitioned: true });
     // The sha-keyed copy was preferred and its (evaluated) tree was merged.
-    expect(vi.mocked(loadStagedTree).mock.calls[0]?.[1]).toBe(SHA_KEY);
+    expect(vi.mocked(loadStagedTree).mock.calls[0]?.[1]).toBe(SHA_STAGED_PATH);
     const items = vi.mocked(batchMergeStagedTrees).mock.calls[0]?.[4] as {
       staged: { treeOid: string };
       expectedTreeOid?: string;
@@ -473,7 +475,7 @@ describe("RepoDO.mergeViaR2 sha-keyed staged trees (#124)", () => {
     expect(items[0]?.expectedTreeOid).toBe(EVAL_TREE);
     // Head cache advanced; both staged-tree copies GC'd.
     expect(store.get("head")).toBe("r2-commit");
-    expect(deleted.sort()).toEqual([LATEST_KEY, SHA_KEY].sort());
+    expect(deleted.sort()).toEqual([LATEST_KEY, SHA_STAGED_PATH].sort());
   });
 
   it("corrupt sha-keyed object falls back to the git path instead of throwing", async () => {
@@ -482,7 +484,7 @@ describe("RepoDO.mergeViaR2 sha-keyed staged trees (#124)", () => {
     // bare — so an unguarded parse turned one corrupt object into a 500 on an
     // otherwise mergeable change. The batch route already skips such items.
     vi.mocked(loadStagedTree).mockImplementation(async (_bucket, key: string) => {
-      if (key === SHA_KEY) throw new Error("Invalid staged tree: truncated header");
+      if (key === SHA_STAGED_PATH) throw new Error("Invalid staged tree: truncated header");
       return { treeOid: NEWER_TREE, objects: [] };
     });
     const { ctx } = makeCtx();
@@ -500,7 +502,7 @@ describe("RepoDO.mergeViaR2 sha-keyed staged trees (#124)", () => {
 
   it("corrupt LATEST object also falls back rather than throwing", async () => {
     vi.mocked(loadStagedTree).mockImplementation(async (_bucket, key: string) => {
-      if (key === SHA_KEY) return null;
+      if (key === SHA_STAGED_PATH) return null;
       throw new Error("Invalid staged tree: malformed tree oid");
     });
     const { ctx } = makeCtx();
@@ -514,7 +516,7 @@ describe("RepoDO.mergeViaR2 sha-keyed staged trees (#124)", () => {
 
   it("sha key missing and latest tree is NOT the evaluated content: falls back (nothing merged via R2)", async () => {
     vi.mocked(loadStagedTree).mockImplementation(async (_bucket, key: string) =>
-      key === SHA_KEY ? null : { treeOid: NEWER_TREE, objects: [] },
+      key === SHA_STAGED_PATH ? null : { treeOid: NEWER_TREE, objects: [] },
     );
     const { ctx } = makeCtx();
     const repo = new RepoDO(ctx, r2env);
@@ -529,7 +531,7 @@ describe("RepoDO.mergeViaR2 sha-keyed staged trees (#124)", () => {
 
   it("sha key missing but latest tree IS the evaluated content: merges it", async () => {
     vi.mocked(loadStagedTree).mockImplementation(async (_bucket, key: string) =>
-      key === SHA_KEY ? null : { treeOid: EVAL_TREE, objects: [] },
+      key === SHA_STAGED_PATH ? null : { treeOid: EVAL_TREE, objects: [] },
     );
     const { ctx } = makeCtx();
     const repo = new RepoDO(ctx, r2env);
@@ -539,7 +541,7 @@ describe("RepoDO.mergeViaR2 sha-keyed staged trees (#124)", () => {
 
   it("sha-keyed tree that mismatches the evaluated tree oid: clear failure, nothing merged", async () => {
     vi.mocked(loadStagedTree).mockImplementation(async (_bucket, key: string) =>
-      key === SHA_KEY ? { treeOid: NEWER_TREE, objects: [] } : null,
+      key === SHA_STAGED_PATH ? { treeOid: NEWER_TREE, objects: [] } : null,
     );
     const { ctx, store } = makeCtx();
     const repo = new RepoDO(ctx, r2env);
@@ -579,7 +581,7 @@ describe("RepoDO.mergeViaR2 sha-keyed staged trees (#124)", () => {
 
   it("surfaces the batch validation reason when the merge layer rejects a stale tree", async () => {
     vi.mocked(loadStagedTree).mockImplementation(async (_bucket, key: string) =>
-      key === SHA_KEY ? { treeOid: EVAL_TREE, objects: [] } : null,
+      key === SHA_STAGED_PATH ? { treeOid: EVAL_TREE, objects: [] } : null,
     );
     vi.mocked(batchMergeStagedTrees).mockResolvedValue({
       success: true,
@@ -603,7 +605,7 @@ describe("RepoDO.mergeViaR2 sha-keyed staged trees (#124)", () => {
 
   it("a failed batch (e.g. push rejected) surfaces the error and merges nothing", async () => {
     vi.mocked(loadStagedTree).mockImplementation(async (_bucket, key: string) =>
-      key === SHA_KEY ? { treeOid: EVAL_TREE, objects: [] } : null,
+      key === SHA_STAGED_PATH ? { treeOid: EVAL_TREE, objects: [] } : null,
     );
     vi.mocked(batchMergeStagedTrees).mockResolvedValue({
       success: false,

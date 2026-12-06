@@ -37,8 +37,9 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
 `git push origin`). Every change goes this way, with the Stratum MCP tools:
 
 1. **Sync first.** `stratum_sync_project`, then `stratum_get_sync_status` until it has finished.
-   Auto-sync is off, so the project's `main` is only as new as its last sync, and a workspace forked
-   from a stale one is evaluated against the wrong base.
+   A merge to `main` on GitHub syncs the project by itself (the push webhook queues a sync within
+   seconds; only the scheduled auto-sync is off), but a workspace forked before that sync finishes
+   is evaluated against the old base. So sync anyway, above all when a merge has just landed.
 2. **Fork a workspace**: `stratum_create_workspace`. Work in a local git worktree as usual, then
    push it with the remote and short-lived token from `stratum_workspace_remote`
    (`git push <remote> HEAD:main`). That token is a secret: never write it to a file or a commit.
@@ -46,6 +47,19 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    `cd website && npm run sync:guides` and commit the regenerated pages** under
    `website/src/content/docs/`. The docs check fails without them, and each miss costs a full CI
    round (Stratum issue #69 will generate them at build time instead).
+
+   **Run `npm run precheck` just before each push.** It runs the Docs & Changelog rules, the
+   docs-site mirror checks and Stratum's secret scan on your working tree and names the fix for
+   each failure, so a miss costs seconds instead of a CI round. If the change description will
+   carry a `No docs needed:` or `No changelog:` line, pass it with `--body-file <path>` (or the
+   `PR_BODY` variable). In tests, build token-shaped values with `fakeCredential()` from
+   `tests/helpers/fake-credential.ts`: the secret scan has no exemptions, so a literal blocks every
+   change that adds or copies it (Stratum issue #79).
+
+   **If the push is rejected as non-fast-forward**, the workspace's `main` has commits yours lacks,
+   usually because the project synced a newer `main` before you forked. Fetch the workspace remote,
+   rebase onto it (`git fetch <remote> main && git rebase FETCH_HEAD`), and push again. Don't
+   force-push a workspace: it drops what is already there.
 3. **Open a change**: `stratum_create_change`, with a `title` and a `description` (they become
    the pull request's). Poll `stratum_get_change` until its status leaves `evaluating`. On
    `needs_changes`, fix, push to the workspace again, and `stratum_evaluate_change`.
@@ -94,6 +108,19 @@ for these and only these:
 - the release pull request, which Release Autopilot opens;
 - a pull request that was opened on GitHub before this rule: finish it where it is.
 
+**Issues and their labels** go through the MCP tools too. `stratum_create_issue` takes `labels`
+(a list); on `stratum_update_issue`, `labels` replaces the whole set while `add_labels` and
+`remove_labels` change only the names they give (exact match), never both at once; and
+`stratum_list_issues` filters by one `label`. `stratum_get_issue`, `stratum_comment_issue` and
+`stratum_list_issue_comments` read one issue and its discussion. Setting labels needs a user
+credential with write access; agent tokens are refused.
+
+**A tool or argument that this file or the docs name, but your tool list lacks, means your
+connection predates the last deploy**, not that Stratum can't do it: an MCP client keeps the tool
+list it got when it connected. The same goes for a list argument refused as "got a string".
+Reconnect the Stratum MCP server, or start a new session, before deciding it can't be done
+(Stratum issue #80).
+
 If Stratum itself is what is broken (a change will not evaluate, the project will not sync), say
 so to the person you are working for before going around it, and fix Stratum in the same piece of
 work where you can. Anything else that made you leave Stratum is a finding: add it to
@@ -126,6 +153,7 @@ npm run test:integration  # tests/integration/
 npm run typecheck    # tsc --noEmit
 npm run lint         # biome check src tests
 npm run lint:fix     # biome check --write src tests
+npm run precheck     # docs, changelog, mirror and secret-scan checks on your diff; run before each push
 npm run release:check   # validate CHANGELOG.md against package.json
 npm run release:pr      # cut a release by hand, only when asked; Autopilot normally does this daily
 ```

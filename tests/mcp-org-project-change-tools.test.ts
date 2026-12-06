@@ -19,6 +19,7 @@ import { getProjectByPath, setProject } from "../src/storage/state";
 import type { Env, ProjectEntry } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -37,10 +38,10 @@ const ORIGIN = "https://stratum.test";
 /** alice: admin of acme. wren: acme member with a write team. reed: plain
  * (read-only) acme member. otto: no relation to acme. */
 const TOKENS = {
-  alice: "stratum_user_11111111111111111111111111111111",
-  wren: "stratum_user_22222222222222222222222222222222",
-  reed: "stratum_user_33333333333333333333333333333333",
-  otto: "stratum_user_44444444444444444444444444444444",
+  alice: fakeCredential("stratum_user_", "1".repeat(32)),
+  wren: fakeCredential("stratum_user_", "2".repeat(32)),
+  reed: fakeCredential("stratum_user_", "3".repeat(32)),
+  otto: fakeCredential("stratum_user_", "4".repeat(32)),
 } as const;
 
 let env: Env;

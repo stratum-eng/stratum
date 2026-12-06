@@ -29,6 +29,7 @@ import { resolveWorkspaceGitCredential } from "../src/storage/workspace-git-cred
 import type { Env, ProjectEntry, WorkspaceEntry } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -44,7 +45,7 @@ const logger: Logger = {
 
 const ORIGIN = "https://stratum.test";
 const OWNER = "usr_owner";
-const LEGACY_TOKEN = "stratum_user_0123456789abcdef0123456789abcdef";
+const LEGACY_TOKEN = fakeCredential("stratum_user_", "0123456789abcdef0123456789abcdef");
 
 let env: Env;
 let raw: ReturnType<typeof makeSqliteD1>["raw"];
@@ -86,7 +87,7 @@ beforeEach(async () => {
 
   for (const [id, username, token] of [
     [OWNER, "owner", LEGACY_TOKEN],
-    ["usr_other", "other", "stratum_user_ffffffffffffffffffffffffffffffff"],
+    ["usr_other", "other", fakeCredential("stratum_user_", "f".repeat(32))],
   ] as const) {
     await made.db
       .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")

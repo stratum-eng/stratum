@@ -40,6 +40,7 @@ import {
 } from "../src/storage/oauth";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const logger: Logger = {
@@ -240,7 +241,7 @@ describe("verifyClientSecret", () => {
     if (!loaded.success) return;
     expect(await verifyClientSecret(loaded.data, registered.clientSecret)).toBe(true);
     expect(
-      await verifyClientSecret(loaded.data, "stratum_mcpcs_00000000000000000000000000000000"),
+      await verifyClientSecret(loaded.data, fakeCredential("stratum_mcpcs_", "0".repeat(32))),
     ).toBe(false);
     expect(await verifyClientSecret(loaded.data, undefined)).toBe(false);
   });

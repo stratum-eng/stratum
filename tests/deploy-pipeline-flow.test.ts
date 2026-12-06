@@ -34,6 +34,7 @@ import { setProject } from "../src/storage/state";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { ok } from "../src/utils/result";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -51,7 +52,7 @@ const PROJECT_ID = "prj_pipeline";
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
 const SHA_C = "c".repeat(40);
-const EXECUTOR_SECRET = "executor-shared-secret-0123456789abcdef";
+const EXECUTOR_SECRET = fakeCredential("executor-shared-secret-", "0123456789abcdef");
 const APP_URL = "https://stratum.example.com";
 /** A project secret that exists in D1. It must never reach the executor. */
 const STORED_PROJECT_SECRET = "cf-project-secret-MUST-NOT-BE-SENT";
