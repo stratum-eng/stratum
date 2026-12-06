@@ -11,17 +11,19 @@
  * forms already work; the query string may select an error message by code,
  * but never supplies a value.
  */
-import type { Context } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { getUser } from "../storage/users";
 import { listDeliveries, listWebhooks } from "../storage/webhooks";
 import type { Env, ProjectEntry } from "../types";
+import { acceptsHtml } from "../ui/pages/error";
 import {
   type NewProjectError,
   type NewProjectFormValues,
   NewProjectPage,
 } from "../ui/pages/new-project";
 import { type WebhookFormError, type WebhookFormValues, WebhooksPage } from "../ui/pages/webhooks";
-import type { createLogger } from "../utils/logger";
+import { createLogger } from "../utils/logger";
 
 type Logger = ReturnType<typeof createLogger>;
 
@@ -47,7 +49,7 @@ export async function getCurrentUser(
   };
 }
 
-type FormStatus = 200 | 400 | 403 | 409;
+type FormStatus = ContentfulStatusCode;
 
 /**
  * The new-project form, optionally with a refusal and the values the user
@@ -121,3 +123,92 @@ export async function renderWebhooksPage(
     status,
   );
 }
+
+/**
+ * What the new-project form shows for a refusal that came back as JSON: the
+ * route's own message for a 4xx, which is written for the caller, and fixed
+ * copy for a 5xx, whose message can quote internals.
+ */
+async function newProjectRefusal(
+  res: Response,
+  importing: boolean,
+): Promise<NewProjectError | undefined> {
+  if (res.status < 500) {
+    try {
+      const body: unknown = await res.clone().json();
+      if (typeof body === "object" && body !== null && "error" in body) {
+        const { error } = body as { error: unknown };
+        if (typeof error === "string" && error.trim()) return { message: error };
+      }
+    } catch {
+      // Not JSON after all: use the fixed copy below.
+    }
+  }
+  return {
+    message: importing
+      ? "The repository could not be imported because of a problem on our side. Try again in a moment."
+      : "The project could not be created because of a problem on our side. Try again in a moment.",
+  };
+}
+
+/** The submitted form's own values, to refill it; never the query string. */
+async function submittedValues(c: Context<{ Bindings: Env }>): Promise<NewProjectFormValues> {
+  let form: Record<string, unknown> = {};
+  try {
+    // Hono caches the parsed body, so this reads what the route already read.
+    form = await c.req.parseBody();
+  } catch {
+    // An unreadable body refills nothing.
+  }
+  const mode = form.mode === "import" || c.req.path.endsWith("/import") ? "import" : "blank";
+  const name = typeof form.name === "string" ? form.name : c.req.param("slug");
+  return {
+    mode,
+    ...(typeof name === "string" ? { name } : {}),
+    ...(typeof form.url === "string" ? { url: form.url } : {}),
+  };
+}
+
+/**
+ * Wraps the routes the new-project form posts to (SI-23). The routes already
+ * re-render the form for the refusals a person can fix by editing a field;
+ * this catches every other way they can end, so a browser never lands on a
+ * JSON body: any JSON error (from the route or a middleware after this one)
+ * and any thrown error become the form, refilled, with the reason above it.
+ * 401 sends the person to sign in. A success, a redirect and an HTML answer
+ * pass through untouched, and an API caller (a JSON body, or no
+ * `Accept: text/html` on an `/api/` path) keeps the JSON contract.
+ */
+export const newProjectFormFallback: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
+  await next();
+  const isForm = !(c.req.header("content-type") ?? "").includes("application/json");
+  if (!isForm || (c.req.path.startsWith("/api/") && !acceptsHtml(c))) return;
+
+  const res = c.res;
+  const threw = c.error !== undefined;
+  const jsonError =
+    res.status >= 400 && (res.headers.get("Content-Type") ?? "").includes("application/json");
+  if (!threw && !jsonError) return;
+
+  if (res.status === 401) {
+    c.res = undefined;
+    c.res = new Response(null, { status: 303, headers: { Location: "/auth/login" } });
+    return;
+  }
+
+  const logger = createLogger({ path: c.req.path, method: c.req.method, userId: c.get("userId") });
+  const values = await submittedValues(c);
+  const error = await newProjectRefusal(
+    threw ? new Response(null, { status: 500 }) : res,
+    values.mode === "import",
+  );
+  logger.info("New-project form refused", { status: res.status, threw });
+  const page = await renderNewProjectPage(
+    c,
+    logger,
+    { error, values },
+    (threw ? 500 : res.status) as ContentfulStatusCode,
+  );
+  c.res = undefined;
+  c.res = page;
+};

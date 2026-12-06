@@ -13,6 +13,19 @@ import { createLogger } from "../utils/logger";
 
 const app = new Hono<{ Bindings: Env }>();
 
+/**
+ * Whether an `Accept` header asks for a page rather than JSON: it names
+ * `text/html`, and names it ahead of `application/json` if it names both.
+ * Browsers send `text/html` first on a navigation; `fetch` sends a wildcard.
+ */
+export function prefersHtml(accept: string | undefined): boolean {
+  const value = (accept ?? "").toLowerCase();
+  const html = value.indexOf("text/html");
+  if (html === -1) return false;
+  const json = value.indexOf("application/json");
+  return json === -1 || html < json;
+}
+
 // Apply auth middleware to all routes
 app.use("*", authMiddleware);
 
@@ -126,6 +139,12 @@ app.delete("/all", async (c) => {
  * List all active sessions for the current user.
  */
 app.get("/", async (c) => {
+  // A person who opens this URL gets the page that lists their sessions; the
+  // JSON below is for API clients (SI-23).
+  if (prefersHtml(c.req.header("Accept"))) {
+    return c.redirect("/settings/security#sessions", 302);
+  }
+
   const userId = c.get("userId");
 
   if (!userId) {
