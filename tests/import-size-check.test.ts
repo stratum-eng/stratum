@@ -51,6 +51,11 @@ describe("formatting sizes", () => {
     expect(formatFileBytes(48 * MiB)).toBe("48 MiB");
     expect(formatFileBytes(1.5 * MiB)).toBe("1.5 MiB");
   });
+
+  it("never shows a size just over a limit as the limit itself", () => {
+    expect(formatFileBytes(32 * MiB + 10 * 1024)).toBe("32.1 MiB");
+    expect(formatRepoBytes(1_020_000_000)).toBe("1.1 GB");
+  });
 });
 
 describe("assessImportSize", () => {
@@ -141,12 +146,15 @@ describe("assessImportSize", () => {
     expect(check.problems[0]).toMatch(/about 850 MB, close to the 1 GB/);
   });
 
-  it("lets a shallow import of a big history through when its files are small", () => {
+  it("lets a shallow import of a big history through when its files are small, saying only what was measured", () => {
     const check = assessImportSize(
       { historyBytes: 3 * GB, tip: tip({ totalBytes: 200_000_000 }) },
       10,
     );
     expect(check.verdict).toBe("fits");
+    expect(check.summary).toBe(
+      "This repository fits: its latest files add up to about 200 MB, and only the latest 10 commits are imported, so it should be under the 1 GB limit, and no file is over 32 MiB.",
+    );
   });
 
   it("warns on a shallow import of a big history when the files alone are large", () => {
