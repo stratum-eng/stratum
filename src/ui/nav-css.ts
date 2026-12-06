@@ -151,7 +151,7 @@ button.nav-auth-link {
 
 /*
  * The phone menu. A nav that carries the toggle (the app, when signed in)
- * collapses its links behind a "menu" button below 640px; one without it (the
+ * collapses its links behind a menu button below 640px; one without it (the
  * docs site, the signed-out app) keeps them inline, since a lone "sign in"
  * fits. The toggle is a checkbox so the menu works with no client script: the
  * label is the button, and the checked state shows the links. Below 640px the
@@ -159,10 +159,13 @@ button.nav-auth-link {
  * the tab order and the label shows its focus ring; at wider widths it is
  * display:none, because a control with no visible label must not be reachable
  * by Tab.
+ *
+ * The button is a 44px icon (DESIGN.md, "Navigation"): three lines drawn in
+ * CSS that turn into a cross while the menu is open. No border, and no hover
+ * fill on touch screens, where :hover sticks after a tap.
  */
 .nav-menu-toggle { display: none; }
 .nav-menu-button { display: none; }
-.nav-menu-close { display: none; }
 
 @media (max-width: 640px) {
   .nav { padding: 0.6rem 1rem; }
@@ -179,22 +182,44 @@ button.nav-auth-link {
   }
 
   .nav-menu-button {
-    display: inline-block;
-    color: var(--accent-text);
-    font-size: 0.9rem;
-    padding: 0.5rem 0.75rem;
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--control-h-touch);
+    height: var(--control-h-touch);
+    margin-right: calc(-1 * var(--space-2));
+    color: var(--text-body);
+    border-radius: var(--radius-sm);
     cursor: pointer;
     user-select: none;
+    transition: background-color var(--duration-fast), color var(--duration-fast);
   }
-  .nav-menu-button:hover { background: var(--accent-surface); }
+  @media (hover: hover) {
+    .nav-menu-button:hover { background: var(--bg-raised); color: var(--text-primary); }
+  }
   .nav-menu-toggle:focus-visible ~ .nav-menu-button {
     outline: 2px solid var(--accent-text);
     outline-offset: 2px;
   }
-  .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-open { display: none; }
-  .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-close { display: inline; }
+  /* The middle line, with the top and bottom lines as its shadows' stand-ins. */
+  .nav-menu-glyph,
+  .nav-menu-glyph::before,
+  .nav-menu-glyph::after {
+    display: block;
+    width: 1.125rem;
+    height: 2px;
+    border-radius: 1px;
+    background: currentColor;
+    transition: transform var(--duration-fast), background-color var(--duration-fast);
+  }
+  .nav-menu-glyph { position: relative; }
+  .nav-menu-glyph::before,
+  .nav-menu-glyph::after { content: ""; position: absolute; left: 0; }
+  .nav-menu-glyph::before { top: -6px; }
+  .nav-menu-glyph::after { top: 6px; }
+  .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-glyph { background: transparent; }
+  .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-glyph::before { transform: translateY(6px) rotate(45deg); }
+  .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-glyph::after { transform: translateY(-6px) rotate(-45deg); }
 
   .nav-menu-toggle ~ .nav-auth {
     display: none;
