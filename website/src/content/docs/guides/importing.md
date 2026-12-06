@@ -32,6 +32,33 @@ rate limited (3 per minute per user, 1 concurrent import per project). If the
 project already exists with an incomplete import, the import is re-triggered
 and `200` is returned.
 
+### Size check before the import starts
+
+Before anything is created, Stratum checks the repository against the storage
+limits of [Cloudflare Artifacts](https://developers.cloudflare.com/artifacts/platform/limits/),
+where its Git data lives: **1 GB per repository** and **32 MiB per file**. It
+uses what the provider's API reports, without cloning: the repository's size
+(GitHub, GitLab) and, on GitHub, the size of every file at the tip of the branch
+being imported.
+
+| Result | What happens |
+| ------ | ------------ |
+| Fits | The import starts. The `201` response carries `sizeCheck` with `verdict: "fits"`. |
+| Too big | Nothing is created. The API answers `422` with `code: "IMPORT_TOO_LARGE"`, an `error` that says what is over which limit and what to do, and the same in `sizeCheck`. The new-project form shows it above the fields. |
+| Might not fit | A full-history import at 80% of the limit or more, a shallow import of a repository whose whole history is over 1 GB and whose files could not be shown to be small, or a repository with more files than GitHub lists at once (100,000). The API imports and returns `verdict: "warn"` with the reasons. The form shows them once and offers **Import anyway**. |
+| Unchecked | The provider could not be asked (rate limit, timeout, an unknown host). The import starts as before, with `verdict: "unchecked"`. |
+
+A file over 32 MiB is refused because Artifacts rejects it; move it to Git LFS
+(the pointer file imports as ordinary text) or a release download, or import a
+branch without it. A full-history import over 1 GB is refused; the default
+`depth` of 10 imports only recent commits, which is usually much smaller. The
+whole-history size is what the provider reports, so it can rule a shallow import
+in but never out.
+
+The check looks at the files at the branch tip only. A file over 32 MiB that
+appears only in older commits inside `depth` is not seen, and that import still
+fails when Artifacts refuses it.
+
 ### Importing into an organization
 
 Put the organization's namespace in the path to import straight into it:

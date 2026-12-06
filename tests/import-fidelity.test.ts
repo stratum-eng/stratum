@@ -1,7 +1,7 @@
 /**
  * GitHub import fidelity tests (issue #187):
- * - default-branch resolution (provider consulted only when the caller omits
- *   the branch; explicit branch wins; provider failure fails open to "main")
+ * - default-branch resolution (explicit branch wins over the provider's
+ *   default; provider failure fails open to "main")
  * - configurable clone depth (1..1000, 0/"full" = full history, default 10)
  * - real progress signals (phase transitions + imported file counts)
  * - failure notifications to the triggering user (plus the admin copy)
@@ -553,7 +553,7 @@ describe("POST /api/projects/:namespace/:slug/import", () => {
     );
   }
 
-  it("uses the caller-specified branch verbatim without consulting the provider", async () => {
+  it("uses the caller-specified branch verbatim over the provider's default", async () => {
     const fetchMock = stubFetch(async () => githubRepoMetadata("develop"));
     const env = makeEnv();
 
@@ -563,8 +563,11 @@ describe("POST /api/projects/:namespace/:slug/import", () => {
     });
     expect(res.status).toBe(201);
 
-    // Provider API never consulted
-    expect(fetchMock).not.toHaveBeenCalled();
+    // The provider is asked only for the size check (SI-48), and the file
+    // listing it checks is the requested branch's, not the default's.
+    const urls = fetchMock.mock.calls.map(([input]) => String(input));
+    expect(urls.some((u) => u.includes("/git/trees/release-1"))).toBe(true);
+    expect(urls.some((u) => u.includes("/git/trees/develop"))).toBe(false);
 
     // Queue message carries the explicit branch
     const send = vi.mocked(env.IMPORT_QUEUE?.send as unknown as ReturnType<typeof vi.fn>);

@@ -13,6 +13,7 @@
  */
 import type { Context, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import type { ImportSizeCheck } from "../services/import-size-check";
 import { getUser } from "../storage/users";
 import { listDeliveries, listWebhooks } from "../storage/webhooks";
 import type { Env, ProjectEntry } from "../types";
@@ -59,7 +60,12 @@ type FormStatus = ContentfulStatusCode;
 export async function renderNewProjectPage(
   c: Context<{ Bindings: Env }>,
   logger: Logger,
-  form: { error?: NewProjectError | undefined; values?: NewProjectFormValues } = {},
+  form: {
+    error?: NewProjectError | undefined;
+    values?: NewProjectFormValues;
+    /** The import size check that stopped this submission (SI-48). */
+    sizeCheck?: ImportSizeCheck;
+  } = {},
   status: FormStatus = 200,
 ): Promise<Response> {
   const user = await getCurrentUser(c, logger);
@@ -69,6 +75,7 @@ export async function renderNewProjectPage(
       nonce={c.get("cspNonce") ?? ""}
       error={form.error}
       {...(form.values !== undefined ? { values: form.values } : {})}
+      {...(form.sizeCheck !== undefined ? { sizeCheck: form.sizeCheck } : {})}
     />,
     status,
   );
