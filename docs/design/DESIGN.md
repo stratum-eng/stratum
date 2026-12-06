@@ -293,10 +293,35 @@ Stratum talks like a senior engineer: plain, specific, short.
 
 ## Components
 
-All components are plain HTML elements plus classes defined once in
-`src/ui/styles.ts`. Inline `style=` attributes are not allowed except for a
-computed value (a percentage width). A new component gets a section here
-before it ships.
+All components are plain HTML elements plus classes defined once in the app
+stylesheet (see "Where styles live" below). Inline `style=` attributes are not
+allowed except for a computed value (a percentage width). A new component gets
+a section here before it ships.
+
+### Where styles live
+
+The stylesheet served at `/ui.css` is assembled by `src/ui/styles.ts` from one
+module per area under `src/ui/css/`, so two changes to different pages edit
+different files. Put a rule in its area's module; add a new module (and a part in
+`STYLE_PARTS`) for a new area rather than growing a shared one.
+
+| Module | Holds |
+|---|---|
+| `tokens.ts` | The reset and the `:root` tokens: `docs/design/tokens.css`, verbatim |
+| `globals.ts` | Focus ring, text wrapping, form controls, forced colors, links |
+| `layout.ts` | The nav bar, content column, page header, cards, tables, footer, section tabs |
+| `components.ts` | Badges, buttons, empty states, menus, form actions, page notices, commands |
+| `project-header.ts` | The project crumb and tabs |
+| `repo.ts` | File tree, file viewer, repo page, READMEs, Markdown alerts, callouts, sync line, commits |
+| `changes.ts` | The change page and the changes list |
+| `diff.ts` | Syntax highlighting and the diff viewer |
+| `issues.ts`, `deployments.ts`, `activity.ts`, `webhooks.ts`, `sync.ts`, `usage.ts` | Their pages |
+| `settings.ts`, `new-project.ts`, `import.ts`, `github-app.ts`, `auth.ts`, `error-page.ts` | Their pages |
+| `form-errors.ts` | Inline form errors; last, so the invalid border wins |
+
+`STYLE_PARTS` in `src/ui/styles.ts` is the cascade order: a later part wins a
+tie between equal selectors, which is why some modules hold more than one part.
+Moving a part changes which rule wins, so treat it like editing the rules.
 
 **Buttons.** Three variants: primary (accent fill, dark text), secondary
 (`bg-raised`, `border-control`), danger (danger surface). Plus a link-style

@@ -294,7 +294,7 @@ const SIGNUP_SCRIPT = `
 		return { valid: true, message: '' };
 	}
 
-	// Classes live in src/ui/styles.ts (.auth-shell-username-status, .is-*).
+	// Classes live in src/ui/css/auth.ts (.auth-shell-username-status, .is-*).
 	function updateUsernameStatus(status, message) {
 		usernameStatus.className = 'auth-shell-username-status' + (status ? ' is-' + status : '');
 		usernameStatus.textContent = '';

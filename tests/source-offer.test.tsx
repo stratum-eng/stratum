@@ -58,7 +58,7 @@ describe("AGPL §13 source offer", () => {
   });
 
   it("keeps the offer readable: muted text, not the decorative token", () => {
-    // --text-faint is documented in styles.ts as decorative-only (it does not
+    // --text-faint is documented in src/ui/css/tokens.ts as decorative-only (it does not
     // meet the contrast floor). A legal notice rendered in it would be
     // "prominent" in markup and invisible in practice.
     const footer = CSS.slice(CSS.indexOf(".site-footer {"));

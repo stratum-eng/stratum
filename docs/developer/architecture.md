@@ -811,7 +811,8 @@ src/
 │   └── index.ts             # Project templates
 ├── ui/
 │   ├── layout.tsx           # Base layout component
-│   ├── styles.ts            # CSS styles
+│   ├── styles.ts            # The stylesheet: assembles src/ui/css/ in cascade order
+│   ├── css/                 # The stylesheet's parts, one module per area
 │   ├── file-content.ts      # File content rendering
 │   ├── file-tree.ts         # File tree rendering
 │   ├── highlight.ts         # Syntax highlighting

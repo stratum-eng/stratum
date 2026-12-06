@@ -17,7 +17,7 @@ interface AuthShellProps {
  * The chrome of a signed-out, single-purpose page in the email sign-in flow:
  * the wordmark bar, one centered card, and the source offer. It is what the
  * sign-in page looks like, so a magic link never lands somewhere that reads as
- * a different product. Classes live in `src/ui/styles.ts` (`.auth-shell*`);
+ * a different product. Classes live in `src/ui/css/auth.ts` (`.auth-shell*`);
  * a page puts its heading, copy and form inside, and nothing else.
  */
 export const AuthShell: FC<AuthShellProps> = ({ title, script, children }) => (

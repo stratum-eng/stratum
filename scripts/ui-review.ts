@@ -123,7 +123,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "A4",
     blocking: true,
-    what: "inline style: use a class from src/ui/styles.ts",
+    what: "inline style: use a class from the stylesheet (src/ui/css/)",
     pattern: /\bstyle\s*=\s*(\{|["'])/,
   },
   {
@@ -174,7 +174,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "A12",
     blocking: true,
-    what: "<style> element in JSX: Hono escapes its text; use src/ui/styles.ts",
+    what: "<style> element in JSX: Hono escapes its text; use the stylesheet (src/ui/css/)",
     pattern: /<style[\s>]/,
   },
   {
