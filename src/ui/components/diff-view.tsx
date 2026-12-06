@@ -1,5 +1,9 @@
 import type { FC } from "hono/jsx";
+import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
 import type { ChangeComment } from "../../storage/change-reviews";
+import { renderMarkdown } from "../markdown";
+import { ActorName } from "./actor-name";
+import { Timestamp } from "./timestamp";
 
 export interface DiffLine {
   kind: "add" | "del" | "context" | "hunk" | "meta";
@@ -374,16 +378,24 @@ export function buildLineCommentThreads(comments: ChangeComment[]): LineCommentT
     }));
 }
 
-const CommentBlock: FC<{ comment: ChangeComment }> = ({ comment }) => (
+/**
+ * One comment: who wrote it, when, and its body rendered as Markdown. Shared by
+ * the line-comment threads and the change page's discussion.
+ */
+export const CommentBlock: FC<{ comment: ChangeComment; authors: ActorNames }> = ({
+  comment,
+  authors,
+}) => (
   <div class="comment-item">
     <div class="comment-meta">
-      <span class={`activity-actor activity-actor-${comment.authorType}`}>
-        {comment.authorType}
-      </span>
-      <span class="mono">{comment.authorId}</span>
-      <span class="review-time">{new Date(comment.createdAt).toLocaleString()}</span>
+      <ActorName type={comment.authorType} id={comment.authorId} names={authors} />
+      <Timestamp iso={comment.createdAt} class="review-time" />
     </div>
-    <pre class="comment-body">{comment.body}</pre>
+    {/* renderMarkdown() runs marked then sanitize-html — safe to inject */}
+    <div
+      class="readme-content markdown-body"
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(comment.body, { headingOffset: 2 }) }}
+    />
   </div>
 );
 
@@ -408,7 +420,17 @@ export const LineCommentThreads: FC<{
    */
   canResolveAny?: boolean;
   viewerId?: string;
-}> = ({ changeId, comments, files = [], canComment = false, canResolveAny = false, viewerId }) => {
+  /** Names for the comments' authors; an author missing here reads "unknown". */
+  authors?: ActorNames;
+}> = ({
+  changeId,
+  comments,
+  files = [],
+  canComment = false,
+  canResolveAny = false,
+  viewerId,
+  authors = NO_ACTOR_NAMES,
+}) => {
   const threads = buildLineCommentThreads(comments);
   if (threads.length === 0) {
     return <p class="review-empty">No line comments yet.</p>;
@@ -457,12 +479,12 @@ export const LineCommentThreads: FC<{
                 <span class="badge badge-open">open</span>
               )}
             </div>
-            <CommentBlock comment={root} />
+            <CommentBlock comment={root} authors={authors} />
             {replies.length > 0 && (
               <ul class="line-thread-replies">
                 {replies.map((reply) => (
                   <li key={reply.id}>
-                    <CommentBlock comment={reply} />
+                    <CommentBlock comment={reply} authors={authors} />
                   </li>
                 ))}
               </ul>
