@@ -271,6 +271,37 @@ Check `/settings/usage` (or `GET /api/users/me/usage`, or `stratum_get_usage`
 over MCP) for what is left and when the period rolls over. Self-hosted, none of
 this is reachable: every allowance reads as unlimited and nothing is refused.
 
+Work in an organization's namespace is recorded against the organization, not
+against you. Those totals are listed separately, under **Recorded against your
+organizations** on `/settings/usage` and as `organizations` in the API and MCP
+answers.
+
+### `AI review was not run: ... AI review budget ... is used up`
+
+The instance's operator caps what it spends on AI review it pays for, in
+dollars, separately from any plan allowance and whether or not a billing
+service is configured:
+
+| Budget | Default | Setting |
+|--------|---------|---------|
+| Whole instance, per UTC month | $300 | `REVIEW_BUDGET_MONTHLY_USD` |
+| Each project, per UTC day | $2 | `REVIEW_BUDGET_PROJECT_DAILY_USD` |
+
+Spend is priced at Workers AI's list price for the model the policy names (an
+unknown model is priced at the dearest known rate). When a review would carry
+either budget past its cap, the `llm` gate is not run and **fails** with this
+reason, so the change reads `needs changes` and a person has to review it. It
+never passes silently. Re-run the evaluation after the budget resets (00:00 UTC
+for a project, the first of the month for the instance), or move the project to
+its own provider key: review on a project's own key (BYOK) is never counted.
+
+For operators: `off` or a negative number switches a budget off, and
+`REVIEW_BUDGET_EXEMPT_NAMESPACES` (comma-separated, e.g. `@stratum`) exempts
+your own namespaces from the daily cap while still counting them toward the
+month. Crossing `REVIEW_BUDGET_ALERT_PERCENT` (default 50) and 100% of the
+monthly budget raises an operational alert in `OPS_ALERT_PROJECT` and mails
+`OPS_ALERT_EMAIL`; a project's daily crossings are logged.
+
 ## Merging
 
 ### `STALE_BASE` / `STALE_WORKSPACE` / `WORKSPACE_UNVERIFIABLE`

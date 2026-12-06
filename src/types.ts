@@ -217,6 +217,24 @@ export interface Env {
    */
   OPS_ALERT_EMAIL?: string;
   /**
+   * The operator's ceiling on platform-paid AI review, in dollars per UTC
+   * month across the instance. Unset is $300; `off` or a negative number
+   * switches it off. See `src/billing/review-budget.ts`.
+   */
+  REVIEW_BUDGET_MONTHLY_USD?: string;
+  /**
+   * Platform-paid AI review per project per UTC day, in dollars. Unset is $2;
+   * `off` or a negative number switches it off.
+   */
+  REVIEW_BUDGET_PROJECT_DAILY_USD?: string;
+  /** Percent of either budget whose crossing is reported. Unset is 50. */
+  REVIEW_BUDGET_ALERT_PERCENT?: string;
+  /**
+   * Comma-separated namespaces (`@stratum`) whose projects skip the daily
+   * per-project budget. Their spend still counts toward the monthly one.
+   */
+  REVIEW_BUDGET_EXEMPT_NAMESPACES?: string;
+  /**
    * Which deployment this is ("production", "staging", a self-hoster's own
    * label). Attached to every analytics event. Without it a staging deploy's
    * traffic is indistinguishable from production's in the same PostHog

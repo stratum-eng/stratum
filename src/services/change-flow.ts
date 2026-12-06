@@ -1,3 +1,4 @@
+import { BudgetedLlmProvider, reviewBudgetConfig } from "../billing/review-budget";
 import {
   CompositeEvaluator,
   DiffEvaluator,
@@ -293,9 +294,26 @@ export async function buildEvaluators(
             {
               type: "llm",
               evaluator: new LLMEvaluator(
-                // The binding gets the policy's deadline as well as the
-                // evaluator, so neither gives up before the other.
-                new WorkersAiProvider(env.AI, { timeoutMs: llmTimeoutMs(cfg) }),
+                // Held to the operator's dollar budgets (SI-38): a review past
+                // the platform month or the project's day fails, visibly,
+                // instead of spending. BYOK above is never wrapped — that
+                // spend is the project's own bill.
+                new BudgetedLlmProvider(
+                  // The binding gets the policy's deadline as well as the
+                  // evaluator, so neither gives up before the other.
+                  new WorkersAiProvider(env.AI, { timeoutMs: llmTimeoutMs(cfg) }),
+                  {
+                    env,
+                    logger,
+                    config: reviewBudgetConfig(env, logger),
+                    subject: {
+                      projectId: project.id,
+                      namespace: project.namespace ?? "",
+                      projectName,
+                    },
+                    ...(waitUntil !== undefined ? { waitUntil } : {}),
+                  },
+                ),
                 "platform",
                 enforcement,
               ),
