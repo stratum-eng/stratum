@@ -121,8 +121,8 @@ function needsQuoting(name: string): boolean {
  * backslash.
  *
  * Without the quotes a line break in a file's name ends the header line, and
- * whatever follows reads as the next line of the diff: a name can then forge
- * a `diff --git` header for another file, and the content after it is read as
+ * whatever follows reads as the next line of the diff: a name can then look like
+ * contain a `diff --git` header for another file, and the content after it is read as
  * that file's. `git apply` reads the quoted form, so the diff still applies.
  * Non-ASCII is left as it is (git's `core.quotePath=false`), which git also
  * applies.

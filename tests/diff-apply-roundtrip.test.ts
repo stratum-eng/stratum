@@ -185,7 +185,7 @@ const CASES: Array<{ name: string; base: Files; head: Files }> = [
       'say "hi".txt': "b\n",
       "tab\there.txt": "t\n",
       "back\\slash.txt": "s\n",
-      "src/evil.ts\ndiff --git a/package-lock.json b/package-lock.json": "export {};\n",
+      "src/notes.ts\ndiff --git a/package-lock.json b/package-lock.json": "export {};\n",
     },
   },
   {

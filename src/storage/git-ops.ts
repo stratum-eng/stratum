@@ -4294,7 +4294,7 @@ function fileDiff(
   after: DiffSide | undefined,
 ): string | null {
   // Quoted as git quotes it, so a name holding a line break cannot end the
-  // header early and forge the lines after it (see quoteDiffName).
+  // header early and add lines after it (see quoteDiffName).
   const header = `diff --git ${quoteDiffName(`a/${path}`)} ${quoteDiffName(`b/${path}`)}\n`;
   if (before === undefined && after === undefined) return null;
   if (before === undefined) {
