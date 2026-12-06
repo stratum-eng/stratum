@@ -265,7 +265,7 @@ fixture or a doc that merely shows a policy file's diff is not one.
   100,000); `timeoutMs` is how long the reviewer may take (default 30s,
   clamped to 1s–120s) — a model that has not answered by then **fails closed**,
   score 0 (a model that reasons before it answers can take longer than the
-  default on a large diff, so raise `timeoutMs` if you name one); `provider` runs the review on your own key instead of the
+  default on a large diff, so raise `timeoutMs` if you name one); `maxOutputTokens` is how many tokens each answer may use (default 3,000, clamped to 500–32,000), and a model that reasons before it answers spends its reasoning from the same budget, so raise it if you name one; `reasoningEffort` (`none`, `low`, `medium` or `high`) sets how hard such a model thinks, on Workers AI and OpenAI-compatible providers (unset, the model's own default); `provider` runs the review on your own key instead of the
   instance's binding (see [Bringing your own model key](#bringing-your-own-model-key)).
   An unavailable model or unparseable verdict fails closed. Token usage is
   recorded on the change as a cost record — the counts the provider reports,
@@ -279,12 +279,12 @@ fixture or a doc that merely shows a policy file's diff is not one.
   confidence 0.7 or more, or when its score is below `threshold`; other findings
   are reported without blocking. Findings are listed on the change page and in
   the pull request comment, most severe first, the first ten in the open and
-  the rest folded. Each call asks the model for up to 3,000 output tokens.
+  the rest folded. Each call asks the model for up to `maxOutputTokens` output tokens.
   **A policy may declare at most one `llm` entry** — a second one is a
   merge-blocking policy error, because the two entries cannot both be the
   configuration in force.
 
-  Those five keys are the *only* keys this entry accepts. It is a whitelist:
+  Those seven keys are the *only* keys this entry accepts. It is a whitelist:
   anything else you write here — including `baseUrl` — is ignored with a
   warning in the instance's logs and never reaches the reviewer. There is
   deliberately no way for a policy file to name an endpoint; a project may

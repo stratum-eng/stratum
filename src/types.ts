@@ -125,6 +125,8 @@ export interface AiBinding {
       max_tokens?: number;
       /** JSON mode: https://developers.cloudflare.com/workers-ai/features/json-mode/ */
       response_format?: { type: "json_object" | "json_schema"; json_schema?: unknown };
+      /** For a model that reasons: how hard, where the model takes it. */
+      reasoning_effort?: "none" | "low" | "medium" | "high";
     },
     /**
      * Route the call through an AI Gateway. Documented at

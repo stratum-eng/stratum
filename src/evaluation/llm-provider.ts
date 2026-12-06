@@ -76,6 +76,11 @@ export interface RunOptions {
    * is asked again once without it, so JSON mode can only help.
    */
   jsonSchema?: Record<string, unknown>;
+  /**
+   * Sent as `reasoning_effort` by the providers that take it (Workers AI and
+   * OpenAI-compatible servers). Absent, the model's own default applies.
+   */
+  reasoningEffort?: "none" | "low" | "medium" | "high";
 }
 
 /**
@@ -219,6 +224,7 @@ export class WorkersAiProvider implements LlmProvider {
     const request: Parameters<AiBinding["run"]>[1] = {
       messages,
       max_tokens: options.maxOutputTokens ?? LLM_MAX_OUTPUT_TOKENS,
+      ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
     };
     const runOptions = {
       ...(this.options.gateway ? { gateway: this.options.gateway } : {}),
@@ -536,6 +542,7 @@ export class OpenAiCompatibleProvider extends HttpLlmProvider {
         model,
         messages,
         max_completion_tokens: maxTokens,
+        ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
       },
     );
     if (!posted.success) return posted;

@@ -241,7 +241,10 @@ export function parseJudgePairs(
 export function llmJudge(provider: LlmProvider, model: string): Judge {
   return async (expected, reported) => {
     if (expected.length === 0 || reported.length === 0) return [];
-    const answer = await provider.run(model, buildJudgeMessages(expected, reported));
+    // Room for a judge that reasons before it answers; the answer is small.
+    const answer = await provider.run(model, buildJudgeMessages(expected, reported), {
+      maxOutputTokens: 8_000,
+    });
     if (!answer.success) throw answer.error;
     return parseJudgePairs(answer.data.text, expected.length, reported.length);
   };

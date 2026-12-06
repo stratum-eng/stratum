@@ -12,7 +12,7 @@ import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
 import { diffFilePaths } from "./diff-lines";
-import { LLM_MAX_OUTPUT_TOKENS, llmTimeoutMs } from "./limits";
+import { llmMaxOutputTokens, llmTimeoutMs } from "./limits";
 import type { LlmProvider, LlmResponse } from "./llm-provider";
 import { LlmProviderResponseError } from "./llm-provider";
 import { VERDICT_SCHEMA, formatFinding, parseVerdict, sortFindings } from "./review-findings";
@@ -49,17 +49,6 @@ const MAX_DIFF_CHARS_FLOOR = 1_000;
 // pathological policy must not blow the context (or starve the diff), so an
 // oversize one fails closed before any model call.
 const MAX_POLICY_CONTEXT_CHARS = 8_000;
-/**
- * The output budget each call asks the provider for, and reserves.
- *
- * Reserved alongside the input estimate because a reservation has to cover the
- * whole spend before any of it happens, and the response is part of it. Asked
- * for as well as reserved (SI-30): reserving it while sending no limit left
- * Workers AI on its 256-token default, which cut off any verdict with more than
- * a finding or two. Over-reserving is corrected by the settle a few seconds
- * later, while under-reserving is a limit that admits more than it says.
- */
-const MAX_OUTPUT_TOKENS = LLM_MAX_OUTPUT_TOKENS;
 /** How much of a change's description the model is shown. */
 const MAX_INTENT_DESCRIPTION_CHARS = 4_000;
 /** How much of its title. */
@@ -199,6 +188,12 @@ export class LLMEvaluator implements Evaluator {
           : DEFAULT_MAX_DIFF_CHARS;
 
       const timeoutMs = llmTimeoutMs(config);
+      // The output budget, asked for and reserved alike. Reserved because a
+      // reservation must cover the whole spend before any of it happens, the
+      // answer included; asked for because without a limit Workers AI stops at
+      // 256 tokens (SI-30). Over-reserving is corrected by the settle a few
+      // seconds later; under-reserving would admit more than it says.
+      const maxOutputTokens = llmMaxOutputTokens(config);
 
       logger.debug("LLM config", { model, threshold, maxDiffChars, timeoutMs });
 
@@ -294,8 +289,8 @@ export class LLMEvaluator implements Evaluator {
             // that would have cost 300 — a refusal produced by the estimate
             // rather than by the spend. It is still an upper bound: ~4 chars per
             // token is the conservative direction for English and code, and the
-            // response is covered by MAX_OUTPUT_TOKENS on top.
-            const estimate = Math.ceil(promptChars / 4) + MAX_OUTPUT_TOKENS;
+            // response is covered by maxOutputTokens on top.
+            const estimate = Math.ceil(promptChars / 4) + maxOutputTokens;
             const tokens = await checkMeter(env, logger, {
               subject,
               meter: "llm_tokens_month",
@@ -325,7 +320,8 @@ export class LLMEvaluator implements Evaluator {
       const raced = await withDeadline<Result<LlmResponse, AppError>>(
         () =>
           this.provider.run(model, messages, {
-            maxOutputTokens: MAX_OUTPUT_TOKENS,
+            maxOutputTokens,
+            ...(config?.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
             jsonSchema: VERDICT_SCHEMA,
           }),
         timeoutMs,
@@ -338,7 +334,7 @@ export class LLMEvaluator implements Evaluator {
         // upper bound when the provider never said. The ledger records the same
         // number, marked estimated, so the counter and the ledger agree.
         logger.warn("LLM evaluation timed out, failing closed", { timeoutMs, model });
-        const estimate = Math.ceil(promptChars / 4) + MAX_OUTPUT_TOKENS;
+        const estimate = Math.ceil(promptChars / 4) + maxOutputTokens;
         tokensSpent = tokensReserved ?? estimate;
         return ok({
           score: 0,
