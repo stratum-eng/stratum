@@ -40,6 +40,7 @@ const mockListComments = vi.fn();
 const mockListReviews = vi.fn();
 const mockGetChangeCostSummary = vi.fn();
 const mockGetProvenance = vi.fn();
+const mockResolveActorNames = vi.fn();
 
 vi.mock("../src/storage/changes", async (importOriginal) => {
   const original = await importOriginal<typeof import("../src/storage/changes")>();
@@ -79,6 +80,14 @@ vi.mock("../src/storage/provenance", async (importOriginal) => {
   return {
     ...original,
     getProvenance: (...args: unknown[]) => mockGetProvenance(...args),
+  };
+});
+
+vi.mock("../src/storage/actor-names", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/storage/actor-names")>();
+  return {
+    ...original,
+    resolveActorNames: (...args: unknown[]) => mockResolveActorNames(...args),
   };
 });
 
@@ -207,6 +216,10 @@ describe("GET /changes/:id threads provenance, merge metadata, and issues", () =
       success: false,
       error: { message: "Provenance not found", code: "NOT_FOUND" },
     });
+    mockResolveActorNames.mockResolvedValue({
+      success: true,
+      data: { users: {}, agents: { agent_gpt: "GPT builder" } },
+    });
   });
 
   it("renders the provenance card when a provenance record exists", async () => {
@@ -218,7 +231,14 @@ describe("GET /changes/:id threads provenance, merge metadata, and issues", () =
     const html = await res.text();
     expect(html).toContain("Provenance");
     expect(html).toContain("deadbeefcafe1234");
-    expect(html).toContain("agent_gpt");
+    // The agent by its name, resolved in the page's one batch lookup (SI-24).
+    expect(html).toContain("GPT builder");
+    expect(html).not.toContain("agent_gpt");
+    expect(mockResolveActorNames).toHaveBeenCalledWith(
+      env.DB,
+      expect.anything(),
+      expect.objectContaining({ agentIds: expect.arrayContaining(["agent_gpt"]) }),
+    );
     // Looked up by the change id, same source the REST API/merge paths write.
     expect(mockGetProvenance).toHaveBeenCalledWith(env.DB, expect.anything(), "chg_197");
   });
@@ -308,8 +328,10 @@ describe("GET /changes/:id threads provenance, merge metadata, and issues", () =
     const html = await res.text();
     expect(html).toContain("AWS key found in config.ts");
     expect(html).toContain("Token found in .env.example");
-    expect(html).toContain("secret_scan");
-    expect(html).toContain("llm_judge");
+    // Evaluators by their labels, never their ids (SI-24).
+    expect(html).toContain("Secret scan");
+    expect(html).toContain("Llm judge");
+    expect(html).not.toContain("secret_scan");
   });
 
   it("degrades to an empty evidence table when listing eval runs fails", async () => {
