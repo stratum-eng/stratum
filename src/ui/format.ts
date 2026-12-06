@@ -55,11 +55,11 @@ export function formatAbsoluteUtc(iso: string): string {
  */
 const EVALUATOR_LABELS: Record<string, string> = {
   secret_scan: "Secret scan",
-  diff: "Diff",
+  diff: "Diff check",
   sandbox: "Tests",
   llm: "LLM review",
   webhook: "Webhook",
-  checks: "Checks",
+  checks: "CI checks",
 };
 
 /**
@@ -71,4 +71,24 @@ export function evaluatorLabel(type: string): string {
   if (known !== undefined) return known;
   const words = type.replace(/[_-]+/g, " ").trim();
   return words === "" ? "Evaluator" : words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * What each state of a CI check run is called on a page ("Errored", never
+ * `errored`). The keys are the stored `CheckStatus` values.
+ */
+const CHECK_STATUS_LABELS: Record<string, string> = {
+  queued: "Queued",
+  running: "Running",
+  passed: "Passed",
+  failed: "Failed",
+  errored: "Errored",
+};
+
+/** "Errored" for `errored`; an unknown state is still shown in words. */
+export function checkStatusLabel(status: string): string {
+  const known = CHECK_STATUS_LABELS[status];
+  if (known !== undefined) return known;
+  const words = status.replace(/[_-]+/g, " ").trim();
+  return words === "" ? "Unknown" : words.charAt(0).toUpperCase() + words.slice(1);
 }

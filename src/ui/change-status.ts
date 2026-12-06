@@ -150,20 +150,3 @@ export function toneBadgeClass(tone: ChangeTone): string {
       return "badge";
   }
 }
-
-const EVALUATOR_LABELS: Record<string, string> = {
-  diff: "Diff check",
-  llm: "LLM review",
-  sandbox: "Tests",
-  webhook: "Webhook",
-  checks: "CI checks",
-  secret_scan: "Secret scan",
-};
-
-/** A person-readable name for an evaluator type; an unknown one is sentence-cased. */
-export function evaluatorLabel(type: string): string {
-  const known = EVALUATOR_LABELS[type];
-  if (known !== undefined) return known;
-  const words = type.replace(/[_-]+/g, " ").trim();
-  return words.length === 0 ? type : words.charAt(0).toUpperCase() + words.slice(1);
-}
