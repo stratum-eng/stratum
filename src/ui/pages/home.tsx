@@ -1,5 +1,6 @@
 import type { FC } from "hono/jsx";
 import type { UsageBannerNotice } from "../../billing/usage-banner";
+import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
 
 interface HomeProps {
@@ -23,7 +24,7 @@ export const HomePage: FC<HomeProps> = ({ projects, user, usageNotice }) => {
         <h1>Dashboard</h1>
         {user && (
           <a class="btn btn-primary" href="/new">
-            New Project
+            New project
           </a>
         )}
       </div>
@@ -55,13 +56,13 @@ export const HomePage: FC<HomeProps> = ({ projects, user, usageNotice }) => {
             >
               <div class="card-title">
                 {project.name}
-                {project.visibility === "public" && <span class="badge badge-public">public</span>}
+                {project.visibility === "public" && <span class="badge badge-public">Public</span>}
               </div>
               <div class="card-meta">
                 {project.namespace}/{project.slug}
               </div>
               <div class="card-meta">
-                Created {new Date(project.createdAt).toLocaleDateString()}
+                Created <Timestamp iso={project.createdAt} />
               </div>
             </a>
           ))}

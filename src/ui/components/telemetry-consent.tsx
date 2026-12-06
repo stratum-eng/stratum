@@ -38,13 +38,3 @@ export function TelemetryConsentField() {
     </div>
   );
 }
-
-/**
- * The same box for the hand-written HTML of the agent-signup approval page,
- * which is a template string rather than JSX. Every interpolated value is a
- * module constant, so there is nothing here to escape.
- */
-export const TELEMETRY_CONSENT_HTML_INLINE = `<p style="text-align:left;margin:0 0 1rem">
-<label for="${TELEMETRY_CONSENT_FIELD}"><input type="checkbox" id="${TELEMETRY_CONSENT_FIELD}" name="${TELEMETRY_CONSENT_FIELD}" aria-describedby="telemetryConsentHint"> ${TELEMETRY_CONSENT_LABEL}</label>
-<br><small id="telemetryConsentHint" style="color:#555">${TELEMETRY_CONSENT_DESCRIPTION} <a href="${TELEMETRY_FAQ_URL}">What is sent</a>. You can change this later in Settings.</small>
-</p>`;
