@@ -140,7 +140,7 @@ export const FileViewerPage: FC<FileViewerPageProps> = ({
   const blobPath = path.split("/").map(encodeURIComponent).join("/");
 
   return (
-    <Layout title={`${fileName} — ${project.name}`} user={user}>
+    <Layout title={`${fileName} · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="code" canWrite={canWrite ?? false} />
       <div class="page-header">
         <Breadcrumb namespace={namespace} slug={slug} filePath={path} refName={refName} />

@@ -490,7 +490,6 @@ ${NAV_CSS}
 .icon-success { color: var(--success-text); }
 .icon-error { color: var(--error-text); }
 .icon-cancelled { color: var(--text-muted); }
-.icon-conflict { margin-right: 0.35rem; }
 
 .badge-queued { background: var(--bg-raised); color: var(--text-muted); }
 .badge-cloning { background: var(--accent); color: var(--accent-text); }
@@ -1047,42 +1046,13 @@ ul.settings-help { padding-left: 1.25rem; }
 .btn-success { background: var(--success-surface); border-color: var(--success-border); color: var(--success-text); }
 .btn-info { background: var(--info-surface); border-color: var(--accent-border); color: var(--info-text); }
 
-/* Conflict resolution */
-.conflict-header {
-  display: flex; justify-content: space-between; align-items: center;
-  gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem;
-}
-.conflict-info { font-size: 0.85rem; color: var(--text-body); margin-bottom: 1rem; }
-.conflict-info p { margin: 0.2rem 0; }
-.conflicts-list { display: flex; flex-direction: column; gap: 1rem; }
-.conflict-file { border: 1px solid #2a2a2a; border-radius: 6px; padding: 0.75rem; }
-.conflict-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 1rem; }
+/* Diff file header (diff view) */
 .file-header {
   display: flex; justify-content: space-between; align-items: center;
   gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem;
 }
 .file-path { color: #e8e8e8; font-size: 0.85rem; word-break: break-all; }
-.file-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
-.diff-viewer { display: grid; gap: 0.75rem; }
-.diff-section { border: 1px solid var(--divider); border-radius: 4px; overflow: hidden; }
-.diff-header {
-  display: flex; gap: 0.75rem; align-items: baseline; flex-wrap: wrap;
-  padding: 0.4rem 0.6rem; background: #181818; font-size: 0.8rem;
-}
 .diff-label { color: var(--text-body); font-weight: 600; }
-.diff-commit { color: var(--accent-text); }
-.diff-time { color: var(--text-muted); margin-left: auto; }
-.diff-content {
-  margin: 0; padding: 0.6rem 0.75rem; overflow-x: auto; max-height: 240px;
-  font-size: 0.8rem; line-height: 1.5; background: var(--bg-panel); color: #d4d4d4;
-}
-.manual-edit { margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }
-.manual-edit label { font-size: 0.85rem; color: var(--text-body); }
-.manual-editor {
-  background: var(--bg-panel); border: 1px solid var(--border-strong); color: #d4d4d4;
-  padding: 0.6rem; border-radius: 4px; font-family: inherit; font-size: 0.8rem;
-  width: 100%;
-}
 
 /* Costs */
 .cost-list { list-style: none; padding: 0; margin: 0; font-size: 0.9rem; color: var(--text-body); }

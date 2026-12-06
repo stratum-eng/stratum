@@ -75,7 +75,7 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
   const hasSource = syncStatus.sourceUrl !== "";
 
   return (
-    <Layout title={`Sync — ${project.name}`} user={user}>
+    <Layout title={`Sync · ${project.name}`} user={user}>
       <div class="container">
         <ProjectHeader hasPageTitle project={project} active="settings" canWrite={true} />
         <div class="page-header">

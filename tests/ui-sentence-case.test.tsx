@@ -151,7 +151,7 @@ describe("new project page", () => {
   const html = renderToString(<NewProjectPage user={user} nonce="n" />);
 
   it("titles the page in sentence case", () => {
-    expect(html).toContain("<title>New project — Stratum</title>");
+    expect(html).toContain("<title>New project · Stratum</title>");
     expect(html).not.toContain("New Project");
   });
 
@@ -212,7 +212,7 @@ describe("sign-in and sign-up pages", () => {
 
   it("title and label the sign-in page in sentence case", async () => {
     const html = await (await app.request("/auth/login", {}, env)).text();
-    expect(html).toContain("<title>Sign in — Stratum</title>");
+    expect(html).toContain("<title>Sign in · Stratum</title>");
     expect(html).toMatch(/type="submit" class="btn">\s*Sign in\s*</);
     expect(html).not.toContain("Sign In");
     const sent = await (await app.request("/auth/login?success=login_link_sent", {}, env)).text();
@@ -221,7 +221,7 @@ describe("sign-in and sign-up pages", () => {
 
   it("title and label the sign-up page in sentence case, without exclamation marks", async () => {
     const html = await (await app.request("/auth/signup", {}, env)).text();
-    expect(html).toContain("<title>Create account — Stratum</title>");
+    expect(html).toContain("<title>Create account · Stratum</title>");
     expect(html).toMatch(/id="submitBtn">\s*Create account\s*</);
     expect(html).not.toContain("Create Account");
     const sent = await (await app.request("/auth/signup?success=email_sent", {}, env)).text();

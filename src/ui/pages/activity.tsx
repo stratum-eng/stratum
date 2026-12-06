@@ -113,7 +113,7 @@ function changeLink(event: EventRecord): string | undefined {
 
 export const ActivityPage: FC<ActivityProps> = ({ project, events, canWrite, user }) => {
   return (
-    <Layout title={`Activity — ${project.name}`} user={user}>
+    <Layout title={`Activity · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="activity" canWrite={canWrite ?? false} />
 
       {events.length === 0 ? (

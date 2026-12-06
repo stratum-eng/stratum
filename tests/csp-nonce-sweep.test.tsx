@@ -11,7 +11,6 @@ import { renderToString } from "hono/jsx/dom/server";
 import { describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import type { Env } from "../src/types";
-import { ConflictResolution, type SyncConflict } from "../src/ui/components/conflict-resolution";
 import { FileTree } from "../src/ui/components/file-tree";
 import { ImportProgressCard } from "../src/ui/components/import-progress";
 import { buildFileTree } from "../src/ui/file-tree";
@@ -295,61 +294,6 @@ describe("CSP nonce sweep — components", () => {
       expectCspClean(html);
     });
   }
-
-  it("ConflictResolution (unresolved, with manual edit): all scripts nonce'd", () => {
-    const conflict: SyncConflict = {
-      id: "conf-1",
-      namespace: "@alice",
-      slug: "my-repo",
-      sourceUrl: "https://github.com/acme/api",
-      sourceBranch: "main",
-      detectedAt: "2024-01-01T00:00:00Z",
-      conflicts: [
-        {
-          path: "src/app.ts",
-          ours: { content: "a", branch: "main", commit: "abc1234", timestamp: "2024-01-01" },
-          theirs: { content: "b", branch: "up", commit: "def5678", timestamp: "2024-01-02" },
-          base: { content: "c", commit: "0000000" },
-        },
-        {
-          path: "src/lib.ts",
-          ours: { content: "a2", branch: "main", commit: "abc1234", timestamp: "2024-01-01" },
-          theirs: { content: "b2", branch: "up", commit: "def5678", timestamp: "2024-01-02" },
-        },
-      ],
-    };
-    const html = renderToString(<ConflictResolution conflict={conflict} nonce={NONCE} />);
-    expectCspClean(html, { expectScripts: true });
-    // Buttons are wired via data attributes now.
-    expect(html).toContain('data-resolve-all="ours"');
-    expect(html).toContain('data-resolve-all="theirs"');
-    expect(html).toContain('id="manual-save-src_app_ts"');
-  });
-
-  it("ConflictResolution: a file path containing </script> cannot terminate the nonce'd script", () => {
-    const conflict: SyncConflict = {
-      id: "conf-1</script><script>window.pwned=1</script>",
-      namespace: "@alice",
-      slug: "my-repo",
-      sourceUrl: "https://github.com/acme/api",
-      sourceBranch: "main",
-      detectedAt: "2024-01-01T00:00:00Z",
-      conflicts: [
-        {
-          path: "src/</script><script>window.pwned=1</script>.ts",
-          ours: { content: "a", branch: "main", commit: "abc1234", timestamp: "2024-01-01" },
-          theirs: { content: "b", branch: "up", commit: "def5678", timestamp: "2024-01-02" },
-        },
-      ],
-    };
-    const html = renderToString(<ConflictResolution conflict={conflict} nonce={NONCE} />);
-    // expectCspClean is the real guarantee: if the payload broke out of the
-    // nonce'd script, it would inject an un-nonced <script> tag and this fails.
-    expectCspClean(html, { expectScripts: true });
-    expect(html).not.toContain("</script><script>window.pwned");
-    // The malicious payload only ever appears escaped inside the JS string.
-    expect(html).toContain("\\u003c/script>");
-  });
 });
 
 describe("CSP nonce sweep — full responses", () => {

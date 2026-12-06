@@ -467,7 +467,7 @@ describe("deployments read like the rest of the product (SI-26)", () => {
       />,
     );
     expect(html).toContain(
-      "<title>Deploy of worker to Cloudflare Workers — my-repo — Stratum</title>",
+      "<title>Deploy of worker to Cloudflare Workers · my-repo · Stratum</title>",
     );
     expect(html).toMatch(
       /<h1[^>]*><span>worker deploy<\/span><span class="badge badge-error">Failed<\/span><\/h1>/,
