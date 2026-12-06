@@ -367,7 +367,7 @@ it into files, commits or messages.
 
 | Tool | What it does |
 |---|---|
-| `stratum_create_issue` | Open an issue; linking a change id auto-closes it on merge. |
+| `stratum_create_issue` | Open an issue; linking a change id auto-closes it on merge. `labels` sets labels at the same time, which needs a user credential with write access; anyone else passing it is refused and nothing is created. |
 | `stratum_list_issues` | List issues, newest first, each with its labels. Filter by status, by one label, or both. |
 | `stratum_get_issue` | One issue by number, with its body and labels. Read it before replacing the body. |
 | `stratum_update_issue` | Update status, title, body, or labels by issue number. `labels` replaces the whole set (`[]` clears it); `add_labels` and `remove_labels` change only the labels they name. Labels are free-form strings, at most 20 per issue and 50 characters each. Needs write access to the project; user credentials only. |

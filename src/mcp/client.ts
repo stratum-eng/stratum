@@ -426,11 +426,16 @@ export class StratumClient {
 
   // ── Issues ──────────────────────────────────────────────────────────────
 
-  async createIssue(ref: ProjectRef, title: string, body?: string, linkedChangeId?: string) {
+  async createIssue(
+    ref: ProjectRef,
+    title: string,
+    opts: { body?: string; linkedChangeId?: string; labels?: string[] } = {},
+  ) {
     return this.request<unknown>("POST", issuesPath(ref), {
       title,
-      ...(body ? { body } : {}),
-      ...(linkedChangeId ? { linkedChangeId } : {}),
+      ...(opts.body ? { body: opts.body } : {}),
+      ...(opts.linkedChangeId ? { linkedChangeId: opts.linkedChangeId } : {}),
+      ...(opts.labels !== undefined ? { labels: opts.labels } : {}),
     });
   }
 

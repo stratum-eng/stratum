@@ -313,6 +313,71 @@ describe("issue labels over MCP (SI-64)", () => {
   });
 });
 
+describe("labels when opening an issue (SI-78)", () => {
+  it("opens a labelled issue for a writer, which the label filter finds", async () => {
+    const created = ok<{ issue: Issue }>(
+      await call(
+        "stratum_create_issue",
+        { project: "@acme/web", title: "Labelled", labels: ["workshop-queued", "p2", "p2"] },
+        TOKENS.wren,
+      ),
+    );
+    expect(created.issue.labels).toEqual(["p2", "workshop-queued"]);
+    const listed = ok<{ issues: Array<{ number: number }> }>(
+      await call(
+        "stratum_list_issues",
+        { project: "@acme/web", label: "workshop-queued" },
+        TOKENS.reed,
+      ),
+    );
+    expect(listed.issues.map((i) => i.number)).toEqual([created.issue.number]);
+  });
+
+  it("refuses labels from a reader and creates nothing, but lets the reader open one without", async () => {
+    const count = async () =>
+      (await db.prepare("SELECT COUNT(*) AS n FROM issues").first<{ n: number }>())?.n;
+    const before = await count();
+    refused(
+      await call(
+        "stratum_create_issue",
+        { project: "@acme/web", title: "Reader labels", labels: ["p1"] },
+        TOKENS.reed,
+      ),
+      "write access",
+    );
+    expect(await count()).toBe(before);
+
+    const plain = ok<{ issue: Issue }>(
+      await call(
+        "stratum_create_issue",
+        { project: "@acme/web", title: "Reader plain" },
+        TOKENS.reed,
+      ),
+    );
+    expect(plain.issue.labels).toEqual([]);
+    // An empty list sets nothing, so it needs nothing either.
+    ok(
+      await call(
+        "stratum_create_issue",
+        { project: "@acme/web", title: "Reader empty", labels: [] },
+        TOKENS.reed,
+      ),
+    );
+  });
+
+  it("refuses more labels than an issue may carry", async () => {
+    const labels = Array.from({ length: 21 }, (_, i) => `l${i}`);
+    refused(
+      await call(
+        "stratum_create_issue",
+        { project: "@acme/web", title: "Too many", labels },
+        TOKENS.wren,
+      ),
+      "at most 20 labels",
+    );
+  });
+});
+
 describe("issue comments over MCP (SI-64)", () => {
   it("comments as a project reader and lists the thread oldest first", async () => {
     const number = await openIssue("Discuss");
