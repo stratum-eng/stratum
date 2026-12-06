@@ -128,13 +128,27 @@ describe("WorkersAiProvider", () => {
     );
   });
 
-  it("asks a third-party model in OpenAI's shape, through a gateway (SI-33)", async () => {
+  it("asks an OpenAI model in the Responses shape, through a gateway (SI-33)", async () => {
     const run = vi.fn().mockResolvedValue({
-      choices: [{ message: { content: '{"score":1}' }, finish_reason: "stop" }],
-      usage: { prompt_tokens: 10, completion_tokens: 4 },
+      status: "completed",
+      output: [
+        { type: "reasoning", summary: [] },
+        {
+          type: "message",
+          role: "assistant",
+          content: [
+            { type: "output_text", text: '{"score":' },
+            { type: "output_text", text: "1}" },
+          ],
+        },
+      ],
+      usage: { input_tokens: 10, output_tokens: 4, input_tokens_details: { cached_tokens: 6 } },
     });
     const ai: AiBinding = { run };
-    const messages = [{ role: "user", content: "hi" }];
+    const messages = [
+      { role: "system", content: "be strict" },
+      { role: "user", content: "hi" },
+    ];
 
     // No operator gateway: the account's default, and no affinity header or JSON mode.
     const result = await new WorkersAiProvider(ai, { sessionAffinity: "stratum-review-p" }).run(
@@ -144,21 +158,81 @@ describe("WorkersAiProvider", () => {
     );
     expect(run).toHaveBeenLastCalledWith(
       "openai/gpt-5.6-luna",
-      { messages, max_completion_tokens: 16_000, reasoning_effort: "high" },
+      {
+        instructions: "be strict",
+        input: [{ role: "user", content: "hi" }],
+        max_output_tokens: 16_000,
+        reasoning: { effort: "high" },
+      },
       { gateway: { id: "default" } },
     );
-    expect(result.success && result.data.text).toBe('{"score":1}');
+    expect(result.success && result.data).toEqual({
+      text: '{"score":1}',
+      usage: { inputTokens: 10, outputTokens: 4, cachedInputTokens: 6 },
+    });
 
     // The operator's gateway when one is named.
     await new WorkersAiProvider(ai, { gateway: { id: "stratum-review" } }).run(
       "openai/gpt-5.6-luna",
-      messages,
+      [{ role: "user", content: "hi" }],
     );
     expect(run).toHaveBeenLastCalledWith(
       "openai/gpt-5.6-luna",
-      { messages, max_completion_tokens: 3000 },
+      { input: [{ role: "user", content: "hi" }], max_output_tokens: 3000 },
       { gateway: { id: "stratum-review" } },
     );
+  });
+
+  it("reads a Responses answer that is cut off, empty or flat (SI-33)", async () => {
+    const run = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: "incomplete",
+        incomplete_details: { reason: "max_output_tokens" },
+        output: [{ type: "reasoning", summary: [] }],
+        usage: { input_tokens: 10, output_tokens: 3000 },
+      })
+      .mockResolvedValueOnce({
+        status: "completed",
+        output: [{ type: "reasoning", summary: [] }],
+        usage: { input_tokens: 10, output_tokens: 50 },
+      })
+      .mockResolvedValueOnce({ status: "completed", output_text: '{"score":0}' });
+    const provider = new WorkersAiProvider({ run });
+    const ask = () => provider.run("openai/gpt-5.6-luna", [{ role: "user", content: "hi" }]);
+
+    const truncated = await ask();
+    expect(truncated.success).toBe(false);
+    if (!truncated.success) {
+      expect(truncated.error.message).toMatch(/truncated/);
+      expect((truncated.error as LlmProviderResponseError).usage).toEqual({
+        inputTokens: 10,
+        outputTokens: 3000,
+      });
+    }
+
+    const empty = await ask();
+    expect(empty.success).toBe(false);
+    if (!empty.success) expect(empty.error.message).toMatch(/no output text/);
+
+    const flat = await ask();
+    expect(flat.success && flat.data.text).toBe('{"score":0}');
+  });
+
+  it("keeps the chat shape for a third-party model that is not OpenAI's (SI-33)", async () => {
+    const run = vi.fn().mockResolvedValue({
+      choices: [{ message: { content: '{"score":1}' }, finish_reason: "stop" }],
+    });
+    const messages = [{ role: "user", content: "hi" }];
+    const result = await new WorkersAiProvider({ run }).run("google/gemini-3.7-flash", messages, {
+      reasoningEffort: "low",
+    });
+    expect(run).toHaveBeenLastCalledWith(
+      "google/gemini-3.7-flash",
+      { messages, max_completion_tokens: 3000, reasoning_effort: "low" },
+      { gateway: { id: "default" } },
+    );
+    expect(result.success && result.data.text).toBe('{"score":1}');
   });
 
   it("reports cached input tokens only when they fit inside the input count", async () => {
