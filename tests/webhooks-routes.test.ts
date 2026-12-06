@@ -35,6 +35,7 @@ import {
   listWebhooks,
   regenerateWebhookSecret,
 } from "../src/storage/webhooks";
+import { fakeCredential } from "./helpers/fake-credential";
 
 const AUTH = { Authorization: "Bearer stratum_user_testtoken00000000000000000" };
 
@@ -273,7 +274,7 @@ describe("webhook management routes — project-id scoping (SA-1)", () => {
   it("marks the JSON creation response no-store too — it also returns the secret", async () => {
     vi.mocked(createWebhook).mockResolvedValue({
       success: true,
-      data: webhook({ secret: "stm_whsec_0123456789abcdef0123456789abcdef" }),
+      data: webhook({ secret: fakeCredential("stm_whsec_", "0123456789abcdef0123456789abcdef") }),
     });
 
     const res = await makeApp().fetch(
@@ -289,7 +290,9 @@ describe("webhook management routes — project-id scoping (SA-1)", () => {
     const body = (await res.json()) as { webhook: { secret?: string } };
     // The JSON body carries the secret, which is why the header cannot live on
     // the HTML branch alone.
-    expect(body.webhook.secret).toBe("stm_whsec_0123456789abcdef0123456789abcdef");
+    expect(body.webhook.secret).toBe(
+      fakeCredential("stm_whsec_", "0123456789abcdef0123456789abcdef"),
+    );
     expect(res.headers.get("Cache-Control")).toBe("no-store");
   });
 

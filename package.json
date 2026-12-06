@@ -24,6 +24,7 @@
     "test:integration": "vitest run tests/integration/",
     "test:smoke": "vitest run tests/smoke/ --reporter=verbose",
     "eval:review": "vite-node --config vitest.config.ts tests/review-eval/run.ts --",
+    "precheck": "vite-node --config vitest.config.ts scripts/precheck-run.ts --",
     "lint": "biome check src tests",
     "lint:fix": "biome check --write src tests",
     "ui:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/ui-review-check.ts",

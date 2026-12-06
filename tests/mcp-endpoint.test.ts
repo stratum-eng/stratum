@@ -22,6 +22,7 @@ import { issueTokens, registerClient } from "../src/storage/oauth";
 import type { Env } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const logger: Logger = {
@@ -35,7 +36,7 @@ const logger: Logger = {
 } as unknown as Logger;
 
 const ORIGIN = "https://stratum.test";
-const USER_TOKEN = "stratum_user_11111111111111111111111111111111";
+const USER_TOKEN = fakeCredential("stratum_user_", "1".repeat(32));
 
 let env: Env;
 let db: D1Database;
@@ -115,7 +116,7 @@ describe("authentication", () => {
   it("rejects an unknown token, still carrying the challenge", async () => {
     const response = await rpc(
       { jsonrpc: "2.0", id: 1, method: "initialize" },
-      { token: "stratum_user_99999999999999999999999999999999" },
+      { token: fakeCredential("stratum_user_", "9".repeat(32)) },
     );
     expect(response.status).toBe(401);
     expect(response.headers.get("www-authenticate")).toContain("resource_metadata=");

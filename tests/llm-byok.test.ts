@@ -16,6 +16,7 @@ import { buildEvaluators, runEvaluation } from "../src/services/change-flow";
 import { putSecret } from "../src/storage/project-secrets";
 import type { AiBinding, Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeSqliteD1, makeThrowingD1 } from "./helpers/sqlite-d1";
 
 /**
@@ -530,7 +531,7 @@ describe("sanitizeLlmConfig — the policy may select a provider, never describe
 // ---------------------------------------------------------------------------
 
 describe("resolveLlmProvider — the credential path", () => {
-  const KEY = "test-deploy-secret-key-0123456789";
+  const KEY = fakeCredential("test-deploy-secret-key-", "0123456789");
 
   function makeEnv(db: D1Database, overrides: Partial<Env> = {}): Env {
     return {
@@ -620,7 +621,9 @@ describe("resolveLlmProvider — the credential path", () => {
     // A row that exists but authenticates under a different master key: exactly
     // what a DEPLOY_SECRET_KEY rotation leaves behind.
     const rotated = await resolveLlmProvider(
-      makeEnv(stored, { DEPLOY_SECRET_KEY: "a-different-master-key-9876543210" }),
+      makeEnv(stored, {
+        DEPLOY_SECRET_KEY: fakeCredential("a-different-master-key-", "9876543210"),
+      }),
       project(),
       byokPolicy,
       logger,
@@ -682,7 +685,7 @@ describe("resolveLlmProvider — the credential path", () => {
 // ---------------------------------------------------------------------------
 
 describe("buildEvaluators — BYOK never falls back to the operator's Workers AI", () => {
-  const KEY = "test-deploy-secret-key-0123456789";
+  const KEY = fakeCredential("test-deploy-secret-key-", "0123456789");
   const byokPolicy: EvalPolicy = {
     evaluators: [{ type: "llm", provider: "anthropic", model: "claude-sonnet-4-5" }],
   };
@@ -860,7 +863,7 @@ describe("buildEvaluators — BYOK never falls back to the operator's Workers AI
     // that way: the reason is user-visible (`LLMEvaluator` interpolates the
     // message into the EvalResult it fails closed with) and the logs are
     // operator-visible.
-    const apiKey = "sk-ant-leaky-credential-value";
+    const apiKey = fakeCredential("sk-ant-", "leaky-credential-value");
     const { db } = makeSqliteD1();
     await putSecret(
       db,

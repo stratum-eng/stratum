@@ -1,9 +1,19 @@
 import type { DeployTargets, ExecutorConfig } from "../../src/config";
 import type { DeployContext, Job } from "../../src/dispatch";
 
-export const SECRET = "executor-shared-secret-0123456789abcdef";
+/**
+ * A fake credential built at runtime, so no token-shaped literal sits in the source
+ * for Stratum's always-on secret scan to match (Stratum issue #79). The same helper as
+ * the server's `tests/helpers/fake-credential.ts`, kept here because this package
+ * builds and tests on its own.
+ */
+export function fakeCredential(prefix: string, body: string): string {
+  return `${prefix}${body}`;
+}
+
+export const SECRET = fakeCredential("executor-shared-secret-", "0123456789abcdef");
 export const STRATUM = "https://stratum.example.com";
-export const REPO_PASSWORD = "art_v1_SUPERSECRETTOKEN0123456789";
+export const REPO_PASSWORD = fakeCredential("art_v1_", "SUPERSECRETTOKEN0123456789");
 export const REPO_URL = "https://acct.artifacts.cloudflare.net/git/ns/prj-app.git";
 
 export const BASE_SHA = "a".repeat(40);
@@ -109,7 +119,7 @@ export function makeJob(now: number, overrides: Partial<Job> = {}): Job {
 // ------------------------------------------------------------------ deploys
 
 /** The VALUE of the deploy credential. Tests assert this string goes nowhere but upstream. */
-export const DEPLOY_TOKEN = "cf-deploy-token-VERYSECRET-0123456789";
+export const DEPLOY_TOKEN = fakeCredential("cf-deploy-token-", "VERYSECRET-0123456789");
 export const DEPLOY_SECRET = "DEPLOY_CRED_STAGING";
 export const DEPLOY_PROJECT_ID = "prj_app";
 export const DEPLOY_ID = "dep_0123456789abcdef";

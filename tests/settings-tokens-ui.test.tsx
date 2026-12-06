@@ -53,6 +53,7 @@ import { createAgent, deleteAgent, getAgent } from "../src/storage/agents";
 import { createApiToken, listApiTokens, revokeApiToken } from "../src/storage/api-tokens";
 import { recordAudit } from "../src/storage/audit";
 import { disableLegacyToken, rotateUserToken } from "../src/storage/users";
+import { fakeCredential } from "./helpers/fake-credential";
 
 const env = { DB: {} } as unknown as Env;
 const ctx = {
@@ -124,7 +125,7 @@ const REVOKED_TOKEN: ApiTokenSummary = {
   revokedAt: "2026-02-01T00:00:00.000Z",
 };
 
-const PLAINTEXT = "stratum_user_abcd1234abcd1234abcd1234abcd1234";
+const PLAINTEXT = fakeCredential("stratum_user_", "abcd1234abcd1234abcd1234abcd1234");
 
 function listReturns(tokens: ApiTokenSummary[]): void {
   vi.mocked(listApiTokens).mockResolvedValue({ success: true, data: tokens } as never);

@@ -21,6 +21,7 @@ import { upsertUsage, usagePeriod } from "../src/storage/usage";
 import type { Env } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
+import { fakeCredential } from "./helpers/fake-credential";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 import { makeUsageMeters } from "./helpers/usage-meter";
@@ -36,7 +37,7 @@ const logger: Logger = {
 } as unknown as Logger;
 
 const ORIGIN = "https://stratum.test";
-const USER_TOKEN = "stratum_user_11111111111111111111111111111111";
+const USER_TOKEN = fakeCredential("stratum_user_", "1".repeat(32));
 const PERIOD = "2026-09";
 const AT = new Date("2026-09-15T00:00:00.000Z");
 

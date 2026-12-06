@@ -89,6 +89,7 @@ import {
 import { getProjectById, getProjectByPath } from "../src/storage/state";
 import { getUser, getUserByToken } from "../src/storage/users";
 import { UNBOUND } from "../src/utils/authz";
+import { fakeCredential } from "./helpers/fake-credential";
 
 const OWNER_TOKEN = "stratum_user_owner0000000000000000000";
 const OUTSIDER_TOKEN = "stratum_user_outsider00000000000000";
@@ -1415,7 +1416,7 @@ describe("a pipeline deployment's full log", () => {
   const executorEnv = {
     ...env,
     CI_EXECUTOR_URL: "https://ci-executor.example.com",
-    CI_EXECUTOR_SECRET: "executor-shared-secret-0123456789abcdef",
+    CI_EXECUTOR_SECRET: fakeCredential("executor-shared-secret-", "0123456789abcdef"),
   } as Env;
   const get = (headers: Record<string, string>, withEnv: Env = executorEnv) =>
     makeApp().fetch(
