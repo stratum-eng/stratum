@@ -505,7 +505,12 @@ function respondToDispatch(
     : okOrFormRedirect(c, change.id, body, opts.inlineStatus);
 }
 
-app.post("/projects/:name/changes", async (c) => {
+/**
+ * Open a change on a project named as one string: `namespace/slug`, or a
+ * legacy project name. Served at `/projects/{namespace}/{slug}/changes` and at
+ * the older one-segment `/projects/{name}/changes` (Stratum issue #8).
+ */
+async function createChangeRoute(c: Context<{ Bindings: Env }>, projectName: string) {
   const logger = createLogger({
     requestId: crypto.randomUUID(),
     userId: c.get("userId"),
@@ -517,8 +522,6 @@ app.post("/projects/:name/changes", async (c) => {
   const agentId = c.get("agentId");
   const agentOwnerId = c.get("agentOwnerId");
   if (!userId && !agentId) return unauthorized("Authentication required");
-
-  const { name: projectName } = c.req.param();
 
   const projectResult = await getProject(c.env.STATE, projectName, logger);
   if (!projectResult.success) {
@@ -568,8 +571,13 @@ app.post("/projects/:name/changes", async (c) => {
   const workspace = workspaceResult.data;
 
   // Workspaces created via the namespaced API store the project id in `parent`;
-  // legacy workspaces stored the project name.
-  if (workspace.parent !== project.id && workspace.parent !== projectName) {
+  // legacy workspaces stored the bare project name the request used then. That
+  // is no longer `projectName` on the namespaced route (`@acme/web`), so the
+  // project's own name and slug are accepted as well. The lookup above is
+  // already keyed by `project.id`, so this cannot admit another project's
+  // workspace.
+  const legacyParents = new Set([projectName, project.name, project.slug]);
+  if (workspace.parent !== project.id && !legacyParents.has(workspace.parent)) {
     return badRequest(`Workspace '${body.workspace}' does not belong to project '${projectName}'`);
   }
 
@@ -619,9 +627,12 @@ app.post("/projects/:name/changes", async (c) => {
     outcome.data.change,
     { inlineStatus: 201 },
   );
-});
+}
 
-app.get("/projects/:name/changes", async (c) => {
+/**
+ * List a project's changes; the project is named as in `createChangeRoute`.
+ */
+async function listChangesRoute(c: Context<{ Bindings: Env }>, projectName: string) {
   const logger = createLogger({
     requestId: crypto.randomUUID(),
     userId: c.get("userId"),
@@ -631,7 +642,6 @@ app.get("/projects/:name/changes", async (c) => {
 
   const userId = c.get("userId");
   const agentOwnerId = c.get("agentOwnerId");
-  const { name: projectName } = c.req.param();
 
   const projectResult = await getProject(c.env.STATE, projectName, logger);
   if (!projectResult.success) {
@@ -682,7 +692,23 @@ app.get("/projects/:name/changes", async (c) => {
 
   logger.info("Changes listed", { project: projectName, status, count: changesResult.data.length });
   return ok({ project: projectName, changes: changesResult.data });
-});
+}
+
+// The project as two path segments, like every other project route (Stratum
+// issue #8). A client that sent `namespace/slug` as ONE encoded segment found
+// GET answered by the project route `/projects/:namespace/:slug` instead,
+// which read the slug as `changes`.
+/** `@namespace/slug`, the form a change records its project under. */
+function projectRefFromPath(c: Context<{ Bindings: Env }>): string {
+  const namespace = c.req.param("namespace") ?? "";
+  return `${namespace.startsWith("@") ? namespace : `@${namespace}`}/${c.req.param("slug")}`;
+}
+app.get("/projects/:namespace/:slug/changes", (c) => listChangesRoute(c, projectRefFromPath(c)));
+app.post("/projects/:namespace/:slug/changes", (c) => createChangeRoute(c, projectRefFromPath(c)));
+// The older one-segment form, kept for clients that still send it. The
+// project route passes GET on to here when its namespace holds a `/`.
+app.get("/projects/:name/changes", (c) => listChangesRoute(c, c.req.param("name")));
+app.post("/projects/:name/changes", (c) => createChangeRoute(c, c.req.param("name")));
 
 app.get("/changes/:id", async (c) => {
   const logger = createLogger({

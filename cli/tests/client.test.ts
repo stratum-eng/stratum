@@ -80,6 +80,23 @@ describe("StratumClient", () => {
     });
   });
 
+  it("lists changes on the two-segment project route (Stratum issue #8)", async () => {
+    fetchMock.mockImplementationOnce(async () => Response.json({ changes: [] }));
+    await client.listChanges("@user/repo", "open");
+    expect(lastCall().url).toBe(
+      "https://stratum.example.com/api/projects/%40user/repo/changes?status=open",
+    );
+
+    fetchMock.mockImplementationOnce(async () => Response.json({ changes: [] }));
+    await client.listChanges("user/repo");
+    expect(lastCall().url).toBe("https://stratum.example.com/api/projects/%40user/repo/changes");
+
+    // A legacy project name has no namespace to split off.
+    fetchMock.mockImplementationOnce(async () => Response.json({ changes: [] }));
+    await client.listChanges("legacy-project");
+    expect(lastCall().url).toBe("https://stratum.example.com/api/projects/legacy-project/changes");
+  });
+
   it("creates and merges changes via the real endpoints", async () => {
     await client.createChange("@user/repo", "ws-1");
     expect(lastCall().url).toBe("https://stratum.example.com/api/projects/%40user%2Frepo/changes");

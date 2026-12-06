@@ -346,12 +346,21 @@ export class StratumClient {
     }
   }
 
+  /**
+   * List a project's changes. A `namespace/slug` reference goes out as two
+   * path segments: sent as one encoded segment, the server's project route
+   * answered it, reading the slug as `changes` (Stratum issue #8). A legacy
+   * project name with no namespace keeps the one-segment form.
+   */
   async listChanges(projectName: string, status?: string) {
     const query = status ? `?status=${encodeURIComponent(status)}` : "";
-    return this.request<{ changes: Change[] }>(
-      "GET",
-      `/api/projects/${encodeURIComponent(projectName)}/changes${query}`,
-    );
+    const path = projectName.includes("/")
+      ? (() => {
+          const ref = parseProjectRef(projectName);
+          return `/api/projects/${encodeURIComponent(ref.namespace)}/${encodeURIComponent(ref.slug)}`;
+        })()
+      : `/api/projects/${encodeURIComponent(projectName)}`;
+    return this.request<{ changes: Change[] }>("GET", `${path}/changes${query}`);
   }
 
   async getChange(id: string) {
