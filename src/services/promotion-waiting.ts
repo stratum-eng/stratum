@@ -140,6 +140,25 @@ async function sendOnce(
     email: Parameters<typeof getPromotionWaitingEmail>[0];
   },
 ): Promise<boolean> {
+  // Never throws: a failed write or send here must not change the answer the
+  // caller is giving (a refusal, or the rest of a sweep).
+  try {
+    return await claimAndSend(env, logger, args);
+  } catch (error) {
+    logger.error("Promotion notice could not be sent", undefined, {
+      changeId: args.changeId,
+      reminder: args.email.reminder,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
+async function claimAndSend(
+  env: MailEnv,
+  logger: Logger,
+  args: Parameters<typeof sendOnce>[2],
+): Promise<boolean> {
   const from = env.EMAIL_FROM_ADDRESS;
   if (!env.EMAIL || !from) {
     logger.info("Promotion notice not sent: email is not configured", { changeId: args.changeId });
@@ -217,6 +236,8 @@ export async function sweepPromotionReminders(
 ): Promise<{ reminded: number }> {
   if (!env.EMAIL || !env.EMAIL_FROM_ADDRESS) return { reminded: 0 };
   const cutoff = new Date(now.getTime() - PROMOTION_REMINDER_AFTER_MS).toISOString();
+  // A failed read is the cron's to log (runScheduledJobs); each send below
+  // catches its own failures, so one bad row cannot stop the batch.
   const due = await env.DB.prepare(
     `SELECT id, title, workspace, project, promotion_waiting_sha, promotion_waiting_reason,
             promotion_waiting_user_id, promotion_waiting_url

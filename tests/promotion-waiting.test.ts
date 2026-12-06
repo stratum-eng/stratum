@@ -223,6 +223,30 @@ describe("recordPromotionWaiting", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it("does not throw when the database fails while claiming the send", async () => {
+    insertChange("chg_1");
+    const failing = env();
+    const realPrepare = db.prepare.bind(db);
+    failing.DB = {
+      prepare: (sql: string) => {
+        if (sql.includes("SET promotion_notified_at = ?")) throw new Error("D1 is down");
+        return realPrepare(sql);
+      },
+    } as unknown as D1Database;
+    const result = await recordPromotionWaiting(failing, logger, {
+      changeId: "chg_1",
+      sha: "sha-1",
+      reason: "github_workflows",
+      userId: "usr_jordan",
+      changeUrl: "https://app.stratum.test/changes/chg_1",
+      changeTitle: "t",
+      projectRef: "@acme/app",
+      now: T0,
+    });
+    expect(result).toEqual({ recorded: true, notified: false });
+    expect(sent).toEqual([]);
+  });
+
   it("does not send to someone it cannot find, and does not claim the send", async () => {
     insertChange("chg_1");
     expect(await record("chg_1", { userId: "usr_gone" })).toEqual({
