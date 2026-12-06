@@ -50,7 +50,12 @@ export const UI_PATHSPECS = [
  */
 export const EXCEPTION_MARKER = "design-exception:";
 
-const COMMENT_LINE = /^\s*(\/\/|\/\*|\*|\{\/\*)/;
+// A comment's first or continuation line. "* {" and "*, *::before" are the universal
+// selector, not a comment.
+const COMMENT_LINE = /^\s*(\/\/|\/\*|\{\/\*|\*(?!\s*[{,:])(\s|\/|$))/;
+
+/** The exception marker counts only inside a comment on the line, never in a string. */
+const EXCEPTION_IN_COMMENT = new RegExp(`(\\/\\*|\\/\\/|\\{\\/\\*).*${EXCEPTION_MARKER}`);
 
 /** The line without its trailing comments, which aren't shipped: `/* was #f87171 *\/`. */
 function withoutComments(text: string): string {
@@ -179,7 +184,7 @@ export function checkAddedLines(lines: readonly AddedLine[]): Finding[] {
     for (const added of lines) {
       if (COMMENT_LINE.test(added.text)) continue;
       if (rule.skipFiles?.test(added.file)) continue;
-      if (EXCEPTABLE.has(rule.id) && added.text.includes(EXCEPTION_MARKER)) continue;
+      if (EXCEPTABLE.has(rule.id) && EXCEPTION_IN_COMMENT.test(added.text)) continue;
       const code = withoutComments(added.text);
       if (!rule.pattern.test(code)) continue;
       if (rule.unless?.test(code)) continue;

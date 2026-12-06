@@ -54,6 +54,10 @@ describe("checkAddedLines", () => {
       ids("<div style={{ width: `${pct}%` }}> {/* design-exception: computed width */}"),
     ).toEqual([]);
     expect(ids("<style>{css}</style> // design-exception: no")).toEqual(["A12"]);
+    expect(
+      ids(".x { padding: 0.35rem; } /* design-exception: aligns with the 20px box */"),
+    ).toEqual([]);
+    expect(ids('<p style={{ gap: "6px" }}>design-exception: in text</p>')).toEqual(["A4"]);
   });
 
   it("flags locale dates as blocking and hand-built dates as candidates", () => {
@@ -88,6 +92,11 @@ describe("checkAddedLines", () => {
     expect(ids(".x { color: var(--danger); } /* was #f87171 */")).toEqual([]);
     expect(ids("const pad = 4; // was padding: 6px")).toEqual([]);
     expect(ids('<a href="https://example.com">Docs</a>')).toEqual([]);
+  });
+
+  it("checks the universal selector, which starts with a star like a comment line", () => {
+    expect(ids("* { margin: 3px; }")).toEqual(["A3"]);
+    expect(ids("*, *::before { letter-spacing: 1px; }")).toEqual(["A5"]);
   });
 
   it("ignores comment lines", () => {
