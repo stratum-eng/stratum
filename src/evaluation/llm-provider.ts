@@ -221,19 +221,33 @@ export class WorkersAiProvider implements LlmProvider {
     messages: Message[],
     options: RunOptions = {},
   ): Promise<Result<LlmResponse, AppError>> {
+    // A model id in `{author}/{model}` form without Workers AI's `@cf/` or
+    // `@hf/` (`openai/gpt-5.6-luna`) is a third-party model
+    // the binding reaches through AI Gateway, billed to the account's credits
+    // (Unified Billing, SI-33). It takes OpenAI's request: the cap is
+    // `max_completion_tokens`, and Workers AI's `json_schema` shape is not
+    // OpenAI's, so it is not sent; the evaluator validates the verdict as it
+    // does for any model. It needs a gateway: the operator's, or the
+    // account's `default`, which Cloudflare creates on first use.
+    const thirdParty = !model.startsWith("@") && model.includes("/");
     // Always a real budget (SI-30): with none, Workers AI stops a text model at
     // 256 output tokens, which cut every thorough verdict off mid-object.
+    const maxTokens = options.maxOutputTokens ?? LLM_MAX_OUTPUT_TOKENS;
     const request: Parameters<AiBinding["run"]>[1] = {
       messages,
-      max_tokens: options.maxOutputTokens ?? LLM_MAX_OUTPUT_TOKENS,
+      ...(thirdParty ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }),
       ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
     };
+    const gateway = this.options.gateway ?? (thirdParty ? { id: "default" } : undefined);
     const runOptions = {
-      ...(this.options.gateway ? { gateway: this.options.gateway } : {}),
-      ...(this.options.sessionAffinity
+      ...(gateway ? { gateway } : {}),
+      // Workers AI's own prompt-cache routing; a third-party provider caches
+      // by prefix on its side and has no use for the header.
+      ...(this.options.sessionAffinity && !thirdParty
         ? { extraHeaders: { "x-session-affinity": this.options.sessionAffinity } }
         : {}),
     };
+    const jsonSchema = thirdParty ? undefined : options.jsonSchema;
     const call = (body: Parameters<AiBinding["run"]>[1]) =>
       Object.keys(runOptions).length > 0
         ? this.ai.run(model, body, runOptions)
@@ -244,10 +258,10 @@ export class WorkersAiProvider implements LlmProvider {
     try {
       raw = await withTimeout(
         call(
-          options.jsonSchema
+          jsonSchema
             ? {
                 ...request,
-                response_format: { type: "json_schema", json_schema: options.jsonSchema },
+                response_format: { type: "json_schema", json_schema: jsonSchema },
               }
             : request,
         ),
@@ -260,7 +274,7 @@ export class WorkersAiProvider implements LlmProvider {
       // once more without it, inside what is left of the same timeout, and let
       // the evaluator validate the answer as it always has.
       const remainingMs = timeoutMs - (Date.now() - started);
-      if (!options.jsonSchema || !isJsonModeRefusal(error) || remainingMs <= 0) {
+      if (!jsonSchema || !isJsonModeRefusal(error) || remainingMs <= 0) {
         return err(transportError(error));
       }
       try {

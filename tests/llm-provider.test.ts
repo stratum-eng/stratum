@@ -128,6 +128,39 @@ describe("WorkersAiProvider", () => {
     );
   });
 
+  it("asks a third-party model in OpenAI's shape, through a gateway (SI-33)", async () => {
+    const run = vi.fn().mockResolvedValue({
+      choices: [{ message: { content: '{"score":1}' }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 10, completion_tokens: 4 },
+    });
+    const ai: AiBinding = { run };
+    const messages = [{ role: "user", content: "hi" }];
+
+    // No operator gateway: the account's default, and no affinity header or JSON mode.
+    const result = await new WorkersAiProvider(ai, { sessionAffinity: "stratum-review-p" }).run(
+      "openai/gpt-5.6-luna",
+      messages,
+      { maxOutputTokens: 16_000, reasoningEffort: "high", jsonSchema: { type: "object" } },
+    );
+    expect(run).toHaveBeenLastCalledWith(
+      "openai/gpt-5.6-luna",
+      { messages, max_completion_tokens: 16_000, reasoning_effort: "high" },
+      { gateway: { id: "default" } },
+    );
+    expect(result.success && result.data.text).toBe('{"score":1}');
+
+    // The operator's gateway when one is named.
+    await new WorkersAiProvider(ai, { gateway: { id: "stratum-review" } }).run(
+      "openai/gpt-5.6-luna",
+      messages,
+    );
+    expect(run).toHaveBeenLastCalledWith(
+      "openai/gpt-5.6-luna",
+      { messages, max_completion_tokens: 3000 },
+      { gateway: { id: "stratum-review" } },
+    );
+  });
+
   it("reports cached input tokens only when they fit inside the input count", async () => {
     const run = vi
       .fn()

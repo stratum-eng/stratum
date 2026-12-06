@@ -264,7 +264,9 @@ fixture or a doc that merely shows a policy file's diff is not one.
   installs unbuilt and then fails when the test command loads it.
 - **`llm`** — sends the diff to an LLM for review against your criteria.
   `model` picks the reviewer (default: `@cf/meta/llama-4-scout-17b-16e-instruct`, which
-  the **Workers AI binding** serves); `threshold` is the minimum passing score
+  the **Workers AI binding** serves; a third-party model in the binding's catalog, such as
+  `openai/gpt-5.6-luna`, runs through the instance's AI Gateway and is billed to its
+  Cloudflare credits, so the operator must have credits loaded); `threshold` is the minimum passing score
   (0.0–1.0); `maxDiffChars` bounds how much diff one call sends (default
   24,000, clamped to 1,000–100,000); `maxReviewChars` bounds how much diff the
   whole review reads across its calls, the review's cost ceiling (default eight

@@ -123,6 +123,9 @@ export interface AiBinding {
       prompt?: string;
       /** Output token cap. Unset, Workers AI stops a text model at 256. */
       max_tokens?: number;
+      /** The same cap under OpenAI's name, which a third-party OpenAI model
+       * takes instead of `max_tokens` (SI-33). */
+      max_completion_tokens?: number;
       /** JSON mode: https://developers.cloudflare.com/workers-ai/features/json-mode/ */
       response_format?: { type: "json_object" | "json_schema"; json_schema?: unknown };
       /** For a model that reasons: how hard, where the model takes it. */
