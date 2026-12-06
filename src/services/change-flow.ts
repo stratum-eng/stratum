@@ -683,12 +683,18 @@ export async function evaluateWorkspace(
     ...(intent ? { change: intent } : {}),
     ...(incremental !== null ? { incrementalReview: incremental.input } : {}),
   });
-  const { evalResult } = evaluated;
-  const evalRuns = stampReviews(evaluated.evalRuns, {
+  const stamped = stampReviews(evaluated.evalRuns, {
     tipSha: evaluatedSha,
     prior: priorReview,
     incremental,
   });
+  const evalRuns = stamped.runs;
+  // The change's own verdict says it too, since that is the reason the change
+  // page and the API lead with.
+  const evalResult =
+    stamped.note === ""
+      ? evaluated.evalResult
+      : { ...evaluated.evalResult, reason: `${evaluated.evalResult.reason} ${stamped.note}` };
 
   return ok({
     diff,

@@ -154,6 +154,10 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  * how far the change has been reviewed, so the change page, the API and the
  * pull request summary all show what was not reviewed. Returns new results;
  * the ones given are not changed.
+ *
+ * `note` is what the change's own verdict should say too: how far a follow-up
+ * read, or which commits a review that did not finish left unreviewed. Empty
+ * for a full review, where the change's verdict already covers everything.
  */
 export function stampReviews<T extends { evaluatorType: string; result: EvalResult }>(
   runs: T[],
@@ -162,9 +166,10 @@ export function stampReviews<T extends { evaluatorType: string; result: EvalResu
     prior?: PriorReview | undefined;
     incremental?: PlannedIncrementalReview | null | undefined;
   },
-): T[] {
+): { runs: T[]; note: string } {
   const { tipSha, prior, incremental } = args;
-  return runs.map((run) => {
+  let changeNote = "";
+  const stamped = runs.map((run) => {
     if (run.evaluatorType !== "llm") return run;
     const { result } = run;
     if (result.review === undefined) {
@@ -175,9 +180,9 @@ export function stampReviews<T extends { evaluatorType: string; result: EvalResu
         prior.toSha === tipSha
           ? ""
           : ` Reviewed only up to ${shortSha(prior.toSha)}; the commits after it have not been reviewed.`;
-      return note === ""
-        ? run
-        : { ...run, result: { ...result, reason: `${result.reason}${note}` } };
+      if (note === "") return run;
+      changeNote = note.trim();
+      return { ...run, result: { ...result, reason: `${result.reason}${note}` } };
     }
     const asIncremental = result.review.scope === "incremental" && incremental != null;
     const review = {
@@ -196,6 +201,8 @@ export function stampReviews<T extends { evaluatorType: string; result: EvalResu
             : ""
         }.`
       : ` Reviewed in full up to ${shortSha(tipSha)}.`;
+    if (asIncremental) changeNote = note.trim();
     return { ...run, result: { ...result, review, reason: `${result.reason}${note}` } };
   });
+  return { runs: stamped, note: changeNote };
 }

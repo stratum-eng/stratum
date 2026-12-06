@@ -288,15 +288,23 @@ describe("stampReviews", () => {
   };
 
   it("records a full review up to the tip", () => {
-    const [run] = stampReviews([llm({ review: { scope: "full", findings: [] } })], {
+    const {
+      runs: [run],
+      note,
+    } = stampReviews([llm({ review: { scope: "full", findings: [] } })], {
       tipSha: SHA_B,
     });
     expect(run?.result.review).toEqual({ scope: "full", toSha: SHA_B, findings: [] });
     expect(run?.result.reason).toBe("Looks fine. Reviewed in full up to bbbbbbb.");
+    // The change's own verdict needs no note for a full review.
+    expect(note).toBe("");
   });
 
   it("records an incremental review from the last reviewed commit", () => {
-    const [run] = stampReviews([llm({ review: { scope: "incremental", findings: [] } })], {
+    const {
+      runs: [run],
+      note,
+    } = stampReviews([llm({ review: { scope: "incremental", findings: [] } })], {
       tipSha: SHA_B,
       prior,
       incremental: {
@@ -318,18 +326,28 @@ describe("stampReviews", () => {
     expect(run?.result.reason).toBe(
       "Looks fine. Reviewed up to bbbbbbb: the 3 commits since aaaaaaa, with 2 earlier findings re-checked.",
     );
+    expect(note).toBe(
+      "Reviewed up to bbbbbbb: the 3 commits since aaaaaaa, with 2 earlier findings re-checked.",
+    );
   });
 
   it("does not record an incremental review it never offered", () => {
-    const [run] = stampReviews([llm({ review: { scope: "incremental", findings: [] } })], {
+    const {
+      runs: [run],
+      note,
+    } = stampReviews([llm({ review: { scope: "incremental", findings: [] } })], {
       tipSha: SHA_B,
     });
     expect(run?.result.review?.scope).toBe("full");
     expect(run?.result.review?.fromSha).toBeUndefined();
+    expect(note).toBe("");
   });
 
   it("says how far the change was reviewed when this review did not finish", () => {
-    const [run] = stampReviews([llm({ passed: false, score: 0, reason: "Timed out." })], {
+    const {
+      runs: [run],
+      note,
+    } = stampReviews([llm({ passed: false, score: 0, reason: "Timed out." })], {
       tipSha: SHA_B,
       prior,
     });
@@ -337,12 +355,14 @@ describe("stampReviews", () => {
     expect(run?.result.reason).toBe(
       "Timed out. Reviewed only up to aaaaaaa; the commits after it have not been reviewed.",
     );
+    expect(note).toBe("Reviewed only up to aaaaaaa; the commits after it have not been reviewed.");
   });
 
   it("leaves every other evaluator, and a first review that did not finish, as they were", () => {
     const scan = { evaluatorType: "secret_scan", result: { score: 1, passed: true, reason: "ok" } };
     const unfinished = llm({ passed: false });
-    const out = stampReviews([scan, unfinished], { tipSha: SHA_B });
+    const { runs: out, note } = stampReviews([scan, unfinished], { tipSha: SHA_B });
+    expect(note).toBe("");
     expect(out[0]).toBe(scan);
     expect(out[1]).toBe(unfinished);
   });

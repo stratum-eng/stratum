@@ -282,6 +282,10 @@ describe("review every push (SI-36)", () => {
 
     const afterSecond = await getChange(db, logger, first.id);
     expect(afterSecond.success && afterSecond.data.status).toBe("accepted");
+    // The change's own verdict says how far it was reviewed, too.
+    expect(afterSecond.success && afterSecond.data.evalReason).toContain(
+      "Reviewed up to 2222222: the 1 commit since 1111111",
+    );
     const rows = await llmRows(first.id);
     const latest = rows[rows.length - 1];
     expect(latest?.passed).toBe(true);

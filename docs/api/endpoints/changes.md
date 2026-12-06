@@ -159,6 +159,15 @@ it had. The new verdict is posted to it as a comment, but no commit status is se
 on its head, which is a different revision; promoting posts the status for the
 revision it publishes.
 
+When the change already has a finished AI review, the `llm` evaluator reviews
+only the commits since that review and re-checks its open findings; every other
+evaluator reads the whole change. The whole change is reviewed again after a
+rebase or a merge from the default branch, on a re-run with no new commits, and
+in the other cases listed under
+[Follow-up pushes](../../user-guide/code-review.md#follow-up-pushes-are-reviewed-as-their-new-commits).
+The `llm` run's `review` (`scope`, `toSha`, `fromSha`, `findings`, `blocking`)
+says what was read.
+
 An inline evaluation records its results, its verdict and any approval
 dismissal together, or not at all. None of them is recorded, the change keeps
 its status, and the answer is `409 CHANGE_FINALIZED` with the change's `status`

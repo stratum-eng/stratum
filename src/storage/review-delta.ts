@@ -98,7 +98,18 @@ async function deltaFrom(
     tip.treeHash,
     reviewed.treeHash,
     new DiffReadBudget(MAX_DIFF_TREE_READS, "tree"),
+    { modeChanges: true },
   );
+  // The full diff refuses submodules; a delta must not slip one past it.
+  if (compared.gitlinkPaths.length > 0 || compared.hasGitmodules) {
+    return { kind: "full", why: "the change uses git submodules" };
+  }
+  // Counted before any blob is read: a count that is not exact would put a
+  // wrong number in the reason, and the whole review is then the honest answer.
+  const commits = countBetween(history.parents, tipSha, reviewedSha);
+  if (commits === null) {
+    return { kind: "full", why: "the new commits reach past the history read" };
+  }
   const blobs = new DiffReadBudget(MAX_DIFF_BLOB_READS, "blob");
   const [before, after] = await Promise.all([
     readTexts(repo, compared.base, blobs),
@@ -108,7 +119,7 @@ async function deltaFrom(
     base: new Map(compared.base.map(([path, , mode]) => [path, mode])),
     workspace: new Map(compared.workspace.map(([path, , mode]) => [path, mode])),
   });
-  return { kind: "delta", diff, commits: countBetween(history.parents, tipSha, reviewedSha) };
+  return { kind: "delta", diff, commits };
 }
 
 /** Whether `target` is `from` or one of its ancestors, among the commits read. */
@@ -125,12 +136,16 @@ function reaches(parents: ReadonlyMap<string, string[]>, from: string, target: s
   return false;
 }
 
-/** Commits reachable from `tip` that `reviewed` does not reach: the new ones. */
+/**
+ * Commits reachable from `tip` that `reviewed` does not reach: the new ones.
+ * Null when that walk meets a commit whose parents were not read, since the
+ * count would then be short.
+ */
 function countBetween(
   parents: ReadonlyMap<string, string[]>,
   tip: string,
   reviewed: string,
-): number {
+): number | null {
   const old = new Set<string>();
   const stack = [reviewed];
   while (stack.length > 0) {
@@ -144,8 +159,10 @@ function countBetween(
   while (walk.length > 0) {
     const oid = walk.pop() as string;
     if (old.has(oid) || fresh.has(oid)) continue;
+    const above = parents.get(oid);
+    if (above === undefined) return null;
     fresh.add(oid);
-    walk.push(...(parents.get(oid) ?? []));
+    walk.push(...above);
   }
   return fresh.size;
 }

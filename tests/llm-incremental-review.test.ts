@@ -4,7 +4,7 @@
  * far it read only when its verdict covers everything it was given.
  */
 import { describe, expect, it, vi } from "vitest";
-import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
+import { LLMEvaluator, withoutLine } from "../src/evaluation/llm-evaluator";
 import type { LlmProvider, LlmResponse, Message } from "../src/evaluation/llm-provider";
 import type { EvalPolicy, IncrementalReviewInput } from "../src/evaluation/types";
 import type { AppError } from "../src/utils/errors";
@@ -127,10 +127,10 @@ describe("LLMEvaluator on a follow-up push", () => {
     });
     if (!result.success) throw result.error;
     expect(result.data.passed).toBe(true);
-    expect(result.data.issues).toEqual(["[nit] src/a.ts:1 Name (style, confidence 0.9)"]);
+    expect(result.data.issues).toEqual(["[nit] src/a.ts Name (style, confidence 0.9)"]);
     expect(result.data.review).toEqual({
       scope: "incremental",
-      findings: ["[nit] src/a.ts:1 Name (style, confidence 0.9)"],
+      findings: ["[nit] src/a.ts Name (style, confidence 0.9)"],
       blocking: [],
     });
   });
@@ -219,5 +219,35 @@ describe("LLMEvaluator on a follow-up push", () => {
     const result = await new LLMEvaluator(p).evaluate(big, policy, logger);
     if (!result.success) throw result.error;
     expect(result.data.review).toBeUndefined();
+  });
+
+  it("carries an unfixed finding forward without the line it was first reported at", async () => {
+    const major =
+      "[major] src/b.ts:12-14 Off by one: Reads past the end. (correctness, confidence 0.9)";
+    const { p } = provider({ score: 1, summary: "New code is fine.", findings: [], resolved: [] });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental([major]),
+    });
+    if (!result.success) throw result.error;
+    const moved = "[major] src/b.ts Off by one: Reads past the end. (correctness, confidence 0.9)";
+    expect(result.data.passed).toBe(false);
+    expect(result.data.issues).toEqual([moved]);
+    expect(result.data.review).toEqual({
+      scope: "incremental",
+      findings: [moved],
+      blocking: [moved],
+    });
+  });
+});
+
+describe("withoutLine", () => {
+  it("drops a finding's line or range and leaves anything else alone", () => {
+    expect(withoutLine("[nit] a:b.ts:3 Name (style, confidence 0.5)")).toBe(
+      "[nit] a:b.ts Name (style, confidence 0.5)",
+    );
+    expect(withoutLine("[minor] src/x.ts Title (general, confidence 0.5)")).toBe(
+      "[minor] src/x.ts Title (general, confidence 0.5)",
+    );
+    expect(withoutLine("src/b.ts:3 is wrong")).toBe("src/b.ts:3 is wrong");
   });
 });

@@ -213,8 +213,8 @@ reply to it and resolve it where they work. The review only comments: it never
 requests changes, so it is not a second gate beside `stratum/evaluation`. Each
 finding is posted once. A later evaluation skips findings already on the pull
 request, open or resolved, and resolves Stratum's open threads whose finding a
-complete review no longer reports; a review that failed, was refused by a
-budget, or read only part of the change resolves nothing. A finding on a line
+complete review no longer reports; a review that failed without findings, was
+refused by a budget, or read only part of the change resolves nothing. A finding on a line
 the pull request's diff does not show is listed in the review's text instead,
 since GitHub only takes comments on those lines. Findings are never posted as
 committable suggestions. Nothing is posted for a verdict on commits the pull
@@ -290,7 +290,8 @@ change up to. When you push more commits to the workspace and re-evaluate, the
 reviewer reads only the diff since that commit, and re-checks every finding the
 last review left open against it. A finding the new commits fix is dropped, and
 its inline comment on the pull request is resolved. One they do not fix is
-listed again; if it failed the last review (a confident blocker or major), it
+listed again, without the line it was first reported at, since the code may
+have moved; if it failed the last review (a confident blocker or major), it
 keeps the change failing even when the new code is clean. A finding that never
 failed the change, such as a nit, does not start failing it later.
 
@@ -303,8 +304,9 @@ The index is fixed. The earlier finding is resolved. Reviewed up to 2222222: the
 ```
 
 A review that did not finish (it failed closed, timed out, ran out of budget or
-read a truncated diff) marks nothing, and its reason says which commits have
-not been reviewed. Every other evaluator, the secret scan included, still reads
+read a truncated diff) marks nothing. When an earlier review finished at
+another commit, its reason, and the change's own, say which commits after that
+one have not been reviewed. Every other evaluator, the secret scan included, still reads
 the whole change, and a follow-up review counts against the same AI review
 budgets as a full one; it is just smaller.
 

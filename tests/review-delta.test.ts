@@ -155,4 +155,80 @@ describe("buildReviewDelta", () => {
     const unbound = await buildReviewDelta(undefined, WORKSPACE, logger, args);
     expect(unbound).toEqual({ kind: "full", why: "no Artifacts binding" });
   });
+
+  it("shows a file whose mode changed although its bytes did not", async () => {
+    const { artifacts, oid } = await workspace([
+      FORK,
+      REVIEWED,
+      {
+        label: "exec",
+        tree: {
+          ...REVIEWED.tree,
+          src: {
+            "a.ts": { content: "export const a = 1;\n", mode: "100755" },
+            "b.ts": "export const b = 2;\n",
+          },
+          "NOTES.md": "n\n",
+        },
+        parents: ["reviewed"],
+      },
+    ]);
+    const delta = await buildReviewDelta(artifacts, WORKSPACE, logger, {
+      reviewedSha: oid("reviewed"),
+      tipSha: oid("exec"),
+      forkPointSha: oid("fork"),
+    });
+    expect(delta.kind).toBe("delta");
+    if (delta.kind !== "delta") return;
+    expect(delta.diff).toContain(
+      "diff --git a/src/a.ts b/src/a.ts\nold mode 100644\nnew mode 100755",
+    );
+  });
+
+  it("reviews the whole change when the new commits add a submodule", async () => {
+    const { artifacts, oid } = await workspace([
+      FORK,
+      REVIEWED,
+      {
+        label: "sub",
+        tree: { ...REVIEWED.tree, vendor: { gitlink: "c".repeat(40) } },
+        parents: ["reviewed"],
+      },
+    ]);
+    const delta = await buildReviewDelta(artifacts, WORKSPACE, logger, {
+      reviewedSha: oid("reviewed"),
+      tipSha: oid("sub"),
+      forkPointSha: oid("fork"),
+    });
+    expect(delta).toEqual({ kind: "full", why: "the change uses git submodules" });
+  });
+
+  it("reviews the whole change when it cannot count the new commits exactly", async () => {
+    // A side branch longer than the history read joins at the tip.
+    const side: CommitSpec[] = [];
+    let parent = "fork";
+    for (let i = 0; i < 70; i++) {
+      side.push({ label: `s${i}`, tree: { ...FORK.tree, [`s${i}.md`]: "s\n" }, parents: [parent] });
+      parent = `s${i}`;
+    }
+    const { artifacts, oid } = await workspace([
+      FORK,
+      REVIEWED,
+      ...side,
+      {
+        label: "merge",
+        tree: { ...REVIEWED.tree, "s69.md": "s\n" },
+        parents: ["reviewed", "s69"],
+      },
+    ]);
+    const delta = await buildReviewDelta(artifacts, WORKSPACE, logger, {
+      reviewedSha: oid("reviewed"),
+      tipSha: oid("merge"),
+      forkPointSha: oid("fork"),
+    });
+    expect(delta).toEqual({
+      kind: "full",
+      why: "the new commits reach past the history read",
+    });
+  });
 });

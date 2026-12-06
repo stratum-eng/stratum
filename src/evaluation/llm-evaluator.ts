@@ -498,11 +498,16 @@ export class LLMEvaluator implements Evaluator {
       // commits fix it, and an open one fails the change whatever the new code
       // scored: the last review failed on it (SI-36).
       const resolved = resolvedNumbers(responseText);
-      const open = priorFindings.filter((_, index) => !resolved.has(index + 1));
+      const stillOpen = priorFindings.filter((_, index) => !resolved.has(index + 1));
       // Every open one is listed again, so it stays visible (and its thread on
       // GitHub stays open); only one that failed the last review fails this one.
       const priorBlocking = new Set(incremental?.priorBlocking ?? []);
-      const openBlocking = open.filter((finding) => priorBlocking.has(finding));
+      // Without the line it was first reported at: the code may have moved
+      // since, and a line that is stale would anchor it to unrelated code.
+      const open = stillOpen.map(withoutLine);
+      const openBlocking = stillOpen
+        .filter((finding) => priorBlocking.has(finding))
+        .map(withoutLine);
       if (openBlocking.length > 0) {
         passed = false;
         score = Math.min(score, Math.max(0, threshold - 0.01));
@@ -621,9 +626,9 @@ function followUpBlock(incremental: IncrementalReviewInput): string {
   const listed = incremental.priorFindings.slice(0, MAX_PRIOR_FINDINGS);
   if (listed.length > 0) {
     lines.push(
-      "These findings failed the last review. Add a `resolved` array to your answer with the number",
-      "of each one this diff fixes; leave a finding out unless the diff shows it fixed, and do not",
-      "report these findings again:",
+      "These findings remain open from the last review. Add a `resolved` array to your answer with",
+      "the number of each one this diff fixes; leave a finding out unless the diff shows it fixed,",
+      "and do not report these findings again:",
     );
     listed.forEach((finding, index) => {
       const flat = finding.replace(/\s+/g, " ");
@@ -655,6 +660,14 @@ function resolvedNumbers(text: string): Set<number> {
   } catch {
     return new Set();
   }
+}
+
+/**
+ * A finding as `formatFinding` writes it, without its `:line` or `:start-end`.
+ * Any other text, a legacy verdict's bare issue among it, is left as it is.
+ */
+export function withoutLine(finding: string): string {
+  return finding.replace(/^(\[(?:blocker|major|minor|nit)\] \S+?):\d+(?:-\d+)?(?= )/, "$1");
 }
 
 /** The sentence a follow-up's reason ends with about the earlier findings. */
