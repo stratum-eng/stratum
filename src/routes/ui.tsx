@@ -117,7 +117,7 @@ import {
   RollbackConfirmPage,
   canRollBackTo,
 } from "../ui/pages/deployments";
-import { ErrorPage } from "../ui/pages/error";
+import { ErrorPage, type ErrorPageStatus } from "../ui/pages/error";
 import { FileViewerPage } from "../ui/pages/file-viewer";
 import { HomePage } from "../ui/pages/home";
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../ui/pages/issues";
@@ -166,7 +166,7 @@ const app = new Hono<{ Bindings: Env }>();
 
 type PageUser = { id: string; email: string; username: string } | null;
 
-const errorPage = (status: 400 | 404 | 500, message?: string, user?: PageUser) => (
+const errorPage = (status: ErrorPageStatus, message?: string, user?: PageUser) => (
   <ErrorPage status={status} {...(message !== undefined ? { message } : {})} user={user ?? null} />
 );
 
@@ -414,11 +414,8 @@ async function getAccountUser(
   };
 }
 
-const sessionRequiredError = () => (
-  <div style="padding:2rem;font-family:monospace;color:#f87171;">
-    Account pages require a signed-in browser session, not an API token.
-  </div>
-);
+const sessionRequiredError = () =>
+  errorPage(403, "Account pages require a signed-in browser session, not an API token.");
 
 /**
  * Resolves the caller of an account page, insisting on a browser SESSION (#254).
@@ -2092,15 +2089,6 @@ app.get("/:namespace/:slug/tags", async (c) => {
   );
 });
 
-/**
- * The hand-rolled error block the routes in this file already render inline.
- * Kept as one helper so the ref-scoped views report failures on the same
- * surface as their neighbours instead of inventing a second one.
- */
-const uiErrorBody = (message: string) => (
-  <div style="padding:2rem;font-family:monospace;color:#f87171;">{message}</div>
-);
-
 const REF_LOAD_ERROR = "Error loading repository. Please try again.";
 
 /**
@@ -2367,7 +2355,7 @@ app.get("/:namespace/:slug/branches", async (c) => {
   const logger = createLogger({ path: c.req.path, userId });
 
   if (!isValidNamespace(namespace) || !isValidSlug(slug)) {
-    return c.html(uiErrorBody("Invalid project path."), 400);
+    return c.html(errorPage(400, "Invalid project path."), 400);
   }
 
   const [userResult, projectResult] = await Promise.all([
@@ -2376,16 +2364,16 @@ app.get("/:namespace/:slug/branches", async (c) => {
   ]);
 
   if (!projectResult.success) {
-    return c.html(uiErrorBody(`Project '${namespace}/${slug}' not found.`), 404);
+    return c.html(errorPage(404, `Project '${namespace}/${slug}' not found.`, userResult), 404);
   }
   const project = projectResult.data;
 
   // A private project must be indistinguishable from a missing one.
   if (!(await canReadProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId))) {
-    return c.html(uiErrorBody(`Project '${namespace}/${slug}' not found.`), 404);
+    return c.html(errorPage(404, `Project '${namespace}/${slug}' not found.`, userResult), 404);
   }
 
-  const branchesError = uiErrorBody("Error loading branches. Please try again.");
+  const branchesError = errorPage(500, "Error loading branches. Please try again.", userResult);
   const readToken = await freshRepoToken(c.env.ARTIFACTS, project.remote, "read", logger);
   if (!readToken.success) {
     logger.error("Failed to mint read token for branches page", readToken.error);
@@ -3103,7 +3091,10 @@ app.get("/:namespace/:slug/blob/*", async (c) => {
     logger,
   );
   if (!refResolution.resolved) {
-    return c.html(uiErrorBody(refResolution.message), refResolution.status);
+    return c.html(
+      errorPage(refResolution.status, refResolution.message, userResult),
+      refResolution.status,
+    );
   }
   const branch = refResolution.branch;
 
@@ -3219,7 +3210,10 @@ app.get("/:namespace/:slug", async (c) => {
     logger,
   );
   if (!refResolution.resolved) {
-    return c.html(uiErrorBody(refResolution.message), refResolution.status);
+    return c.html(
+      errorPage(refResolution.status, refResolution.message, userResult),
+      refResolution.status,
+    );
   }
   const branch = refResolution.branch;
   const isDefaultBranch = branch === defaultBranch;

@@ -51,6 +51,9 @@ app.get("/", (c) => {
   const pendingAuthorize = pendingOAuthAuthorize(c);
   const invite = pendingAuthorize ? inviteFromAuthorizeTarget(pendingAuthorize) : "";
   const signupHref = invite ? `/auth/signup?${new URLSearchParams({ invite })}` : "/auth/signup";
+  // Every /auth/sso route answers 501 until the server-wide SSO secret is set
+  // (see routes/sso.tsx), so the button would lead nowhere without it.
+  const ssoAvailable = Boolean(c.env.SSO_ENCRYPTION_SECRET);
 
   return c.html(
     <html lang="en">
@@ -249,6 +252,10 @@ app.get("/", (c) => {
           .btn-github:hover {
             background: #444;
             border-color: #444;
+          }
+
+          .btn-github + .btn-github {
+            margin-top: 0.5rem; /* literal: no spacing tokens on main yet; same gap as before */
           }
 
           .auth-divider {
@@ -476,7 +483,7 @@ app.get("/", (c) => {
                   Continue with GitHub
                 </a>
 
-                <a href="/auth/google" class="btn btn-github" style={{ marginTop: "0.5rem" }}>
+                <a href="/auth/google" class="btn btn-github">
                   <svg
                     style={{ marginRight: "0.5rem" }}
                     width="18"
@@ -492,9 +499,11 @@ app.get("/", (c) => {
                   Continue with Google
                 </a>
 
-                <a href="/auth/sso" class="btn btn-github" style={{ marginTop: "0.5rem" }}>
-                  Single sign-on (SSO)
-                </a>
+                {ssoAvailable && (
+                  <a href="/auth/sso" class="btn btn-github">
+                    Single sign-on (SSO)
+                  </a>
+                )}
 
                 <div class="auth-footer">
                   <p class="auth-footer-text">

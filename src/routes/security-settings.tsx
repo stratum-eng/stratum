@@ -1,4 +1,5 @@
 import { type Context, Hono } from "hono";
+import { getCookie } from "hono/cookie";
 import {
   checkSensitiveSession,
   loadSecurityOverview,
@@ -7,11 +8,13 @@ import {
   renameUserPasskey,
   sensitiveRefusalMessage,
 } from "../services/passkey-management";
+import { getUserSessions } from "../storage/sessions";
 import { getUser } from "../storage/users";
 import type { Env } from "../types";
 import { ErrorPage } from "../ui/pages/error";
-import { SecurityPage } from "../ui/pages/security";
+import { SecurityPage, type SessionSummary } from "../ui/pages/security";
 import type { SettingsNotice, SettingsUser } from "../ui/pages/settings";
+import { hashToken } from "../utils/crypto";
 import { type Logger, createLogger } from "../utils/logger";
 
 /**
@@ -58,6 +61,30 @@ async function requireUser(
   return { user: { id, email, username, displayName, createdAt, githubUsername } };
 }
 
+/**
+ * The account's unexpired sessions, this browser's marked, for the Sessions
+ * card (where `/auth/sessions` sends a browser). `undefined` when they could
+ * not be read: the rest of the page still renders, and the card says so.
+ */
+async function loadSessions(
+  c: AppContext,
+  logger: Logger,
+  userId: string,
+): Promise<SessionSummary[] | undefined> {
+  const result = await getUserSessions(c.env.DB, userId, logger);
+  if (!result.success) {
+    logger.error("Could not list sessions for the security page", result.error);
+    return undefined;
+  }
+  // Stored ids are hashes of the cookie value; see routes/sessions.ts.
+  const cookie = getCookie(c, "stratum_session");
+  const currentId = cookie ? await hashToken(cookie) : undefined;
+  const now = Date.now();
+  return result.data
+    .filter((session) => new Date(session.expiresAt).getTime() > now)
+    .map((session) => ({ current: session.id === currentId, expiresAt: session.expiresAt }));
+}
+
 async function render(
   c: AppContext,
   logger: Logger,
@@ -65,7 +92,10 @@ async function render(
   extras: { notice?: SettingsNotice; freshRecoveryCodes?: string[] } = {},
   status: 200 | 400 | 403 | 404 | 409 | 500 = 200,
 ): Promise<Response> {
-  const overview = await loadSecurityOverview(c.env.DB, logger, user.id);
+  const [overview, sessions] = await Promise.all([
+    loadSecurityOverview(c.env.DB, logger, user.id),
+    loadSessions(c, logger, user.id),
+  ]);
   if (!overview.success) {
     return c.html(
       <ErrorPage
@@ -86,6 +116,7 @@ async function render(
       canChange={checkSensitiveSession(c, overview.data.passkeys.length > 0) === null}
       nonce={c.get("cspNonce") ?? ""}
       requiringOrgs={requiringOrgs}
+      {...(sessions !== undefined ? { sessions } : {})}
       {...(extras.notice !== undefined ? { notice: extras.notice } : {})}
       {...(extras.freshRecoveryCodes !== undefined
         ? { freshRecoveryCodes: extras.freshRecoveryCodes }

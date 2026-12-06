@@ -102,3 +102,24 @@ describe("global 404 content negotiation", () => {
     expect(await res.text()).toContain("Page not found");
   });
 });
+
+describe("page navigations never end on a JSON error (SI-23)", () => {
+  it("serves the error page for a sign-in link whose route answers in JSON", async () => {
+    // /auth/github answers 501 JSON when GitHub sign-in is not configured.
+    const res = await app.fetch(
+      new Request("http://localhost/auth/github", { headers: { Accept: HTML_ACCEPT } }),
+      makeEnv(),
+    );
+    expect(res.status).toBe(501);
+    expect(res.headers.get("Content-Type")).toContain("text/html");
+    const html = await res.text();
+    expect(html).toContain('class="error-page"');
+    expect(html).toContain("GitHub OAuth is not configured");
+  });
+
+  it("keeps that route's JSON for clients that do not ask for HTML", async () => {
+    const res = await app.fetch(new Request("http://localhost/auth/github"), makeEnv());
+    expect(res.status).toBe(501);
+    expect(await res.json()).toEqual({ error: "GitHub OAuth is not configured" });
+  });
+});
