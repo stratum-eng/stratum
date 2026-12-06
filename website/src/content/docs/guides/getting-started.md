@@ -264,7 +264,14 @@ fixture or a doc that merely shows a policy file's diff is not one.
   installs unbuilt and then fails when the test command loads it.
 - **`llm`** — sends the diff to an LLM for review against your criteria.
   `model` picks the reviewer (default: `@cf/meta/llama-4-scout-17b-16e-instruct`, which
-  the **Workers AI binding** serves); `threshold` is the minimum passing score
+  the **Workers AI binding** serves; a third-party model in the binding's catalog, such as
+  `openai/gpt-5.6-luna`, runs through AI Gateway and is billed to the account's
+  Cloudflare credits, so the operator must have credits loaded. It uses the gateway named by the
+  Worker variable `REVIEW_AI_GATEWAY_ID` when one is set, and otherwise the account's `default`
+  gateway, which Cloudflare creates on first use, so its limits and logs are the `default`
+  gateway's. One exception to the billing: if that gateway stores an OpenAI key under the
+  `default` alias, the call uses that key and is billed by OpenAI to that key's account, not
+  to the Cloudflare credits); `threshold` is the minimum passing score
   (0.0–1.0); `maxDiffChars` bounds how much diff one call sends (default
   24,000, clamped to 1,000–100,000); `maxReviewChars` bounds how much diff the
   whole review reads across its calls, the review's cost ceiling (default eight

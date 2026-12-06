@@ -221,19 +221,40 @@ export class WorkersAiProvider implements LlmProvider {
     messages: Message[],
     options: RunOptions = {},
   ): Promise<Result<LlmResponse, AppError>> {
+    // A model id in `{author}/{model}` form without Workers AI's `@cf/` or
+    // `@hf/` (`openai/gpt-5.6-luna`) is a third-party model
+    // the binding reaches through AI Gateway, billed to the account's credits
+    // (Unified Billing, SI-33). It takes OpenAI's request: the cap is
+    // `max_completion_tokens`, and Workers AI's `json_schema` shape is not
+    // OpenAI's, so it is not sent; the evaluator validates the verdict as it
+    // does for any model. It needs a gateway: the operator's, or the
+    // account's `default`, which Cloudflare creates on first use.
+    const thirdParty = !model.startsWith("@") && model.includes("/");
+    // OpenAI's own models (`openai/...`) take OpenAI's Responses request, and
+    // GPT-5.6 Luna and Terra take nothing else: Cloudflare lists "Responses" as
+    // their only request format, and AI Gateway rejects fields a model does not
+    // accept. Every other third-party model keeps the chat shape.
+    const responses = thirdParty && model.startsWith("openai/");
     // Always a real budget (SI-30): with none, Workers AI stops a text model at
     // 256 output tokens, which cut every thorough verdict off mid-object.
-    const request: Parameters<AiBinding["run"]>[1] = {
-      messages,
-      max_tokens: options.maxOutputTokens ?? LLM_MAX_OUTPUT_TOKENS,
-      ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
-    };
+    const maxTokens = options.maxOutputTokens ?? LLM_MAX_OUTPUT_TOKENS;
+    const request: Parameters<AiBinding["run"]>[1] = responses
+      ? responsesRequest(messages, maxTokens, options.reasoningEffort)
+      : {
+          messages,
+          ...(thirdParty ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }),
+          ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
+        };
+    const gateway = this.options.gateway ?? (thirdParty ? { id: "default" } : undefined);
     const runOptions = {
-      ...(this.options.gateway ? { gateway: this.options.gateway } : {}),
-      ...(this.options.sessionAffinity
+      ...(gateway ? { gateway } : {}),
+      // Workers AI's own prompt-cache routing; a third-party provider caches
+      // by prefix on its side and has no use for the header.
+      ...(this.options.sessionAffinity && !thirdParty
         ? { extraHeaders: { "x-session-affinity": this.options.sessionAffinity } }
         : {}),
     };
+    const jsonSchema = thirdParty ? undefined : options.jsonSchema;
     const call = (body: Parameters<AiBinding["run"]>[1]) =>
       Object.keys(runOptions).length > 0
         ? this.ai.run(model, body, runOptions)
@@ -244,10 +265,10 @@ export class WorkersAiProvider implements LlmProvider {
     try {
       raw = await withTimeout(
         call(
-          options.jsonSchema
+          jsonSchema
             ? {
                 ...request,
-                response_format: { type: "json_schema", json_schema: options.jsonSchema },
+                response_format: { type: "json_schema", json_schema: jsonSchema },
               }
             : request,
         ),
@@ -260,7 +281,7 @@ export class WorkersAiProvider implements LlmProvider {
       // once more without it, inside what is left of the same timeout, and let
       // the evaluator validate the answer as it always has.
       const remainingMs = timeoutMs - (Date.now() - started);
-      if (!options.jsonSchema || !isJsonModeRefusal(error) || remainingMs <= 0) {
+      if (!jsonSchema || !isJsonModeRefusal(error) || remainingMs <= 0) {
         return err(transportError(error));
       }
       try {
@@ -273,6 +294,8 @@ export class WorkersAiProvider implements LlmProvider {
     if (raw instanceof ReadableStream) {
       return err(new LlmProviderResponseError("unexpected stream response"));
     }
+
+    if (responses) return responsesResult(raw);
 
     const usage = withCachedTokens(
       usageOrNothing(raw.usage?.prompt_tokens, raw.usage?.completion_tokens),
@@ -314,6 +337,91 @@ export class WorkersAiProvider implements LlmProvider {
             : "";
     return ok({ text, ...usage });
   }
+}
+
+/**
+ * A chat transcript as OpenAI's Responses request (SI-33): the system prompt as
+ * `instructions`, the other turns as `input`, the cap as `max_output_tokens`
+ * and the effort as `reasoning.effort`.
+ */
+function responsesRequest(
+  messages: Message[],
+  maxTokens: number,
+  effort: RunOptions["reasoningEffort"],
+): Parameters<AiBinding["run"]>[1] {
+  const instructions = messages
+    .filter((m) => m.role === "system")
+    .map((m) => m.content)
+    .join("\n\n");
+  return {
+    ...(instructions.length > 0 ? { instructions } : {}),
+    input: messages
+      .filter((m) => m.role !== "system")
+      .map((m) => ({ role: m.role, content: m.content })),
+    max_output_tokens: maxTokens,
+    ...(effort ? { reasoning: { effort } } : {}),
+  };
+}
+
+type BindingResult = Exclude<Awaited<ReturnType<AiBinding["run"]>>, ReadableStream>;
+
+/**
+ * Read a Responses API result (SI-33). The text is in the `output` items of
+ * type `message`, in content parts of type `output_text`; some clients also
+ * set a top-level `output_text`. A cut-off answer says so with
+ * `status: "incomplete"` and `incomplete_details.reason: "max_output_tokens"`.
+ * An answer with no text at all is an error, never an empty verdict.
+ */
+function responsesResult(raw: BindingResult): Result<LlmResponse, AppError> {
+  const usage = withCachedTokens(
+    usageOrNothing(raw.usage?.input_tokens, raw.usage?.output_tokens),
+    raw.usage?.input_tokens_details?.cached_tokens,
+  );
+  if (raw.status === "incomplete") {
+    const reason = raw.incomplete_details?.reason;
+    return err(
+      new LlmProviderResponseError(
+        reason === "max_output_tokens"
+          ? "provider response was truncated at the model's output limit"
+          : "provider response was incomplete",
+        // The provider's own reason stays in the operator-only cause: the
+        // message becomes the verdict's user-visible why.
+        reason,
+        usage.usage,
+      ) as AppError,
+    );
+  }
+  const text =
+    typeof raw.output_text === "string" && raw.output_text.length > 0
+      ? raw.output_text
+      : outputText(raw.output);
+  if (text.length === 0) {
+    return err(
+      new LlmProviderResponseError(
+        "provider response had no output text",
+        undefined,
+        usage.usage,
+      ) as AppError,
+    );
+  }
+  return ok({ text, ...usage });
+}
+
+/** The text of every `output_text` part of every `message` item, in order. */
+function outputText(output: unknown): string {
+  if (!Array.isArray(output)) return "";
+  const parts: string[] = [];
+  for (const item of output) {
+    if (item === null || typeof item !== "object") continue;
+    const { type, content } = item as { type?: unknown; content?: unknown };
+    if (type !== "message" || !Array.isArray(content)) continue;
+    for (const part of content) {
+      if (part === null || typeof part !== "object") continue;
+      const { type: partType, text } = part as { type?: unknown; text?: unknown };
+      if (partType === "output_text" && typeof text === "string") parts.push(text);
+    }
+  }
+  return parts.join("");
 }
 
 /**

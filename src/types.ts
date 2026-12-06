@@ -123,10 +123,20 @@ export interface AiBinding {
       prompt?: string;
       /** Output token cap. Unset, Workers AI stops a text model at 256. */
       max_tokens?: number;
+      /** The same cap under OpenAI's name, which a third-party OpenAI model
+       * takes instead of `max_tokens` (SI-33). */
+      max_completion_tokens?: number;
       /** JSON mode: https://developers.cloudflare.com/workers-ai/features/json-mode/ */
       response_format?: { type: "json_object" | "json_schema"; json_schema?: unknown };
       /** For a model that reasons: how hard, where the model takes it. */
       reasoning_effort?: "none" | "low" | "medium" | "high";
+      /** OpenAI's Responses request, the only one GPT-5.6 Luna and Terra take
+       * through the binding (SI-33): the turns, the system prompt, the output
+       * cap and the reasoning effort under the Responses API's own names. */
+      input?: Array<{ role: string; content: string }>;
+      instructions?: string;
+      max_output_tokens?: number;
+      reasoning?: { effort: "none" | "low" | "medium" | "high" };
     },
     /**
      * Route the call through an AI Gateway. Documented at
@@ -160,7 +170,20 @@ export interface AiBinding {
           /** Of `prompt_tokens`, how many a prefix cache served, on the models
            * that report it (the OpenAI chat-completion shape). */
           prompt_tokens_details?: { cached_tokens?: number };
+          /** The same counts under the Responses API's names (SI-33). */
+          input_tokens?: number;
+          output_tokens?: number;
+          input_tokens_details?: { cached_tokens?: number };
         };
+        /**
+         * The Responses API shape (SI-33): `output` items, the text in parts of
+         * type `output_text`, and `status: "incomplete"` with a reason when the
+         * output cap cut it off. Typed `unknown` where the provider checks.
+         */
+        output?: unknown;
+        output_text?: unknown;
+        status?: unknown;
+        incomplete_details?: { reason?: unknown } | null;
         /**
          * The OpenAI chat-completion shape, which current Workers AI models
          * return as well as, or instead of, `response`. Typed `unknown` where

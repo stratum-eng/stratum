@@ -425,7 +425,6 @@ export const MODEL_PRICES: Record<string, Price> = {
   // OpenAI's GPT-5.6 family through AI Gateway's Unified Billing, at the
   // short-context rates on Cloudflare's model pages (Dec 6); Sol at its
   // standard rate, its 50% promotion having ended Sept 18.
-  "openai/gpt-5.6-luna": { input: 0.2, output: 1.2 },
   "openai/gpt-5.6-terra": { input: 2, output: 12 },
   "openai/gpt-5.6-sol": { input: 5, output: 30 },
 };

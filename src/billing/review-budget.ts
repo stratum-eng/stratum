@@ -106,6 +106,10 @@ export const DEFAULT_MODEL_PRICES: Readonly<Record<string, ModelPrice>> = Object
     outputPerMTok: 4.0,
     cachedInputPerMTok: 0.19,
   },
+  // A third-party model through AI Gateway's Unified Billing (SI-33), at the
+  // rates on Cloudflare's model page (Dec 6, 2026): the review eval's pick
+  // for the reviewer, so the caps count it at its own price, not the fallback.
+  "openai/gpt-5.6-luna": { inputPerMTok: 0.2, outputPerMTok: 1.2 },
 });
 
 /**
