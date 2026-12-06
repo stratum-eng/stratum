@@ -7,6 +7,539 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-06
+
+### Fixed
+- **The change page opens quickly again.** It recomputed the change's diff, two
+  repository clones and a history search, on every view, which took 5 to 8 seconds.
+  The diff is now saved when the change is evaluated, keyed by the workspace's
+  commit, so a view that finds it saved only reads the two repositories' branch
+  tips. A saved diff expires after a week and is then computed on the next view
+  and saved again; one over 5 MiB is never saved, so it is computed on every view. When the project has moved on since,
+  the saved diff is shown at once, marked as possibly out of date, and brought up
+  to date in the background; the page says so too when it cannot read the
+  project's branch to check.
+- **Opening a change while it is being evaluated no longer fails with Cloudflare error 1102, and
+  its evaluation is no longer killed by it.** The page built the change's diff from two in-memory
+  clones while the evaluation was building the same diff; two builds at once exceeded the Worker's
+  memory, which also left the evaluation `evaluating` until it was sent again into the same
+  collision. A change being evaluated now shows its last saved diff, or says the diff is coming;
+  diff builds in one Worker run one at a time; and the evaluation queue runs one evaluation at a
+  time. A build that would wait more than 90 seconds for another fails instead of starting
+  alongside it: the page then shows no diff for that view, a queued evaluation is retried, and
+  `POST /api/changes/{id}/evaluate` (inline) or a check re-run answers `503 DIFF_BUILD_BUSY`
+  with `Retry-After`. A build whose request was cancelled midway, and so never finishes, stops
+  holding up the others within 30 seconds.
+- **Button labels sit in the middle of the button.** A link styled as a button
+  (the dashboard's New project button, All deployments, Manage webhooks) put
+  its label at the top of the box with empty space under it, most visibly at
+  the 44px phone height. Every button and button link now has one height per
+  size with its label centred, and the per-form heights that had drifted from
+  it are gone.
+- **Text fields have their inner padding back.** Input and select text sat
+  against the left border, under the select's chevron, because the CSS reset
+  ran after the shared control rules and zeroed their padding.
+- **The docs menu button on phones matches the app.** On docs.usestratum.dev the sidebar's menu
+  button was a white disc with a shadow, which stood out against the dark header. It is now a
+  plain 44px icon button, like the app's own phone menu button, in both themes.
+- **A promoted change now becomes `merged` when its pull request merges on GitHub.** The webhook
+  looked a change up by the project's id in a field that holds the project's name for every change
+  opened through the API or MCP, so their merges, closes, draft changes and requested changes from
+  GitHub were all dropped, and those changes stayed `promoted` with an open pull request. The
+  lookup now uses the project's id, and Stratum also asks GitHub about promoted changes after each
+  sync and when one is viewed, so changes already stuck are brought up to date by the next sync.
+  A merged change takes GitHub's merge time.
+- **Production can no longer be left on an older commit when two merges land close together.**
+  The main-branch pipeline now runs one run at a time in push order and never cancels a deploy
+  in progress, and each deploy first checks that its commit is still `main`'s head. A run that
+  has been overtaken skips its deploy, says so in its summary, and leaves it to the newer run
+  queued behind it. Re-running an old run no longer redeploys its older commit over a newer one.
+- **The `llm` gate no longer fails a policy for naming a secret.** It was asked to look for
+  leaked credentials and read a `secretRef` (the name of a project secret, as the docs say to
+  write it) as a leak, which failed any policy wiring up a `webhook` or `checks` entry and, under
+  `requireAll: true`, blocked the change. The reviewer is now told that a secret's name is a
+  reference, not a value, and is asked about credentials written into the diff as values (a
+  password, token or key, including one in a connection string). The secret scan still runs on
+  every change and always blocks key material. (Stratum issue #7)
+- **Evaluations no longer run out of memory cloning the repository.** A change's
+  diff is now built from Artifacts' native reads (only the commits, directories
+  and files that differ) instead of two clones, which pushed larger repositories
+  past the Worker's 128 MB limit and left evaluations stuck. The clone path stays
+  as a fallback when a native read fails, and the diff is the same either way.
+- **Evaluations read the project's policy files without cloning.** The policy and
+  CI files are read through Artifacts' native reads, all at one commit, instead
+  of two clones per evaluation; a check rerun builds its diff natively too. The
+  clone path stays as a fallback.
+- **A button on a page that fails now shows why, on a page, instead of raw JSON.** Promote,
+  Merge, Reject and the other change-page buttons post to API addresses, and any refusal there
+  used to land on a bare `{"error": ...}` body. It now shows the error page with the reason and a
+  Go back button to where you pressed it. Scripts and API clients still get JSON.
+- **Unknown addresses opened from a link show the not-found page.** Link openers that send
+  `Accept: */*` got `{"error":"Not found"}`; they now get the page. API, MCP and git addresses
+  keep JSON.
+- Artifacts repository handles and token results are released after minting a
+  token, ending the "RPC result/stub was not disposed" warnings in evaluation logs.
+- **Issues, comments and Markdown files read as formatted text.** Issue bodies and comments
+  were shown as raw Markdown in a monospaced block; they now render through the same sanitized
+  renderer as READMEs and change descriptions, and a `.md` file opens rendered, with its source
+  one click away.
+- **README links work.** Relative links (`ROADMAP.md`, `docs/…`, `../x.md`, `#section`) resolved
+  against the page they were shown on and mostly 404ed; they now open the file on the branch
+  being browsed, a directory opens its README, and section links land on the heading.
+- **GitHub alerts and task lists render.** `> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`
+  and `[!CAUTION]` show as callouts instead of printing the marker, and `- [x]` items keep their
+  checked state.
+- **One change diff is built at a time per Worker.** When the server falls back to cloning both
+  repositories to build a change's diff, two such builds at once (a change page beside that
+  change's evaluation) could exhaust the Worker's memory and fail with Error 1102. Diff builds in
+  one Worker now wait for each other instead.
+- **A link or form in the web app no longer ends on raw JSON or a bare error block.** The
+  sign-in page shows the "Single sign-on (SSO)" button only when the server has SSO set up.
+  Opening `/auth/sessions` in a browser goes to Settings › Security, which now lists your
+  signed-in sessions; API clients still get JSON. Every refusal of the new-project form —
+  including the ones the API used to answer in JSON, and a failure on our side — comes back as
+  the form with the reason. A failed branches page, an unresolvable `?ref=`, and any other page
+  navigation whose route answers with a JSON error (such as `/auth/sso` or `/auth/github` on a
+  server where they are not set up) now show the branded error page with the same status.
+  `/api/` paths and clients that do not send `Accept: text/html` keep their JSON responses.
+- **The change page names people and agents, renders Markdown, and fits a phone.**
+  Reviewers and comment authors appear as `@handle`, and agents by their name with
+  an "agent" tag, instead of internal ids. The change description, review comments
+  and comments render as Markdown through the same sanitized renderer as the README,
+  rather than as raw text. Evaluators read "Secret scan", "Diff", "Tests" and "LLM
+  review" rather than their ids. The page no longer scrolls sideways on a 390px
+  phone, and a change that came from a pull request on GitHub now says it was
+  imported from that pull request, not promoted to it.
+- **Every page has one heading a screen reader can name it by.** The Code, Changes,
+  Issues, Activity, Tags and Settings pages had no `<h1>`; the project name is now the
+  page heading there, and a README's own `# Title` no longer becomes a second one.
+- **Every form field has a label.** The issue search, the change comment box, the
+  sync frequency menu and the delete-confirmation fields on project and account
+  settings were named only by placeholder text, which screen readers do not read as
+  a label.
+- **Checkboxes and radio buttons are easier to hit.** They are 20px with room around
+  them, a 24px target (WCAG 2.2 target size), on every page including sign-in and
+  sign-up.
+- **Sign-up's helper text is readable.** The username rules, the field notes and the
+  "or" divider were drawn in a color that failed text contrast; they now meet 4.5:1.
+- **Tables fit a phone.** At 640px and narrower, tables with more than two columns
+  (evaluator evidence, checks, tags, commits, sync history, tokens, connected apps,
+  agents, passkeys, invite codes, branches)
+  turn into stacked rows: the name first, the details under it, nothing cut off or
+  hidden off-screen. Evaluator reasons read as prose under the evaluator, on every
+  width.
+- **The Changes and Issues filters no longer push the page sideways at 320px.**
+- **The pages that looked like a different product now match the rest of Stratum.**
+  The pages a magic link lands on (completing a sign-in, approving an account an
+  agent asked for, and "reconnect your editor") use the sign-in page's dark,
+  centered card instead of a bare white page. GitHub App setup is three numbered
+  steps with a link to the docs, and lists installations so they fit a phone.
+  Project settings names the mirror's state ("Retrying", "Up to date") and the
+  webhook event in words, dates everything the same way, and lays the mirror and
+  resync forms out field by field. The settings section links fold into a "More"
+  menu on a phone instead of running off the edge, and the workspaces empty state
+  shows its whole command.
+- **One voice and one date format across the app.** Buttons, headings, labels, badges and the
+  navigation are in sentence case ("New project", "Sign in", "Check for updates"), field labels on
+  the sync page are no longer shouted in capitals, and stored values such as a sync run's status
+  or an issue's state are shown in words. Dates on the dashboard, the sync page and issues now
+  read "4h ago" under a week and "Dec 5, 2026" after, with the exact UTC time on hover, instead
+  of the server's locale format with seconds.
+- **Cancel sits beside the button it backs out of.** On the new issue and new project pages,
+  Cancel moved from the page header (on a phone, above the tabs and a screen away from the form)
+  into the form's own action row, next to "Open issue" or "Create project".
+- The sync page says "Not synced yet" rather than "N/A" for a project with no synced commit.
+- The evaluation comment's footer linked `stratum.dev`; it now links `usestratum.dev`.
+- **Pushing to a workspace from a shallow clone works.** A push from a `git clone --depth N`
+  checkout was refused with HTTP 400 ("malformed receive-pack command") because the shallow
+  line git sends before its ref updates was read as a malformed command. It is now accepted
+  and forwarded unchanged.
+- **AI review no longer passes a change it only partly read.** The `llm` gate kept the first
+  `maxDiffChars` of the diff, sorted by path, and judged the change on that: a 484,150-character
+  change passed after the model had read 48,000 characters of it. A diff larger than the window is
+  now reviewed in several calls, never truncated. Lockfiles, generated files and vendored code are
+  left out and listed; the rest is read most important first (`.stratum/`, `.github/`, migrations
+  and security-sensitive code, then `src/`, other code, tests, config, docs); a file larger than
+  the window is split at hunk boundaries. Every part must pass, and the verdict says which files
+  were reviewed and which were left out. A part that returns no verdict, or a review whose
+  deadline passes before a part can start, fails the gate and names the files no part read; no
+  provider call starts after the review's deadline. (Stratum issue #34)
+- **File names with a line break are quoted in the change diff.** Stratum's change diff wrote
+  file names as they are, so a name containing a line break split its header across lines, and the
+  rest of the name could read as a header for a different file. The review would then file that
+  file's content under the wrong name. Names with a control character, a double quote or a
+  backslash are now quoted the way git quotes them, every diff reader in Stratum reads that form,
+  and `git apply` still rebuilds the change from it.
+
+- **The hosted AI review now gets its output budget and JSON schema.** The review budget wrapper
+  on the hosted instance dropped the call's options, so Workers AI answered on its 256-token
+  default without the verdict schema, the `maxOutputTokens` or the `reasoningEffort` a policy set.
+  It now passes them through, and parts of one review that run at once each count the others'
+  admitted estimates against the spend caps, so they cannot together go past a cap that only one
+  fits under.
+- **Usage now shows spend recorded against your organizations.** Work in an
+  organization's namespace is recorded against the organization, so `/settings/usage`,
+  `GET /api/users/me/usage` and `stratum_get_usage` showed zero to someone who works
+  only in org projects. They now list each organization's totals for the period
+  under `organizations`.
+- **Hosted AI review gets its full instructions again.** Since the dollar caps on
+  platform-paid review landed, the budget wrapper dropped the evaluator's call
+  options, so Workers AI reviews ran without the verdict JSON schema, the named
+  checks schema, the evaluator's output budget and the reasoning effort. They now
+  reach the model. Calls made in parallel for one review also count each other
+  against the caps, so they cannot together pass a cap only one of them fits
+  under. (SI-38)
+- **Merges and conflict resolutions no longer clone the repository to read its policy.** Both
+  now read `.stratum/policy.yaml`, the CI config and `stratum.config.json` through Artifacts'
+  native reads, all at one commit, as evaluations and check reruns already did, and clone only
+  when the native read fails.
+- **Creating a workspace, forking one for a gated push, and restoring a repository from a backup
+  now release the Artifacts handles they use**, so these paths no longer leave "RPC stub was not
+  disposed" warnings in the Worker's logs. A test now fails if new code fetches an Artifacts repo
+  without releasing it.
+- The verdict posted when a change is promoted is the one from the evaluation that stands, not
+  whichever overlapping evaluation's results sort last.
+- An AI review whose diff was cut at its window no longer resolves inline review threads for
+  findings in the part it did not read.
+- **A promotion that briefly can't be checked now says "try again", not "a person
+  has to promote it".** Before an agent or API connection promotes a change,
+  Stratum compares its `.github/` with the project's and with GitHub's. When one
+  of those reads failed for a moment, the agent was told a person must promote
+  the change, though promoting again a minute later worked. Stratum now retries
+  those reads within the request, and if they still fail answers `503
+  PROMOTION_CHECK_UNAVAILABLE` with a `Retry-After`. A GitHub rate limit is
+  answered at once with GitHub's own wait. Real refusals are unchanged.
+- **Approving a change no longer takes Promote away.** An approved change whose gates passed can
+  be promoted to GitHub like an accepted one; before, approving it moved it to a state the
+  promote step refused.
+- **Approving a change no longer moves its row in the Changes list.** Rows on the Open tab are
+  ordered within each group by when the change was opened, not by its latest activity.
+- **Listing a project's changes works again, over MCP, the CLI and the API.** `stratum_list_changes`
+  and `stratum change list` failed for every namespaced project with
+  `Project '@ns/slug/changes' not found`: they sent the project as one encoded path segment, and the
+  project route answered the request, reading the slug as `changes`. Changes are now listed and
+  opened at `/api/projects/{namespace}/{slug}/changes`, like every other project route, and the
+  MCP tools and the CLI use it. The older one-segment `/api/projects/{name}/changes` keeps working.
+- **A change no longer counts as editing merge-protection config because its content shows a
+  policy file's diff.** The check matched `diff --git a/.stratum/policy.yaml b/.stratum/policy.yaml`
+  anywhere in the diff, so a test fixture or a doc containing that line flagged the change: it then
+  needed a human approval, could not be force-merged, and could not be promoted by an agent. The
+  check now reads only the diff's real file headers, by the position rule the secret scanner has
+  used since #296, and also sees a protected file that is deleted. The `diff` evaluator reads files
+  and changed lines the same way, so file content shaped like a `+++ b/…` header is no longer taken
+  for a file the change adds (and matched against `forbiddenPatterns`), and lines of content that
+  begin `++` or `--` are now counted toward `maxLines`.
+- **An import log line with an unreadable time no longer breaks the import card.** The line shows
+  without a time instead.
+
+### Changed
+- **The Changes list now leads with what each change is waiting on.** It opens on the changes
+  still in flight, grouped as Waiting on you (or a maintainer), Waiting on the author, Checking
+  and In review on GitHub, each with a line saying what happens next. Merged, Closed and All
+  tabs show their counts, and an author menu and a text filter narrow any of them. Every row
+  shows a plain status ("Ready to promote", "Needs changes", "Draft PR"), the title with the
+  workspace beside it, the author (with an agent tag), how many gates passed, the pull request
+  and the last activity, plus one line when something needs attention ("1 of 3 gates failed:
+  LLM review", "Changes requested by @x", "Evaluation didn't finish"). On a phone every row
+  shows all of that without scrolling sideways. A promoted change whose pull request was merged
+  or closed on GitHub now sits on the Merged or Closed tab.
+- **Every form control now matches the dark UI, and the primary button looks like one.** The
+  app adopts a design system (`docs/design/DESIGN.md`, with its tokens in
+  `docs/design/tokens.css`): native controls render dark (the branch picker was a white box on
+  iOS), every input, select and secondary button has an edge you can see (3:1 or better), the
+  primary button is a solid blue with dark text instead of navy that read as disabled, and every
+  focusable element shows one focus ring. Badges are in sentence case.
+- **Sentence case and one date format on the rest of the app.** Activity, webhooks, tags, branches,
+  the repository page, import progress, diffs, single sign-on and the website header now use
+  sentence case and show stored values in words. Their dates read "4h ago" under a week and
+  "Dec 5, 2026" after, with the exact UTC time on hover, like the rest of the app.
+- **Import logs keep their clock times.** Log lines show the UTC time of day ("13:42:05") so lines
+  seconds apart stay distinct, and the error count reads "1 error" rather than "1 errors".
+- **The repository page's recent commits fit a phone.** The author column folds away under 640px
+  so the written date has room.
+- **Branch picker is a menu.** The branch `<select>` and its separate "Switch" button are
+  replaced by a menu of branches; past ten it links to the branches page.
+- **Project tabs fit a phone.** Below 640px the first four tabs show and the rest sit under
+  "More"; the tab you are on is always visible, and every tab is 44px tall. The phone menu
+  button is now a 44px icon. Issue dates use the shared format ("4h ago", "Dec 5, 2026").
+- **The change page uses the same status words and dates as the Changes list.**
+  Its status badge reads "Needs changes", "Ready to promote", "Draft PR" and so on
+  instead of the stored value, and follows the pull request once a promoted change
+  is merged or closed on GitHub. Check runs read "Errored" rather than `errored`.
+  Every date on the page is relative under a week ("3h ago") and written out after
+  that ("Dec 5, 2026"), with the UTC time on hover. Evaluators read "Diff check" and "CI checks" there too, and their names come from
+  one label map in `src/ui/format.ts`.
+- **Activity says who did what (SI-16).** Each row names the person (@handle), the agent (with an
+  "agent" tag) or System, then what happened with the change linked by its title and issues
+  linked by number. A run of identical system events, like ten syncs in a row, folds into one row
+  with a count, and every description starts on the same edge.
+- **Issues use the shared status colours.** The state badge only appears in the All view, where
+  it tells rows apart; a linked change shows its title instead of its id, on the list and on the
+  issue page.
+- **The repository page's sync card is one line.** "Forked from acme/api · Up to date · synced 4h
+  ago at abcdef1 · auto-sync on" sits under the header, with any sync error beneath it. The badge says "Up to date" only after
+  an upstream check found nothing new, and a failed sync keeps "Updates available" beside it.
+- **A first visit says what Stratum is.** Signed out, the app's home page is no longer an empty
+  "Dashboard" asking you to sign in: it says in a line what Stratum is, offers "Sign in", and,
+  on an instance that hosts the public `@stratum/stratum` project, links to it so you can look
+  around before making an account. A signed-in account with no projects is told to import a
+  repository from GitHub or start a blank one, with one "Create a project" button.
+- **The error page's main action fits who is looking.** Signed out, a 404 offers "Sign in" first
+  and "Go to home page" second; signed in, it offers your dashboard and no sign-in. The page's
+  code, title and spacing now use the design system's sizes.
+- **The sign-in page matches the rest of the app.** It uses the same card as the pages a magic
+  link lands on: the "Sign in" button is the app's primary blue, GitHub, Google and SSO are
+  secondary buttons, and the "or" between them is drawn as a rule across the card again instead
+  of sitting at its left edge. Buttons on it are 44px tall on a phone.
+- **The footer lines up with the page.** Its rule and text now start on the content's left edge
+  and end on its right, at every width.
+- **Deployments read like the rest of Stratum (SI-26).** Dates use the shared
+  format ("5h ago", then "Dec 5, 2026") with the exact UTC time on hover, in
+  place of raw ISO timestamps. Statuses and targets are words ("Pending
+  approval", "Cloudflare Workers") in the shared status colours. The list is
+  one row per deployment that stacks on a phone instead of a seven-column
+  table that ran off it, and names the change each deployment shipped. The
+  detail page is titled "Deploy of worker to Cloudflare Workers", headed
+  "worker deploy" with its status, leads with a failure's reason, links the
+  change by its title, and names who started and approved it instead of
+  "system" or an id.
+- **The AI review reports findings with a file, line and severity, and fails a change on them.**
+  Each finding names where the problem is, how serious it is (`blocker`, `major`, `minor`
+  or `nit`) and how sure the reviewer is. A change fails the review when a `blocker` or
+  `major` finding has confidence 0.7 or more, or its score is below the policy's
+  `threshold`; the model's own pass/fail is no longer trusted on its own. Findings appear
+  on the change page and in the pull request comment, most severe first. The reviewer now
+  also reads the change's title and description, marked as the author's text, and is asked
+  for up to 3,000 output tokens: Workers AI had been stopping it at 256, which cut off
+  thorough answers and failed them.
+- **`reasoningEffort` reaches Anthropic too.** An `llm` evaluator on your own Anthropic key now
+  sends it as Anthropic's effort setting; `none` is sent as `low`, since current Claude models
+  cannot turn their thinking off.
+- **The AI review reads the diff with line numbers.** Each added or unchanged line is sent to
+  the `llm` evaluator with its line number in the new file, so a finding names the line the
+  model read instead of one it counted from the hunk header. A part of a large diff that the
+  numbers would push past its window is sent without them.
+- **Repository context for the AI review is now off unless a policy turns it on.** Set
+  `llm.contextChars` (24,000 is a good value) to have each review call read the changed files, the
+  definitions they use and your `AGENTS.md` rules. On Stratum's own review evals the context did not
+  yet find more problems, and it adds about half again the tokens each review reads.
+- **Re-evaluating a change reviews only its new commits.** Each finished AI review now records
+  the commit it read the change up to. A follow-up push is reviewed as the diff since then, and
+  the findings the last review left open are re-checked against it: a fixed finding is dropped
+  (and its inline comment resolved), an unfixed one is listed again, and one that failed the last
+  review keeps the change failing. The reviewer's reason says how far the change has been
+  reviewed, on the change page, in the API and in the pull request summary. When a review does
+  not finish after an earlier one did, it says which commits have not been reviewed. A rebase, a merge from the default
+  branch or a re-run on the same commit is still reviewed in full. Follow-up reviews are
+  smaller, so they cost less against the AI review budgets.
+- **AI review reuses its prompt cache.** Review calls carry one Workers AI
+  session-affinity id per project, so the system prompt and policy that start every
+  review of a project can come from the prompt cache instead of being processed again.
+  Review budgets price that cached input at the model's cached rate where Cloudflare
+  publishes one (`cachedInput` in `REVIEW_MODEL_PRICES`). (SI-38)
+- **The docs open in the dark theme.** A first visit to docs.usestratum.dev now starts dark, like
+  the app, instead of following the system setting, so moving between the two no longer flashes
+  from dark to light. The theme picker still works, and a choice of Light or Auto is kept on
+  later visits.
+- **The sign-up page matches the sign-in page.** Creating an account, and choosing a username after
+  signing up with GitHub or Google, now use the same card, fields and buttons as signing in. The
+  "or" rule between the email form and the providers draws again, and the single sign-on button
+  only appears on an instance that has single sign-on set up, as on the sign-in page.
+- **Phones get 16px side margins.** Pages and the footer use a 16px margin at 640px wide and below,
+  as the design system specifies, instead of 24px.
+- **MCP errors point at a stale tool list.** An MCP client keeps the tool list it
+  got when it connected, so a session that connected before a deploy misses new
+  tools and arguments. "Invalid arguments" and "Unknown tool" errors now say that
+  the list may be out of date and to reconnect the Stratum MCP server before
+  deciding something can't be done.
+- **Change page actions run in place.** Promote, Push to the pull request, Mark ready for review,
+  Run evaluations again, Merge, Reject, the review verdicts and Re-run on a check no longer leave
+  the change page: the button shows progress, then the status, actions and reviews update where
+  they are, with the result (and the pull request link after a promote) at the top of the card.
+  A refusal shows its reason beside the buttons instead of on a separate page. With JavaScript
+  off, the buttons post exactly as before.
+- **Promote is the next step on a GitHub-linked project.** On the change page of a project whose
+  main lives on GitHub, Promote is the one primary action of an accepted change; Approve and Merge
+  are secondary, and a line says that Approve records a review here and does not open or approve
+  the pull request. The change's author is told their approval doesn't count toward required
+  approvals. The Changes list's "Waiting on you" hint now says agents can promote too, except a
+  change to GitHub workflows or merge protection config.
+- **A promoted change can be re-evaluated, so follow-up commits pass the gates before they reach
+  its pull request.** Push the fix to the change's workspace, evaluate it again, and promote it
+  again once it is accepted: the new revision goes to the same pull request. Before, a promoted
+  change refused re-evaluation, and a fix could reach GitHub only by being pushed to the pull
+  request's branch directly, past the gates. A verdict on commits the pull request does not carry
+  yet updates its evaluation comment but sets no commit status on the pull request's head. An
+  inline evaluation still does not overwrite a promotion that lands while it runs, including a
+  re-promotion of the same revision, which changes now count in a new `promotionCount` field.
+  Of two overlapping evaluations of one change, the one that started later now decides: an inline
+  one is refused with `409 EVALUATION_SUPERSEDED`, and not posted to the pull request, once a
+  later inline one has recorded its verdict or a queued run or sweep re-dispatch has started.
+  The pull request's evaluation comment and commit status end on the verdict that stands, even
+  when the two report at once, for queued evaluations as for inline ones. Approvals given for a
+  revision or base that an overlapping evaluation pinned are dismissed when a verdict re-pins it. A superseded evaluation no longer dispatches checks that would end
+  the checks of the evaluation that replaced it. The change page offers "Push to the pull request" only for a change
+  with an evaluated revision on record.
+- **One separator in page titles.** Browser tab titles read "Issues · demo-app · Stratum" on
+  every page, where most used an em dash and a few used a middle dot.
+
+### Added
+- **Common addresses go where you meant.** `/dashboard`, `/home` and `/projects` go to your
+  dashboard, `/login` and `/signin` to sign-in, and `/signup` and `/register` to sign-up.
+- **`llm` evaluators take `maxOutputTokens` and `reasoningEffort`.** A model that reasons
+  before it answers spends its thinking from the output budget, so the default of 3,000
+  tokens could leave it nothing for the verdict. `maxOutputTokens` raises it (500 to 32,000),
+  and `reasoningEffort` (`none`, `low`, `medium`, `high`) sets how hard the model thinks on
+  Workers AI and OpenAI-compatible providers. Both are reserved against the AI review
+  allowance like the rest of the call.
+- **`maxReviewChars` and `ignore` on the `llm` evaluator.** `maxReviewChars` is the cost ceiling:
+  the total diff characters one review may read across its calls (default eight windows, at most
+  twelve windows or 1,000,000). A change the ceiling stops short of is never passed: the verdict
+  fails, says it is a partial review, and names the files nobody reviewed. `ignore` adds globs for
+  files the review leaves out, on top of the built-in lockfile, generated and vendored list; it
+  never applies to `.stratum/` or `.github/`. A change made only of such files gets no model call
+  and the reason says so; it passes unless something else blocks it, such as a named check in
+  `error` mode (which has nothing to be answered from) or an earlier blocking finding a follow-up
+  could not see fixed.
+- **The AI review reads the code around a change, not just the diff.** Each review call now also
+  carries, from the change's own commit, the rule sections of the repository's `AGENTS.md` (or
+  `CLAUDE.md`), each changed code or config file whole or the declarations around each change, and
+  the definitions of what the change imports from elsewhere in the repository, every line numbered.
+  Bugs that only show with the surrounding code (a race with a function the diff does not touch, a
+  caller's assumption, a written project rule) can now be found. A call carries about as much
+  context as diff, up to the new `llm.contextChars` policy setting (default 24,000 characters;
+  `0` turns it off). If the files cannot be read, the review goes on with the diff alone.
+- **The AI review's findings appear inline on the pull request.** When a change has a pull
+  request on GitHub, Stratum posts the review's findings as one pull request review, with each
+  finding as a comment on the line it is about, so it can be replied to and resolved. The review
+  comments and never requests changes; `stratum/evaluation` stays the gate. A finding is posted
+  once across re-evaluations, threads whose finding a complete review no longer reports are
+  resolved, and a finding on a line outside the pull request's diff is listed in the review's
+  text. Finding text is posted as plain text, never as a committable suggestion.
+- **Teach Stratum Review your project's rules.** The `llm` evaluator now follows
+  guidance from `.stratum/review.md` and from a new `review:` block in
+  `.stratum/policy.yaml`, with `instructions` for every review and
+  `pathInstructions` that apply only when a change touches matching files. The
+  guidance is read from the base branch, capped at 8,000 characters per review,
+  and fenced as repository configuration: it can steer what the reviewer looks
+  for but cannot change the verdict format, the threshold or the secret scan.
+  Anything cut or unusable is named in the review's findings.
+- **A per-review AI budget for a project.** `review.budgetUsd` in
+  `.stratum/policy.yaml` caps what one AI review of a change may spend, in
+  dollars. Before each call to the model, the review's spend so far plus the
+  most that call could cost must fit; a call that would not fit is not made,
+  and the review fails closed asking for a person, with a reason that names the
+  budget. It applies on top of the instance's daily and monthly budgets, to AI
+  review the instance pays for. (SI-38)
+- **Dollar budgets for AI review the instance pays for.** Platform-paid `llm` gate
+  calls are priced at Workers AI's list price for the model and capped at $300 a
+  month across the instance and $2 a day per project (`REVIEW_BUDGET_MONTHLY_USD`,
+  `REVIEW_BUDGET_PROJECT_DAILY_USD`; `off` switches one off). A review that would
+  cross a budget is not run and fails its gate with a reason asking for a person,
+  so it never passes silently. Review on a project's own provider key is never
+  counted. Crossing 50% (`REVIEW_BUDGET_ALERT_PERCENT`) and 100% of the monthly
+  budget raises an operational alert; `REVIEW_BUDGET_EXEMPT_NAMESPACES` exempts the
+  operator's own namespaces from the daily cap.
+- **What each AI review cost.** The change page shows the tokens and dollars each
+  AI review spent, under its verdict, and the change's total for AI review under
+  Resource usage. The figure is what the review budgets were charged, cached input
+  at its cheaper rate, and the API returns it per evaluation run as `llmTokens` and
+  `usdMicros`. A review on a project's own provider key shows tokens only.
+  `npm run eval:review` now prices every model the budgets price and reports the
+  median dollars per review alongside the mean. (SI-38)
+- **A weekly report of what AI review costs per review.** Every Monday the
+  instance posts last week's figures for platform-paid AI review as a comment on
+  a standing "Weekly AI review cost" issue in `OPS_ALERT_PROJECT`, and mails
+  them to `OPS_ALERT_EMAIL`: the median per review against the $0.06 target, the
+  mean, the 90th percentile and the total, overall and per model. Reviews that
+  needed no model call are counted separately. Each evaluation run now records
+  the model its AI review called, returned by the API as `llmModel`. (SI-38)
+- **Imports are checked against the repository size limits before they start.**
+  Stratum asks the provider's API how big the repository is and, on GitHub, how
+  big each file on the branch is, and compares that with what Cloudflare
+  Artifacts holds: 1 GB per repository and 32 MiB per file. A repository over a
+  limit is refused before anything is created, with what is too big and what to
+  do (the API answers `422` with `code: "IMPORT_TOO_LARGE"`); one that might not
+  fit shows why, and the new-project form offers **Import anyway**. Successful
+  import responses carry the result as `sizeCheck`. When the provider can't be
+  asked, the import goes ahead as before.
+- **You're told when a change is waiting on you to promote it.** A change that
+  edits GitHub workflows or the merge-protection config can only be promoted by
+  a person signed in, so an agent's attempt is refused. Stratum now emails the
+  person the agent or API connection acts for, with a link to the change, the
+  first time that happens for a revision, and once more if it is still waiting
+  a day later. The change page says who was emailed and when, and the Changes
+  list marks the change as needing a person. The gate itself is unchanged.
+- **Review prices are configuration.** `REVIEW_MODEL_PRICES` sets what the AI review
+  budgets charge per model, as JSON in dollars per million tokens, over a built-in
+  table of Workers AI list prices; `*` prices any model not listed. A price change or
+  a new model no longer needs a release.
+- **AI review through your AI Gateway.** With `REVIEW_AI_GATEWAY_ID`, platform-paid
+  review calls go through that gateway, tagged with the project, so Cloudflare logs
+  and prices them and a gateway spend policy can cap them.
+- **Daily reconciliation of review spend.** With the gateway, `CLOUDFLARE_ACCOUNT_ID`
+  and a `REVIEW_RECONCILE_API_TOKEN` (Account Analytics Read), a 06:00 UTC job compares
+  yesterday's recorded review spend with the gateway's cost and raises an operational
+  alert past `REVIEW_RECONCILE_DRIFT_PERCENT` (default 10%).
+- **Named review checks.** A `review.checks` list in `.stratum/policy.yaml` asks
+  Stratum Review up to five pass/fail questions on every change, each with a
+  reason, answered in the same model call as the review. A failing check in
+  `error` mode fails the AI review; one in `warning` mode is reported only. On a
+  pull request each check gets a row in Stratum's evaluation comment and a
+  `stratum/review/<name>` commit status. A check the reviewer did not answer is
+  reported as failed.
+- **Turn the AI review's inline pull request comments off per project.** Set
+  `inlineComments: false` in the `review:` block of `.stratum/policy.yaml` (or
+  `stratum.config.json`) and Stratum stops posting the review's findings as inline comments on
+  the GitHub pull request; the verdict comment and the `stratum/evaluation` status are posted as
+  before. The setting is read from the base branch and stored with each evaluation, so a pull
+  request opened on promotion follows the policy its verdict was reached under. Adds migration
+  `093_eval_run_inline_review.sql`.
+- **Issue labels and comments over MCP.** `stratum_update_issue` takes
+  `labels` (the whole set; `[]` clears it) or `add_labels` and `remove_labels`
+  (change only the labels named), and `stratum_list_issues` filters by one
+  `label`. Three new tools: `stratum_get_issue` reads one issue with its labels,
+  `stratum_comment_issue` adds a comment (agent tokens may comment), and
+  `stratum_list_issue_comments` lists the thread. The REST API already had all
+  of this; MCP clients could not reach it. Changing labels still needs write
+  access and a user credential, as editing an issue always has.
+- **Add and remove issue labels without replacing the set.** `PATCH
+  /api/projects/{namespace}/{slug}/issues/{number}` takes `addLabels` and
+  `removeLabels`, applied in one atomic write, so two clients editing different
+  labels on one issue no longer overwrite each other. The `stratum_update_issue`
+  MCP tool's `add_labels` and `remove_labels` now use them instead of reading the
+  labels and writing them back, and a padded name such as `" ui "` now removes
+  the stored `ui` label, as it would when setting labels.
+- **Set labels when opening an issue.** `POST /api/projects/{namespace}/{slug}/issues`
+  and the `stratum_create_issue` MCP tool take `labels`, so a labelled issue no
+  longer needs a second call. Labelling still needs a user credential with write
+  access: a reader or an agent token that passes labels is refused and nothing is
+  created, while opening an issue without labels stays open to readers and
+  agents. The created issue's reply now always includes `labels`.
+- **The health check says which commit is live.** `GET /api/health` and
+  `GET /api/health/simple` now return `deployed`: the release, the commit the
+  Worker was built from, and the Worker Version and when it was uploaded.
+  `stratum_whoami` returns the same block as `server`. `wrangler deploy` stamps
+  the commit from `STRATUM_BUILD_COMMIT`, or `GITHUB_SHA` in GitHub Actions; a
+  deployment built without either reports `commit: null`.
+- **`npm run is-live -- <commit> [staging|production]`** answers whether a commit
+  is on each deployment, by asking the deployment rather than the merge's own
+  CI run, whose deploy may have been skipped for a newer one.
+- **MCP clients can tell their tool list is out of date.** The `initialize`
+  handshake reports `serverInfo.version` with the build commit as metadata
+  (`0.6.0+41ee650a2417`), `stratum_whoami`'s description names the commit its
+  tool list came from, while its result reports the server's current commit.
+  A difference means the client's tool list predates the last deploy.
+
+### Security
+- **`.stratum/review.md` is protected configuration.** A change that edits it
+  needs a person's approval and cannot be force-merged, like a change to
+  `.stratum/policy.yaml`.
+
+### Removed
+- **An unused conflict-resolution panel.** No page rendered it; the conflict API it was meant to
+  sit on is unchanged.
+
 ## [0.6.0] - 2026-11-12
 
 ### Changed
@@ -1956,7 +2489,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes, GitHub import/sync, server-rendered web UI, email and GitHub OAuth authentication,
   API tokens, agent identities, and provenance tracking.
 
-[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/stratum-eng/stratum/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/stratum-eng/stratum/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/stratum-eng/stratum/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/stratum-eng/stratum/compare/v0.3.0...v0.4.0
