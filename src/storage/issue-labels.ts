@@ -63,6 +63,96 @@ export async function setIssueLabels(
   }
 }
 
+/** What `editIssueLabels` did: the labels the issue ends up with, and any add that did not fit. */
+export interface LabelEdit {
+  /** The issue's labels after the edit, sorted. */
+  labels: string[];
+  /**
+   * Labels asked for in `add` that are not on the issue afterwards, because the
+   * issue was already at `cap`. Empty unless another writer filled the issue
+   * between the caller's own cap check and this write.
+   */
+  notAdded: string[];
+}
+
+/**
+ * Add and remove labels in one atomic batch, keeping every label not named
+ * (SI-77). Unlike `setIssueLabels`, this never reads the set first and writes it
+ * back, so two writers editing different labels on one issue cannot lose each
+ * other's edit.
+ *
+ * Removes run before adds. Each insert is guarded by the issue's current label
+ * count, inside the same batch, so the issue never holds more than `cap` labels
+ * even when two writers race: an add that does not fit is left out and reported
+ * in `notAdded`. Callers check the cap against the projected set first, so in
+ * the uncontended case that list is empty.
+ *
+ * @returns The resulting labels (sorted) and the adds that did not fit, or an application error
+ */
+export async function editIssueLabels(
+  db: D1Database,
+  logger: Logger,
+  issueId: string,
+  edit: { add: string[]; remove: string[] },
+  cap: number,
+): Promise<Result<LabelEdit, AppError>> {
+  const createdAt = new Date().toISOString();
+  const add = [...new Set(edit.add)];
+  const remove = [...new Set(edit.remove)];
+  // The DELETE binds the issue id plus one parameter per removed label.
+  if (remove.length + 1 > MAX_D1_BINDS) {
+    return err(
+      new AppError("Too many labels in one edit", "VALIDATION_ERROR", 400, {
+        add: add.length,
+        remove: remove.length,
+      }),
+    );
+  }
+
+  try {
+    const statements: D1PreparedStatement[] = [];
+    if (remove.length > 0) {
+      statements.push(
+        db
+          .prepare(
+            `DELETE FROM issue_labels WHERE issue_id = ? AND label IN (${remove.map(() => "?").join(", ")})`,
+          )
+          .bind(issueId, ...remove),
+      );
+    }
+    for (const label of add) {
+      statements.push(
+        db
+          .prepare(
+            "INSERT OR IGNORE INTO issue_labels (issue_id, label, created_at) SELECT ?, ?, ? WHERE (SELECT COUNT(*) FROM issue_labels WHERE issue_id = ?) < ?",
+          )
+          .bind(issueId, label, createdAt, issueId, cap),
+      );
+    }
+    // Read the result inside the same batch, so it is the set this edit produced.
+    statements.push(
+      db
+        .prepare("SELECT label FROM issue_labels WHERE issue_id = ? ORDER BY label ASC")
+        .bind(issueId),
+    );
+    const results = await db.batch<{ label: string }>(statements);
+    const labels = (results[results.length - 1]?.results ?? []).map((row) => row.label);
+    const present = new Set(labels);
+    const notAdded = add.filter((label) => !present.has(label));
+    logger.info("Issue labels edited", {
+      issueId,
+      added: add.length - notAdded.length,
+      removed: remove.length,
+      notAdded: notAdded.length,
+    });
+    return ok({ labels, notAdded });
+  } catch (error) {
+    const appError = toAppError(error, "editIssueLabels", { issueId });
+    logger.error("Failed to edit issue labels", appError, { issueId });
+    return err(appError);
+  }
+}
+
 /** Labels for one issue, sorted for stable display. */
 export async function listIssueLabels(
   db: D1Database,

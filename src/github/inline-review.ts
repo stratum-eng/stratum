@@ -30,6 +30,9 @@
  * verdict's bare strings, coverage notes) are not findings and stay in the
  * verdict comment only.
  *
+ * A project turns this off with `review.inlineComments: false` in its policy
+ * (SI-62); the verdict comment and status are posted either way.
+ *
  * Best-effort like the rest of the GitHub report: every failure logs and
  * returns, and anything this cannot read safely (who we are on GitHub, which
  * threads are ours) stops it before it posts, since posting blind is what
@@ -285,15 +288,21 @@ function sameLogin(a: string | null | undefined, b: string): boolean {
  * Whether the `llm` runs read the whole change and produced a verdict, so a
  * finding they did not report again can be taken as fixed. A run that failed
  * closed, errored, was refused by a budget, or reviewed only part of the change
- * passes no such judgement: it failed without findings, or said it was partial.
+ * passes no such judgement: it failed without findings, said it was partial,
+ * or noted that its diff was truncated.
  */
 export function reviewWasComplete(
-  runs: ReadonlyArray<{ passed: boolean; reason: string }>,
+  runs: ReadonlyArray<{ passed: boolean; reason: string; issues?: string[] }>,
   findingsPerRun: readonly number[],
 ): boolean {
   if (runs.length === 0) return false;
   return runs.every(
-    (run, i) => (run.passed || (findingsPerRun[i] ?? 0) > 0) && !/partial review/i.test(run.reason),
+    (run, i) =>
+      (run.passed || (findingsPerRun[i] ?? 0) > 0) &&
+      !/partial review/i.test(run.reason) &&
+      // A review cut at its window never read the rest of the diff, so a
+      // finding there it did not repeat is unread, not fixed.
+      !(run.issues ?? []).some((issue) => issue.startsWith("Diff truncated for review")),
   );
 }
 
@@ -346,6 +355,12 @@ export async function postInlineReview(
 
   const runs = evaluation.results.filter((r) => r.evaluatorType === REVIEW_EVALUATOR);
   if (runs.length === 0) return { ...outcome, skipped: "no review ran" };
+  // The project turned inline comments off (`review.inlineComments: false`,
+  // SI-62): post nothing and resolve nothing, so a thread a person left open
+  // is not closed by a feature they switched off.
+  if (runs.some((run) => run.inlineReview === false)) {
+    return { ...outcome, skipped: "turned off by policy" };
+  }
   const perRun = runs.map((run) =>
     (run.issues ?? []).map(parseFindingLine).filter((f): f is InlineFinding => f !== null),
   );

@@ -46,6 +46,8 @@ export interface EvaluatorRunReport {
   reason: string;
   /** What the evaluator found, most severe first for the `llm` gate (SI-30). */
   issues?: string[];
+  /** False when the policy turned inline review comments off (SI-62). */
+  inlineReview?: false;
 }
 
 export interface EvaluationReport {
@@ -62,7 +64,13 @@ export function buildEvaluationReport(
   evalResult: { score: number; passed: boolean },
   evalRuns: Array<{
     evaluatorType: string;
-    result: { score: number; passed: boolean; reason: string; issues?: string[] };
+    result: {
+      score: number;
+      passed: boolean;
+      reason: string;
+      issues?: string[];
+      inlineReview?: false;
+    };
   }>,
 ): EvaluationReport {
   return {
@@ -74,6 +82,7 @@ export function buildEvaluationReport(
       passed: result.passed,
       reason: result.reason,
       ...(result.issues && result.issues.length > 0 ? { issues: result.issues } : {}),
+      ...(result.inlineReview === false ? { inlineReview: false as const } : {}),
     })),
   };
 }
@@ -104,6 +113,7 @@ export function latestEvaluationReport(
     passed: boolean;
     reason: string;
     issues?: string[];
+    inlineReview?: false;
     ranAt: string;
     roundId?: string;
   }>,
@@ -122,12 +132,13 @@ export function latestEvaluationReport(
     passed: change.evalPassed,
     results: runs
       .filter((run) => (run.roundId ?? run.ranAt) === latestKey)
-      .map(({ evaluatorType, score, passed, reason, issues }) => ({
+      .map(({ evaluatorType, score, passed, reason, issues, inlineReview }) => ({
         evaluatorType,
         score,
         passed,
         reason,
         ...(issues && issues.length > 0 ? { issues } : {}),
+        ...(inlineReview === false ? { inlineReview: false as const } : {}),
       })),
   };
 }

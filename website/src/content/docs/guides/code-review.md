@@ -218,7 +218,10 @@ refused by a budget, or read only part of the change resolves nothing. A finding
 the pull request's diff does not show is listed in the review's text instead,
 since GitHub only takes comments on those lines. Findings are never posted as
 committable suggestions. Nothing is posted for a verdict on commits the pull
-request does not have yet.
+request does not have yet. To turn the inline review off for a project, set
+`inlineComments: false` in the policy's `review:` block (see
+[Teaching the AI review your project's rules](#teaching-the-ai-review-your-projects-rules));
+the verdict comment and the `stratum/evaluation` status are posted either way.
 To answer review on the pull request, push the fix to the change's workspace and
 evaluate the change again, then promote it again once it is accepted: the new
 revision goes to the same pull request, so it reaches GitHub only after passing
@@ -351,7 +354,17 @@ review:
       instructions: "Migrations must be additive: no DROP or RENAME of a column in use."
     - glob: "src/**/*.ts"
       instructions: "Errors are values: return a Result rather than throwing across modules."
+  # Optional. false stops Stratum posting the findings as an inline review on
+  # the GitHub pull request. On by default.
+  inlineComments: false
 ```
+
+`inlineComments` is not guidance: the reviewer never sees it. It decides only
+whether the findings are posted as inline comments on the pull request. It takes
+effect from the next evaluation, which reads it from the base branch like the
+rest of the policy, and a pull request already reported on keeps the comments
+it has. A value other than `true` or `false` leaves inline comments on, and the
+review's findings say the setting was not understood.
 
 Globs are repository paths: `**` crosses directories, `*` and `?` stay within
 one, and a glob with no `/` (`*.sql`) matches the file name at any depth.

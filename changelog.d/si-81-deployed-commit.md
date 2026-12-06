@@ -11,6 +11,5 @@
 - **MCP clients can tell their tool list is out of date.** The `initialize`
   handshake reports `serverInfo.version` with the build commit as metadata
   (`0.6.0+41ee650a2417`), `stratum_whoami`'s description names the commit its
-  tool list came from, and an unknown or missing argument error suggests
-  reconnecting, since a client keeps the tool list it fetched when it
-  connected.
+  tool list came from, while its result reports the server's current commit.
+  A difference means the client's tool list predates the last deploy.

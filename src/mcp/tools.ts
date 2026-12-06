@@ -37,6 +37,17 @@ import type { StratumClient } from "./client";
 import { InvalidArgumentError, parseProjectRef } from "./client";
 import { type SchemaArgs, type ToolSchema, toJsonSchema, validate } from "./schema";
 
+/**
+ * Appended to argument errors and unknown-tool errors (SI-80). An MCP client
+ * reads the tool list once, when it connects, and this server can't tell it the
+ * list changed (`listChanged: false`: the endpoint is stateless, with no stream
+ * to send the notification on). So a session that connected before a deploy
+ * sends arguments shaped by the old list, or misses a new tool, and reads the
+ * refusal as "Stratum can't do this". The hint names the likelier cause.
+ */
+export const STALE_TOOL_LIST_HINT =
+  "If your tool list doesn't show this tool or argument as the server expects it, the list may be older than the server's last deploy: reconnect the Stratum MCP server (or start a new session) and check the tool list again before deciding it can't be done.";
+
 export interface ToolResult {
   content: Array<{ type: "text"; text: string }>;
   isError?: boolean;
@@ -83,7 +94,7 @@ function tool<const S extends ToolSchema>(
           content: [
             {
               type: "text",
-              text: `Invalid arguments for ${name}:\n  - ${parsed.errors.join("\n  - ")}${staleListHint(parsed.errors)}`,
+              text: `Invalid arguments for ${name}:\n  - ${parsed.errors.join("\n  - ")}\n\n${STALE_TOOL_LIST_HINT}`,
             },
           ],
           isError: true,
@@ -163,24 +174,6 @@ function repoNameFromUrl(url: string): string {
     );
   }
   return name;
-}
-
-/**
- * Appended to an argument error that a stale tool list would also explain
- * (Stratum issue #80): an MCP client keeps the schemas it fetched when it
- * connected, so after a deploy it can send an argument the server dropped or
- * miss one the server now requires, and conclude the feature does not exist.
- */
-export const STALE_TOOL_LIST_HINT =
-  "\nIf your tool list is missing an argument or tool that Stratum's docs describe, it predates the server's last deploy: reconnect the Stratum MCP server (or start a new session) to fetch the current one.";
-
-function staleListHint(errors: string[]): string {
-  return errors.some(
-    (error) =>
-      error.startsWith("unknown argument") || error.startsWith("missing required argument"),
-  )
-    ? STALE_TOOL_LIST_HINT
-    : "";
 }
 
 const WHOAMI_DESCRIPTION =
@@ -672,7 +665,7 @@ export function buildTools(
     ),
     tool(
       "stratum_update_issue",
-      "Update an issue by its number: status, title, body, or labels. `body` replaces the whole body. Labels are free-form strings (at most 20 per issue, 50 characters each): `labels` replaces the whole set (an empty list clears it), while `add_labels` and `remove_labels` change only the labels they name and keep the rest; pass either `labels` or the add/remove pair, not both. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Update an issue by its number: status, title, body, or labels. `body` replaces the whole body. Labels are free-form strings (at most 20 per issue, 50 characters each): `labels` replaces the whole set (an empty list clears it), while `add_labels` and `remove_labels` change only the labels they name and keep the rest, in one atomic write; pass either `labels` or the add/remove pair, not both. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {
         project: projectArg,
         number: issueNumberArg,
@@ -708,23 +701,15 @@ export function buildTools(
             "pass either 'labels' (the whole set) or 'add_labels'/'remove_labels', not both",
           );
         }
-        let labels = a.labels;
-        if (incremental) {
-          // Read-modify-write: the API stores the full set, so the current
-          // labels are read first. Two writers racing on one issue's labels can
-          // lose an edit; the issue's labels are small and rarely contended.
-          const current = await client.getIssue(ref, a.number);
-          // Exact strings, as stored: removing " foo " does not remove "foo".
-          const remove = new Set(a.remove_labels ?? []);
-          labels = [...new Set([...(current.issue.labels ?? []), ...(a.add_labels ?? [])])].filter(
-            (label) => !remove.has(label),
-          );
-        }
+        // add/remove go to the API as they are, which applies them in one atomic
+        // write (SI-77), so two writers on one issue's labels can't lose an edit.
         return client.updateIssue(ref, a.number, {
           ...(a.status !== undefined ? { status: a.status } : {}),
           ...(a.title !== undefined ? { title: a.title } : {}),
           ...(a.body !== undefined ? { body: a.body } : {}),
-          ...(labels !== undefined ? { labels } : {}),
+          ...(a.labels !== undefined ? { labels: a.labels } : {}),
+          ...(a.add_labels !== undefined ? { addLabels: a.add_labels } : {}),
+          ...(a.remove_labels !== undefined ? { removeLabels: a.remove_labels } : {}),
         });
       },
     ),

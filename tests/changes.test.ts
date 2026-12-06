@@ -2707,6 +2707,41 @@ describe("POST /api/changes/:id/github-pr", () => {
       expect(sent(status[0])).toMatchObject({ state: "success", context: "stratum/evaluation" });
     });
 
+    it("posts the round of the run whose verdict stands, not a later-sorting one (SI-62)", async () => {
+      // Overlapping evaluations: run b's verdict stands, but run c's round
+      // sorts later. The promotion report must be b's.
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: { ...evaluated, evalRunId: "erun_b" },
+      });
+      vi.mocked(listEvalRuns).mockResolvedValue({
+        success: true,
+        data: [
+          run("llm", true, "2026-11-02T00:00:00.000Z#erun_b"),
+          run("llm", false, "2026-11-03T00:00:00.000Z#erun_c"),
+        ],
+      });
+
+      expect((await promote()).status).toBe(200);
+
+      const comment = calls((u) => u.endsWith("/repos/acme/widgets/issues/42/comments"));
+      const body = String(sent(comment[0]).body);
+      expect(body).toContain("llm passed in 2026-11-02");
+      expect(body).not.toContain("llm failed");
+    });
+
+    it("falls back to the newest round when the standing run left none of its own", async () => {
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: { ...evaluated, evalRunId: "erun_unknown" },
+      });
+
+      expect((await promote()).status).toBe(200);
+
+      const comment = calls((u) => u.endsWith("/repos/acme/widgets/issues/42/comments"));
+      expect(String(sent(comment[0]).body)).toContain("llm passed in 2026-11-02");
+    });
+
     it("posts it again on re-promotion, against the pushed revision", async () => {
       vi.mocked(getChange).mockResolvedValue({
         success: true,

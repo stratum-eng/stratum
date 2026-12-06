@@ -110,7 +110,7 @@ for these and only these:
 
 **Issues and their labels** go through the MCP tools too. `stratum_create_issue` takes `labels`
 (a list); on `stratum_update_issue`, `labels` replaces the whole set while `add_labels` and
-`remove_labels` change only the names they give (exact match), never both at once; and
+`remove_labels` change only the names they give, in one atomic write, never both at once; and
 `stratum_list_issues` filters by one `label`. `stratum_get_issue`, `stratum_comment_issue` and
 `stratum_list_issue_comments` read one issue and its discussion. Setting labels needs a user
 credential with write access; agent tokens are refused.

@@ -374,7 +374,7 @@ it into files, commits or messages.
 | `stratum_create_issue` | Open an issue; linking a change id auto-closes it on merge. `labels` sets labels at the same time, which needs a user credential with write access; anyone else passing it is refused and nothing is created. |
 | `stratum_list_issues` | List issues, newest first, each with its labels. Filter by status, by one label, or both. |
 | `stratum_get_issue` | One issue by number, with its body and labels. Read it before replacing the body. |
-| `stratum_update_issue` | Update status, title, body, or labels by issue number. `labels` replaces the whole set (`[]` clears it); `add_labels` and `remove_labels` change only the labels they name. Labels are free-form strings, at most 20 per issue and 50 characters each. Needs write access to the project; user credentials only. |
+| `stratum_update_issue` | Update status, title, body, or labels by issue number. `labels` replaces the whole set (`[]` clears it); `add_labels` and `remove_labels` change only the labels they name, in one atomic write, so concurrent edits to different labels don't overwrite each other. Labels are free-form strings, at most 20 per issue and 50 characters each. Needs write access to the project; user credentials only. |
 | `stratum_comment_issue` | Comment on an issue. Needs read access to the project; agent tokens may comment, and the comment is recorded as the agent. |
 | `stratum_list_issue_comments` | An issue's comments, oldest first, with each author and time. Pages with `limit` (up to 500) and `offset`. |
 
@@ -468,15 +468,6 @@ agent token.
   own, so any edge location can answer any call and a reconnect loses nothing.
 - `GET /mcp` returns **405**. This server never initiates messages, so there is
   no server-to-client stream to open; clients treat the 405 as "none offered".
-- **A client keeps the tool list it fetched when it connected**, and this server
-  cannot tell it the list changed (`listChanged` is `false`, since there is no
-  stream to send that on). After a deploy, an older connection can lack new
-  tools and arguments. To tell: `serverInfo.version` in the handshake carries
-  the commit the server was built from as build metadata (`0.6.0+41ee650a2417`),
-  `stratum_whoami`'s description names the commit its tool list came from, and
-  its result reports the server's current `server.commit`. If they differ,
-  reconnect the Stratum MCP server. An argument error for an unknown or missing
-  argument says the same.
 - Protocol versions accepted: `2025-06-18`, `2025-03-26`, `2024-11-05`. An
   explicitly unsupported `Mcp-Protocol-Version` header is a 400; an absent one
   is fine.
@@ -485,6 +476,17 @@ agent token.
   violation, so a calling agent knows whether to fix its input or its
   expectations. Argument errors list **every** problem at once rather than the
   first.
+- **A client keeps the tool list it got when it connected.** The server can't
+  announce a changed list (it has no stream to send on), so a session that
+  connected before a deploy won't see tools or arguments added since, and may
+  send a list argument as a string. Argument errors and "Unknown tool" errors
+  say so: reconnect the Stratum MCP server, or start a new session, and check the
+  tool list again before deciding something can't be done. To check without
+  waiting for an error: `stratum_whoami`'s description names the commit its
+  tool list came from, and its result reports the server's current
+  `server.commit`; if they differ, reconnect. The handshake's
+  `serverInfo.version` carries the same commit as build metadata
+  (`0.6.0+41ee650a2417`).
 - With an evaluation queue, `stratum_create_change` returns as soon as the
   change exists, in status `evaluating`; the gates run afterwards. Poll
   `stratum_get_change` until the status is `accepted` or `needs_changes` before

@@ -323,6 +323,9 @@ describe("tools/call", () => {
     expect(text).toContain("missing required argument 'project_id'");
     expect(text).toContain("'files' must map every key to a string");
     expect(text).toContain("unknown argument 'typo'");
+    // A client connected before a deploy sends arguments shaped by the old tool
+    // list, so the refusal names that as the likely cause (SI-80).
+    expect(text).toContain("reconnect the Stratum MCP server");
   });
 
   it("labels a malformed project reference as an ARGUMENT error, not an API error", async () => {
@@ -330,6 +333,8 @@ describe("tools/call", () => {
     expect(reply.result?.isError).toBe(true);
     const text = resultText(reply);
     expect(text).toContain("expected namespace/slug");
+    // A bad value for an argument the tool list does show is not a stale list.
+    expect(text).not.toContain("reconnect");
     // The schema can only type this field as "a string", so the check lands in
     // the handler — but a model that reads "Stratum API error" here retries the
     // same broken reference instead of fixing it.
@@ -342,6 +347,9 @@ describe("tools/call", () => {
     // Nothing ran, so this is not an `isError` result: reserving those for
     // tools that ran and failed keeps the distinction legible.
     expect(reply.error?.code).toBe(-32601);
+    // A tool added after this client connected looks unknown to it; say so (SI-80).
+    expect(reply.error?.message).toContain("Unknown tool 'stratum_delete_everything'");
+    expect(reply.error?.message).toContain("reconnect the Stratum MCP server");
     expect(reply.error?.message).toContain("stratum_delete_everything");
   });
 
