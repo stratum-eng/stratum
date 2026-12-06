@@ -1,5 +1,5 @@
 import type { FC } from "hono/jsx";
-import { Timestamp } from "./timestamp";
+import { ClockTime } from "./timestamp";
 
 interface ImportProgressProps {
   namespace: string;
@@ -570,7 +570,9 @@ export const ImportProgressCard: FC<ImportProgressProps> = ({
       {errors.length > 0 && (
         <div class="errors-section technical-errors">
           <details>
-            <summary>Technical details ({errors.length} errors)</summary>
+            <summary>
+              Technical details ({errors.length} {errors.length === 1 ? "error" : "errors"})
+            </summary>
             <ul class="error-list">
               {errors.slice(-5).map((e, i) => (
                 <li key={i} class="error-item">
@@ -591,7 +593,7 @@ export const ImportProgressCard: FC<ImportProgressProps> = ({
               {logs.slice(-10).map((log, i) => (
                 <li key={i} class={`log-item log-${log.level}`}>
                   <span class="log-time">
-                    <Timestamp iso={log.timestamp} />
+                    <ClockTime iso={new Date(log.timestamp).toISOString()} />
                   </span>
                   <span class="log-message">{log.message}</span>
                 </li>

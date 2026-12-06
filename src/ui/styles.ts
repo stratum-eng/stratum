@@ -1252,7 +1252,11 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .commit-sha { width: 72px; font-size: 0.8rem; color: var(--text-muted); }
 .commit-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 0; }
 .commit-author { width: 160px; font-size: 0.82rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.commit-date { width: 96px; font-size: 0.82rem; color: var(--text-muted); text-align: right; }
+.commit-date { width: 7rem; font-size: 0.82rem; color: var(--text-muted); text-align: right; }
+@media (max-width: 640px) {
+  .commit-author { display: none; }
+  .commit-sha { width: 4.5rem; }
+}
 
 /* Site footer — carries the AGPL §13 source offer, so it is a legal notice
    rather than an ornament: --text-muted (7.3:1), never --text-faint. The

@@ -336,10 +336,10 @@ export const RepoPage: FC<RepoProps> = ({
               <table class="table commit-table">
                 <thead>
                   <tr>
-                    <th>SHA</th>
+                    <th class="commit-sha">SHA</th>
                     <th>Message</th>
-                    <th>Author</th>
-                    <th>Date</th>
+                    <th class="commit-author">Author</th>
+                    <th class="commit-date">Date</th>
                   </tr>
                 </thead>
                 <tbody>

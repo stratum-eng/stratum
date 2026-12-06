@@ -27,3 +27,14 @@ export const Timestamp: FC<{ iso: string; class?: string; now?: Date }> = ({
 export const AbsoluteTime: FC<{ iso: string }> = ({ iso }) => (
   <time datetime={iso}>{formatAbsoluteUtc(iso)}</time>
 );
+
+/**
+ * A time of day in UTC ("18:54:07"), for log lines seconds apart, where the
+ * relative format would print the same "3m ago" on every line. The full UTC
+ * date and time are on hover.
+ */
+export const ClockTime: FC<{ iso: string }> = ({ iso }) => (
+  <time datetime={iso} title={formatAbsoluteUtc(iso)}>
+    {iso.slice(11, 19)}
+  </time>
+);
