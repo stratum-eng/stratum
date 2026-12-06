@@ -155,6 +155,60 @@ describe("ReviewCostEvaluator", () => {
   });
 });
 
+describe("review.budgetUsd", () => {
+  /** Calls `p` until a call is refused, and says how many got through. */
+  function spendingUntilRefused(p: BudgetedLlmProvider, calls: number): Evaluator {
+    return {
+      evaluate: async () => {
+        let made = 0;
+        for (let i = 0; i < calls; i++) {
+          const result = await p.run(SCOUT, messages, { maxOutputTokens: 1_000 });
+          if (!result.success) {
+            return ok({ score: 0, passed: false, reason: result.error.message, issues: [] });
+          }
+          made++;
+        }
+        return ok({ score: 1, passed: true, reason: `${made} calls` });
+      },
+    };
+  }
+
+  it("refuses the call that could carry one review past the policy's budget, and says so", async () => {
+    // Scout at 1k in and 1k out costs $0.00112 a call; the estimate is a little
+    // higher, so a $0.0025 budget admits two calls and refuses the third.
+    const p = budgeted(provider({ inputTokens: 1_000, outputTokens: 1_000 }));
+    const result = await new ReviewCostEvaluator(spendingUntilRefused(p, 5), p).evaluate(
+      "diff",
+      { evaluators: [], review: { budgetUsd: 0.0025 } },
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.reason).toContain(
+      "AI review was not run in full: it could pass this project's per-review budget of $0.0025 (review.budgetUsd in .stratum/policy.yaml), with $0.0022 spent on this review so far.",
+    );
+    expect(result.data.usdMicros).toBe(2_240);
+  });
+
+  it("starts each review afresh, and applies no cap when the policy sets none", async () => {
+    const p = budgeted(provider({ inputTokens: 1_000, outputTokens: 1_000 }));
+    const capped = new ReviewCostEvaluator(spendingUntilRefused(p, 2), p);
+    const policy = { evaluators: [], review: { budgetUsd: 0.0025 } };
+    // Two calls fit a review; the second review is priced on its own.
+    expect((await capped.evaluate("diff", policy, logger)).success).toBe(true);
+    const second = await capped.evaluate("diff", policy, logger);
+    expect(second.success && second.data.passed).toBe(true);
+
+    const uncapped = await new ReviewCostEvaluator(spendingUntilRefused(p, 5), p).evaluate(
+      "diff",
+      { evaluators: [] },
+      logger,
+    );
+    expect(uncapped.success && uncapped.data.reason).toBe("5 calls");
+  });
+});
+
 describe("eval run cost columns", () => {
   it("are null for an evaluator that calls no model", () => {
     expect(evalRunCostColumns({ score: 1, passed: true, reason: "ok" })).toEqual([

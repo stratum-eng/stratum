@@ -312,6 +312,11 @@ export function formatUsd(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+/** Dollars for a per-review budget, where a fraction of a cent must not read as $0.00. */
+export function formatReviewBudgetUsd(usd: number): string {
+  return `$${usd > 0 && usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)}`;
+}
+
 /** What one project's review is measured against. */
 export interface ReviewBudgetSubject {
   projectId: string;
@@ -605,6 +610,21 @@ export class BudgetedLlmProvider implements LlmProvider {
   /** Models that were charged for since the last {@link takeSpend}. */
   private spentModels = new Set<string>();
 
+  /** The policy's `review.budgetUsd` for the review in progress, if it set one. */
+  private reviewCapUsd: number | undefined;
+
+  /**
+   * Start pricing one review: forget what was charged before it, and refuse
+   * any call that could carry this review past `capUsd` (the policy's
+   * `review.budgetUsd`), counting its finished calls at what they cost and
+   * the ones still running at their estimate. `ReviewCostEvaluator` calls it.
+   */
+  startReview(capUsd?: number): void {
+    this.takeSpend();
+    this.reviewCapUsd =
+      capUsd !== undefined && Number.isFinite(capUsd) && capUsd > 0 ? capUsd : undefined;
+  }
+
   /**
    * What this provider has charged since the last call, and on which models,
    * and start counting again. One evaluation calls it once, after its review,
@@ -648,6 +668,21 @@ export class BudgetedLlmProvider implements LlmProvider {
     );
     // Taken before the first await, so a call started alongside this one sees it.
     const othersInFlight = this.inFlightUsd;
+    const cap = this.reviewCapUsd;
+    if (cap !== undefined && this.spentUsd + othersInFlight + estimate > cap) {
+      logger.info("AI review call refused: it could pass the policy's per-review budget", {
+        projectId: subject.projectId,
+        model,
+        capUsd: cap,
+        spentUsd: Number(this.spentUsd.toFixed(6)),
+        estimateUsd: Number(estimate.toFixed(6)),
+      });
+      return err(
+        new LlmProviderResponseError(
+          `AI review was not run in full: it could pass this project's per-review budget of ${formatReviewBudgetUsd(cap)} (review.budgetUsd in .stratum/policy.yaml), with ${formatReviewBudgetUsd(this.spentUsd)} spent on this review so far. A person needs to review this change, or raise review.budgetUsd on the base branch and re-run the evaluation.`,
+        ),
+      );
+    }
     this.inFlightUsd += estimate;
     try {
       const decision = await checkReviewBudget(
@@ -722,7 +757,7 @@ export class ReviewCostEvaluator implements Evaluator {
   constructor(
     /** The evaluator that reviews: the platform `LLMEvaluator`. */
     readonly inner: Evaluator,
-    private readonly provider: Pick<BudgetedLlmProvider, "takeSpend">,
+    private readonly provider: Pick<BudgetedLlmProvider, "startReview" | "takeSpend">,
   ) {}
 
   async evaluate(
@@ -731,7 +766,7 @@ export class ReviewCostEvaluator implements Evaluator {
     logger: Logger,
     context?: EvaluationContext,
   ): Promise<Result<EvalResult, AppError>> {
-    this.provider.takeSpend();
+    this.provider.startReview(policy.review?.budgetUsd);
     const result = await this.inner.evaluate(diff, policy, logger, context);
     const { usd, models } = this.provider.takeSpend();
     if (!result.success) return result;

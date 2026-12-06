@@ -355,6 +355,8 @@ review:
   # Optional. false stops Stratum posting the findings as an inline review on
   # the GitHub pull request. On by default.
   inlineComments: false
+  # Optional. The most one AI review of a change may spend, in dollars.
+  budgetUsd: 0.10
 ```
 
 `inlineComments` is not guidance: the reviewer never sees it. It decides only
@@ -363,6 +365,17 @@ effect from the next evaluation, which reads it from the base branch like the
 rest of the policy, and a pull request already reported on keeps the comments
 it has. A value other than `true` or `false` leaves inline comments on, and the
 review's findings say the setting was not understood.
+
+`budgetUsd` is not guidance either. It caps what one AI review of a change may
+spend, for AI review the instance pays for: before each call to the model, the
+review's spend so far plus the most that call could cost must fit under it. A
+large change reviewed in parts is the case it is for. A call that would not fit
+is not made, and the review fails closed, asking for a person, with a reason
+that names the budget and what the review had spent. Each evaluation is priced
+on its own, so a re-run starts from zero. It applies on top of the instance's
+daily and monthly budgets, never instead of them, and has no effect on review
+through a project's own provider key. A value that is not a number above zero
+is ignored, and the review's findings say so.
 
 Globs are repository paths: `**` crosses directories, `*` and `?` stay within
 one, and a glob with no `/` (`*.sql`) matches the file name at any depth.
