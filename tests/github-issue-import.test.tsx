@@ -918,7 +918,10 @@ describe("rendering imported issues", () => {
     expect(html).not.toContain("<script>");
     expect(html).not.toContain("<iframe");
     expect(html).not.toContain("<img src=x");
-    expect(html).toContain("&lt;script&gt;");
+    // The body is rendered as Markdown (SI-13): the sanitizer drops the script
+    // and the iframe outright rather than printing them as text.
+    expect(html).not.toContain("alert('body')");
+    expect(html).not.toContain("evil");
     expect(html).toContain("octocat (GitHub)");
     expect(html).toContain("hubot (GitHub)");
     expect(html).toContain(`href="https://github.com/${REPO}/issues/1"`);
