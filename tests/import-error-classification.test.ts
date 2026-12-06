@@ -16,7 +16,7 @@ describe("classifyError — Git LFS ordering", () => {
     ["smudge filter failure", "external filter 'git-lfs filter-process' failed"],
   ])("classifies an LFS failure that also looks like a 404 (%s)", (_label, message) => {
     const info = classifyError(message);
-    expect(info.title).toBe("Git LFS Not Supported");
+    expect(info.title).toBe("Git LFS not supported");
     expect(info.type).toBe("GIT_ERROR");
     expect(info.tips.join(" ")).toContain("pointer files");
   });
@@ -24,7 +24,7 @@ describe("classifyError — Git LFS ordering", () => {
   it("still reports a genuine missing repository as NOT_FOUND", () => {
     const info = classifyError("Repository not found (404)");
     expect(info.type).toBe("NOT_FOUND");
-    expect(info.title).toBe("Repository Not Found");
+    expect(info.title).toBe("Repository not found");
   });
 
   // The ordering fix above put the LFS branch ahead of not-found, so an
@@ -37,7 +37,7 @@ describe("classifyError — Git LFS ordering", () => {
     ["branch name", "couldn't find remote ref refs/heads/add-lfs-support (404)"],
     // "git-lfs" is itself a repository name. A bare-token match — and word
     // boundaries too, since /\bgit-lfs\b/ matches "git-lfs-tools" — puts these
-    // on the LFS branch and strips the "View Repository" action.
+    // on the LFS branch and strips the "View repository" action.
     [
       "repo named git-lfs-tools",
       "Repository not found: https://github.com/acme/git-lfs-tools (404)",
@@ -59,7 +59,7 @@ describe("classifyError — Git LFS ordering", () => {
     (_l, message) => {
       const info = classifyError(message);
       expect(info.type).toBe("NOT_FOUND");
-      expect(info.title).toBe("Repository Not Found");
+      expect(info.title).toBe("Repository not found");
     },
   );
 
@@ -68,7 +68,7 @@ describe("classifyError — Git LFS ordering", () => {
   it("does not mention LFS on an unrelated git error", () => {
     const info = classifyError("git clone failed: repository has submodules");
     expect(info.type).toBe("GIT_ERROR");
-    expect(info.title).toBe("Git Operation Failed");
+    expect(info.title).toBe("Git operation failed");
     expect(info.tips.join(" ").toLowerCase()).not.toContain("lfs");
   });
 
@@ -79,7 +79,7 @@ describe("classifyError — Git LFS ordering", () => {
       "batch response: Repository or object not found: https://github.com/acme/app.git/info/lfs/objects/batch",
     );
     expect(info.type).toBe("GIT_ERROR");
-    expect(info.title).toBe("Git LFS Not Supported");
+    expect(info.title).toBe("Git LFS not supported");
   });
 
   it.each([
@@ -95,10 +95,10 @@ describe("classifyError — Git LFS ordering", () => {
     // Either half alone is ambiguous: the path is path-shaped and can be a
     // real repository, and "batch response" is ordinary English. Only the
     // pair is evidence, so a single half must fall through to not-found and
-    // keep the "View Repository" action.
+    // keep the "View repository" action.
     const info = classifyError(message);
     expect(info.type).toBe("NOT_FOUND");
-    expect(info.title).toBe("Repository Not Found");
+    expect(info.title).toBe("Repository not found");
   });
 
   it("still classifies auth failures ahead of everything else", () => {
@@ -135,7 +135,7 @@ describe("classifyError — a repository's name must not decide its error messag
   ])("reports a missing %s repository as NOT_FOUND", (_label, message) => {
     const info = classifyError(message);
     expect(info.type).toBe("NOT_FOUND");
-    expect(info.title).toBe("Repository Not Found");
+    expect(info.title).toBe("Repository not found");
   });
 
   // Narrowing the predicates trades a false positive for a false negative if
@@ -154,7 +154,7 @@ describe("classifyError — a repository's name must not decide its error messag
   ])("still reports a real authentication failure as AUTH_ERROR (%s)", (_label, message) => {
     const info = classifyError(message);
     expect(info.type).toBe("AUTH_ERROR");
-    expect(info.title).toBe("Authentication Failed");
+    expect(info.title).toBe("Authentication failed");
   });
 
   it.each([
@@ -169,7 +169,7 @@ describe("classifyError — a repository's name must not decide its error messag
   ])("still reports a real transport failure as NETWORK_ERROR (%s)", (_label, message) => {
     const info = classifyError(message);
     expect(info.type).toBe("NETWORK_ERROR");
-    expect(info.title).toBe("Network Error");
+    expect(info.title).toBe("Network error");
   });
 
   // A ref name is not inside a URL, so stripping remotes cannot save it — only
@@ -245,7 +245,7 @@ describe("classifyError — a repository's name must not decide its error messag
   it("still reports a missing bare ref as NOT_FOUND, not UNKNOWN", () => {
     const info = classifyError("fatal: couldn't find remote ref my-branch");
     expect(info.type).toBe("NOT_FOUND");
-    expect(info.title).toBe("Repository Not Found");
+    expect(info.title).toBe("Repository not found");
   });
 
   // Upper case is what separates a real Node transport code from a lower-case
@@ -304,6 +304,6 @@ describe("classifyError — a repository's name must not decide its error messag
     const info = classifyError(
       "batch response: https://github.com/acme/x.git/info/lfs/objects/batch returned 404",
     );
-    expect(info.title).toBe("Git LFS Not Supported");
+    expect(info.title).toBe("Git LFS not supported");
   });
 });

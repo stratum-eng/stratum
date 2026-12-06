@@ -1,5 +1,6 @@
 import type { FC } from "hono/jsx";
 import { ProjectHeader } from "../components/project-header";
+import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
 
 /**
@@ -20,6 +21,13 @@ function validateSafeUrl(url: string | undefined): string | null {
     return null;
   }
 }
+
+/** What a past sync run is called on the page; the stored status is an enum. */
+const RUN_STATUS_LABELS: Record<"success" | "failed" | "cancelled", string> = {
+  success: "Succeeded",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
 
 interface SyncStatus {
   namespace: string;
@@ -96,16 +104,20 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
               </div>
               <div class="status-info">
                 <h2>
-                  {isSyncing && "Syncing..."}
-                  {syncStatus.lastSyncStatus === "success" && "Up to Date"}
-                  {hasError && "Sync Failed"}
-                  {syncStatus.lastSyncStatus === "idle" && "Not Synced"}
+                  {isSyncing && "Syncing…"}
+                  {syncStatus.lastSyncStatus === "success" && "Up to date"}
+                  {hasError && "Sync failed"}
+                  {syncStatus.lastSyncStatus === "idle" &&
+                    (syncStatus.lastSyncedAt ? "Not synced" : "Not synced yet")}
                 </h2>
-                <p class="status-meta">
-                  {syncStatus.lastSyncedAt
-                    ? `Last synced: ${new Date(syncStatus.lastSyncedAt).toLocaleString()}`
-                    : "Never synced"}
-                </p>
+                {/* An idle project that never synced has said so in its heading. */}
+                {syncStatus.lastSyncedAt ? (
+                  <p class="status-meta">
+                    Last synced <Timestamp iso={syncStatus.lastSyncedAt} />
+                  </p>
+                ) : (
+                  syncStatus.lastSyncStatus !== "idle" && <p class="status-meta">Not synced yet</p>
+                )}
               </div>
               <div class="status-actions">
                 {!isSyncing && (
@@ -122,8 +134,8 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                       disabled={isSyncing}
                     >
                       {hasUpdates
-                        ? `Sync Now (${syncStatus.commitsBehind} commit${syncStatus.commitsBehind === 1 ? "" : "s"} behind)`
-                        : "Check for Updates"}
+                        ? `Sync now (${syncStatus.commitsBehind} commit${syncStatus.commitsBehind === 1 ? "" : "s"} behind)`
+                        : "Check for updates"}
                     </button>
                   </form>
                 )}
@@ -138,10 +150,10 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
           </div>
         )}
 
-        {/* Source Info */}
+        {/* Source */}
         {hasSource && (
           <div class="card source-info-card">
-            <h3>Source Repository</h3>
+            <h3>Source repository</h3>
             <div class="info-grid">
               <div class="info-item">
                 <label>URL</label>
@@ -162,21 +174,31 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                 <code>{syncStatus.sourceBranch}</code>
               </div>
               <div class="info-item">
-                <label>Latest Commit</label>
-                <code>{syncStatus.latestCommit?.slice(0, 7) || "N/A"}</code>
+                <label>Latest commit</label>
+                {syncStatus.latestCommit ? (
+                  <code>{syncStatus.latestCommit.slice(0, 7)}</code>
+                ) : (
+                  <span class="text-muted">Not synced yet</span>
+                )}
               </div>
               <div class="info-item">
-                <label>Last Checked</label>
-                <span>{new Date(syncStatus.lastCheckedAt).toLocaleString()}</span>
+                <label>Last checked</label>
+                {syncStatus.lastCheckedAt ? (
+                  <span>
+                    <Timestamp iso={syncStatus.lastCheckedAt} />
+                  </span>
+                ) : (
+                  <span class="text-muted">Not checked yet</span>
+                )}
               </div>
             </div>
           </div>
         )}
 
-        {/* Auto-Sync Settings */}
+        {/* Auto-sync settings */}
         {hasSource && (
           <div class="card auto-sync-card">
-            <h3>Auto-Sync Settings</h3>
+            <h3>Auto-sync settings</h3>
             <form
               id="sync-settings-form"
               method="post"
@@ -199,7 +221,7 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
               </div>
 
               <div class="form-group">
-                <label>Sync Frequency</label>
+                <label>Sync frequency</label>
                 <select
                   id="syncFrequency"
                   name="syncFrequency"
@@ -236,15 +258,15 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
               </div>
 
               <button type="submit" class="btn btn-secondary" data-original-class="btn-secondary">
-                Save Settings
+                Save settings
               </button>
             </form>
           </div>
         )}
 
-        {/* Sync History */}
+        {/* Sync history */}
         <div class="card sync-history-card">
-          <h3>Sync History</h3>
+          <h3>Sync history</h3>
           {syncHistory.length === 0 ? (
             <p class="empty-state">No sync history yet.</p>
           ) : (
@@ -262,9 +284,13 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                 <tbody>
                   {syncHistory.map((sync) => (
                     <tr key={sync.id} class={`sync-row status-${sync.status}`}>
-                      <td>{new Date(sync.startedAt).toLocaleString()}</td>
                       <td>
-                        <span class={`badge badge-${sync.status}`}>{sync.status}</span>
+                        <Timestamp iso={sync.startedAt} />
+                      </td>
+                      <td>
+                        <span class={`badge badge-${sync.status}`}>
+                          {RUN_STATUS_LABELS[sync.status] ?? sync.status}
+                        </span>
                       </td>
                       <td>{sync.commitsSynced}</td>
                       <td>
@@ -297,7 +323,7 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                 const originalText = button.textContent;
                 const originalClass = button.getAttribute('data-original-class') || 'btn-secondary';
                 button.disabled = true;
-                button.textContent = 'Syncing...';
+                button.textContent = 'Syncing…';
                 
                 try {
                   const response = await fetch(form.action, {
@@ -381,7 +407,7 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                 }
                 
                 button.disabled = true;
-                button.textContent = 'Saving...';
+                button.textContent = 'Saving…';
                 
                 try {
                   const response = await fetch(form.action, {
@@ -393,7 +419,7 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                   });
                   
                   if (response.status === 501) {
-                    button.textContent = 'Feature coming soon!';
+                    button.textContent = 'Not available yet';
                     button.classList.remove(originalClass);
                     button.classList.add('btn-info');
                     
@@ -404,7 +430,7 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                       button.classList.add(originalClass);
                     }, 3000);
                   } else if (response.ok) {
-                    button.textContent = '✓ Settings saved!';
+                    button.textContent = 'Settings saved';
                     button.classList.remove(originalClass);
                     button.classList.add('btn-success');
                     

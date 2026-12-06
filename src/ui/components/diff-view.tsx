@@ -474,9 +474,9 @@ export const LineCommentThreads: FC<{
               )}
               {root.side === "old" && <span class="line-thread-side">(old)</span>}
               {root.resolved ? (
-                <span class="badge badge-approved">resolved</span>
+                <span class="badge badge-approved">Resolved</span>
               ) : (
-                <span class="badge badge-open">open</span>
+                <span class="badge badge-open">Open</span>
               )}
             </div>
             <CommentBlock comment={root} authors={authors} />

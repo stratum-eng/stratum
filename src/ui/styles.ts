@@ -677,7 +677,6 @@ ${NAV_CSS}
 .activity-actor {
   font-family: 'JetBrains Mono', monospace;
   font-size: 0.75rem;
-  text-transform: uppercase;
   padding: 0.1rem 0.4rem;
   border-radius: 3px;
   flex-shrink: 0;
@@ -931,8 +930,8 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .icon-idle { color: var(--text-muted); }
 .info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.85rem 1.5rem; }
 .info-item label {
-  display: block; color: var(--text-muted); font-size: 0.75rem;
-  text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 0.2rem;
+  display: block; color: var(--text-muted); font-size: var(--text-sm);
+  margin-bottom: var(--space-1);
 }
 .info-item a, .info-item span, .info-item code { font-size: 0.85rem; word-break: break-all; }
 .error-hint { color: var(--error-text-soft); font-size: 0.8rem; text-decoration: underline dotted; cursor: help; }
@@ -1293,6 +1292,15 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .menu-item[aria-current="true"] { color: var(--text-primary); font-weight: var(--weight-medium); }
 .menu-item[aria-current="true"]::before { content: "✓"; color: var(--accent-text); margin-right: var(--space-2); }
 .menu-item:not([aria-current="true"]) { padding-left: calc(var(--space-3) + 1.5ch); }
+
+/* ============================================================================
+   Form actions (SI-28): a form's submit and its Cancel sit together at the
+   foot of the form, never apart in the page header (on a phone that is a
+   screen away). One primary; Cancel is the secondary beside it.
+   ========================================================================== */
+.form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+/* "Nov 24, 2026" or "3h ago" is one token: it never breaks across lines. */
+time { white-space: nowrap; }
 
 /* ============================================================================
    Changes list (forge #21): state tabs, author and text filters, rows grouped
