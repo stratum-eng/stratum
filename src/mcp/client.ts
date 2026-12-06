@@ -72,6 +72,11 @@ function projectPath(ref: ProjectRef): string {
   return `/api/projects/${encodeURIComponent(ref.namespace)}/${encodeURIComponent(ref.slug)}`;
 }
 
+/** `/api/projects/{namespace}/{slug}/issues`. */
+function issuesPath(ref: ProjectRef): string {
+  return `${projectPath(ref)}/issues`;
+}
+
 /** `/api/orgs/{slug}`, encoded. Accepts the slug with or without its `@`. */
 function orgPath(org: string): string {
   return `/api/orgs/${encodeURIComponent(org.startsWith("@") ? org.slice(1) : org)}`;
@@ -422,30 +427,52 @@ export class StratumClient {
   // ── Issues ──────────────────────────────────────────────────────────────
 
   async createIssue(ref: ProjectRef, title: string, body?: string, linkedChangeId?: string) {
-    return this.request<unknown>(
-      "POST",
-      `/api/projects/${encodeURIComponent(ref.namespace)}/${encodeURIComponent(ref.slug)}/issues`,
-      { title, ...(body ? { body } : {}), ...(linkedChangeId ? { linkedChangeId } : {}) },
-    );
+    return this.request<unknown>("POST", issuesPath(ref), {
+      title,
+      ...(body ? { body } : {}),
+      ...(linkedChangeId ? { linkedChangeId } : {}),
+    });
   }
 
-  async listIssues(ref: ProjectRef, status?: "open" | "closed") {
-    const query = status ? `?status=${status}` : "";
-    return this.request<{ issues: unknown[] }>(
+  async listIssues(ref: ProjectRef, filters: { status?: "open" | "closed"; label?: string } = {}) {
+    const params = new URLSearchParams();
+    if (filters.status) params.set("status", filters.status);
+    if (filters.label) params.set("label", filters.label);
+    const query = params.size > 0 ? `?${params.toString()}` : "";
+    return this.request<{ issues: unknown[] }>("GET", `${issuesPath(ref)}${query}`);
+  }
+
+  async getIssue(ref: ProjectRef, number: number) {
+    return this.request<{ issue: { labels?: string[] } & Record<string, unknown> }>(
       "GET",
-      `/api/projects/${encodeURIComponent(ref.namespace)}/${encodeURIComponent(ref.slug)}/issues${query}`,
+      `${issuesPath(ref)}/${number}`,
     );
   }
 
   async updateIssue(
     ref: ProjectRef,
     number: number,
-    updates: { status?: "open" | "closed"; title?: string; body?: string },
+    updates: { status?: "open" | "closed"; title?: string; body?: string; labels?: string[] },
   ) {
-    return this.request<unknown>(
-      "PATCH",
-      `/api/projects/${encodeURIComponent(ref.namespace)}/${encodeURIComponent(ref.slug)}/issues/${number}`,
-      updates,
+    return this.request<unknown>("PATCH", `${issuesPath(ref)}/${number}`, updates);
+  }
+
+  async commentOnIssue(ref: ProjectRef, number: number, body: string) {
+    return this.request<unknown>("POST", `${issuesPath(ref)}/${number}/comments`, { body });
+  }
+
+  async listIssueComments(
+    ref: ProjectRef,
+    number: number,
+    page: { limit?: number; offset?: number } = {},
+  ) {
+    const params = new URLSearchParams();
+    if (page.limit !== undefined) params.set("limit", String(page.limit));
+    if (page.offset !== undefined) params.set("offset", String(page.offset));
+    const query = params.size > 0 ? `?${params.toString()}` : "";
+    return this.request<{ comments: unknown[] }>(
+      "GET",
+      `${issuesPath(ref)}/${number}/comments${query}`,
     );
   }
 

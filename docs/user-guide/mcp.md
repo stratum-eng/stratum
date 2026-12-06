@@ -368,8 +368,11 @@ it into files, commits or messages.
 | Tool | What it does |
 |---|---|
 | `stratum_create_issue` | Open an issue; linking a change id auto-closes it on merge. |
-| `stratum_list_issues` | List issues, optionally by status. |
-| `stratum_update_issue` | Update status, title, or body by issue number. |
+| `stratum_list_issues` | List issues, newest first, each with its labels. Filter by status, by one label, or both. |
+| `stratum_get_issue` | One issue by number, with its body and labels. Read it before replacing the body. |
+| `stratum_update_issue` | Update status, title, body, or labels by issue number. `labels` replaces the whole set (`[]` clears it); `add_labels` and `remove_labels` change only the labels they name. Labels are free-form strings, at most 20 per issue and 50 characters each. Needs write access to the project; user credentials only. |
+| `stratum_comment_issue` | Comment on an issue. Needs read access to the project; agent tokens may comment, and the comment is recorded as the agent. |
+| `stratum_list_issue_comments` | An issue's comments, oldest first, with each author and time. Pages with `limit` (up to 500) and `offset`. |
 
 **Organizations**
 
@@ -409,10 +412,11 @@ them alike. With an **agent token**, or an OAuth connection
   `stratum_create_change`, `stratum_update_change`, `stratum_promote_change`,
   `stratum_comment_change`,
   `stratum_list_change_comments`, `stratum_list_checks`, `stratum_create_issue`,
-  `stratum_list_issues`,
+  `stratum_list_issues`, `stratum_get_issue`, `stratum_comment_issue`,
+  `stratum_list_issue_comments`,
   and `stratum_get_usage` (which reports the **owner's** allowance) — an agent
   can do everything up to and including proposing a gated change, discussing it,
-  opening issues about its work, and, once the gates have accepted the change,
+  opening and discussing issues about its work, and, once the gates have accepted the change,
   promoting it to a GitHub pull request. Address projects by `namespace/slug`
   directly: `stratum_list_projects` returns an **empty list** on an agent
   token or a bound connection rather than the owner's projects. A bare agent
