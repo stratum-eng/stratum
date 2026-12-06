@@ -1912,6 +1912,7 @@ app.get("/changes/:id", async (c) => {
       diff={diffFiles}
       externalPullRequest={externalPullRequest}
       requireContributorAgreement={requireContributorAgreement}
+      layerMode={githubRepoKey(projectResult.data) !== null}
       {...(importNotice(c.req.query("import")) !== undefined
         ? { importNotice: importNotice(c.req.query("import")) as string }
         : {})}
