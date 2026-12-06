@@ -8,6 +8,7 @@ import {
 } from "../src/storage/changes";
 import type { Change } from "../src/types";
 import type { Logger } from "../src/utils/logger";
+import { startedAfter } from "../src/utils/run-order";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 // Inline re-evaluation records its runs, any approval dismissal and its verdict
@@ -118,6 +119,232 @@ describe("recordReevaluation", () => {
         status: finalStatus,
         evaluatedSha: "sha-old",
       });
+    },
+  );
+
+  it("replaces `promoted` when the change was promoted before it was evaluated (issue #2)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await settledChange(db);
+    const promoted = await updateChangeStatus(db, logger, change.id, "promoted", {
+      githubHeadSha: "sha-old",
+    });
+    expect(promoted.success).toBe(true);
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: true,
+      fromPromoted: true,
+      promotion: { count: 1, headSha: "sha-old" },
+    });
+
+    expect(result.success && result.data.applied).toBe(true);
+    expect(evalRunCount(raw, change.id)).toBe(2);
+    const read = await getChange(db, logger, change.id);
+    // The pull request link survives: promoting again re-pushes to it.
+    expect(read.success && read.data).toMatchObject({
+      status: "accepted",
+      evaluatedSha: "sha-new",
+      githubHeadSha: "sha-old",
+    });
+  });
+
+  it("does not replace a promotion that published another revision while it ran", async () => {
+    // Two runs began on the change promoted at sha-old; a newer revision was
+    // promoted before the slower one finished. Its verdict must not demote the
+    // change, nor pin evaluatedSha back to what it judged.
+    const { db, raw } = makeSqliteD1();
+    const change = await settledChange(db);
+    await updateChangeStatus(db, logger, change.id, "promoted", { githubHeadSha: "sha-old" });
+    await updateChangeStatus(db, logger, change.id, "promoted", { githubHeadSha: "sha-newer" });
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: true,
+      fromPromoted: true,
+      promotion: { count: 1, headSha: "sha-old" },
+    });
+
+    expect(result.success && result.data.applied).toBe(false);
+    expect(evalRunCount(raw, change.id)).toBe(0);
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data).toMatchObject({
+      status: "promoted",
+      githubHeadSha: "sha-newer",
+    });
+  });
+
+  it("replaces the same promotion it began under", async () => {
+    const { db } = makeSqliteD1();
+    const change = await settledChange(db);
+    await updateChangeStatus(db, logger, change.id, "promoted", { githubHeadSha: "sha-old" });
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: true,
+      fromPromoted: true,
+      promotion: { count: 1, headSha: "sha-old" },
+    });
+
+    expect(result.success && result.data.applied).toBe(true);
+  });
+
+  it("does not replace a re-promotion of the same revision that landed while it ran", async () => {
+    // The published head is unchanged, so only the promotion count shows that
+    // someone promoted the change again after this evaluation began.
+    const { db, raw } = makeSqliteD1();
+    const change = await settledChange(db);
+    await updateChangeStatus(db, logger, change.id, "promoted", { githubHeadSha: "sha-old" });
+    const before = await getChange(db, logger, change.id);
+    expect(before.success && before.data.promotionCount).toBe(1);
+    await updateChangeStatus(db, logger, change.id, "promoted", { githubHeadSha: "sha-old" });
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: true,
+      fromPromoted: true,
+      promotion: { count: 1, headSha: "sha-old" },
+    });
+
+    expect(result.success && result.data.applied).toBe(false);
+    expect(evalRunCount(raw, change.id)).toBe(0);
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data).toMatchObject({ status: "promoted", promotionCount: 2 });
+  });
+
+  it("refuses a run begun under an older promotion even after the change left `promoted`", async () => {
+    // Promoted, this run begins; promoted again, and a newer evaluation then
+    // moved it to accepted. The status test alone would let this run through.
+    const { db, raw } = makeSqliteD1();
+    const change = await settledChange(db);
+    await updateChangeStatus(db, logger, change.id, "promoted", { githubHeadSha: "sha-old" });
+    await updateChangeStatus(db, logger, change.id, "promoted", { githubHeadSha: "sha-newer" });
+    await updateChangeStatus(db, logger, change.id, "accepted", { evaluatedSha: "sha-newest" });
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: true,
+      fromPromoted: true,
+      promotion: { count: 1, headSha: "sha-old" },
+    });
+
+    expect(result.success && result.data.applied).toBe(false);
+    expect(evalRunCount(raw, change.id)).toBe(0);
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data.evaluatedSha).toBe("sha-newest");
+  });
+
+  it("lets the verdict of the run that started later stand, on the same revision too", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await settledChange(db);
+    const later = { id: "erun_later", startedAt: "2026-12-05T10:00:02.000Z" };
+    const earlier = { id: "erun_earlier", startedAt: "2026-12-05T10:00:01.000Z" };
+
+    const first = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      status: "needs_changes",
+      dismissApprovals: false,
+      run: later,
+    });
+    const second = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: false,
+      run: earlier,
+    });
+
+    expect(first.success && first.data.applied).toBe(true);
+    expect(second.success && second.data.applied).toBe(false);
+    expect(evalRunCount(raw, change.id)).toBe(2);
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data).toMatchObject({
+      status: "needs_changes",
+      evalRunId: "erun_later",
+      evalRequestedAt: later.startedAt,
+    });
+  });
+
+  it("records a run that started after the last recorded one", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await settledChange(db);
+    await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: false,
+      run: { id: "erun_1", startedAt: "2026-12-05T10:00:01.000Z" },
+    });
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: false,
+      run: { id: "erun_2", startedAt: "2026-12-05T10:00:02.000Z" },
+    });
+
+    expect(result.success && result.data.applied).toBe(true);
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data.evalRunId).toBe("erun_2");
+    // Each round ends in the id of the run that recorded it.
+    const rounds = raw
+      .prepare("SELECT DISTINCT round_id FROM eval_runs WHERE change_id = ? ORDER BY round_id")
+      .all(change.id) as Array<{ round_id: string }>;
+    expect(rounds.map((r) => r.round_id.split("#")[1])).toEqual(["erun_1", "erun_2"]);
+  });
+
+  it("orders two runs started in the same millisecond by run id, whichever records first", async () => {
+    const startedAt = "2026-12-05T10:00:01.000Z";
+    const low = { id: "erun_a", startedAt };
+    const high = { id: "erun_b", startedAt };
+    for (const [firstRun, secondRun] of [
+      [low, high],
+      [high, low],
+    ] as const) {
+      const { db } = makeSqliteD1();
+      const change = await settledChange(db);
+      await recordReevaluation(db, logger, {
+        changeId: change.id,
+        ...verdict,
+        dismissApprovals: false,
+        run: firstRun,
+      });
+      const second = await recordReevaluation(db, logger, {
+        changeId: change.id,
+        ...verdict,
+        dismissApprovals: false,
+        run: secondRun,
+      });
+
+      // The same run's verdict stands in both orders, and the route's
+      // `startedAfter` agrees with the guard about which one that is.
+      expect(second.success && second.data.applied).toBe(secondRun === high);
+      const read = await getChange(db, logger, change.id);
+      expect(read.success && read.data.evalRunId).toBe("erun_b");
+      expect(startedAfter(high, low)).toBe(true);
+      expect(startedAfter(low, high)).toBe(false);
+    }
+  });
+
+  it.each(["merged", "rejected", "reverted"] as const)(
+    "still writes nothing to a promoted change that was %s while it was evaluated",
+    async (finalStatus) => {
+      const { db, raw } = makeSqliteD1();
+      const change = await settledChange(db);
+      await updateChangeStatus(db, logger, change.id, finalStatus);
+
+      const result = await recordReevaluation(db, logger, {
+        changeId: change.id,
+        ...verdict,
+        dismissApprovals: true,
+        fromPromoted: true,
+      });
+
+      expect(result.success && result.data.applied).toBe(false);
+      expect(evalRunCount(raw, change.id)).toBe(0);
     },
   );
 
