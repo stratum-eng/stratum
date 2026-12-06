@@ -638,7 +638,7 @@ describe("ChangeDetailPage: names, Markdown and phone layout (SI-24)", () => {
     expect(html).toContain("opened by @designer");
     expect(html).toContain("@jo");
     expect(html).toContain(
-      'Demo builder <span class="activity-actor activity-actor-agent">agent</span>',
+      '<span class="actor-name-text">Demo builder</span> <span class="activity-actor activity-actor-agent">agent</span>',
     );
   });
 

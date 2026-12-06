@@ -2072,13 +2072,31 @@ app.get("/:namespace/:slug/activity", async (c) => {
     return c.html(errorPage(500, "Error loading activity. Please try again.", userResult), 500);
   }
 
-  const canWrite = await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId);
+  const events = eventsResult.data;
+  const idsOf = (type: "user" | "agent") =>
+    events.flatMap((e) => (e.actorType === type && e.actorId !== undefined ? [e.actorId] : []));
+  const [canWrite, actors, changeTitles] = await Promise.all([
+    canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId),
+    resolveActorNames(c.env.DB, logger, { userIds: idsOf("user"), agentIds: idsOf("agent") }),
+    changeTitlesById(
+      c.env.DB,
+      logger,
+      project,
+      events.flatMap((e) =>
+        typeof e.payload.changeId === "string" && e.payload.changeId !== ""
+          ? [e.payload.changeId]
+          : [],
+      ),
+    ),
+  ]);
   return c.html(
     <ActivityPage
       project={projectRef(project)}
-      events={eventsResult.data}
+      events={events}
       canWrite={canWrite}
       user={userResult}
+      actors={actors.success ? actors.data : NO_ACTOR_NAMES}
+      changeTitles={changeTitles}
     />,
   );
 });
@@ -2566,13 +2584,20 @@ app.get("/:namespace/:slug/issues", async (c) => {
       .filter((issue) => issue.assignee !== undefined)
       .map((issue) => ({ authorType: "user" as const, authorId: issue.assignee as string })),
   ];
-  const [authors, canWrite] = await Promise.all([
+  const [authors, canWrite, changeTitles] = await Promise.all([
     resolveIssueAuthors(c.env.DB, authorRefs, logger),
     canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId),
+    changeTitlesById(
+      c.env.DB,
+      logger,
+      project,
+      issues.flatMap((issue) => (issue.linkedChangeId ? [issue.linkedChangeId] : [])),
+    ),
   ]);
 
   return c.html(
     <IssuesPage
+      changeTitles={changeTitles}
       project={projectRef(project)}
       issues={issues}
       labels={labelsResult.success ? labelsResult.data : {}}
@@ -2642,13 +2667,17 @@ app.get("/:namespace/:slug/issues/:number", async (c) => {
       ? [{ authorType: "user" as const, authorId: issue.assignee }]
       : []),
   ];
-  const [authors, canWrite] = await Promise.all([
+  const [authors, canWrite, linkedTitles] = await Promise.all([
     resolveIssueAuthors(c.env.DB, authorRefs, logger),
     canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId),
+    changeTitlesById(c.env.DB, logger, project, issue.linkedChangeId ? [issue.linkedChangeId] : []),
   ]);
+  const linkedChangeTitle =
+    issue.linkedChangeId !== undefined ? linkedTitles[issue.linkedChangeId] : undefined;
 
   return c.html(
     <IssueDetailPage
+      {...(linkedChangeTitle !== undefined ? { linkedChangeTitle } : {})}
       project={projectRef(project)}
       issue={issue}
       labels={labelsResult.success ? labelsResult.data : []}
@@ -2851,9 +2880,26 @@ export async function deploymentChangeTitles(
   project: { id: string; name: string },
   deployments: { changeId?: string }[],
 ): Promise<Record<string, string>> {
-  const ids = [
-    ...new Set(deployments.flatMap((d) => (d.changeId !== undefined ? [d.changeId] : []))),
-  ];
+  return changeTitlesById(
+    db,
+    logger,
+    project,
+    deployments.flatMap((d) => (d.changeId !== undefined ? [d.changeId] : [])),
+  );
+}
+
+/**
+ * Titles of this project's changes by id, so a page can name a change by what
+ * it does rather than its id. A change from another project, or one that can't
+ * be read, is left out, and the page falls back to the id.
+ */
+export async function changeTitlesById(
+  db: D1Database,
+  logger: ReturnType<typeof createLogger>,
+  project: { id: string; name: string },
+  changeIds: Iterable<string>,
+): Promise<Record<string, string>> {
+  const ids = [...new Set(changeIds)];
   if (ids.length === 0) return {};
   const result = await getChangesByIds(db, logger, ids);
   if (!result.success) return {};
