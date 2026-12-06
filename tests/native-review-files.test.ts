@@ -67,7 +67,7 @@ describe("nativeReviewFiles", () => {
     const many = Object.fromEntries(
       Array.from({ length: 40 }, (_, i) => [`f${i}.ts`, `// ${i}\n`]),
     );
-    const { artifacts } = fakeArtifacts({ ...many, "big.ts": "x".repeat(1100 * 1024) });
+    const { artifacts } = fakeArtifacts({ ...many, "big.ts": "x".repeat(600 * 1024) });
     const files = await nativeReviewFiles(artifacts, REMOTE, "abc", logger).readFiles([
       ...Object.keys(many),
       "big.ts",

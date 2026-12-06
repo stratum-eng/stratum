@@ -314,7 +314,7 @@ fixture or a doc that merely shows a policy file's diff is not one.
   `contextChars`; the code around each change goes first, with 40% kept for
   callers and tests until they are placed, and what does not fit is left out.
   The search for callers reads at most 1,500 files and stops after five
-  seconds, nearest the change first. Every
+  seconds, nearest the change first; files over 512 KB are skipped. Every
   line carries its line number, so findings point at the right line. If the
   files cannot be read, the review goes on with the diff alone. It is off by
   default because on Stratum's own review evals it has not yet found more

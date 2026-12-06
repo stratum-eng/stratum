@@ -555,13 +555,18 @@ function readable(text: string | null | undefined): text is string {
  * since only the regions around each use are kept: a long test file is where
  * many uses are.
  */
-const MAX_SCAN_FILE_CHARS = 1_000_000;
+const MAX_SCAN_FILE_CHARS = 512 * 1024;
 /** Files read when looking for uses, at most, per review. */
 const MAX_SCAN_FILES = 1_500;
 /** Characters read when looking for uses, at most, per review. */
 const MAX_SCAN_CHARS = 16_000_000;
-/** Files asked for in one read while looking for uses. */
-const SCAN_BATCH = 64;
+/**
+ * Files asked for in one read while looking for uses. Small, because the
+ * character cap is checked between reads: one batch can pass it by at most
+ * this many files of {@link MAX_SCAN_FILE_CHARS}, about 8 MB, and a Worker has
+ * 128 MB.
+ */
+const SCAN_BATCH = 16;
 /**
  * How long the search for uses may take. Within the context read's own limit,
  * so a slow search leaves a partial list of callers, not no context at all.

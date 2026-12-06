@@ -109,7 +109,7 @@ const REVIEW_READ_BATCH = 16;
 /** Directories walked to list a review's files, at most: a monorepo beyond it gets no callers. */
 const MAX_REVIEW_TREES = 5_000;
 /** Larger blobs are never decoded for review context (or searched for uses of a change). */
-const MAX_REVIEW_FILE_BYTES = 1024 * 1024;
+const MAX_REVIEW_FILE_BYTES = 512 * 1024;
 
 /**
  * A review's file source (SI-34): files at one commit of `remote`, read through
