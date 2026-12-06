@@ -30,7 +30,9 @@ that reviewer's budget unless a flag says otherwise: 120 seconds (the longest a 
 output budget. Held to the gate's 30 seconds and 3,000 tokens, a reasoning model mostly times out or is
 cut off mid-thought, which measures the gate's limits, not the model. `--reasoning-effort` sets how hard
 it thinks; `--model ID#EFFORT` carries both in one value, which is how the workflow's single `model`
-input sets it. `--max-output-tokens` overrides the budget.
+input sets it. `--max-output-tokens` overrides the budget. Candidates review four cases at a time
+(`--concurrency N`; the baseline reviews one at a time), so the whole suite at up to two minutes a case
+fits the workflow's 30-minute limit.
 
 **In CI.** `.github/workflows/review-eval.yml` runs the suite on every ready pull request that
 touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, and on demand from the
@@ -126,6 +128,11 @@ anchored at its file and new-side lines, `shouldPass: false` when anything is `m
 | 2026-12-06 | before SI-30 (main 4482827 + SI-29) | Scout / Scout | 13 (29 findings) | 0% (0%) | 0.00 | 3 of 13 | 4,829 + 42 | $0.00134 | 3.8 s |
 | 2026-12-06 | after SI-30 (PR #552) | Scout / Scout | 13 (29 findings) | 0% (0%) | 0.00 | 3 of 13 | 5,992 + 43 | $0.00165 | 4.1 s |
 | 2026-12-06 | gate budget (30 s, 3,000 tokens), main 317d1e1 | gpt-oss-120b / gpt-oss-120b | 13 (29 findings) | 3.4% (6.9%) | 0.38 | 10 of 13* | 6,062 + 2,357 | $0.00389 | 30.0 s |
+| 2026-12-06 | candidate (120 s, 16,000 tokens), PR #562 | GLM-5.3 high / gpt-oss-120b | 13 (29 findings) | 17.2% (24.1%) | 0.92 | 5 of 13 | 8,437 + 8,567 | $0.04950 | 66 s |
+| 2026-12-06 | candidate, PR #562 | DeepSeek V4.1 Flash high / gpt-oss-120b | 13 (29 findings) | 10.3% (13.8%) | 0.23 | 10 of 13* | 8,810 + 15,450 | $0.02118 | 110 s |
+| 2026-12-06 | candidate, main b7cd45e | DeepSeek V4.1 Flash low / gpt-oss-120b | 13 (29 findings) | 13.8% (17.2%) | 0.08 | 9 of 13* | 8,810 + 14,302 | $0.01981 | 108 s |
+| 2026-12-06 | candidate, main b7cd45e | Qwen 3.8 27B default (xhigh) / gpt-oss-120b | 13 (29 findings) | 0% (0%) | 0.00 | 11 of 13* | 287 + 230 | $0.00087 | 120 s |
+| 2026-12-06 | candidate, PR #562 | gpt-oss-120b high / gpt-oss-120b | 13 (29 findings) | 0% (0%) | 0.00 | 10 of 13* | 556 + 2,107 | $0.00178 | 120 s |
 
 **2026-12-05, production, observed.** Before the suite existed: what the production `llm` gate said
 when it evaluated #495 (4a734ef), #496 (4692e9f), #497 (286cba5) and #500 (b3773f1), read from the
@@ -148,6 +155,16 @@ the constraint; the model is (SI-33).
 their own budget. Six of 13 calls hit the 30-second limit or the 3,000-token cap mid-reasoning, so
 *most of its "right" verdicts are failures-closed, not reviews*: read it as "does not fit the inline
 gate", which is SI-33's premise, not as its quality.
+
+**2026-12-06, Workers AI candidates (SI-33).** Each with the candidate budget, judged by gpt-oss-120b,
+on the 13 cases before the minor-only relabel, so their verdict counts are not comparable with later
+rows and a starred count is mostly failures-closed. None comes near the launch bar of 10 of the 12
+findings CodeRabbit and PR-Agent raised on #495 to #502: GLM-5.3, the best, placed none of them and
+found 2 anywhere; its finds were on the two #328 cases. GLM-5.3 at high effort is the only one that
+answered most cases inside two minutes. DeepSeek V4.1 Flash spent its whole 16,000-token budget
+thinking on 10 or 11 of 13 cases at either effort and returned nothing for them. Qwen 3.8 27B at its
+default effort and gpt-oss-120b at high timed out on nearly every case. Qwen rejects
+`reasoning_effort: high` (it takes `low`, `medium` and its default `xhigh`).
 
 ## Next
 

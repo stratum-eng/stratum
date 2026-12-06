@@ -15,6 +15,7 @@ import {
   locateInText,
   locationAgrees,
   locationJudge,
+  mapPool,
   parseJudgePairs,
   reportedFindings,
   reviewCase,
@@ -389,5 +390,26 @@ describe("the suite's cases", () => {
 
   it("the canary's cases are valid suite cases too", () => {
     for (const c of CANARY_CASES) expect(validateCase(c)).toEqual([]);
+  });
+});
+
+describe("mapPool", () => {
+  it("keeps the items' order and never runs more than the limit at once", async () => {
+    let running = 0;
+    let peak = 0;
+    const out = await mapPool([30, 5, 20, 1, 10], 2, async (ms) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      running -= 1;
+      return ms * 2;
+    });
+    expect(out).toEqual([60, 10, 40, 2, 20]);
+    expect(peak).toBe(2);
+  });
+
+  it("treats a limit below one as one, and an empty list as nothing to do", async () => {
+    expect(await mapPool([1, 2], 0, async (n) => n + 1)).toEqual([2, 3]);
+    expect(await mapPool([], 4, async (n: number) => n)).toEqual([]);
   });
 });
