@@ -623,7 +623,20 @@ crons = ["0 4 * * *", "0 6 * * *", "*/5 * * * *"]
 [[env.production.send_email]]
 name = "EMAIL"
 
+# First-party CI (#415, docs/user-guide/ci.md; forge #10). The executor is a
+# separate Worker, deployed from ci-executor/ with `--env production` BEFORE this
+# binding reaches a deploy: Wrangler refuses a binding to a Worker that does
+# not exist. Its CI_EXECUTOR_SECRET is set on both Workers with
+# `wrangler secret put CI_EXECUTOR_SECRET --env production`.
+[[env.production.services]]
+binding = "CI_EXECUTOR"
+service = "stratum-ci-executor"
+
 [env.production.vars]
+# The canonical public URL of this instance: the callback origin for check runs
+# and the CI executor (which must have the same value as its STRATUM_ORIGIN),
+# and the passkey relying party. Named envs inherit no vars, so it is here.
+APP_URL = "https://app.usestratum.dev"
 # Browser analytics: PostHog's project token (`phc_…`), loaded in users' browsers.
 # A plain var, NOT a secret — it ships in every page of HTML, and calling it a
 # secret is how a personal API key (`phx_…`) ends up published. Deliberately
@@ -861,7 +874,20 @@ retry_delay = 60
 [[env.staging.send_email]]
 name = "EMAIL"
 
+# First-party CI (#415, docs/user-guide/ci.md; forge #10). The executor is a
+# separate Worker, deployed from ci-executor/ with `--env staging` BEFORE this
+# binding reaches a deploy: Wrangler refuses a binding to a Worker that does
+# not exist. Its CI_EXECUTOR_SECRET is set on both Workers with
+# `wrangler secret put CI_EXECUTOR_SECRET --env staging`.
+[[env.staging.services]]
+binding = "CI_EXECUTOR"
+service = "stratum-ci-executor-staging"
+
 [env.staging.vars]
+# The canonical public URL of this instance: the callback origin for check runs
+# and the CI executor (which must have the same value as its STRATUM_ORIGIN),
+# and the passkey relying party. Named envs inherit no vars, so it is here.
+APP_URL = "https://staging.app.usestratum.dev"
 # Browser analytics: PostHog's project token (`phc_…`), loaded in users' browsers.
 # A plain var, NOT a secret — it ships in every page of HTML, and calling it a
 # secret is how a personal API key (`phx_…`) ends up published. Deliberately
