@@ -123,11 +123,18 @@ async function check(commit, env, baseUrl) {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [ref, only] = process.argv.slice(2);
+/**
+ * The command line, returning the exit status rather than calling
+ * `process.exit`, which could cut off output still buffered for a pipe.
+ *
+ * @param {string[]} args
+ * @returns {Promise<0 | 1 | 2>}
+ */
+async function main(args) {
+  const [ref, only] = args;
   if (!ref || (only !== undefined && only !== "staging" && only !== "production")) {
     console.error("usage: npm run is-live -- <commit> [staging|production]");
-    process.exit(2);
+    return 2;
   }
   let commit;
   try {
@@ -144,7 +151,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   if (!commit) {
     console.error(`is-live: git does not know the commit "${ref}"`);
-    process.exit(2);
+    return 2;
   }
   const envs = only ? [only] : ["staging", "production"];
   const results = [];
@@ -157,5 +164,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(describeResult(env, result));
     results.push(result);
   }
-  process.exit(exitStatus(results));
+  return exitStatus(results);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2));
 }

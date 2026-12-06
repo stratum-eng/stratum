@@ -45,6 +45,13 @@ describe("write-build-commit", () => {
     expect(stampSource(stamped, SHA)).toBe(stamped);
   });
 
+  it("resets a stamped file to null when the build knows no commit", () => {
+    const stamped = stampSource(buildCommitSource, SHA);
+    expect(stampSource(stamped, null)).toBe(buildCommitSource);
+    // The committed file is already null, so a local build leaves it alone.
+    expect(stampSource(buildCommitSource, null)).toBe(buildCommitSource);
+  });
+
   it("fails loudly if the module's shape changes", () => {
     expect(() => stampSource("export const BUILD_COMMIT = null;", SHA)).toThrow(/BUILD_COMMIT/);
   });

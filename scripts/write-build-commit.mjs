@@ -8,8 +8,9 @@
  * `GITHUB_SHA` (set on every GitHub Actions job), and rewrites
  * `src/generated/build-commit.ts` so the Worker can report what it is running
  * (`GET /api/health`, `stratum_whoami`). With neither set, as in a local
- * `wrangler dev`, it changes nothing, so a working tree is never dirtied and the
- * Worker reports `commit: null`.
+ * `wrangler dev`, it writes `null`: a file a previous build stamped is reset, so
+ * a later build never reports a commit it was not built from, and a committed
+ * file, already `null`, is left as it is.
  *
  * It writes only when the contents would change: `wrangler dev` re-runs a custom
  * build whenever `src/` changes, and an unconditional write would trigger
@@ -36,7 +37,7 @@ export function buildCommit(env) {
  * Replace the `BUILD_COMMIT` value in the generated module's source.
  *
  * @param {string} source The current contents of `build-commit.ts`.
- * @param {string} commit A full commit SHA.
+ * @param {string | null} commit A full commit SHA, or null for none.
  * @returns {string}
  */
 export function stampSource(source, commit) {
@@ -44,18 +45,18 @@ export function stampSource(source, commit) {
   if (!line.test(source)) {
     throw new Error("build-commit.ts no longer declares BUILD_COMMIT on one line");
   }
-  return source.replace(line, `export const BUILD_COMMIT: string | null = "${commit}";`);
+  const value = commit === null ? "null" : `"${commit}"`;
+  return source.replace(line, `export const BUILD_COMMIT: string | null = ${value};`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const raw = process.env.STRATUM_BUILD_COMMIT || process.env.GITHUB_SHA;
   const commit = buildCommit(process.env);
-  if (commit === null) {
-    if (raw) console.warn(`write-build-commit: ignoring "${raw}", not a full commit SHA`);
-    process.exit(0);
+  if (commit === null && raw) {
+    console.warn(`write-build-commit: ignoring "${raw}", not a full commit SHA`);
   }
   const source = readFileSync(TARGET, "utf8");
   const stamped = stampSource(source, commit);
   if (stamped !== source) writeFileSync(TARGET, stamped);
-  console.log(`write-build-commit: building ${commit}`);
+  console.log(`write-build-commit: building ${commit ?? "an unknown commit"}`);
 }
