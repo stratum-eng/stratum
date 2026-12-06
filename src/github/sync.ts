@@ -79,6 +79,11 @@ export function buildEvaluationReport(
  * "Latest round" groups runs by `roundId`, falling back to `ranAt` for rows
  * written before rounds existed, the same key the merge gate and the change
  * page compare.
+ *
+ * With `of.runId`, the round is that evaluation run's own (`roundOfRun`), not
+ * the latest: the aggregate verdict on the row is that run's, and pairing it
+ * with another run's results would misreport both. Null when no stored round
+ * belongs to the run.
  */
 export function latestEvaluationReport(
   change: Pick<Change, "evalScore" | "evalPassed">,
@@ -90,13 +95,16 @@ export function latestEvaluationReport(
     ranAt: string;
     roundId?: string;
   }>,
+  of?: { runId: string },
 ): EvaluationReport | null {
   if (change.evalScore === undefined || change.evalPassed === undefined) return null;
   let latestKey: string | undefined;
   for (const run of runs) {
     const key = run.roundId ?? run.ranAt;
+    if (of !== undefined && !roundOfRun(run.roundId, of.runId)) continue;
     if (latestKey === undefined || key.localeCompare(latestKey) > 0) latestKey = key;
   }
+  if (latestKey === undefined && of !== undefined) return null;
   return {
     score: change.evalScore,
     passed: change.evalPassed,
@@ -109,6 +117,15 @@ export function latestEvaluationReport(
         reason,
       })),
   };
+}
+
+/**
+ * Whether a stored round was recorded by this evaluation run. A round written
+ * with its run's verdict ends in `#<run id>`; older rounds end in a random id
+ * and belong to no run.
+ */
+export function roundOfRun(roundId: string | undefined, runId: string): boolean {
+  return roundId?.endsWith(`#${runId}`) === true;
 }
 
 /**
@@ -239,17 +256,51 @@ export interface SyncChangeStatusOpts {
 }
 
 /**
+ * Whether the change's evaluated revision is one its pull request does not
+ * carry yet: a promoted change re-evaluated for follow-up commits (Stratum
+ * issue #2). Every path that publishes a revision (opening the pull request,
+ * re-pushing to it, and a promotion held back by a pending run) records it as
+ * `githubHeadSha`, and the pull request webhook keeps it current, so the two
+ * differ only when the verdict is about commits the pull request's head is
+ * not. Keyed on `githubHeadSha` alone, not `promotedAt`: a pull request first
+ * linked by a held-back promotion and then re-pushed has no `promotedAt`.
+ */
+export function evaluatedRevisionUnpublished(
+  change: Pick<Change, "githubHeadSha" | "evaluatedSha">,
+): boolean {
+  return (
+    change.githubHeadSha !== undefined &&
+    change.evaluatedSha !== undefined &&
+    change.githubHeadSha !== change.evaluatedSha
+  );
+}
+
+/**
  * Sync the change's evaluation verdict to GitHub as a commit status
  * (context "stratum/evaluation") on the evaluated commit. Prefers the PR head
  * sha GitHub reported (`githubHeadSha`, kept current by the PR webhook) since a
  * status can only be set on a sha that exists in the GitHub repo; falls back to
  * the evaluated workspace sha for changes whose branch was mirrored verbatim.
+ *
+ * Sets nothing when the evaluated revision is not on the pull request yet: the
+ * PR head is a different revision, and a verdict on commits it does not carry
+ * must not mark it passed or failed. Promoting the change again publishes the
+ * revision and posts its verdict then.
  */
 export async function syncChangeStatusToGitHub(
   opts: SyncChangeStatusOpts,
   logger: Logger,
-): Promise<Result<{ sha: string }, AppError>> {
+): Promise<Result<{ sha?: string; skipped?: "unpublished" }, AppError>> {
   const { change, owner, repo, githubToken, evaluation, targetUrl } = opts;
+
+  if (evaluatedRevisionUnpublished(change)) {
+    logger.info("Evaluated revision is not on the pull request yet; no commit status set", {
+      changeId: change.id,
+      evaluatedSha: change.evaluatedSha,
+      githubHeadSha: change.githubHeadSha,
+    });
+    return ok({ skipped: "unpublished" });
+  }
 
   const sha = change.githubHeadSha ?? change.evaluatedSha;
   if (!sha) {
