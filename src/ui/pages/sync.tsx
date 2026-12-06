@@ -77,7 +77,7 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
   return (
     <Layout title={`Sync — ${project.name}`} user={user}>
       <div class="container">
-        <ProjectHeader project={project} active="settings" canWrite={true} />
+        <ProjectHeader hasPageTitle project={project} active="settings" canWrite={true} />
         <div class="page-header">
           <h1>Sync</h1>
         </div>
@@ -221,7 +221,7 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
               </div>
 
               <div class="form-group">
-                <label>Sync frequency</label>
+                <label for="syncFrequency">Sync frequency</label>
                 <select
                   id="syncFrequency"
                   name="syncFrequency"
@@ -271,20 +271,20 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
             <p class="empty-state">No sync history yet.</p>
           ) : (
             <div class="table-scroll">
-              <table class="table sync-history-table">
+              <table class="table table-stack sync-history-table">
                 <thead>
                   <tr>
-                    <th>Started</th>
-                    <th>Status</th>
-                    <th>Commits</th>
-                    <th>Duration</th>
-                    <th>Actions</th>
+                    <th scope="col">Started</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Commits</th>
+                    <th scope="col">Duration</th>
+                    <th scope="col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {syncHistory.map((sync) => (
                     <tr key={sync.id} class={`sync-row status-${sync.status}`}>
-                      <td>
+                      <td class="cell-primary">
                         <Timestamp iso={sync.startedAt} />
                       </td>
                       <td>
@@ -292,13 +292,15 @@ export const SyncPage: FC<SyncPageProps> = ({ project, syncStatus, syncHistory, 
                           {RUN_STATUS_LABELS[sync.status] ?? sync.status}
                         </span>
                       </td>
-                      <td>{sync.commitsSynced}</td>
-                      <td>
+                      <td class="cell-num" data-label="Commits">
+                        {sync.commitsSynced}
+                      </td>
+                      <td class="cell-num" data-label="Took">
                         {sync.completedAt
                           ? `${Math.round((new Date(sync.completedAt).getTime() - new Date(sync.startedAt).getTime()) / 1000)}s`
                           : "-"}
                       </td>
-                      <td>
+                      <td class="cell-actions">
                         {sync.error && (
                           <span class="error-hint" title={sync.error}>
                             Error details

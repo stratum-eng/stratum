@@ -90,7 +90,7 @@ export const WebhooksPage: FC<WebhooksPageProps> = ({
   const eventsError = formError?.field === "events" ? formError.message : undefined;
   return (
     <Layout title={`Webhooks — ${project.name}`} user={user}>
-      <ProjectHeader project={project} active="settings" canWrite={true} />
+      <ProjectHeader hasPageTitle project={project} active="settings" canWrite={true} />
       <div class="page-header">
         <h1>Webhooks</h1>
       </div>
