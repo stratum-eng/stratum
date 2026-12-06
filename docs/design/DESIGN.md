@@ -233,9 +233,12 @@ Three weights: 400, 500, 700. Map:
 - **Breakpoints**: phone ≤640px, tablet ≤960px, desktop >960px. Design phone
   first; each page is checked at 320, 390 and 1366 wide.
 - **Tables** on phones: a table with more than two columns becomes a stacked
-  list (one block per row: primary text on line one, meta on line two). A
-  table that must stay a table (diffs, evidence) scrolls inside its own
-  container with a visible edge fade, and the first column stays readable.
+  list (one block per row: primary text on line one, meta on line two). Give
+  it the `table-stack` class and mark its cells (see Components › Lists and
+  tables). Evaluator evidence stacks too: name, badge and score on one line,
+  the reason under it in prose. A table that must stay a table (diffs) scrolls
+  inside its own container with a visible edge fade, and the first column
+  stays readable.
 - **Alignment**: the footer, nav content and page content share one left edge.
 
 ## Elevation & Depth
@@ -357,6 +360,13 @@ text is a row, not a card.
 on clickable rows; the whole row is one link target when the row is one
 object. Numbers right-aligned with tabular figures. Long text wraps; IDs and
 paths never wrap mid-token (they truncate with an ellipsis and a `title`).
+Header cells carry `scope="col"`; an actions column's header is a visually
+hidden "Actions". A table that stacks on phones (`table-stack`) marks one
+`cell-primary` per row (line one), long text as `cell-block` (its own line,
+prose, and the row aligns to the top on every width), and the actions cell as
+`cell-actions` (last line). A meta cell whose value means nothing alone
+("92%", a date) names itself with `data-label="Score"`; leave the label off
+when the value already says it ("Never used").
 
 **Markdown.** All user- or agent-authored long text (README, issue body,
 comment, change description, evaluator reason) renders through the one
@@ -400,7 +410,16 @@ break:
 - 2.4.7 / 2.4.11 focus visible and not obscured; 2.1.1 everything works by
   keyboard (native elements do this for free).
 - 2.5.8 target size: at least 24×24px everywhere; Stratum's own rule is 44px
-  for primary touch targets at ≤640px.
+  for primary touch targets at ≤640px. Checkboxes and radios are
+  `--control-check` (20px) with a `--space-0-5` margin: a 24px target.
+- One `<h1>` per page. On a project section page (Code, Changes, Issues,
+  Activity, Tags, Settings) it is the project crumb in `ProjectHeader`; a page
+  with a title of its own passes `hasPageTitle` and the crumb becomes a `<p>`.
+  Markdown under a page heading renders with `headingOffset`, so a README's
+  `# Title` is never a second `<h1>`.
+- `tests/a11y-sweep.test.tsx` renders every page and fails on a missing or
+  extra `<h1>`, an unlabelled control or a table that does not stack. A new
+  page goes into `tests/helpers/ui-page-sweep.tsx`.
 - 2.4.2 every page has a descriptive `<title>`; 4.1.2 custom controls
   (`<details>` menus) expose name and state.
 - Respect `prefers-reduced-motion` and `forced-colors`.
