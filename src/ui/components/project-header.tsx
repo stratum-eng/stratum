@@ -19,7 +19,7 @@ export interface ProjectRef {
 
 /** Tabs shown on a phone before the rest move into "More" (DESIGN.md, "Tabs"). */
 const PHONE_TABS = 4;
-/** Below 400px four labels and "More" no longer fit in 272px, so one more moves. */
+/** Below 390px four labels and "More" no longer fit beside each other, so one more moves. */
 const NARROW_PHONE_TABS = 3;
 
 interface ProjectHeaderProps {

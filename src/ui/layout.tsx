@@ -113,10 +113,10 @@ export const Layout: FC<LayoutProps> = ({
                 on phones the input is visually hidden but kept in the tab
                 order, and at wider widths both are display:none.
               */}
-              <input type="checkbox" id="nav-menu" class="nav-menu-toggle" aria-label="Menu" />
+              <input type="checkbox" id="nav-menu" class="nav-menu-toggle" />
               <label for="nav-menu" class="nav-menu-button">
-                <span class="nav-menu-glyph" aria-hidden="true" />
-                <span class="visually-hidden">Menu</span>
+                <span class="nav-menu-open">menu</span>
+                <span class="nav-menu-close">close</span>
               </label>
             </>
           )}
