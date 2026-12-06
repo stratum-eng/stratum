@@ -707,6 +707,10 @@
         "value": 1100,
         "unit": "px"
       }
+    },
+    "page-gutter": {
+      "$value": "{space.6}",
+      "$description": "The page's side margin (.main, .site-footer). 16px ({space.4}) at <=640px."
     }
   },
   "radius": {

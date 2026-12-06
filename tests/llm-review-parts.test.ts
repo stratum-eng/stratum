@@ -405,6 +405,31 @@ describe("LLMEvaluator — review in parts (SI-34)", () => {
     }
   });
 
+  it("gives every part the project's review guidance and lists its notes once", async () => {
+    const { provider } = scriptedProvider(() => verdict(1, true, "ok"));
+    const result = await new LLMEvaluator(provider).evaluate(
+      joinDiff(fileDiff("src/a.ts", 200), fileDiff("src/b.ts", 200)),
+      {
+        ...policy({ maxDiffChars: 20_000 }),
+        review: { instructions: "Prefer Result over throwing.", notes: ["a note"] },
+      },
+      logger,
+    );
+    const calls = (provider.run as ReturnType<typeof vi.fn>).mock.calls as [string, Message[]][];
+    expect(calls).toHaveLength(2);
+    for (const [, messages] of calls) {
+      const user = messages.find((m) => m.role === "user")?.content ?? "";
+      expect(user).toContain("Prefer Result over throwing.");
+      expect(user.indexOf("Prefer Result")).toBeLessThan(user.indexOf("Review scope:"));
+      expect(user).not.toContain('"review"');
+    }
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect((result.data.issues ?? []).filter((i) => i === "Review guidance: a note")).toHaveLength(
+      1,
+    );
+  });
+
   it("fails on a blocking finding in any part, lists every part's findings most severe first", async () => {
     const finding = (file: string, severity: string, title: string) => ({
       file,

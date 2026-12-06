@@ -225,9 +225,9 @@ describe("sign-in and sign-up pages", () => {
     expect(html).toMatch(/id="submitBtn">\s*Create account\s*</);
     expect(html).not.toContain("Create Account");
     const sent = await (await app.request("/auth/signup?success=email_sent", {}, env)).text();
-    expect(sent).toContain('<h2 class="success-title">Check your email</h2>');
+    expect(sent).toContain('<h1 class="auth-shell-title">Check your email</h1>');
     expect(sent).not.toContain("Almost there");
-    expect(sent).not.toMatch(/class="success-(title|message)">[^<]*!/);
+    expect(sent).not.toMatch(/class="auth-shell-(title|lead)">[^<]*!/);
   });
 });
 

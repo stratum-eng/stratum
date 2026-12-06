@@ -11,6 +11,7 @@ import { ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
+import { diffFilePaths } from "./diff-lines";
 import {
   LLM_MAX_OUTPUT_TOKENS,
   LLM_REVIEW_CONCURRENCY,
@@ -29,6 +30,7 @@ import {
   parseVerdict,
   sortFindings,
 } from "./review-findings";
+import { GUIDANCE_SYSTEM_RULE, renderReviewGuidance } from "./review-guidance";
 import { type ReviewPlan, planReview } from "./review-plan";
 import { sanitizePolicy } from "./sanitize-policy";
 import type {
@@ -235,6 +237,18 @@ export class LLMEvaluator implements Evaluator {
         ...(config?.ignore ? { ignore: config.ignore } : {}),
       });
 
+      // The project's own review guidance (SI-37), read from the base branch
+      // and fenced as repository configuration. Path instructions are chosen
+      // by every file the change touches, not only the files in one part, so
+      // every part reads the same guidance.
+      const guidance = renderReviewGuidance(policy.review, diffFilePaths(diff));
+      // What was cut from the guidance or could not be used, listed with the
+      // findings so the author knows what the reviewer did not see.
+      const guidanceNotes = guidance.notes.map((note) => `Review guidance: ${note}`);
+      const systemPrompt = guidance.text
+        ? `${SYSTEM_PROMPT} ${GUIDANCE_SYSTEM_RULE}`
+        : SYSTEM_PROMPT;
+
       if (plan.parts.length === 0) {
         // Every file was generated, vendored or ignored. There is nothing a
         // model would read, so nothing is spent; the reason says what was
@@ -250,17 +264,19 @@ export class LLMEvaluator implements Evaluator {
       }
 
       // The policy leads, so the cached prompt prefix a project's reviews share
-      // (SI-38) is unchanged; the author's stated intent (SI-30) comes after
-      // it, then the part's scope, then its slice of the diff.
+      // (SI-38) is unchanged; the guidance is the same for every review of a
+      // project, so it comes next, then the author's stated intent (SI-30),
+      // then the part's scope, then its slice of the diff.
       const intent = intentBlock(context?.change);
       const partCount = plan.parts.length;
       const requests = plan.parts.map((part, index) => {
         const sections = [`Policy context: ${policyContext}`];
+        if (guidance.text) sections.push(guidance.text);
         if (intent) sections.push(intent);
         if (!plan.passthrough) sections.push(partScope(plan, index));
         sections.push(`Diff to review:\n${part.text}`);
         const messages = [
-          { role: "system", content: SYSTEM_PROMPT },
+          { role: "system", content: systemPrompt },
           { role: "user", content: sections.join("\n\n") },
         ];
         const promptChars = messages.reduce((sum, m) => sum + m.content.length, 0);
@@ -407,7 +423,7 @@ export class LLMEvaluator implements Evaluator {
           // as it always has. Several: the other parts were paid for, so the
           // run is a failing verdict that records their cost.
           if (partCount === 1) return err(failed.error);
-          const issues = [...unread, ...budgetIssues];
+          const issues = [...unread, ...budgetIssues, ...guidanceNotes];
           return ok({
             score: 0,
             passed: false,
@@ -419,7 +435,7 @@ export class LLMEvaluator implements Evaluator {
         const lead =
           failed.how === "closed" ? "LLM evaluator failed closed" : "LLM evaluator error";
         const where = partCount === 1 ? "" : ` on part ${failedAt + 1} of ${partCount}`;
-        const issues = [...(failed.issues ?? []), ...unread, ...budgetIssues];
+        const issues = [...(failed.issues ?? []), ...unread, ...budgetIssues, ...guidanceNotes];
         return ok({
           score: 0,
           passed: false,
@@ -462,7 +478,9 @@ export class LLMEvaluator implements Evaluator {
           score,
           passed,
           reason: explaining.reason,
-          ...(modelIssues.length > 0 ? { issues: modelIssues } : {}),
+          ...(modelIssues.length + guidanceNotes.length > 0
+            ? { issues: [...modelIssues, ...guidanceNotes] }
+            : {}),
           costs,
         });
       }
@@ -481,6 +499,7 @@ export class LLMEvaluator implements Evaluator {
       const issues = [
         ...modelIssues,
         ...coverageIssues(plan, maxReviewChars, { listReviewed: true }),
+        ...guidanceNotes,
       ];
 
       logger.info("LLM evaluation complete", {

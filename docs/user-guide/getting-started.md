@@ -311,6 +311,10 @@ fixture or a doc that merely shows a policy file's diff is not one.
   deliberately no way for a policy file to name an endpoint; a project may
   only select a provider the operator has already configured.
 
+  To tell the reviewer your project's own rules, use `.stratum/review.md` or
+  a top-level `review:` block, not this entry: see
+  [Teaching the AI review your project's rules](code-review.md#teaching-the-ai-review-your-projects-rules).
+
 Evaluators run **off the request** on an instance with an evaluation queue
 (the hosted instance has one): opening a change returns at once with the change
 `evaluating`, and the verdict lands a few seconds to a few minutes later — use

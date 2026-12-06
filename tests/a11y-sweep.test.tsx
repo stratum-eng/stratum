@@ -8,7 +8,6 @@
 import { DomUtils, parseDocument } from "htmlparser2";
 import { describe, expect, it, vi } from "vitest";
 import app from "../src/index";
-import { SIGNUP_PAGE_CSS } from "../src/routes/signup";
 import type { Env } from "../src/types";
 import { CSS } from "../src/ui/styles";
 import { auditHtml } from "./helpers/a11y-audit";
@@ -94,7 +93,8 @@ describe("target size and contrast (SI-25)", () => {
 
   it("leaves no rule that shrinks a visible checkbox below that", async () => {
     const login = await renderRoute("/auth/login");
-    const stylesheets = [CSS, SIGNUP_PAGE_CSS, login];
+    const signup = await renderRoute("/auth/signup");
+    const stylesheets = [CSS, login, signup];
     for (const css of stylesheets) {
       for (const match of css.matchAll(/([^{}]*(?:checkbox|radio)[^{}]*)\{([^}]*)\}/g)) {
         const [, selector = "", body = ""] = match;
@@ -109,9 +109,12 @@ describe("target size and contrast (SI-25)", () => {
     }
   });
 
-  it("sets signup's helper text, field notes and divider in a readable color", () => {
-    for (const rule of [".form-label span", ".input-hint", ".auth-divider"]) {
-      const body = new RegExp(`\\${rule} \\{([^}]*)\\}`).exec(SIGNUP_PAGE_CSS)?.[1] ?? "";
+  it("draws the sign-up page from the shared stylesheet, with no page-local styles", async () => {
+    const signup = await renderRoute("/auth/signup");
+    expect(signup).not.toContain("<style");
+    expect(signup).not.toContain(" style=");
+    for (const rule of [".auth-shell-help {", ".auth-shell-divider {"]) {
+      const body = CSS.slice(CSS.indexOf(rule)).slice(0, CSS.slice(CSS.indexOf(rule)).indexOf("}"));
       expect(body, rule).toContain("color: var(--text-muted);");
     }
   });

@@ -8,6 +8,8 @@ const FAVICON =
 interface AuthShellProps {
   /** The page's own name; " · Stratum" is appended for the document title. */
   title: string;
+  /** A page script, placed after the footer so the form above it exists. */
+  script?: Child;
   children?: Child;
 }
 
@@ -18,7 +20,7 @@ interface AuthShellProps {
  * a different product. Classes live in `src/ui/styles.ts` (`.auth-shell*`);
  * a page puts its heading, copy and form inside, and nothing else.
  */
-export const AuthShell: FC<AuthShellProps> = ({ title, children }) => (
+export const AuthShell: FC<AuthShellProps> = ({ title, script, children }) => (
   <html lang="en">
     <head>
       <meta charset="UTF-8" />
@@ -37,6 +39,7 @@ export const AuthShell: FC<AuthShellProps> = ({ title, children }) => (
         <div class="auth-shell-card">{children}</div>
       </main>
       <SourceFooter />
+      {script}
     </body>
   </html>
 );
