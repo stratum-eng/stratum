@@ -212,6 +212,16 @@ describe("issue labels over MCP (SI-64)", () => {
     );
     expect(paused.issue.labels).toEqual(["p1", "ui", "workshop-pause"]);
 
+    // Removal matches the stored label exactly; a padded name removes nothing.
+    const padded = ok<{ issue: Issue }>(
+      await call(
+        "stratum_update_issue",
+        { project: "@acme/web", number, remove_labels: [" ui "] },
+        TOKENS.wren,
+      ),
+    );
+    expect(padded.issue.labels).toEqual(["p1", "ui", "workshop-pause"]);
+
     const filtered = ok<{ issues: Array<{ number: number; labels: string[] }> }>(
       await call(
         "stratum_list_issues",

@@ -664,9 +664,10 @@ export function buildTools(client: StratumClient): ToolDef[] {
           // labels are read first. Two writers racing on one issue's labels can
           // lose an edit; the issue's labels are small and rarely contended.
           const current = await client.getIssue(ref, a.number);
-          const remove = new Set((a.remove_labels ?? []).map((l) => l.trim()));
+          // Exact strings, as stored: removing " foo " does not remove "foo".
+          const remove = new Set(a.remove_labels ?? []);
           labels = [...new Set([...(current.issue.labels ?? []), ...(a.add_labels ?? [])])].filter(
-            (label) => !remove.has(label.trim()),
+            (label) => !remove.has(label),
           );
         }
         return client.updateIssue(ref, a.number, {
