@@ -491,6 +491,14 @@ export async function runEvaluation(
     }),
   );
 
+  // The policy's inline review setting (SI-62) rides on the `llm` run, so it is
+  // stored with the verdict and a report rebuilt from storage honours it.
+  if (policy.review?.inlineComments === false) {
+    for (const run of evalRuns) {
+      if (run.evaluatorType === "llm") run.result = { ...run.result, inlineReview: false };
+    }
+  }
+
   const composite = new CompositeEvaluator(evaluators.map(({ evaluator }) => evaluator));
   const aggregateResult = composite.aggregate(
     evalRuns.map(({ result }) => result),
