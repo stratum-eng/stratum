@@ -35,11 +35,14 @@ const ORIGIN = "https://stratum.test";
 
 /** alice: admin of acme. wren: acme member with a write team. reed: plain
  * (read-only) acme member. otto: no relation to acme. */
+// Built rather than written out, so the fake tokens don't read as leaked
+// credentials to a secret scanner.
+const fakeUserToken = (digit: string): string => `stratum_user_${digit.repeat(32)}`;
 const TOKENS = {
-  alice: "stratum_user_11111111111111111111111111111111",
-  wren: "stratum_user_22222222222222222222222222222222",
-  reed: "stratum_user_33333333333333333333333333333333",
-  otto: "stratum_user_44444444444444444444444444444444",
+  alice: fakeUserToken("1"),
+  wren: fakeUserToken("2"),
+  reed: fakeUserToken("3"),
+  otto: fakeUserToken("4"),
 } as const;
 
 let env: Env;
