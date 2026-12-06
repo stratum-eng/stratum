@@ -14,8 +14,8 @@ export function fakeCredential(prefix: string, body: string): string {
 }
 
 /**
- * A PEM block such as `-----BEGIN PRIVATE KEY-----`, with the label passed in, for a
- * key a test generates at runtime or a placeholder body.
+ * A PEM block (the BEGIN and END lines around a body), with the label passed in, such as
+ * "PRIVATE KEY", for a key a test generates at runtime or a placeholder body.
  */
 export function pemBlock(label: string, body: string): string {
   const dashes = "-----";
