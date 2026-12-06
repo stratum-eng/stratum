@@ -31,11 +31,13 @@ export interface PriorReview {
   /** The commit it read the change up to. */
   toSha: string;
   passed: boolean;
-  /**
-   * Its open findings. Empty for a review that passed: findings a passing
-   * verdict carried were not blocking then and do not become blocking later.
-   */
+  /** Its open findings, each re-checked by the next review. */
   findings: string[];
+  /**
+   * Those of `findings` that failed it. Only these can fail a follow-up: a
+   * finding that did not block then does not become blocking later.
+   */
+  blocking: string[];
 }
 
 const SHORT_SHA = 7;
@@ -54,7 +56,8 @@ export function latestReview(runs: readonly EvalRun[]): PriorReview | null {
   return {
     toSha: run.review?.toSha as string,
     passed: run.passed,
-    findings: run.passed ? [] : (run.review?.findings ?? []),
+    findings: run.review?.findings ?? [],
+    blocking: run.review?.blocking ?? [],
   };
 }
 
@@ -105,7 +108,7 @@ export async function planIncrementalReview(args: {
   };
   // A failing review that named no finding has nothing a delta can be checked
   // against: whatever failed it may be anywhere in the change.
-  if (!prior.passed && prior.findings.length === 0) {
+  if (!prior.passed && prior.blocking.length === 0) {
     return full("the last review failed without a finding to re-check");
   }
   // More than one prompt lists could never all be shown resolved.
@@ -134,7 +137,12 @@ export async function planIncrementalReview(args: {
     priorFindings: prior.findings.length,
   });
   return {
-    input: { sinceSha: prior.toSha, diff: delta.diff, priorFindings: prior.findings },
+    input: {
+      sinceSha: prior.toSha,
+      diff: delta.diff,
+      priorFindings: prior.findings,
+      priorBlocking: prior.blocking,
+    },
     commits: delta.commits,
   };
 }

@@ -55,11 +55,18 @@ export interface ReviewCoverage {
   /** For an incremental review, the commit the previous review read up to. */
   fromSha?: string;
   /**
-   * The review's own findings still open after it: the model's, and on an
+   * Every finding still open after the review: the model's own, and on an
    * incremental review the earlier ones it did not see resolved. Never the
-   * evaluator's notes about coverage, so the next review re-checks only these.
+   * evaluator's notes about coverage or guidance, so the next review re-checks
+   * only findings.
    */
   findings: string[];
+  /**
+   * The subset of `findings` that fails the change (a confident blocker or
+   * major, or a failing legacy verdict's issues). Absent on rows written
+   * before it existed, read as none.
+   */
+  blocking?: string[];
 }
 
 /**
@@ -73,6 +80,11 @@ export interface IncrementalReviewInput {
   diff: string;
   /** Open findings of the previous review, in its words. */
   priorFindings: string[];
+  /**
+   * Those of `priorFindings` that failed it. One the new commits do not fix
+   * keeps the change failing; any other is only listed again.
+   */
+  priorBlocking: string[];
 }
 
 /**

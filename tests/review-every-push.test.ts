@@ -243,6 +243,7 @@ describe("review every push (SI-36)", () => {
       scope: "full",
       toSha: TIP_1,
       findings: ["src/b.ts: items[items.length] is always undefined"],
+      blocking: ["src/b.ts: items[items.length] is always undefined"],
     });
     expect(firstRow?.reason).toContain("Reviewed in full up to 1111111.");
     expect(buildReviewDelta).not.toHaveBeenCalled();
@@ -289,6 +290,7 @@ describe("review every push (SI-36)", () => {
       toSha: TIP_2,
       fromSha: TIP_1,
       findings: [],
+      blocking: [],
     });
     expect(latest?.reason).toBe(
       "The index is fixed. The earlier finding is resolved. Reviewed up to 2222222: the 1 commit since 1111111, with 1 earlier finding re-checked.",

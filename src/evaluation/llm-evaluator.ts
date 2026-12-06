@@ -499,7 +499,11 @@ export class LLMEvaluator implements Evaluator {
       // scored: the last review failed on it (SI-36).
       const resolved = resolvedNumbers(responseText);
       const open = priorFindings.filter((_, index) => !resolved.has(index + 1));
-      if (open.length > 0) {
+      // Every open one is listed again, so it stays visible (and its thread on
+      // GitHub stays open); only one that failed the last review fails this one.
+      const priorBlocking = new Set(incremental?.priorBlocking ?? []);
+      const openBlocking = open.filter((finding) => priorBlocking.has(finding));
+      if (openBlocking.length > 0) {
         passed = false;
         score = Math.min(score, Math.max(0, threshold - 0.01));
       }
@@ -511,13 +515,17 @@ export class LLMEvaluator implements Evaluator {
         ...(truncationNote ? [truncationNote] : []),
         ...guidanceNotes,
       ];
-      // What the next follow-up re-checks: what failed this review. A finding
-      // that does not block, and a passing legacy verdict's issues, never did.
+      // What the next follow-up re-checks: every finding still open, and
+      // which of them failed the change. A passing legacy verdict's issues
+      // never did.
+      const findings = [...new Set([...open, ...modelIssues])];
       const blocking = [
-        ...sorted.filter(blocks).map(formatFinding),
-        ...(parsed.shape === "legacy" && !parsed.passed ? parsed.issues : []),
+        ...new Set([
+          ...openBlocking,
+          ...sorted.filter(blocks).map(formatFinding),
+          ...(parsed.shape === "legacy" && !parsed.passed ? parsed.issues : []),
+        ]),
       ];
-      const findings = [...new Set([...open, ...blocking])];
 
       logger.info("LLM evaluation complete", {
         score,
@@ -541,6 +549,7 @@ export class LLMEvaluator implements Evaluator {
               review: {
                 scope: incremental ? ("incremental" as const) : ("full" as const),
                 findings,
+                blocking,
               },
             }),
       });

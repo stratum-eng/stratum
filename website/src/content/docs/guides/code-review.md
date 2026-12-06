@@ -283,6 +283,42 @@ with GitHub once, using a GitHub account whose verified email is your Stratum
 account's, and the two are linked. The card is absent when the instance's
 operator has not turned the feature on.
 
+## Follow-up pushes are reviewed as their new commits
+
+Every finished AI review (the `llm` evaluator) records the commit it read the
+change up to. When you push more commits to the workspace and re-evaluate, the
+reviewer reads only the diff since that commit, and re-checks every finding the
+last review left open against it. A finding the new commits fix is dropped, and
+its inline comment on the pull request is resolved. One they do not fix is
+listed again; if it failed the last review (a confident blocker or major), it
+keeps the change failing even when the new code is clean. A finding that never
+failed the change, such as a nit, does not start failing it later.
+
+The reviewer's reason says how far the change has been reviewed, on the change
+page, in the pull request summary and in the API's `evalRuns`, whose `llm` entry
+carries `review` (`scope`, `toSha`, `fromSha`, `findings`):
+
+```text
+The index is fixed. The earlier finding is resolved. Reviewed up to 2222222: the 1 commit since 1111111, with 1 earlier finding re-checked.
+```
+
+A review that did not finish (it failed closed, timed out, ran out of budget or
+read a truncated diff) marks nothing, and its reason says which commits have
+not been reviewed. Every other evaluator, the secret scan included, still reads
+the whole change, and a follow-up review counts against the same AI review
+budgets as a full one; it is just smaller.
+
+The whole change is reviewed again instead:
+
+- for the first review of a change;
+- after a rebase, or after merging the default branch into the workspace, since
+  the new tip is then not the reviewed one plus new commits;
+- when you re-evaluate without pushing anything new, which is how to ask for a
+  fresh review of the whole change;
+- after a failing review that named no finding to re-check, or one that left
+  more than 30 open;
+- when the new commits net to no change, or are no smaller than the change.
+
 ## Teaching the AI review your project's rules
 
 The `llm` evaluator, Stratum's AI review, reads two optional pieces of guidance

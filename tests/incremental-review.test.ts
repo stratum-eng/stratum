@@ -58,7 +58,7 @@ describe("latestReview", () => {
       llmRow({
         roundId: "2026-12-06T11:00:00.000Z#erun_2",
         passed: false,
-        review: { scope: "full", toSha: SHA_B, findings: ["b is wrong"] },
+        review: { scope: "full", toSha: SHA_B, findings: ["b is wrong"], blocking: ["b is wrong"] },
       }),
       // Newer, but the review did not finish: it marks nothing as read.
       llmRow({ roundId: "2026-12-06T12:00:00.000Z#erun_3", passed: false }),
@@ -69,14 +69,19 @@ describe("latestReview", () => {
         review: { scope: "full", toSha: "c".repeat(40), findings: [] },
       }),
     ]);
-    expect(prior).toEqual({ toSha: SHA_B, passed: false, findings: ["b is wrong"] });
+    expect(prior).toEqual({
+      toSha: SHA_B,
+      passed: false,
+      findings: ["b is wrong"],
+      blocking: ["b is wrong"],
+    });
   });
 
-  it("carries no findings from a review that passed", () => {
+  it("carries a passing review's findings to re-check, none of them blocking", () => {
     const prior = latestReview([
       llmRow({ review: { scope: "full", toSha: SHA_A, findings: ["a nit"] } }),
     ]);
-    expect(prior).toEqual({ toSha: SHA_A, passed: true, findings: [] });
+    expect(prior).toEqual({ toSha: SHA_A, passed: true, findings: ["a nit"], blocking: [] });
   });
 
   it("is null for a change never reviewed to the end", () => {
@@ -95,7 +100,7 @@ describe("the review column", () => {
     });
     if (!inline.success) throw inline.error;
     const inlineId = inline.data.id;
-    const review = { scope: "full" as const, toSha: SHA_A, findings: ["x"] };
+    const review = { scope: "full" as const, toSha: SHA_A, findings: ["x", "y"], blocking: ["x"] };
     const recorded = await recordEvalRuns(db, logger, inlineId, [
       { evaluatorType: "llm", result: { score: 0.2, passed: false, reason: "no", review } },
       { evaluatorType: "secret_scan", result: { score: 1, passed: true, reason: "ok" } },
@@ -108,7 +113,8 @@ describe("the review column", () => {
     expect(await loadPriorReview(db, logger, inlineId)).toEqual({
       toSha: SHA_A,
       passed: false,
-      findings: ["x"],
+      findings: ["x", "y"],
+      blocking: ["x"],
     });
 
     const created = await createChange(db, logger, {
@@ -186,7 +192,12 @@ describe("planIncrementalReview", () => {
       artifacts,
       workspaceRemote: WORKSPACE,
       logger,
-      prior: { toSha: oid("reviewed"), passed: false, findings: ["b is missing"] },
+      prior: {
+        toSha: oid("reviewed"),
+        passed: false,
+        findings: ["b is missing"],
+        blocking: ["b is missing"],
+      },
       tipSha: oid("fix"),
       forkPointSha: oid("fork"),
       fullDiff: FULL_DIFF,
@@ -204,7 +215,7 @@ describe("planIncrementalReview", () => {
       artifacts,
       workspaceRemote: WORKSPACE,
       logger,
-      prior: { toSha: oid("reviewed"), passed: false, findings: [] },
+      prior: { toSha: oid("reviewed"), passed: false, findings: ["a nit"], blocking: [] },
       tipSha: oid("fix"),
       forkPointSha: oid("fork"),
       fullDiff: FULL_DIFF,
@@ -222,6 +233,7 @@ describe("planIncrementalReview", () => {
         toSha: oid("reviewed"),
         passed: false,
         findings: Array.from({ length: 31 }, (_, i) => `finding ${i}`),
+        blocking: ["finding 0"],
       },
       tipSha: oid("fix"),
       forkPointSha: oid("fork"),
@@ -236,7 +248,7 @@ describe("planIncrementalReview", () => {
       artifacts,
       workspaceRemote: WORKSPACE,
       logger,
-      prior: { toSha: oid("reviewed"), passed: true, findings: [] },
+      prior: { toSha: oid("reviewed"), passed: true, findings: [], blocking: [] },
       tipSha: oid("fix"),
       forkPointSha: oid("fork"),
       fullDiff: "diff --git a/b.ts b/b.ts\n",
@@ -254,7 +266,7 @@ describe("planIncrementalReview", () => {
       artifacts,
       workspaceRemote: WORKSPACE,
       logger,
-      prior: { toSha: oid("reviewed"), passed: true, findings: [] },
+      prior: { toSha: oid("reviewed"), passed: true, findings: [], blocking: [] },
       tipSha: oid("revert"),
       forkPointSha: oid("fork"),
       fullDiff: FULL_DIFF,
@@ -268,7 +280,12 @@ describe("stampReviews", () => {
     evaluatorType: "llm",
     result: { score: 1, passed: true, reason: "Looks fine.", ...result },
   });
-  const prior: PriorReview = { toSha: SHA_A, passed: false, findings: ["one", "two"] };
+  const prior: PriorReview = {
+    toSha: SHA_A,
+    passed: false,
+    findings: ["one", "two"],
+    blocking: ["one"],
+  };
 
   it("records a full review up to the tip", () => {
     const [run] = stampReviews([llm({ review: { scope: "full", findings: [] } })], {
@@ -283,7 +300,12 @@ describe("stampReviews", () => {
       tipSha: SHA_B,
       prior,
       incremental: {
-        input: { sinceSha: SHA_A, diff: "d", priorFindings: ["one", "two"] },
+        input: {
+          sinceSha: SHA_A,
+          diff: "d",
+          priorFindings: ["one", "two"],
+          priorBlocking: ["one"],
+        },
         commits: 3,
       },
     });

@@ -94,12 +94,13 @@ export function parseReview(value: string | null | undefined): ReviewCoverage | 
   try {
     const parsed: unknown = JSON.parse(value);
     if (typeof parsed !== "object" || parsed === null) return undefined;
-    const { scope, toSha, fromSha, findings } = parsed as Record<string, unknown>;
+    const { scope, toSha, fromSha, findings, blocking } = parsed as Record<string, unknown>;
     if (scope !== "full" && scope !== "incremental") return undefined;
-    if (!Array.isArray(findings) || !findings.every((f) => typeof f === "string")) {
-      return undefined;
-    }
-    const review: ReviewCoverage = { scope, findings: findings as string[] };
+    const strings = (value: unknown): value is string[] =>
+      Array.isArray(value) && value.every((f) => typeof f === "string");
+    if (!strings(findings)) return undefined;
+    const review: ReviewCoverage = { scope, findings };
+    if (strings(blocking)) review.blocking = blocking;
     if (typeof toSha === "string") review.toSha = toSha;
     if (typeof fromSha === "string") review.fromSha = fromSha;
     return review;

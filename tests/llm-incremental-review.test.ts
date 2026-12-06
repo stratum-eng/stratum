@@ -55,11 +55,10 @@ function provider(answer: Record<string, unknown> | string) {
   return { p, sent };
 }
 
-const incremental = (priorFindings: string[]): IncrementalReviewInput => ({
-  sinceSha: SINCE,
-  diff: DELTA,
-  priorFindings,
-});
+const incremental = (
+  priorFindings: string[],
+  priorBlocking: string[] = priorFindings,
+): IncrementalReviewInput => ({ sinceSha: SINCE, diff: DELTA, priorFindings, priorBlocking });
 
 describe("LLMEvaluator on a follow-up push", () => {
   it("records a full review when it reads the whole change", async () => {
@@ -67,7 +66,7 @@ describe("LLMEvaluator on a follow-up push", () => {
     const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger);
     if (!result.success) throw result.error;
     expect(result.data.passed).toBe(true);
-    expect(result.data.review).toEqual({ scope: "full", findings: [] });
+    expect(result.data.review).toEqual({ scope: "full", findings: [], blocking: [] });
     expect(sent[0]?.[1]?.content).toContain("src/a.ts");
   });
 
@@ -93,7 +92,7 @@ describe("LLMEvaluator on a follow-up push", () => {
     expect(result.data.passed).toBe(true);
     expect(result.data.reason).toBe("The fix is correct. The earlier finding is resolved.");
     expect(result.data.issues).toBeUndefined();
-    expect(result.data.review).toEqual({ scope: "incremental", findings: [] });
+    expect(result.data.review).toEqual({ scope: "incremental", findings: [], blocking: [] });
   });
 
   it("keeps the change failing on an earlier finding the new commits do not fix", async () => {
@@ -112,9 +111,28 @@ describe("LLMEvaluator on a follow-up push", () => {
     expect(result.data.score).toBeLessThan(0.7);
     expect(result.data.reason).toBe("New code is fine. 1 of 2 earlier findings are still open.");
     expect(result.data.issues).toEqual(["a is unchecked", "c leaks a handle"]);
-    // What the next follow-up re-checks: the finding still open. The new one
-    // came with a passing verdict, so it never failed the change.
-    expect(result.data.review).toEqual({ scope: "incremental", findings: ["a is unchecked"] });
+    // What the next follow-up re-checks: both open findings; only the earlier
+    // one failed the change; the new one came with a passing verdict.
+    expect(result.data.review).toEqual({
+      scope: "incremental",
+      findings: ["a is unchecked", "c leaks a handle"],
+      blocking: ["a is unchecked"],
+    });
+  });
+
+  it("lists an earlier finding that never blocked again, without failing on it", async () => {
+    const { p } = provider({ score: 0.9, passed: true, reason: "Fine.", resolved: [] });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental(["[nit] src/a.ts:1 Name (style, confidence 0.9)"], []),
+    });
+    if (!result.success) throw result.error;
+    expect(result.data.passed).toBe(true);
+    expect(result.data.issues).toEqual(["[nit] src/a.ts:1 Name (style, confidence 0.9)"]);
+    expect(result.data.review).toEqual({
+      scope: "incremental",
+      findings: ["[nit] src/a.ts:1 Name (style, confidence 0.9)"],
+      blocking: [],
+    });
   });
 
   it("treats a verdict that says nothing about earlier findings as fixing none", async () => {
@@ -144,7 +162,7 @@ describe("LLMEvaluator on a follow-up push", () => {
     if (!result.success) throw result.error;
     expect(result.data.passed).toBe(true);
     expect(result.data.reason).toBe("Fine.");
-    expect(result.data.review).toEqual({ scope: "incremental", findings: [] });
+    expect(result.data.review).toEqual({ scope: "incremental", findings: [], blocking: [] });
   });
 
   it("marks nothing as reviewed when the verdict cannot be read", async () => {
@@ -186,9 +204,13 @@ describe("LLMEvaluator on a follow-up push", () => {
     if (!result.success) throw result.error;
     expect(result.data.passed).toBe(false);
     expect(result.data.issues).toHaveLength(2);
+    const major =
+      "[major] src/b.ts:1 Off by one: Reads past the end. (correctness, confidence 0.9)";
     expect(result.data.review?.findings).toEqual([
-      "[major] src/b.ts:1 Off by one: Reads past the end. (correctness, confidence 0.9)",
+      major,
+      "[nit] src/b.ts:1 Name: Could be clearer. (style, confidence 0.9)",
     ]);
+    expect(result.data.review?.blocking).toEqual([major]);
   });
 
   it("marks nothing as reviewed when the diff it read was truncated", async () => {
