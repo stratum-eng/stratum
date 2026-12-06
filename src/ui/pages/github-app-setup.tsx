@@ -185,23 +185,27 @@ export const GitHubAppSetupPage: FC<Props> = ({
       </div>
     ) : (
       <div class="table-scroll">
-        <table class="table">
+        <table class="table table-stack">
           <thead>
             <tr>
-              <th>GitHub account</th>
-              <th>Linked to</th>
-              <th />
+              <th scope="col">GitHub account</th>
+              <th scope="col">Linked to</th>
+              <th scope="col">
+                <span class="visually-hidden">Actions</span>
+              </th>
             </tr>
           </thead>
           <tbody>
             {installations.map((inst) => (
               <tr key={String(inst.installationId)}>
-                <td>
+                <td class="cell-primary">
                   {inst.accountLogin} <span class="settings-help">({inst.accountType})</span>
                   {inst.suspended && <span class="settings-help"> — suspended</span>}
                 </td>
-                <td>{inst.linkedTo ?? "Not linked"}</td>
-                <td>
+                <td data-label={inst.linkedTo === undefined ? undefined : "Linked to"}>
+                  {inst.linkedTo ?? "Not linked"}
+                </td>
+                <td class="cell-actions">
                   {inst.canLink && linkTargets.length > 0 && (
                     <LinkForm installationId={inst.installationId} linkTargets={linkTargets} />
                   )}
