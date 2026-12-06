@@ -306,7 +306,7 @@ export type EvaluatorConfig =
  * provider resolution), and an inline re-declaration in either would drift.
  *
  * Produced only by `sanitizeLlmConfig` (`policy-loader.ts`), which is a
- * whitelist: these five fields are the whole surface a repository's policy file
+ * whitelist: these seven fields are the whole surface a repository's policy file
  * may set. There is deliberately **no `baseUrl`** — see `llm-providers.ts`.
  */
 export interface LlmEvaluatorConfig {
@@ -321,8 +321,23 @@ export interface LlmEvaluatorConfig {
   model?: string;
   /** Score at or above which the model's verdict is allowed to pass. */
   threshold?: number;
-  /** Diff characters sent to the model; clamped again by the evaluator. */
+  /**
+   * Diff characters sent to the model in one call; clamped again by the
+   * evaluator. A larger diff is reviewed in several calls, not truncated.
+   */
   maxDiffChars?: number;
+  /**
+   * Total diff characters one review may read across all its calls: the cost
+   * ceiling. Default eight windows; clamped to [one window, twelve windows]
+   * and 1,000,000. A diff that does not fit is reviewed as far as the ceiling
+   * allows and the verdict fails, naming the files nobody reviewed.
+   */
+  maxReviewChars?: number;
+  /**
+   * Globs for files the review leaves out, on top of the built-in lockfile,
+   * generated and vendored list. Never applies to `.stratum/` or `.github/`.
+   */
+  ignore?: string[];
   /**
    * How long the evaluator waits for the model's verdict before failing closed
    * (score 0). Clamped by `sanitizeLlmConfig` to
