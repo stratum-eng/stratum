@@ -792,9 +792,11 @@ once they are set.
 If those comparisons cannot be made for a reason that may pass, the answer is
 `503 PROMOTION_CHECK_UNAVAILABLE` with a `Retry-After`: the project and
 workspace could not be read even after a couple of retries within the request,
-or GitHub could not be reached or answered with a server error (also retried),
-or GitHub is rate-limiting (not retried; `Retry-After` is GitHub's own wait, up
-to an hour). That is not an answer about the change, so promoting again later
+or GitHub could not be reached or answered with a server error (also retried,
+unless GitHub named a wait), or GitHub is rate-limiting (not retried).
+`Retry-After` is 30 seconds, or GitHub's own wait when it named a longer one
+(its `Retry-After`, or a rate limit's reset time; a minute for a rate limit that
+names none), never more than an hour. That is not an answer about the change, so promoting again later
 may still be refused. Nothing was pushed and nobody is emailed. If it keeps
 happening, the instance's operator should look.
 

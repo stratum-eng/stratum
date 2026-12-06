@@ -142,8 +142,10 @@ codes are in the [OpenAPI specification](openapi.yml).
   a scoped API token or an OAuth connection). Before such a promotion Stratum
   compares the change's `.github/` with the project's and with GitHub's, and one
   of those reads could not be made: the repositories still couldn't be read after
-  retrying, or GitHub was unreachable, failing or rate-limiting (then
-  `Retry-After` is GitHub's own wait, up to an hour). The body repeats the wait as
+  retrying, or GitHub was unreachable, failing or rate-limiting. `Retry-After` is
+  30 seconds, or GitHub's own wait when it named a longer one (its `Retry-After`,
+  or a rate limit's reset time; a minute for a rate limit that names none), never
+  more than an hour. The body repeats the wait as
   `retryAfterSeconds`, and the message says it in words. The check has no answer
   about the change yet, so a later try may still be refused with
   `PROMOTION_NEEDS_PERSON`. Nothing was pushed and nobody is emailed: promote

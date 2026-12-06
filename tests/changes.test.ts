@@ -3478,6 +3478,12 @@ describe("POST /api/changes/:id/github-pr", () => {
       expect(treeReads()).toBe(3);
     });
 
+    it("honors a GitHub server error's own Retry-After instead of asking again at once", async () => {
+      answerGitHub(() => new Response("{}", { status: 503, headers: { "Retry-After": "600" } }));
+      await checkUnavailable(await promoteAsAgent(), { retryAfterAtLeast: 600 });
+      expect(treeReads()).toBe(1);
+    });
+
     it("answers a GitHub rate limit at once, with GitHub's own wait", async () => {
       const resetAt = Math.floor(Date.now() / 1000) + 600;
       answerGitHub(

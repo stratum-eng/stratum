@@ -1057,6 +1057,9 @@ export class GitHubClient {
         success: false,
         error: result.error,
         transient: result.networkError === true || result.status === 0 || result.status >= 500,
+        // A server error that names its own wait (a 503 with Retry-After):
+        // honor it rather than asking again a second later.
+        ...(result.retryAfterMs !== undefined ? { retryAfterMs: result.retryAfterMs } : {}),
       };
     }
     const { tree, truncated } = result.data;
