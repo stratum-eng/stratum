@@ -27,6 +27,8 @@ const MAX_DELAY_MS = 32000;
  * timeout rather than relying on the timeout alone to cap retries.
  */
 const DEFAULT_TIMEOUT_MS = 15_000;
+/** The least GitHub asks a client to wait after a secondary rate limit. */
+const SECONDARY_RATE_LIMIT_WAIT_MS = 60_000;
 
 export interface GitHubToken {
   accessToken: string;
@@ -1009,23 +1011,39 @@ export class GitHubClient {
         /** GitHub could not be reached or was overloaded (network, 5xx, rate
          * limit, open circuit): asking again later may well work. */
         transient: boolean;
+        /** Set for a rate limit: how long GitHub asks callers to wait, which
+         * is longer than is worth waiting inside one request. */
+        retryAfterMs?: number;
       }
   > {
+    // One try: a caller that wants retries decides how many and how long, so
+    // the budget isn't multiplied by this client's own 5xx retries.
     const result = await this.request<{ tree?: unknown; truncated?: unknown }>(
       `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}`,
       {},
-      { timeoutMs: DEFAULT_TIMEOUT_MS },
+      { timeoutMs: DEFAULT_TIMEOUT_MS, maxRetries: 0 },
     );
     if (!result.success) {
+      // 429, and a 403 GitHub labels a secondary rate limit, are "slow down",
+      // not "no access" (as in listPage). An ordinary 403 is no access.
+      const secondary =
+        result.status === 429 ||
+        (result.status === 403 && /secondary rate limit/i.test(result.githubMessage ?? ""));
+      if (result.rateLimited === true || secondary) {
+        const untilReset =
+          result.rateLimitResetAt !== undefined ? result.rateLimitResetAt - Date.now() : 0;
+        return {
+          success: false,
+          error: result.error,
+          transient: true,
+          // GitHub asks for at least a minute after a secondary limit.
+          retryAfterMs: Math.max(untilReset, SECONDARY_RATE_LIMIT_WAIT_MS),
+        };
+      }
       return {
         success: false,
         error: result.error,
-        transient:
-          result.networkError === true ||
-          result.rateLimited === true ||
-          result.status === 0 ||
-          result.status === 429 ||
-          result.status >= 500,
+        transient: result.networkError === true || result.status === 0 || result.status >= 500,
       };
     }
     const { tree, truncated } = result.data;

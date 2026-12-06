@@ -3627,7 +3627,8 @@ paths:
           description: |
             `PROMOTION_CHECK_UNAVAILABLE` — a delegated credential's promotion
             could not be checked: the `.github/` comparison with the project or
-            with GitHub could not be read, even after retrying. Nothing was
+            with GitHub could not be read (after retrying, or at once for a
+            GitHub rate limit). Not an answer about the change. Nothing was
             pushed; promote again after `Retry-After` seconds.
           headers:
             Retry-After:

@@ -5,4 +5,5 @@
   of those reads failed for a moment, the agent was told a person must promote
   the change, though promoting again a minute later worked. Stratum now retries
   those reads within the request, and if they still fail answers `503
-  PROMOTION_CHECK_UNAVAILABLE` with a `Retry-After`. Real refusals are unchanged.
+  PROMOTION_CHECK_UNAVAILABLE` with a `Retry-After`. A GitHub rate limit is
+  answered at once with GitHub's own wait. Real refusals are unchanged.

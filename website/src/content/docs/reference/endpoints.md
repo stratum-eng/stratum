@@ -789,13 +789,18 @@ they wait on. Sending needs the `EMAIL` binding and `EMAIL_FROM_ADDRESS`;
 without them the state is still recorded and shown, and the notice goes out
 once they are set.
 
-If the repositories or GitHub cannot be read to make those comparisons, Stratum
-retries a couple of times within the request; if they still cannot be read, the
-answer is `503 PROMOTION_CHECK_UNAVAILABLE` with a `Retry-After`. That is not a
-refusal of the change: nothing was pushed, nobody is emailed, and promoting
-again shortly is the remedy. (A listing GitHub cannot return whole, which no
-retry fixes, is still `403 PROMOTION_NEEDS_PERSON`.) The `403` also comes back
-if the change has no evaluated revision on record. This guard covers workflow *files*
+If those comparisons cannot be made for a reason that may pass, the answer is
+`503 PROMOTION_CHECK_UNAVAILABLE` with a `Retry-After`: the project and
+workspace could not be read even after a couple of retries within the request,
+or GitHub could not be reached or answered with a server error (also retried),
+or GitHub is rate-limiting (not retried; `Retry-After` is GitHub's own wait, up
+to an hour). That is not an answer about the change, so promoting again later
+may still be refused. Nothing was pushed and nobody is emailed. If it keeps
+happening, the instance's operator should look. Only these GitHub failures get
+the `503`: when GitHub denies access to the repository (401, 403 other than a
+rate limit, 404) or returns a listing too large to read whole, no retry fixes
+it, and the answer is `403 PROMOTION_NEEDS_PERSON`. The `403` also comes back if
+the change has no evaluated revision on record. This guard covers workflow *files*
 only: your existing workflows still run on a promoted pull request, with
 whatever secrets they expose to pull requests, and they run the code the agent
 wrote. Scope those secrets with that in mind.

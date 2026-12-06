@@ -141,9 +141,12 @@ codes are in the [OpenAPI specification](openapi.yml).
   `POST /api/changes/{id}/github-pr` with a delegated credential (an agent token,
   a scoped API token or an OAuth connection). Before such a promotion Stratum
   compares the change's `.github/` with the project's and with GitHub's, and one
-  of those reads failed even after retrying. Nothing is wrong with the change and
-  nothing was pushed: promote again after the wait. Not a refusal: a person is no
-  better placed to promote it, and nobody is emailed
+  of those reads could not be made: the repositories still couldn't be read after
+  retrying, or GitHub was unreachable, failing or rate-limiting (then
+  `Retry-After` is GitHub's own wait, up to an hour). The check has no answer
+  about the change yet, so a later try may still be refused with
+  `PROMOTION_NEEDS_PERSON`. Nothing was pushed and nobody is emailed: promote
+  again after the wait, and if it keeps happening, tell whoever runs the instance
 - `EVALUATION_MISSING` — `409`; the change's evaluation ended without a verdict
   (it failed closed), so there is no evaluated revision to merge. Refused even
   with `force`. Re-evaluate the change first

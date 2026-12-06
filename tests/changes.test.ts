@@ -3403,12 +3403,18 @@ describe("POST /api/changes/:id/github-pr", () => {
     });
 
     /** SI-75: the check could not run, so the answer is "try again", not "a person must". */
-    const checkUnavailable = async (res: Response) => {
+    const treeReads = () =>
+      fetchMock.mock.calls.filter((call) => String(call[0]).includes("/git/trees/")).length;
+    const checkUnavailable = async (res: Response, opts: { retryAfterAtLeast?: number } = {}) => {
       expect(res.status).toBe(503);
-      expect(res.headers.get("Retry-After")).toBe("30");
+      const retryAfter = Number(res.headers.get("Retry-After"));
+      if (opts.retryAfterAtLeast === undefined) expect(retryAfter).toBe(30);
+      else expect(retryAfter).toBeGreaterThanOrEqual(opts.retryAfterAtLeast);
+      expect(retryAfter).toBeLessThanOrEqual(3600);
       const body = (await res.json()) as { code: string; error: string };
       expect(body.code).toBe("PROMOTION_CHECK_UNAVAILABLE");
       expect(body.error).toContain("try promoting again");
+      expect(body.error).toContain("not an answer about the change");
       expect(body.error).not.toContain("has to promote it");
       expect(pushBranchToRemote).not.toHaveBeenCalled();
       expect(prCalls()).toEqual([]);
@@ -3456,10 +3462,54 @@ describe("POST /api/changes/:id/github-pr", () => {
       });
 
       await checkUnavailable(await promoteAsAgent());
-      const treeReads = fetchMock.mock.calls.filter((call) =>
-        String(call[0]).includes("/git/trees/"),
+      expect(treeReads()).toBe(3);
+    });
+
+    it("tries GitHub three times in all when it answers 5xx, not three times its own retries", async () => {
+      answerGitHub(() => new Response("{}", { status: 502 }));
+      await checkUnavailable(await promoteAsAgent());
+      expect(treeReads()).toBe(3);
+    });
+
+    it("answers a GitHub rate limit at once, with GitHub's own wait", async () => {
+      const resetAt = Math.floor(Date.now() / 1000) + 600;
+      answerGitHub(
+        () =>
+          new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+            status: 403,
+            headers: {
+              "Content-Type": "application/json",
+              "X-RateLimit-Remaining": "0",
+              "X-RateLimit-Reset": String(resetAt),
+            },
+          }),
       );
-      expect(treeReads.length).toBeGreaterThan(1);
+      await checkUnavailable(await promoteAsAgent(), { retryAfterAtLeast: 590 });
+      expect(treeReads()).toBe(1);
+    });
+
+    it("answers a GitHub secondary rate limit at once, asking for at least a minute", async () => {
+      answerGitHub(
+        () =>
+          new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json" },
+          }),
+      );
+      await checkUnavailable(await promoteAsAgent(), { retryAfterAtLeast: 60 });
+      expect(treeReads()).toBe(1);
+    });
+
+    it("is refused, not retried, when GitHub denies access to the tree", async () => {
+      answerGitHub(
+        () =>
+          new Response(JSON.stringify({ message: "Resource not accessible by integration" }), {
+            status: 403,
+            headers: { "Content-Type": "application/json" },
+          }),
+      );
+      expect(await refusal(await promoteAsAgent())).toContain("could not be checked");
+      expect(treeReads()).toBe(1);
     });
 
     it("answers 409 STALE_WORKSPACE when the workspace advanced while being checked", async () => {
