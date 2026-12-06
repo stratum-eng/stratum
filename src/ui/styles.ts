@@ -1232,7 +1232,7 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
   .project-tab-overflow { display: none; }
   .project-tabs .project-tabs-more { display: flex; flex: none; margin-left: auto; }
 }
-@media (max-width: 400px) {
+@media (max-width: 389px) {
   .project-tab-overflow-narrow { display: none; }
   .project-tabs-more .menu-item-narrow { display: list-item; }
 }
