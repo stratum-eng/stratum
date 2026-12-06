@@ -18,6 +18,7 @@
  * incremental review exactly as to a full one: it is the same provider call,
  * only smaller.
  */
+import { MAX_PRIOR_FINDINGS } from "../evaluation/llm-evaluator";
 import type { EvalResult, IncrementalReviewInput } from "../evaluation/types";
 import { listEvalRuns } from "../storage/eval-runs";
 import type { EvalRun } from "../storage/eval-runs";
@@ -107,6 +108,10 @@ export async function planIncrementalReview(args: {
   if (!prior.passed && prior.findings.length === 0) {
     return full("the last review failed without a finding to re-check");
   }
+  // More than one prompt lists could never all be shown resolved.
+  if (prior.findings.length > MAX_PRIOR_FINDINGS) {
+    return full("the last review left more findings open than a follow-up re-checks");
+  }
   const delta = await buildReviewDelta(args.artifacts, args.workspaceRemote, logger, {
     reviewedSha: prior.toSha,
     tipSha,
@@ -162,7 +167,9 @@ export function stampReviews<T extends { evaluatorType: string; result: EvalResu
         prior.toSha === tipSha
           ? ""
           : ` Reviewed only up to ${shortSha(prior.toSha)}; the commits after it have not been reviewed.`;
-      return note === "" ? run : { ...run, result: { ...result, reason: `${result.reason}${note}` } };
+      return note === ""
+        ? run
+        : { ...run, result: { ...result, reason: `${result.reason}${note}` } };
     }
     const asIncremental = result.review.scope === "incremental" && incremental != null;
     const review = {

@@ -5,11 +5,7 @@
  */
 import git from "isomorphic-git";
 import type { NodeFS } from "../../src/storage/git-ops";
-import type {
-  ArtifactsCommitMetadata,
-  ArtifactsRepo,
-  ArtifactsTreeEntry,
-} from "../../src/types";
+import type { ArtifactsCommitMetadata, ArtifactsRepo, ArtifactsTreeEntry } from "../../src/types";
 
 export type FileSpec = string | Uint8Array | { content: string | Uint8Array; mode: string };
 /** A tree as a nested object: a string or bytes is a file, an object a directory. */
@@ -88,7 +84,6 @@ export async function writeHistory(
   return oids;
 }
 
-
 const typeOf = (mode: string): ArtifactsTreeEntry["type"] => {
   if (mode === "040000" || mode === "40000") return "tree";
   if (mode === "160000") return "gitlink";
@@ -99,7 +94,12 @@ const typeOf = (mode: string): ArtifactsTreeEntry["type"] => {
 
 export type Calls = { log: number; readCommit: number; readTree: number; readBlob: number };
 
-export function fakeRepo(fs: NodeFS, remote: string, calls: Calls, failOn?: keyof Calls): ArtifactsRepo {
+export function fakeRepo(
+  fs: NodeFS,
+  remote: string,
+  calls: Calls,
+  failOn?: keyof Calls,
+): ArtifactsRepo {
   const readCommit = async (hash: string): Promise<ArtifactsCommitMetadata | null> => {
     try {
       const { commit } = await git.readCommit({ fs, dir: "/", oid: hash });

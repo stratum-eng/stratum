@@ -14,12 +14,7 @@ import {
 } from "../src/services/incremental-review";
 import { finalizeEvaluationRun } from "../src/storage/change-evaluation";
 import { createChange } from "../src/storage/changes";
-import {
-  type EvalRun,
-  listEvalRuns,
-  parseReview,
-  recordEvalRuns,
-} from "../src/storage/eval-runs";
+import { type EvalRun, listEvalRuns, parseReview, recordEvalRuns } from "../src/storage/eval-runs";
 import { MemoryFS } from "../src/storage/memory-fs";
 import type { ArtifactsNamespace } from "../src/types";
 import type { Logger } from "../src/utils/logger";
@@ -93,7 +88,11 @@ describe("latestReview", () => {
 describe("the review column", () => {
   it("round-trips through every way an evaluation is recorded", async () => {
     const { db } = makeSqliteD1();
-    const inline = await createChange(db, logger, { project: "p", projectId: "prj_1", workspace: "w1" });
+    const inline = await createChange(db, logger, {
+      project: "p",
+      projectId: "prj_1",
+      workspace: "w1",
+    });
     if (!inline.success) throw inline.error;
     const inlineId = inline.data.id;
     const review = { scope: "full" as const, toSha: SHA_A, findings: ["x"] };
@@ -206,6 +205,24 @@ describe("planIncrementalReview", () => {
       workspaceRemote: WORKSPACE,
       logger,
       prior: { toSha: oid("reviewed"), passed: false, findings: [] },
+      tipSha: oid("fix"),
+      forkPointSha: oid("fork"),
+      fullDiff: FULL_DIFF,
+    });
+    expect(planned).toBeNull();
+  });
+
+  it("reviews the whole change when more findings are open than a follow-up lists", async () => {
+    const { artifacts, oid } = await history(COMMITS);
+    const planned = await planIncrementalReview({
+      artifacts,
+      workspaceRemote: WORKSPACE,
+      logger,
+      prior: {
+        toSha: oid("reviewed"),
+        passed: false,
+        findings: Array.from({ length: 31 }, (_, i) => `finding ${i}`),
+      },
       tipSha: oid("fix"),
       forkPointSha: oid("fork"),
       fullDiff: FULL_DIFF,

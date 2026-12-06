@@ -48,7 +48,7 @@ export async function buildReviewDelta(
   logger: Logger,
   args: { reviewedSha: string; tipSha: string; forkPointSha: string },
 ): Promise<ReviewDelta> {
-  const { reviewedSha, tipSha, forkPointSha } = args;
+  const { reviewedSha, tipSha } = args;
   if (artifacts === undefined) return { kind: "full", why: "no Artifacts binding" };
   if (reviewedSha === tipSha) return { kind: "full", why: "no commits since the last review" };
 
@@ -68,13 +68,7 @@ async function deltaFrom(
   const budget = new DiffReadBudget(MAX_DIFF_COMMIT_READS, "commit");
   // The same window a change diff searches for its fork point: a change whose
   // reviewed commit lies further back than that could not have been diffed.
-  const history = await nativeHistory(
-    repo,
-    tipSha,
-    DIFF_MAX_HISTORY_DEPTH,
-    known,
-    budget,
-  ).read();
+  const history = await nativeHistory(repo, tipSha, DIFF_MAX_HISTORY_DEPTH, known, budget).read();
 
   const since = history.distance.get(reviewedSha);
   if (since === undefined) {

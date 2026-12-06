@@ -1,0 +1,201 @@
+/**
+ * The AI review on a follow-up push (SI-36): it reads only the commits pushed
+ * since the last review, re-checks that review's open findings, and records how
+ * far it read only when its verdict covers everything it was given.
+ */
+import { describe, expect, it, vi } from "vitest";
+import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
+import type { LlmProvider, LlmResponse, Message } from "../src/evaluation/llm-provider";
+import type { EvalPolicy, IncrementalReviewInput } from "../src/evaluation/types";
+import type { AppError } from "../src/utils/errors";
+import type { Logger } from "../src/utils/logger";
+import { type Result, ok } from "../src/utils/result";
+
+const logger: Logger = {
+  trace: vi.fn(),
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  fatal: vi.fn(),
+  child: vi.fn(() => logger),
+};
+
+const policy: EvalPolicy = { evaluators: [{ type: "llm", threshold: 0.7 }] };
+
+function fileDiff(path: string, line: string): string {
+  return [
+    `diff --git a/${path} b/${path}`,
+    "index 1111111..2222222 100644",
+    `--- a/${path}`,
+    `+++ b/${path}`,
+    "@@ -1,0 +1,1 @@",
+    `+${line}`,
+  ].join("\n");
+}
+
+const FULL = `${fileDiff("src/a.ts", "export const a = 1;")}\n${fileDiff("src/b.ts", "export const b = 2;")}\n`;
+const DELTA = `${fileDiff("src/b.ts", "export const b = 3;")}\n`;
+const SINCE = "1".repeat(40);
+
+/** Answers every call with `answer`, and keeps what each call was sent. */
+function provider(answer: Record<string, unknown> | string) {
+  const sent: Message[][] = [];
+  const p: LlmProvider = {
+    run: vi.fn(
+      async (_model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>> => {
+        sent.push(messages);
+        return ok({
+          text: typeof answer === "string" ? answer : JSON.stringify(answer),
+          usage: { inputTokens: 100, outputTokens: 10 },
+        });
+      },
+    ),
+  };
+  return { p, sent };
+}
+
+const incremental = (priorFindings: string[]): IncrementalReviewInput => ({
+  sinceSha: SINCE,
+  diff: DELTA,
+  priorFindings,
+});
+
+describe("LLMEvaluator on a follow-up push", () => {
+  it("records a full review when it reads the whole change", async () => {
+    const { p, sent } = provider({ score: 0.9, passed: true, reason: "Fine.", issues: [] });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger);
+    if (!result.success) throw result.error;
+    expect(result.data.passed).toBe(true);
+    expect(result.data.review).toEqual({ scope: "full", findings: [] });
+    expect(sent[0]?.[1]?.content).toContain("src/a.ts");
+  });
+
+  it("reads only the new commits, and lists the open findings to re-check", async () => {
+    const { p, sent } = provider({
+      score: 0.9,
+      passed: true,
+      reason: "The fix is correct.",
+      issues: [],
+      resolved: [1],
+    });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental(["b is off by one"]),
+    });
+    if (!result.success) throw result.error;
+    const [system, user] = sent[0] ?? [];
+    // The system prompt is a full review's, so a follow-up shares its cached prefix.
+    expect(system?.content).not.toContain("Follow-up");
+    expect(user?.content).toContain(`already reviewed up to commit ${SINCE.slice(0, 12)}`);
+    expect(user?.content).toContain("1. b is off by one");
+    expect(user?.content).toContain("export const b = 3;");
+    expect(user?.content).not.toContain("src/a.ts");
+    expect(result.data.passed).toBe(true);
+    expect(result.data.reason).toBe("The fix is correct. The earlier finding is resolved.");
+    expect(result.data.issues).toBeUndefined();
+    expect(result.data.review).toEqual({ scope: "incremental", findings: [] });
+  });
+
+  it("keeps the change failing on an earlier finding the new commits do not fix", async () => {
+    const { p } = provider({
+      score: 0.95,
+      passed: true,
+      reason: "New code is fine.",
+      issues: ["c leaks a handle"],
+      resolved: [2],
+    });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental(["a is unchecked", "b is off by one"]),
+    });
+    if (!result.success) throw result.error;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.score).toBeLessThan(0.7);
+    expect(result.data.reason).toBe("New code is fine. 1 of 2 earlier findings are still open.");
+    expect(result.data.issues).toEqual(["a is unchecked", "c leaks a handle"]);
+    // What the next follow-up re-checks: the finding still open. The new one
+    // came with a passing verdict, so it never failed the change.
+    expect(result.data.review).toEqual({ scope: "incremental", findings: ["a is unchecked"] });
+  });
+
+  it("treats a verdict that says nothing about earlier findings as fixing none", async () => {
+    const { p } = provider({ score: 1, passed: true, reason: "LGTM." });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental(["b is off by one"]),
+    });
+    if (!result.success) throw result.error;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.issues).toEqual(["b is off by one"]);
+  });
+
+  it("ignores resolved entries that are not earlier findings", async () => {
+    const { p } = provider({ score: 1, passed: true, reason: "ok", resolved: [0, 2, "1", 1.5] });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental(["b is off by one"]),
+    });
+    if (!result.success) throw result.error;
+    expect(result.data.passed).toBe(false);
+  });
+
+  it("passes a follow-up with nothing to re-check on the new code alone", async () => {
+    const { p } = provider({ score: 0.8, passed: true, reason: "Fine." });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental([]),
+    });
+    if (!result.success) throw result.error;
+    expect(result.data.passed).toBe(true);
+    expect(result.data.reason).toBe("Fine.");
+    expect(result.data.review).toEqual({ scope: "incremental", findings: [] });
+  });
+
+  it("marks nothing as reviewed when the verdict cannot be read", async () => {
+    const { p } = provider("not json");
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental(["b is off by one"]),
+    });
+    if (!result.success) throw result.error;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.review).toBeUndefined();
+  });
+
+  it("carries forward only the findings that fail the change", async () => {
+    const { p } = provider({
+      score: 0.4,
+      summary: "One real bug.",
+      findings: [
+        {
+          file: "src/b.ts",
+          line: 1,
+          severity: "major",
+          category: "correctness",
+          title: "Off by one",
+          body: "Reads past the end.",
+          confidence: 0.9,
+        },
+        {
+          file: "src/b.ts",
+          line: 1,
+          severity: "nit",
+          category: "style",
+          title: "Name",
+          body: "Could be clearer.",
+          confidence: 0.9,
+        },
+      ],
+    });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger);
+    if (!result.success) throw result.error;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.issues).toHaveLength(2);
+    expect(result.data.review?.findings).toEqual([
+      "[major] src/b.ts:1 Off by one: Reads past the end. (correctness, confidence 0.9)",
+    ]);
+  });
+
+  it("marks nothing as reviewed when the diff it read was truncated", async () => {
+    const { p } = provider({ score: 1, summary: "Fine.", findings: [] });
+    const big = `${fileDiff("src/c.ts", "x".repeat(30_000))}\n`;
+    const result = await new LLMEvaluator(p).evaluate(big, policy, logger);
+    if (!result.success) throw result.error;
+    expect(result.data.review).toBeUndefined();
+  });
+});

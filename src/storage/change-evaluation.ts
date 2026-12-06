@@ -17,12 +17,7 @@ import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import type { UpdateChangeStatusOpts } from "./changes";
-import {
-  type EvalRun,
-  evalRunCostColumns,
-  serializeReview,
-  withEvalRunCost,
-} from "./eval-runs";
+import { type EvalRun, evalRunCostColumns, serializeReview, withEvalRunCost } from "./eval-runs";
 
 /**
  * Statuses a change can no longer be (re-)evaluated from.

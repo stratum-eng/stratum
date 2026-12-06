@@ -7,12 +7,7 @@ import { MemoryFS } from "../src/storage/memory-fs";
 import { buildReviewDelta } from "../src/storage/review-delta";
 import type { ArtifactsNamespace } from "../src/types";
 import type { Logger } from "../src/utils/logger";
-import {
-  type Calls,
-  type CommitSpec,
-  fakeRepo,
-  writeHistory,
-} from "./helpers/fake-artifacts-repo";
+import { type Calls, type CommitSpec, fakeRepo, writeHistory } from "./helpers/fake-artifacts-repo";
 
 const logger = {
   debug: () => {},
@@ -119,10 +114,10 @@ describe("buildReviewDelta", () => {
       REVIEWED,
       // The project moved on; the workspace merged it, so its fork point is now
       // the project's commit, which the reviewed commit does not reach.
-      { label: "main2", tree: { ...FORK.tree, "LICENSE": "x\n" }, parents: ["fork"] },
+      { label: "main2", tree: { ...FORK.tree, LICENSE: "x\n" }, parents: ["fork"] },
       {
         label: "merge",
-        tree: { ...REVIEWED.tree, "LICENSE": "x\n" },
+        tree: { ...REVIEWED.tree, LICENSE: "x\n" },
         parents: ["reviewed", "main2"],
       },
     ]);
