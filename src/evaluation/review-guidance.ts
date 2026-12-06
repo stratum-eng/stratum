@@ -21,6 +21,12 @@
  * of failing the policy closed.
  */
 import type { Logger } from "../utils/logger";
+import {
+  MAX_REVIEW_CHECKS,
+  MAX_REVIEW_CHECK_INSTRUCTION_CHARS,
+  REVIEW_CHECK_NAME_PATTERN,
+  type ReviewCheck,
+} from "./review-checks";
 
 /** Where the free-text guidance lives. Protected configuration. */
 export const REVIEW_FILE_PATH = ".stratum/review.md";
@@ -59,6 +65,8 @@ export interface ReviewGuidance {
   instructions?: string;
   /** `review.pathInstructions`, validated and capped. */
   pathInstructions?: PathInstruction[];
+  /** `review.checks`, validated (SI-61). Each is answered pass or fail on every review. */
+  checks?: ReviewCheck[];
   /**
    * What was dropped or shortened, in words the change's author can act on.
    * Shown with the review's findings, because guidance the maintainers wrote
@@ -97,7 +105,7 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
   const out: ReviewGuidance = {};
 
   for (const key of Object.keys(source)) {
-    if (key !== "instructions" && key !== "pathInstructions") {
+    if (key !== "instructions" && key !== "pathInstructions" && key !== "checks") {
       logger.warn("Ignoring unknown policy field", { field: `review.${key}` });
       notes.push(`Policy field 'review.${key}' is not recognised, so it was ignored.`);
     }
@@ -162,8 +170,66 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
     notes.push("'review.pathInstructions' is not a list, so it was ignored.");
   }
 
+  if (Array.isArray(source.checks)) {
+    const checks = sanitizeChecks(source.checks, notes);
+    if (checks.length > 0) out.checks = checks;
+  } else if (source.checks !== undefined) {
+    logger.warn("Ignoring policy 'review.checks' that is not a list");
+    notes.push("'review.checks' is not a list, so no check ran.");
+  }
+
   if (notes.length > 0) out.notes = notes;
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Validate `review.checks`. A check that cannot be used is dropped with a
+ * note rather than failing the policy, like the rest of the block; a dropped
+ * `error` check is named in the note, since it was meant to block.
+ */
+function sanitizeChecks(raw: readonly unknown[], notes: string[]): ReviewCheck[] {
+  const checks: ReviewCheck[] = [];
+  raw.forEach((entry: unknown, index: number) => {
+    const where = `'review.checks[${index}]'`;
+    if (checks.length >= MAX_REVIEW_CHECKS) {
+      notes.push(`${where} is past the limit of ${MAX_REVIEW_CHECKS} checks, so it did not run.`);
+      return;
+    }
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      notes.push(
+        `${where} is not a mapping with 'name', 'mode' and 'instructions', so it did not run.`,
+      );
+      return;
+    }
+    const { name, mode, instructions } = entry as Record<string, unknown>;
+    if (typeof name !== "string" || !REVIEW_CHECK_NAME_PATTERN.test(name)) {
+      notes.push(
+        `${where} needs a 'name' of lowercase letters, digits and hyphens (up to 40), so it did not run.`,
+      );
+      return;
+    }
+    if (checks.some((check) => check.name === name)) {
+      notes.push(`${where} repeats the check name '${name}', so it did not run.`);
+      return;
+    }
+    if (mode !== undefined && mode !== "warning" && mode !== "error") {
+      notes.push(`Check '${name}' has 'mode' other than warning or error, so it did not run.`);
+      return;
+    }
+    if (typeof instructions !== "string" || instructions.trim().length === 0) {
+      notes.push(`Check '${name}' has no 'instructions' text, so it did not run.`);
+      return;
+    }
+    const trimmed = instructions.trim();
+    const capped = capText(trimmed, MAX_REVIEW_CHECK_INSTRUCTION_CHARS);
+    if (capped.cut) {
+      notes.push(
+        `Check '${name}' instructions are ${chars(trimmed.length)}; the reviewer read the first ${chars(capped.text.length)}.`,
+      );
+    }
+    checks.push({ name, mode: mode ?? "warning", instructions: capped.text });
+  });
+  return checks;
 }
 
 /**
@@ -305,6 +371,16 @@ export function renderReviewGuidance(
   const notes = [...(guidance?.notes ?? [])];
   if (!guidance) return { text: "", notes };
 
+  // Checks come first and outside the budget: each is a question the verdict
+  // must answer, and one the reviewer never saw would fail for that alone.
+  // Their own caps (five, of 3,000 chars) bound what they add.
+  const checkBlocks = (guidance.checks ?? []).map(
+    (check) =>
+      `### ${defang(check.name)} (${check.mode === "error" ? "blocks the change when it fails" : "warning"})\n${defang(check.instructions)}`,
+  );
+  const checksSection =
+    checkBlocks.length > 0 ? `## Checks\n${checkBlocks.join("\n\n")}` : undefined;
+
   const sections: { label: string; body: string }[] = [];
   if (guidance.file) sections.push({ label: REVIEW_FILE_PATH, body: guidance.file });
   if (guidance.instructions) {
@@ -319,7 +395,7 @@ export function renderReviewGuidance(
       body: entry.instructions,
     });
   }
-  if (sections.length === 0) return { text: "", notes };
+  if (sections.length === 0 && !checksSection) return { text: "", notes };
 
   let budget = MAX_REVIEW_GUIDANCE_CHARS;
   const parts: string[] = [];
@@ -338,6 +414,7 @@ export function renderReviewGuidance(
       `Review guidance is limited to ${chars(MAX_REVIEW_GUIDANCE_CHARS)} per review; left out: ${left.join(", ")}.`,
     );
   }
+  if (checksSection) parts.unshift(checksSection);
   if (parts.length === 0) return { text: "", notes };
   return {
     text: `${GUIDANCE_OPEN}\n${parts.join("\n\n")}\n${GUIDANCE_CLOSE}`,

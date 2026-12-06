@@ -88,6 +88,11 @@ export interface ParsedVerdict {
   /** Old-shape issue strings, reported as given. Empty for a structured answer. */
   issues: string[];
   shape: "findings" | "legacy";
+  /**
+   * The answer's `checks` list as the model sent it, unread: only the
+   * evaluator knows which checks the policy declared (SI-61).
+   */
+  checks?: unknown;
 }
 
 /**
@@ -130,6 +135,7 @@ export function parseVerdict(text: string): ParsedVerdict | null {
       findings,
       issues: [],
       shape: "findings",
+      ...(answer.checks !== undefined ? { checks: answer.checks } : {}),
     };
   }
 
@@ -144,6 +150,7 @@ export function parseVerdict(text: string): ParsedVerdict | null {
         ? (answer.issues as string[])
         : [],
     shape: "legacy",
+    ...(answer.checks !== undefined ? { checks: answer.checks } : {}),
   };
 }
 

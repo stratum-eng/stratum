@@ -15,6 +15,16 @@ import { diffFilePaths } from "./diff-lines";
 import { llmMaxOutputTokens, llmTimeoutMs } from "./limits";
 import type { LlmProvider, LlmResponse } from "./llm-provider";
 import { LlmProviderResponseError } from "./llm-provider";
+import {
+  CHECKS_SYSTEM_RULE,
+  type ReviewCheckResult,
+  checkBlocks,
+  failedChecks,
+  formatCheckIssue,
+  neutralizeCheckLines,
+  resolveCheckAnswers,
+  schemaWithChecks,
+} from "./review-checks";
 import { VERDICT_SCHEMA, formatFinding, parseVerdict, sortFindings } from "./review-findings";
 import { GUIDANCE_SYSTEM_RULE, renderReviewGuidance } from "./review-guidance";
 import { sanitizePolicy } from "./sanitize-policy";
@@ -221,6 +231,10 @@ export class LLMEvaluator implements Evaluator {
       // What was cut from the guidance or could not be used, listed with the
       // findings so the author knows what the reviewer did not see.
       const guidanceNotes = guidance.notes.map((note) => `Review guidance: ${note}`);
+      // Named checks (SI-61), answered in the same call. Each result is an
+      // issue line the pull request report reads back for its rows and statuses.
+      const checks = policy.review?.checks ?? [];
+      const checkLines = (results: ReviewCheckResult[]) => results.map(formatCheckIssue);
 
       // The policy leads, so the cached prompt prefix a project's reviews share
       // (SI-38) is unchanged; the guidance is the same for every review of a
@@ -233,7 +247,11 @@ export class LLMEvaluator implements Evaluator {
       const messages = [
         {
           role: "system",
-          content: guidance.text ? `${SYSTEM_PROMPT} ${GUIDANCE_SYSTEM_RULE}` : SYSTEM_PROMPT,
+          content: [
+            SYSTEM_PROMPT,
+            ...(guidance.text ? [GUIDANCE_SYSTEM_RULE] : []),
+            ...(checks.length > 0 ? [CHECKS_SYSTEM_RULE] : []),
+          ].join(" "),
         },
         { role: "user", content: sections.join("\n\n") },
       ];
@@ -322,7 +340,7 @@ export class LLMEvaluator implements Evaluator {
           this.provider.run(model, messages, {
             maxOutputTokens,
             ...(config?.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
-            jsonSchema: VERDICT_SCHEMA,
+            jsonSchema: checks.length > 0 ? schemaWithChecks(VERDICT_SCHEMA) : VERDICT_SCHEMA,
           }),
         timeoutMs,
       );
@@ -340,6 +358,9 @@ export class LLMEvaluator implements Evaluator {
           score: 0,
           passed: false,
           reason: `LLM evaluator failed closed: no verdict within ${timeoutMs}ms`,
+          ...(checks.length > 0
+            ? { issues: checkLines(failedChecks(checks, "the review timed out")) }
+            : {}),
           costs: [{ kind: "llm_tokens", quantity: tokensSpent, estimated: true, ...source }],
         });
       }
@@ -379,6 +400,9 @@ export class LLMEvaluator implements Evaluator {
             score: 0,
             passed: false,
             reason: `LLM evaluator error: ${runResult.error.message}`,
+            ...(checks.length > 0
+              ? { issues: checkLines(failedChecks(checks, "the reviewer's answer was unusable")) }
+              : {}),
             ...(billed
               ? {
                   costs: [
@@ -429,6 +453,7 @@ export class LLMEvaluator implements Evaluator {
           passed: false,
           reason: `LLM evaluator failed closed: ${why}`,
           issues: [
+            ...checkLines(failedChecks(checks, "the review's answer could not be read")),
             `Model response (${responseText.length} chars) was not a valid verdict object`,
             ...(truncationNote ? [truncationNote] : []),
             ...guidanceNotes,
@@ -448,13 +473,22 @@ export class LLMEvaluator implements Evaluator {
       // applies to both. When findings fail a change, the score is held below
       // the threshold so the number and the verdict agree for a policy that
       // weighs scores.
+      // A failing check in `error` mode fails the change like a blocking
+      // finding does, and holds the score below the threshold for the same
+      // reason; a `warning` check is reported and never decides anything.
+      const checkResults = resolveCheckAnswers(checks, parsed.checks);
+      const checkFailed = checkResults.some(checkBlocks);
       let score = parsed.score;
-      const passed = parsed.passed && score >= threshold;
-      if (parsed.shape === "findings" && !parsed.passed) {
+      const passed = parsed.passed && !checkFailed && score >= threshold;
+      if ((parsed.shape === "findings" && !parsed.passed) || checkFailed) {
         score = Math.min(score, Math.max(0, threshold - 0.01));
       }
-      const modelIssues = [...sortFindings(parsed.findings).map(formatFinding), ...parsed.issues];
+      const modelIssues = [
+        ...sortFindings(parsed.findings).map(formatFinding),
+        ...neutralizeCheckLines(parsed.issues),
+      ];
       const issues = [
+        ...checkLines(checkResults),
         ...modelIssues,
         ...(truncationNote ? [truncationNote] : []),
         ...guidanceNotes,
