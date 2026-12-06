@@ -5,6 +5,7 @@ import {
   diffNewFilePaths,
   gitHeaderPath,
   headerPath,
+  numberDiffLines,
   quoteDiffName,
   readQuotedName,
 } from "../src/evaluation/diff-lines";
@@ -106,5 +107,56 @@ describe("quoted names", () => {
     expect(headerPath('+++ "b/x\\ny.map"', "+++ b/")).toBe("x\ny.map");
     expect(headerPath('+++ "a/x\\ny.map"', "+++ b/")).toBeUndefined();
     expect(headerPath("+++ b/plain.ts", "+++ b/")).toBe("plain.ts");
+  });
+});
+
+describe("numberDiffLines", () => {
+  it("leads added and unchanged lines with their new-file line, removed lines with a tab", () => {
+    const diff = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -10,3 +20,3 @@ function f() {",
+      " keep",
+      "-old",
+      "+new",
+      " tail",
+      "\\ No newline at end of file",
+      "@@ -40 +50,2 @@",
+      "+a",
+      "++++ looks like a header",
+    ].join("\n");
+    expect(numberDiffLines(diff).split("\n")).toEqual([
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -10,3 +20,3 @@ function f() {",
+      "20\t keep",
+      "\t-old",
+      "21\t+new",
+      "22\t tail",
+      "\\ No newline at end of file",
+      "@@ -40 +50,2 @@",
+      "50\t+a",
+      "51\t++++ looks like a header",
+    ]);
+  });
+
+  it("starts again at each file and numbers nothing it cannot place", () => {
+    const diff = [
+      "diff --git a/x b/x",
+      "--- a/x",
+      "+++ b/x",
+      "@@ -1 +1 @@",
+      "+one",
+      "diff --git a/y b/y",
+      "+not in a hunk",
+      "@@ broken header @@",
+      "+unplaced",
+    ].join("\n");
+    const out = numberDiffLines(diff).split("\n");
+    expect(out[4]).toBe("1\t+one");
+    expect(out[6]).toBe("+not in a hunk");
+    expect(out[8]).toBe("+unplaced");
   });
 });
