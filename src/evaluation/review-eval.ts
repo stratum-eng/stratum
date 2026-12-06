@@ -47,6 +47,23 @@ export interface ReviewCase {
   description?: string;
   shouldPass: boolean;
   expected?: ExpectedFinding[];
+  /**
+   * Findings a reviewer has reported on this case that a person triaged as
+   * wrong. Only a report that matches one of these is a false positive; a
+   * report that matches neither list is unlisted, waiting for triage.
+   */
+  falseAlarms?: KnownFalseAlarm[];
+}
+
+/** A reported finding triaged as wrong, kept so the next report of it scores as a false positive. */
+export interface KnownFalseAlarm {
+  file?: string;
+  /** Inclusive line range on the new side, where the report pointed. */
+  lines?: [number, number];
+  /** What the report claimed, in a sentence. */
+  summary: string;
+  /** Why it is wrong, for whoever reads the case next. */
+  why?: string;
 }
 
 /** A finding the reviewer reported, with the location it gave, if any. */
@@ -138,19 +155,26 @@ export function reportedFindings(result: EvalResult, diff: string): ReportedFind
     .map((text) => ({ ...locateInText(text, files), text }));
 }
 
-/** Lines either side of an expected range that still count as the same place. */
-export const LINE_TOLERANCE = 5;
+/**
+ * Lines either side of an expected range that still count as the same place.
+ * Ten, not five: reviewers often point at the line that calls the broken code
+ * or at the top of the function, a few lines from where the fix went.
+ */
+export const LINE_TOLERANCE = 10;
 
 /**
  * Does a reported location agree with an expected one? `unknown` when the
  * reviewer gave no file: that is not a wrong location, it is none.
+ * `other-file` when it names another file the diff changes: once the judge
+ * says it is the same problem, that is the root cause or the symptom seen from
+ * the other side, and the author still knows where to look.
  */
 export function locationAgrees(
   reported: ReportedFinding,
   expected: ExpectedFinding,
-): "yes" | "no" | "unknown" {
+): "yes" | "other-file" | "no" | "unknown" {
   if (reported.file === undefined) return "unknown";
-  if (reported.file !== expected.file) return "no";
+  if (reported.file !== expected.file) return "other-file";
   if (reported.line === undefined) return "yes";
   const start = reported.line;
   const end = reported.endLine ?? reported.line;
@@ -168,12 +192,20 @@ export type Judge = (
   reported: readonly ReportedFinding[],
 ) => Promise<Array<[number, number]>>;
 
+/** Is a judged pair at a place the author can act on? Same lines, or another file the diff changes. */
+export function placed(reported: ReportedFinding, expected: ExpectedFinding): boolean {
+  const agrees = locationAgrees(reported, expected);
+  return agrees === "yes" || agrees === "other-file";
+}
+
 /** The judge's instructions. The judge answers only about sameness, never about whether a finding is right. */
 const JUDGE_SYSTEM = [
   "You compare code review findings.",
-  "You get EXPECTED findings (problems known to be in a change) and REPORTED findings (what a reviewer said).",
+  "You get EXPECTED findings (claims already recorded about a change) and REPORTED findings (what a reviewer said).",
   "Pair an expected finding with a reported one only when both describe the same underlying problem,",
-  "not merely the same file or topic. A vague reported finding ('consider edge cases') matches nothing.",
+  "not merely the same file or topic. A reported finding that names the root cause of an expected one,",
+  "or the same defect where it shows up in another file, describes the same problem.",
+  "A vague reported finding ('consider edge cases') matches nothing.",
   "Each expected and each reported finding is used at most once.",
   'Respond with ONLY JSON: {"pairs": [[<expected index>, <reported index>], ...]}',
 ].join(" ");
@@ -189,13 +221,32 @@ export function buildJudgeMessages(
       role: "user",
       content: [
         "EXPECTED:",
-        list(expected.map((e) => `[${e.file}:${e.lines[0]}-${e.lines[1]}] ${e.summary}`)),
+        list(
+          expected.map((e) =>
+            e.file === "" ? e.summary : `[${e.file}:${e.lines[0]}-${e.lines[1]}] ${e.summary}`,
+          ),
+        ),
         "",
         "REPORTED:",
         list(reported.map((r) => r.text)),
       ].join("\n"),
     },
   ];
+}
+
+/**
+ * A known false alarm in the judge's EXPECTED list. The judge only says
+ * whether two findings are the same problem, so it is not told which entries
+ * are real; the scoring knows from the index.
+ */
+export function falseAlarmAsExpected(alarm: KnownFalseAlarm): ExpectedFinding {
+  return {
+    file: alarm.file ?? "",
+    lines: alarm.lines ?? [0, 0],
+    category: "false-alarm",
+    severity: "nit",
+    summary: alarm.summary,
+  };
 }
 
 /**
@@ -372,12 +423,23 @@ export interface CaseScore {
   /** Expected findings matched by the judge, wherever the reviewer said they were. */
   foundAnywhere: number;
   reported: number;
-  /** Reported findings that matched no expected finding. */
+  /** Reported findings that match one of the case's known false alarms. */
   falsePositives: number;
+  /**
+   * Reported findings that match neither list: maybe a real bug nobody listed,
+   * maybe a false alarm. Not counted against the reviewer; each goes to a
+   * person for triage into the case (see `docs/developer/review-evals.md`).
+   */
+  unlisted: number;
   /** Which expected findings were matched, by index, for reading results. */
   matched: number[];
-  /** Every pair the judge made, `[expected index, reported index]`, placed or not. */
+  /**
+   * Every pair the judge made, `[expected index, reported index]`, placed or
+   * not. Indexes past the expected list are the case's false alarms, in order.
+   */
   pairs: Array<[number, number]>;
+  /** Which run of the suite this is, from 0, when it was run more than once. */
+  round?: number;
   findings: ReportedFinding[];
   inputTokens: number;
   outputTokens: number;
@@ -386,9 +448,14 @@ export interface CaseScore {
 
 /**
  * Score one verdict against its case. A finding counts as found when the judge
- * pairs it with a reported finding whose location does not contradict it: a
- * reported finding with no location is `foundAnywhere` only, since a reviewer
- * that cannot say where a problem is has not given an author something to fix.
+ * pairs it with a reported finding that is {@link placed}: a reported finding
+ * with no location is `foundAnywhere` only, since a reviewer that cannot say
+ * where a problem is has not given an author something to fix.
+ *
+ * The judge sees the case's known false alarms after its expected findings, so
+ * a report of one is a false positive. Anything else it reports is unlisted:
+ * the expected list is what other reviewers found, not every bug in the
+ * change, so an unmatched finding is a question for a person, not a mistake.
  */
 export async function scoreCase(
   testCase: ReviewCase,
@@ -411,30 +478,66 @@ export async function scoreCase(
       foundAnywhere: 0,
       reported: 0,
       falsePositives: 0,
+      unlisted: 0,
       matched: [],
       pairs: [],
       findings: [],
     };
   }
   const findings = reportedFindings(result.data, testCase.diff);
-  const pairs = await judge(expected, findings);
-  const strict = pairs.filter(([ei, ri]) => {
-    const e = expected[ei];
-    const r = findings[ri];
-    return e !== undefined && r !== undefined && locationAgrees(r, e) === "yes";
-  });
+  const known = [...expected, ...(testCase.falseAlarms ?? []).map(falseAlarmAsExpected)];
+  const pairs = await judge(known, findings);
   return {
     ...base,
     passed: result.data.passed,
     score: result.data.score,
     reason: result.data.reason,
-    found: strict.length,
-    foundAnywhere: pairs.length,
-    reported: findings.length,
-    falsePositives: findings.length - pairs.length,
-    matched: strict.map(([ei]) => ei).sort((a, b) => a - b),
+    ...countPairs(expected, findings, pairs),
     pairs,
     findings,
+  };
+}
+
+/**
+ * The counts a set of judged pairs gives. Pure, so a stored run can be
+ * re-scored under new location rules without asking the judge again
+ * ({@link rescoreCase}).
+ */
+export function countPairs(
+  expected: readonly ExpectedFinding[],
+  findings: readonly ReportedFinding[],
+  pairs: ReadonlyArray<readonly [number, number]>,
+): Pick<
+  CaseScore,
+  "found" | "foundAnywhere" | "reported" | "falsePositives" | "unlisted" | "matched"
+> {
+  const real = pairs.filter(([ei]) => ei < expected.length);
+  const strict = real.filter(([ei, ri]) => {
+    const e = expected[ei];
+    const r = findings[ri];
+    return e !== undefined && r !== undefined && placed(r, e);
+  });
+  const falsePositives = pairs.length - real.length;
+  return {
+    found: strict.length,
+    foundAnywhere: real.length,
+    reported: findings.length,
+    falsePositives,
+    unlisted: findings.length - pairs.length,
+    matched: strict.map(([ei]) => ei).sort((a, b) => a - b),
+  };
+}
+
+/**
+ * Re-score a stored case score under the current rules, keeping the judge's
+ * pairs. A score stored before false alarms existed has every pair in range of
+ * `expected`, so its old false positives become unlisted.
+ */
+export function rescoreCase(testCase: ReviewCase, score: CaseScore): CaseScore {
+  if (score.error !== undefined) return { ...score, unlisted: 0 };
+  return {
+    ...score,
+    ...countPairs(testCase.expected ?? [], score.findings, score.pairs),
   };
 }
 
@@ -446,7 +549,10 @@ export interface RunSummary {
   recall: number;
   /** Found anywhere / expected. */
   recallAnywhere: number;
+  /** Reports matching a known false alarm, per case. */
   falsePositivesPerCase: number;
+  /** Reports matching nothing listed, per case: for triage, not a score. */
+  unlistedPerCase: number;
   /** Cases whose pass/fail matched `shouldPass`. */
   verdictAccuracy: number;
   /** Cases with no verdict at all. */
@@ -483,6 +589,7 @@ export function summarize(scores: readonly CaseScore[], price?: Price): RunSumma
     recall: expected === 0 ? 0 : sum((s) => s.found) / expected,
     recallAnywhere: expected === 0 ? 0 : sum((s) => s.foundAnywhere) / expected,
     falsePositivesPerCase: sum((s) => s.falsePositives) / n,
+    unlistedPerCase: sum((s) => s.unlisted) / n,
     verdictAccuracy: scores.filter((s) => s.passed === s.shouldPass).length / n,
     errors: scores.filter((s) => s.error !== undefined).length,
     inputTokensPerCase: inputTokens / n,
@@ -495,6 +602,47 @@ export function summarize(scores: readonly CaseScore[], price?: Price): RunSumma
       : {}),
     latencyMsMedian: median,
   };
+}
+
+/**
+ * Rounds run on identical settings swing widely (Terra placed 3, 7 and 8 of
+ * 65 on Dec 6), so the suite runs each setting more than once and reports the
+ * mean with the spread. Each round's summary is kept so the spread is visible;
+ * the overall summary over every round's cases is the mean of the rounds,
+ * since each round has the same cases.
+ */
+export function summarizeRounds(
+  scores: readonly CaseScore[],
+  price?: Price,
+): { mean: RunSummary; rounds: RunSummary[] } {
+  const byRound = new Map<number, CaseScore[]>();
+  for (const s of scores) {
+    const round = s.round ?? 0;
+    byRound.set(round, [...(byRound.get(round) ?? []), s]);
+  }
+  const rounds = [...byRound.keys()]
+    .sort((a, b) => a - b)
+    .map((round) => summarize(byRound.get(round) ?? [], price));
+  const mean = summarize(scores, price);
+  // `cases` and `expected` describe the suite, not the rounds added together.
+  const perRound = rounds.length || 1;
+  return {
+    mean: {
+      ...mean,
+      cases: mean.cases / perRound,
+      expected: mean.expected / perRound,
+    },
+    rounds,
+  };
+}
+
+/** The lowest and highest of a figure across rounds. */
+export function spread(
+  rounds: readonly RunSummary[],
+  pick: (r: RunSummary) => number,
+): [number, number] {
+  const values = rounds.map(pick);
+  return values.length === 0 ? [0, 0] : [Math.min(...values), Math.max(...values)];
 }
 
 /**
@@ -543,6 +691,35 @@ export function validateCase(value: unknown): string[] {
       problems.push(`expected[${i}].summary is missing`);
     }
   });
+  const alarms: unknown[] =
+    c.falseAlarms === undefined ? [] : Array.isArray(c.falseAlarms) ? c.falseAlarms : [];
+  if (c.falseAlarms !== undefined && !Array.isArray(c.falseAlarms)) {
+    problems.push("falseAlarms is not a list");
+  }
+  alarms.forEach((entry, i) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      problems.push(`falseAlarms[${i}] is not an object`);
+      return;
+    }
+    const a = entry as Partial<KnownFalseAlarm>;
+    if (typeof a.summary !== "string" || a.summary.length === 0) {
+      problems.push(`falseAlarms[${i}].summary is missing`);
+    }
+    if (a.file !== undefined && (typeof a.file !== "string" || !files.includes(a.file))) {
+      problems.push(`falseAlarms[${i}].file is not in the diff`);
+    }
+    if (a.lines !== undefined) {
+      const [lo, hi] = Array.isArray(a.lines) ? a.lines : [];
+      if (
+        !Number.isInteger(lo) ||
+        !Number.isInteger(hi) ||
+        (lo as number) < 1 ||
+        (hi as number) < (lo as number)
+      ) {
+        problems.push(`falseAlarms[${i}].lines is not a range`);
+      }
+    }
+  });
   // Only a blocker or major finding fails a change, so shouldPass follows from the findings.
   // A case with no findings checks the verdict alone (the canary's unsound change).
   const findings = expected.filter(
@@ -580,11 +757,14 @@ export async function mapPool<T, R>(
 /**
  * One case's findings side by side, for reading a run in its log when the
  * results file cannot be fetched: each expected finding with the reported one
- * the judge paired it with and whether the place agreed, then each reported
- * finding nobody expected.
+ * the judge paired it with and whether the place agreed (FOUND, OTHERFILE,
+ * ELSEWHERE in the same file, NO PLACE, or MISSED), each known false alarm
+ * reported again (FALSE), then each reported finding on neither list
+ * (UNLISTED), for triage.
  */
 export function explainCase(testCase: ReviewCase, score: CaseScore): string[] {
   const expected = testCase.expected ?? [];
+  const alarms = testCase.falseAlarms ?? [];
   const byExpected = new Map(score.pairs.map(([ei, ri]) => [ei, ri]));
   const paired = new Set(score.pairs.map(([, ri]) => ri));
   const where = (f: { file?: string; line?: number; endLine?: number }) =>
@@ -593,14 +773,30 @@ export function explainCase(testCase: ReviewCase, score: CaseScore): string[] {
   expected.forEach((e, ei) => {
     const ri = byExpected.get(ei);
     const r = ri === undefined ? undefined : score.findings[ri];
-    const mark = r === undefined ? "MISSED" : locationAgrees(r, e) === "no" ? "ELSEWHERE" : "FOUND";
+    const agrees = r === undefined ? undefined : locationAgrees(r, e);
+    const mark =
+      agrees === undefined
+        ? "MISSED"
+        : agrees === "no"
+          ? "ELSEWHERE"
+          : agrees === "unknown"
+            ? "NO PLACE"
+            : agrees === "other-file"
+              ? "OTHERFILE"
+              : "FOUND";
     out.push(
       `  ${mark.padEnd(9)} [${e.severity}] ${e.file}:${e.lines[0]}-${e.lines[1]} ${e.summary.slice(0, 140)}`,
     );
     if (r) out.push(`            reported ${where(r)} ${r.text.slice(0, 160)}`);
   });
+  alarms.forEach((a, ai) => {
+    const ri = byExpected.get(expected.length + ai);
+    const r = ri === undefined ? undefined : score.findings[ri];
+    if (r) out.push(`  FALSE     ${where(r)} ${r.text.slice(0, 160)}`);
+    if (r) out.push(`            known false alarm: ${a.summary.slice(0, 140)}`);
+  });
   score.findings.forEach((r, ri) => {
-    if (!paired.has(ri)) out.push(`  EXTRA     ${where(r)} ${r.text.slice(0, 160)}`);
+    if (!paired.has(ri)) out.push(`  UNLISTED  ${where(r)} ${r.text.slice(0, 160)}`);
   });
   return out;
 }
