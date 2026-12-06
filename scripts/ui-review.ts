@@ -88,7 +88,7 @@ export const RULES: readonly Rule[] = [
     id: "A4",
     blocking: true,
     what: "inline style: use a class from src/ui/styles.ts",
-    pattern: /\bstyle=(\{|")/,
+    pattern: /\bstyle\s*=\s*(\{|["'])/,
   },
   {
     id: "A5",

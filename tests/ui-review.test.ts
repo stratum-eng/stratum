@@ -43,6 +43,7 @@ describe("checkAddedLines", () => {
 
   it("flags inline styles, uppercase labels, removed focus rings and <style> in JSX", () => {
     expect(ids('<div style={{ width: "40%" }}>')).toEqual(["A4"]);
+    expect(ids("<div style='margin-top: var(--space-2)'>")).toEqual(["A4"]);
     expect(ids(".x { text-transform: uppercase; }")).toEqual(["A5"]);
     expect(ids(".x:focus { outline: none; }")).toEqual(["A6"]);
     expect(ids("<style>{css}</style>")).toEqual(["A12"]);
