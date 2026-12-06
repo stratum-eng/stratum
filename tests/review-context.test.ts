@@ -10,6 +10,7 @@ import {
   MAX_REVIEW_CONTEXT_CHARS,
   MIN_REVIEW_CONTEXT_CHARS,
   type ReviewFileSource,
+  SUGGESTED_REVIEW_CONTEXT_CHARS,
   enclosingRegion,
   findDefinition,
   gatherReviewContext,
@@ -117,8 +118,10 @@ const AGENTS = [
 
 describe("reviewContextChars and partContextBudget", () => {
   it("defaults, clamps and turns off", () => {
+    expect(DEFAULT_REVIEW_CONTEXT_CHARS).toBe(0);
     expect(reviewContextChars(undefined)).toBe(DEFAULT_REVIEW_CONTEXT_CHARS);
     expect(reviewContextChars({ contextChars: Number.NaN })).toBe(DEFAULT_REVIEW_CONTEXT_CHARS);
+    expect(reviewContextChars({ contextChars: SUGGESTED_REVIEW_CONTEXT_CHARS })).toBe(24_000);
     expect(reviewContextChars({ contextChars: 0 })).toBe(0);
     expect(reviewContextChars({ contextChars: -5 })).toBe(0);
     expect(reviewContextChars({ contextChars: 10 ** 9 })).toBe(MAX_REVIEW_CONTEXT_CHARS);
@@ -346,7 +349,9 @@ describe("gatherReviewContext and renderReviewContext", () => {
 });
 
 describe("LLMEvaluator with a file source", () => {
-  const policy: EvalPolicy = { evaluators: [{ type: "llm", model: "m" }] };
+  const policy: EvalPolicy = {
+    evaluators: [{ type: "llm", model: "m", contextChars: SUGGESTED_REVIEW_CONTEXT_CHARS }],
+  };
   const answer = JSON.stringify({ score: 1, summary: "fine", findings: [] });
 
   function recordingProvider() {
@@ -374,9 +379,13 @@ describe("LLMEvaluator with a file source", () => {
     expect(body.indexOf(CONTEXT_OPEN)).toBeLessThan(body.indexOf("Diff to review:"));
   });
 
-  it("sends the prompt it always has without a source, or with context off", async () => {
+  it("sends the prompt it always has without a source, with context off, or by default", async () => {
     for (const [p, files] of [
       [policy, undefined],
+      [
+        { evaluators: [{ type: "llm", model: "m" }] } as EvalPolicy,
+        memorySource({ "src/store/save.ts": STORE }).source,
+      ],
       [
         { evaluators: [{ type: "llm", model: "m", contextChars: 0 }] } as EvalPolicy,
         memorySource({ "src/store/save.ts": STORE }).source,

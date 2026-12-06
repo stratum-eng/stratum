@@ -38,8 +38,15 @@ export interface ReviewFileSource {
   readFiles(paths: readonly string[]): Promise<Map<string, string | null>>;
 }
 
-/** Context characters one call carries when a policy sets no `contextChars`. */
-export const DEFAULT_REVIEW_CONTEXT_CHARS = 24_000;
+/**
+ * Context characters one call carries when a policy sets no `contextChars`:
+ * none. On the review eval suite (SI-29) the context did not raise recall
+ * (PR #589: 7-8 of 65 with or without it) and adds about half again the input
+ * tokens, so a project opts in until a reviewer shows it helps.
+ */
+export const DEFAULT_REVIEW_CONTEXT_CHARS = 0;
+/** The ceiling the docs and the eval suite suggest for a project that opts in. */
+export const SUGGESTED_REVIEW_CONTEXT_CHARS = 24_000;
 /** Ceiling for a policy-supplied `llm.contextChars`. */
 export const MAX_REVIEW_CONTEXT_CHARS = 100_000;
 /**
@@ -48,7 +55,7 @@ export const MAX_REVIEW_CONTEXT_CHARS = 100_000;
  */
 export const MIN_REVIEW_CONTEXT_CHARS = 12_000;
 
-/** The per-call context ceiling an `llm` config asks for, clamped; 0 is off. */
+/** The per-call context ceiling an `llm` config asks for, clamped; 0 (the default) is off. */
 export function reviewContextChars(config: { contextChars?: number } | undefined): number {
   const raw = config?.contextChars;
   if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_REVIEW_CONTEXT_CHARS;
