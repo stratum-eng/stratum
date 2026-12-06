@@ -117,10 +117,22 @@ codes are in the [OpenAPI specification](openapi.yml).
   was being opened — the PR exists (the response carries `github`) but the
   change is not promoted; promote again once the evaluation finishes
 - `CHANGE_FINALIZED` — `409`; from `POST /api/changes/{id}/evaluate` when the
-  evaluation runs inline: the change was merged, rejected, promoted or reverted while it
-  ran, so its results, verdict and approval changes were discarded (its cost
-  is still recorded). The change keeps that final decision, which the
-  response's `status` names
+  evaluation runs inline and, while it ran, the change was merged, rejected or
+  reverted, or was promoted (when it had not been promoted before the evaluation
+  began) or promoted again (when it had). Its results, verdict and approval
+  changes were discarded (its cost is still recorded). The change keeps that
+  decision, which the response's `status` names. A change already promoted when
+  the evaluation began, and not promoted again since, is not refused: its
+  verdict is recorded and replaces `promoted`
+- `EVALUATION_SUPERSEDED` — `409`; from `POST /api/changes/{id}/evaluate` when
+  the evaluation runs inline and, by the time it finished, the change carried an
+  evaluation started after it: an inline one that had already recorded its
+  verdict, or a queued one or a stuck-evaluation sweep re-dispatch, which name
+  their run as soon as they start. An earlier inline evaluation that finishes
+  before a later inline one records is not refused. This one's results,
+  verdict and approval changes were discarded (its cost is still recorded), and
+  it is not posted to the pull request. The response's `status` is the change's
+  current status, which can still be `evaluating`
 - `DIFF_BUILD_BUSY` — `503`, with `Retry-After`; from `POST /api/changes/{id}/evaluate`
   when the evaluation runs inline, and from re-running a check: the worker was
   still building another change's diff after 90 seconds, and builds one at a
