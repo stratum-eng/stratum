@@ -369,6 +369,7 @@ describe("eval suite dollars", () => {
       reported: 0,
       falsePositives: 0,
       matched: [],
+      pairs: [],
       findings: [],
       inputTokens,
       outputTokens: 0,

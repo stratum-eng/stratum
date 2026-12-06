@@ -376,6 +376,8 @@ export interface CaseScore {
   falsePositives: number;
   /** Which expected findings were matched, by index, for reading results. */
   matched: number[];
+  /** Every pair the judge made, `[expected index, reported index]`, placed or not. */
+  pairs: Array<[number, number]>;
   findings: ReportedFinding[];
   inputTokens: number;
   outputTokens: number;
@@ -410,6 +412,7 @@ export async function scoreCase(
       reported: 0,
       falsePositives: 0,
       matched: [],
+      pairs: [],
       findings: [],
     };
   }
@@ -430,6 +433,7 @@ export async function scoreCase(
     reported: findings.length,
     falsePositives: findings.length - pairs.length,
     matched: strict.map(([ei]) => ei).sort((a, b) => a - b),
+    pairs,
     findings,
   };
 }
@@ -571,4 +575,32 @@ export async function mapPool<T, R>(
   const n = Math.max(1, Math.min(Math.floor(limit) || 1, items.length));
   await Promise.all(Array.from({ length: n }, worker));
   return results;
+}
+
+/**
+ * One case's findings side by side, for reading a run in its log when the
+ * results file cannot be fetched: each expected finding with the reported one
+ * the judge paired it with and whether the place agreed, then each reported
+ * finding nobody expected.
+ */
+export function explainCase(testCase: ReviewCase, score: CaseScore): string[] {
+  const expected = testCase.expected ?? [];
+  const byExpected = new Map(score.pairs.map(([ei, ri]) => [ei, ri]));
+  const paired = new Set(score.pairs.map(([, ri]) => ri));
+  const where = (f: { file?: string; line?: number; endLine?: number }) =>
+    `${f.file ?? "?"}:${f.line ?? "?"}${f.endLine && f.endLine !== f.line ? `-${f.endLine}` : ""}`;
+  const out: string[] = [];
+  expected.forEach((e, ei) => {
+    const ri = byExpected.get(ei);
+    const r = ri === undefined ? undefined : score.findings[ri];
+    const mark = r === undefined ? "MISSED" : locationAgrees(r, e) === "no" ? "ELSEWHERE" : "FOUND";
+    out.push(
+      `  ${mark.padEnd(9)} [${e.severity}] ${e.file}:${e.lines[0]}-${e.lines[1]} ${e.summary.slice(0, 140)}`,
+    );
+    if (r) out.push(`            reported ${where(r)} ${r.text.slice(0, 160)}`);
+  });
+  score.findings.forEach((r, ri) => {
+    if (!paired.has(ri)) out.push(`  EXTRA     ${where(r)} ${r.text.slice(0, 160)}`);
+  });
+  return out;
 }
