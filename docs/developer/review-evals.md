@@ -58,9 +58,10 @@ Claude candidate is judged by the same model as the Workers AI ones. Candidates 
 per round and the baseline one (`--concurrency N` sets the total), with the rounds side by side, so the
 whole suite at up to two minutes a case fits the workflow's 30-minute limit.
 
-**Repository context (SI-34).** Off by default, as in the gate: on this suite it did not raise
-recall (PR #589: Terra found 7-8 of 65 with or without it) and adds about half again the input
-tokens. Turn it on per run with `--context-chars N`, or in the workflow's model input with
+**Repository context (SI-34).** Off by default, as in the gate: on this suite it has not raised
+recall. Over three rounds it lowered it for both Terra (11.3 to 9.0 of 65) and Luna (15.7 to 13.3,
+and 14.7 with callers and tests, PR #594), and it adds about 40% to the input tokens (see
+[Results](#results)). Turn it on per run with `--context-chars N`, or in the workflow's model input with
 `ID+context` (24,000 characters per call) or `ID+context=N`, after any `#EFFORT`
 (`openai/gpt-5.6-terra#high+context`). The reviewer then reads the code around each case as the gate
 would: the changed files or the declarations around each change, the callers and tests of what the
@@ -243,9 +244,40 @@ failures-closed; GLM-5.3 answered 20 of 24 but with 1.5 false positives a case; 
 out on 14. These runs call the model directly, not through the hosted gate's
 spend-cap wrapper, which until PR #525 drops the gate's call settings on app.usestratum.dev.
 
+### Three rounds, after the judge fix
+
+From Dec 6's judge fix (PR #590) on, each row is the mean of three rounds on the 24 cases (65
+findings), judged by gpt-oss-120b, with the rounds' range in brackets. The bar column counts
+findings placed on the #495 to #502 cases (22 expected; the launch bar is 10 of their 12
+reviewer-found issues), one figure per round. These runs call the model through the REST API's
+chat completions endpoint, not the gate's binding.
+
+| Setting | Placed of 65 | Recall (anywhere) | Verdicts right | Bar set, per round | Tokens in+out | $ / review | p50 latency |
+|---|---|---|---|---|---|---|---|
+| Terra, diff only | 11.3 (10–13) | 17.4% (19.0%) | 59.7% | 3, 2, 4 | 11,629 + 1,972 | $0.0469 | 23 s |
+| Terra + context | 9.0 (8–10) | 13.8% (15.4%) | 61.1% | 2, 3, 2 | 16,298 + 2,068 | $0.0574 | 26 s |
+| Luna high, diff only | 15.7 (15–16) | 24.1% (25.1%) | 50.0% | 6, 5, 5 | 11,637 + 7,583 | $0.0114 | 68 s |
+| Luna high + context | 13.3 (13–14) | 20.5% (22.6%) | 51.4% | 6, 5, 5 | 16,305 + 7,735 | $0.0125 | 67 s |
+| Luna high + fuller-hunt prompt (PR #593, closed) | 16.0 (14–19) | 24.6% (26.2%) | 51.4% | 8, 5, 4 | 11,610 + 8,665 | $0.0127 | 76 s |
+| Luna high + context with callers and tests (PR #594) | 14.7 (13–16) | 22.6% (24.1%) | 58.3% | 4, 8, 6 | 16,392 + 7,775 | $0.0126 | 76 s |
+
+No known false alarm was reported again in any of these runs; unlisted findings, which need
+triage, ran at 0.8 to 1.5 a case.
+
+**What we chose.** GPT-5.6 Luna at high effort on the diff alone finds the most for the least: 15.7
+of 65 at about a cent a review, against Terra's 11.3 at nearly five cents. The fuller-hunt prompt and
+context with callers and tests overlap its round-to-round spread, and the first repository context
+fell below it (13.3 against 15 to 16), so none of them is a gain, and context costs more. Luna also failed 31 of the 45 reviews of cases that should pass, so it runs
+in advisory mode (PR #596, `advisory: true`): its verdict and findings are posted, and the gate never
+blocks a merge on them. All of these remain far from the launch bar: about 5 of the 22 findings on
+the bar's cases.
+
 ## Next
 
 - SI-30: output budget, structured findings with file and line, the change's title and description in
   the prompt, findings shown on GitHub. Measured against the baseline here.
 - Redo the November model selection (#473) with this suite, scoring quality as well as latency, to
-  choose the model for the asynchronous reviewer.
+  choose the model for the asynchronous reviewer. Done on Dec 6: GPT-5.6 Luna at high effort, in
+  advisory mode (see the three-round results above).
+- During the advisory soak, count how often Luna's findings get fixed and how often they get
+  dismissed, to decide whether it can block merges.
