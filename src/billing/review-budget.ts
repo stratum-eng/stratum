@@ -61,14 +61,22 @@ const MICROS_PER_USD = 1_000_000;
 export interface ModelPrice {
   inputPerMTok: number;
   outputPerMTok: number;
+  /** The rate for input served from the prompt cache, where the model has
+   * one. Absent, cached input is priced as ordinary input. */
+  cachedInputPerMTok?: number;
 }
 
 /**
- * Workers AI list prices, from developers.cloudflare.com/workers-ai/platform/pricing
- * (read Dec 6, 2026). Cached-input discounts are ignored: counting cached tokens
- * at the full price over-states spend, which is the safe direction for a cap.
+ * The built-in price table: Workers AI list prices, from
+ * developers.cloudflare.com/workers-ai/platform/pricing (read Dec 6, 2026).
+ * Only the starting point. An operator's `REVIEW_MODEL_PRICES` replaces any
+ * entry here and adds models this table lacks (SI-60), so a price change or a
+ * new model is a configuration change, not a release. A cached-input rate is
+ * listed only where Cloudflare publishes one; elsewhere cached input is
+ * counted at the full input price, which over-states spend, the safe
+ * direction for a cap.
  */
-export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = Object.freeze({
+export const DEFAULT_MODEL_PRICES: Readonly<Record<string, ModelPrice>> = Object.freeze({
   "@cf/meta/llama-4-scout-17b-16e-instruct": { inputPerMTok: 0.27, outputPerMTok: 0.85 },
   "@cf/meta/llama-3.3-70b-instruct-fp8-fast": { inputPerMTok: 0.293, outputPerMTok: 2.253 },
   "@cf/meta/llama-3.1-8b-instruct": { inputPerMTok: 0.282, outputPerMTok: 0.827 },
@@ -77,29 +85,110 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = Object.freeze(
   "@cf/qwen/qwen2.5-coder-32b-instruct": { inputPerMTok: 0.66, outputPerMTok: 1.0 },
   "@cf/qwen/qwen3.8-27b": { inputPerMTok: 0.45, outputPerMTok: 3.2 },
   "@cf/zai-org/glm-4.7-flash": { inputPerMTok: 0.06, outputPerMTok: 0.4 },
-  "@cf/zai-org/glm-5.2": { inputPerMTok: 1.4, outputPerMTok: 4.4 },
-  "@cf/zai-org/glm-5.3": { inputPerMTok: 1.4, outputPerMTok: 4.4 },
-  "@cf/deepseek-ai/deepseek-v4-pro-0813": { inputPerMTok: 1.32, outputPerMTok: 3.96 },
+  "@cf/zai-org/glm-5.2": { inputPerMTok: 1.4, outputPerMTok: 4.4, cachedInputPerMTok: 0.26 },
+  "@cf/zai-org/glm-5.3": { inputPerMTok: 1.4, outputPerMTok: 4.4, cachedInputPerMTok: 0.26 },
+  "@cf/zai-org/glm-5.3-flash": { inputPerMTok: 0.15, outputPerMTok: 0.5, cachedInputPerMTok: 0.03 },
+  "@cf/deepseek-ai/deepseek-v4-pro-0813": {
+    inputPerMTok: 1.32,
+    outputPerMTok: 3.96,
+    cachedInputPerMTok: 0.044,
+  },
   "@cf/deepseek-ai/deepseek-v4.1-flash-1017": { inputPerMTok: 0.3, outputPerMTok: 1.2 },
-  "@cf/moonshotai/kimi-k2.7-code": { inputPerMTok: 0.95, outputPerMTok: 4.0 },
+  "@cf/moonshotai/kimi-k2.7-code": {
+    inputPerMTok: 0.95,
+    outputPerMTok: 4.0,
+    cachedInputPerMTok: 0.19,
+  },
 });
 
 /**
- * The price for a model this table does not list. Set at the dearest listed
+ * The built-in price for a model no table lists. Set at the dearest listed
  * model's rates, so a policy that names a new or unknown model is over-counted
- * and trips the cap early rather than spending past it unnoticed.
+ * and trips the cap early rather than spending past it unnoticed. The `*`
+ * entry of `REVIEW_MODEL_PRICES` replaces it.
  */
 export const FALLBACK_PRICE: ModelPrice = Object.freeze({ inputPerMTok: 1.4, outputPerMTok: 4.4 });
 
-export function priceFor(model: string): ModelPrice {
-  return MODEL_PRICES[model] ?? FALLBACK_PRICE;
+/** The prices in force: the built-in table with the operator's entries over it. */
+export interface PriceTable {
+  models: Readonly<Record<string, ModelPrice>>;
+  fallback: ModelPrice;
 }
 
-/** Dollars for one call's token counts at the model's list price. */
-export function usdForUsage(model: string, usage: LlmUsage): number {
-  const price = priceFor(model);
+export const DEFAULT_PRICE_TABLE: PriceTable = Object.freeze({
+  models: DEFAULT_MODEL_PRICES,
+  fallback: FALLBACK_PRICE,
+});
+
+function isRate(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/**
+ * The price table from `REVIEW_MODEL_PRICES`, a JSON object of model id to
+ * `{"input": <$ per M tokens>, "output": <$ per M tokens>}`, with `*` for any
+ * model not listed. Entries replace the built-in ones one model at a time.
+ *
+ * An entry that is not two non-negative numbers is skipped and logged, and
+ * JSON that does not parse leaves the built-in table whole: a typo in a price
+ * must not make every review free.
+ */
+export function parsePriceTable(raw: string | undefined, logger?: Logger): PriceTable {
+  const trimmed = raw?.trim();
+  if (!trimmed) return DEFAULT_PRICE_TABLE;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    logger?.warn("REVIEW_MODEL_PRICES is not valid JSON; using the built-in prices");
+    return DEFAULT_PRICE_TABLE;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    logger?.warn("REVIEW_MODEL_PRICES is not a JSON object; using the built-in prices");
+    return DEFAULT_PRICE_TABLE;
+  }
+  const models: Record<string, ModelPrice> = { ...DEFAULT_MODEL_PRICES };
+  let fallback = FALLBACK_PRICE;
+  for (const [model, entry] of Object.entries(parsed as Record<string, unknown>)) {
+    const rates = entry as { input?: unknown; output?: unknown; cachedInput?: unknown } | null;
+    if (!rates || typeof rates !== "object" || !isRate(rates.input) || !isRate(rates.output)) {
+      logger?.warn("REVIEW_MODEL_PRICES entry skipped: needs numeric input and output", {
+        model,
+      });
+      continue;
+    }
+    if (rates.cachedInput !== undefined && !isRate(rates.cachedInput)) {
+      logger?.warn("REVIEW_MODEL_PRICES entry skipped: cachedInput must be a number", { model });
+      continue;
+    }
+    const price: ModelPrice = {
+      inputPerMTok: rates.input,
+      outputPerMTok: rates.output,
+      ...(rates.cachedInput !== undefined ? { cachedInputPerMTok: rates.cachedInput } : {}),
+    };
+    if (model === "*") fallback = price;
+    else models[model] = price;
+  }
+  return { models, fallback };
+}
+
+export function priceFor(model: string, table: PriceTable = DEFAULT_PRICE_TABLE): ModelPrice {
+  return table.models[model] ?? table.fallback;
+}
+
+/** Dollars for one call's token counts at the model's configured price. */
+export function usdForUsage(
+  model: string,
+  usage: LlmUsage,
+  table: PriceTable = DEFAULT_PRICE_TABLE,
+): number {
+  const price = priceFor(model, table);
+  const cached = Math.min(usage.cachedInputTokens ?? 0, usage.inputTokens);
+  const cachedRate = price.cachedInputPerMTok ?? price.inputPerMTok;
   return (
-    (usage.inputTokens * price.inputPerMTok + usage.outputTokens * price.outputPerMTok) /
+    ((usage.inputTokens - cached) * price.inputPerMTok +
+      cached * cachedRate +
+      usage.outputTokens * price.outputPerMTok) /
     MICROS_PER_USD
   );
 }
@@ -112,6 +201,8 @@ export interface ReviewBudgetConfig {
   alertRatio: number;
   /** Namespaces, without `@` and lower-cased, that skip the per-project daily cap. */
   exemptNamespaces: readonly string[];
+  /** What each model costs, built-in prices overridden by `REVIEW_MODEL_PRICES`. */
+  prices: PriceTable;
 }
 
 type BudgetEnv = Pick<
@@ -120,6 +211,7 @@ type BudgetEnv = Pick<
   | "REVIEW_BUDGET_PROJECT_DAILY_USD"
   | "REVIEW_BUDGET_ALERT_PERCENT"
   | "REVIEW_BUDGET_EXEMPT_NAMESPACES"
+  | "REVIEW_MODEL_PRICES"
 >;
 
 /**
@@ -173,6 +265,7 @@ export function reviewBudgetConfig(env: Partial<BudgetEnv>, logger?: Logger): Re
       .split(",")
       .map(normalizeNamespace)
       .filter((ns) => ns.length > 0),
+    prices: parsePriceTable(env.REVIEW_MODEL_PRICES, logger),
   };
 }
 
@@ -492,10 +585,11 @@ export class BudgetedLlmProvider implements LlmProvider {
   async run(model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>> {
     const { env, logger, config, subject } = this.opts;
     const now = this.opts.now ?? (() => new Date());
-    const estimate = usdForUsage(model, {
-      inputTokens: estimateInputTokens(messages),
-      outputTokens: MAX_OUTPUT_TOKENS,
-    });
+    const estimate = usdForUsage(
+      model,
+      { inputTokens: estimateInputTokens(messages), outputTokens: MAX_OUTPUT_TOKENS },
+      config.prices,
+    );
     const decision = await checkReviewBudget(env.DB, logger, config, subject, estimate, now());
     if (!decision.admitted) {
       return err(new LlmProviderResponseError(decision.reason));
@@ -521,7 +615,7 @@ export class BudgetedLlmProvider implements LlmProvider {
         logger,
         config,
         subject,
-        usdForUsage(model, usage),
+        usdForUsage(model, usage, config.prices),
         now(),
       );
       if (found.length > 0) {

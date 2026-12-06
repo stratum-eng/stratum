@@ -10,12 +10,15 @@ import {
   BudgetedLlmProvider,
   DEFAULT_ALERT_PERCENT,
   DEFAULT_MONTHLY_USD,
+  DEFAULT_PRICE_TABLE,
   DEFAULT_PROJECT_DAILY_USD,
   FALLBACK_PRICE,
   type ReviewBudgetConfig,
   type ReviewBudgetSubject,
   announceCrossings,
   checkReviewBudget,
+  parsePriceTable,
+  priceFor,
   recordReviewSpend,
   reviewBudgetConfig,
   usdForUsage,
@@ -105,6 +108,7 @@ describe("reviewBudgetConfig", () => {
       projectDailyUsd: DEFAULT_PROJECT_DAILY_USD,
       alertRatio: DEFAULT_ALERT_PERCENT / 100,
       exemptNamespaces: [],
+      prices: DEFAULT_PRICE_TABLE,
     });
     expect(DEFAULT_MONTHLY_USD).toBe(300);
     expect(DEFAULT_PROJECT_DAILY_USD).toBe(2);
@@ -124,6 +128,7 @@ describe("reviewBudgetConfig", () => {
       projectDailyUsd: null,
       alertRatio: 0.75,
       exemptNamespaces: ["stratum", "acme"],
+      prices: DEFAULT_PRICE_TABLE,
     });
     expect(reviewBudgetConfig({ REVIEW_BUDGET_MONTHLY_USD: "-1" }).monthlyUsd).toBeNull();
   });
@@ -147,10 +152,108 @@ describe("usdForUsage", () => {
     );
   });
 
+  it("prices prompt-cached input at the model's cached rate (SI-38)", () => {
+    // GLM-5.3: $1.40 in, $0.26 cached in. 400k fresh + 600k cached.
+    expect(
+      usdForUsage("@cf/zai-org/glm-5.3", {
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cachedInputTokens: 600_000,
+      }),
+    ).toBeCloseTo(0.4 * 1.4 + 0.6 * 0.26);
+  });
+
+  it("prices cached input as ordinary input on a model with no cached rate", () => {
+    expect(
+      usdForUsage(SCOUT, { inputTokens: 1_000_000, outputTokens: 0, cachedInputTokens: 900_000 }),
+    ).toBeCloseTo(0.27);
+  });
+
+  it("never prices more cached tokens than the input total", () => {
+    expect(
+      usdForUsage("@cf/zai-org/glm-5.3", {
+        inputTokens: 100,
+        outputTokens: 0,
+        cachedInputTokens: 1_000_000,
+      }),
+    ).toBeCloseTo((100 * 0.26) / 1_000_000);
+  });
+
   it("prices an unknown model at the dearest rate, so it trips the cap early", () => {
     expect(
       usdForUsage("@cf/someone/new-model", { inputTokens: 1_000_000, outputTokens: 0 }),
     ).toBeCloseTo(FALLBACK_PRICE.inputPerMTok);
+  });
+});
+
+describe("REVIEW_MODEL_PRICES (SI-60)", () => {
+  it("replaces a built-in price and adds a model the table lacks", () => {
+    const table = parsePriceTable(
+      JSON.stringify({
+        [SCOUT]: { input: 0.3, output: 0.9 },
+        "@cf/new/model": { input: 0.1, output: 0.2 },
+      }),
+    );
+    expect(priceFor(SCOUT, table)).toEqual({ inputPerMTok: 0.3, outputPerMTok: 0.9 });
+    expect(priceFor("@cf/new/model", table)).toEqual({ inputPerMTok: 0.1, outputPerMTok: 0.2 });
+    // Untouched entries keep their built-in price.
+    expect(priceFor("@cf/zai-org/glm-5.3", table)).toEqual({
+      inputPerMTok: 1.4,
+      outputPerMTok: 4.4,
+      cachedInputPerMTok: 0.26,
+    });
+    expect(usdForUsage(SCOUT, { inputTokens: 1_000_000, outputTokens: 0 }, table)).toBeCloseTo(0.3);
+  });
+
+  it("reads an optional cachedInput rate, and skips an entry whose rate is unusable", () => {
+    const table = parsePriceTable(
+      JSON.stringify({
+        "@cf/a/cached": { input: 1, output: 2, cachedInput: 0.1 },
+        "@cf/a/bad": { input: 1, output: 2, cachedInput: "0.1" },
+      }),
+      logger,
+    );
+    expect(priceFor("@cf/a/cached", table)).toEqual({
+      inputPerMTok: 1,
+      outputPerMTok: 2,
+      cachedInputPerMTok: 0.1,
+    });
+    expect(priceFor("@cf/a/bad", table)).toEqual(FALLBACK_PRICE);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the fallback for unlisted models from the * entry", () => {
+    const table = parsePriceTable(JSON.stringify({ "*": { input: 9, output: 9 } }));
+    expect(priceFor("@cf/unknown/model", table)).toEqual({ inputPerMTok: 9, outputPerMTok: 9 });
+  });
+
+  it("keeps the built-in table for JSON that does not parse, and says so", () => {
+    expect(parsePriceTable("{not json", logger)).toBe(DEFAULT_PRICE_TABLE);
+    expect(parsePriceTable("[1,2]", logger)).toBe(DEFAULT_PRICE_TABLE);
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips an entry without two non-negative prices rather than making a model free", () => {
+    const table = parsePriceTable(
+      JSON.stringify({ [SCOUT]: { input: -1, output: 0.85 }, "@cf/a/b": { input: "1" } }),
+      logger,
+    );
+    expect(priceFor(SCOUT, table)).toEqual(DEFAULT_PRICE_TABLE.models[SCOUT]);
+    expect(priceFor("@cf/a/b", table)).toEqual(FALLBACK_PRICE);
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("is what the budgeted provider charges", async () => {
+    const prices = parsePriceTable(JSON.stringify({ [SCOUT]: { input: 1, output: 1 } }));
+    const provider = new BudgetedLlmProvider(fakeProvider(), {
+      env,
+      logger,
+      config: config({ prices }),
+      subject: ORG_PROJECT,
+      now: () => AT,
+    });
+    await provider.run(SCOUT, messages);
+    expect(await spentMicros("project:proj_org", "2026-12-06")).toBe(1_000_000);
   });
 });
 
@@ -375,5 +478,22 @@ describe("an LLM gate over budget (never a silent pass)", () => {
     if (!result.success) throw result.error;
     expect(result.data.passed).toBe(true);
     expect(await spentMicros("project:proj_org", "2026-12-06")).toBeGreaterThan(0);
+  });
+});
+
+describe("production price configuration", () => {
+  it("parses with every entry usable, so no configured price silently falls back", async () => {
+    const { default: toml } = await import("../wrangler.toml?raw");
+    const line = toml.split("\n").find((l: string) => l.startsWith("REVIEW_MODEL_PRICES = '"));
+    expect(line).toBeDefined();
+    const json = (line as string).slice("REVIEW_MODEL_PRICES = '".length, -1);
+    const table = parsePriceTable(json, logger);
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(table).not.toBe(DEFAULT_PRICE_TABLE);
+    expect(priceFor("@cf/meta/llama-4-scout-17b-16e-instruct", table)).toEqual({
+      inputPerMTok: 0.27,
+      outputPerMTok: 0.85,
+    });
+    expect(priceFor("@cf/zai-org/glm-5.3", table).cachedInputPerMTok).toBe(0.26);
   });
 });

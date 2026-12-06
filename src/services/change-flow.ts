@@ -302,7 +302,26 @@ export async function buildEvaluators(
                 new BudgetedLlmProvider(
                   // The binding gets the policy's deadline as well as the
                   // evaluator, so neither gives up before the other.
-                  new WorkersAiProvider(env.AI, { timeoutMs: llmTimeoutMs(cfg) }),
+                  new WorkersAiProvider(env.AI, {
+                    timeoutMs: llmTimeoutMs(cfg),
+                    // Through the operator's AI Gateway when one is named, so
+                    // Cloudflare's own logs, prices and spend policies see
+                    // exactly the calls the budgets count (SI-60).
+                    ...(env.REVIEW_AI_GATEWAY_ID?.trim()
+                      ? {
+                          gateway: {
+                            id: env.REVIEW_AI_GATEWAY_ID.trim(),
+                            metadata: { stratum_project: project.id },
+                          },
+                        }
+                      : {}),
+                    // One affinity id per project keeps its reviews on one
+                    // model instance, where the shared prefix (system prompt
+                    // and policy context) can come from the prompt cache:
+                    // faster, and billed at the cached rate on models that
+                    // have one (SI-38). Changes nothing the model sees.
+                    sessionAffinity: `stratum-review-${project.id}`,
+                  }),
                   {
                     env,
                     logger,

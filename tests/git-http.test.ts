@@ -1048,6 +1048,36 @@ describe("git smart-HTTP proxy — workspace push ref policy (S3)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  // SI-31: a push from a `git clone --depth 1` checkout leads with a
+  // `shallow <oid>` line. It used to fail the parser (HTTP 400, "malformed
+  // receive-pack command"); now it passes the ref policy and the ORIGINAL bytes,
+  // shallow line included, reach the fork.
+  it("forwards a push from a shallow clone verbatim (SI-31)", async () => {
+    const env = await policyEnv();
+    const fetchMock = stubFetch(() => okUpstream());
+    const body = wsPushBody([
+      `shallow ${OID_X}\n`,
+      `${OID_X} ${OID_Y} refs/heads/main\0report-status side-band-64k`,
+    ]);
+    const res = await push(env, body);
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe(`${WS_REMOTE}/git-receive-pack`);
+    expect(new Uint8Array(init.body as ArrayBuffer)).toEqual(body);
+  });
+
+  it("a shallow push is still held to the ref policy", async () => {
+    const env = await policyEnv();
+    const fetchMock = stubFetch(() => okUpstream());
+    const res = await push(
+      env,
+      wsPushBody([`shallow ${OID_X}\n`, `${OID_X} ${OID_Y} refs/heads/other\0report-status`]),
+    );
+    expect(await res.text()).toContain("ng refs/heads/other");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("gzip body: commands are inspected and the COMPRESSED bytes are forwarded", async () => {
     const { gzipSync } = await import("node:zlib");
     const env = await policyEnv();

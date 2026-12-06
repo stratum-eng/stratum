@@ -81,6 +81,94 @@ beforeEach(() => {
 });
 
 describe("WorkersAiProvider", () => {
+  it("routes through an AI Gateway, with its metadata, only when one is named (SI-60)", async () => {
+    const run = vi.fn().mockResolvedValue({ response: "ok" });
+    const ai: AiBinding = { run };
+    const messages = [{ role: "user", content: "hi" }];
+
+    await new WorkersAiProvider(ai, {
+      gateway: { id: "stratum-review", metadata: { stratum_project: "proj_1" } },
+    }).run("@cf/model", messages);
+    expect(run).toHaveBeenLastCalledWith(
+      "@cf/model",
+      { messages },
+      { gateway: { id: "stratum-review", metadata: { stratum_project: "proj_1" } } },
+    );
+
+    await new WorkersAiProvider(ai).run("@cf/model", messages);
+    expect(run).toHaveBeenLastCalledWith("@cf/model", { messages });
+  });
+
+  it("sends one session-affinity header, with or without a gateway (SI-38)", async () => {
+    const run = vi.fn().mockResolvedValue({ response: "ok" });
+    const ai: AiBinding = { run };
+    const messages = [{ role: "user", content: "hi" }];
+
+    await new WorkersAiProvider(ai, { sessionAffinity: "stratum-review-proj_1" }).run(
+      "@cf/model",
+      messages,
+    );
+    expect(run).toHaveBeenLastCalledWith(
+      "@cf/model",
+      { messages },
+      { extraHeaders: { "x-session-affinity": "stratum-review-proj_1" } },
+    );
+
+    await new WorkersAiProvider(ai, {
+      gateway: { id: "stratum-review" },
+      sessionAffinity: "stratum-review-proj_1",
+    }).run("@cf/model", messages);
+    expect(run).toHaveBeenLastCalledWith(
+      "@cf/model",
+      { messages },
+      {
+        gateway: { id: "stratum-review" },
+        extraHeaders: { "x-session-affinity": "stratum-review-proj_1" },
+      },
+    );
+  });
+
+  it("reports cached input tokens only when they fit inside the input count", async () => {
+    const run = vi
+      .fn()
+      .mockResolvedValueOnce({
+        response: "ok",
+        usage: {
+          prompt_tokens: 1000,
+          completion_tokens: 10,
+          prompt_tokens_details: { cached_tokens: 800 },
+        },
+      })
+      .mockResolvedValueOnce({
+        response: "ok",
+        usage: {
+          prompt_tokens: 1000,
+          completion_tokens: 10,
+          prompt_tokens_details: { cached_tokens: 5000 },
+        },
+      })
+      .mockResolvedValueOnce({
+        response: "ok",
+        usage: { prompt_tokens: 1000, completion_tokens: 10, prompt_tokens_details: {} },
+      });
+    const provider = new WorkersAiProvider({ run });
+    const messages = [{ role: "user", content: "hi" }];
+
+    const cached = await provider.run("@cf/model", messages);
+    expect(cached.success && cached.data.usage).toEqual({
+      inputTokens: 1000,
+      outputTokens: 10,
+      cachedInputTokens: 800,
+    });
+    const malformed = await provider.run("@cf/model", messages);
+    expect(malformed.success && malformed.data.usage).toEqual({
+      inputTokens: 1000,
+      outputTokens: 10,
+    });
+    const none = await provider.run("@cf/model", messages);
+    expect(none.success && none.data.usage).toEqual({ inputTokens: 1000, outputTokens: 10 });
+  });
+
   it("returns the binding's response text, and no usage when it reported none", async () => {
     const ai: AiBinding = { run: vi.fn().mockResolvedValue({ response: "hello" }) };
     const result = await new WorkersAiProvider(ai).run("@cf/model", [
