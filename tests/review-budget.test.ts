@@ -152,6 +152,33 @@ describe("usdForUsage", () => {
     );
   });
 
+  it("prices prompt-cached input at the model's cached rate (SI-38)", () => {
+    // GLM-5.3: $1.40 in, $0.26 cached in. 400k fresh + 600k cached.
+    expect(
+      usdForUsage("@cf/zai-org/glm-5.3", {
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cachedInputTokens: 600_000,
+      }),
+    ).toBeCloseTo(0.4 * 1.4 + 0.6 * 0.26);
+  });
+
+  it("prices cached input as ordinary input on a model with no cached rate", () => {
+    expect(
+      usdForUsage(SCOUT, { inputTokens: 1_000_000, outputTokens: 0, cachedInputTokens: 900_000 }),
+    ).toBeCloseTo(0.27);
+  });
+
+  it("never prices more cached tokens than the input total", () => {
+    expect(
+      usdForUsage("@cf/zai-org/glm-5.3", {
+        inputTokens: 100,
+        outputTokens: 0,
+        cachedInputTokens: 1_000_000,
+      }),
+    ).toBeCloseTo((100 * 0.26) / 1_000_000);
+  });
+
   it("prices an unknown model at the dearest rate, so it trips the cap early", () => {
     expect(
       usdForUsage("@cf/someone/new-model", { inputTokens: 1_000_000, outputTokens: 0 }),
@@ -173,8 +200,26 @@ describe("REVIEW_MODEL_PRICES (SI-60)", () => {
     expect(priceFor("@cf/zai-org/glm-5.3", table)).toEqual({
       inputPerMTok: 1.4,
       outputPerMTok: 4.4,
+      cachedInputPerMTok: 0.26,
     });
     expect(usdForUsage(SCOUT, { inputTokens: 1_000_000, outputTokens: 0 }, table)).toBeCloseTo(0.3);
+  });
+
+  it("reads an optional cachedInput rate, and skips an entry whose rate is unusable", () => {
+    const table = parsePriceTable(
+      JSON.stringify({
+        "@cf/a/cached": { input: 1, output: 2, cachedInput: 0.1 },
+        "@cf/a/bad": { input: 1, output: 2, cachedInput: "0.1" },
+      }),
+      logger,
+    );
+    expect(priceFor("@cf/a/cached", table)).toEqual({
+      inputPerMTok: 1,
+      outputPerMTok: 2,
+      cachedInputPerMTok: 0.1,
+    });
+    expect(priceFor("@cf/a/bad", table)).toEqual(FALLBACK_PRICE);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
   });
 
   it("takes the fallback for unlisted models from the * entry", () => {
@@ -449,5 +494,6 @@ describe("production price configuration", () => {
       inputPerMTok: 0.27,
       outputPerMTok: 0.85,
     });
+    expect(priceFor("@cf/zai-org/glm-5.3", table).cachedInputPerMTok).toBe(0.26);
   });
 });
