@@ -1,0 +1,31 @@
+---
+/**
+ * Dark by default (SI-73). The app is dark-only, so a first visit to the docs
+ * starts dark instead of following the system setting, and moving between the
+ * two does not flash from dark to light.
+ *
+ * Starlight has no config option for a default theme. Its supported way to
+ * change theme handling is to override this component (Overrides reference:
+ * "ThemeProvider: component rendered inside <head> that sets up dark/light
+ * theme support"), so this wraps the default one rather than copying it.
+ *
+ * The script runs before Starlight's own, inline in <head>, so the first paint
+ * is already dark. It only acts when no choice has ever been stored: Starlight's
+ * theme picker stores "dark" or "light", and an empty string for "Auto", so a
+ * reader who picks Light or Auto keeps it on every later visit.
+ *
+ * Revisit when the app gets a light theme.
+ */
+import Default from "@astrojs/starlight/components/ThemeProvider.astro";
+---
+
+<script is:inline>
+	try {
+		if (localStorage.getItem("starlight-theme") === null) {
+			localStorage.setItem("starlight-theme", "dark");
+		}
+	} catch {
+		// Storage blocked: Starlight falls back to the system setting.
+	}
+</script>
+<Default />

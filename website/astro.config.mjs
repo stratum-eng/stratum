@@ -83,6 +83,8 @@ export default defineConfig({
       // It renders the wordmark itself, so no `logo` is configured here.
       components: {
         Header: "./src/components/Header.astro",
+        // Dark unless the reader picks otherwise (SI-73).
+        ThemeProvider: "./src/components/ThemeProvider.astro",
       },
       // header.css is generated from the app's stylesheet by
       // scripts/mirror-header.mjs; theme.css maps the rest of the brand onto
