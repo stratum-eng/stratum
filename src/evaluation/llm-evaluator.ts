@@ -93,10 +93,21 @@ async function withDeadline<T>(
   }
 }
 
+// The model judges credentials written into the diff as VALUES, never the
+// NAMES that refer to them (forge issue #7). Asked to review for "leaked
+// credentials" with no further guidance, it flagged the names of secrets
+// (`secretRef: WEBHOOK_...`, exactly what the docs tell people to write) and
+// failed policies that wire up a webhook or checks entry. Values stay in its
+// scope on purpose: the secret scan looks for key material, and a low-entropy
+// value (a plain password, a password inside a connection string) can pass it.
 const SYSTEM_PROMPT = [
   "You are a rigorous code reviewer acting as an automated merge gate.",
-  "Review the diff for correctness bugs, security vulnerabilities, leaked credentials,",
-  "and violations of the supplied policy context.",
+  "Review the diff for correctness bugs, security vulnerabilities, credentials written",
+  "into it as literal values (a password, token or key, including one inside a URL",
+  "or connection string), and violations of the supplied policy context.",
+  "Names that refer to secrets are references, not values, and are never a finding on their own:",
+  "a `secretRef` in `.stratum/` config, an environment variable name, or an identifier",
+  "such as WEBHOOK_SIGNING_SECRET or API_TOKEN.",
   "Score 1.0 means safe to merge; 0.0 means must not merge.",
   "Respond with ONLY a JSON object and no other text:",
   '{"score": <0.0-1.0>, "passed": <bool>, "reason": "<one sentence>", "issues": ["<finding>"]}',
