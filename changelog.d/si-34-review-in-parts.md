@@ -9,6 +9,12 @@
   were reviewed and which were left out. A part that returns no verdict, or a review whose
   deadline passes before a part can start, fails the gate and names the files no part read; no
   provider call starts after the review's deadline. (Stratum issue #34)
+- **A file name holding a line break can no longer forge a diff header.** Stratum's change diff
+  wrote file names raw, so a name containing a line break ended its header early and could start a
+  fake `diff --git` header for another file, under which the review would read, or skip, the real
+  file's content. Names with a control character, a double quote or a backslash are now quoted the
+  way git quotes them (`"a/x\ny.map"`), every diff reader in Stratum reads that form, and
+  `git apply` still rebuilds the change from it.
 
 ### Added
 - **`maxReviewChars` and `ignore` on the `llm` evaluator.** `maxReviewChars` is the cost ceiling:

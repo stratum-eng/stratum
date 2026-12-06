@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { classifyDiffLines, diffFilePaths, diffNewFilePaths } from "../src/evaluation/diff-lines";
+import {
+  classifyDiffLines,
+  diffFilePaths,
+  diffNewFilePaths,
+  gitHeaderPath,
+  headerPath,
+  quoteDiffName,
+  readQuotedName,
+} from "../src/evaluation/diff-lines";
 
 // The position rule GitHub #296 gave the secret scanner, shared by the
 // protected-config check and the diff evaluator (Stratum issue #9).
@@ -61,5 +69,38 @@ describe("diffFilePaths", () => {
 describe("diffNewFilePaths", () => {
   it("lists each file's new side once, not content shaped like a header", () => {
     expect(diffNewFilePaths(diff)).toEqual(["src/a.ts", "new.ts"]);
+  });
+});
+
+describe("quoted names", () => {
+  it("quotes only what git quotes, and reads back every name it writes", () => {
+    expect(quoteDiffName("a/src/release notes.md")).toBe("a/src/release notes.md");
+    expect(quoteDiffName("a/docs/日本語.md")).toBe("a/docs/日本語.md");
+    expect(quoteDiffName("a/x\ny.map")).toBe('"a/x\\ny.map"');
+    expect(quoteDiffName('a/say "hi"\\\t\x01\x7f')).toBe('"a/say \\"hi\\"\\\\\\t\\001\\177"');
+    for (const name of ["a/x\ny", 'a/q"', "a/b\\s", "a/t\tz\r", "a/\x01\x7f", "a/日本\n語"]) {
+      const quoted = quoteDiffName(name);
+      expect(quoted).not.toContain("\n");
+      expect(readQuotedName(quoted, 0)).toEqual({ name, end: quoted.length });
+    }
+  });
+
+  it("decodes octal bytes as UTF-8, the way git writes non-ASCII with quotePath on", () => {
+    expect(readQuotedName('"a/\\346\\227\\245.md"', 0)?.name).toBe("a/日.md");
+  });
+
+  it("refuses malformed or unterminated quoting", () => {
+    expect(readQuotedName('"a/x', 0)).toBeUndefined();
+    expect(readQuotedName('"a/\\q"', 0)).toBeUndefined();
+    expect(readQuotedName('"a/\\8"', 0)).toBeUndefined();
+  });
+
+  it("reads quoted header names", () => {
+    expect(gitHeaderPath('diff --git "a/x\\ny.map" "b/x\\ny.map"')).toBe("x\ny.map");
+    expect(gitHeaderPath('diff --git "a/x\\ny.map" "b/other"')).toBeUndefined();
+    expect(headerPath('--- "a/x\\ny.map"', "--- a/")).toBe("x\ny.map");
+    expect(headerPath('+++ "b/x\\ny.map"', "+++ b/")).toBe("x\ny.map");
+    expect(headerPath('+++ "a/x\\ny.map"', "+++ b/")).toBeUndefined();
+    expect(headerPath("+++ b/plain.ts", "+++ b/")).toBe("plain.ts");
   });
 });

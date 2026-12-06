@@ -90,9 +90,136 @@ export function classifyDiffLines(diff: string): DiffLine[] {
   return out;
 }
 
-/** The path a `--- a/…` / `+++ b/…` header names, or undefined for /dev/null. */
+/**
+ * C escapes git writes inside a quoted path, by the character they stand for.
+ * Any other control character is written as a three-digit octal escape.
+ */
+const C_ESCAPES: Record<string, string> = {
+  "\x07": "a",
+  "\b": "b",
+  "\t": "t",
+  "\n": "n",
+  "\v": "v",
+  "\f": "f",
+  "\r": "r",
+  '"': '"',
+  "\\": "\\",
+};
+
+/** Whether git would have to quote `name` in a diff header. */
+function needsQuoting(name: string): boolean {
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || code === 0x22 || code === 0x5c) return true;
+  }
+  return false;
+}
+
+/**
+ * A path as a diff header must write it: unchanged, or C-quoted the way git
+ * quotes it when it holds a control character, a double quote or a
+ * backslash.
+ *
+ * Without the quotes a line break in a file's name ends the header line, and
+ * whatever follows reads as the next line of the diff: a name can then forge
+ * a `diff --git` header for another file, and the content after it is read as
+ * that file's. `git apply` reads the quoted form, so the diff still applies.
+ * Non-ASCII is left as it is (git's `core.quotePath=false`), which git also
+ * applies.
+ *
+ * @param name - The header's name with its side prefix, e.g. `a/src/x.ts`.
+ */
+export function quoteDiffName(name: string): string {
+  if (!needsQuoting(name)) return name;
+  let out = '"';
+  for (const ch of name) {
+    const named = C_ESCAPES[ch];
+    if (named !== undefined) out += `\\${named}`;
+    else if (ch.charCodeAt(0) < 0x20 || ch === "\x7f") {
+      out += `\\${ch.charCodeAt(0).toString(8).padStart(3, "0")}`;
+    } else out += ch;
+  }
+  return `${out}"`;
+}
+
+const C_UNESCAPES: Record<string, number> = {
+  a: 0x07,
+  b: 0x08,
+  t: 0x09,
+  n: 0x0a,
+  v: 0x0b,
+  f: 0x0c,
+  r: 0x0d,
+  '"': 0x22,
+  "\\": 0x5c,
+};
+
+/**
+ * Read a C-quoted name starting at `start` (which must be its opening
+ * quote). Octal escapes are bytes, decoded as UTF-8 with the rest, which is
+ * how git writes a non-ASCII name when `core.quotePath` is on.
+ *
+ * @returns The name and the index just past its closing quote, or undefined
+ *   when the quoting is malformed or never closes.
+ */
+export function readQuotedName(
+  text: string,
+  start: number,
+): { name: string; end: number } | undefined {
+  if (text[start] !== '"') return undefined;
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+  let i = start + 1;
+  while (i < text.length) {
+    const ch = text[i] as string;
+    if (ch === '"') {
+      const name = new TextDecoder().decode(new Uint8Array(bytes));
+      return { name, end: i + 1 };
+    }
+    if (ch === "\\") {
+      const next = text[i + 1];
+      if (next === undefined) return undefined;
+      const simple = C_UNESCAPES[next];
+      if (simple !== undefined) {
+        bytes.push(simple);
+        i += 2;
+        continue;
+      }
+      const octal = text.slice(i + 1, i + 4);
+      if (!/^[0-3][0-7]{2}$/.test(octal)) return undefined;
+      bytes.push(Number.parseInt(octal, 8));
+      i += 4;
+      continue;
+    }
+    const codePoint = text.codePointAt(i) as number;
+    const char = String.fromCodePoint(codePoint);
+    bytes.push(...encoder.encode(char));
+    i += char.length;
+  }
+  return undefined;
+}
+
+/**
+ * One name of a header (`a/…` or `b/…`, quoted or not) that runs to the end of
+ * `text` from `start`, with its side prefix removed.
+ */
+function sideName(text: string, start: number, side: "a/" | "b/"): string | undefined {
+  if (text[start] === '"') {
+    const quoted = readQuotedName(text, start);
+    if (quoted === undefined || quoted.end !== text.length) return undefined;
+    return quoted.name.startsWith(side) ? quoted.name.slice(side.length) || undefined : undefined;
+  }
+  return text.startsWith(side, start) ? text.slice(start + side.length) || undefined : undefined;
+}
+
+/**
+ * The path a `--- a/…` / `+++ b/…` header names, or undefined for /dev/null.
+ * Reads git's quoted form (`--- "a/x\ny"`) too.
+ */
 export function headerPath(text: string, prefix: "--- a/" | "+++ b/"): string | undefined {
-  return text.startsWith(prefix) ? text.slice(prefix.length) || undefined : undefined;
+  const marker = prefix.slice(0, 4);
+  if (!text.startsWith(marker)) return undefined;
+  return sideName(text, marker.length, prefix.slice(4) as "a/" | "b/");
 }
 
 /**
@@ -101,6 +228,16 @@ export function headerPath(text: string, prefix: "--- a/" | "+++ b/"): string | 
  * renames). Split by length rather than at " b/", which a path may contain.
  */
 export function gitHeaderPath(text: string): string | undefined {
+  if (text.startsWith('diff --git "')) {
+    // Quoted: the a-side name ends at its closing quote, so no length split.
+    const first = readQuotedName(text, "diff --git ".length);
+    if (first === undefined || !first.name.startsWith("a/") || text[first.end] !== " ") {
+      return undefined;
+    }
+    const a = first.name.slice("a/".length);
+    const b = sideName(text, first.end + 1, "b/");
+    return a !== "" && a === b ? a : undefined;
+  }
   if (!text.startsWith("diff --git a/")) return undefined;
   const rest = text.slice("diff --git a/".length);
   const half = (rest.length - " b/".length) / 2;

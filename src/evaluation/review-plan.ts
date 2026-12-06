@@ -23,7 +23,7 @@
  *
  * Pure and synchronous: no model, no I/O. The evaluator owns the calls.
  */
-import { classifyDiffLines, gitHeaderPath, headerPath } from "./diff-lines";
+import { classifyDiffLines, gitHeaderPath, headerPath, readQuotedName } from "./diff-lines";
 
 /** One file's section of a unified diff. */
 export interface DiffFileSection {
@@ -229,6 +229,14 @@ export function relevanceTier(path: string | undefined): number {
 
 /** The path a `diff --git a/X b/Y` header names when the two sides differ. */
 function renamedHeaderPath(text: string): string | undefined {
+  if (!text.startsWith("diff --git ")) return undefined;
+  if (text.endsWith('"')) {
+    // git quotes a name holding a control character, a quote or a backslash.
+    const at = text.lastIndexOf(' "b/');
+    const quoted = at > 0 ? readQuotedName(text, at + 1) : undefined;
+    if (quoted === undefined || quoted.end !== text.length) return undefined;
+    return quoted.name.startsWith("b/") ? quoted.name.slice("b/".length) || undefined : undefined;
+  }
   if (!text.startsWith("diff --git a/")) return undefined;
   const at = text.lastIndexOf(" b/");
   return at > 0 ? text.slice(at + " b/".length) || undefined : undefined;
