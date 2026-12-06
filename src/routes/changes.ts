@@ -2752,7 +2752,11 @@ async function promotionNeedsPerson(
       // change's own edits, so a person really is what it waits on. One that
       // is behind may differ by the project's newer commits instead, which
       // the agent fixes by updating it; telling a person then would be noise.
-      isBehindProject(change) ? undefined : "github_workflows",
+      // "Not behind" is known only for the project as evaluated: if the
+      // project has moved since, its newer commits may be the difference.
+      !isBehindProject(change) && compared.data.baseOid === change.baseSha
+        ? "github_workflows"
+        : undefined,
     );
   }
 

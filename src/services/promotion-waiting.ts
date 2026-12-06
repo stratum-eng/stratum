@@ -43,8 +43,9 @@ export function changePageUrl(
 /**
  * Records that a person has to promote `changeId` at `sha`, and emails
  * `userId` the first time for that revision. A repeat refusal for the same
- * revision keeps the first time and sends nothing more. Never throws: a
- * failure to record or send is logged and the refusal stands either way.
+ * revision keeps the first time and the first person, and sends nothing more.
+ * Never throws: a failure to record or send is logged and the refusal stands
+ * either way. A notice that could not go out is retried by the sweep.
  */
 export async function recordPromotionWaiting(
   env: MailEnv,
@@ -62,9 +63,11 @@ export async function recordPromotionWaiting(
 ): Promise<{ recorded: boolean; notified: boolean }> {
   const now = (args.now ?? new Date()).toISOString();
   try {
-    // A new revision starts over: new time, not yet notified or reminded. In
-    // an UPDATE every expression reads the row as it was, so the CASEs compare
-    // against the old sha.
+    // A new revision starts over: new time and person, not yet notified or
+    // reminded. The same revision keeps its first person with its send times,
+    // so a second writer's retry cannot take over a notice someone else got.
+    // In an UPDATE every expression reads the row as it was, so the CASEs
+    // compare against the old sha.
     // Plain positional parameters, repeated, rather than numbered ones:
     // older node:sqlite (the engines floor's tests) refuses a reused `?1`.
     const written = await env.DB.prepare(
@@ -75,22 +78,34 @@ export async function recordPromotionWaiting(
            THEN promotion_notified_at ELSE NULL END,
          promotion_reminded_at = CASE WHEN promotion_waiting_sha IS ?
            THEN promotion_reminded_at ELSE NULL END,
+         promotion_waiting_user_id = CASE WHEN promotion_waiting_sha IS ?
+           THEN COALESCE(promotion_waiting_user_id, ?) ELSE ? END,
+         promotion_waiting_url = CASE WHEN promotion_waiting_sha IS ?
+           THEN COALESCE(promotion_waiting_url, ?) ELSE ? END,
          promotion_waiting_sha = ?,
-         promotion_waiting_reason = ?,
-         promotion_waiting_user_id = ?,
-         promotion_waiting_url = ?
+         promotion_waiting_reason = ?
        WHERE id = ? AND status = 'accepted' AND evaluated_sha = ?`,
     )
       .bind(
+        // promotion_waiting_since
         args.sha,
         now,
         now,
+        // promotion_notified_at, promotion_reminded_at
         args.sha,
         args.sha,
+        // promotion_waiting_user_id
+        args.sha,
+        args.userId,
+        args.userId,
+        // promotion_waiting_url
+        args.sha,
+        args.changeUrl,
+        args.changeUrl,
+        // promotion_waiting_sha, promotion_waiting_reason
         args.sha,
         args.reason,
-        args.userId,
-        args.changeUrl,
+        // WHERE
         args.changeId,
         args.sha,
       )
@@ -110,7 +125,6 @@ export async function recordPromotionWaiting(
     changeId: args.changeId,
     sha: args.sha,
     column: "promotion_notified_at",
-    userId: args.userId,
     now,
     email: {
       changeTitle: args.changeTitle,
@@ -125,8 +139,9 @@ export async function recordPromotionWaiting(
 
 /**
  * Claims the send in `column` with a conditional write, so two refusals (or
- * two sweeps) at once send one mail, then sends it. A send that fails gives
- * the claim back, so the next refusal or sweep tries again.
+ * two sweeps) at once send one mail, then sends it to the person the record
+ * names. Anything that fails after the claim gives it back, so the next
+ * refusal or sweep tries again.
  */
 async function sendOnce(
   env: MailEnv,
@@ -135,7 +150,6 @@ async function sendOnce(
     changeId: string;
     sha: string;
     column: "promotion_notified_at" | "promotion_reminded_at";
-    userId: string;
     now: string;
     email: Parameters<typeof getPromotionWaitingEmail>[0];
   },
@@ -167,109 +181,157 @@ async function claimAndSend(
   // Only these two literal column names reach the SQL.
   const column =
     args.column === "promotion_notified_at" ? "promotion_notified_at" : "promotion_reminded_at";
+  // The claim holds only while the record is still about the change as it
+  // stands: accepted, at the revision the record is for. A change that was
+  // re-evaluated or moved on between a sweep's read and this write is skipped.
   const claimed = await env.DB.prepare(
-    `UPDATE changes SET ${column} = ? WHERE id = ? AND promotion_waiting_sha = ? AND ${column} IS NULL`,
+    `UPDATE changes SET ${column} = ?
+     WHERE id = ? AND promotion_waiting_sha = ? AND ${column} IS NULL
+       AND status = 'accepted' AND evaluated_sha = promotion_waiting_sha`,
   )
     .bind(args.now, args.changeId, args.sha)
     .run();
   if ((claimed.meta?.changes ?? 0) === 0) return false;
 
-  const release = () =>
-    env.DB.prepare(`UPDATE changes SET ${column} = NULL WHERE id = ? AND ${column} = ?`)
-      .bind(args.changeId, args.now)
-      .run();
-
-  const user = await getUser(env.DB, args.userId, logger);
-  if (!user.success) {
-    logger.warn("Promotion notice not sent: recipient could not be resolved", {
-      changeId: args.changeId,
-      userId: args.userId,
-    });
-    await release();
-    return false;
-  }
-  const content = getPromotionWaitingEmail(args.email);
   try {
-    await env.EMAIL.send({
-      to: user.data.email,
-      from: { email: from, name: "Stratum" },
-      subject: content.subject,
-      text: content.text,
-      html: content.html,
-    });
+    if (await deliver(env.EMAIL, from, env.DB, logger, args)) return true;
   } catch (error) {
     logger.error("Promotion notice failed to send", undefined, {
       changeId: args.changeId,
+      reminder: args.email.reminder,
       error: error instanceof Error ? error.message : String(error),
     });
-    await release();
+  }
+  // Not sent: give the claim back, so the next refusal or sweep tries again.
+  try {
+    await env.DB.prepare(`UPDATE changes SET ${column} = NULL WHERE id = ? AND ${column} = ?`)
+      .bind(args.changeId, args.now)
+      .run();
+  } catch (error) {
+    logger.error("Could not release a promotion notice that was not sent", undefined, {
+      changeId: args.changeId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return false;
+}
+
+/** Sends the claimed notice to the person the record names. False when there is nobody to send it to. */
+async function deliver(
+  email: NonNullable<Env["EMAIL"]>,
+  from: string,
+  db: D1Database,
+  logger: Logger,
+  args: Parameters<typeof sendOnce>[2],
+): Promise<boolean> {
+  // The recipient comes from the record, not the caller: a second writer's
+  // retry for the same revision does not take over the first person's notice.
+  const row = await db
+    .prepare(
+      "SELECT promotion_waiting_user_id AS user_id FROM changes WHERE id = ? AND promotion_waiting_sha = ?",
+    )
+    .bind(args.changeId, args.sha)
+    .first<{ user_id: string | null }>();
+  const userId = row?.user_id ?? null;
+  const user = userId === null ? null : await getUser(db, userId, logger);
+  if (user === null || !user.success) {
+    logger.warn("Promotion notice not sent: recipient could not be resolved", {
+      changeId: args.changeId,
+      userId,
+    });
     return false;
   }
+  const content = getPromotionWaitingEmail(args.email);
+  await email.send({
+    to: user.data.email,
+    from: { email: from, name: "Stratum" },
+    subject: content.subject,
+    text: content.text,
+    html: content.html,
+  });
   logger.info("Promotion notice sent", {
     changeId: args.changeId,
-    userId: args.userId,
+    userId,
     reminder: args.email.reminder,
   });
   return true;
 }
 
-interface ReminderRow {
+interface WaitingRow {
   id: string;
   title: string | null;
   workspace: string;
   project: string;
   promotion_waiting_sha: string;
   promotion_waiting_reason: string;
-  promotion_waiting_user_id: string;
   promotion_waiting_url: string;
 }
 
 /**
- * Sends the one reminder for each change still waiting a day after its first
- * notice: still accepted, at the same revision, and not promoted (which clears
- * the record). One indexed query and a bounded batch, for the five-minute cron.
+ * Two kinds of mail for changes still waiting on a person, for the
+ * five-minute cron. First, a first notice that never went out (the send
+ * failed, or email was not configured at the refusal) is retried, so the
+ * person is told without waiting for another refusal. Second, a change still
+ * waiting a day after its first notice gets its one reminder. Both only while
+ * the change is still accepted at the same revision and not promoted (which
+ * clears the record), and only for a recipient who still exists, so an erased
+ * account cannot hold a batch slot. One indexed query and a bounded batch each.
  */
 export async function sweepPromotionReminders(
   env: MailEnv,
   logger: Logger,
   now: Date = new Date(),
-): Promise<{ reminded: number }> {
-  if (!env.EMAIL || !env.EMAIL_FROM_ADDRESS) return { reminded: 0 };
+): Promise<{ notified: number; reminded: number }> {
+  if (!env.EMAIL || !env.EMAIL_FROM_ADDRESS) return { notified: 0, reminded: 0 };
   const cutoff = new Date(now.getTime() - PROMOTION_REMINDER_AFTER_MS).toISOString();
+  const stillWaiting = `promotion_waiting_since IS NOT NULL AND promotion_reminded_at IS NULL
+       AND status = 'accepted' AND evaluated_sha = promotion_waiting_sha
+       AND EXISTS (SELECT 1 FROM users u WHERE u.id = changes.promotion_waiting_user_id)`;
+  const columns = `id, title, workspace, project, promotion_waiting_sha, promotion_waiting_reason,
+            promotion_waiting_url`;
   // A failed read is the cron's to log (runScheduledJobs); each send below
   // catches its own failures, so one bad row cannot stop the batch.
+  const unsent = await env.DB.prepare(
+    `SELECT ${columns} FROM changes
+     WHERE ${stillWaiting} AND promotion_notified_at IS NULL
+     ORDER BY promotion_waiting_since
+     LIMIT ?`,
+  )
+    .bind(REMINDER_BATCH)
+    .all<WaitingRow>();
   const due = await env.DB.prepare(
-    `SELECT id, title, workspace, project, promotion_waiting_sha, promotion_waiting_reason,
-            promotion_waiting_user_id, promotion_waiting_url
-     FROM changes
-     WHERE promotion_waiting_since IS NOT NULL AND promotion_reminded_at IS NULL
-       AND promotion_notified_at <= ?
-       AND status = 'accepted' AND evaluated_sha = promotion_waiting_sha
+    `SELECT ${columns} FROM changes
+     WHERE ${stillWaiting} AND promotion_notified_at <= ?
      ORDER BY promotion_notified_at
      LIMIT ?`,
   )
     .bind(cutoff, REMINDER_BATCH)
-    .all<ReminderRow>();
-  let reminded = 0;
-  for (const row of due.results ?? []) {
+    .all<WaitingRow>();
+
+  const nowIso = now.toISOString();
+  const send = async (row: WaitingRow, reminder: boolean): Promise<boolean> => {
     const reason = row.promotion_waiting_reason;
-    if (reason !== "github_workflows" && reason !== "protected_config") continue;
-    const sent = await sendOnce(env, logger, {
+    if (reason !== "github_workflows" && reason !== "protected_config") return false;
+    return sendOnce(env, logger, {
       changeId: row.id,
       sha: row.promotion_waiting_sha,
-      column: "promotion_reminded_at",
-      userId: row.promotion_waiting_user_id,
-      now: now.toISOString(),
+      column: reminder ? "promotion_reminded_at" : "promotion_notified_at",
+      now: nowIso,
       email: {
         changeTitle: row.title ?? row.workspace,
         projectRef: row.project,
         changeUrl: row.promotion_waiting_url,
         reason,
-        reminder: true,
+        reminder,
       },
     });
-    if (sent) reminded++;
+  };
+  let notified = 0;
+  for (const row of unsent.results ?? []) if (await send(row, false)) notified++;
+  let reminded = 0;
+  for (const row of due.results ?? []) if (await send(row, true)) reminded++;
+  if (notified > 0 || reminded > 0) {
+    logger.info("Promotion notices sent by the sweep", { notified, reminded });
   }
-  if (reminded > 0) logger.info("Promotion reminders sent", { reminded });
-  return { reminded };
+  return { notified, reminded };
 }

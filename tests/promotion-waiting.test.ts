@@ -247,6 +247,51 @@ describe("recordPromotionWaiting", () => {
     expect(sent).toEqual([]);
   });
 
+  it("keeps the first person for a revision when someone else retries it", async () => {
+    await db
+      .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
+      .bind("usr_sam", "sam@example.test", "sam", "hash2")
+      .run();
+    insertChange("chg_1");
+    send.mockRejectedValueOnce(new Error("mail is down"));
+    await record("chg_1");
+    // Sam's agent retries the same revision: the notice is still Jordan's.
+    expect((await record("chg_1", { userId: "usr_sam" })).notified).toBe(true);
+    expect(sent.map((m) => m.to)).toEqual(["jordan@example.test"]);
+    const change = await getChange(db, logger, "chg_1");
+    expect(change.success && change.data.promotionWaiting?.userId).toBe("usr_jordan");
+
+    // A new revision is a new question, asked by whoever asks it.
+    raw.prepare("UPDATE changes SET evaluated_sha = 'sha-2' WHERE id = 'chg_1'").run();
+    await record("chg_1", { sha: "sha-2", userId: "usr_sam" });
+    expect(sent.map((m) => m.to)).toEqual(["jordan@example.test", "sam@example.test"]);
+  });
+
+  it("gives the claim back when the recipient cannot be read", async () => {
+    insertChange("chg_1");
+    const failing = env();
+    const realPrepare = db.prepare.bind(db);
+    failing.DB = {
+      prepare: (sql: string) => {
+        if (sql.includes("FROM users")) throw new Error("D1 is down");
+        return realPrepare(sql);
+      },
+    } as unknown as D1Database;
+    const result = await recordPromotionWaiting(failing, logger, {
+      changeId: "chg_1",
+      sha: "sha-1",
+      reason: "github_workflows",
+      userId: "usr_jordan",
+      changeUrl: "https://app.stratum.test/changes/chg_1",
+      changeTitle: "t",
+      projectRef: "@acme/app",
+      now: T0,
+    });
+    expect(result).toEqual({ recorded: true, notified: false });
+    expect(columns("chg_1").notified).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
   it("does not send to someone it cannot find, and does not claim the send", async () => {
     insertChange("chg_1");
     expect(await record("chg_1", { userId: "usr_gone" })).toEqual({
@@ -280,10 +325,11 @@ describe("sweepPromotionReminders", () => {
 
     expect(
       await sweepPromotionReminders(env(), logger, new Date(dayLater.getTime() - 60_000)),
-    ).toEqual({
-      reminded: 0,
+    ).toEqual({ notified: 0, reminded: 0 });
+    expect(await sweepPromotionReminders(env(), logger, dayLater)).toEqual({
+      notified: 0,
+      reminded: 1,
     });
-    expect(await sweepPromotionReminders(env(), logger, dayLater)).toEqual({ reminded: 1 });
     expect(sent).toHaveLength(2);
     expect(sent[1]?.subject).toBe(
       "Still waiting on you to promote: Deploy the CI executor from GitHub Actions",
@@ -293,16 +339,61 @@ describe("sweepPromotionReminders", () => {
 
     // Only once.
     const twoDays = new Date(dayLater.getTime() + PROMOTION_REMINDER_AFTER_MS);
-    expect(await sweepPromotionReminders(env(), logger, twoDays)).toEqual({ reminded: 0 });
+    expect(await sweepPromotionReminders(env(), logger, twoDays)).toEqual({
+      notified: 0,
+      reminded: 0,
+    });
     expect(sent).toHaveLength(2);
   });
 
-  it("does not remind about a change that moved on or was never emailed", async () => {
+  it("does not remind about a change that moved on", async () => {
     insertChange("chg_rejected");
     insertChange("chg_reevaluated");
-    insertChange("chg_unsent");
     await record("chg_rejected");
     await record("chg_reevaluated");
+    raw.prepare("UPDATE changes SET status = 'rejected' WHERE id = 'chg_rejected'").run();
+    raw.prepare("UPDATE changes SET evaluated_sha = 'sha-2' WHERE id = 'chg_reevaluated'").run();
+    sent.length = 0;
+
+    expect(await sweepPromotionReminders(env(), logger, dayLater)).toEqual({
+      notified: 0,
+      reminded: 0,
+    });
+    expect(sent).toEqual([]);
+  });
+
+  it("sends a first notice that never went out, then reminds a day after it", async () => {
+    insertChange("chg_1");
+    send.mockRejectedValueOnce(new Error("mail is down"));
+    expect((await record("chg_1")).notified).toBe(false);
+    expect(sent).toEqual([]);
+
+    // The next sweep, not the next refusal, tells the person.
+    const fiveMinutes = new Date(T0.getTime() + 5 * 60_000);
+    expect(await sweepPromotionReminders(env(), logger, fiveMinutes)).toEqual({
+      notified: 1,
+      reminded: 0,
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.subject).toBe(
+      "Waiting on you to promote: Deploy the CI executor from GitHub Actions",
+    );
+    expect(columns("chg_1").notified).toBe(fiveMinutes.toISOString());
+
+    // The reminder counts from when the notice actually went out.
+    expect(await sweepPromotionReminders(env(), logger, dayLater)).toEqual({
+      notified: 0,
+      reminded: 0,
+    });
+    const dayAfterNotice = new Date(fiveMinutes.getTime() + PROMOTION_REMINDER_AFTER_MS);
+    expect(await sweepPromotionReminders(env(), logger, dayAfterNotice)).toEqual({
+      notified: 0,
+      reminded: 1,
+    });
+  });
+
+  it("sends a first notice recorded while email was not configured", async () => {
+    insertChange("chg_unsent");
     await recordPromotionWaiting(env(false), logger, {
       changeId: "chg_unsent",
       sha: "sha-1",
@@ -313,12 +404,51 @@ describe("sweepPromotionReminders", () => {
       projectRef: "@acme/app",
       now: T0,
     });
-    raw.prepare("UPDATE changes SET status = 'rejected' WHERE id = 'chg_rejected'").run();
-    raw.prepare("UPDATE changes SET evaluated_sha = 'sha-2' WHERE id = 'chg_reevaluated'").run();
+    expect(await sweepPromotionReminders(env(), logger, T0)).toEqual({
+      notified: 1,
+      reminded: 0,
+    });
+    expect(sent[0]?.text).toContain("https://app.stratum.test/changes/chg_unsent");
+  });
+
+  it("skips a recipient who no longer exists, so they cannot fill the batch", async () => {
+    for (let i = 0; i < 30; i++) {
+      insertChange(`chg_gone_${String(i).padStart(2, "0")}`);
+      await record(`chg_gone_${String(i).padStart(2, "0")}`, { userId: "usr_gone" });
+    }
+    insertChange("chg_live");
+    await record("chg_live", { now: new Date(T0.getTime() + 60_000) });
     sent.length = 0;
 
-    expect(await sweepPromotionReminders(env(), logger, dayLater)).toEqual({ reminded: 0 });
+    const later = new Date(dayLater.getTime() + 60_000);
+    expect(await sweepPromotionReminders(env(), logger, later)).toEqual({
+      notified: 0,
+      reminded: 1,
+    });
+    expect(sent.map((m) => m.to)).toEqual(["jordan@example.test"]);
+  });
+
+  it("claims nothing for a change re-evaluated after the sweep read it", async () => {
+    insertChange("chg_1");
+    await record("chg_1");
+    sent.length = 0;
+    // Re-evaluated at another revision between the sweep's read and its claim.
+    const racing = env();
+    const realPrepare = db.prepare.bind(db);
+    racing.DB = {
+      prepare: (sql: string) => {
+        if (sql.includes("SET promotion_reminded_at = ?")) {
+          raw.prepare("UPDATE changes SET evaluated_sha = 'sha-2' WHERE id = 'chg_1'").run();
+        }
+        return realPrepare(sql);
+      },
+    } as unknown as D1Database;
+    expect(await sweepPromotionReminders(racing, logger, dayLater)).toEqual({
+      notified: 0,
+      reminded: 0,
+    });
     expect(sent).toEqual([]);
+    expect(columns("chg_1").reminded).toBeNull();
   });
 
   it("falls back to the workspace's name for a change with no title", async () => {
@@ -331,6 +461,9 @@ describe("sweepPromotionReminders", () => {
   it("does nothing without email", async () => {
     insertChange("chg_1");
     await record("chg_1");
-    expect(await sweepPromotionReminders(env(false), logger, dayLater)).toEqual({ reminded: 0 });
+    expect(await sweepPromotionReminders(env(false), logger, dayLater)).toEqual({
+      notified: 0,
+      reminded: 0,
+    });
   });
 });

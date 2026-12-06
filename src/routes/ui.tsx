@@ -1916,8 +1916,16 @@ app.get("/changes/:id", async (c) => {
     promotionWaiting = { since: waiting.since, reason: waiting.reason };
     if (waiting.notifiedAt !== undefined) {
       promotionWaiting.notifiedAt = waiting.notifiedAt;
-      const notified = await getUser(c.env.DB, waiting.userId, logger);
-      if (notified.success) promotionWaiting.notifiedUsername = notified.data.username;
+      // Who was told is a detail: a failed read leaves it out, not the page.
+      try {
+        const notified = await getUser(c.env.DB, waiting.userId, logger);
+        if (notified.success) promotionWaiting.notifiedUsername = notified.data.username;
+      } catch (error) {
+        logger.warn("Could not read who was told a change waits on them", {
+          changeId: change.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     if (waiting.remindedAt !== undefined) promotionWaiting.remindedAt = waiting.remindedAt;
   }

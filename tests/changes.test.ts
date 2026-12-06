@@ -3026,11 +3026,19 @@ describe("POST /api/changes/:id/github-pr", () => {
         createdAt: "2026-01-01T00:00:00.000Z",
       },
     });
-    const evaluated: Change = { ...acceptedChange, evaluatedSha: "sha-evaluated" };
+    const evaluated: Change = {
+      ...acceptedChange,
+      evaluatedSha: "sha-evaluated",
+      baseSha: "sha-project",
+    };
     const GITHUB_DIR_OID = "0123456789abcdef0123456789abcdef01234567";
-    const githubDir = (differs: boolean, workspaceOid = "sha-evaluated") => ({
+    const githubDir = (
+      differs: boolean,
+      workspaceOid = "sha-evaluated",
+      baseOid = "sha-project",
+    ) => ({
       success: true as const,
-      data: { differs, workspaceOid, workspaceEntryOid: GITHUB_DIR_OID },
+      data: { differs, workspaceOid, workspaceEntryOid: GITHUB_DIR_OID, baseOid },
     });
     /** GitHub's answer for the root of the base branch: `.github` at this id, or absent. */
     const treeOnGitHub = (oid: string | null) =>
@@ -3117,7 +3125,12 @@ describe("POST /api/changes/:id/github-pr", () => {
 
       vi.mocked(rootEntryDiffers).mockResolvedValue({
         success: true,
-        data: { differs: false, workspaceOid: "sha-evaluated", workspaceEntryOid: null },
+        data: {
+          differs: false,
+          workspaceOid: "sha-evaluated",
+          workspaceEntryOid: null,
+          baseOid: "sha-project",
+        },
       });
       answerGitHub(() => treeOnGitHub(GITHUB_DIR_OID));
       await refusal(await promoteAsAgent());
@@ -3126,7 +3139,12 @@ describe("POST /api/changes/:id/github-pr", () => {
     it("promotes a repository with no .github on either side", async () => {
       vi.mocked(rootEntryDiffers).mockResolvedValue({
         success: true,
-        data: { differs: false, workspaceOid: "sha-evaluated", workspaceEntryOid: null },
+        data: {
+          differs: false,
+          workspaceOid: "sha-evaluated",
+          workspaceEntryOid: null,
+          baseOid: "sha-project",
+        },
       });
       answerGitHub(() => treeOnGitHub(null));
       expect((await promoteAsAgent()).status).toBe(200);
@@ -3358,6 +3376,15 @@ describe("POST /api/changes/:id/github-pr", () => {
 
       await refusal(await promoteAsAgent());
       // The agent fixes this by bringing the workspace up to date.
+      expect(recordPromotionWaiting).not.toHaveBeenCalled();
+    });
+
+    it("tells nobody when the project has moved since the change was evaluated", async () => {
+      // Not behind as evaluated, but the project's newer commits may be what
+      // makes .github differ now: the agent updates and re-evaluates.
+      vi.mocked(rootEntryDiffers).mockResolvedValue(githubDir(true, "sha-evaluated", "sha-later"));
+
+      await refusal(await promoteAsAgent());
       expect(recordPromotionWaiting).not.toHaveBeenCalled();
     });
 

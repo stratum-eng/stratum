@@ -775,16 +775,20 @@ far, and is refused with `403 TOKEN_SCOPE_INSUFFICIENT` like any other write.
   `stratum.config.json`), which needs a human approval to merge.
 
 When the refusal is because the change itself edits `.github/` (the workspace
-is not behind the project) or the merge-protection config, the change records
-that it is waiting on a person, and Stratum emails the person the credential
-acts for (an agent's owner, for an agent token) with a link to the change page:
-once per evaluated revision, however often the agent retries, and once more if
-it is still accepted and unpromoted a day later. The change page and the
-Changes list show it. Promoting clears it; a new evaluation starts it over. The
-other refusals (a workspace or project behind, a check that could not run)
-send nothing, since a person is not what they wait on. Sending needs the
-`EMAIL` binding and `EMAIL_FROM_ADDRESS`; without them the state is still
-recorded and shown.
+is not behind the project, and the project has not moved since the change was
+evaluated) or the merge-protection config, the change records that it is
+waiting on a person, and Stratum emails the person the credential acts for (an
+agent's owner, for an agent token) with a link to the change page: once per
+evaluated revision, however often the agent (or anyone else) retries, and once
+more if it is still accepted and unpromoted a day later. A notice that could
+not be sent is retried every few minutes until it goes out. The change page and
+the Changes list show it. Promoting clears it. Re-evaluating the same revision
+changes nothing; a refusal at a different evaluated revision starts a new
+notice, to whoever asked that time. The other refusals (a workspace or project
+behind, a check that could not run) send nothing, since a person is not what
+they wait on. Sending needs the `EMAIL` binding and `EMAIL_FROM_ADDRESS`;
+without them the state is still recorded and shown, and the notice goes out
+once they are set.
 
 The same answer comes back if the repositories cannot be read to check, or the
 change has no evaluated revision on record. This guard covers workflow *files*
