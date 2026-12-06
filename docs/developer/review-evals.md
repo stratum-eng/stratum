@@ -22,6 +22,8 @@ npm run eval:review -- --provider openai --model …    # OPENAI_API_KEY, OPENAI
 npm run eval:review -- --judge location               # no judge model; see below
 npm run eval:review -- --repeat 1                     # one round instead of three
 npm run eval:review -- --rescore results.json         # re-score a stored run, no model called
+npm run eval:review -- --model openai/gpt-5.6-terra+context+thorough
+  # repository context and the thorough-hunt prompt (also --context-chars N, --thorough)
 ```
 
 It is not part of `npm test`: it calls a real model. A full run is three rounds of one gate call and

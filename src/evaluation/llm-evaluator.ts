@@ -173,6 +173,22 @@ const SYSTEM_PROMPT = [
 ].join(" ");
 
 /**
+ * Appended to the system prompt when an `llm` entry asks for `depth:
+ * "thorough"` (SI-33). On the eval suite the reviewer reported one to three
+ * findings a change and almost never the problems that span functions, which
+ * are most of what it misses.
+ */
+export const THOROUGH_SYSTEM_RULE = [
+  "Hunt broadly before you answer, then report every distinct real problem you find, each as its own",
+  "finding; a change of any size usually has several, so do not stop after the first one or two.",
+  "Go through each changed function and ask how it interacts with its callers and with any other code",
+  "that reads or writes the same state: two requests, retries or background jobs racing on the same",
+  "record; a field or status this change sets that other paths never set, clear or check; failures that",
+  "leave state half-written; and documentation, schemas or API descriptions the change makes wrong.",
+  "Point each finding at the line where the fix belongs, in whichever changed file that is.",
+].join(" ");
+
+/**
  * How long reading the repository context may take before the review goes on
  * without it. Reads are a few RPCs; this only bounds a source that hangs.
  */
@@ -337,6 +353,7 @@ export class LLMEvaluator implements Evaluator {
         SYSTEM_PROMPT,
         ...(guidance.text ? [GUIDANCE_SYSTEM_RULE] : []),
         ...(checks.length > 0 ? [CHECKS_SYSTEM_RULE] : []),
+        ...(config?.depth === "thorough" ? [THOROUGH_SYSTEM_RULE] : []),
       ].join(" ");
       const runOptions = {
         maxOutputTokens,

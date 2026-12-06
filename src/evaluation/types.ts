@@ -468,6 +468,14 @@ export interface LlmEvaluatorConfig {
    * 24,000 is the suggested value. Clamped by `reviewContextChars`.
    */
   contextChars?: number;
+  /**
+   * `thorough` asks the reviewer to hunt more widely before it answers:
+   * every changed function against its callers and other writers of the same
+   * state, races and retries, state left half-written, and docs the change
+   * makes stale (SI-33). An experiment the eval runner sets (`+thorough`);
+   * the policy loader does not read it, so no project can turn it on yet.
+   */
+  depth?: "standard" | "thorough";
 }
 
 export const LLM_REASONING_EFFORTS = ["none", "low", "medium", "high"] as const;
