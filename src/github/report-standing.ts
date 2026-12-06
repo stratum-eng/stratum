@@ -24,13 +24,6 @@ import { type EvaluationReport, latestEvaluationReport, reportEvaluationToGitHub
  */
 export const reportRetry = { readDelaysMs: [100, 500, 2000] };
 
-/**
- * Posts at most this many verdicts per report. Each further post needs another
- * verdict recorded while the previous post was in flight, so this is reached
- * only under a burst of evaluations; the newest of them reports for itself.
- */
-const MAX_POSTS = 10;
-
 async function readChange(
   env: Pick<Env, "DB">,
   logger: Logger,
@@ -59,7 +52,11 @@ export async function reportStandingVerdict(
 ): Promise<void> {
   const { changeId, project, runId } = args;
   let posted: string | undefined;
-  for (let post = 0; post < MAX_POSTS; post++) {
+  // No cap on posts: a cap would end on a post that is never read back, which
+  // is exactly the stale write this loop exists to correct. It ends because
+  // each further post needs another verdict recorded while the previous one
+  // was in flight, and every evaluation records at most once.
+  for (;;) {
     const row = await readChange(env, logger, changeId);
     if (row === null) {
       // Nothing more can be checked. Before any post this run has posted
@@ -103,9 +100,4 @@ export async function reportStandingVerdict(
     await reportEvaluationToGitHub(env, row, project, report, logger);
     posted = standing;
   }
-  logger.warn("GitHub report stopped after its post limit while verdicts kept landing", {
-    changeId,
-    runId,
-    posted,
-  });
 }
