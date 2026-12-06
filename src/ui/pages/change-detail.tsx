@@ -10,7 +10,7 @@ import { ActorName } from "../components/actor-name";
 import { CommentBlock, type DiffFile, DiffView, LineCommentThreads } from "../components/diff-view";
 import { ProjectHeader } from "../components/project-header";
 import { Timestamp } from "../components/timestamp";
-import { checkStatusLabel, evaluatorLabel } from "../format";
+import { checkStatusLabel, describeReviewCost, evaluatorLabel, formatReviewUsd } from "../format";
 import { Layout } from "../layout";
 import { renderMarkdown } from "../markdown";
 
@@ -117,6 +117,10 @@ interface EvalRunView {
   ranAt: string;
   /** Runs recorded by one evaluation share a round. Absent on old rows. */
   roundId?: string;
+  /** What the run spent on a model (SI-38). Absent when unknown. */
+  llmTokens?: number;
+  llmTokensEstimated?: boolean;
+  usdMicros?: number;
 }
 
 /**
@@ -176,6 +180,24 @@ function headlineFor(
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
+/** What a run spent on its model, under its reason; nothing when unknown (SI-38). */
+const ReviewCostLine: FC<{ run: EvalRunView }> = ({ run }) => {
+  const cost = describeReviewCost(run);
+  return cost === null ? null : <p class="eval-cost">{cost}</p>;
+};
+
+/**
+ * The AI reviews this change has paid for, every round included: each was a
+ * real charge, whichever verdict now stands. Null when none carries a price.
+ */
+function reviewSpendSummary(runs: EvalRunView[]): string | null {
+  const priced = runs.filter((run) => run.usdMicros !== undefined);
+  if (priced.length === 0) return null;
+  const total = priced.reduce((sum, run) => sum + (run.usdMicros ?? 0), 0);
+  const amount = `${formatReviewUsd(total)} for AI review`;
+  return priced.length === 1 ? amount : `${amount} across ${priced.length} reviews`;
+}
+
 const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
   <div class="table-scroll">
     <table class="table table-stack evidence-table">
@@ -210,6 +232,7 @@ const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
                   ))}
                 </ul>
               )}
+              <ReviewCostLine run={run} />
             </td>
           </tr>
         ))}
@@ -395,6 +418,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     layerMode,
   );
   const rounds = splitEvalRounds(evalRuns);
+  const reviewSpend = reviewSpendSummary(evalRuns);
   const latestRanAt = rounds.latest[0]?.ranAt;
   const additions = (diff ?? []).reduce((sum, file) => sum + file.additions, 0);
   const deletions = (diff ?? []).reduce((sum, file) => sum + file.deletions, 0);
@@ -931,13 +955,14 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         </div>
       )}
 
-      {costs.length > 0 && (
+      {(costs.length > 0 || reviewSpend !== null) && (
         <div class="card">
           <h2>Resource usage</h2>
           <ul class="cost-list">
             {costs.map((entry) => (
               <li key={entry.kind}>{describeCost(entry)}</li>
             ))}
+            {reviewSpend !== null && <li>{reviewSpend}</li>}
           </ul>
         </div>
       )}

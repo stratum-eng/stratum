@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ReviewCostEvaluator } from "../src/billing/review-budget";
 import type { EvalPolicy, EvaluationContext, Evaluator } from "../src/evaluation/types";
 import { authMiddleware } from "../src/middleware/auth";
 import type { Change, Env, ProjectEntry } from "../src/types";
@@ -342,7 +343,9 @@ describe("buildEvaluators — ProjectEntry replaces the display name", () => {
 
   it("wires the llm evaluator, not UnavailableEvaluator, when the AI binding is present", async () => {
     const evaluator = await evaluatorFor({ evaluators: [{ type: "llm" }] }, "llm");
-    expect(evaluator).toBeInstanceOf(LLMEvaluator);
+    // Platform review is priced per review (SI-38), around the LLM evaluator.
+    expect(evaluator).toBeInstanceOf(ReviewCostEvaluator);
+    expect((evaluator as ReviewCostEvaluator).inner).toBeInstanceOf(LLMEvaluator);
     expect(evaluator).not.toBeInstanceOf(UnavailableEvaluator);
   });
 

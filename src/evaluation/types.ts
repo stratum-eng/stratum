@@ -25,6 +25,13 @@ export interface EvalResult {
     estimated?: boolean;
     source?: "platform" | "byok";
   }>;
+  /**
+   * What the operator paid the model provider for this result, in millionths of
+   * a dollar, priced at the review budget's rates (cached input included).
+   * Set only on platform-paid AI review (SI-38); absent everywhere else,
+   * including BYOK review, whose dollars are on the project's own bill.
+   */
+  usdMicros?: number;
 }
 
 /**

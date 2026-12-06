@@ -46,7 +46,7 @@ line range, severity, category, summary, and who found it).
 | **recall anywhere** | The same, ignoring where the reviewer said it was. The gap between the two is how often the reviewer finds a problem but cannot point at it. |
 | **false positives per case** | Reported findings that match no expected finding. On clean negatives, everything reported is one. |
 | **verdicts right** | Cases where pass/fail matched `shouldPass`. A run with no verdict counts as wrong. |
-| **tokens, dollars** | Input and output tokens per review, priced from `MODEL_PRICES` in `src/evaluation/review-eval.ts` (no figure for an unpriced model). |
+| **tokens, dollars** | Input and output tokens per review, and dollars per review as a mean and a median (SI-38's target is the median). Priced from the review budgets' built-in table, `DEFAULT_MODEL_PRICES` in `src/billing/review-budget.ts`, so the suite and the change page agree; no figure for a model that table does not list. |
 | **latency** | Median wall time of one gate call. |
 
 **The judge.** Whether a reported finding is "the same problem" as an expected one is decided by a

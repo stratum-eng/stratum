@@ -1069,6 +1069,7 @@ ul.settings-help { padding-left: 1.25rem; }
 /* Costs */
 .cost-list { list-style: none; padding: 0; margin: 0; font-size: 0.9rem; color: var(--text-body); }
 .cost-list li { padding: 0.2rem 0; }
+.eval-cost { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
 /* Change reviews and comments */
 .review-empty { color: var(--text-muted); font-size: 0.85rem; }
