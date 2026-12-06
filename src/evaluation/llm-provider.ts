@@ -78,7 +78,9 @@ export interface RunOptions {
   jsonSchema?: Record<string, unknown>;
   /**
    * Sent as `reasoning_effort` by the providers that take it (Workers AI and
-   * OpenAI-compatible servers). Absent, the model's own default applies.
+   * OpenAI-compatible servers), and as `output_config.effort` by Anthropic,
+   * where `none` becomes `low` (current Claude models cannot turn thinking
+   * off). Absent, the model's own default applies.
    */
   reasoningEffort?: "none" | "low" | "medium" | "high";
 }
@@ -459,6 +461,13 @@ export class AnthropicProvider extends HttpLlmProvider {
       {
         model,
         max_tokens: maxTokens,
+        ...(options.reasoningEffort
+          ? {
+              output_config: {
+                effort: options.reasoningEffort === "none" ? "low" : options.reasoningEffort,
+              },
+            }
+          : {}),
         ...(system.length > 0 ? { system } : {}),
         messages: turns,
       },
