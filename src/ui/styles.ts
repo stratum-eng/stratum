@@ -1224,10 +1224,17 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 /* Inset, so the tab row's edge does not cut the ring. */
 .project-tabs-more-summary:focus-visible { outline-offset: -2px; }
 
+/* The fourth tab moves into "More" only on the narrowest phones. */
+.project-tabs-more .menu-item-narrow { display: none; }
+
 @media (max-width: 640px) {
-  .project-tab { min-height: var(--control-h-touch); padding: 0 var(--space-2); }
+  .project-tab { min-height: var(--control-h-touch); padding: 0 var(--space-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .project-tab-overflow { display: none; }
-  .project-tabs .project-tabs-more { display: flex; margin-left: auto; }
+  .project-tabs .project-tabs-more { display: flex; flex: none; margin-left: auto; }
+}
+@media (max-width: 400px) {
+  .project-tab-overflow-narrow { display: none; }
+  .project-tabs-more .menu-item-narrow { display: list-item; }
 }
 
 /*
