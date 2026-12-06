@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { numberDiffLines } from "../src/evaluation/diff-lines";
 import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import { WorkersAiProvider } from "../src/evaluation/llm-provider";
 import {
@@ -66,7 +67,8 @@ function makeAi(answer?: (diff: "sound" | "unsound", call: number) => unknown): 
   return {
     run: vi.fn(async (_model: string, options: { messages?: Array<{ content: string }> }) => {
       const prompt = (options.messages ?? []).map((m) => m.content).join("\n");
-      const which = prompt.includes(CANARY_UNSOUND_DIFF) ? "unsound" : "sound";
+      // The reviewer is sent the diff with its new-file line numbers (SI-33).
+      const which = prompt.includes(numberDiffLines(CANARY_UNSOUND_DIFF)) ? "unsound" : "sound";
       const custom = answer?.(which, call++);
       if (custom !== undefined) {
         if (custom instanceof Error) throw custom;
