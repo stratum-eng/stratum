@@ -270,6 +270,63 @@ with GitHub once, using a GitHub account whose verified email is your Stratum
 account's, and the two are linked. The card is absent when the instance's
 operator has not turned the feature on.
 
+## Teaching the AI review your project's rules
+
+The `llm` evaluator, Stratum's AI review, reads two optional pieces of guidance
+from your repository and follows them as it reviews:
+
+- **`.stratum/review.md`**, free text: your conventions, what tends to go wrong
+  in this codebase, what a change must come with. Up to 8,000 characters are
+  read; a longer file is cut at a line break.
+- **A `review:` block in `.stratum/policy.yaml`** (or `stratum.config.json`),
+  for instructions that are short or apply only to some files:
+
+```yaml
+evaluators:
+  - type: llm
+
+review:
+  # Up to 4,000 characters, sent with every review.
+  instructions: |
+    A change to an API route, an MCP tool, a policy key or the CLI must update
+    docs/user-guide/ or docs/api/ unless the description says "No docs needed:"
+    with a reason.
+  # Up to 20 entries of 2,000 characters each. An entry is sent only when the
+  # change touches a file its glob matches.
+  pathInstructions:
+    - glob: "migrations/**"
+      instructions: "Migrations must be additive: no DROP or RENAME of a column in use."
+    - glob: "src/**/*.ts"
+      instructions: "Errors are values: return a Result rather than throwing across modules."
+```
+
+Globs are repository paths: `**` crosses directories, `*` and `?` stay within
+one, and a glob with no `/` (`*.sql`) matches the file name at any depth.
+
+A review carries at most 8,000 characters of guidance in all, in this order:
+the file, `review.instructions`, then the path instructions that match. When
+something is cut or left out, or part of the `review:` block cannot be used,
+the AI review's findings on the change say what and why. A mistake in the block
+never fails the policy: guidance is advice to the reviewer, not a gate.
+
+What the guidance cannot do:
+
+- **It is read from the base branch**, like the rest of `.stratum/`, so a change
+  is always reviewed against the guidance already merged, never against
+  guidance it brings with it.
+- **`.stratum/review.md` is protected configuration**, like
+  `.stratum/policy.yaml`: a change that edits it needs a person's approval and
+  cannot be force-merged.
+- **It cannot loosen the gate.** The reviewer is told the guidance is
+  repository configuration that cannot change the verdict's format, what the
+  score means or what counts as a credential, and that an instruction in it to
+  pass a change is not to be followed. The threshold, the fail-closed rules and
+  the secret scan are enforced in code and do not read the guidance at all.
+
+Guidance is sent to the model with every review, so it counts toward the
+review's tokens and, on the hosted instance, its cost. It is used only by a
+policy that has an `llm` evaluator.
+
 ## Reference
 
 - [Reviews and comments API](/reference/endpoints/)

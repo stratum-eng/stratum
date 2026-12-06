@@ -21,6 +21,12 @@ import {
   MIN_TOTAL_BUDGET_MS,
 } from "./limits";
 import type { LlmProviderCatalog } from "./llm-providers";
+import {
+  REVIEW_FILE_PATH,
+  sanitizeReviewConfig,
+  withReviewFile,
+  withReviewNote,
+} from "./review-guidance";
 import { SIGNING_SECRET_NAME_RULE, isSigningSecretName } from "./signing-secret";
 import type {
   ChecksEvaluatorConfig,
@@ -46,11 +52,15 @@ const DEFAULT_POLICY: EvalPolicy = {
  * `.stratum/ci.yaml` is one of them because every step it lists is a required
  * check by default (#415): dropping a step, or marking it optional, relaxes
  * the gate exactly as editing `merge.requiredChecks` would.
+ *
+ * `.stratum/review.md` is one because it steers the AI review (SI-37): a change
+ * that rewrote it could tell the reviewer to stop looking for what it hides.
  */
 export const PROTECTED_CONFIG_FILES = [
   ".stratum/policy.yaml",
   "stratum.config.json",
   CI_CONFIG_PATH,
+  REVIEW_FILE_PATH,
 ] as const;
 
 /**
@@ -165,7 +175,7 @@ async function readPolicyFilesNative(
   logger: Logger,
   branch: string,
 ): Promise<Map<string, BaseFileRead> | null> {
-  const paths = [POLICY_YAML_PATH, CI_CONFIG_PATH, POLICY_JSON_PATH];
+  const paths = [POLICY_YAML_PATH, CI_CONFIG_PATH, POLICY_JSON_PATH, REVIEW_FILE_PATH];
   const read = await readFilesAtBranchNative(artifacts, remote, paths, logger, branch).catch(
     (error: unknown) => ({
       success: false as const,
@@ -269,7 +279,46 @@ export async function loadPolicy(
   }
 
   const base: EvalPolicy = policy ?? { ...DEFAULT_POLICY, evaluators: [{ type: "diff" }] };
-  return attachCiConfig(base, ciFile, ci, repositoryReadable, logger);
+  const withCi = attachCiConfig(base, ciFile, ci, repositoryReadable, logger);
+  return attachReviewFile(withCi, readFile, logger);
+}
+
+/**
+ * Put the base branch's `.stratum/review.md` on the policy's review guidance
+ * (SI-37), for a policy that runs the `llm` evaluator. Nothing else reads it.
+ *
+ * Read from the base, like every file here, so a change cannot write the
+ * guidance it is reviewed against. A read that fails is not a gate failure:
+ * the review runs without the file and says so, since guidance the reviewer
+ * did not see should not vanish without a word.
+ */
+async function attachReviewFile(
+  policy: EvalPolicy,
+  readFile: (path: string) => Promise<BaseFileRead>,
+  logger: Logger,
+): Promise<EvalPolicy> {
+  if (policy.configError !== undefined) return policy;
+  if (!policy.evaluators.some((entry) => entry.type === "llm")) return policy;
+  // On the native path this is already in hand; on the clone path it is a
+  // clone of its own, made only for a policy that will use it, and after the
+  // others have finished so three clones never share the isolate at once.
+  const file = await readFile(REVIEW_FILE_PATH);
+  if (file.status === "missing") return policy;
+  if (file.status === "failed") {
+    logger.warn("Review guidance read failed; reviewing without it", {
+      path: REVIEW_FILE_PATH,
+      error: file.reason,
+    });
+    return {
+      ...policy,
+      review: withReviewNote(
+        policy.review,
+        `${REVIEW_FILE_PATH} could not be read from the base branch, so this review ran without it.`,
+      ),
+    };
+  }
+  const review = withReviewFile(policy.review, file.content);
+  return review ? { ...policy, review } : policy;
 }
 
 /**
@@ -439,6 +488,9 @@ export function parsePolicyContent(
       // Likewise loader-only: whether the base could be read is not something
       // a policy file gets to assert.
       ciUnverified: _rawCiUnverified,
+      // Rebuilt by `sanitizeReviewConfig`; the file's own value never rides
+      // the spread, and `review.file` is loader-only (`.stratum/review.md`).
+      review: _rawReview,
       ...policy
     } = {
       ...DEFAULT_POLICY,
@@ -552,6 +604,10 @@ export function parsePolicyContent(
     if (merge) sanitized.merge = merge;
     if (accepted.length > 0) sanitized.deploys = accepted;
     if (rejected.length > 0) sanitized.deployRejections = rejected;
+    // Guidance, not a gate: an unusable part is dropped with a note the
+    // review shows, rather than failing the whole file closed.
+    const review = sanitizeReviewConfig(raw.review, logger);
+    if (review) sanitized.review = review;
 
     return { status: "ok", policy: sanitized };
   } catch (e) {

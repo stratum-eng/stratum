@@ -142,7 +142,11 @@ function stripValue(value: unknown, depth: number, budget: Budget): unknown {
  * `EvalResult.reason` (`llm-evaluator.ts`).
  */
 export function sanitizePolicy(policy: EvalPolicy): EvalPolicy {
-  const stripped = stripValue(policy, 0, { left: MAX_NODES });
+  // Review guidance (SI-37) reaches the model once, fenced as repository
+  // configuration by the `llm` evaluator. Serialized here as well it would be
+  // sent twice, unfenced, and count against the policy's own size limit.
+  const { review: _review, ...rest } = policy;
+  const stripped = stripValue(rest, 0, { left: MAX_NODES });
   const base =
     typeof stripped === "object" && stripped !== null && !Array.isArray(stripped)
       ? (stripped as Record<string, unknown>)
