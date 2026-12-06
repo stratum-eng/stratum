@@ -303,6 +303,23 @@ request stands even if the evaluation then passes. Every evaluator runs under it
 timeout plus a short grace), so one that hangs fails closed on its own and the
 rest still report. See [ADR 009](../adr/009-asynchronous-evaluation.md).
 
+**Re-evaluating reviews only what is new.** Every finished `llm` review records
+the commit it read the change up to. When you push more commits to the
+workspace and re-evaluate, the `llm` evaluator reads only the diff since that
+commit, and re-checks the findings the last review left open against it: a
+finding the new commits fix is dropped, and one they do not fix keeps the
+change failing. The reviewer's reason says how far the change has been
+reviewed ("Reviewed up to `abc1234`: the 2 commits since `def5678`, with 1
+earlier finding re-checked"), on the change page, in the API's `evalRuns`
+(`review`: `scope`, `toSha`, `fromSha`, `findings`) and in the pull request
+summary; a review that did not finish says which commits have not been
+reviewed. The whole change is reviewed again instead after a rebase or a merge
+from the default branch, on a re-run of the same commit, after a failing review
+that named no finding, and when the new commits are no smaller than the change.
+Every other evaluator, the secret scan included, still reads the whole change,
+and an incremental review counts against the same AI review budgets as a full
+one.
+
 A policy may declare **at most 16 `evaluators:` entries**; more than that is a
 policy error and blocks merges, the same as any other unusable entry. (The
 `deploys:` list has the same cap, for the same reason: one merge must not turn

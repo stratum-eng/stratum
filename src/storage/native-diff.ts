@@ -307,7 +307,7 @@ export async function compareTrees(
 }
 
 /** `files`' contents as text, decoded the way the clone path decodes them. */
-async function readTexts(
+export async function readTexts(
   repo: ArtifactsRepo,
   files: FileEntry[],
   budget: DiffReadBudget,

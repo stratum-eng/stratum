@@ -1,0 +1,15 @@
+-- Stratum Review on every push (SI-36): what one AI review read.
+--
+-- JSON, on the `llm` evaluator's row only, and only when its verdict covers
+-- everything it was given: {"scope": "full" | "incremental", "toSha": "<commit
+-- the review read the change up to>", "fromSha": "<previous review's commit>",
+-- "findings": ["<open finding>", ...]}. NULL for every other evaluator, for a
+-- review that failed closed, timed out or ran out of budget, and for rows
+-- written before this migration.
+--
+-- The next evaluation of the change reads the newest row that has it: a new
+-- tip that only adds commits on top of `toSha` is reviewed as the diff since
+-- then, with `findings` re-checked against it, instead of the whole change
+-- again. The change page and the pull request summary say how far the change
+-- has been reviewed from the same row.
+ALTER TABLE eval_runs ADD COLUMN review TEXT;
