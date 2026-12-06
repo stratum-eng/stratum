@@ -786,7 +786,12 @@ export async function updateChangeStatus(
 export interface RecordReevaluationArgs {
   changeId: string;
   evalRuns: Array<{ evaluatorType: string; result: EvalResult }>;
-  /** Drop stale 'approve' verdicts as part of the same write (#193). */
+  /**
+   * Drop stale 'approve' verdicts as part of the same write (#193). They are
+   * also dropped whenever the row this verdict replaces pins another evaluated
+   * revision or base than `opts` does: the caller decides from the row it read
+   * at entry, and an overlapping evaluation may have re-pinned it since.
+   */
   dismissApprovals: boolean;
   /**
    * The change was `promoted` when this evaluation began, so its verdict may
@@ -889,14 +894,35 @@ export async function recordReevaluation(
       );
     }
 
-    const dismissIndex = args.dismissApprovals ? statements.length : -1;
-    if (args.dismissApprovals) {
+    // Approvals were given for the pins on the row this verdict replaces,
+    // which is read here, inside the batch and before the UPDATE re-pins it:
+    // a row with no recorded pin keeps them, as the route does for legacy
+    // rows.
+    const repins: Guard = { sql: "", bindings: [] };
+    const pinMoves: string[] = [];
+    if (args.opts.evaluatedSha !== undefined) {
+      pinMoves.push("(evaluated_sha IS NOT NULL AND evaluated_sha != ?)");
+      repins.bindings.push(args.opts.evaluatedSha);
+    }
+    if (args.opts.baseSha !== undefined) {
+      pinMoves.push("(base_sha IS NOT NULL AND base_sha != ?)");
+      repins.bindings.push(args.opts.baseSha);
+    }
+    repins.sql = pinMoves.join(" OR ");
+    const dismissIndex = args.dismissApprovals || repins.sql !== "" ? statements.length : -1;
+    if (dismissIndex >= 0) {
+      const stale = args.dismissApprovals ? "" : ` AND (${repins.sql})`;
       statements.push(
         db
           .prepare(
-            `DELETE FROM change_reviews WHERE change_id = ? AND verdict = 'approve' AND EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${recordable.sql}) RETURNING reviewer_id`,
+            `DELETE FROM change_reviews WHERE change_id = ? AND verdict = 'approve' AND EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${recordable.sql}${stale}) RETURNING reviewer_id`,
           )
-          .bind(changeId, changeId, ...recordable.bindings),
+          .bind(
+            changeId,
+            changeId,
+            ...recordable.bindings,
+            ...(args.dismissApprovals ? [] : repins.bindings),
+          ),
       );
     }
 
