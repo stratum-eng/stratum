@@ -1,7 +1,10 @@
-// Minimal ambient declaration for the subset of node:fs tests/design-tokens.test.ts
-// uses. Vitest empties a .css import (`?raw` included) unless the whole suite
-// opts into CSS processing, so the token file is read from disk instead. The
-// Workers tsconfig ships no @types/node; this keeps the test type-checked.
+// Minimal ambient declaration for the subset of node:fs the tests use. The
+// Workers tsconfig ships no @types/node; this keeps those tests type-checked.
+// tests/design-tokens.test.ts reads the token file from disk because Vitest
+// empties a .css import (`?raw` included) unless the whole suite opts into CSS
+// processing; tests/artifacts-rpc-dispose.test.ts reads src/ to guard it.
 declare module "node:fs" {
   export function readFileSync(path: URL, encoding: "utf8"): string;
+  /** With `recursive`, every file and directory below `path`, relative to it. */
+  export function readdirSync(path: URL, options: { recursive: true }): string[];
 }

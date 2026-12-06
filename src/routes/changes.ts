@@ -129,11 +129,12 @@ const MAX_MERGE_BATCH_BODY_BYTES = 1024 * 1024;
 // GitHub PR promotion body is a handful of short strings.
 const MAX_GITHUB_PR_BODY_BYTES = 1024 * 1024;
 
-// Merge-policy cache (ADR 004). Reading the policy clones the repo; under a swarm
-// of concurrent merges that per-request clone both throttles and de-coalesces the
-// DO group-commit. Cache per project with a short TTL AND deduplicate concurrent
-// loads (one clone per burst, not N). Gated on REPO_DO_ENABLED so tests — which
-// don't set the flag — always call loadPolicy fresh (no cross-test pollution).
+// Merge-policy cache (ADR 004). Reading the policy costs repository reads (a
+// clone when the native read is unavailable); under a swarm of concurrent merges
+// those per-request reads both throttle and de-coalesce the DO group-commit.
+// Cache per project with a short TTL AND deduplicate concurrent loads (one read
+// per burst, not N). Gated on REPO_DO_ENABLED so tests — which don't set the
+// flag — always call loadPolicy fresh (no cross-test pollution).
 const POLICY_CACHE_TTL_MS = 60_000;
 const policyCache = new Map<string, { policy: EvalPolicy; expires: number }>();
 const policyInflight = new Map<string, Promise<EvalPolicy>>();
@@ -142,13 +143,14 @@ const policyKvKey = (projectId: string) => `policy:${projectId}`;
 
 /**
  * Loads a project's merge policy through a two-level cache — in-isolate Map,
- * then KV (shared across isolates), then a clone via `loadPolicy`.
+ * then KV (shared across isolates), then `loadPolicy`, which reads natively and
+ * clones only when the native read fails.
  *
- * The cache exists because the hot merge paths would otherwise clone the repo
- * just to read `.stratum/policy.yaml`. Caching is gated on REPO_DO_ENABLED so
+ * The cache exists because the hot merge paths would otherwise read the
+ * repository on every merge just for `.stratum/policy.yaml`. Caching is gated on REPO_DO_ENABLED so
  * tests always load fresh with no KV access, and the TTL is the bound on how
  * long a branch-protection change takes to take effect here: shortening it
- * costs clones, lengthening it widens the window where a revoked rule still
+ * costs repository reads, lengthening it widens the window where a revoked rule still
  * applies.
  *
  * @param project - The project whose merge policy to load
@@ -166,7 +168,7 @@ async function loadMergePolicyCached(
   let inflight = cacheable ? policyInflight.get(project.id) : undefined;
   if (!inflight) {
     inflight = (async () => {
-      // Cross-isolate KV cache — avoids the repo clone on a cold isolate.
+      // Cross-isolate KV cache — avoids the repository read on a cold isolate.
       if (cacheable) {
         const kvHit = await env.STATE.get<EvalPolicy>(policyKvKey(project.id), "json").catch(
           () => null,
@@ -184,6 +186,7 @@ async function loadMergePolicyCached(
         logger,
         projectDefaultBranch(project),
         llmProviderCatalog(env, logger),
+        { artifacts: env.ARTIFACTS },
       );
       if (cacheable) {
         policyCache.set(project.id, { policy: loaded, expires: Date.now() + POLICY_CACHE_TTL_MS });
@@ -853,7 +856,7 @@ app.post("/changes/:id/merge", async (c) => {
   }
 
   // Branch protection: the policy's merge rules gate every merge path. Cached +
-  // coalesced so a swarm of merges doesn't each clone the repo for the policy file.
+  // coalesced so a swarm of merges doesn't each read the repo for the policy file.
   let mergePolicy: EvalPolicy;
   try {
     mergePolicy = await loadMergePolicyCached(c.env, project, logger);

@@ -706,6 +706,7 @@ app.post("/projects/conflicts/:id/resolve", async (c) => {
       logger,
       branch,
       llmProviderCatalog(c.env, logger),
+      { artifacts: c.env.ARTIFACTS },
     );
     // No workspace repo access is passed for the sandbox evaluator: the content
     // being judged here has no commit of its own yet — that's the point, it must
