@@ -382,7 +382,7 @@ describe("recordReevaluation", () => {
     expect(evalRunCount(raw, "chg_gone")).toBe(0);
   });
 
-  it("keeps approvals when not asked to dismiss them", async () => {
+  it("keeps approvals when not asked to dismiss them and the pins are unchanged", async () => {
     const { db, raw } = makeSqliteD1();
     const change = await settledChange(db);
     approve(raw, change.id);
@@ -390,11 +390,53 @@ describe("recordReevaluation", () => {
     const result = await recordReevaluation(db, logger, {
       changeId: change.id,
       ...verdict,
+      opts: { ...verdict.opts, evaluatedSha: "sha-old" },
       dismissApprovals: false,
     });
 
     expect(result.success && result.data.dismissedReviewerIds).toEqual([]);
     const reviews = await listReviews(db, logger, change.id);
     expect(reviews.success && reviews.data).toHaveLength(1);
+  });
+
+  it("dismisses approvals given for pins an overlapping evaluation set after this one read the row", async () => {
+    // This run read the change at sha-old/base-old and judged that same pair,
+    // so it was not asked to dismiss. Meanwhile another run re-pinned the
+    // base, and a reviewer approved that diff.
+    const { db, raw } = makeSqliteD1();
+    const change = await settledChange(db);
+    raw.prepare("UPDATE changes SET base_sha = 'base-new' WHERE id = ?").run(change.id);
+    approve(raw, change.id);
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      opts: { ...verdict.opts, evaluatedSha: "sha-old", baseSha: "base-old" },
+      dismissApprovals: false,
+    });
+
+    expect(result.success && result.data.dismissedReviewerIds).toEqual(["usr_rev"]);
+    const reviews = await listReviews(db, logger, change.id);
+    expect(reviews.success && reviews.data).toHaveLength(0);
+  });
+
+  it("keeps approvals on a row with no recorded pins", async () => {
+    const { db, raw } = makeSqliteD1();
+    const created = await createChange(db, logger, { project: "p", workspace: "ws" });
+    if (!created.success) throw created.error;
+    raw
+      .prepare("UPDATE changes SET evaluated_sha = NULL, base_sha = NULL WHERE id = ?")
+      .run(created.data.id);
+    approve(raw, created.data.id);
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: created.data.id,
+      ...verdict,
+      opts: { ...verdict.opts, baseSha: "base-new" },
+      dismissApprovals: false,
+    });
+
+    expect(result.success && result.data.applied).toBe(true);
+    expect(result.success && result.data.dismissedReviewerIds).toEqual([]);
   });
 });
