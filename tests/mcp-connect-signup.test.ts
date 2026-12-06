@@ -269,7 +269,8 @@ describe("MCP connect → signup → consent (#410)", () => {
 
     const page = await follow(phone, verified);
     const html = await page.text();
-    expect(html).toContain("You're signed up. Reconnect your editor.");
+    expect(html).toContain("You&#39;re signed up.");
+    expect(html).toContain("Reconnect your editor");
     // Signed in all the same: the account work is done.
     expect(phone.has("stratum_session")).toBe(true);
   });

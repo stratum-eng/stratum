@@ -862,17 +862,6 @@ ul.settings-help { padding-left: 1.25rem; }
   font-size: 0.85rem; color: #9ecbff;
 }
 
-/* Jump links under the Settings heading, styled like the project tabs. */
-.section-nav {
-  display: flex; gap: 0.25rem; margin-bottom: 1.25rem;
-  border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none;
-}
-.section-nav::-webkit-scrollbar { display: none; }
-.section-nav a {
-  padding: 0.45rem 0.85rem; color: var(--text-muted); font-size: 0.85rem;
-  border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
-}
-.section-nav a:hover { color: var(--text-body); text-decoration: none; border-bottom-color: var(--border-strong); }
 /* A card jumped to sits clear of the top edge and lights up briefly. */
 .card:target { border-color: var(--accent-border); scroll-margin-top: 1rem; }
 
@@ -1422,6 +1411,210 @@ time { white-space: nowrap; }
   .change-row-ws + .change-row-mi::before { content: none; margin: 0; }
   .change-pr { display: inline-block; padding: var(--space-1) 0; }
 }
+
+/* ============================================================================
+   Off-system pages on the system (SI-27): the email sign-in pages, GitHub App
+   setup, project settings, the settings section tabs and the workspaces empty
+   state.
+   ========================================================================== */
+
+/* Auth shell (src/ui/components/auth-shell.tsx): the sign-in page's look — the
+   wordmark bar, one centered card, the source offer — for the pages a magic
+   link lands on. */
+.auth-shell { min-height: 100vh; display: flex; flex-direction: column; }
+.auth-shell-main {
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  padding: var(--space-8) var(--space-4);
+}
+.auth-shell-card {
+  width: 100%; max-width: 26rem;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md);
+  padding: var(--space-8);
+}
+.auth-shell-status { color: var(--success-text); font-size: var(--text-sm); margin-bottom: var(--space-2); }
+.auth-shell-title {
+  font-size: var(--text-xl); font-weight: var(--weight-bold); line-height: var(--leading-tight);
+  color: var(--text-primary); margin-bottom: var(--space-4);
+}
+.auth-shell-lead { color: var(--text-body); }
+.auth-shell-lead + .auth-shell-lead { margin-top: var(--space-3); }
+.auth-shell-alert {
+  margin-top: var(--space-4); padding: var(--space-3) var(--space-4);
+  background: var(--danger-surface); border: 1px solid var(--danger-border); border-radius: var(--radius-sm);
+  color: var(--danger-text-soft);
+}
+.auth-shell-form { display: flex; flex-direction: column; gap: var(--space-5); margin-top: var(--space-6); }
+.auth-shell-field { display: flex; flex-direction: column; gap: var(--space-2); }
+.auth-shell-field label { color: var(--text-body); font-size: var(--text-sm); }
+.auth-shell-code { font-size: var(--text-lg); text-align: center; font-variant-numeric: tabular-nums; }
+.auth-shell-actions { margin-top: var(--space-6); }
+.auth-shell-submit {
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; min-height: var(--control-h);
+}
+/* The telemetry consent box (TelemetryConsentField) inside an auth card. */
+.auth-shell .checkbox-group { display: flex; align-items: flex-start; gap: var(--space-2); }
+.auth-shell .checkbox-group input { margin-top: var(--space-1); }
+.auth-shell .checkbox-label { display: block; color: var(--text-body); }
+.auth-shell .input-hint {
+  margin-top: var(--space-1); padding-left: calc(1.15rem + var(--space-2));
+  color: var(--text-muted); font-size: var(--text-sm);
+}
+/* A flex column would shrink the footer to its text; it spans like the app's. */
+.auth-shell .site-footer { width: 100%; }
+@media (max-width: 640px) {
+  .auth-shell-main { align-items: flex-start; padding: var(--space-6) var(--space-4); }
+  .auth-shell-card { padding: var(--space-5); }
+}
+
+/* A one-line outcome above a page's content: not a card, which holds more. */
+.page-notice {
+  display: block; margin-bottom: var(--space-6); padding: var(--space-3) var(--space-4);
+  background: var(--bg-card); border: 1px solid var(--accent-border); border-radius: var(--radius-md);
+  color: var(--text-body);
+}
+
+/* GitHub App setup: three numbered steps, one sentence each. */
+.setup-intro { color: var(--text-body); max-width: var(--prose-max); margin: calc(-1 * var(--space-2)) 0 var(--space-6); }
+.setup-steps {
+  list-style: none; margin-bottom: var(--space-6);
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md);
+}
+.setup-step {
+  display: grid; grid-template-columns: var(--space-8) minmax(0, 1fr); gap: var(--space-4);
+  padding: var(--space-5); border-bottom: 1px solid var(--border);
+}
+.setup-step:last-child { border-bottom: 0; }
+.setup-step-num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: var(--space-8); height: var(--space-8);
+  border: 1px solid var(--border-control); border-radius: var(--radius-sm);
+  color: var(--text-primary); font-weight: var(--weight-bold); font-variant-numeric: tabular-nums;
+}
+.setup-step-body { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-3); min-width: 0; }
+.setup-step-title {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  min-height: var(--space-8);
+  font-size: var(--text-md); font-weight: var(--weight-bold); line-height: var(--leading-tight);
+}
+.setup-step-text { color: var(--text-muted); max-width: var(--prose-max); }
+.setup-step-blocked { color: var(--text-body); }
+.setup-step-text code { font-size: var(--text-sm); color: var(--text-body); overflow-wrap: anywhere; }
+.install-unconfirmed { display: flex; flex-direction: column; gap: var(--space-2); }
+.install-list { list-style: none; align-self: stretch; border-top: 1px solid var(--border); }
+/* Fixed columns, so every row's "Linked to" and actions line up with the next. */
+.install-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 12rem 22rem;
+  gap: var(--space-2) var(--space-4); align-items: center;
+  padding: var(--space-3) 0; border-bottom: 1px solid var(--border);
+}
+.install-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.install-account { display: flex; flex-direction: column; min-width: 0; }
+.install-login { color: var(--text-primary); font-weight: var(--weight-medium); overflow-wrap: anywhere; }
+.install-meta { color: var(--text-muted); font-size: var(--text-sm); }
+.install-linked { overflow-wrap: anywhere; }
+.install-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: flex-end; }
+.install-link-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.install-link-form label { color: var(--text-muted); font-size: var(--text-sm); }
+.install-link-form select { max-width: 14rem; }
+.setup-details { color: var(--text-muted); max-width: var(--prose-max); }
+.setup-details summary { cursor: pointer; color: var(--accent-text); }
+.setup-details p { margin-top: var(--space-2); }
+@media (max-width: 960px) {
+  .install-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .install-actions { grid-column: 1 / -1; justify-content: flex-start; }
+}
+@media (max-width: 640px) {
+  .setup-step { gap: var(--space-3); padding: var(--space-4); }
+  .install-row { grid-template-columns: minmax(0, 1fr); }
+  .install-link-form { width: 100%; }
+  .install-link-form select { flex: 1; min-width: 0; max-width: none; }
+}
+
+/* Project settings: card titles, the mirror's state and its form. */
+.settings-card-title {
+  font-size: var(--text-md); font-weight: var(--weight-bold); line-height: var(--leading-tight);
+  color: var(--text-primary); margin-bottom: var(--space-3);
+}
+.danger-zone .settings-card-title { color: var(--danger-text); }
+.settings-points { padding-left: var(--space-5); }
+.settings-points li { margin: 0 0 var(--space-1); }
+.settings-after-form { margin-top: var(--space-4); }
+.mirror-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
+.mirror-form {
+  display: flex; flex-direction: column; gap: var(--space-4);
+  max-width: 40rem; margin-top: var(--space-5); padding-top: var(--space-5);
+  border-top: 1px solid var(--divider);
+}
+.settings-stack-form { display: flex; flex-direction: column; gap: var(--space-4); max-width: 40rem; }
+.settings-stack-form .settings-help { margin: 0; }
+.mirror-field { display: flex; flex-direction: column; gap: var(--space-2); }
+.mirror-field > label:not(.checkbox-label) { color: var(--text-body); font-size: var(--text-sm); }
+.mirror-field input[type="text"] { width: 100%; max-width: 24rem; }
+.mirror-field .checkbox-label { min-height: var(--control-h); }
+.mirror-field-help { margin: 0; padding-left: calc(1.15rem + var(--space-2)); }
+.secret-list { list-style: none; border-top: 1px solid var(--border); }
+.secret-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--space-2) var(--space-4); padding: var(--space-3) 0; border-bottom: 1px solid var(--border);
+}
+.secret-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.secret-row-main { display: flex; flex-direction: column; min-width: 0; }
+.secret-row-name { color: var(--text-primary); overflow-wrap: anywhere; }
+.secret-row-meta { color: var(--text-muted); font-size: var(--text-sm); }
+
+/* Section tabs (src/ui/components/section-tabs.tsx). The whole row on wide
+   screens; on narrow ones the first few stay and "More" lists the rest. Each
+   tab is in the row and in the menu, and the media queries below show each in
+   exactly one place, so nothing scrolls out of sight. */
+.section-tabs {
+  display: flex; align-items: flex-end; gap: var(--space-1);
+  margin-bottom: var(--space-5); border-bottom: 1px solid var(--border);
+}
+.section-tabs-row { display: flex; gap: var(--space-1); list-style: none; min-width: 0; }
+.section-tab {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3); margin-bottom: -1px;
+  color: var(--text-muted); font-size: var(--text-base); white-space: nowrap;
+  border-bottom: 2px solid transparent; cursor: pointer;
+}
+.section-tab:hover { color: var(--text-body); text-decoration: none; border-bottom-color: var(--border-strong); }
+.section-tabs-more { position: relative; display: none; }
+.section-tabs-more > summary { list-style: none; user-select: none; }
+.section-tabs-more > summary::-webkit-details-marker { display: none; }
+.section-tabs-more[open] > summary { color: var(--text-primary); }
+.section-tabs-more[open] > summary .menu-chevron { transform: translateY(2px) rotate(-135deg); }
+.section-tabs-panel { left: auto; right: 0; }
+.section-tabs-panel .menu-item:not([aria-current="true"]) { padding-left: var(--space-3); }
+@media (max-width: 640px) {
+  .section-tab { min-height: var(--control-h-touch); padding: 0 var(--space-3); }
+  .section-tabs-more { display: block; margin-left: auto; }
+  .section-tabs-row > li:nth-child(n + 5) { display: none; }
+  .section-tabs-panel > li:nth-child(-n + 4) { display: none; }
+}
+/* Four tabs do not fit a phone held upright; three do, then two. */
+@media (max-width: 480px) {
+  .section-tabs-row > li:nth-child(4) { display: none; }
+  .section-tabs-panel > li:nth-child(4) { display: list-item; }
+}
+@media (max-width: 360px) {
+  .section-tabs-row > li:nth-child(3) { display: none; }
+  .section-tabs-panel > li:nth-child(3) { display: list-item; }
+}
+
+/* A command to run, in its own box and selected whole in one click
+   (user-select: all), since a copy button would need script. It wraps at its
+   spaces rather than running off a phone's edge; the wrap is only visual, so
+   what is selected and pasted is still the one line. */
+.empty-state-narrow { max-width: 40rem; margin: 0 auto; }
+.cli-command {
+  display: block; width: 100%; margin: var(--space-3) 0 var(--space-1);
+  padding: var(--space-3) var(--space-4); text-align: left;
+  background: var(--bg-panel); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-body);
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; cursor: text;
+}
+.cli-command-hint { color: var(--text-muted); font-size: var(--text-sm); margin-bottom: var(--space-3); }
 
 /* Inline form errors (src/ui/components/field-error.tsx), in place of the
    browser's validation bubbles. Last in the sheet so the invalid border wins
