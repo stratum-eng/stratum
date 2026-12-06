@@ -131,7 +131,7 @@ export const BranchesPage: FC<BranchesProps> = ({
                   return (
                     <tr key={branch.name}>
                       <td class="mono">
-                        {branch.name} {isDefault && <span class="badge badge-open">default</span>}
+                        {branch.name} {isDefault && <span class="badge badge-open">Default</span>}
                       </td>
                       <td class="mono">{branch.oid.slice(0, 7)}</td>
                       <td>

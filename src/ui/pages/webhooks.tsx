@@ -2,6 +2,7 @@ import type { FC } from "hono/jsx";
 import type { Webhook, WebhookDelivery } from "../../storage/webhooks";
 import { FieldError, fieldAttrs, fieldErrorId } from "../components/field-error";
 import { ProjectHeader } from "../components/project-header";
+import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
 
 interface WebhooksPageProps {
@@ -58,14 +59,16 @@ export interface WebhookFormValues {
 const DeliveryRow: FC<{ delivery: WebhookDelivery }> = ({ delivery }) => (
   <li class="webhook-delivery">
     <span class={`badge ${delivery.status === "success" ? "badge-merged" : "badge-rejected"}`}>
-      {delivery.status}
+      {delivery.status === "success" ? "Delivered" : "Failed"}
     </span>
     <span class="webhook-delivery-type">{delivery.eventType}</span>
     <span class="webhook-delivery-meta">
       {delivery.statusCode !== undefined ? `HTTP ${delivery.statusCode}` : (delivery.error ?? "")}
       {delivery.durationMs !== undefined ? ` · ${delivery.durationMs}ms` : ""}
     </span>
-    <span class="webhook-delivery-time">{new Date(delivery.createdAt).toLocaleString()}</span>
+    <span class="webhook-delivery-time">
+      <Timestamp iso={delivery.createdAt} />
+    </span>
   </li>
 );
 
@@ -155,7 +158,7 @@ export const WebhooksPage: FC<WebhooksPageProps> = ({
               <div>
                 <code class="webhook-url">{webhook.url}</code>
                 <span class={`badge ${webhook.active ? "badge-merged" : "badge-rejected"}`}>
-                  {webhook.active ? "active" : "disabled"}
+                  {webhook.active ? "Active" : "Disabled"}
                 </span>
               </div>
               <div class="webhook-actions">

@@ -279,7 +279,7 @@ describe("LineCommentThreads rendering", () => {
     expect(html).toContain('name="parentCommentId"');
     expect(html).toContain('value="c_root"');
     expect(html).toContain("/api/changes/chg_1/comments/c_root/resolve");
-    expect(html).toContain(">open</span>");
+    expect(html).toContain(">Open</span>");
     expect(html).not.toContain("<script");
   });
 
@@ -294,7 +294,7 @@ describe("LineCommentThreads rendering", () => {
       />,
     );
     expect(html).toContain("line-thread-resolved");
-    expect(html).toContain(">resolved</span>");
+    expect(html).toContain(">Resolved</span>");
     expect(html).toContain("/api/changes/chg_1/comments/c_root/unresolve");
     expect(html).toContain("Unresolve");
   });
