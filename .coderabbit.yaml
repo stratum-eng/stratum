@@ -6,6 +6,15 @@
 inheritance: true
 
 reviews:
+  # Review with comments, never "changes requested" or approvals (SI-55). A
+  # "changes requested" review blocks the merge until CodeRabbit re-reviews, and
+  # it stops re-reviewing once the org hits its usage cap, so a stale one held
+  # PRs that nobody but a person could unblock. Findings that must block go
+  # through Stratum's own gates. Formerly `request_changes_workflow`; CodeRabbit
+  # treats the two keys as one setting and errors if both are set, so set only
+  # this one.
+  auto_approvals:
+    enabled: false
   pre_merge_checks:
     custom_checks:
       # The judgment half of the docs rule. The "Docs & Changelog" PR check

@@ -7,6 +7,7 @@
  */
 import { renderToString } from "hono/jsx/dom/server";
 import type { UsageReport } from "../../src/billing/usage-report";
+import { assessImportSize } from "../../src/services/import-size-check";
 import type { ChangeListFacts, ChangeListRow } from "../../src/storage/change-list";
 import type { Deployment } from "../../src/storage/deployments";
 import type { EventRecord } from "../../src/storage/events";
@@ -454,6 +455,17 @@ export function renderAllPages(): RenderedPage[] {
       ),
     ],
     ["new-project", () => <NewProjectPage user={user} nonce="sweep" />],
+    [
+      "new-project-size-warning",
+      () => (
+        <NewProjectPage
+          user={user}
+          nonce="sweep"
+          values={{ mode: "import", name: "repo", url: "https://github.com/owner/repo" }}
+          sizeCheck={assessImportSize({ historyBytes: 900_000_000 }, 0)}
+        />
+      ),
+    ],
     [
       "settings",
       () =>

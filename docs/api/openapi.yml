@@ -411,6 +411,7 @@ paths:
                   status: { type: string, example: queued }
                   source: { type: string }
                   visibility: { type: string, enum: [private, public] }
+                  sizeCheck: { $ref: "#/components/schemas/ImportSizeCheck" }
         "200":
           description: Project already exists (incomplete imports are re-triggered)
           content:
@@ -428,6 +429,19 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "422":
+          description: |
+            The repository is over a Cloudflare Artifacts limit (1 GB per
+            repository, 32 MiB per file), so nothing was created. `error`
+            says what is too big and what to do.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+                  code: { type: string, enum: [IMPORT_TOO_LARGE] }
+                  sizeCheck: { $ref: "#/components/schemas/ImportSizeCheck" }
         "429":
           description: Import rate limit exceeded
           content:
@@ -7328,6 +7342,39 @@ components:
           schema: { $ref: "#/components/schemas/ScimError" }
 
   schemas:
+    ImportSizeCheck:
+      type: object
+      description: |
+        The repository checked against the Cloudflare Artifacts limits before
+        an import starts (1 GB per repository, 32 MiB per file), from what the
+        provider's API reports.
+      required: [verdict, summary, problems, remedies, oversizedFiles]
+      properties:
+        verdict:
+          type: string
+          enum: [fits, warn, too_big, unchecked]
+          description: |
+            `too_big` is refused with 422. `warn` and `unchecked` import.
+        summary: { type: string, description: The result in one sentence. }
+        problems:
+          type: array
+          items: { type: string }
+          description: What is over or near a limit, one sentence each.
+        remedies:
+          type: array
+          items: { type: string }
+          description: What can be done about it, one sentence each.
+        historyBytes:
+          type: integer
+          description: The whole repository with all its history, as the provider reports it.
+        oversizedFiles:
+          type: array
+          description: Files at the branch tip over 32 MiB, largest first.
+          items:
+            type: object
+            properties:
+              path: { type: string }
+              bytes: { type: integer }
     JsonRpcRequest:
       type: object
       required: [jsonrpc, method]

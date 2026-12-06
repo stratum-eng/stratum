@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import { getProjectByPath } from "../src/storage/state";
 import type { Env } from "../src/types";
@@ -29,6 +29,12 @@ let env: Env;
 let queued: Array<Record<string, unknown>>;
 
 beforeEach(async () => {
+  // The import route asks GitHub for the repository's size (SI-48); answer
+  // "not found" so the check is skipped and nothing leaves the test.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("Not Found", { status: 404 })),
+  );
   const { db, raw } = makeSqliteD1();
   queued = [];
   env = {
@@ -75,6 +81,10 @@ beforeEach(async () => {
   raw
     .prepare("INSERT INTO team_members (team_id, user_id) VALUES (?, ?)")
     .run("team_dev", "usr_writer");
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 async function send(

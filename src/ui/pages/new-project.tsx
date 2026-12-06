@@ -1,5 +1,7 @@
 import type { FC } from "hono/jsx";
+import type { ImportSizeCheck } from "../../services/import-size-check";
 import { FieldError, fieldAttrs } from "../components/field-error";
+import { ImportSizeCheckCallout } from "../components/import-size-check";
 import { Layout } from "../layout";
 
 /** `?error=` code for a form submission refused by the private project gauge. */
@@ -64,6 +66,7 @@ export interface NewProjectFormValues {
   mode?: "blank" | "import";
   name?: string;
   url?: string;
+  visibility?: "private" | "public";
 }
 
 interface NewProjectProps {
@@ -74,6 +77,11 @@ interface NewProjectProps {
   values?: NewProjectFormValues;
   /** Per-request CSP nonce — required so the form script passes `script-src`. */
   nonce: string;
+  /**
+   * The import size check that stopped the submission. A warning (not a
+   * refusal) turns the import button into "Import anyway" for the same URL.
+   */
+  sizeCheck?: ImportSizeCheck | undefined;
 }
 
 /**
@@ -192,9 +200,18 @@ const NEW_PROJECT_SCRIPT = `
 })();
 `;
 
-export const NewProjectPage: FC<NewProjectProps> = ({ user, error, values = {}, nonce }) => {
+export const NewProjectPage: FC<NewProjectProps> = ({
+  user,
+  error,
+  values = {},
+  nonce,
+  sizeCheck,
+}) => {
   const username = user?.username || "";
-  const importMode = values.mode === "import" || error?.field === "url";
+  const importMode = values.mode === "import" || error?.field === "url" || sizeCheck !== undefined;
+  // Importing past a warning is acknowledged for the URL it was about; if the
+  // person edits the URL, the server checks the new one afresh.
+  const acknowledgeFor = sizeCheck?.verdict === "warn" ? values.url : undefined;
   const urlError = error?.field === "url" ? error.message : undefined;
   const nameError = error?.field === "name" ? error.message : undefined;
 
@@ -215,6 +232,8 @@ export const NewProjectPage: FC<NewProjectProps> = ({ user, error, values = {}, 
       )}
 
       <div class="card" style={{ maxWidth: "560px" }}>
+        {/* Inside the card, above the form it is about, so it lines up with it. */}
+        {sizeCheck && <ImportSizeCheckCallout check={sizeCheck} />}
         <form
           id="new-project-form"
           method="post"
@@ -222,6 +241,9 @@ export const NewProjectPage: FC<NewProjectProps> = ({ user, error, values = {}, 
           class="new-project-form"
           novalidate
         >
+          {acknowledgeFor !== undefined && (
+            <input type="hidden" name="size_ack" value={acknowledgeFor} />
+          )}
           <div class="mode-toggle" role="radiogroup" aria-label="How to start">
             <label>
               <input type="radio" name="mode" value="blank" checked={!importMode} />
@@ -275,8 +297,10 @@ export const NewProjectPage: FC<NewProjectProps> = ({ user, error, values = {}, 
           <div class="form-field">
             <label for="np-visibility">Visibility</label>
             <select id="np-visibility" name="visibility">
-              <option value="public">Public (anyone can see it)</option>
-              <option value="private" selected>
+              <option value="public" selected={values.visibility === "public"}>
+                Public (anyone can see it)
+              </option>
+              <option value="private" selected={values.visibility !== "public"}>
                 Private (only you can see it)
               </option>
             </select>
@@ -294,7 +318,9 @@ export const NewProjectPage: FC<NewProjectProps> = ({ user, error, values = {}, 
           <div class="form-actions">
             <button type="submit" class="btn btn-primary">
               <span class="submit-label-blank">Create project</span>
-              <span class="submit-label-import">Import project</span>
+              <span class="submit-label-import">
+                {acknowledgeFor !== undefined ? "Import anyway" : "Import project"}
+              </span>
             </button>
             <a class="btn btn-secondary" href="/">
               Cancel

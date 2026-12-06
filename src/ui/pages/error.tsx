@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import type { FC } from "hono/jsx";
+import { isGitHttpPath } from "../../routes/git-http";
 import { getUser } from "../../storage/users";
 import type { Env } from "../../types";
 import { createLogger } from "../../utils/logger";
@@ -45,6 +46,11 @@ interface ErrorPageProps {
    * in, a signed-in one's is their dashboard.
    */
   user?: { id: string; email: string; username: string } | null | undefined;
+  /**
+   * The page the person came from, when a form they submitted there failed:
+   * the way back to try again. A same-origin path, never a full URL.
+   */
+  back?: string | undefined;
 }
 
 /**
@@ -52,7 +58,33 @@ interface ErrorPageProps {
  * the secondary link names it as the home page rather than a dashboard the
  * visitor does not have.
  */
-const ErrorActions: FC<{ user: ErrorPageProps["user"] }> = ({ user }) => {
+const ErrorActions: FC<{ user: ErrorPageProps["user"]; back?: string | undefined }> = ({
+  user,
+  back,
+}) => {
+  // A form that failed: going back to it is the next step, and the only
+  // primary one. Signed out, signing in comes before trying again.
+  if (back !== undefined) {
+    return user === null ? (
+      <>
+        <a class="btn btn-primary" href="/auth/login">
+          Sign in
+        </a>
+        <a class="btn btn-secondary" href={back}>
+          Go back
+        </a>
+      </>
+    ) : (
+      <>
+        <a class="btn btn-primary" href={back}>
+          Go back
+        </a>
+        <a class="btn btn-secondary" href="/">
+          Go to dashboard
+        </a>
+      </>
+    );
+  }
   if (user) {
     return (
       <a class="btn btn-primary" href="/">
@@ -84,7 +116,7 @@ const ErrorActions: FC<{ user: ErrorPageProps["user"] }> = ({ user }) => {
   );
 };
 
-export const ErrorPage: FC<ErrorPageProps> = ({ status, message, user }) => {
+export const ErrorPage: FC<ErrorPageProps> = ({ status, message, user, back }) => {
   const copy = STATUS_COPY[status];
   return (
     <Layout title={copy.title} user={user}>
@@ -95,7 +127,7 @@ export const ErrorPage: FC<ErrorPageProps> = ({ status, message, user }) => {
         <h1 class="error-page-title">{copy.title}</h1>
         <p class="error-page-hint">{message ?? copy.hint}</p>
         <div class="error-page-actions">
-          <ErrorActions user={user} />
+          <ErrorActions user={user} back={back} />
         </div>
       </div>
     </Layout>
@@ -125,6 +157,71 @@ export function wantsHtml(c: Pick<ErrorContext, "req">): boolean {
 }
 
 /**
+ * A form a person submitted from a page: a POST with a form body from a
+ * browser that asks for HTML. Many page forms post straight to `/api/` routes
+ * (Promote, Reject, Merge on the change page), so unlike {@link wantsHtml}
+ * this covers `/api/` too: a refusal there must land on a page, not on the
+ * route's JSON. A JSON body, or a client that does not ask for HTML, keeps the
+ * JSON contract.
+ */
+export function isFormSubmission(c: Pick<ErrorContext, "req">): boolean {
+  if (c.req.method !== "POST") return false;
+  const type = c.req.header("Content-Type") ?? "";
+  if (!type.includes("application/x-www-form-urlencoded") && !type.includes("multipart/form-data"))
+    return false;
+  return acceptsHtml(c);
+}
+
+/** Paths whose clients are programs, never a person's browser. */
+function isMachinePath(path: string): boolean {
+  return (
+    path === "/api" ||
+    path.startsWith("/api/") ||
+    path === "/mcp" ||
+    path.startsWith("/mcp/") ||
+    path.startsWith("/.well-known/") ||
+    path.startsWith("/oauth/") ||
+    path.startsWith("/scim/") ||
+    isGitHttpPath(path)
+  );
+}
+
+/**
+ * Whether an address that matches no route gets the not-found page. Beyond
+ * {@link wantsHtml}: a page address opened by a client that accepts anything
+ * (`Accept: *\/*`, as some in-app browsers and link openers send) is a person
+ * following a link, so it gets the page too. Program paths, and clients that
+ * ask for JSON or send no Accept at all, keep `{"error":"Not found"}`.
+ */
+export function wantsNotFoundPage(c: Pick<ErrorContext, "req">): boolean {
+  if (wantsHtml(c) || isFormSubmission(c)) return true;
+  if (c.req.method !== "GET" && c.req.method !== "HEAD") return false;
+  if (isMachinePath(c.req.path)) return false;
+  const accept = c.req.header("Accept") ?? "";
+  return accept.includes("*/*") && !accept.includes("application/json");
+}
+
+/**
+ * The same-origin page a form was submitted from, for the error page's way
+ * back. Only a path on this host, and never an `/api/` one: the Referer is
+ * the browser's, but a path is all the page needs and all it will link to.
+ */
+export function backPath(c: Pick<ErrorContext, "req">): string | undefined {
+  const referer = c.req.header("Referer");
+  if (!referer) return undefined;
+  try {
+    const from = new URL(referer);
+    if (from.host !== new URL(c.req.url).host) return undefined;
+    if (isMachinePath(from.pathname)) return undefined;
+    // `//host/...` or `/\host/...` as an href leaves the site (protocol-relative).
+    if (from.pathname.startsWith("//") || from.pathname.startsWith("/\\")) return undefined;
+    return `${from.pathname}${from.search}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Best-effort current user for the error page; never fails the response.
  * `null` means signed out. A session whose user cannot be loaded is
  * `undefined` instead: signed in as far as we know, so the page does not tell
@@ -145,17 +242,40 @@ export async function currentUser(
   }
 }
 
+/**
+ * Addresses people naturally type or guess, and where they live. Only for a
+ * GET or HEAD that no route answered, so a real route always wins.
+ */
+const ADDRESS_ALIASES: Record<string, string> = {
+  "/dashboard": "/",
+  "/home": "/",
+  "/projects": "/",
+  "/login": "/auth/login",
+  "/signin": "/auth/login",
+  "/sign-in": "/auth/login",
+  "/signup": "/auth/signup",
+  "/sign-up": "/auth/signup",
+  "/register": "/auth/signup",
+};
+
 export async function notFoundResponse(c: ErrorContext): Promise<Response> {
-  if (!wantsHtml(c)) return c.json({ error: "Not found" }, 404);
-  return c.html(<ErrorPage status={404} user={await currentUser(c)} />, 404);
+  if (c.req.method === "GET" || c.req.method === "HEAD") {
+    const alias = ADDRESS_ALIASES[c.req.path.replace(/\/+$/, "").toLowerCase()];
+    if (alias !== undefined) return c.redirect(alias, 302);
+  }
+  if (!wantsNotFoundPage(c)) return c.json({ error: "Not found" }, 404);
+  const back = isFormSubmission(c) ? backPath(c) : undefined;
+  return c.html(<ErrorPage status={404} user={await currentUser(c)} back={back} />, 404);
 }
 
 export async function serverErrorResponse(c: ErrorContext): Promise<Response> {
   // Unlike a 404, any method qualifies: a form a person submitted (a POST from
   // a UI page) that fails must land on the branded page, not a JSON body.
-  if (c.req.path.startsWith("/api/") || !acceptsHtml(c)) {
+  if (!isFormSubmission(c) && (c.req.path.startsWith("/api/") || !acceptsHtml(c))) {
     return c.json({ error: "Internal server error" }, 500);
   }
-  // No user lookup here: the failure may well be the database itself.
-  return c.html(<ErrorPage status={500} />, 500);
+  // No user lookup here: the failure may well be the database itself. A form
+  // still gets its way back, as the middleware's 500 does.
+  const back = isFormSubmission(c) ? backPath(c) : undefined;
+  return c.html(<ErrorPage status={500} back={back} />, 500);
 }

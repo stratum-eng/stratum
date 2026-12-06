@@ -234,7 +234,7 @@ exactly what it enforces over REST.
 | Tool | What it does |
 |---|---|
 | `stratum_create_project` | Create an empty project in your own namespace, or with `org` in that organization's (needs write access to the org). Optional `visibility` and `seed`. |
-| `stratum_import_project` | Import a GitHub, GitLab or Bitbucket repository by `url`. Without `org` it lands in your own namespace; with `org`, in that organization's — which needs **write** access there (an org admin, or a member of a team with write permission). A read-only member or a non-member is refused with `403`. `name` defaults to the source repository's name. Returns at once with `status: "queued"`. |
+| `stratum_import_project` | Import a GitHub, GitLab or Bitbucket repository by `url`. Without `org` it lands in your own namespace; with `org`, in that organization's — which needs **write** access there (an org admin, or a member of a team with write permission). A read-only member or a non-member is refused with `403`. `name` defaults to the source repository's name. A repository over the storage limits (1 GB, or a file over 32 MiB) is refused with `IMPORT_TOO_LARGE` before anything is created ([size check](importing.md#size-check-before-the-import-starts)). Returns at once with `status: "queued"` and the `sizeCheck` result. |
 | `stratum_get_import_status` | Follow an import: status, file counts, errors and logs. Until it completes, the project is visible only to people who can write to it. |
 | `stratum_get_sync_status` | An imported project's sync state against its source. |
 | `stratum_sync_project` | Pull new commits from the source repository, in your own namespace or an organization where you have write access. |
@@ -310,6 +310,12 @@ A push may update the branches listed in `branches` (the project's default
 branch or the workspace branch) and tags. It lands on the workspace only; open a
 change with `stratum_create_change` to propose merging it, exactly as after
 `stratum_commit`.
+
+A push from a shallow clone (`git clone --depth N`) is accepted. The workspace
+must already have the commit your shallow history starts from. A workspace holds
+the project's history only up to its fork point, so a clone of a project commit
+that landed after the fork can start from a commit the workspace lacks. If git
+reports missing objects, run `git fetch --unshallow` and push again.
 
 What the credential is, and is not:
 
