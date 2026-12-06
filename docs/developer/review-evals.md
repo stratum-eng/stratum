@@ -15,6 +15,9 @@ npm run eval:review -- --model @cf/… --judge-model @cf/…
 npm run eval:review -- --provider anthropic --model claude-sonnet-5-5   # ANTHROPIC_API_KEY
 npm run eval:review -- --provider anthropic --model claude-haiku-5-5#low \
   --judge-model @cf/openai/gpt-oss-120b   # Claude reviews, Workers AI judges (both credentials)
+npm run eval:review -- --model openai/gpt-5.6-luna --judge-model @cf/openai/gpt-oss-120b
+  # a non-@cf/ model runs through Cloudflare's OpenAI-compatible endpoint on the same token,
+  # billed to the account's AI Gateway credits (Unified Billing)
 npm run eval:review -- --provider openai --model …    # OPENAI_API_KEY, OPENAI_BASE_URL
 npm run eval:review -- --judge location               # no judge model; see below
 ```

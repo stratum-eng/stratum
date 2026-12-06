@@ -327,11 +327,12 @@ export interface Price {
  * the suite's dollars per review and the change page's agree (SI-38). A model
  * missing there is reported with no dollar figure rather than a guess.
  *
- * Plus Anthropic's list prices for the Claude candidates (SI-33), which only
- * the suite needs: Stratum never pays for Claude itself, and a project's own
- * key (BYOK) is not metered, so they stay out of the budget table, whose
- * fallback is pinned to its dearest entry. Anthropic's prices, Dec 6 (Haiku
- * 5.5's are for prompts up to 100,000 tokens, which every case is).
+ * Plus list prices for the Claude and OpenAI candidates (SI-33), which only
+ * the suite needs until one is chosen: the budget table's fallback is pinned
+ * to its dearest entry, so a model goes there only when the gate runs it (an
+ * OpenAI model would then be billed through Unified Billing and must be
+ * priced there too). Anthropic's prices, Dec 6 (Haiku 5.5's are for prompts
+ * up to 100,000 tokens, which every case is).
  */
 export const MODEL_PRICES: Record<string, Price> = {
   ...Object.fromEntries(
@@ -343,6 +344,12 @@ export const MODEL_PRICES: Record<string, Price> = {
   "claude-opus-5-5": { input: 4, output: 20 },
   "claude-sonnet-5-5": { input: 2, output: 10 },
   "claude-haiku-5-5": { input: 0.1, output: 0.5 },
+  // OpenAI's GPT-5.6 family through AI Gateway's Unified Billing, at the
+  // short-context rates on Cloudflare's model pages (Dec 6); Sol at its
+  // standard rate, its 50% promotion having ended Sept 18.
+  "openai/gpt-5.6-luna": { input: 0.2, output: 1.2 },
+  "openai/gpt-5.6-terra": { input: 2, output: 12 },
+  "openai/gpt-5.6-sol": { input: 5, output: 30 },
 };
 
 export function dollars(meter: Pick<Meter, "inputTokens" | "outputTokens">, price: Price): number {

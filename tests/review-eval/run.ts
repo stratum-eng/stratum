@@ -22,7 +22,10 @@
  * the workflow's 30-minute limit; the baseline reviews one at a time.
  *
  * Credentials come from the environment, never from flags:
- *   workers-ai  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Workers AI Read)
+ *   workers-ai  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Workers AI Read); a model
+ *               that is not `@cf/` (`openai/gpt-5.6-luna`) goes to Cloudflare's
+ *               OpenAI-compatible endpoint on the same token, billed to the
+ *               account's AI Gateway credits
  *   anthropic   ANTHROPIC_API_KEY  (ANTHROPIC_BASE_URL optional); an `@cf/` judge
  *               model is still asked on Workers AI, with the Cloudflare pair
  *   openai      OPENAI_API_KEY     (OPENAI_BASE_URL optional; any compatible server)
@@ -181,7 +184,29 @@ function restAiBinding(accountId: string, token: string): AiBinding {
  */
 const TIMEOUT_MS = 300_000;
 
+/**
+ * Cloudflare's OpenAI-compatible endpoint for third-party models, billed to
+ * the account's AI Gateway credits (Unified Billing) and authenticated by the
+ * same Workers AI Read token as `@cf/` models, so an `openai/...` candidate
+ * needs no new key or secret. Docs:
+ * https://developers.cloudflare.com/ai-gateway/usage/rest-api/
+ */
+export function cloudflareUnifiedBase(accountId: string): string {
+  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1`;
+}
+
 function makeProvider(args: Args): { provider: LlmProvider; model: string } {
+  if (args.provider === "workers-ai" && args.model && !args.model.startsWith("@cf/")) {
+    // A third-party model (`openai/gpt-5.6-luna`) through Unified Billing.
+    return {
+      provider: new OpenAiCompatibleProvider(
+        cloudflareUnifiedBase(need("CLOUDFLARE_ACCOUNT_ID")),
+        need("CLOUDFLARE_API_TOKEN"),
+        { timeoutMs: TIMEOUT_MS },
+      ),
+      model: args.model,
+    };
+  }
   if (args.provider === "workers-ai") {
     const ai = restAiBinding(need("CLOUDFLARE_ACCOUNT_ID"), need("CLOUDFLARE_API_TOKEN"));
     return {
@@ -238,12 +263,16 @@ const pct = (n: number) => `${(n * 100).toFixed(1)}%`;
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const { provider, model } = makeProvider(args);
-  // A Workers AI judge (an `@cf/` model) is asked on Workers AI whatever the
-  // reviewer's provider, so a Claude candidate is judged by the same model as
-  // the Workers AI ones and the recall figures compare.
+  // A judge model gets its own provider, chosen by its id the same way, so a
+  // Claude or OpenAI candidate is judged by the same `@cf/` model as the
+  // Workers AI ones and the recall figures compare.
   const judgeProvider =
-    args.provider !== "workers-ai" && args.judgeModel?.startsWith("@cf/")
-      ? makeProvider({ ...args, provider: "workers-ai", model: args.judgeModel }).provider
+    args.judgeModel && args.judgeModel !== "location" && args.judgeModel !== model
+      ? makeProvider({
+          ...args,
+          provider: args.judgeModel.startsWith("@cf/") ? "workers-ai" : args.provider,
+          model: args.judgeModel,
+        }).provider
       : provider;
   const judge: Judge =
     args.judgeModel === "location"
