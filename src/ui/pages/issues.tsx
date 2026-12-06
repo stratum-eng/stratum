@@ -195,7 +195,16 @@ export const IssuesPage: FC<IssuesPageProps> = ({
         <form method="get" action={base} class="issues-search">
           {filter !== "open" && <input type="hidden" name="status" value={filter} />}
           {activeLabel && <input type="hidden" name="label" value={activeLabel} />}
-          <input type="search" name="q" placeholder="Search issues…" value={query ?? ""} />
+          <label class="issues-search-label" for="issues-q">
+            Search
+          </label>
+          <input
+            id="issues-q"
+            type="search"
+            name="q"
+            placeholder="Title or text"
+            value={query ?? ""}
+          />
         </form>
         {activeLabel && (
           <span class="issues-meta">
@@ -278,7 +287,7 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
   const apiBase = `/api/projects/${project.namespace}/${project.slug}/issues`;
   return (
     <Layout title={`#${issue.number} ${issue.title} — ${project.name}`} user={user}>
-      <ProjectHeader project={project} active="issues" canWrite={canWrite} />
+      <ProjectHeader hasPageTitle project={project} active="issues" canWrite={canWrite} />
       <div class="page-header">
         <h1>
           #{issue.number} {issue.title}
@@ -378,7 +387,7 @@ export const NewIssuePage: FC<NewIssuePageProps> = ({ project, user }) => {
   const apiBase = `/api/projects/${project.namespace}/${project.slug}/issues`;
   return (
     <Layout title={`New issue — ${project.name}`} user={user}>
-      <ProjectHeader project={project} active="issues" canWrite={true}>
+      <ProjectHeader hasPageTitle project={project} active="issues" canWrite={true}>
         <a class="btn" href={`/${project.namespace}/${project.slug}/issues`}>
           Cancel
         </a>
