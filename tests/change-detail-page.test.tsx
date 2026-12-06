@@ -1,6 +1,7 @@
 import { renderToString } from "hono/jsx/dom/server";
 import { describe, expect, it } from "vitest";
 import { ChangeDetailPage, splitEvalRounds } from "../src/ui/pages/change-detail";
+import { CSS } from "../src/ui/styles";
 
 const baseChange = {
   id: "chg_test123",
@@ -34,12 +35,14 @@ describe("ChangeDetailPage provenance and merge metadata", () => {
           evalScore: 0.92,
           mergedAt: "2026-01-03T10:00:00.000Z",
         }}
+        actors={{ users: {}, agents: { agent_gpt: "GPT builder" } }}
         user={null}
       />,
     );
     expect(html).toContain("Provenance");
     expect(html).toContain("deadbeefcafe1234");
-    expect(html).toContain("agent_gpt");
+    expect(html).toContain("GPT builder");
+    expect(html).not.toContain("agent_gpt");
     expect(html).toContain("<dt>Merged</dt>");
     expect(html).toContain(new Date("2026-01-03T10:00:00.000Z").toLocaleString());
   });
@@ -86,7 +89,8 @@ describe("ChangeDetailPage provenance and merge metadata", () => {
         user={null}
       />,
     );
-    expect(html).toContain("secret_scan");
+    expect(html).toContain("<td>Secret scan</td>");
+    expect(html).not.toContain("secret_scan");
     expect(html).toContain("AWS key found in config.ts");
     expect(html).toContain("issue-list");
   });
@@ -260,8 +264,9 @@ describe("ChangeDetailPage: what the change is", () => {
         agentModel: "claude-fable-5-2",
       },
     });
-    expect(html).toContain("opened by ada");
-    expect(html).toContain("agt_1");
+    expect(html).toContain("opened by @ada");
+    expect(html).toContain("unknown agent");
+    expect(html).not.toContain("agt_1");
     expect(html).toContain("claude-fable-5-2");
   });
 
@@ -443,5 +448,150 @@ describe("ChangeDetailPage: what the change is", () => {
       run("second", `${ranAt}#evr_b`),
     ]);
     expect(reversed.latest.map((r) => r.id)).toEqual(["second"]);
+  });
+});
+
+describe("ChangeDetailPage: names, Markdown and phone layout (SI-24)", () => {
+  const userId = "usr_12972b35ff2445d28f2f31974d4f3520";
+  const agentId = "agt_demo1";
+  const actors = { users: { [userId]: "jo" }, agents: { [agentId]: "Demo builder" } };
+  const reviews = [
+    {
+      id: "rv_1",
+      changeId: "chg_test123",
+      reviewerId: userId,
+      verdict: "request_changes" as const,
+      comment: "Please add **a test**.",
+      createdAt: "2026-12-05T14:30:00.000Z",
+    },
+  ];
+  const comments = [
+    {
+      id: "cm_1",
+      changeId: "chg_test123",
+      authorType: "agent" as const,
+      authorId: agentId,
+      body: "## Done\n\nAdded `the test`.\n\n<script>alert(1)</script>",
+      createdAt: "2026-12-05T15:00:00.000Z",
+      resolved: false,
+    },
+    {
+      id: "cm_2",
+      changeId: "chg_test123",
+      authorType: "user" as const,
+      authorId: userId,
+      body: "Thanks",
+      createdAt: "2026-12-05T15:10:00.000Z",
+      resolved: false,
+    },
+    {
+      id: "cm_3",
+      changeId: "chg_test123",
+      authorType: "user" as const,
+      authorId: userId,
+      body: "On this line",
+      createdAt: "2026-12-05T15:20:00.000Z",
+      file: "src/a.ts",
+      line: 3,
+      side: "new" as const,
+      resolved: false,
+    },
+  ];
+
+  function page(
+    change: Partial<Parameters<typeof ChangeDetailPage>[0]["change"]> = {},
+    props: Partial<Parameters<typeof ChangeDetailPage>[0]> = {},
+  ): string {
+    return renderToString(
+      <ChangeDetailPage
+        change={{
+          ...baseChange,
+          status: "needs_changes",
+          openedBy: "designer",
+          agentId,
+          description: "## Why\n\nA reviewer who **requested changes** must approve.\n\n- one",
+          ...change,
+        }}
+        evalRuns={[]}
+        provenance={null}
+        reviews={reviews}
+        comments={comments}
+        diff={[]}
+        actors={actors}
+        canReview
+        user={{ id: userId, email: "jo@example.com", username: "jo" }}
+        {...props}
+      />,
+    );
+  }
+
+  it("names people by @handle and agents by name with an agent tag, never by id", () => {
+    const html = page();
+    expect(html).not.toMatch(/usr_[0-9a-f]/);
+    expect(html).not.toContain("agt_");
+    expect(html).toContain("opened by @designer");
+    expect(html).toContain("@jo");
+    expect(html).toContain(
+      'Demo builder <span class="activity-actor activity-actor-agent">agent</span>',
+    );
+  });
+
+  it("says unknown rather than printing an id it could not resolve", () => {
+    const html = page({}, { actors: { users: {}, agents: {} } });
+    expect(html).not.toMatch(/usr_[0-9a-f]/);
+    expect(html).not.toContain("agt_");
+    expect(html).toContain("unknown user");
+    expect(html).toContain("unknown agent");
+  });
+
+  it("renders the description, reviews and comments as sanitized Markdown", () => {
+    const html = page();
+    expect(html).not.toContain('<pre class="comment-body">');
+    expect(html).toContain("<strong>requested changes</strong>");
+    expect(html).toContain("<li>one</li>");
+    expect(html).toContain("<strong>a test</strong>");
+    expect(html).toContain("<code>the test</code>");
+    expect(html).not.toContain("<script>");
+    // Headings sit below the card's own h2, so the page keeps one h1.
+    expect(html).toContain("<h4>Why</h4>");
+    expect(html.match(/<h1[ >]/g)).toHaveLength(1);
+  });
+
+  it("dates reviews and comments with the shared formatter inside <time>", () => {
+    const html = page();
+    expect(html).toContain('<time datetime="2026-12-05T14:30:00.000Z"');
+    expect(html).toContain(">Dec 5, 2026</time>");
+  });
+
+  it("marks the rows that must wrap on a phone", () => {
+    const html = page();
+    expect(html).toContain('class="text-muted change-meta"');
+    expect(html).toContain('class="comment-meta"');
+    expect(html).toContain("markdown-body");
+    expect(CSS).toMatch(/\.comment-meta, \.review-actions \{ flex-wrap: wrap; \}/);
+    expect(CSS).toMatch(/\.review-actions \.review-comment-form \{ flex-basis: 100%;/);
+    expect(CSS).toMatch(/\.markdown-body \{ overflow-wrap: anywhere;/);
+  });
+
+  it("says a change from a GitHub pull request was imported, not promoted", () => {
+    const html = page({
+      status: "external",
+      githubPrUrl: "https://github.com/acme/api/pull/512",
+      githubPrNumber: 512,
+    });
+    expect(html).toContain("Imported from");
+    expect(html).toContain("pull request #512");
+    expect(html).toContain("on GitHub.");
+    expect(html).not.toContain("promoted to GitHub");
+  });
+
+  it("still says a promoted change was promoted", () => {
+    const html = page({
+      status: "promoted",
+      githubPrUrl: "https://github.com/acme/api/pull/42",
+      githubPrNumber: 42,
+    });
+    expect(html).toContain("promoted to GitHub");
+    expect(html).not.toContain("Imported from");
   });
 });
