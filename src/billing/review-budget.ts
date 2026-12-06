@@ -158,14 +158,20 @@ export function parsePriceTable(raw: string | undefined, logger?: Logger): Price
       });
       continue;
     }
-    if (rates.cachedInput !== undefined && !isRate(rates.cachedInput)) {
-      logger?.warn("REVIEW_MODEL_PRICES entry skipped: cachedInput must be a number", { model });
-      continue;
+    // An unusable cached rate drops that rate alone. The entry's input and
+    // output rates still stand, so cached input is charged at the full input
+    // price (an over-count) rather than the whole entry falling back to an
+    // older, possibly lower, built-in price.
+    const cachedOk = rates.cachedInput !== undefined && isRate(rates.cachedInput);
+    if (rates.cachedInput !== undefined && !cachedOk) {
+      logger?.warn("REVIEW_MODEL_PRICES cachedInput ignored: must be a non-negative number", {
+        model,
+      });
     }
     const price: ModelPrice = {
       inputPerMTok: rates.input,
       outputPerMTok: rates.output,
-      ...(rates.cachedInput !== undefined ? { cachedInputPerMTok: rates.cachedInput } : {}),
+      ...(cachedOk ? { cachedInputPerMTok: rates.cachedInput as number } : {}),
     };
     if (model === "*") fallback = price;
     else models[model] = price;
@@ -184,7 +190,11 @@ export function usdForUsage(
   table: PriceTable = DEFAULT_PRICE_TABLE,
 ): number {
   const price = priceFor(model, table);
-  const cached = Math.min(usage.cachedInputTokens ?? 0, usage.inputTokens);
+  // A cached count larger than the input is malformed. Counting it as no
+  // cache at all prices the whole input at the full rate: an over-count, the
+  // safe direction for a cap. Clamping it would grant the biggest discount.
+  const reported = usage.cachedInputTokens ?? 0;
+  const cached = reported <= usage.inputTokens ? reported : 0;
   const cachedRate = price.cachedInputPerMTok ?? price.inputPerMTok;
   return (
     ((usage.inputTokens - cached) * price.inputPerMTok +

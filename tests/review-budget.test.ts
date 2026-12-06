@@ -169,14 +169,14 @@ describe("usdForUsage", () => {
     ).toBeCloseTo(0.27);
   });
 
-  it("never prices more cached tokens than the input total", () => {
+  it("prices a cached count above the input total as no cache, never as a discount", () => {
     expect(
       usdForUsage("@cf/zai-org/glm-5.3", {
         inputTokens: 100,
         outputTokens: 0,
         cachedInputTokens: 1_000_000,
       }),
-    ).toBeCloseTo((100 * 0.26) / 1_000_000);
+    ).toBeCloseTo((100 * 1.4) / 1_000_000);
   });
 
   it("prices an unknown model at the dearest rate, so it trips the cap early", () => {
@@ -205,7 +205,7 @@ describe("REVIEW_MODEL_PRICES (SI-60)", () => {
     expect(usdForUsage(SCOUT, { inputTokens: 1_000_000, outputTokens: 0 }, table)).toBeCloseTo(0.3);
   });
 
-  it("reads an optional cachedInput rate, and skips an entry whose rate is unusable", () => {
+  it("reads an optional cachedInput rate, and drops only an unusable one", () => {
     const table = parsePriceTable(
       JSON.stringify({
         "@cf/a/cached": { input: 1, output: 2, cachedInput: 0.1 },
@@ -218,7 +218,8 @@ describe("REVIEW_MODEL_PRICES (SI-60)", () => {
       outputPerMTok: 2,
       cachedInputPerMTok: 0.1,
     });
-    expect(priceFor("@cf/a/bad", table)).toEqual(FALLBACK_PRICE);
+    // The entry's own rates still stand; cached input is charged in full.
+    expect(priceFor("@cf/a/bad", table)).toEqual({ inputPerMTok: 1, outputPerMTok: 2 });
     expect(logger.warn).toHaveBeenCalledTimes(1);
   });
 
