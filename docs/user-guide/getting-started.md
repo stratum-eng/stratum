@@ -269,7 +269,7 @@ fixture or a doc that merely shows a policy file's diff is not one.
   `timeoutMs` is how long each call may take (default 30s,
   clamped to 1s–120s) — a model that has not answered by then **fails closed**,
   score 0 (a model that reasons before it answers can take longer than the
-  default on a large diff, so raise `timeoutMs` if you name one); `maxOutputTokens` is how many tokens each answer may use (default 3,000, clamped to 500–32,000), and a model that reasons before it answers spends its reasoning from the same budget, so raise it if you name one; `reasoningEffort` (`none`, `low`, `medium` or `high`) sets how hard such a model thinks, on Workers AI, OpenAI-compatible providers and Anthropic, where `none` means `low` (unset, the model's own default); `provider` runs the review on your own key instead of the
+  default on a large diff, so raise `timeoutMs` if you name one); `maxOutputTokens` is how many tokens each answer may use (default 3,000, clamped to 500–32,000), and a model that reasons before it answers spends its reasoning from the same budget, so raise it if you name one; `reasoningEffort` (`none`, `low`, `medium` or `high`) sets how hard such a model thinks, on Workers AI, OpenAI-compatible providers and Anthropic, where `none` means `low` (unset, the model's own default); `contextChars` bounds how much repository context each call carries beside its diff (default 24,000, clamped to 0–100,000; `0` turns it off, see below); `provider` runs the review on your own key instead of the
   instance's binding (see [Bringing your own model key](#bringing-your-own-model-key)).
   An unavailable model or unparseable verdict fails closed. Token usage is
   recorded on the change as a cost record — the counts the provider reports,
@@ -293,6 +293,19 @@ fixture or a doc that merely shows a policy file's diff is not one.
   only of left-out files gets no model call, and the reason says so; it passes
   unless something else blocks it, such as a [named check](code-review.md#named-checks)
   in `error` mode, which has nothing to be answered from.
+
+  **The reviewer reads the code around the change, not only the diff.** Each
+  call also carries, read from the change's own commit: the rule sections of
+  your repository's `AGENTS.md` (or `CLAUDE.md`), such as its conventions and
+  rules, at most 6,000 characters; each changed code or config file, whole when
+  it is up to 400 lines, otherwise the declarations that enclose each change;
+  and the definitions of what the change uses from other files in the
+  repository, found from its relative imports. Tests, docs, and the files the
+  review leaves out are not read. A call gets about as much context as diff,
+  never less than 12,000 characters and never more than `contextChars`; what
+  does not fit is left out, the code around each change first to stay. Every
+  line carries its line number, so findings point at the right line. If the
+  files cannot be read, the review goes on with the diff alone.
 
   The reviewer sees the change's title and description as well as the diff,
   marked as the author's own text, so it can judge whether the change does what
