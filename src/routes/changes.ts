@@ -2170,6 +2170,11 @@ app.post("/changes/:id/evaluate", async (c) => {
     ...(getWaitUntil(c) ? { waitUntil: getWaitUntil(c) } : {}),
   });
   if (!evaluation.success) {
+    if (evaluation.error.code === "DIFF_BUILD_BUSY") {
+      return c.json({ error: evaluation.error.message, code: evaluation.error.code }, 503, {
+        "Retry-After": "30",
+      });
+    }
     return evaluation.error.statusCode >= 500
       ? internalError(evaluation.error.message)
       : badRequest(evaluation.error.message);

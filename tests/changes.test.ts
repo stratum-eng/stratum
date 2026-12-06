@@ -509,6 +509,25 @@ describe("POST /api/projects/:name/changes", () => {
     );
   });
 
+  it("stores the diff it evaluated for the change page to read (Stratum #19)", async () => {
+    const put = vi.fn(async (_key: string, _value: string, _opts?: unknown) => undefined);
+    env.STATE = { put } as unknown as KVNamespace;
+
+    const res = await app.fetch(
+      request("POST", "/api/projects/my-project/changes", { workspace: "fix-bug" }, USER_AUTH),
+      env,
+    );
+
+    expect(res.status).toBeLessThan(300);
+    const call = put.mock.calls.find(([key]) => key.startsWith("change_diff:"));
+    expect(call?.[0]).toBe(`change_diff:v1:${mockProject.id}:main:ws_tip_sha`);
+    expect(JSON.parse(call?.[1] ?? "{}")).toMatchObject({
+      workspaceOid: "ws_tip_sha",
+      baseOid: "base_sha_from_diff_clone",
+      diff: "diff --git a/src/index.ts b/src/index.ts\n+new line",
+    });
+  });
+
   it("stores the title and description the opener gave, trimmed", async () => {
     const res = await app.fetch(
       request(
@@ -4602,6 +4621,23 @@ describe("POST /api/changes/:id/evaluate — stale approval dismissal (#193)", (
     // not fail the request.
     expect(res.status).toBe(200);
     expect(recordReevaluation).toHaveBeenCalled();
+  });
+
+  it("answers 503 with Retry-After when the worker is busy building another diff", async () => {
+    // A valid request the worker could not serve yet: not the client's error.
+    vi.mocked(getDiffBetweenRepos).mockResolvedValue({
+      success: false,
+      error: new AppError("Another diff build has not finished", "DIFF_BUILD_BUSY", 503),
+    });
+
+    const res = await app.fetch(
+      request("POST", "/api/changes/chg_abc123/evaluate", {}, USER_AUTH),
+      env,
+    );
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("30");
+    expect(await res.json()).toMatchObject({ code: "DIFF_BUILD_BUSY" });
   });
 
   it("recomputes the protected-config flag from the re-evaluated diff", async () => {
