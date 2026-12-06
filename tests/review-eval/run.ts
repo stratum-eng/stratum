@@ -9,7 +9,7 @@
  *   npm run eval:review -- [--provider workers-ai|anthropic|openai] [--model M[#EFFORT]]
  *     [--judge-model M | --judge location] [--case NAME]... [--repeat N]
  *     [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
- *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--out FILE]
+ *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain] [--out FILE]
  *
  * With the gate's own model and no other flag, the gate's defaults apply, so a
  * baseline measures the gate as projects run it. Any other model is a candidate
@@ -19,7 +19,9 @@
  * `--model ID#EFFORT` is the same as `--model ID --reasoning-effort EFFORT`, so
  * the workflow's one model input can carry both. Candidates review four cases at
  * a time (`--concurrency`), so 24 cases at up to two minutes each finish inside
- * the workflow's 30-minute limit; the baseline reviews one at a time.
+ * the workflow's 30-minute limit; the baseline reviews one at a time. A
+ * candidate's log also lists each case's findings, expected against reported
+ * (`--explain`), since the workflow's results file is not always reachable.
  *
  * Credentials come from the environment, never from flags:
  *   workers-ai  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Workers AI Read); a model
@@ -47,6 +49,7 @@ import {
   MeteredProvider,
   type ReviewCase,
   dollars,
+  explainCase,
   llmJudge,
   locationJudge,
   mapPool,
@@ -81,6 +84,7 @@ type Args = {
   maxOutputTokens?: number;
   reasoningEffort?: LlmReasoningEffort;
   concurrency?: number;
+  explain?: boolean;
   out?: string;
 };
 
@@ -116,6 +120,8 @@ function parseArgs(argv: string[]): Args {
     else if (flag === "--max-diff-chars") args.maxDiffChars = Number(value());
     else if (flag === "--timeout-ms") args.timeoutMs = Number(value());
     else if (flag === "--concurrency") args.concurrency = Number(value());
+    else if (flag === "--explain") args.explain = true;
+    else if (flag === "--no-explain") args.explain = false;
     else if (flag === "--out") args.out = value();
     else throw new Error(`unknown flag ${flag}`);
   }
@@ -327,6 +333,7 @@ async function main(): Promise<void> {
           ` ${score.inputTokens}+${score.outputTokens} tok` +
           `${price ? ` $${dollars(score, price).toFixed(5)}` : ""} ${latencyMs} ms${judgedBy}`,
       );
+      if (args.explain ?? candidate) console.log(explainCase(testCase, score).join("\n"));
       return score;
     });
     scores.push(...roundScores);
