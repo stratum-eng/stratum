@@ -541,10 +541,8 @@ export function countPairs(
  * Re-score a stored case score under the current rules and the case as it is
  * now, keeping the judge's pairs. Each pair is mapped by the summary of the
  * entry it named, so an entry triage added since was never judged and stays
- * unmatched, and a removed one drops its pair. A score stored before the
- * judge fix has no list of entries; its pairs can be trusted only while the
- * case still has exactly the findings it had then (false alarms did not exist),
- * so a changed case is refused rather than mis-scored.
+ * unmatched, and a removed one drops its pair. A score stored before Dec 6's
+ * judge fix has no such list and is refused rather than mis-scored.
  */
 export function rescoreCase(testCase: ReviewCase, score: CaseScore): CaseScore {
   const expected = testCase.expected ?? [];
@@ -556,25 +554,22 @@ export function rescoreCase(testCase: ReviewCase, score: CaseScore): CaseScore {
     ),
   };
   if (score.error !== undefined) return { ...score, ...current, unlisted: 0 };
-  let pairs: Array<[number, number]>;
+  // Without the list the pairs were judged against, an index cannot be tied to
+  // an entry: a case edited since, even keeping its count, would be mis-scored.
   if (score.known === undefined) {
-    if (score.expected !== expected.length) {
-      throw new Error(
-        `${score.name}: the case has changed since this run (${score.expected} expected findings then, ${expected.length} now), so its pairs cannot be re-scored`,
-      );
-    }
-    pairs = score.pairs;
-  } else {
-    const then = score.known;
-    const used = new Set<number>();
-    pairs = score.pairs.flatMap(([ki, ri]): Array<[number, number]> => {
-      const summary = then[ki];
-      const now = current.known.findIndex((k, i) => !used.has(i) && k === summary);
-      if (summary === undefined || now < 0) return [];
-      used.add(now);
-      return [[now, ri]];
-    });
+    throw new Error(
+      `${score.name}: this result predates re-scoring (no record of what the judge compared), so it cannot be re-scored`,
+    );
   }
+  const then = score.known;
+  const used = new Set<number>();
+  const pairs = score.pairs.flatMap(([ki, ri]): Array<[number, number]> => {
+    const summary = then[ki];
+    const now = current.known.findIndex((k, i) => !used.has(i) && k === summary);
+    if (summary === undefined || now < 0) return [];
+    used.add(now);
+    return [[now, ri]];
+  });
   return {
     ...score,
     ...current,
@@ -672,6 +667,7 @@ export function summarizeRounds(
     mean: {
       ...mean,
       cases: mean.cases / perRound,
+      errors: mean.errors / perRound,
       expected: mean.expected / perRound,
     },
     rounds,

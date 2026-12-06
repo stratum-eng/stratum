@@ -324,7 +324,7 @@ describe("scoreCase", () => {
 });
 
 describe("rescoreCase", () => {
-  it("re-scores stored pairs under today's rules, turning old false positives into unlisted", () => {
+  it("re-scores stored pairs under today's location rules", () => {
     const stored: CaseScore = {
       name: "case",
       shouldPass: false,
@@ -337,6 +337,7 @@ describe("rescoreCase", () => {
       falsePositives: 1,
       unlisted: 0,
       matched: [],
+      known: ["off by one", "off by one"],
       pairs: [
         [0, 0],
         [1, 1],
@@ -401,7 +402,7 @@ describe("rescoreCase", () => {
     });
   });
 
-  it("refuses an old score whose case has changed, and takes shouldPass from the case", () => {
+  it("refuses a score with no record of its judged entries, and takes shouldPass from the case", () => {
     const old: CaseScore = {
       name: "case",
       shouldPass: true,
@@ -418,8 +419,8 @@ describe("rescoreCase", () => {
       outputTokens: 1,
       latencyMs: 1,
     };
-    expect(() => rescoreCase(testCase, old)).toThrow(/has changed since this run/);
-    expect(rescoreCase(testCase, { ...old, expected: 2 })).toMatchObject({
+    expect(() => rescoreCase(testCase, old)).toThrow(/predates re-scoring/);
+    expect(rescoreCase(testCase, { ...old, known: [] })).toMatchObject({
       shouldPass: false,
       expected: 2,
     });
@@ -501,7 +502,12 @@ describe("summarize and pricing", () => {
       { ...one, round: 2, found: 1 },
     ]);
     expect(rounds.map((r) => r.recall)).toEqual([1, 0, 0.5]);
-    expect(mean).toMatchObject({ cases: 1, expected: 2, recall: 0.5 });
+    expect(mean).toMatchObject({ cases: 1, expected: 2, recall: 0.5, errors: 0 });
+    const withErrors = summarizeRounds([
+      { ...one, round: 0, error: "x" },
+      { ...one, round: 1, error: "x" },
+    ]);
+    expect(withErrors.mean.errors).toBe(1);
     expect(spread(rounds, (r) => r.recall)).toEqual([0, 1]);
     expect(spread([], (r) => r.recall)).toEqual([0, 0]);
   });

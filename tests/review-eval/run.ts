@@ -364,19 +364,10 @@ function writeResults(out: string | URL, body: Record<string, unknown>): void {
 function rescore(file: string, outFile: string | undefined): void {
   const stored = JSON.parse(readFileSync(file, "utf8")) as {
     model?: string;
-    repeat?: number;
     cases?: CaseScore[];
   } & Record<string, unknown>;
   const cases = new Map(loadCases([]).map((c) => [c.name, c]));
-  // Results written before rounds were recorded hold each round's cases in
-  // order, so the round follows from the position.
-  const saved = stored.cases ?? [];
-  const repeat = Math.max(1, Math.floor(stored.repeat ?? 1));
-  const perRound = Math.ceil(saved.length / repeat) || 1;
-  const withRounds = saved.map((s, i) =>
-    s.round === undefined ? { ...s, round: Math.floor(i / perRound) } : s,
-  );
-  const scores = withRounds.map((score) => {
+  const scores = (stored.cases ?? []).map((score) => {
     const testCase = cases.get(score.name);
     if (testCase === undefined) throw new Error(`no such case: ${score.name}`);
     const next = rescoreCase(testCase, score);
