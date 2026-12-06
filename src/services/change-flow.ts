@@ -9,7 +9,7 @@ import {
   diffTouchesProtectedConfig,
   loadPolicy,
 } from "../evaluation";
-import { DEFAULT_TOTAL_BUDGET_MS, llmTimeoutMs } from "../evaluation/limits";
+import { DEFAULT_TOTAL_BUDGET_MS, llmReviewDeadlineMs, llmTimeoutMs } from "../evaluation/limits";
 import { resolveLlmProvider } from "../evaluation/llm-byok";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
 import type { SandboxRepoAccess } from "../evaluation/sandbox-evaluator";
@@ -184,7 +184,9 @@ export function evaluatorDeadlineMs(cfg: EvaluatorConfig): number {
     case "webhook":
       return (cfg.timeoutMs ?? 10_000) + EVALUATOR_DEADLINE_GRACE_MS;
     case "llm":
-      return llmTimeoutMs(cfg) + EVALUATOR_DEADLINE_GRACE_MS;
+      // A large diff is reviewed in parts (SI-34), in waves of parallel calls
+      // each holding its own timeout; one call's timeout would cut it off.
+      return llmReviewDeadlineMs(cfg) + EVALUATOR_DEADLINE_GRACE_MS;
     case "sandbox":
       return (cfg.totalBudgetMs ?? DEFAULT_TOTAL_BUDGET_MS) + EVALUATOR_DEADLINE_GRACE_MS;
     default:
