@@ -337,7 +337,15 @@ async function postPromotionVerdict(
       });
       return;
     }
-    const evaluation = latestEvaluationReport(published, runs.data);
+    // The round of the run whose verdict stands, as the standing report reads
+    // it: with overlapping evaluations the newest-sorting round can be another
+    // run's, and its results (and its inline review setting, SI-62) would then
+    // be posted under this verdict. A change from before run ids, or whose run
+    // left no round of its own, falls back to the newest round.
+    const evaluation =
+      (published.evalRunId !== undefined
+        ? latestEvaluationReport(published, runs.data, { runId: published.evalRunId })
+        : null) ?? latestEvaluationReport(published, runs.data);
     if (evaluation === null) return;
     await reportEvaluationToGitHub(c.env, published, project, evaluation, logger);
   } catch (error) {
