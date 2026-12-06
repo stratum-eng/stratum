@@ -158,6 +158,24 @@ does not mean this suite passes.
   `docs.yml` watches `docs/**` and fails CI on drift via `npm run check:guides`.
 - Highlight.js / type gotchas and the full ship flow live in `docs/developer/`.
 
+## Design rules (UI changes)
+
+Every change that renders HTML (`src/ui/`, `src/routes/*.tsx`, `website/`) follows
+[`docs/design/DESIGN.md`](docs/design/DESIGN.md). It is not optional and not a
+style preference: a UI change that breaks it is a bug, the same as a failing test.
+
+- **Read `docs/design/DESIGN.md` before writing UI.** Use its tokens
+  (`docs/design/tokens.css`, generated from `docs/design/stratum.tokens.json`)
+  for every color, font size, spacing, radius, shadow and duration. No raw hex,
+  no one-off sizes, no inline `style=`.
+- **Run `docs/design/REVIEW_CHECKLIST.md` on your own diff** before opening the
+  change, and fix every failure. Section A is mechanical; paste its output (empty
+  is the goal) into the PR description.
+- **Attach screenshots** of each changed screen at 390px and 1366px wide.
+- **If the design file is wrong or missing a case, change it in the same PR**
+  and say why. Don't work around it silently.
+- Reviewers (human or agent) block on checklist sections A–C.
+
 ## Operational rules (do not violate)
 
 - **Benchmarks and write-heavy load tests run against STAGING only.** A production token must
