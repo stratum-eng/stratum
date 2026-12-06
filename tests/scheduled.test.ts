@@ -22,6 +22,7 @@ const noopRunners: JobRunners = {
   "check-deadline-sweep": () => Promise.resolve(),
   "mirror-sweep": () => Promise.resolve(),
   "deploy-report-sweep": () => Promise.resolve(),
+  "review-spend-reconcile": () => Promise.resolve(),
 };
 
 describe("jobsForCron", () => {
@@ -41,6 +42,7 @@ describe("jobsForCron", () => {
       "agent-signup-purge",
       "evaluation-health",
       "github-link-state-purge",
+      "review-spend-reconcile",
     ]);
     expect(jobs).not.toContain("backup");
   });
@@ -85,7 +87,7 @@ describe("runScheduledJobs", () => {
     // The 06:00 cron has seven jobs; each must be its own waitUntil so one
     // failing job can't reject the others — a single Promise.all would show up
     // as length 1.
-    expect(collect("0 6 * * *")).toHaveLength(7);
+    expect(collect("0 6 * * *")).toHaveLength(8);
   });
 
   it("registers nothing for an unknown cron", () => {

@@ -308,6 +308,29 @@ month. Crossing `REVIEW_BUDGET_ALERT_PERCENT` (default 50) and 100% of the
 monthly budget raises an operational alert in `OPS_ALERT_PROJECT` and mails
 `OPS_ALERT_EMAIL`; a project's daily crossings are logged.
 
+Prices come from a built-in table of Workers AI list prices.
+`REVIEW_MODEL_PRICES` replaces it model by model, as JSON in dollars per
+million tokens, with `*` for any model not listed:
+
+```toml
+REVIEW_MODEL_PRICES = '{"@cf/meta/llama-4-scout-17b-16e-instruct": {"input": 0.27, "output": 0.85}, "*": {"input": 1.4, "output": 4.4}}'
+```
+
+An entry that is not two non-negative numbers is ignored and logged, and JSON
+that does not parse leaves the built-in table in force.
+
+To have Cloudflare see the same calls, name an AI Gateway in your account in
+`REVIEW_AI_GATEWAY_ID`: review calls are then routed through it, tagged with
+`stratum_project` metadata, so its logs, cost analytics and any spend policy
+you put on it cover exactly what the budgets count. With the gateway, your
+account id in `CLOUDFLARE_ACCOUNT_ID` and a token with **Account Analytics
+Read** in the `REVIEW_RECONCILE_API_TOKEN` secret, a daily job at 06:00 UTC
+compares yesterday's recorded spend with the gateway's cost for the same calls.
+A difference over `REVIEW_RECONCILE_DRIFT_PERCENT` (default 10) raises an
+operational alert, closed again by the next day that agrees. Days under $0.05
+on both sides are not compared. The gateway's cost is Cloudflare's estimate
+from its own token counts and prices, not your invoice.
+
 ## Merging
 
 ### `STALE_BASE` / `STALE_WORKSPACE` / `WORKSPACE_UNVERIFIABLE`

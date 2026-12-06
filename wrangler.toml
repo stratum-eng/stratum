@@ -465,6 +465,20 @@ ENTITLEMENTS_ENFORCE = "0"
 # REVIEW_BUDGET_ALERT_PERCENT = "50"
 # Your own namespaces skip the per-project daily budget (still counted monthly):
 # REVIEW_BUDGET_EXEMPT_NAMESPACES = "@your-org"
+# What the budgets charge per model, in dollars per million tokens, as JSON.
+# Entries replace the built-in table one model at a time; "*" prices any model
+# not listed. Update it when Cloudflare changes a price (SI-60).
+# REVIEW_MODEL_PRICES = '{"@cf/meta/llama-4-scout-17b-16e-instruct": {"input": 0.27, "output": 0.85}}'
+# Route those review calls through an AI Gateway in this account, so Cloudflare
+# logs and prices them and a gateway spend policy can cap them too. The gateway
+# must exist first. See docs/runbooks/review-spend-backstop.md.
+# REVIEW_AI_GATEWAY_ID = "stratum-review"
+# With a gateway, a daily job (06:00 UTC) compares yesterday's recorded review
+# spend with the gateway's cost and raises an operational alert past
+# REVIEW_RECONCILE_DRIFT_PERCENT (default 10). It needs the account id and a
+# token with Account Analytics Read, set as a secret:
+# CLOUDFLARE_ACCOUNT_ID = "<account id>"
+#   wrangler secret put REVIEW_RECONCILE_API_TOKEN
 
 # Secrets — set via: wrangler secret put <NAME>
 # POSTHOG_API_KEY =  # telemetry sends route patterns only, never concrete paths
@@ -662,6 +676,10 @@ OPS_ALERT_PROJECT = "@stratum/stratum"
 # Stratum's own project reviews itself many times a day; it is held to the
 # monthly AI review budget but not to the $2 per-project daily one (SI-38).
 REVIEW_BUDGET_EXEMPT_NAMESPACES = "@stratum"
+# Prices the review budgets charge, Workers AI list prices read Dec 6, 2026.
+# Edit here when Cloudflare changes a price or a policy adopts a new model; the
+# daily reconciliation flags drift once the review gateway is set up (SI-60).
+REVIEW_MODEL_PRICES = '{"@cf/meta/llama-4-scout-17b-16e-instruct": {"input": 0.27, "output": 0.85}, "@cf/zai-org/glm-5.3": {"input": 1.4, "output": 4.4}, "@cf/zai-org/glm-5.3-flash": {"input": 0.15, "output": 0.5}, "@cf/moonshotai/kimi-k2.7-code": {"input": 0.95, "output": 4.0}, "@cf/deepseek-ai/deepseek-v4-pro-0813": {"input": 1.32, "output": 3.96}}'
 # The /dev-login session backdoor is local-only. Declare it "false" explicitly
 # here (named envs don't inherit the top-level "true") so the route is provably
 # inert in production — and so wrangler stops warning about the missing override.
