@@ -30,9 +30,10 @@ import {
 import {
   type ChangeCommit,
   freshRepoToken,
-  getDiffBetweenRepos,
+  type getDiffBetweenRepos,
   readAdvertisedRefs,
 } from "../storage/git-ops";
+import { getDiffBetweenReposPreferNative } from "../storage/native-diff";
 import { type Env, type ProjectEntry, projectDefaultBranch } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
@@ -134,7 +135,7 @@ export async function loadChangeDiff(
   deps: ChangeDiffDeps = {
     mintToken: freshRepoToken,
     readRefs: readAdvertisedRefs,
-    computeDiff: getDiffBetweenRepos,
+    computeDiff: (...args) => getDiffBetweenReposPreferNative(env.ARTIFACTS, ...args),
   },
 ): Promise<Result<ChangeDiffView | null, AppError>> {
   const { project, workspaceRemote, waitUntil } = args;
