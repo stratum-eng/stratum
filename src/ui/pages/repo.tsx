@@ -332,7 +332,7 @@ export const RepoPage: FC<RepoProps> = ({
               {/* renderMarkdown() runs marked then sanitize-html — safe to inject */}
               <div
                 class="readme-content"
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(readme) }}
+                dangerouslySetInnerHTML={{ __html: renderMarkdown(readme, { headingOffset: 2 }) }}
               />
             </div>
           )}
@@ -344,20 +344,20 @@ export const RepoPage: FC<RepoProps> = ({
                 <p>No commits yet.</p>
               </div>
             ) : (
-              <table class="table commit-table">
+              <table class="table table-stack commit-table">
                 <thead>
                   <tr>
-                    <th>SHA</th>
-                    <th>Message</th>
-                    <th>Author</th>
-                    <th>Date</th>
+                    <th scope="col">SHA</th>
+                    <th scope="col">Message</th>
+                    <th scope="col">Author</th>
+                    <th scope="col">Date</th>
                   </tr>
                 </thead>
                 <tbody>
                   {log.map((commit) => (
                     <tr key={commit.sha}>
                       <td class="mono commit-sha">{commit.sha.slice(0, 7)}</td>
-                      <td class="commit-message">{commit.message.split("\n")[0]}</td>
+                      <td class="commit-message cell-primary">{commit.message.split("\n")[0]}</td>
                       <td class="commit-author">{commit.author.replace(/<[^>]+>/, "").trim()}</td>
                       <td class="commit-date">
                         {new Date(commit.timestamp * 1000).toLocaleDateString()}
