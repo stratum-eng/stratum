@@ -65,21 +65,35 @@ export async function recordPromotionWaiting(
     // A new revision starts over: new time, not yet notified or reminded. In
     // an UPDATE every expression reads the row as it was, so the CASEs compare
     // against the old sha.
+    // Plain positional parameters, repeated, rather than numbered ones:
+    // older node:sqlite (the engines floor's tests) refuses a reused `?1`.
     const written = await env.DB.prepare(
       `UPDATE changes SET
-         promotion_waiting_since = CASE WHEN promotion_waiting_sha IS ?1
-           THEN COALESCE(promotion_waiting_since, ?2) ELSE ?2 END,
-         promotion_notified_at = CASE WHEN promotion_waiting_sha IS ?1
+         promotion_waiting_since = CASE WHEN promotion_waiting_sha IS ?
+           THEN COALESCE(promotion_waiting_since, ?) ELSE ? END,
+         promotion_notified_at = CASE WHEN promotion_waiting_sha IS ?
            THEN promotion_notified_at ELSE NULL END,
-         promotion_reminded_at = CASE WHEN promotion_waiting_sha IS ?1
+         promotion_reminded_at = CASE WHEN promotion_waiting_sha IS ?
            THEN promotion_reminded_at ELSE NULL END,
-         promotion_waiting_sha = ?1,
-         promotion_waiting_reason = ?3,
-         promotion_waiting_user_id = ?4,
-         promotion_waiting_url = ?5
-       WHERE id = ?6 AND status = 'accepted' AND evaluated_sha = ?1`,
+         promotion_waiting_sha = ?,
+         promotion_waiting_reason = ?,
+         promotion_waiting_user_id = ?,
+         promotion_waiting_url = ?
+       WHERE id = ? AND status = 'accepted' AND evaluated_sha = ?`,
     )
-      .bind(args.sha, now, args.reason, args.userId, args.changeUrl, args.changeId)
+      .bind(
+        args.sha,
+        now,
+        now,
+        args.sha,
+        args.sha,
+        args.sha,
+        args.reason,
+        args.userId,
+        args.changeUrl,
+        args.changeId,
+        args.sha,
+      )
       .run();
     if ((written.meta?.changes ?? 0) === 0) {
       return { recorded: false, notified: false };
