@@ -7845,6 +7845,21 @@ components:
           type: array
           items: { type: string }
         ranAt: { type: string, format: date-time }
+        llmTokens:
+          type: integer
+          description: >
+            Model tokens this run spent. Present only on runs that called a
+            model (the llm evaluator); absent on runs recorded before it existed.
+        llmTokensEstimated:
+          type: boolean
+          description: True when llmTokens is the ~4 chars/token estimate rather than the provider's count.
+        usdMicros:
+          type: integer
+          description: >
+            What the operator paid the model provider for this run, in
+            millionths of a dollar, at the instance's review prices (cached input
+            at its cheaper rate). Present only on platform-paid AI review; a
+            review on the project's own provider key has none.
 
     CheckRun:
       type: object

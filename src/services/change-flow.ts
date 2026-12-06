@@ -1,4 +1,8 @@
-import { BudgetedLlmProvider, reviewBudgetConfig } from "../billing/review-budget";
+import {
+  BudgetedLlmProvider,
+  ReviewCostEvaluator,
+  reviewBudgetConfig,
+} from "../billing/review-budget";
 import {
   CompositeEvaluator,
   DiffEvaluator,
@@ -290,55 +294,58 @@ export async function buildEvaluators(
             },
           ];
         }
-        if (env.AI)
+        if (env.AI) {
+          // Held to the operator's dollar budgets (SI-38): a review past the
+          // platform month or the project's day fails, visibly, instead of
+          // spending. BYOK above is never wrapped — that spend is the
+          // project's own bill.
+          const budgeted = new BudgetedLlmProvider(
+            // The binding gets the policy's deadline as well as the
+            // evaluator, so neither gives up before the other.
+            new WorkersAiProvider(env.AI, {
+              timeoutMs: llmTimeoutMs(cfg),
+              // Through the operator's AI Gateway when one is named, so
+              // Cloudflare's own logs, prices and spend policies see
+              // exactly the calls the budgets count (SI-60).
+              ...(env.REVIEW_AI_GATEWAY_ID?.trim()
+                ? {
+                    gateway: {
+                      id: env.REVIEW_AI_GATEWAY_ID.trim(),
+                      metadata: { stratum_project: project.id },
+                    },
+                  }
+                : {}),
+              // One affinity id per project keeps its reviews on one
+              // model instance, where the shared prefix (system prompt
+              // and policy context) can come from the prompt cache:
+              // faster, and billed at the cached rate on models that
+              // have one (SI-38). Changes nothing the model sees.
+              sessionAffinity: `stratum-review-${project.id}`,
+            }),
+            {
+              env,
+              logger,
+              config: reviewBudgetConfig(env, logger),
+              subject: {
+                projectId: project.id,
+                namespace: project.namespace ?? "",
+                projectName,
+              },
+              ...(waitUntil !== undefined ? { waitUntil } : {}),
+            },
+          );
           return [
             {
               type: "llm",
-              evaluator: new LLMEvaluator(
-                // Held to the operator's dollar budgets (SI-38): a review past
-                // the platform month or the project's day fails, visibly,
-                // instead of spending. BYOK above is never wrapped — that
-                // spend is the project's own bill.
-                new BudgetedLlmProvider(
-                  // The binding gets the policy's deadline as well as the
-                  // evaluator, so neither gives up before the other.
-                  new WorkersAiProvider(env.AI, {
-                    timeoutMs: llmTimeoutMs(cfg),
-                    // Through the operator's AI Gateway when one is named, so
-                    // Cloudflare's own logs, prices and spend policies see
-                    // exactly the calls the budgets count (SI-60).
-                    ...(env.REVIEW_AI_GATEWAY_ID?.trim()
-                      ? {
-                          gateway: {
-                            id: env.REVIEW_AI_GATEWAY_ID.trim(),
-                            metadata: { stratum_project: project.id },
-                          },
-                        }
-                      : {}),
-                    // One affinity id per project keeps its reviews on one
-                    // model instance, where the shared prefix (system prompt
-                    // and policy context) can come from the prompt cache:
-                    // faster, and billed at the cached rate on models that
-                    // have one (SI-38). Changes nothing the model sees.
-                    sessionAffinity: `stratum-review-${project.id}`,
-                  }),
-                  {
-                    env,
-                    logger,
-                    config: reviewBudgetConfig(env, logger),
-                    subject: {
-                      projectId: project.id,
-                      namespace: project.namespace ?? "",
-                      projectName,
-                    },
-                    ...(waitUntil !== undefined ? { waitUntil } : {}),
-                  },
-                ),
-                "platform",
-                enforcement,
+              // Priced per review, so the change page shows what each one cost
+              // (SI-38).
+              evaluator: new ReviewCostEvaluator(
+                new LLMEvaluator(budgeted, "platform", enforcement),
+                budgeted,
               ),
             },
           ];
+        }
         return [
           {
             type: "llm",

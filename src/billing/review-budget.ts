@@ -37,11 +37,12 @@
  */
 import type { LlmProvider, LlmResponse, LlmUsage, Message } from "../evaluation/llm-provider";
 import { LlmProviderResponseError } from "../evaluation/llm-provider";
+import type { EvalPolicy, EvalResult, EvaluationContext, Evaluator } from "../evaluation/types";
 import { type OpsAlertEnv, raiseOpsAlert } from "../services/ops-alerts";
 import type { Env } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
-import { type Result, err } from "../utils/result";
+import { type Result, err, ok } from "../utils/result";
 
 /** Decided Dec 6, 2026 for the launch cohort. Override per environment. */
 export const DEFAULT_MONTHLY_USD = 300;
@@ -157,14 +158,20 @@ export function parsePriceTable(raw: string | undefined, logger?: Logger): Price
       });
       continue;
     }
-    if (rates.cachedInput !== undefined && !isRate(rates.cachedInput)) {
-      logger?.warn("REVIEW_MODEL_PRICES entry skipped: cachedInput must be a number", { model });
-      continue;
+    // An unusable cached rate drops that rate alone. The entry's input and
+    // output rates still stand, so cached input is charged at the full input
+    // price (an over-count) rather than the whole entry falling back to an
+    // older, possibly lower, built-in price.
+    const cachedOk = rates.cachedInput !== undefined && isRate(rates.cachedInput);
+    if (rates.cachedInput !== undefined && !cachedOk) {
+      logger?.warn("REVIEW_MODEL_PRICES cachedInput ignored: must be a non-negative number", {
+        model,
+      });
     }
     const price: ModelPrice = {
       inputPerMTok: rates.input,
       outputPerMTok: rates.output,
-      ...(rates.cachedInput !== undefined ? { cachedInputPerMTok: rates.cachedInput } : {}),
+      ...(cachedOk ? { cachedInputPerMTok: rates.cachedInput as number } : {}),
     };
     if (model === "*") fallback = price;
     else models[model] = price;
@@ -183,7 +190,11 @@ export function usdForUsage(
   table: PriceTable = DEFAULT_PRICE_TABLE,
 ): number {
   const price = priceFor(model, table);
-  const cached = Math.min(usage.cachedInputTokens ?? 0, usage.inputTokens);
+  // A cached count larger than the input is malformed. Counting it as no
+  // cache at all prices the whole input at the full rate: an over-count, the
+  // safe direction for a cap. Clamping it would grant the biggest discount.
+  const reported = usage.cachedInputTokens ?? 0;
+  const cached = reported <= usage.inputTokens ? reported : 0;
   const cachedRate = price.cachedInputPerMTok ?? price.inputPerMTok;
   return (
     ((usage.inputTokens - cached) * price.inputPerMTok +
@@ -582,6 +593,20 @@ export class BudgetedLlmProvider implements LlmProvider {
     },
   ) {}
 
+  /** Dollars charged since the last {@link takeSpentUsd}, at `config.prices`. */
+  private spentUsd = 0;
+
+  /**
+   * What this provider has charged since the last call, and start counting
+   * again. One evaluation calls it once, after its review, to price that
+   * review on its own (SI-38): `ReviewCostEvaluator`.
+   */
+  takeSpentUsd(): number {
+    const spent = this.spentUsd;
+    this.spentUsd = 0;
+    return spent;
+  }
+
   async run(model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>> {
     const { env, logger, config, subject } = this.opts;
     const now = this.opts.now ?? (() => new Date());
@@ -609,15 +634,10 @@ export class BudgetedLlmProvider implements LlmProvider {
       usage = result.error.usage;
     }
     if (usage) {
+      const usd = usdForUsage(model, usage, config.prices);
+      this.spentUsd += usd;
       // Awaited: the next part's check must see this part's spend.
-      const found = await recordReviewSpend(
-        env.DB,
-        logger,
-        config,
-        subject,
-        usdForUsage(model, usage, config.prices),
-        now(),
-      );
+      const found = await recordReviewSpend(env.DB, logger, config, subject, usd, now());
       if (found.length > 0) {
         // Off the review's clock where the runtime allows: filing an issue
         // and sending mail must not eat into the deadline the verdict has.
@@ -627,5 +647,36 @@ export class BudgetedLlmProvider implements LlmProvider {
       }
     }
     return result;
+  }
+}
+
+/**
+ * The AI review evaluator, with what its review cost attached to the result as
+ * `usdMicros` (SI-38), so the change page can show dollars per review next to
+ * the verdict. The figure is the budgeted provider's own: the same prices, and
+ * the same cached-input discount, that the budgets were charged.
+ *
+ * Reads the provider's running total once per evaluation. One evaluator owns
+ * its provider (both are built per evaluation in `buildEvaluators`), so the
+ * total covers exactly this review, every part of a large diff included.
+ */
+export class ReviewCostEvaluator implements Evaluator {
+  constructor(
+    /** The evaluator that reviews: the platform `LLMEvaluator`. */
+    readonly inner: Evaluator,
+    private readonly provider: Pick<BudgetedLlmProvider, "takeSpentUsd">,
+  ) {}
+
+  async evaluate(
+    diff: string,
+    policy: EvalPolicy,
+    logger: Logger,
+    context?: EvaluationContext,
+  ): Promise<Result<EvalResult, AppError>> {
+    this.provider.takeSpentUsd();
+    const result = await this.inner.evaluate(diff, policy, logger, context);
+    const usd = this.provider.takeSpentUsd();
+    if (!result.success) return result;
+    return ok({ ...result.data, usdMicros: Math.round(usd * MICROS_PER_USD) });
   }
 }

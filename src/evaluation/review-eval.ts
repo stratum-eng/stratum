@@ -14,6 +14,7 @@
  * Everything here is pure apart from the provider and judge calls it is handed,
  * so the runner (`tests/review-eval/run.ts`) is a thin CLI over it.
  */
+import { DEFAULT_MODEL_PRICES } from "../billing/review-budget";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
@@ -298,13 +299,17 @@ export interface Price {
 }
 
 /**
- * List prices for models the suite has been run against, USD per million
- * tokens. Workers AI: https://developers.cloudflare.com/workers-ai/platform/pricing/.
- * A model missing here is reported with no dollar figure rather than a guess.
+ * List prices, USD per million tokens: the same built-in table the review
+ * budgets charge (src/billing/review-budget.ts, Workers AI list prices), so
+ * the suite's dollars per review and the change page's agree (SI-38). A model
+ * missing there is reported with no dollar figure rather than a guess.
  */
-export const MODEL_PRICES: Record<string, Price> = {
-  "@cf/meta/llama-4-scout-17b-16e-instruct": { input: 0.27, output: 0.85 },
-};
+export const MODEL_PRICES: Record<string, Price> = Object.fromEntries(
+  Object.entries(DEFAULT_MODEL_PRICES).map(([model, price]) => [
+    model,
+    { input: price.inputPerMTok, output: price.outputPerMTok },
+  ]),
+);
 
 export function dollars(meter: Pick<Meter, "inputTokens" | "outputTokens">, price: Price): number {
   return (meter.inputTokens * price.input + meter.outputTokens * price.output) / 1_000_000;
@@ -405,21 +410,26 @@ export interface RunSummary {
   outputTokensPerCase: number;
   /** Absent when the model has no known price. */
   dollarsPerReview?: number;
+  /** The median review's dollars, the figure SI-38's target is set in. */
+  dollarsPerReviewMedian?: number;
   latencyMsMedian: number;
+}
+
+/** The middle value, or the mean of the two middle ones; 0 for none. */
+function medianOf(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length === 0) return 0;
+  return sorted.length % 2 === 1
+    ? (sorted[mid] ?? 0)
+    : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
 }
 
 export function summarize(scores: readonly CaseScore[], price?: Price): RunSummary {
   const n = scores.length || 1;
   const sum = (pick: (s: CaseScore) => number) => scores.reduce((t, s) => t + pick(s), 0);
   const expected = sum((s) => s.expected);
-  const latencies = scores.map((s) => s.latencyMs).sort((a, b) => a - b);
-  const mid = Math.floor(latencies.length / 2);
-  const median =
-    latencies.length === 0
-      ? 0
-      : latencies.length % 2 === 1
-        ? (latencies[mid] ?? 0)
-        : ((latencies[mid - 1] ?? 0) + (latencies[mid] ?? 0)) / 2;
+  const median = medianOf(scores.map((s) => s.latencyMs));
   const inputTokens = sum((s) => s.inputTokens);
   const outputTokens = sum((s) => s.outputTokens);
   return {
@@ -432,7 +442,12 @@ export function summarize(scores: readonly CaseScore[], price?: Price): RunSumma
     errors: scores.filter((s) => s.error !== undefined).length,
     inputTokensPerCase: inputTokens / n,
     outputTokensPerCase: outputTokens / n,
-    ...(price ? { dollarsPerReview: dollars({ inputTokens, outputTokens }, price) / n } : {}),
+    ...(price
+      ? {
+          dollarsPerReview: dollars({ inputTokens, outputTokens }, price) / n,
+          dollarsPerReviewMedian: medianOf(scores.map((s) => dollars(s, price))),
+        }
+      : {}),
     latencyMsMedian: median,
   };
 }

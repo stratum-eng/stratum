@@ -33,6 +33,7 @@ import {
   MODEL_PRICES,
   MeteredProvider,
   type ReviewCase,
+  dollars,
   llmJudge,
   locationJudge,
   reviewCase,
@@ -209,6 +210,7 @@ async function main(): Promise<void> {
   };
   const cases = loadCases(args.cases);
   const scores: CaseScore[] = [];
+  const price = MODEL_PRICES[model];
 
   for (let round = 0; round < args.repeat; round++) {
     for (const testCase of cases) {
@@ -226,12 +228,12 @@ async function main(): Promise<void> {
       console.log(
         `${testCase.name.padEnd(22)} ${verdict.padEnd(5)} found ${score.found}/${score.expected}` +
           ` (anywhere ${score.foundAnywhere}) reported ${score.reported} fp ${score.falsePositives}` +
-          ` ${score.inputTokens}+${score.outputTokens} tok ${latencyMs} ms`,
+          ` ${score.inputTokens}+${score.outputTokens} tok` +
+          `${price ? ` $${dollars(score, price).toFixed(5)}` : ""} ${latencyMs} ms`,
       );
     }
   }
 
-  const price = MODEL_PRICES[model];
   const summary = summarize(scores, price);
   console.log("");
   console.log(`model            ${args.provider} ${model}`);
@@ -250,7 +252,7 @@ async function main(): Promise<void> {
     `tokens           ${summary.inputTokensPerCase.toFixed(0)} in + ${summary.outputTokensPerCase.toFixed(0)} out per review`,
   );
   console.log(
-    `dollars          ${summary.dollarsPerReview === undefined ? "unknown (no price for this model)" : `$${summary.dollarsPerReview.toFixed(5)} per review`}`,
+    `dollars          ${summary.dollarsPerReview === undefined ? "unknown (no price for this model)" : `$${summary.dollarsPerReview.toFixed(5)} per review (median $${(summary.dollarsPerReviewMedian ?? 0).toFixed(5)})`}`,
   );
   console.log(`latency          ${summary.latencyMsMedian.toFixed(0)} ms median`);
 

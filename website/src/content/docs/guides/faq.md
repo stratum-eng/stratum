@@ -156,8 +156,11 @@ resource usage per change — LLM tokens, sandbox execution milliseconds, and gi
 operations — and shows it alongside the evaluation evidence, so you can see what
 each (agent) change cost you. LLM tokens are the counts the provider reported,
 falling back to a `~4 chars/token` estimate (marked as estimated) only when a response
-omits them. Those per-change records roll up into a monthly per-account total
-you can read at `/settings/usage`.
+omits them. Each AI review on the instance's own model also shows its tokens and
+what it cost in dollars, under its verdict on the change page and as `usdMicros`
+on the evaluation run in the API; a review on the project's own provider key shows
+tokens only, since its dollars are on your provider's bill. Those per-change
+records roll up into a monthly per-account total you can read at `/settings/usage`.
 
 Nothing in a self-hosted instance ever refuses you on the strength of those
 numbers. Allowances, and the enforcement that consults them, are switched on by
