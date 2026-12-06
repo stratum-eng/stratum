@@ -137,6 +137,11 @@ anchored at its file and new-side lines, `shouldPass: false` when anything is `m
 | 2026-12-06 | candidate, main b7cd45e | DeepSeek V4.1 Flash low / gpt-oss-120b | 13 (29 findings) | 13.8% (17.2%) | 0.08 | 9 of 13* | 8,810 + 14,302 | $0.01981 | 108 s |
 | 2026-12-06 | candidate, main b7cd45e | Qwen 3.8 27B default (xhigh) / gpt-oss-120b | 13 (29 findings) | 0% (0%) | 0.00 | 11 of 13* | 287 + 230 | $0.00087 | 120 s |
 | 2026-12-06 | candidate, PR #562 | gpt-oss-120b high / gpt-oss-120b | 13 (29 findings) | 0% (0%) | 0.00 | 10 of 13* | 556 + 2,107 | $0.00178 | 120 s |
+| 2026-12-06 | candidate, PR #562 branch | Qwen 3.8 27B low / gpt-oss-120b | 13 (29 findings) | 6.9% (10.3%) | 0.38 | 9 of 13* | 2,112 + 1,465 | $0.00564 | 120 s |
+| 2026-12-06 | gate, PR #578 | Scout / Scout | 24 (65 findings) | 0% (0%) | 0.00 | 15 of 24 | 6,141 + 40 | $0.00169 | 3.4 s |
+| 2026-12-06 | candidate, 4 at a time, main f5824c8 | GLM-5.3 high / gpt-oss-120b | 24 (65 findings) | 6.2% (13.8%) | 1.54 | 18 of 24 | 7,448 + 6,221 | $0.03780 | 68 s |
+| 2026-12-06 | candidate, 4 at a time, main 4a72ced | DeepSeek V4.1 Flash low / gpt-oss-120b | 24 (65 findings) | 10.8% (13.8%) | 0.50 | 9 of 24 | 10,916 + 14,106 | $0.02020 | 106 s |
+| 2026-12-06 | candidate, 4 at a time, main 4a72ced | Qwen 3.8 27B low / gpt-oss-120b | 24 (65 findings) | 3.1% (3.1%) | 0.38 | 13 of 24 | 2,009 + 972 | $0.00402 | 120 s |
 
 **2026-12-05, production, observed.** Before the suite existed: what the production `llm` gate said
 when it evaluated #495 (4a734ef), #496 (4692e9f), #497 (286cba5) and #500 (b3773f1), read from the
@@ -169,6 +174,16 @@ answered most cases inside two minutes. DeepSeek V4.1 Flash spent its whole 16,0
 thinking on 10 or 11 of 13 cases at either effort and returned nothing for them. Qwen 3.8 27B at its
 default effort and gpt-oss-120b at high timed out on nearly every case. Qwen rejects
 `reasoning_effort: high` (it takes `low`, `medium` and its default `xhigh`).
+
+**2026-12-06, the 24-case set.** After PR #573 added 11 cases and PR #576 set every case's `shouldPass`
+by the rule, so these verdict counts are comparable with each other and not with the rows above them.
+Scout, the gate's model, passes every case and reports nothing: its 15 right verdicts are the 15
+cases that should pass. No candidate comes near the launch bar. On the #495 to #502 cases, the source
+of the bar's 12 findings, GLM-5.3 placed 2 and DeepSeek V4.1 Flash 1. DeepSeek found the most overall
+(7 of 65) but hit its 16,000-token cap on 17 of 24 cases, so its fail verdicts are mostly
+failures-closed; GLM-5.3 answered 20 of 24 but with 1.5 false positives a case; Qwen 3.8 27B timed
+out on 14. These runs call the model directly, not through the hosted gate's
+spend-cap wrapper, which until PR #525 drops the gate's call settings on app.usestratum.dev.
 
 ## Next
 
