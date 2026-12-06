@@ -90,6 +90,38 @@ export function classifyDiffLines(diff: string): DiffLine[] {
   return out;
 }
 
+const HUNK_NEW_START = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+/**
+ * The diff with each added and unchanged line led by its line number in the
+ * new file and a tab, and each removed line by a tab alone, so a reviewer
+ * model can cite a finding's line by reading it rather than by counting from
+ * the hunk header (SI-33: candidates found problems but put them on the wrong
+ * line). Headers and every other line are left as they are; a line inside a
+ * hunk whose header has no readable start is left unnumbered rather than
+ * guessed.
+ */
+export function numberDiffLines(diff: string): string {
+  let next: number | null = null;
+  return classifyDiffLines(diff)
+    .map(({ kind, text }) => {
+      if (kind === "hunk") {
+        const match = HUNK_NEW_START.exec(text);
+        next = match ? Number(match[1]) : null;
+        return text;
+      }
+      if (kind === "file") next = null;
+      if ((kind === "added" || kind === "context") && next !== null) {
+        const numbered = `${next}\t${text}`;
+        next += 1;
+        return numbered;
+      }
+      if (kind === "removed" && next !== null) return `\t${text}`;
+      return text;
+    })
+    .join("\n");
+}
+
 /**
  * C escapes git writes inside a quoted path, by the character they stand for.
  * Any other control character is written as a three-digit octal escape.
