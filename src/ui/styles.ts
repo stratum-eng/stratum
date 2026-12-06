@@ -1002,6 +1002,17 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 }
 .comment-form button { align-self: flex-start; }
 
+/* Change page on a phone (SI-24): every row wraps rather than widening the page. */
+.change-meta { overflow-wrap: anywhere; }
+.comment-meta, .review-actions { flex-wrap: wrap; }
+.review-item { flex-direction: column; align-items: stretch; gap: 0; }
+.review-actions .review-comment-form { flex-basis: 100%; min-width: 0; }
+.actor-name { overflow-wrap: anywhere; }
+.markdown-body { overflow-wrap: anywhere; min-width: 0; }
+.markdown-body > :first-child { margin-top: 0; }
+.markdown-body > :last-child { margin-bottom: 0; }
+.markdown-body table { display: block; overflow-x: auto; }
+
 /* Line comment threads (beneath the diff) */
 .line-threads { display: flex; flex-direction: column; gap: 1rem; }
 .line-thread { border: 1px solid #222; border-radius: 6px; padding: 0.6rem 0.75rem; }
