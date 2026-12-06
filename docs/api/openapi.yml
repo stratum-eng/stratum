@@ -7923,6 +7923,13 @@ components:
             millionths of a dollar, at the instance's review prices (cached input
             at its cheaper rate). Present only on platform-paid AI review; a
             review on the project's own provider key has none.
+        llmModel:
+          type: string
+          description: >
+            The model platform-paid AI review called for this run, such as
+            `@cf/zai-org/glm-5.3`, or several separated by ", " when the review
+            used more than one. Absent where usdMicros is, and on a review that
+            needed no model call.
         review:
           type: object
           description: >

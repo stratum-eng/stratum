@@ -16,6 +16,7 @@
  * closed, so the next failure opens a new one instead of hiding behind a stale
  * one.
  */
+import { addIssueComment, listIssueComments } from "../storage/issue-comments";
 import { SYSTEM_AUTHOR_ID, createIssue, listIssues, updateIssue } from "../storage/issues";
 import { getProjectByPath } from "../storage/state";
 import type { Env, ProjectEntry } from "../types";
@@ -225,4 +226,88 @@ export async function resolveOpsAlert(
     text: `The check passed again. Issue #${existing.number} in ${env.OPS_ALERT_PROJECT} was closed.`,
   });
   return { status: "closed", number: existing.number };
+}
+
+export type OpsReportOutcome =
+  /** No project is configured, or it could not be resolved; the report was logged only. */
+  | { status: "logged-only"; why: string }
+  | { status: "posted"; number: number }
+  /** This report's heading is already on the issue: a cron that fired twice. */
+  | { status: "already-posted"; number: number }
+  | { status: "failed"; why: string };
+
+/**
+ * Post a periodic report: a comment on one standing issue per report `title`
+ * in `OPS_ALERT_PROJECT`, opened the first time with `description` as its body,
+ * so the reports read as one timeline rather than an issue each. The comment
+ * starts with `heading`, and a heading already on the issue is not posted again.
+ * Mailed to `OPS_ALERT_EMAIL` when posted, or when no issue could hold it. Not
+ * an alert: logged at info level, and it never closes anything.
+ */
+export async function postOpsReport(
+  env: OpsAlertEnv,
+  logger: Logger,
+  report: { title: string; description: string; heading: string; body: string },
+): Promise<OpsReportOutcome> {
+  const text = `${report.heading}\n\n${report.body}`;
+  logger.info("Operational report", { title: report.title, heading: report.heading });
+
+  const outcome = await fileReportComment(env, logger, report, text);
+  if (outcome.status !== "already-posted") {
+    await sendAlertEmail(env, logger, {
+      subject: `[Stratum] ${report.heading.replace(/^#+\s*|\*\*/g, "")}`,
+      text:
+        outcome.status === "posted"
+          ? `${text}\n\nPosted on issue #${outcome.number} in ${env.OPS_ALERT_PROJECT}.`
+          : text,
+    });
+  }
+  return outcome;
+}
+
+async function fileReportComment(
+  env: OpsAlertEnv,
+  logger: Logger,
+  report: { title: string; description: string; heading: string },
+  text: string,
+): Promise<OpsReportOutcome> {
+  const resolved = await resolveAlertProject(env, logger);
+  if ("why" in resolved) return { status: "logged-only", why: resolved.why };
+  const { project } = resolved;
+
+  const open = await listIssues(env.DB, logger, project.name, "open", {
+    ...(project.id ? { projectId: project.id } : {}),
+    limit: OPEN_ISSUE_SCAN_LIMIT,
+  });
+  if (!open.success) return { status: "failed", why: open.error.message };
+  let issue = open.data.find(
+    (candidate) => candidate.title === report.title && candidate.authorId === SYSTEM_AUTHOR_ID,
+  );
+  if (!issue) {
+    const created = await createIssue(env.DB, logger, {
+      project: project.name,
+      ...(project.id ? { projectId: project.id } : {}),
+      title: report.title,
+      body: report.description,
+      authorType: "agent",
+      authorId: SYSTEM_AUTHOR_ID,
+    });
+    if (!created.success) return { status: "failed", why: created.error.message };
+    issue = created.data;
+  } else {
+    const comments = await listIssueComments(env.DB, logger, issue.id);
+    if (!comments.success) return { status: "failed", why: comments.error.message };
+    if (comments.data.some((comment) => comment.body.startsWith(report.heading))) {
+      return { status: "already-posted", number: issue.number };
+    }
+  }
+
+  const posted = await addIssueComment(env.DB, logger, {
+    issueId: issue.id,
+    authorType: "agent",
+    authorId: SYSTEM_AUTHOR_ID,
+    body: text,
+  });
+  if (!posted.success) return { status: "failed", why: posted.error.message };
+  return { status: "posted", number: issue.number };
 }

@@ -40,6 +40,12 @@ export interface EvalResult {
    */
   usdMicros?: number;
   /**
+   * The model, or models, that platform-paid AI review called for this result
+   * (comma-separated when the review used more than one). Set alongside
+   * `usdMicros`, so the weekly cost report can compare models (SI-38).
+   */
+  llmModel?: string;
+  /**
    * What an AI review read (SI-36). Set by the `llm` evaluator only when its
    * verdict covers everything it was given: a review that failed closed, timed
    * out or ran out of budget leaves it unset, so the change is not marked as

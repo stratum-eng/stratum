@@ -107,6 +107,21 @@ the review as an LLM error, which fails the gate closed.
 threshold above the account's normal monthly usage plus $300. It notifies only
 and covers every product on the account, so it is a last warning, not a cap.
 
+## Weekly cost per review
+
+Every Monday the 06:00 UTC housekeeping run posts what platform-paid AI review
+cost over the week just ended (Monday to Sunday, UTC) as a comment on the
+"Weekly AI review cost" issue in `OPS_ALERT_PROJECT` (`@stratum/stratum` in
+production), and mails it to `OPS_ALERT_EMAIL` where that is set. It gives the
+median per review against SI-38's $0.06 target, the mean, the 90th percentile
+and the total, with a row per model, so a model change can be judged on cost
+as well as on the eval suite's recall. Reviews that needed no model call (only
+lockfiles or other generated or ignored files changed) are counted on their own
+line, outside the median. Review on a project's own key has no dollar figure
+and is not counted. Leave the issue open: closing it makes the next report open
+a new one. The figures come from `eval_runs.usd_micros` and `llm_model`; runs
+from before migration 094 show their model as "Not recorded".
+
 ## Keeping prices current
 
 `REVIEW_MODEL_PRICES` in `[env.production.vars]` holds the per-model prices the

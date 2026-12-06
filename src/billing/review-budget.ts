@@ -599,18 +599,27 @@ export class BudgetedLlmProvider implements LlmProvider {
     },
   ) {}
 
-  /** Dollars charged since the last {@link takeSpentUsd}, at `config.prices`. */
+  /** Dollars charged since the last {@link takeSpend}, at `config.prices`. */
   private spentUsd = 0;
 
+  /** Models that were charged for since the last {@link takeSpend}. */
+  private spentModels = new Set<string>();
+
   /**
-   * What this provider has charged since the last call, and start counting
-   * again. One evaluation calls it once, after its review, to price that
-   * review on its own (SI-38): `ReviewCostEvaluator`.
+   * What this provider has charged since the last call, and on which models,
+   * and start counting again. One evaluation calls it once, after its review,
+   * to price that review on its own (SI-38): `ReviewCostEvaluator`.
    */
-  takeSpentUsd(): number {
-    const spent = this.spentUsd;
+  takeSpend(): { usd: number; models: string[] } {
+    const spent = { usd: this.spentUsd, models: [...this.spentModels].sort() };
     this.spentUsd = 0;
+    this.spentModels.clear();
     return spent;
+  }
+
+  /** {@link takeSpend}'s dollars alone. */
+  takeSpentUsd(): number {
+    return this.takeSpend().usd;
   }
 
   /**
@@ -684,6 +693,7 @@ export class BudgetedLlmProvider implements LlmProvider {
     if (usage) {
       const usd = usdForUsage(model, usage, config.prices);
       this.spentUsd += usd;
+      this.spentModels.add(model);
       // Awaited: the next part's check must see this part's spend.
       const found = await recordReviewSpend(env.DB, logger, config, subject, usd, now());
       if (found.length > 0) {
@@ -712,7 +722,7 @@ export class ReviewCostEvaluator implements Evaluator {
   constructor(
     /** The evaluator that reviews: the platform `LLMEvaluator`. */
     readonly inner: Evaluator,
-    private readonly provider: Pick<BudgetedLlmProvider, "takeSpentUsd">,
+    private readonly provider: Pick<BudgetedLlmProvider, "takeSpend">,
   ) {}
 
   async evaluate(
@@ -721,10 +731,14 @@ export class ReviewCostEvaluator implements Evaluator {
     logger: Logger,
     context?: EvaluationContext,
   ): Promise<Result<EvalResult, AppError>> {
-    this.provider.takeSpentUsd();
+    this.provider.takeSpend();
     const result = await this.inner.evaluate(diff, policy, logger, context);
-    const usd = this.provider.takeSpentUsd();
+    const { usd, models } = this.provider.takeSpend();
     if (!result.success) return result;
-    return ok({ ...result.data, usdMicros: Math.round(usd * MICROS_PER_USD) });
+    return ok({
+      ...result.data,
+      usdMicros: Math.round(usd * MICROS_PER_USD),
+      ...(models.length > 0 ? { llmModel: models.join(", ") } : {}),
+    });
   }
 }
