@@ -9,7 +9,7 @@
  *   npm run eval:review -- [--provider workers-ai|anthropic|openai] [--model M[#EFFORT]]
  *     [--judge-model M | --judge location] [--case NAME]... [--repeat N]
  *     [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
- *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain] [--out FILE]
+ *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain] [--verify] [--out FILE]
  *
  * With the gate's own model and no other flag, the gate's defaults apply, so a
  * baseline measures the gate as projects run it. Any other model is a candidate
@@ -17,7 +17,8 @@
  * otherwise: the longest timeout a policy allows, the widest diff window, and
  * 16,000 output tokens, since a reasoning model spends its thinking from them.
  * `--model ID#EFFORT` is the same as `--model ID --reasoning-effort EFFORT`, so
- * the workflow's one model input can carry both. Candidates review four cases at
+ * the workflow's one model input can carry both; `#verify` there, or
+ * `--verify`, adds the second pass that keeps only findings the diff shows. Candidates review four cases at
  * a time (`--concurrency`), so 24 cases at up to two minutes each finish inside
  * the workflow's 30-minute limit; the baseline reviews one at a time. A
  * candidate's log also lists each case's findings, expected against reported
@@ -58,6 +59,7 @@ import {
   summarize,
   validateCase,
 } from "../../src/evaluation/review-eval";
+import { verifyFindings } from "../../src/evaluation/review-verify";
 import {
   type EvalPolicy,
   LLM_REASONING_EFFORTS,
@@ -85,6 +87,8 @@ type Args = {
   reasoningEffort?: LlmReasoningEffort;
   concurrency?: number;
   explain?: boolean;
+  /** A second pass that keeps only the findings the diff shows (review-verify.ts). */
+  verify?: boolean;
   out?: string;
 };
 
@@ -105,9 +109,14 @@ function parseArgs(argv: string[]): Args {
       }
       args.provider = p;
     } else if (flag === "--model") {
-      const [model, effort] = value().split("#", 2);
+      // `ID#EFFORT`, `ID#verify` or `ID#EFFORT#verify`: the workflow's one
+      // model input carries the run's options.
+      const [model, ...options] = value().split("#");
       args.model = model;
-      if (effort !== undefined) args.reasoningEffort = reasoningEffort(effort);
+      for (const option of options) {
+        if (option === "verify") args.verify = true;
+        else args.reasoningEffort = reasoningEffort(option);
+      }
     } else if (flag === "--reasoning-effort") args.reasoningEffort = reasoningEffort(value());
     else if (flag === "--max-output-tokens") args.maxOutputTokens = Number(value());
     else if (flag === "--judge-model") args.judgeModel = value();
@@ -122,6 +131,7 @@ function parseArgs(argv: string[]): Args {
     else if (flag === "--concurrency") args.concurrency = Number(value());
     else if (flag === "--explain") args.explain = true;
     else if (flag === "--no-explain") args.explain = false;
+    else if (flag === "--verify") args.verify = true;
     else if (flag === "--out") args.out = value();
     else throw new Error(`unknown flag ${flag}`);
   }
@@ -312,7 +322,21 @@ async function main(): Promise<void> {
       const metered = new MeteredProvider(provider);
       const evaluator = new LLMEvaluator(metered);
       const started = Date.now();
-      const result = await reviewCase(evaluator, testCase, policy, quiet);
+      const reviewed = await reviewCase(evaluator, testCase, policy, quiet);
+      const result =
+        args.verify && reviewed.success
+          ? await verifyFindings(
+              metered,
+              model,
+              testCase.diff,
+              reviewed.data,
+              { title: testCase.title, description: testCase.description },
+              {
+                ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+                ...(args.reasoningEffort ? { reasoningEffort: args.reasoningEffort } : {}),
+              },
+            )
+          : reviewed;
       const latencyMs = Date.now() - started;
       const usage = {
         inputTokens: metered.meter.inputTokens,
@@ -342,7 +366,7 @@ async function main(): Promise<void> {
   const summary = summarize(scores, price);
   console.log("");
   console.log(
-    `model            ${args.provider} ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}`,
+    `model            ${args.provider} ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}${args.verify ? ", findings verified" : ""}`,
   );
   console.log(
     `budget           ${timeoutMs ?? "gate default"} ms, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens, ${concurrency} at a time`,
