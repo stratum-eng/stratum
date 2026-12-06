@@ -236,10 +236,12 @@ body {
 a { color: var(--accent-text); text-decoration: none; }
 a:hover { color: var(--accent-text-hover); text-decoration: underline; }
 ${NAV_CSS}
+/* The content column. The footer (.site-footer) uses the same width and
+   gutter, so the page, its rule and the footer text share one left edge. */
 .main {
-  max-width: 1100px;
+  max-width: var(--content-max);
   margin: 0 auto;
-  padding: 2rem 1.5rem;
+  padding: var(--space-8) var(--space-6);
 }
 
 .page-header {
@@ -413,6 +415,16 @@ ${NAV_CSS}
 .empty-state-hint { margin-top: 0.4rem; font-size: 0.85rem; color: var(--text-muted); }
 /* The one next action an empty state offers sits clear of the sentence above it. */
 .empty-state > .btn { margin-top: var(--space-4); }
+
+/* The signed-out home: what Stratum is, in a line, and the ways in. */
+.welcome { max-width: var(--prose-max); padding: var(--space-6) 0; }
+.welcome-title {
+  font-size: var(--text-xl); font-weight: var(--weight-bold); line-height: var(--leading-tight);
+  margin-bottom: var(--space-4);
+}
+.welcome-lead { color: var(--text-body); }
+.welcome-lead + .welcome-lead { margin-top: var(--space-3); }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-6); }
 
 .file-list { list-style: none; }
 .file-item { padding: 0.3rem 0; border-bottom: 1px solid #161616; font-size: 0.85rem; color: var(--text-body); }
@@ -1372,14 +1384,18 @@ ul.settings-help { padding-left: 1.25rem; }
   .file-viewer-source > summary { min-height: var(--control-h-touch); padding: 0 var(--space-4); }
 }
 
-.error-page { max-width: 480px; margin: 4rem auto; text-align: center; }
+.error-page { max-width: 30rem; margin: var(--space-16) auto; text-align: center; }
+/* The code is ornament (aria-hidden; the h1 says it in words), so --text-faint is allowed. */
 .error-page-code {
-  font-size: 3.5rem; font-weight: 700; color: var(--text-faint);
-  letter-spacing: 0.1em; line-height: 1;
+  font-size: var(--text-display); font-weight: var(--weight-bold); color: var(--text-faint);
+  line-height: 1; font-variant-numeric: tabular-nums;
 }
-.error-page-title { font-size: 1.4rem; font-weight: 700; margin: 0.75rem 0 0.5rem; }
-.error-page-hint { color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1.5rem; overflow-wrap: anywhere; }
-.error-page-actions { display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; }
+.error-page-title {
+  font-size: var(--text-xl); font-weight: var(--weight-bold); line-height: var(--leading-tight);
+  margin: var(--space-3) 0 var(--space-2);
+}
+.error-page-hint { color: var(--text-muted); margin-bottom: var(--space-6); overflow-wrap: anywhere; }
+.error-page-actions { display: flex; gap: var(--space-3); justify-content: center; flex-wrap: wrap; }
 
 /* Commit table */
 .commit-table { table-layout: fixed; width: 100%; }
@@ -1392,11 +1408,15 @@ ul.settings-help { padding-left: 1.25rem; }
 /* Site footer — carries the AGPL §13 source offer, so it is a legal notice
    rather than an ornament: --text-muted (7.3:1), never --text-faint. The
    separators are the only decorative part. */
+/* The footer box is .main's content box (its width less the gutter on each
+   side), not its padded box: the rule then spans the content and the text
+   starts on the content's left edge at every width. */
 .site-footer {
-  max-width: 1100px; margin: 0 auto; padding: 1.5rem 1.5rem 2.5rem;
+  width: min(calc(100% - 2 * var(--space-6)), calc(var(--content-max) - 2 * var(--space-6)));
+  margin: 0 auto; padding: var(--space-6) 0 var(--space-8);
   border-top: 1px solid var(--border);
-  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
-  font-size: 0.82rem; color: var(--text-muted);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  font-size: var(--text-sm); color: var(--text-muted);
 }
 .site-footer a { color: var(--text-muted); }
 .site-footer a:hover { color: var(--accent-text); }
@@ -1666,11 +1686,35 @@ time { white-space: nowrap; }
   margin-top: var(--space-1); padding-left: calc(1.15rem + var(--space-2));
   color: var(--text-muted); font-size: var(--text-sm);
 }
-/* A flex column would shrink the footer to its text; it spans like the app's. */
-.auth-shell .site-footer { width: 100%; }
+/* The sign-in page: a notice for an editor that is connecting, field help,
+   the remember-me box, the "or" rule between the email form and the
+   providers, and the link to sign up. */
+.auth-shell-notice {
+  margin-top: var(--space-4); padding: var(--space-3) var(--space-4);
+  background: var(--accent-surface); border: 1px solid var(--accent-border); border-radius: var(--radius-sm);
+  color: var(--text-body);
+}
+.auth-shell-alert a { color: var(--danger-text-soft); text-decoration: underline; }
+.auth-shell-help { color: var(--text-muted); font-size: var(--text-sm); }
+.auth-shell-check { display: flex; align-items: center; gap: var(--space-2); }
+.auth-shell-check label { color: var(--text-body); font-size: var(--text-sm); cursor: pointer; }
+.auth-shell-divider {
+  display: flex; align-items: center; gap: var(--space-4);
+  margin: var(--space-6) 0; color: var(--text-muted); font-size: var(--text-sm);
+}
+.auth-shell-divider::before,
+.auth-shell-divider::after { content: ""; flex: 1; border-top: 1px solid var(--border-strong); }
+.auth-shell-providers { display: flex; flex-direction: column; gap: var(--space-2); }
+.auth-shell-icon { width: var(--space-4); height: var(--space-4); flex-shrink: 0; }
+.auth-shell-alt {
+  margin-top: var(--space-6); padding-top: var(--space-6); border-top: 1px solid var(--border);
+  color: var(--text-body); text-align: center;
+}
 @media (max-width: 640px) {
   .auth-shell-main { align-items: flex-start; padding: var(--space-6) var(--space-4); }
   .auth-shell-card { padding: var(--space-5); }
+  /* Re-assert the 44px phone target: .auth-shell-submit comes after the .btn rule. */
+  .auth-shell-submit { min-height: var(--control-h-touch); }
 }
 
 /* A one-line outcome above a page's content: not a card, which holds more. */
