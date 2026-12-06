@@ -114,6 +114,79 @@ describe("parseReceivePackRequest", () => {
     if (result.success) expect(result.data.commands[0]?.newOid).toBe(ZERO_OID);
   });
 
+  // SI-31: the command section `git push` (git 2.43) sent from a `git clone
+  // --depth 1` checkout, captured byte for byte. The client announces its
+  // shallow boundary before the command list (gitprotocol-pack:
+  // `update-request = *shallow ( command-list | push-cert )`); the parser used
+  // to read that line as a command and refuse the push with HTTP 400.
+  it("accepts the shallow line a push from a --depth 1 clone sends first (SI-31)", () => {
+    const boundary = "bdc9a6e642c78492f445ced0265b6d04b94dd64d";
+    const tip = "75e8e10c15d35d8179d5f115ce1a488bcb404926";
+    const shallowLine = `0035shallow ${boundary}\n`;
+    const commandLine = `00af${boundary} ${tip} refs/heads/main\0 report-status-v2 side-band-64k quiet object-format=sha1 agent=git/2.43.0`;
+    const captured = `${shallowLine}${commandLine}0000`;
+    const body = concat(encoder.encode(captured), encoder.encode("PACK\x00\x00\x00\x02"));
+    const result = parseReceivePackRequest(body);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.shallow).toEqual([boundary]);
+      expect(result.data.commands).toEqual([
+        { oldOid: boundary, newOid: tip, ref: "refs/heads/main" },
+      ]);
+      expect(result.data.capabilities).toContain("side-band-64k");
+      expect(result.data.capabilities).toContain("report-status-v2");
+    }
+  });
+
+  it("accepts several shallow lines before the commands", () => {
+    const body = concat(
+      pktLine(`shallow ${OID_A}\n`),
+      pktLine(`shallow ${OID_B}\n`),
+      pktLine(`${OID_A} ${OID_B} refs/heads/main\0report-status`),
+      FLUSH_PKT,
+    );
+    const result = parseReceivePackRequest(body);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.shallow).toEqual([OID_A, OID_B]);
+      expect(result.data.commands).toHaveLength(1);
+      expect(result.data.capabilities).toEqual(["report-status"]);
+    }
+  });
+
+  it("reports no shallow lines for a push from a full clone", () => {
+    const body = concat(pktLine(`${OID_A} ${OID_B} refs/heads/main\0report-status`), FLUSH_PKT);
+    const result = parseReceivePackRequest(body);
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.shallow).toEqual([]);
+  });
+
+  it("rejects a shallow line after a command", () => {
+    const body = concat(
+      pktLine(`${OID_A} ${OID_B} refs/heads/main\0report-status`),
+      pktLine(`shallow ${OID_A}\n`),
+      FLUSH_PKT,
+    );
+    const result = parseReceivePackRequest(body);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.message).toContain("shallow");
+  });
+
+  it("rejects a shallow line with a malformed oid", () => {
+    const body = concat(
+      pktLine("shallow not-an-oid\n"),
+      pktLine(`${OID_A} ${OID_B} refs/heads/main\0report-status`),
+      FLUSH_PKT,
+    );
+    expect(parseReceivePackRequest(body).success).toBe(false);
+  });
+
+  it("rejects a body of shallow lines with no command", () => {
+    const result = parseReceivePackRequest(concat(pktLine(`shallow ${OID_A}\n`), FLUSH_PKT));
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.message).toContain("no commands");
+  });
+
   it("rejects a truncated pkt-line (declared length beyond the body)", () => {
     // Header says 0x0064 bytes but only the header is present.
     const result = parseReceivePackRequest(encoder.encode("0064"));
