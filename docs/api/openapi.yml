@@ -3149,7 +3149,13 @@ paths:
       tags: [changes]
       summary: Re-run evaluation for a change
       description: |
-        Users only. Merged, rejected, or promoted changes cannot be re-evaluated.
+        Users only. Merged or rejected changes cannot be re-evaluated.
+        A `promoted` change can be: evaluate it after pushing follow-up
+        commits to its workspace. It moves to `accepted` or `needs_changes`
+        like any other change; promoting an accepted one again pushes the new
+        revision to the same pull request. A verdict on commits the pull
+        request does not carry yet is posted as a comment but sets no commit
+        status on the pull request's head.
         An `external` change is refused with `409` `EXTERNAL_NOT_IMPORTED`:
         importing it is what starts its evaluation.
 
@@ -3186,10 +3192,18 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: >-
-            An inline evaluation finished after the change was merged, rejected,
-            promoted or reverted (`CHANGE_FINALIZED`, with the change's `status`); its
-            results, verdict and approval changes were not recorded. Also an
-            `external` change (`EXTERNAL_NOT_IMPORTED`).
+            An inline evaluation finished after the change was merged, rejected or
+            reverted, or after a promotion recorded while the evaluation ran (a
+            first promotion, or another promotion of a change already promoted,
+            even of the same revision): `CHANGE_FINALIZED`, with the change's
+            `status`. Or, by the time this one finished, the change carried an
+            evaluation started after it: an inline one that had recorded its
+            verdict, or a queued one or stuck-evaluation sweep re-dispatch, which
+            name their run when they start: `EVALUATION_SUPERSEDED`, with the
+            change's `status`, which can still be `evaluating`. Either way its results, verdict and approval
+            changes were not recorded. A change already promoted when the
+            evaluation began, and not promoted since, is not refused: the verdict
+            replaces `promoted`. Also an `external` change (`EXTERNAL_NOT_IMPORTED`).
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -7731,8 +7745,10 @@ components:
         evalRunId:
           type: string
           description: |
-            The evaluation run the change is waiting on, or the last one
-            dispatched. Absent on changes evaluated inline.
+            The evaluation run the change is waiting on, or the run whose
+            verdict it carries: a queued run, or an inline evaluation, which
+            records its run with its verdict. Absent on changes whose verdict
+            predates run ids.
         evalRequestedAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }
         mergedAt: { type: string, format: date-time }
@@ -7748,6 +7764,12 @@ components:
         githubHeadSha: { type: string }
         promotedAt: { type: string, format: date-time }
         promotedBy: { type: string }
+        promotionCount:
+          type: integer
+          description: >-
+            How many promotions of the change have been recorded, re-promotions
+            included, since the counter was introduced (migration 087). It is
+            not backfilled: a change promoted only before that reads 0
 
     EvalResult:
       type: object

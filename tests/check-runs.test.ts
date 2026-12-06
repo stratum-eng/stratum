@@ -11,8 +11,10 @@
  * `<callbackUrl>/<checkRunId>` with no Stratum credential.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parsePolicyContent } from "../src/evaluation/policy-loader";
 import { hmacSha256Hex } from "../src/evaluation/signing-secret";
 import worker from "../src/index";
+import { dispatchChecks } from "../src/services/check-runs";
 import { createAgent } from "../src/storage/agents";
 import { deleteSecret, putSecret } from "../src/storage/project-secrets";
 import { setProject } from "../src/storage/state";
@@ -879,6 +881,52 @@ describe("revision binding", () => {
     const old = await report(first, "lint", { status: "passed" });
     expect(old.status).toBe(409);
     expect(old.body.code).toBe("CHECK_SUPERSEDED");
+  });
+  it("an evaluation superseded while it dispatches neither ends the newer runs nor adds its own", async () => {
+    const { id } = await createChange();
+    workspaceTip = "tip-2";
+    expect((await api("POST", `/api/changes/${id}/evaluate`)).status).toBe(200);
+    const sent = dispatches.length;
+    const before = await listChecks(id, "?all=true");
+    const row = raw.prepare("SELECT eval_run_id FROM changes WHERE id = ?").get(id) as {
+      eval_run_id: string;
+    };
+    const parsed = parsePolicyContent(BASE_POLICY, "yaml", logger);
+    if (parsed.status !== "ok") throw new Error(parsed.reason);
+    const { policy } = parsed;
+    const target = {
+      changeId: id,
+      project: PROJECT,
+      policy,
+      diff: diffText,
+      baseSha: "base-1",
+      headTreeSha: "tree-tip-1",
+    };
+
+    // An older run of this change, for the revision it judged, dispatching
+    // after the newer verdict landed: refused inside the write.
+    const stale = await dispatchChecks(env, logger, {
+      ...target,
+      headSha: "tip-1",
+      forRun: "erun_older",
+    });
+    expect(stale).toEqual([]);
+    // The same revision as the standing verdict, from another run: refused too.
+    expect(
+      await dispatchChecks(env, logger, { ...target, headSha: "tip-2", forRun: "erun_x" }),
+    ).toEqual([]);
+    expect(dispatches.length).toBe(sent);
+    expect(await listChecks(id, "?all=true")).toEqual(before);
+
+    // The run the change names still dispatches.
+    const current = await dispatchChecks(env, logger, {
+      ...target,
+      headSha: "tip-2",
+      headTreeSha: "tree-tip-2",
+      forRun: row.eval_run_id,
+    });
+    expect(current.length).toBeGreaterThan(0);
+    expect(dispatches.length).toBe(sent + 1);
   });
 });
 

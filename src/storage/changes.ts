@@ -41,6 +41,8 @@ interface ChangeRow {
   github_comment_id: number | null;
   promoted_at: string | null;
   promoted_by: string | null;
+  /** Added by migration 087; optional so a row from an older schema maps. */
+  promotion_count?: number | null;
   /** Added by migration 063; optional so a row from an older schema (or a
    * test fixture) still maps. */
   eval_run_id?: string | null;
@@ -86,6 +88,7 @@ function rowToChange(row: ChangeRow): Change {
   if (row.github_comment_id !== null) change.githubCommentId = row.github_comment_id;
   if (row.promoted_at !== null) change.promotedAt = row.promoted_at;
   if (row.promoted_by !== null) change.promotedBy = row.promoted_by;
+  if (typeof row.promotion_count === "number") change.promotionCount = row.promotion_count;
   if (typeof row.eval_run_id === "string") change.evalRunId = row.eval_run_id;
   if (typeof row.eval_requested_at === "string") change.evalRequestedAt = row.eval_requested_at;
   return change;
@@ -485,6 +488,9 @@ export interface UpdateChangeStatusOpts {
   githubHeadSha?: string;
   promotedAt?: string;
   promotedBy?: string;
+  /** The evaluation run this verdict came from, and when it started. */
+  evalRunId?: string;
+  evalRequestedAt?: string;
   /**
    * Not a column. Lets a non-terminal status overwrite `evaluating` — only the
    * inline evaluation paths, which ARE the verdict, may set it. See
@@ -515,6 +521,71 @@ const STATUSES_ALLOWED_FROM_EVALUATING: readonly Change["status"][] = [
 /** The change is not in a status it can no longer be re-evaluated from. */
 const NOT_TERMINAL = `status NOT IN (${TERMINAL_CHANGE_STATUSES.map((status) => `'${status}'`).join(", ")})`;
 
+/** A SQL predicate on `changes` with its positional bindings. */
+interface Guard {
+  sql: string;
+  bindings: unknown[];
+}
+
+/**
+ * The guard an inline re-evaluation's verdict is written under.
+ *
+ * `promoted` is re-evaluatable (Stratum issue #2), but a promotion that LANDS
+ * while an inline run is in flight must still win: writing `accepted` over it
+ * would hide a pull request that exists, and pin `evaluatedSha` to a revision
+ * older than the one just published. So for a run that began on a promoted
+ * change, no promotion may have been recorded since (`promotion_count`, which
+ * every write to `promoted` increments, even one re-publishing the same
+ * revision), whatever the status is now; and if the change is still
+ * `promoted`, its published head must be unchanged.
+ *
+ * And a later-started evaluation's verdict, once recorded, stands: an older run
+ * that finishes after it is refused (`eval_requested_at`, which every verdict
+ * records as its run's start). Two runs of the same revision can disagree, so
+ * the revision alone cannot tell them apart.
+ *
+ * Checked inside the write, so it is atomic with it.
+ */
+function recordableUnder(
+  fromPromoted: boolean,
+  promotion: PromotionSeen | undefined,
+  run: InlineRun | undefined,
+): Guard {
+  const sql = [NOT_TERMINAL];
+  const bindings: unknown[] = [];
+  if (fromPromoted) {
+    sql.push("promotion_count = ?", "(status != 'promoted' OR github_head_sha IS ?)");
+    bindings.push(promotion?.count ?? 0, promotion?.headSha ?? null);
+  } else {
+    sql.push("status != 'promoted'");
+  }
+  if (run !== undefined) {
+    // Not started after this run, in run-order's `startedAfter` order: the
+    // start time, then the run id, so two runs started in the same millisecond
+    // still agree on which is later.
+    sql.push(
+      "(eval_requested_at IS NULL OR eval_requested_at < ? OR (eval_requested_at = ? AND (eval_run_id IS NULL OR eval_run_id <= ?)))",
+    );
+    bindings.push(run.startedAt, run.startedAt, run.id);
+  }
+  return { sql: sql.join(" AND "), bindings };
+}
+
+/** An inline evaluation's identity: recorded with its verdict. */
+export interface InlineRun {
+  id: string;
+  /** ISO time the run started. A verdict from a run started later wins. */
+  startedAt: string;
+}
+
+/** The promotion an inline re-evaluation began under. */
+export interface PromotionSeen {
+  /** The change's `promotionCount` when the evaluation began. */
+  count: number;
+  /** Its `githubHeadSha` then. */
+  headSha?: string;
+}
+
 /**
  * Build (without running) the `UPDATE changes` statement for a status/opts
  * transition. Shared by `updateChangeStatus` and the atomic
@@ -527,11 +598,12 @@ function buildUpdateChangeStatusStatement(
   status: Change["status"],
   opts?: UpdateChangeStatusOpts,
   /**
-   * Refuse the write when the change is terminal. Only `recordReevaluation`
+   * Refuse the write unless the row matches this extra predicate (a terminal
+   * change, a promotion that landed meanwhile). Only `recordReevaluation`
    * sets it: its zero-row result is read there as "finalized", which
    * `updateChangeStatus` would misreport as an evaluation pending.
    */
-  unlessTerminal = false,
+  onlyWhere?: Guard,
 ): D1PreparedStatement {
   const assignments = ["status = ?"];
   const bindings: unknown[] = [status];
@@ -571,6 +643,12 @@ function buildUpdateChangeStatusStatement(
   addOptional("github_head_sha", opts?.githubHeadSha);
   addOptional("promoted_at", opts?.promotedAt);
   addOptional("promoted_by", opts?.promotedBy);
+  addOptional("eval_run_id", opts?.evalRunId);
+  addOptional("eval_requested_at", opts?.evalRequestedAt);
+  // Counted on every write that marks the change promoted, so a re-evaluation
+  // can tell that a promotion happened while it ran, even one that published
+  // the same revision again (see `recordableUnder`).
+  if (status === "promoted") assignments.push("promotion_count = promotion_count + 1");
 
   bindings.push(id);
 
@@ -578,7 +656,8 @@ function buildUpdateChangeStatusStatement(
     opts?.allowFromEvaluating === true || STATUSES_ALLOWED_FROM_EVALUATING.includes(status)
       ? ""
       : " AND status != 'evaluating'";
-  const terminalGuard = unlessTerminal ? ` AND ${NOT_TERMINAL}` : "";
+  const terminalGuard = onlyWhere !== undefined ? ` AND ${onlyWhere.sql}` : "";
+  if (onlyWhere !== undefined) bindings.push(...onlyWhere.bindings);
   return db
     .prepare(`UPDATE changes SET ${assignments.join(", ")} WHERE id = ?${guard}${terminalGuard}`)
     .bind(...bindings);
@@ -707,8 +786,30 @@ export async function updateChangeStatus(
 export interface RecordReevaluationArgs {
   changeId: string;
   evalRuns: Array<{ evaluatorType: string; result: EvalResult }>;
-  /** Drop stale 'approve' verdicts as part of the same write (#193). */
+  /**
+   * Drop stale 'approve' verdicts as part of the same write (#193). They are
+   * also dropped whenever the row this verdict replaces pins another evaluated
+   * revision or base than `opts` does: the caller decides from the row it read
+   * at entry, and an overlapping evaluation may have re-pinned it since.
+   */
   dismissApprovals: boolean;
+  /**
+   * The change was `promoted` when this evaluation began, so its verdict may
+   * replace `promoted` (Stratum issue #2). False refuses the write if a
+   * promotion landed while the evaluation ran.
+   */
+  fromPromoted?: boolean;
+  /**
+   * With `fromPromoted`: the promotion the evaluation began under. Any
+   * promotion meanwhile changes it, and the verdict is then not written over
+   * that promotion.
+   */
+  promotion?: PromotionSeen;
+  /**
+   * This run's identity. Recorded with the verdict, and the verdict is refused
+   * if one from a run that started later has already been recorded.
+   */
+  run?: InlineRun;
   status: Change["status"];
   /** `allowFromEvaluating` is always set here; see `recordReevaluation`. */
   opts: Omit<UpdateChangeStatusOpts, "allowFromEvaluating">;
@@ -716,8 +817,9 @@ export interface RecordReevaluationArgs {
 
 export interface RecordReevaluationResult {
   /**
-   * False when nothing was written: the change was merged, rejected, promoted
-   * or reverted while it was being evaluated. Its status, its runs and its
+   * False when nothing was written: the change was merged, rejected or
+   * reverted while it was being evaluated, or promoted when it was not
+   * promoted before. Its status, its runs and its
    * approvals are then exactly as that decision left them.
    */
   applied: boolean;
@@ -748,12 +850,16 @@ export async function recordReevaluation(
   args: RecordReevaluationArgs,
 ): Promise<Result<RecordReevaluationResult, AppError>> {
   const { changeId } = args;
+  const recordable = recordableUnder(args.fromPromoted === true, args.promotion, args.run);
   try {
     const ranAt = new Date().toISOString();
-    // The shape `recordEvalRuns` writes, so the merge gate reads it the same.
-    const roundId = `${ranAt}#${newId("evr")}`;
+    // The shape `recordEvalRuns` writes, so the merge gate reads it the same,
+    // ending in the run's id when it has one: the round is then the run's, and
+    // a report rebuilt from storage can find the results of the verdict that
+    // stands (`roundOfRun`) rather than whichever round sorts last.
+    const roundId = `${ranAt}#${args.run?.id ?? newId("evr")}`;
     const insert = db.prepare(
-      `INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${NOT_TERMINAL})`,
+      `INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${recordable.sql})`,
     );
     const runs: EvalRun[] = [];
     const statements: D1PreparedStatement[] = [];
@@ -783,18 +889,40 @@ export async function recordReevaluation(
           ranAt,
           roundId,
           changeId,
+          ...recordable.bindings,
         ),
       );
     }
 
-    const dismissIndex = args.dismissApprovals ? statements.length : -1;
-    if (args.dismissApprovals) {
+    // Approvals were given for the pins on the row this verdict replaces,
+    // which is read here, inside the batch and before the UPDATE re-pins it:
+    // a row with no recorded pin keeps them, as the route does for legacy
+    // rows.
+    const repins: Guard = { sql: "", bindings: [] };
+    const pinMoves: string[] = [];
+    if (args.opts.evaluatedSha !== undefined) {
+      pinMoves.push("(evaluated_sha IS NOT NULL AND evaluated_sha != ?)");
+      repins.bindings.push(args.opts.evaluatedSha);
+    }
+    if (args.opts.baseSha !== undefined) {
+      pinMoves.push("(base_sha IS NOT NULL AND base_sha != ?)");
+      repins.bindings.push(args.opts.baseSha);
+    }
+    repins.sql = pinMoves.join(" OR ");
+    const dismissIndex = args.dismissApprovals || repins.sql !== "" ? statements.length : -1;
+    if (dismissIndex >= 0) {
+      const stale = args.dismissApprovals ? "" : ` AND (${repins.sql})`;
       statements.push(
         db
           .prepare(
-            `DELETE FROM change_reviews WHERE change_id = ? AND verdict = 'approve' AND EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${NOT_TERMINAL}) RETURNING reviewer_id`,
+            `DELETE FROM change_reviews WHERE change_id = ? AND verdict = 'approve' AND EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${recordable.sql}${stale}) RETURNING reviewer_id`,
           )
-          .bind(changeId, changeId),
+          .bind(
+            changeId,
+            changeId,
+            ...recordable.bindings,
+            ...(args.dismissApprovals ? [] : repins.bindings),
+          ),
       );
     }
 
@@ -808,8 +936,14 @@ export async function recordReevaluation(
         db,
         changeId,
         args.status,
-        { ...args.opts, allowFromEvaluating: true },
-        true,
+        {
+          ...args.opts,
+          ...(args.run !== undefined
+            ? { evalRunId: args.run.id, evalRequestedAt: args.run.startedAt }
+            : {}),
+          allowFromEvaluating: true,
+        },
+        recordable,
       ),
     );
 

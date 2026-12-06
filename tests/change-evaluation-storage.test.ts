@@ -85,6 +85,13 @@ describe("run-keyed evaluation writes (#412)", () => {
     expect(read.success && read.data.status).toBe("accepted");
     expect(read.success && read.data.evaluatedSha).toBe("sha-new");
     expect(evalRunCount(raw, change.id)).toBe(1);
+    // The round is the run's: a report rebuilt later finds this verdict's results.
+    const round = raw
+      .prepare("SELECT round_id FROM eval_runs WHERE change_id = ?")
+      .get(change.id) as {
+      round_id: string;
+    };
+    expect(round.round_id).toMatch(/#erun_first$/);
   });
 
   it("keeps a change's title and description, and lets them be replaced or cleared", async () => {
@@ -241,6 +248,29 @@ describe("run-keyed evaluation writes (#412)", () => {
 
     const begun = await beginEvaluationRun(db, logger, { changeId: change.id, runId: "erun_x" });
     expect(begun.success && begun.data.started).toBe(false);
+  });
+
+  it("begins a run on a promoted change, so follow-up commits can be evaluated (issue #2)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await queuedChange(db);
+    raw.prepare("UPDATE changes SET status = 'promoted' WHERE id = ?").run(change.id);
+
+    const begun = await beginEvaluationRun(db, logger, {
+      changeId: change.id,
+      runId: "erun_followup",
+    });
+    expect(begun.success && begun.data.started).toBe(true);
+
+    const finalized = await finalizeEvaluationRun(db, logger, {
+      changeId: change.id,
+      runId: "erun_followup",
+      ...passing,
+      dismissApprovals: false,
+    });
+    expect(finalized.success && finalized.data).toMatchObject({
+      applied: true,
+      status: "accepted",
+    });
   });
 
   it("fails a run closed, but only the run the change still waits on", async () => {

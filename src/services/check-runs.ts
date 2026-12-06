@@ -189,6 +189,13 @@ export interface CheckDispatchTarget {
   headTreeSha: string;
   /** Origin of the triggering request, used when `APP_URL` is not set. */
   requestOrigin?: string;
+  /**
+   * The evaluation run whose verdict pinned `headSha`. When set, runs are
+   * created (and the change's pending runs ended) only while the change still
+   * names this run and revision, checked in the same write; a run superseded
+   * meanwhile dispatches nothing. Unset where no run identity exists.
+   */
+  forRun?: string;
 }
 
 /** The change's own text for a dispatch target, leaving out what it does not have. */
@@ -306,9 +313,12 @@ async function dispatchEntry(
     secretRef: entry.secretRef,
     deadlineAt: deadline,
     supersede,
+    ...(target.forRun !== undefined ? { forRun: target.forRun } : {}),
     now: now.toISOString(),
   });
   if (!created.success) return created;
+  // Superseded while it dispatched: the newer verdict dispatches its own.
+  if (created.data.length === 0) return ok({ runs: [], failure: null });
 
   const failure = await deliverDispatch(env, logger, target, entry, created.data, deadline);
   if (failure === null) return ok({ runs: created.data, failure: null });
@@ -421,9 +431,12 @@ async function dispatchCiJob(
     ciConfigDigest: config.digest,
     deadlineAt: deadline,
     supersede,
+    ...(target.forRun !== undefined ? { forRun: target.forRun } : {}),
     now: now.toISOString(),
   });
   if (!created.success) return created;
+  // Superseded while it dispatched: the newer verdict dispatches its own.
+  if (created.data.length === 0) return ok({ runs: [], failure: null });
 
   const failure = await deliverCiJob(env, logger, target, config, created.data, deadline, now);
   if (failure === null) return ok({ runs: created.data, failure: null });

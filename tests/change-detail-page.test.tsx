@@ -410,6 +410,106 @@ describe("ChangeDetailPage: what the change is", () => {
     });
   });
 
+  describe("follow-up commits to a promoted change (issue #2)", () => {
+    const withPr = {
+      ...baseChange,
+      githubPrUrl: "https://github.com/acme/api/pull/42",
+      githubPrNumber: 42,
+      githubPrState: "open",
+    };
+    const evaluateAction = "/api/changes/chg_test123/evaluate";
+    const promoteAction = 'action="/api/changes/chg_test123/github-pr"';
+
+    it("offers re-evaluation on a promoted change", () => {
+      const html = page({ change: { ...withPr, status: "promoted" }, canReview: true });
+      expect(html).toContain(evaluateAction);
+      expect(html).not.toContain(promoteAction);
+    });
+
+    it("offers to push an accepted follow-up to the same pull request", () => {
+      const html = page({
+        change: { ...withPr, status: "accepted", evaluatedSha: "a".repeat(40) },
+        canReview: true,
+      });
+      expect(html).toContain(promoteAction);
+      expect(html).toContain("Push to the pull request");
+      expect(html).toContain("Open GitHub PR");
+    });
+
+    it("offers re-evaluation on an accepted change too", () => {
+      const html = page({ change: { ...withPr, status: "accepted" }, canReview: true });
+      expect(html).toContain(evaluateAction);
+    });
+
+    it("does not offer to push an old revision when the workspace has moved on", () => {
+      const commit = (oid: string) => ({
+        oid,
+        subject: oid,
+        authorName: "a",
+        authoredAt: "2026-01-01T00:00:00.000Z",
+      });
+      const diffContext = {
+        commits: [commit("newer"), commit("evaluated")],
+        behindBy: 0,
+        forkPoint: "base",
+        branch: "main",
+      };
+      const accepted = { ...withPr, status: "accepted", evaluatedSha: "evaluated" };
+      const ahead = page({ change: accepted, canReview: true, diffContext });
+      expect(ahead).not.toContain(promoteAction);
+      expect(ahead).toContain(evaluateAction);
+      expect(ahead).toContain("newer than the evaluated revision");
+
+      const current = page({
+        change: accepted,
+        canReview: true,
+        diffContext: { ...diffContext, commits: [commit("evaluated")] },
+      });
+      expect(current).toContain(promoteAction);
+      expect(current).not.toContain("newer than the evaluated revision");
+      expect(current).not.toContain("could not read the workspace");
+    });
+
+    it("says when it cannot tell whether the workspace has moved on", () => {
+      const accepted = { ...withPr, status: "accepted", evaluatedSha: "evaluated" };
+      const noDiff = page({ change: accepted, canReview: true, diffContext: null });
+      expect(noDiff).toContain("could not read the workspace");
+      expect(noDiff).not.toContain("The workspace has commits newer");
+      // Still offered: the server refuses a stale workspace itself.
+      expect(noDiff).toContain(promoteAction);
+
+      const unrelated = page({
+        change: accepted,
+        canReview: true,
+        diffContext: { commits: [], behindBy: 0, forkPoint: "base", branch: "main" },
+      });
+      expect(unrelated).toContain("could not read the workspace");
+    });
+
+    it("withholds the push when no evaluated revision is recorded", () => {
+      // A legacy change: a push would send the live workspace tip, which
+      // nothing says was evaluated.
+      const legacy = page({
+        change: { ...withPr, status: "accepted", evaluatedSha: undefined },
+        canReview: true,
+        diffContext: null,
+      });
+      expect(legacy).toContain("No evaluated revision is recorded");
+      expect(legacy).not.toContain(promoteAction);
+      expect(legacy).not.toContain("Push to the pull request");
+      expect(legacy).not.toContain("could not read the workspace");
+      expect(legacy).not.toContain("Pushing sends only the evaluated");
+    });
+
+    it("offers neither to someone who cannot write to the project", () => {
+      for (const status of ["promoted", "accepted"]) {
+        const html = page({ change: { ...withPr, status }, canReview: false });
+        expect(html).not.toContain(evaluateAction);
+        expect(html).not.toContain(promoteAction);
+      }
+    });
+  });
+
   it("offers one merge button, and only to someone who can merge", () => {
     expect(page({ canReview: false })).not.toContain("/merge");
     expect(page({ canReview: true }).split("/merge").length - 1).toBe(1);
