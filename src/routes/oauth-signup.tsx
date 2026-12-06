@@ -15,7 +15,7 @@ import { usernameNamespaceTaken } from "../storage/project-namespace";
 import { getSession } from "../storage/sessions";
 import { createUser, getUserByEmail, getUserByUsername, linkGitHub } from "../storage/users";
 import type { Env } from "../types";
-import { SourceFooter } from "../ui/components/source-footer";
+import { AuthShell } from "../ui/components/auth-shell";
 import { TelemetryConsentField } from "../ui/components/telemetry-consent";
 /**
  * The "choose your username" step of a GitHub or Google signup.
@@ -34,12 +34,11 @@ import { TelemetryConsentField } from "../ui/components/telemetry-consent";
  * on). Nothing is written to D1 until the form comes back. Sign-in for an
  * existing account is untouched: the callbacks still finish those themselves.
  */
-import { StylesheetLinks } from "../ui/stylesheet";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { type Logger, createLogger } from "../utils/logger";
 import { consumePostLoginRedirect } from "../utils/post-login-redirect";
 import { sanitizeUsername, validateUsername } from "../utils/username-validation";
-import { SIGNUP_PAGE_CSS } from "./signup";
+import { InviteCodeField, UsernameField } from "./signup";
 
 export type OAuthProvider = "github" | "google";
 
@@ -234,113 +233,56 @@ app.get("/", async (c) => {
   const providerLabel = PROVIDER_LABEL[record.provider];
 
   return c.html(
-    <html lang="en">
-      <head>
-        <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Choose your username · Stratum</title>
-        <link
-          rel="icon"
-          href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='6'%20fill='%230d0d0d'/%3E%3Ctext%20x='16'%20y='23'%20font-family='monospace'%20font-size='20'%20font-weight='700'%20fill='%237ca9f7'%20text-anchor='middle'%3ES%3C/text%3E%3C/svg%3E"
-        />
-        <StylesheetLinks />
-        <style>{SIGNUP_PAGE_CSS}</style>
-      </head>
-      <body>
-        <main class="signup-container">
-          <div class="signup-header">
-            <h1 class="signup-title">Choose your username</h1>
-            <p class="signup-subtitle">
-              Signing up with {providerLabel}
-              {record.github ? ` as @${record.github.login}` : ""} using{" "}
-              <strong>{record.email}</strong>. One more thing: pick the name your projects will live
-              under.
-            </p>
-          </div>
-
-          {error && <div class="alert alert-error">{error}</div>}
-
-          <form class="signup-form" action={COMPLETE_SIGNUP_PATH} method="post" id="signupForm">
-            <div class="form-group">
-              <label class="form-label" for="username">
-                Username <span>(your namespace — fixed while you own projects)</span>
-              </label>
-              <input
-                type="text"
-                id="username"
-                name="username"
-                class="form-input"
-                placeholder="johndoe"
-                value={username}
-                required
-                autocomplete="username"
-                autofocus
-                minLength={3}
-                maxLength={39}
-                pattern="^[a-z](?:[a-z0-9]|-(?=[a-z0-9])){2,38}$"
-                title="3-39 characters, lowercase letters, numbers, and hyphens only. Cannot start or end with a hyphen."
-              />
-              <div class="input-hint" id="usernameHint">
-                Your projects will be at @{username || "username"}/… — 3-39 characters, lowercase
-                letters, numbers, and hyphens
-              </div>
-              <div class="username-status" id="usernameStatus" />
-            </div>
-
-            {betaGate ? (
-              <div class="form-group">
-                <label class="form-label" for="inviteCode">
-                  Invite code <span>(required during beta)</span>
-                </label>
-                <input
-                  type="text"
-                  id="inviteCode"
-                  name="inviteCode"
-                  class="form-input"
-                  placeholder="ABCDE12345"
-                  required
-                  autocomplete="off"
-                  spellcheck={false}
-                />
-              </div>
-            ) : null}
-
-            <div class="checkbox-group">
-              <input
-                type="checkbox"
-                id="rememberMe"
-                name="rememberMe"
-                value="true"
-                class="checkbox-input"
-                checked
-              />
-              <label class="checkbox-label" for="rememberMe">
-                Keep me signed in for 30 days
-              </label>
-            </div>
-
-            {telemetryConsentAtSignup(c.env) ? <TelemetryConsentField /> : null}
-
-            <div class="submit-status" id="submitStatus" />
-            <button type="submit" class="submit-btn" id="submitBtn">
-              Create account
-            </button>
-          </form>
-
-          <div class="auth-footer">
-            Not you? <a href="/auth/login">Sign in with a different account</a>
-          </div>
-        </main>
-
-        <SourceFooter />
+    <AuthShell
+      title="Choose your username"
+      script={
         <script
           nonce={c.get("cspNonce") ?? ""}
           dangerouslySetInnerHTML={{ __html: COMPLETE_SIGNUP_SCRIPT }}
         />
-      </body>
-    </html>,
+      }
+    >
+      <h1 class="auth-shell-title">Choose your username</h1>
+      <p class="auth-shell-lead">
+        Signing up with {providerLabel}
+        {record.github ? ` as @${record.github.login}` : ""} using <strong>{record.email}</strong>.
+        One more thing: pick the name your projects will live under.
+      </p>
+
+      {error && (
+        <p class="auth-shell-alert" role="alert">
+          {error}
+        </p>
+      )}
+
+      <form class="auth-shell-form" action={COMPLETE_SIGNUP_PATH} method="post" id="signupForm">
+        <UsernameField value={username} autofocus hint={usernameHint(username)} />
+
+        {betaGate ? <InviteCodeField /> : null}
+
+        <div class="auth-shell-check">
+          <input type="checkbox" id="rememberMe" name="rememberMe" value="true" checked />
+          <label for="rememberMe">Keep me signed in for 30 days</label>
+        </div>
+
+        {telemetryConsentAtSignup(c.env) ? <TelemetryConsentField /> : null}
+
+        <button type="submit" class="btn btn-primary auth-shell-submit" id="submitBtn">
+          Create account
+        </button>
+      </form>
+
+      <p class="auth-shell-alt">
+        Not you? <a href="/auth/login">Sign in with a different account</a>
+      </p>
+    </AuthShell>,
   );
 });
+
+/** The help under the username field, naming where their projects will live. */
+function usernameHint(username: string): string {
+  return `Your projects will be at @${username || "username"}/…. Use 3-39 lowercase letters, numbers, and hyphens. It's fixed while you own projects.`;
+}
 
 // POST /auth/signup/complete — create the account under the chosen username
 app.post("/", async (c) => {
@@ -507,26 +449,33 @@ const COMPLETE_SIGNUP_SCRIPT = `
 		return '';
 	}
 
+	// Classes live in src/ui/styles.ts (.auth-shell-username-status, .is-*).
 	function setStatus(kind, message) {
-		status.className = 'username-status ' + kind;
+		status.className = 'auth-shell-username-status' + (kind ? ' is-' + kind : '');
 		status.textContent = '';
 		if (kind === 'checking') {
 			var spinner = document.createElement('span');
-			spinner.className = 'spinner';
+			spinner.className = 'spinner-small';
+			spinner.setAttribute('aria-hidden', 'true');
 			status.appendChild(spinner);
-			status.appendChild(document.createTextNode(' Checking availability...'));
+			status.appendChild(document.createTextNode(' Checking availability\u2026'));
 		} else if (kind) {
 			var icon = document.createElement('span');
-			icon.className = 'status-icon';
+			icon.setAttribute('aria-hidden', 'true');
 			icon.textContent = kind === 'available' ? '\\u2713' : '\\u2717';
 			status.appendChild(icon);
 			status.appendChild(document.createTextNode(' ' + message));
 		}
-		input.className = 'form-input ' + (kind === 'available' ? 'success' : kind === 'checking' || !kind ? '' : 'error');
+		var state = kind === 'available' ? 'success' : kind === 'checking' || !kind ? '' : 'error';
+		input.classList.toggle('is-error', state === 'error');
+		input.classList.toggle('is-success', state === 'success');
+		input.setAttribute('aria-invalid', state === 'error' ? 'true' : 'false');
+		hint.classList.toggle('is-error', state === 'error');
+		hint.classList.toggle('is-success', state === 'success');
 	}
 
 	function updateHint(username) {
-		hint.textContent = 'Your projects will be at @' + (username || 'username') + '/\\u2026 \\u2014 3-39 characters, lowercase letters, numbers, and hyphens';
+		hint.textContent = 'Your projects will be at @' + (username || 'username') + '/\\u2026. Use 3-39 lowercase letters, numbers, and hyphens. It\\'s fixed while you own projects.';
 	}
 
 	function check(username) {
@@ -540,7 +489,7 @@ const COMPLETE_SIGNUP_SCRIPT = `
 				.then(function (data) {
 					if (requestId !== activeRequestId || input.value.trim().toLowerCase() !== username) return;
 					if (data.available) {
-						setStatus('available', 'Username is available!');
+						setStatus('available', 'Username is available');
 					} else {
 						taken = true;
 						setStatus('taken', data.message || 'Username is already taken');

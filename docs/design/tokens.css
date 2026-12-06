@@ -101,6 +101,8 @@
   --control-h-touch: 2.75rem; /* 44px: every control at <=640px */
   --control-check: 1.25rem;   /* 20px: checkbox and radio; 24px target with its --space-0-5 margin */
   --content-max: 1100px;
+  /* The page's side margin: .main, and the footer that lines up with it. */
+  --page-gutter: var(--space-6);  /* 24px; 16px at <=640px (below) */
   --prose-max: 72ch;
 
   /* ---- Shape ---- */
@@ -196,6 +198,8 @@ p, li, dd { text-wrap: pretty; }
 }
 
 @media (max-width: 640px) {
+  /* DESIGN.md › Layout: 16px side margins on phones. */
+  :root { --page-gutter: var(--space-4); }
   /* 16px stops iOS Safari zooming the page when a field gets focus. */
   :where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select, textarea) { font-size: var(--text-md); }
   :where(input:not([type="checkbox"], [type="radio"], [type="hidden"]), select), .btn { min-height: var(--control-h-touch); }
