@@ -54,7 +54,8 @@ import {
   isTerminalCheckStatus,
 } from "../storage/checks";
 import { getExternalPullRequestByChange } from "../storage/external-pull-requests";
-import { freshRepoToken, getDiffBetweenRepos } from "../storage/git-ops";
+import { freshRepoToken } from "../storage/git-ops";
+import { getDiffBetweenReposPreferNative } from "../storage/native-diff";
 import {
   type Change,
   type Env,
@@ -585,6 +586,7 @@ export async function rerunCheck(
     logger,
     branch,
     llmProviderCatalog(env, logger),
+    { artifacts: env.ARTIFACTS },
   );
   if (policy.configError) return err(new AppError(policy.configError, "POLICY_INVALID", 409));
   const entry = checksEntries(policy).find((candidate) => candidate.checks.includes(check.name));
@@ -600,7 +602,8 @@ export async function rerunCheck(
     );
   }
 
-  const diffResult = await getDiffBetweenRepos(
+  const diffResult = await getDiffBetweenReposPreferNative(
+    env.ARTIFACTS,
     project.remote,
     projectToken.data,
     workspaceRemote,
