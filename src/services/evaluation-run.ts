@@ -12,7 +12,8 @@
  */
 import { diffTouchesProtectedConfig } from "../evaluation";
 import type { EvalResult } from "../evaluation/types";
-import { buildEvaluationReport, reportEvaluationToGitHub } from "../github/sync";
+import { reportStandingVerdict } from "../github/report-standing";
+import { buildEvaluationReport } from "../github/sync";
 import { emitEvent } from "../queue/events";
 import { recordAudit } from "../storage/audit";
 import {
@@ -320,14 +321,15 @@ export async function runEvaluationJob(
   };
 
   // Best-effort by contract, as on every other evaluation path: a GitHub
-  // failure never fails the evaluation.
-  const report = reportEvaluationToGitHub(
-    env,
-    updatedChange,
+  // failure never fails the evaluation. Through the standing-verdict check,
+  // as the inline route reports: an older run's report still in flight must
+  // not be the last word after a newer run has reported.
+  const report = reportStandingVerdict(env, log, {
+    changeId,
     project,
-    buildEvaluationReport(evalResult, evalRuns),
-    log,
-  );
+    runId,
+    report: buildEvaluationReport(evalResult, evalRuns),
+  });
   if (waitUntil) waitUntil(report);
   else await report;
 
