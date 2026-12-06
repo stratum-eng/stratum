@@ -202,6 +202,19 @@ when the PR is opened, and each later one after that. That makes
 `stratum/evaluation` usable as a required check in GitHub's branch protection.
 Each of the change's [checks](checks.md#seeing-check-runs) is posted beside it
 as `stratum/check/<name>`, since checks finish after the verdict.
+
+The AI review's findings are also posted as a **pull request review**, with each
+finding as an inline comment on the line it names, so authors and agents can
+reply to it and resolve it where they work. The review only comments: it never
+requests changes, so it is not a second gate beside `stratum/evaluation`. Each
+finding is posted once. A later evaluation skips findings already on the pull
+request, open or resolved, and resolves Stratum's open threads whose finding a
+complete review no longer reports; a review that failed, was refused by a
+budget, or read only part of the change resolves nothing. A finding on a line
+the pull request's diff does not show is listed in the review's text instead,
+since GitHub only takes comments on those lines. Findings are never posted as
+committable suggestions. Nothing is posted for a verdict on commits the pull
+request does not have yet.
 To answer review on the pull request, push the fix to the change's workspace and
 evaluate the change again, then promote it again once it is accepted: the new
 revision goes to the same pull request, so it reaches GitHub only after passing
