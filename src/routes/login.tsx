@@ -185,8 +185,10 @@ app.get("/", (c) => {
           }
 
           .form-checkbox {
-            width: 1rem;
-            height: 1rem;
+            width: var(--control-check);
+            height: var(--control-check);
+            margin: var(--space-0-5);
+            flex-shrink: 0;
             accent-color: var(--accent);
             cursor: pointer;
           }

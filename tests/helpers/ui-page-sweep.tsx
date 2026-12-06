@@ -1,0 +1,626 @@
+/**
+ * Every server-rendered page, rendered once with realistic data, for sweeps
+ * that must hold on all of them (accessibility, SI-25; phone layout, SI-12).
+ *
+ * A page added to the app should be added here too: a sweep only protects the
+ * pages it renders.
+ */
+import { renderToString } from "hono/jsx/dom/server";
+import type { UsageReport } from "../../src/billing/usage-report";
+import type { ChangeListFacts, ChangeListRow } from "../../src/storage/change-list";
+import type { Deployment } from "../../src/storage/deployments";
+import type { EventRecord } from "../../src/storage/events";
+import type { IssueComment } from "../../src/storage/issue-comments";
+import type { Issue } from "../../src/storage/issues";
+import { groupChangeRows, toChangeRowView } from "../../src/ui/change-list-view";
+import { ActivityPage } from "../../src/ui/pages/activity";
+import { BranchesPage } from "../../src/ui/pages/branches";
+import { ChangeDetailPage } from "../../src/ui/pages/change-detail";
+import { ChangesPage } from "../../src/ui/pages/changes";
+import {
+  DeploymentDetailPage,
+  DeploymentsPage,
+  RollbackConfirmPage,
+} from "../../src/ui/pages/deployments";
+import { ErrorPage } from "../../src/ui/pages/error";
+import { FileViewerPage } from "../../src/ui/pages/file-viewer";
+import { GitHubAppSetupPage } from "../../src/ui/pages/github-app-setup";
+import { HomePage } from "../../src/ui/pages/home";
+import { IssueDetailPage, IssuesPage, NewIssuePage } from "../../src/ui/pages/issues";
+import { NewProjectPage } from "../../src/ui/pages/new-project";
+import { ProjectSettingsPage } from "../../src/ui/pages/project-settings";
+import { RepoPage } from "../../src/ui/pages/repo";
+import { SecurityPage } from "../../src/ui/pages/security";
+import { SettingsPage } from "../../src/ui/pages/settings";
+import { SyncPage } from "../../src/ui/pages/sync";
+import { TagsPage } from "../../src/ui/pages/tags";
+import { UsagePage } from "../../src/ui/pages/usage";
+import { WebhooksPage } from "../../src/ui/pages/webhooks";
+import { WorkspacesPage } from "../../src/ui/pages/workspaces";
+
+export interface RenderedPage {
+  name: string;
+  html: string;
+}
+
+const NOW = new Date("2026-12-06T12:00:00.000Z");
+const user = { id: "usr_1", email: "ana@example.com", username: "ana" };
+const project = {
+  name: "api",
+  namespace: "@ana",
+  slug: "api",
+  visibility: "public",
+};
+const repoProject = {
+  ...project,
+  remote: "https://app.usestratum.dev/@ana/api.git",
+  createdAt: "2026-11-01T00:00:00.000Z",
+};
+
+function issue(n: number, title: string): Issue {
+  return {
+    id: `iss_${n}`,
+    project: "api",
+    number: n,
+    title,
+    body: "Steps to reproduce:\n\n1. Open the change page\n2. Scroll to the evidence",
+    status: "open",
+    authorType: "user",
+    authorId: "usr_1",
+    createdAt: "2026-12-05T09:00:00.000Z",
+    updatedAt: "2026-12-05T09:00:00.000Z",
+  } as Issue;
+}
+
+const comment = {
+  id: "cmt_1",
+  issueId: "iss_1",
+  authorType: "agent",
+  authorId: "agt_1",
+  body: "Reproduced on a 390px viewport.",
+  createdAt: "2026-12-05T10:00:00.000Z",
+} as IssueComment;
+
+function event(overrides: Partial<EventRecord>): EventRecord {
+  return {
+    id: "evt_1",
+    type: "change.created",
+    project: "api",
+    actorType: "user",
+    payload: {},
+    status: "processed",
+    attempts: 1,
+    createdAt: "2026-12-06T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function deployment(overrides: Partial<Deployment> = {}): Deployment {
+  return {
+    id: "dep_1",
+    projectId: "prj_1",
+    project: "api",
+    commitSha: "abcdef1234567890abcdef1234567890abcdef12",
+    name: "production",
+    target: "vercel",
+    attempt: 1,
+    status: "succeeded",
+    requestedByType: "system",
+    createdAt: "2026-12-06T10:00:00.000Z",
+    completedAt: "2026-12-06T10:01:30.000Z",
+    ...overrides,
+  };
+}
+
+const changeFacts: ChangeListFacts = {
+  gates: new Map([
+    ["chg_aaaaaaaaaaaa1", { passed: 3, total: 3, failing: [] }],
+    ["chg_bbbbbbbbbbbb2", { passed: 2, total: 3, failing: ["llm"] }],
+  ]),
+  reviews: new Map(),
+};
+const changeRows: ChangeListRow[] = [
+  {
+    id: "chg_aaaaaaaaaaaa1",
+    workspace: "cache-diff",
+    title: "Cache the change page diff so large changes stop timing out",
+    status: "accepted",
+    authorUsername: "ana",
+    touchesProtectedConfig: false,
+    createdAt: "2026-12-06T08:00:00.000Z",
+    updatedAt: "2026-12-06T09:00:00.000Z",
+  },
+  {
+    id: "chg_bbbbbbbbbbbb2",
+    workspace: "phone-tables",
+    title: "Stack tables on phones",
+    status: "needs_changes",
+    authorUsername: "bo",
+    agentId: "agt_1",
+    agentName: "fixer",
+    touchesProtectedConfig: false,
+    createdAt: "2026-12-05T08:00:00.000Z",
+    updatedAt: "2026-12-05T09:00:00.000Z",
+  },
+];
+const changeViews = changeRows.map((row) => ({
+  row,
+  view: toChangeRowView(row, changeFacts, { now: NOW, layerMode: true }),
+}));
+
+function render(node: unknown): string {
+  return renderToString(node as Parameters<typeof renderToString>[0]);
+}
+
+/** Render every page. Each entry is one full HTML document. */
+export function renderAllPages(): RenderedPage[] {
+  const pages: Array<[string, () => unknown]> = [
+    ["home", () => <HomePage projects={[repoProject]} user={user} />],
+    ["home-signed-out", () => <HomePage projects={[]} user={null} />],
+    [
+      "repo",
+      () => (
+        <RepoPage
+          project={repoProject}
+          files={["README.md", "src/index.ts", "src/ui/styles.ts"]}
+          log={[
+            {
+              sha: "c0246f2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              message: "Release Artifacts token stubs",
+              author: "ana",
+              timestamp: Math.floor(NOW.getTime() / 1000) - 3600,
+            },
+          ]}
+          readme={"# api\n\nThe API service."}
+          user={user}
+          canWrite={true}
+          isOwner={true}
+          nonce="sweep"
+          refName="main"
+          defaultBranch="main"
+          branchNames={["main", "release/2.x"]}
+        />
+      ),
+    ],
+    [
+      "file-viewer",
+      () => (
+        <FileViewerPage
+          project={project}
+          path="src/index.ts"
+          content={{ kind: "content", value: "export const x = 1;\n" }}
+          user={user}
+          refName="main"
+          defaultBranch="main"
+          branchNames={["main"]}
+        />
+      ),
+    ],
+    [
+      "changes",
+      () => (
+        <ChangesPage
+          project={project}
+          canWrite={true}
+          filters={{ state: "open", page: 1 }}
+          counts={{ open: 2, merged: 9, closed: 0, all: 11 }}
+          groups={groupChangeRows(changeViews, { viewerCanWrite: true, layerMode: true })}
+          rows={[]}
+          hasOlder={false}
+          authors={["ana", "bo"]}
+          now={NOW}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "change-detail",
+      () => (
+        <ChangeDetailPage
+          change={{
+            id: "chg_aaaaaaaaaaaa1",
+            project: "api",
+            workspace: "cache-diff",
+            title: "Cache the change page diff",
+            description: "Large changes timed out building the diff.",
+            status: "needs_changes",
+            evalScore: 0.41,
+            evalPassed: false,
+            createdAt: "2026-12-06T08:00:00.000Z",
+          }}
+          evalRuns={[
+            {
+              id: "evl_1",
+              evaluatorType: "diff",
+              score: 1,
+              passed: true,
+              reason: "The diff applies cleanly and touches 4 files within the policy limits.",
+              ranAt: "2026-12-06T08:01:00.000Z",
+            },
+            {
+              id: "evl_2",
+              evaluatorType: "llm",
+              score: 0.41,
+              passed: false,
+              reason:
+                "The cache key ignores the base commit, so a rebased change would show a stale diff. Include the fork point in the key.",
+              issues: ["src/storage/diff-cache.ts: key omits the base commit"],
+              ranAt: "2026-12-06T08:02:00.000Z",
+            },
+          ]}
+          checks={[
+            {
+              id: "chk_1",
+              changeId: "chg_aaaaaaaaaaaa1",
+              revision: "c0246f2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              name: "Unit Tests",
+              attempt: 2,
+              status: "failed",
+              summary: "2 of 6522 tests failed in tests/change-diff-cache.test.ts.",
+              detailsUrl: "https://ci.example.com/runs/1",
+              createdAt: "2026-12-06T08:01:00.000Z",
+              deadlineAt: "2026-12-06T09:01:00.000Z",
+            },
+            {
+              id: "chk_2",
+              changeId: "chg_aaaaaaaaaaaa1",
+              revision: "c0246f2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              name: "Lint",
+              attempt: 1,
+              status: "passed",
+              createdAt: "2026-12-06T08:01:00.000Z",
+              deadlineAt: "2026-12-06T09:01:00.000Z",
+            },
+          ]}
+          provenance={null}
+          canReview={true}
+          projectRef={project}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "issues",
+      () => (
+        <IssuesPage
+          project={project}
+          issues={[issue(1, "Tables break on phones"), issue(2, "Add an h1 to project pages")]}
+          labels={{ iss_1: ["design"] }}
+          authors={{ usr_1: "ana" }}
+          filter="open"
+          page={0}
+          hasNext={false}
+          canWrite={true}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "issue-detail",
+      () => (
+        <IssueDetailPage
+          project={project}
+          issue={issue(1, "Tables break on phones")}
+          labels={["design"]}
+          comments={[comment]}
+          commentPage={0}
+          commentsHasNext={false}
+          authors={{ usr_1: "ana", agt_1: "builder" }}
+          canWrite={true}
+          user={user}
+        />
+      ),
+    ],
+    ["new-issue", () => <NewIssuePage project={project} user={user} />],
+    [
+      "activity",
+      () => (
+        <ActivityPage
+          project={project}
+          canWrite={true}
+          events={[
+            event({ id: "evt_1", type: "change.merged", payload: { changeId: "chg_42" } }),
+            event({ id: "evt_2", type: "change.created", actorType: "agent" }),
+          ]}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "branches",
+      () => (
+        <BranchesPage
+          project={project}
+          branches={[
+            { name: "main", oid: "c0246f2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+            { name: "release/2.x", oid: "680ebf9aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+          ]}
+          defaultBranch="main"
+          truncated={false}
+          totalBranchCount={2}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "tags",
+      () => (
+        <TagsPage
+          project={project}
+          tags={[{ name: "v0.6.0", oid: "c0246f2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } as never]}
+          truncated={false}
+          totalTagCount={1}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "deployments",
+      () => (
+        <DeploymentsPage
+          project={project}
+          deployments={[
+            deployment(),
+            deployment({ id: "dep_2", status: "failed", reason: "Build failed" }),
+          ]}
+          canWrite={true}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "deployment-detail",
+      () => (
+        <DeploymentDetailPage
+          project={project}
+          deployment={deployment()}
+          canWrite={true}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "rollback-confirm",
+      () => <RollbackConfirmPage project={project} deployment={deployment()} user={user} />,
+    ],
+    [
+      "workspaces",
+      () => (
+        <WorkspacesPage
+          project={project}
+          workspaces={[{ name: "cache-diff", createdAt: "2026-12-06T08:00:00.000Z" }]}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "project-settings",
+      () => (
+        <ProjectSettingsPage
+          project={{ ...project, createdAt: "2026-11-01T00:00:00.000Z" }}
+          isOwner={true}
+          secrets={[]}
+          canManageSecrets={true}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "sync",
+      () => (
+        <SyncPage
+          project={project}
+          syncStatus={{
+            namespace: "@ana",
+            slug: "api",
+            sourceUrl: "https://github.com/acme/api",
+            sourceBranch: "main",
+            lastSyncStatus: "success",
+            hasUpdates: true,
+            commitsBehind: 3,
+            autoSyncEnabled: true,
+            syncFrequency: 15,
+            lastCheckedAt: "2026-12-06T10:00:00.000Z",
+          }}
+          syncHistory={[
+            {
+              id: "s1",
+              startedAt: "2026-12-06T10:00:00.000Z",
+              completedAt: "2026-12-06T10:00:10.000Z",
+              status: "success",
+              commitsSynced: 3,
+            },
+          ]}
+          user={user}
+          nonce="sweep"
+        />
+      ),
+    ],
+    [
+      "webhooks",
+      () => (
+        <WebhooksPage
+          project={project}
+          webhooks={[]}
+          subscribableEvents={["change.created", "change.merged"]}
+          user={user}
+          nonce="sweep"
+        />
+      ),
+    ],
+    ["new-project", () => <NewProjectPage user={user} nonce="sweep" />],
+    [
+      "settings",
+      () =>
+        SettingsPage({
+          user: { ...user, createdAt: "2026-11-01T00:00:00.000Z" },
+          usernameChange: "blocked",
+          agents: [],
+          apiTokens: [],
+          oauthGrants: [],
+          oauthGrantsUnavailable: false,
+          telemetryOptOut: false,
+          nonce: "sweep",
+        }),
+    ],
+    [
+      "security",
+      () => (
+        <SecurityPage
+          user={{ ...user, createdAt: "2026-11-01T00:00:00.000Z" }}
+          passkeys={[]}
+          recoveryCodesRemaining={0}
+          requiringOrgs={[]}
+          canChange={true}
+          nonce="sweep"
+        />
+      ),
+    ],
+    [
+      "usage",
+      () => (
+        <UsagePage
+          user={user}
+          report={
+            {
+              subject: { ownerId: "usr_1", ownerType: "user" },
+              usedSource: "ledger",
+              plan: "unlimited",
+              metered: false,
+              period: "2026-12",
+              resetsAt: "2027-01-01T00:00:00.000Z",
+              meters: [],
+              rates: [],
+              organizations: [],
+            } as UsageReport
+          }
+        />
+      ),
+    ],
+    [
+      "github-app-setup",
+      () => (
+        <GitHubAppSetupPage
+          user={user}
+          hasGitHubIdentity={false}
+          linkingConfigured={true}
+          installations={[]}
+          linkTargets={[]}
+          returnPath="/settings/github-app"
+        />
+      ),
+    ],
+    [
+      "settings-with-credentials",
+      () =>
+        SettingsPage({
+          user: { ...user, createdAt: "2026-11-01T00:00:00.000Z" },
+          usernameChange: "allowed",
+          agents: [
+            {
+              id: "agt_1",
+              name: "builder",
+              model: "claude",
+              createdAt: "2026-12-01T00:00:00.000Z",
+            },
+          ],
+          apiTokens: [
+            {
+              id: "tok_1",
+              name: "ci",
+              tokenPrefix: "stm_abcd",
+              scope: "read-write",
+              createdAt: "2026-12-01T00:00:00.000Z",
+            } as never,
+          ],
+          oauthGrants: [
+            {
+              id: "mcpt_1",
+              clientId: "mcpc_abc",
+              clientName: "Some Editor",
+              scope: "mcp:read mcp:write",
+              createdAt: "2026-12-01T00:00:00.000Z",
+              accessExpiresAt: "2030-01-01T00:00:00.000Z",
+            },
+          ],
+          oauthGrantsUnavailable: false,
+          telemetryOptOut: true,
+          nonce: "sweep",
+        }),
+    ],
+    [
+      "project-settings-with-sources",
+      () => (
+        <ProjectSettingsPage
+          project={{
+            ...project,
+            createdAt: "2026-11-01T00:00:00.000Z",
+            sourceUrl: "https://github.com/acme/api",
+          }}
+          isOwner={true}
+          secrets={[
+            {
+              name: "VERCEL_TOKEN",
+              createdAt: "2026-12-01T00:00:00.000Z",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            } as never,
+          ]}
+          canManageSecrets={true}
+          issueImport={{ githubRepo: "acme/api", latestRun: null }}
+          mirror={{ current: null, defaultBranch: "main" }}
+          resync={{ source: { kind: "source", repo: "acme/api" }, defaultBranch: "main" }}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "security-with-passkey",
+      () => (
+        <SecurityPage
+          user={{ ...user, createdAt: "2026-11-01T00:00:00.000Z" }}
+          passkeys={[
+            {
+              id: "pk_1",
+              name: "MacBook",
+              createdAt: "2026-12-01T00:00:00.000Z",
+              lastUsedAt: null,
+            },
+          ]}
+          recoveryCodesRemaining={8}
+          requiringOrgs={[]}
+          canChange={true}
+          nonce="sweep"
+        />
+      ),
+    ],
+    [
+      "webhooks-with-hook",
+      () => (
+        <WebhooksPage
+          project={project}
+          webhooks={[
+            {
+              webhook: {
+                id: "wh_1",
+                project: "api",
+                projectId: "prj_1",
+                url: "https://hooks.example.com/stratum",
+                events: "*",
+                active: true,
+                createdBy: "usr_1",
+                createdAt: "2026-12-01T00:00:00.000Z",
+              },
+              deliveries: [],
+            },
+          ]}
+          subscribableEvents={["change.created", "change.merged"]}
+          user={user}
+          nonce="sweep"
+        />
+      ),
+    ],
+    ["error-404", () => <ErrorPage status={404} user={user} />],
+  ];
+
+  return pages.map(([name, build]) => ({ name, html: render(build()) }));
+}

@@ -178,19 +178,19 @@ const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ?
 
 const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
   <div class="table-scroll">
-    <table class="table">
+    <table class="table table-stack evidence-table">
       <thead>
         <tr>
-          <th>Evaluator</th>
-          <th>Status</th>
-          <th>Score</th>
-          <th>Reason</th>
+          <th scope="col">Evaluator</th>
+          <th scope="col">Status</th>
+          <th scope="col">Score</th>
+          <th scope="col">Reason</th>
         </tr>
       </thead>
       <tbody>
         {runs.map((run) => (
           <tr key={run.id}>
-            <td>{evaluatorLabel(run.evaluatorType)}</td>
+            <td class="cell-primary">{evaluatorLabel(run.evaluatorType)}</td>
             <td>
               {run.passed ? (
                 <span class="badge badge-approved">passed</span>
@@ -198,8 +198,10 @@ const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
                 <span class="badge badge-rejected">failed</span>
               )}
             </td>
-            <td>{Math.round(run.score * 100)}%</td>
-            <td>
+            <td class="cell-num" data-label="Score">
+              {Math.round(run.score * 100)}%
+            </td>
+            <td class="cell-block">
               {run.reason}
               {run.issues !== undefined && run.issues.length > 0 && (
                 <ul class="issue-list">
@@ -453,7 +455,9 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
       usageNotice={usageNotice}
       {...(autoRefresh ? { refreshSeconds: 10 } : {})}
     >
-      {projectRef && <ProjectHeader project={projectRef} active="changes" canWrite={canReview} />}
+      {projectRef && (
+        <ProjectHeader hasPageTitle project={projectRef} active="changes" canWrite={canReview} />
+      )}
       <div class="page-header">
         <h1>
           {headline} <span class={toneBadgeClass(statusBadge.tone)}>{statusBadge.label}</span>
@@ -772,19 +776,19 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
             the merge until it has passed.
           </p>
           <div class="table-scroll">
-            <table class="table">
+            <table class="table table-stack">
               <thead>
                 <tr>
-                  <th>Check</th>
-                  <th>Status</th>
-                  <th>Summary</th>
-                  {canRerunChecks && <th>Actions</th>}
+                  <th scope="col">Check</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Summary</th>
+                  {canRerunChecks && <th scope="col">Actions</th>}
                 </tr>
               </thead>
               <tbody>
                 {checks.map((check) => (
                   <tr key={check.id}>
-                    <td>
+                    <td class="cell-primary">
                       {check.name}
                       {check.attempt > 1 && (
                         <span class="text-muted"> (attempt {check.attempt})</span>
@@ -795,7 +799,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                         {checkStatusLabel(check.status)}
                       </span>
                     </td>
-                    <td>
+                    <td class="cell-block">
                       {check.summary ?? "—"}
                       {check.detailsUrl !== undefined && (
                         <>
@@ -807,7 +811,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                       )}
                     </td>
                     {canRerunChecks && (
-                      <td>
+                      <td class="cell-actions">
                         <form
                           method="post"
                           action={`/api/changes/${change.id}/checks/${check.id}/rerun`}
@@ -1026,7 +1030,10 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         )}
         {user && (
           <form method="post" action={`/api/changes/${change.id}/comments`} class="comment-form">
-            <textarea name="body" rows={3} placeholder="Leave a comment…" required />
+            <label class="field-label" for="change-comment-body">
+              Add a comment
+            </label>
+            <textarea id="change-comment-body" name="body" rows={3} required />
             <button type="submit" class="btn">
               Comment
             </button>
