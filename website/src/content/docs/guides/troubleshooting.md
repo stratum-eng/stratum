@@ -320,9 +320,10 @@ An optional `cachedInput` rate prices input that came from Workers AI's prompt
 cache, on the models that report it; without one, cached input counts at the
 full input price. Review calls carry one session-affinity id per project, so
 repeated reviews of a project can reuse the cached system prompt and policy.
-An entry that is not two non-negative numbers (plus a non-negative
-`cachedInput`, if given) is ignored and logged, and JSON that does not parse
-leaves the built-in table in force.
+An entry that is not two non-negative numbers is ignored and logged; an
+unusable `cachedInput` is dropped on its own and logged, leaving the entry's
+other rates in force. JSON that does not parse leaves the built-in table in
+force.
 
 To have Cloudflare see the same calls, name an AI Gateway in your account in
 `REVIEW_AI_GATEWAY_ID`: review calls are then routed through it, tagged with

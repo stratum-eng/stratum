@@ -721,30 +721,48 @@ ${NAV_CSS}
 .file-tree-toggle-btn { background: none; border: none; color: var(--accent-text); font-size: 0.8rem; cursor: pointer; padding: 0; font-family: inherit; }
 .file-tree-toggle-btn:hover { color: var(--accent-text-hover); text-decoration: underline; }
 
-/* Activity Feed */
+/* Activity Feed: who, what, when. The actor column has one width so every
+   description starts on the same edge; on a phone the actor and time share
+   the first line and the description wraps below. */
 .activity-list { list-style: none; padding: 0; margin: 0; }
 .activity-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: 11rem minmax(0, 1fr) auto;
   align-items: baseline;
-  gap: 0.75rem;
-  padding: 0.6rem 0;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
   border-bottom: 1px solid var(--divider);
-  font-size: 0.9rem;
+  font-size: var(--text-sm);
 }
-.activity-actor {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.75rem;
-  padding: 0.1rem 0.4rem;
-  border-radius: 3px;
-  flex-shrink: 0;
-}
-.activity-actor-user { background: #1e3a5f; color: #7ca9f7; }
-.activity-actor-agent { background: #3b2a5f; color: #c4a7ff; }
-.activity-actor-system { background: #2a2a2a; color: #9aa4ad; }
-.activity-description { flex: 1; color: var(--text-body); }
+.activity-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+/* An agent's long name is clipped, never its "agent" tag. */
+.activity-who .actor-name { display: flex; align-items: baseline; gap: var(--space-1); min-width: 0; overflow-wrap: normal; }
+.activity-who .actor-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.activity-who .activity-actor-agent { flex-shrink: 0; }
+.activity-system { color: var(--text-muted); }
+.activity-description { min-width: 0; color: var(--text-body); overflow-wrap: anywhere; }
 .activity-description a { color: var(--accent-text); text-decoration: none; }
 .activity-description a:hover { text-decoration: underline; }
-.activity-time { color: var(--text-muted); font-size: 0.8rem; flex-shrink: 0; }
+.activity-count { color: var(--text-muted); }
+.activity-time { color: var(--text-muted); font-size: var(--text-xs); white-space: nowrap; }
+@media (max-width: 640px) {
+  .activity-item {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "actor time" "description description";
+    row-gap: var(--space-1);
+  }
+  .activity-who { grid-area: actor; }
+  .activity-time { grid-area: time; }
+  .activity-description { grid-area: description; }
+}
+/* The agent tag beside an agent's name (ActorName). */
+.activity-actor-agent {
+  font-size: var(--text-xs);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--merged-surface);
+  color: var(--merged-text);
+}
 
 /* Webhooks */
 .webhook-form { display: flex; flex-direction: column; gap: 0.75rem; max-width: 480px; }
@@ -866,7 +884,9 @@ ${NAV_CSS}
 }
 .issues-title { color: #e8e8e8; text-decoration: none; flex: 1; min-width: 200px; }
 .issues-title:hover { color: var(--accent-text); }
-.issues-linked-change { font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; color: #c4a7ff; }
+.issues-linked-change { font-size: var(--text-xs); color: var(--accent-text); overflow-wrap: anywhere; min-width: 0; }
+.issue-linked-card { margin-top: var(--space-4); }
+.issue-linked-change { margin: 0; overflow-wrap: anywhere; }
 .issues-meta { color: var(--text-muted); font-size: 0.8rem; }
 .issue-status-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
 .issue-body { margin-top: 1rem; }
@@ -1069,6 +1089,7 @@ ul.settings-help { padding-left: 1.25rem; }
 /* Costs */
 .cost-list { list-style: none; padding: 0; margin: 0; font-size: 0.9rem; color: var(--text-body); }
 .cost-list li { padding: 0.2rem 0; }
+.eval-cost { margin: var(--space-1) 0 0; font-size: var(--text-sm); color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
 /* Change reviews and comments */
 .review-empty { color: var(--text-muted); font-size: 0.85rem; }
@@ -1419,6 +1440,16 @@ ul.settings-help { padding-left: 1.25rem; }
 }
 .error-page-hint { color: var(--text-muted); margin-bottom: var(--space-6); overflow-wrap: anywhere; }
 .error-page-actions { display: flex; gap: var(--space-3); justify-content: center; flex-wrap: wrap; }
+
+/* Repo sync line: where the project syncs from and how it stands, one line
+   under the header (SI-16). */
+.repo-sync-line {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3);
+  margin: 0 0 var(--space-4); font-size: var(--text-sm); color: var(--text-body);
+}
+.repo-sync-line a { color: var(--accent-text); overflow-wrap: anywhere; }
+.repo-sync-when { color: var(--text-muted); }
+.repo-sync-error { flex-basis: 100%; margin: 0; color: var(--error-text-soft); overflow-wrap: anywhere; }
 
 /* Commit table */
 .commit-table { table-layout: fixed; width: 100%; }

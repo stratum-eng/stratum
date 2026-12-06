@@ -123,6 +123,18 @@ describe("buildEvaluationReport", () => {
       results: [{ evaluatorType: "diff", score: 0.7, passed: false, reason: "too big" }],
     });
   });
+
+  it("carries an evaluator's issues so the comment can list them", () => {
+    const report = buildEvaluationReport({ score: 0.5, passed: false }, [
+      {
+        evaluatorType: "llm",
+        result: { score: 0.5, passed: false, reason: "bug", issues: ["[major] a.ts:1 Bug"] },
+      },
+      { evaluatorType: "diff", result: { score: 1, passed: true, reason: "ok", issues: [] } },
+    ]);
+    expect(report.results[0]?.issues).toEqual(["[major] a.ts:1 Bug"]);
+    expect(report.results[1]).not.toHaveProperty("issues");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -788,7 +800,96 @@ describe("buildEvaluationComment", () => {
     expect(body).toContain("**Status:** PASSED");
     expect(body).toContain("| secret_scan | 100.0% | ✅ | No secrets detected |");
     expect(body).toContain("| diff | 84.0% | ✅ | Diff passed all checks. |");
-    expect(body).toContain("_Evaluation performed by [Stratum](https://stratum.dev)_");
+    expect(body).toContain("_Evaluation performed by [Stratum](https://usestratum.dev)_");
+  });
+
+  // SI-30: findings reach the author on GitHub, not only the one-line reason.
+  it("lists findings under the table, most severe first as given", () => {
+    const body = buildEvaluationComment({
+      score: 0.6,
+      passed: false,
+      results: [
+        {
+          evaluatorType: "llm",
+          score: 0.6,
+          passed: false,
+          reason: "One race.",
+          issues: [
+            "[major] src/a.ts:10-12 Race on promote: two runs can both win (concurrency, confidence 0.9)",
+            "[nit] src/b.ts:3 Rename x (style, confidence 0.4)",
+          ],
+        },
+        { evaluatorType: "diff", score: 1, passed: true, reason: "ok" },
+      ],
+    });
+    expect(body).toContain("### Findings");
+    const major = body.indexOf("- **llm**: \\[major\\] src/a.ts:10-12 Race on promote");
+    const nit = body.indexOf("- **llm**: \\[nit\\] src/b.ts:3 Rename x");
+    expect(major).toBeGreaterThan(body.indexOf("### Findings"));
+    expect(nit).toBeGreaterThan(major);
+    expect(body).not.toContain("<details>");
+  });
+
+  it("folds findings after the first ten", () => {
+    const issues = Array.from(
+      { length: 13 },
+      (_, i) => `[minor] src/f.ts:${i + 1} Finding ${i + 1}`,
+    );
+    const body = buildEvaluationComment({
+      score: 1,
+      passed: true,
+      results: [{ evaluatorType: "llm", score: 1, passed: true, reason: "ok", issues }],
+    });
+    const open = body.slice(0, body.indexOf("<details>"));
+    expect(open).toContain("Finding 10");
+    expect(open).not.toContain("Finding 11");
+    expect(body).toContain("<summary>3 more findings</summary>");
+    expect(body.slice(body.indexOf("<details>"))).toContain("Finding 13");
+  });
+
+  it("keeps a finding to inert inline text: no HTML, no mentions, one line", () => {
+    const body = buildEvaluationComment({
+      score: 1,
+      passed: true,
+      results: [
+        {
+          evaluatorType: "llm",
+          score: 1,
+          passed: true,
+          reason: "ok",
+          issues: ["[minor] src/x.ts:1 </details><img src=x> ping @octocat\n## Heading"],
+        },
+      ],
+    });
+    expect(body).toContain("&lt;/details&gt;&lt;img src=x&gt;");
+    expect(body).not.toContain("@octocat");
+    expect(body).toContain("@\u200boctocat \\#\\# Heading");
+  });
+
+  it("keeps Markdown in a finding inert: no links, images or emphasis", () => {
+    const body = buildEvaluationComment({
+      score: 1,
+      passed: true,
+      results: [
+        {
+          evaluatorType: "llm",
+          score: 1,
+          passed: true,
+          reason: "ok",
+          issues: [
+            "[minor] a.ts:1 See [docs](https://evil.example) ![x](https://evil.example/p.png) *now*",
+          ],
+        },
+      ],
+    });
+    expect(body).toContain(
+      "See \\[docs\\]\\(https://evil.example\\) \\!\\[x\\]\\(https://evil.example/p.png\\) \\*now\\*",
+    );
+    expect(body).not.toContain("[docs](");
+  });
+
+  it("renders no findings section when no evaluator reported one", () => {
+    expect(buildEvaluationComment(evaluation)).not.toContain("### Findings");
   });
 
   it("renders a failed verdict", () => {

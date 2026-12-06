@@ -1,5 +1,6 @@
 import type { FC } from "hono/jsx";
 import type { GitProvider, ImportProgress } from "../../types";
+import { toneBadgeClass } from "../change-status";
 import { FileTree } from "../components/file-tree";
 import { ImportProgressCard } from "../components/import-progress";
 import { ProjectHeader } from "../components/project-header";
@@ -7,6 +8,7 @@ import { Timestamp } from "../components/timestamp";
 import { buildFileTree } from "../file-tree";
 import { Layout } from "../layout";
 import { renderMarkdown } from "../markdown";
+import { syncStateLabels } from "../status-labels";
 import { BranchSwitcher } from "./branches";
 
 interface RepoProps {
@@ -68,32 +70,6 @@ interface RepoProps {
   behindAt?: string;
 }
 
-function getProviderIcon(provider?: GitProvider): string {
-  switch (provider) {
-    case "github":
-      return "📦";
-    case "gitlab":
-      return "🦊";
-    case "bitbucket":
-      return "📁";
-    default:
-      return "🔗";
-  }
-}
-
-function getProviderName(provider?: GitProvider): string {
-  switch (provider) {
-    case "github":
-      return "GitHub";
-    case "gitlab":
-      return "GitLab";
-    case "bitbucket":
-      return "Bitbucket";
-    default:
-      return "Git";
-  }
-}
-
 function truncateCommit(sha?: string): string {
   if (!sha) return "Unknown";
   return sha.slice(0, 7);
@@ -137,6 +113,11 @@ export const RepoPage: FC<RepoProps> = ({
   const isSyncing = project.lastSyncStatus === "in_progress";
   const hasUpdates = syncStatus?.hasUpdates;
   const syncFailed = project.lastSyncStatus === "failed";
+  const syncStates = syncStateLabels({
+    lastSyncStatus: project.lastSyncStatus,
+    hasUpdates,
+    lastSyncedAt: project.lastSyncedAt,
+  });
 
   return (
     <Layout title={project.name} user={user}>
@@ -180,73 +161,44 @@ export const RepoPage: FC<RepoProps> = ({
         )}
       </ProjectHeader>
 
-      {/* Sync status banner */}
+      {/* Sync status: one line under the header, not a card above the files. */}
       {hasSource && (
-        <div class={`card sync-status-card ${syncFailed ? "sync-error" : ""}`}>
-          <div class="sync-status-header">
-            <div class="sync-status-info">
-              <span class="sync-provider">
-                {project.sourceOwner && project.sourceRepo
-                  ? `Forked from ${project.sourceOwner}/${project.sourceRepo}`
-                  : `${getProviderIcon(project.sourceProvider)} ${getProviderName(project.sourceProvider)}`}
-              </span>
-              <a
-                href={project.sourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                class="sync-source-link"
-              >
-                {project.sourceUrl?.replace(/^https?:\/\//, "")}
-              </a>
-            </div>
-            <div class="sync-status-badge">
-              {project.lastSyncStatus === "in_progress" && (
-                <span class="badge badge-info">Syncing…</span>
+        <div class={`repo-sync-line${syncFailed ? " repo-sync-failed" : ""}`}>
+          <span>
+            {project.sourceOwner && project.sourceRepo ? "Forked from" : "Synced from"}{" "}
+            <a href={project.sourceUrl} target="_blank" rel="noopener noreferrer">
+              {project.sourceOwner && project.sourceRepo
+                ? `${project.sourceOwner}/${project.sourceRepo}`
+                : project.sourceUrl?.replace(/^https?:\/\//, "")}
+            </a>
+          </span>
+          {syncStates.map((state) => (
+            <span key={state.label} class={toneBadgeClass(state.tone)}>
+              {state.label}
+            </span>
+          ))}
+          {(project.lastSyncedAt || project.autoSyncEnabled) && (
+            <span class="repo-sync-when">
+              {project.lastSyncedAt && (
+                <>
+                  synced <Timestamp iso={project.lastSyncedAt} />
+                  {project.lastSyncedCommit && (
+                    <>
+                      {" at "}
+                      <code>{truncateCommit(project.lastSyncedCommit)}</code>
+                    </>
+                  )}
+                </>
               )}
-              {hasUpdates && project.lastSyncStatus !== "in_progress" && (
-                <span class="badge badge-warning">Updates available</span>
-              )}
-              {syncFailed && <span class="badge badge-error">Sync failed</span>}
-              {!hasUpdates && project.lastSyncStatus === "success" && (
-                <span class="badge badge-success">Up to date</span>
-              )}
-              {!project.lastSyncStatus && <span class="badge">Not synced</span>}
-            </div>
-          </div>
-
-          <div class="sync-status-details">
-            <div class="sync-detail">
-              <span class="sync-label">Last synced:</span>
-              <span class="sync-value">
-                {project.lastSyncedAt ? <Timestamp iso={project.lastSyncedAt} /> : "Not synced yet"}
-              </span>
-            </div>
-            {project.lastSyncedCommit && (
-              <div class="sync-detail">
-                <span class="sync-label">Commit:</span>
-                <code class="sync-commit">{truncateCommit(project.lastSyncedCommit)}</code>
-              </div>
-            )}
-            {syncStatus?.lastCheckedAt && (
-              <div class="sync-detail">
-                <span class="sync-label">Last checked:</span>
-                <span class="sync-value">
-                  <Timestamp iso={syncStatus.lastCheckedAt} />
-                </span>
-              </div>
-            )}
-            {project.autoSyncEnabled && (
-              <div class="sync-detail">
-                <span class="badge badge-info">Auto-sync enabled</span>
-              </div>
-            )}
-          </div>
-
+              {project.lastSyncedAt && project.autoSyncEnabled && " · "}
+              {project.autoSyncEnabled && "auto-sync on"}
+            </span>
+          )}
           {project.lastSyncError && (
-            <div class="sync-error-message">
-              <strong>Error:</strong> {project.lastSyncError.slice(0, 200)}
+            <p class="repo-sync-error">
+              {project.lastSyncError.slice(0, 200)}
               {project.lastSyncError.length > 200 ? "…" : ""}
-            </div>
+            </p>
           )}
         </div>
       )}

@@ -1,0 +1,237 @@
+/**
+ * The `llm` gate's verdict as structured findings (SI-30).
+ *
+ * Until SI-30 the model answered `{ score, passed, reason, issues: string[] }`:
+ * one sentence and bare strings, with no file, line or severity, so nothing
+ * could be anchored, ranked or scored. It now answers with findings, and the
+ * gate fails a change on what those findings say rather than on the model's own
+ * boolean. The old shape is still read for one release, so a model or a BYOK
+ * provider that keeps answering it is not failed for the format alone.
+ */
+
+export const FINDING_SEVERITIES = ["blocker", "major", "minor", "nit"] as const;
+export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
+
+/** One problem the reviewer reported, where it said it is. */
+export interface ReviewFinding {
+  file: string;
+  /**
+   * The new-side line the reviewer named. Absent when it gave none, or one
+   * that is not a line number: a finding is never shown at a line it did not
+   * name.
+   */
+  line?: number;
+  endLine?: number;
+  severity: FindingSeverity;
+  category: string;
+  title: string;
+  body: string;
+  /** 0 to 1: how sure the reviewer is that this is a real problem. */
+  confidence: number;
+}
+
+/**
+ * How sure a blocker or major finding must be before it fails the change. Below
+ * it the finding is still reported, so a person can judge it, but a hunch does
+ * not block a merge on its own.
+ */
+export const BLOCKING_CONFIDENCE = 0.7;
+
+/** Findings one model answer may carry; past this the rest are dropped. */
+const MAX_FINDINGS_PER_ANSWER = 50;
+const MAX_TITLE_CHARS = 200;
+const MAX_BODY_CHARS = 1_000;
+const MAX_CATEGORY_CHARS = 40;
+const MAX_FILE_CHARS = 400;
+
+/**
+ * The schema the model is asked to fill, sent as JSON mode where the provider
+ * supports it. `passed` is accepted but not trusted: see `blocks`.
+ */
+export const VERDICT_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    score: { type: "number", minimum: 0, maximum: 1 },
+    passed: { type: "boolean" },
+    summary: { type: "string" },
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          file: { type: "string" },
+          line: { type: "integer", minimum: 1 },
+          endLine: { type: "integer", minimum: 1 },
+          severity: { type: "string", enum: [...FINDING_SEVERITIES] },
+          category: { type: "string" },
+          title: { type: "string" },
+          body: { type: "string" },
+          confidence: { type: "number", minimum: 0, maximum: 1 },
+        },
+        required: ["file", "line", "severity", "category", "title", "body", "confidence"],
+      },
+    },
+  },
+  required: ["score", "summary", "findings"],
+};
+
+/** A verdict read from one model answer, whichever shape it came in. */
+export interface ParsedVerdict {
+  score: number;
+  /**
+   * Whether this answer passes the change. For a structured answer, derived
+   * from its findings; for the old shape, the model's own boolean.
+   */
+  passed: boolean;
+  reason: string;
+  findings: ReviewFinding[];
+  /** Old-shape issue strings, reported as given. Empty for a structured answer. */
+  issues: string[];
+  shape: "findings" | "legacy";
+}
+
+/**
+ * Read a model's answer. `null` when it is not a verdict in either shape, which
+ * the evaluator fails closed on: a gate whose verdict cannot be read has not
+ * passed.
+ *
+ * One fenced code block around the JSON is tolerated, because models add one
+ * despite being told not to and the content inside is the verdict asked for.
+ * Prose around it is not: a score is never inferred from text.
+ */
+export function parseVerdict(text: string): ParsedVerdict | null {
+  let body: unknown;
+  try {
+    body = JSON.parse(unfence(text));
+  } catch {
+    return null;
+  }
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
+  const answer = body as Record<string, unknown>;
+  if (typeof answer.score !== "number" || !Number.isFinite(answer.score)) return null;
+  const score = Math.min(1, Math.max(0, answer.score));
+
+  if (Array.isArray(answer.findings)) {
+    const reason =
+      typeof answer.summary === "string"
+        ? answer.summary
+        : typeof answer.reason === "string"
+          ? answer.reason
+          : undefined;
+    if (reason === undefined) return null;
+    const findings = answer.findings
+      .slice(0, MAX_FINDINGS_PER_ANSWER)
+      .map(normalizeFinding)
+      .filter((f): f is ReviewFinding => f !== null);
+    return {
+      score,
+      passed: !findings.some(blocks),
+      reason,
+      findings,
+      issues: [],
+      shape: "findings",
+    };
+  }
+
+  if (typeof answer.passed !== "boolean" || typeof answer.reason !== "string") return null;
+  return {
+    score,
+    passed: answer.passed,
+    reason: answer.reason,
+    findings: [],
+    issues:
+      Array.isArray(answer.issues) && answer.issues.every((i) => typeof i === "string")
+        ? (answer.issues as string[])
+        : [],
+    shape: "legacy",
+  };
+}
+
+/** Does this finding fail the change on its own? */
+export function blocks(finding: ReviewFinding): boolean {
+  return (
+    (finding.severity === "blocker" || finding.severity === "major") &&
+    finding.confidence >= BLOCKING_CONFIDENCE
+  );
+}
+
+/** Most severe first, then most confident, then by place in the diff. */
+export function sortFindings(findings: readonly ReviewFinding[]): ReviewFinding[] {
+  return [...findings].sort(
+    (a, b) =>
+      FINDING_SEVERITIES.indexOf(a.severity) - FINDING_SEVERITIES.indexOf(b.severity) ||
+      b.confidence - a.confidence ||
+      a.file.localeCompare(b.file) ||
+      (a.line ?? 0) - (b.line ?? 0),
+  );
+}
+
+/**
+ * One finding as a line of `EvalResult.issues`. The location is written as
+ * `path:start-end`, the form the change page, the GitHub comment and the review
+ * eval suite's location parser all read.
+ */
+export function formatFinding(finding: ReviewFinding): string {
+  const where =
+    finding.line === undefined
+      ? finding.file
+      : finding.endLine !== undefined && finding.endLine > finding.line
+        ? `${finding.file}:${finding.line}-${finding.endLine}`
+        : `${finding.file}:${finding.line}`;
+  const confidence = Math.round(finding.confidence * 100) / 100;
+  const body = finding.body.length > 0 ? `: ${finding.body}` : "";
+  return `[${finding.severity}] ${where} ${finding.title}${body} (${finding.category}, confidence ${confidence})`;
+}
+
+function unfence(text: string): string {
+  const trimmed = text.trim();
+  const fenced = /^```[A-Za-z]*\s*\n([\s\S]*?)\n?```$/.exec(trimmed);
+  return fenced?.[1] ?? trimmed;
+}
+
+function oneLine(value: string, max: number): string {
+  const flat = value.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+function normalizeFinding(raw: unknown): ReviewFinding | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const f = raw as Record<string, unknown>;
+  const title = typeof f.title === "string" ? oneLine(f.title, MAX_TITLE_CHARS) : "";
+  const body = typeof f.body === "string" ? oneLine(f.body, MAX_BODY_CHARS) : "";
+  // A finding that says nothing is not a finding, wherever it points.
+  if (title.length === 0 && body.length === 0) return null;
+  const file =
+    typeof f.file === "string" && f.file.trim().length > 0
+      ? oneLine(f.file.replace(/^[ab]\//, ""), MAX_FILE_CHARS)
+      : "(unknown file)";
+  const line = positiveInt(f.line);
+  const endLine = line === undefined ? undefined : positiveInt(f.endLine);
+  const severity = FINDING_SEVERITIES.includes(f.severity as FindingSeverity)
+    ? (f.severity as FindingSeverity)
+    : "minor";
+  // A finding with no stated confidence is not assumed certain: below the
+  // blocking bar, so it is reported but cannot fail the change alone.
+  const confidence =
+    typeof f.confidence === "number" && Number.isFinite(f.confidence)
+      ? Math.min(1, Math.max(0, f.confidence))
+      : 0.5;
+  const category =
+    typeof f.category === "string" && f.category.trim().length > 0
+      ? oneLine(f.category, MAX_CATEGORY_CHARS)
+      : "general";
+  return {
+    file,
+    ...(line !== undefined ? { line } : {}),
+    ...(line !== undefined && endLine !== undefined && endLine > line ? { endLine } : {}),
+    severity,
+    category,
+    title: title.length > 0 ? title : oneLine(body, MAX_TITLE_CHARS),
+    body: title.length > 0 ? body : "",
+    confidence,
+  };
+}
+
+function positiveInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : undefined;
+}

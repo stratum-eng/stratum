@@ -25,6 +25,13 @@ export interface EvalResult {
     estimated?: boolean;
     source?: "platform" | "byok";
   }>;
+  /**
+   * What the operator paid the model provider for this result, in millionths of
+   * a dollar, priced at the review budget's rates (cached input included).
+   * Set only on platform-paid AI review (SI-38); absent everywhere else,
+   * including BYOK review, whose dollars are on the project's own bill.
+   */
+  usdMicros?: number;
 }
 
 /**
@@ -98,6 +105,19 @@ export interface EvaluationContext {
    * agent-owned project has a payer, it just has to be resolved first.
    */
   billing?: BillingContext;
+  /**
+   * What the change says it does, in its author's words (SI-30). The `llm`
+   * evaluator shows it to the model, fenced as untrusted author text, so a
+   * reviewer can judge the diff against its stated intent. Absent where there
+   * is no change yet (a manual conflict resolution) or it has neither field.
+   */
+  change?: ChangeIntent;
+}
+
+/** A change's title and description, as its author wrote them. */
+export interface ChangeIntent {
+  title?: string;
+  description?: string;
 }
 
 export interface Evaluator {

@@ -36,6 +36,8 @@ export interface EvaluatorRunReport {
   score: number;
   passed: boolean;
   reason: string;
+  /** What the evaluator found, most severe first for the `llm` gate (SI-30). */
+  issues?: string[];
 }
 
 export interface EvaluationReport {
@@ -52,7 +54,7 @@ export function buildEvaluationReport(
   evalResult: { score: number; passed: boolean },
   evalRuns: Array<{
     evaluatorType: string;
-    result: { score: number; passed: boolean; reason: string };
+    result: { score: number; passed: boolean; reason: string; issues?: string[] };
   }>,
 ): EvaluationReport {
   return {
@@ -63,6 +65,7 @@ export function buildEvaluationReport(
       score: result.score,
       passed: result.passed,
       reason: result.reason,
+      ...(result.issues && result.issues.length > 0 ? { issues: result.issues } : {}),
     })),
   };
 }
@@ -92,6 +95,7 @@ export function latestEvaluationReport(
     score: number;
     passed: boolean;
     reason: string;
+    issues?: string[];
     ranAt: string;
     roundId?: string;
   }>,
@@ -110,11 +114,12 @@ export function latestEvaluationReport(
     passed: change.evalPassed,
     results: runs
       .filter((run) => (run.roundId ?? run.ranAt) === latestKey)
-      .map(({ evaluatorType, score, passed, reason }) => ({
+      .map(({ evaluatorType, score, passed, reason, issues }) => ({
         evaluatorType,
         score,
         passed,
         reason,
+        ...(issues && issues.length > 0 ? { issues } : {}),
       })),
   };
 }
@@ -433,7 +438,57 @@ export function buildEvaluationComment(evaluation: EvaluationReport): string {
     );
   }
 
-  lines.push("", "---", "", "_Evaluation performed by [Stratum](https://stratum.dev)_");
+  const findings = evaluation.results.flatMap((result) =>
+    (result.issues ?? []).map(
+      (issue) => `- **${tableCell(result.evaluatorType, 40)}**: ${findingText(issue)}`,
+    ),
+  );
+  if (findings.length > 0) {
+    lines.push("", "### Findings", "", ...findings.slice(0, FINDINGS_SHOWN));
+    if (findings.length > FINDINGS_SHOWN) {
+      const rest = findings.length - FINDINGS_SHOWN;
+      lines.push(
+        "",
+        "<details>",
+        `<summary>${rest} more ${rest === 1 ? "finding" : "findings"}</summary>`,
+        "",
+        ...findings.slice(FINDINGS_SHOWN, FINDINGS_IN_COMMENT),
+        ...(findings.length > FINDINGS_IN_COMMENT
+          ? ["", `_${findings.length - FINDINGS_IN_COMMENT} more on the change page._`]
+          : []),
+        "",
+        "</details>",
+      );
+    }
+  }
+
+  lines.push("", "---", "", "_Evaluation performed by [Stratum](https://usestratum.dev)_");
 
   return lines.join("\n");
+}
+
+/** Findings listed in the open before the rest are folded away (SI-30). */
+const FINDINGS_SHOWN = 10;
+/**
+ * Findings the comment carries at all. GitHub caps a comment at 65,536
+ * characters, and a finding line is at most ~620 of them.
+ */
+const FINDINGS_IN_COMMENT = 60;
+
+/**
+ * One finding as a line of the comment. The text is the model's, and the
+ * model reads the diff, so it is held to plain inline text: no HTML (which
+ * could close the `<details>` or hide content), no Markdown (a link or image
+ * the diff talked the model into), no `@` mentions (which would notify
+ * people), no line breaks, and a bounded length.
+ */
+function findingText(issue: string): string {
+  const flat = issue.replace(/\s+/g, " ").trim();
+  const clipped = flat.length > 600 ? `${flat.slice(0, 599)}…` : flat;
+  return clipped
+    .replace(/[\\`*_[\]()!#|~]/g, "\\$&")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/@/g, "@\u200b");
 }

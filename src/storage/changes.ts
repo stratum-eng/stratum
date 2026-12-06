@@ -5,7 +5,7 @@ import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { TERMINAL_CHANGE_STATUSES } from "./change-evaluation";
-import type { EvalRun } from "./eval-runs";
+import { type EvalRun, evalRunCostColumns, withEvalRunCost } from "./eval-runs";
 
 interface ChangeRow {
   id: string;
@@ -859,7 +859,7 @@ export async function recordReevaluation(
     // stands (`roundOfRun`) rather than whichever round sorts last.
     const roundId = `${ranAt}#${args.run?.id ?? newId("evr")}`;
     const insert = db.prepare(
-      `INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${recordable.sql})`,
+      `INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE id = ? AND ${recordable.sql})`,
     );
     const runs: EvalRun[] = [];
     const statements: D1PreparedStatement[] = [];
@@ -876,6 +876,7 @@ export async function recordReevaluation(
         roundId,
       };
       if (result.issues !== undefined) run.issues = result.issues;
+      withEvalRunCost(run, result);
       runs.push(run);
       statements.push(
         insert.bind(
@@ -888,6 +889,7 @@ export async function recordReevaluation(
           result.issues !== undefined ? JSON.stringify(result.issues) : null,
           ranAt,
           roundId,
+          ...evalRunCostColumns(result),
           changeId,
           ...recordable.bindings,
         ),

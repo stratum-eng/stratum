@@ -378,6 +378,75 @@ describe("LLMEvaluator — review in parts (SI-34)", () => {
     expect(first).toContain("Left out of review as generated, vendored or ignored: yarn.lock");
   });
 
+  it("shows every part the change's intent, after the policy and before the part's scope", async () => {
+    const { provider } = scriptedProvider(() => verdict(1, true, "ok"));
+    await new LLMEvaluator(provider).evaluate(
+      joinDiff(fileDiff("src/a.ts", 200), fileDiff("src/b.ts", 200)),
+      policy({ maxDiffChars: 20_000 }),
+      logger,
+      { change: { title: "Add the widget", description: "Adds it." } },
+    );
+    const calls = (provider.run as ReturnType<typeof vi.fn>).mock.calls as [
+      string,
+      Message[],
+      { maxOutputTokens?: number; jsonSchema?: unknown }?,
+    ][];
+    expect(calls).toHaveLength(2);
+    for (const [, messages, options] of calls) {
+      const user = messages.find((m) => m.role === "user")?.content ?? "";
+      const policyAt = user.indexOf("Policy context:");
+      const intentAt = user.indexOf("Title: Add the widget");
+      const scopeAt = user.indexOf("Review scope:");
+      expect(policyAt).toBe(0);
+      expect(intentAt).toBeGreaterThan(policyAt);
+      expect(scopeAt).toBeGreaterThan(intentAt);
+      expect(options?.maxOutputTokens).toBe(3_000);
+      expect(options?.jsonSchema).toBeDefined();
+    }
+  });
+
+  it("fails on a blocking finding in any part, lists every part's findings most severe first", async () => {
+    const finding = (file: string, severity: string, title: string) => ({
+      file,
+      line: 3,
+      severity,
+      category: "correctness",
+      title,
+      body: "Goes wrong.",
+      confidence: 0.9,
+    });
+    const { provider } = scriptedProvider((diff) =>
+      JSON.stringify(
+        diff.includes("src/a.ts")
+          ? {
+              score: 0.9,
+              summary: "Mostly fine.",
+              findings: [finding("src/a.ts", "minor", "Nit-ish")],
+            }
+          : {
+              score: 0.8,
+              summary: "A real bug.",
+              findings: [finding("src/b.ts", "major", "Off by one")],
+            },
+      ),
+    );
+    const result = await new LLMEvaluator(provider).evaluate(
+      joinDiff(fileDiff("src/a.ts", 200), fileDiff("src/b.ts", 200)),
+      policy({ maxDiffChars: 20_000, threshold: 0.7 }),
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.score).toBeLessThan(0.7);
+    expect(result.data.reason).toContain("A real bug.");
+    const issues = result.data.issues ?? [];
+    const major = issues.findIndex((i) => i.includes("Off by one"));
+    const minor = issues.findIndex((i) => i.includes("Nit-ish"));
+    expect(major).toBeGreaterThanOrEqual(0);
+    expect(minor).toBeGreaterThan(major);
+  });
+
   it("keeps the exact single-call prompt for a diff that fits", async () => {
     const { provider } = scriptedProvider(() => verdict(1, true, "ok"));
     const diff = joinDiff(fileDiff("src/a.ts", 5));

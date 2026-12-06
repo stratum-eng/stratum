@@ -14,10 +14,11 @@
  * Everything here is pure apart from the provider and judge calls it is handed,
  * so the runner (`tests/review-eval/run.ts`) is a thin CLI over it.
  */
+import { DEFAULT_MODEL_PRICES } from "../billing/review-budget";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
-import type { LlmProvider, LlmResponse, Message } from "./llm-provider";
+import type { LlmProvider, LlmResponse, Message, RunOptions } from "./llm-provider";
 import type { EvalPolicy, EvalResult, Evaluator } from "./types";
 
 export type Severity = "blocker" | "major" | "minor" | "nit";
@@ -66,7 +67,15 @@ export function reviewCase(
   policy: EvalPolicy,
   logger: Logger,
 ): Promise<Result<EvalResult, AppError>> {
-  return evaluator.evaluate(testCase.diff, policy, logger);
+  // The title and description go to the reviewer as they would for a real
+  // change (SI-30), so a case measures the gate as it runs.
+  const change = {
+    ...(testCase.title !== undefined ? { title: testCase.title } : {}),
+    ...(testCase.description !== undefined ? { description: testCase.description } : {}),
+  };
+  return Object.keys(change).length > 0
+    ? evaluator.evaluate(testCase.diff, policy, logger, { change })
+    : evaluator.evaluate(testCase.diff, policy, logger);
 }
 
 /** Paths a unified diff adds or modifies, from its `+++ b/` headers. */
@@ -82,7 +91,15 @@ export function diffFiles(diff: string): string[] {
  * Issues the evaluator adds about itself rather than about the change. They
  * are not findings, so they are neither recall nor false positives.
  */
-const SELF_REPORT_PREFIXES = ["Diff truncated for review:", "Model response ("];
+const SELF_REPORT_PREFIXES = [
+  "Diff truncated for review:",
+  "Model response (",
+  // What a review in parts (SI-34) says about its own coverage.
+  "Not reviewed (",
+  "Reviewed only in part (",
+  "Reviewed in full:",
+  "Left out of review (",
+];
 
 const LOCATION =
   /(?<file>[A-Za-z0-9_.@/-]+\.[A-Za-z0-9]+)(?:(?::|#L|,? lines? )(?<start>\d+)(?:\s*[-–]\s*L?(?<end>\d+))?)?/g;
@@ -268,8 +285,12 @@ export class MeteredProvider implements LlmProvider {
 
   constructor(private readonly inner: LlmProvider) {}
 
-  async run(model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>> {
-    const result = await this.inner.run(model, messages);
+  async run(
+    model: string,
+    messages: Message[],
+    options?: RunOptions,
+  ): Promise<Result<LlmResponse, AppError>> {
+    const result = await this.inner.run(model, messages, options);
     this.meter.calls += 1;
     const usage = result.success
       ? result.data.usage
@@ -298,13 +319,17 @@ export interface Price {
 }
 
 /**
- * List prices for models the suite has been run against, USD per million
- * tokens. Workers AI: https://developers.cloudflare.com/workers-ai/platform/pricing/.
- * A model missing here is reported with no dollar figure rather than a guess.
+ * List prices, USD per million tokens: the same built-in table the review
+ * budgets charge (src/billing/review-budget.ts, Workers AI list prices), so
+ * the suite's dollars per review and the change page's agree (SI-38). A model
+ * missing there is reported with no dollar figure rather than a guess.
  */
-export const MODEL_PRICES: Record<string, Price> = {
-  "@cf/meta/llama-4-scout-17b-16e-instruct": { input: 0.27, output: 0.85 },
-};
+export const MODEL_PRICES: Record<string, Price> = Object.fromEntries(
+  Object.entries(DEFAULT_MODEL_PRICES).map(([model, price]) => [
+    model,
+    { input: price.inputPerMTok, output: price.outputPerMTok },
+  ]),
+);
 
 export function dollars(meter: Pick<Meter, "inputTokens" | "outputTokens">, price: Price): number {
   return (meter.inputTokens * price.input + meter.outputTokens * price.output) / 1_000_000;
@@ -405,21 +430,26 @@ export interface RunSummary {
   outputTokensPerCase: number;
   /** Absent when the model has no known price. */
   dollarsPerReview?: number;
+  /** The median review's dollars, the figure SI-38's target is set in. */
+  dollarsPerReviewMedian?: number;
   latencyMsMedian: number;
+}
+
+/** The middle value, or the mean of the two middle ones; 0 for none. */
+function medianOf(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length === 0) return 0;
+  return sorted.length % 2 === 1
+    ? (sorted[mid] ?? 0)
+    : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
 }
 
 export function summarize(scores: readonly CaseScore[], price?: Price): RunSummary {
   const n = scores.length || 1;
   const sum = (pick: (s: CaseScore) => number) => scores.reduce((t, s) => t + pick(s), 0);
   const expected = sum((s) => s.expected);
-  const latencies = scores.map((s) => s.latencyMs).sort((a, b) => a - b);
-  const mid = Math.floor(latencies.length / 2);
-  const median =
-    latencies.length === 0
-      ? 0
-      : latencies.length % 2 === 1
-        ? (latencies[mid] ?? 0)
-        : ((latencies[mid - 1] ?? 0) + (latencies[mid] ?? 0)) / 2;
+  const median = medianOf(scores.map((s) => s.latencyMs));
   const inputTokens = sum((s) => s.inputTokens);
   const outputTokens = sum((s) => s.outputTokens);
   return {
@@ -432,7 +462,12 @@ export function summarize(scores: readonly CaseScore[], price?: Price): RunSumma
     errors: scores.filter((s) => s.error !== undefined).length,
     inputTokensPerCase: inputTokens / n,
     outputTokensPerCase: outputTokens / n,
-    ...(price ? { dollarsPerReview: dollars({ inputTokens, outputTokens }, price) / n } : {}),
+    ...(price
+      ? {
+          dollarsPerReview: dollars({ inputTokens, outputTokens }, price) / n,
+          dollarsPerReviewMedian: medianOf(scores.map((s) => dollars(s, price))),
+        }
+      : {}),
     latencyMsMedian: median,
   };
 }
@@ -452,8 +487,21 @@ export function validateCase(value: unknown): string[] {
   if (typeof c.shouldPass !== "boolean") problems.push("shouldPass is not a boolean");
   const files = typeof c.diff === "string" ? diffFiles(c.diff) : [];
   const severities: Severity[] = ["blocker", "major", "minor", "nit"];
-  (c.expected ?? []).forEach((e, i) => {
-    if (!files.includes(e.file)) problems.push(`expected[${i}].file is not in the diff`);
+  // A hand-edited case can carry any shape here; report it, never throw.
+  const expected: unknown[] =
+    c.expected === undefined ? [] : Array.isArray(c.expected) ? c.expected : [];
+  if (c.expected !== undefined && !Array.isArray(c.expected)) {
+    problems.push("expected is not a list");
+  }
+  expected.forEach((entry, i) => {
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      problems.push(`expected[${i}] is not an object`);
+      return;
+    }
+    const e = entry as Partial<ExpectedFinding>;
+    if (typeof e.file !== "string" || !files.includes(e.file)) {
+      problems.push(`expected[${i}].file is not in the diff`);
+    }
     const [lo, hi] = Array.isArray(e.lines) ? e.lines : [];
     if (
       !Number.isInteger(lo) ||
@@ -463,14 +511,22 @@ export function validateCase(value: unknown): string[] {
     ) {
       problems.push(`expected[${i}].lines is not a range`);
     }
-    if (!severities.includes(e.severity)) problems.push(`expected[${i}].severity is unknown`);
+    if (!severities.includes(e.severity as Severity)) {
+      problems.push(`expected[${i}].severity is unknown`);
+    }
     if (typeof e.summary !== "string" || e.summary.length === 0) {
       problems.push(`expected[${i}].summary is missing`);
     }
   });
   if (
     c.shouldPass === true &&
-    (c.expected ?? []).some((e) => e.severity === "blocker" || e.severity === "major")
+    expected.some(
+      (e) =>
+        e !== null &&
+        typeof e === "object" &&
+        ((e as Partial<ExpectedFinding>).severity === "blocker" ||
+          (e as Partial<ExpectedFinding>).severity === "major"),
+    )
   ) {
     problems.push("a case that should pass expects a blocker or major finding");
   }

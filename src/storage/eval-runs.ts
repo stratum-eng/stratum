@@ -20,6 +20,45 @@ export interface EvalRun {
    * back to grouping by `ranAt`.
    */
   roundId?: string;
+  /** Model tokens this run spent, when it called one (SI-38). */
+  llmTokens?: number;
+  /** True when `llmTokens` is the character-count estimate, not reported counts. */
+  llmTokensEstimated?: boolean;
+  /** Dollars the operator paid for this run, in millionths. Platform AI review only. */
+  usdMicros?: number;
+}
+
+/**
+ * The cost columns of an `eval_runs` row, from an evaluator's result, in the
+ * order every INSERT binds them: `llm_tokens`, `llm_tokens_estimated`,
+ * `usd_micros`. NULL where nothing is known, so an evaluator that calls no
+ * model reads as "no model", not as a free one.
+ */
+export function evalRunCostColumns(
+  result: EvalResult,
+): [number | null, number | null, number | null] {
+  const llm = (result.costs ?? []).filter(
+    (cost) => cost.kind === "llm_tokens" && Number.isFinite(cost.quantity) && cost.quantity >= 0,
+  );
+  const tokens =
+    llm.length > 0 ? Math.round(llm.reduce((sum, cost) => sum + cost.quantity, 0)) : null;
+  const estimated = tokens === null ? null : llm.some((cost) => cost.estimated === true) ? 1 : 0;
+  const usd =
+    result.usdMicros !== undefined && Number.isFinite(result.usdMicros) && result.usdMicros >= 0
+      ? Math.round(result.usdMicros)
+      : null;
+  return [tokens, estimated, usd];
+}
+
+/** Copy the known cost fields onto a run, as `rowToEvalRun` reads them back. */
+export function withEvalRunCost(run: EvalRun, result: EvalResult): EvalRun {
+  const [tokens, estimated, usd] = evalRunCostColumns(result);
+  if (tokens !== null) {
+    run.llmTokens = tokens;
+    run.llmTokensEstimated = estimated === 1;
+  }
+  if (usd !== null) run.usdMicros = usd;
+  return run;
 }
 
 interface EvalRunRow {
@@ -32,6 +71,10 @@ interface EvalRunRow {
   issues: string | null;
   ran_at: string;
   round_id: string | null;
+  /** Absent on a database that has not run migration 089. */
+  llm_tokens?: number | null;
+  llm_tokens_estimated?: number | null;
+  usd_micros?: number | null;
 }
 
 function rowToEvalRun(row: EvalRunRow): EvalRun {
@@ -45,6 +88,11 @@ function rowToEvalRun(row: EvalRunRow): EvalRun {
     ranAt: row.ran_at,
   };
   if (typeof row.round_id === "string") run.roundId = row.round_id;
+  if (typeof row.llm_tokens === "number") {
+    run.llmTokens = row.llm_tokens;
+    run.llmTokensEstimated = row.llm_tokens_estimated === 1;
+  }
+  if (typeof row.usd_micros === "number") run.usdMicros = row.usd_micros;
   if (row.issues !== null) {
     try {
       const parsed = JSON.parse(row.issues);
@@ -68,7 +116,7 @@ export async function recordEvalRuns(
 
   try {
     const stmt = db.prepare(
-      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
 
     const runs: EvalRun[] = [];
@@ -113,6 +161,7 @@ export async function recordEvalRuns(
         roundId,
       };
       if (result.issues !== undefined) run.issues = result.issues;
+      withEvalRunCost(run, result);
       runs.push(run);
 
       statements.push(
@@ -126,6 +175,7 @@ export async function recordEvalRuns(
           result.issues !== undefined ? JSON.stringify(result.issues) : null,
           ranAt,
           roundId,
+          ...evalRunCostColumns(result),
         ),
       );
     }

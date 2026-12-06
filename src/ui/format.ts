@@ -92,3 +92,31 @@ export function checkStatusLabel(status: string): string {
   const words = status.replace(/[_-]+/g, " ").trim();
   return words === "" ? "Unknown" : words.charAt(0).toUpperCase() + words.slice(1);
 }
+
+/**
+ * Dollars from millionths, for what one AI review cost (SI-38). A review
+ * usually costs a fraction of a cent, which two decimals would show as $0.00,
+ * so amounts under a cent keep four.
+ */
+export function formatReviewUsd(usdMicros: number): string {
+  const usd = usdMicros / 1_000_000;
+  return `$${usd > 0 && usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)}`;
+}
+
+/** Whole numbers with thousands separators, fixed to en-US like the dates above. */
+const COUNT = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+
+/** "7,036 tokens · $0.0021", or the half that is known; null when neither is. */
+export function describeReviewCost(run: {
+  llmTokens?: number;
+  llmTokensEstimated?: boolean;
+  usdMicros?: number;
+}): string | null {
+  const parts: string[] = [];
+  if (run.llmTokens !== undefined) {
+    const approx = run.llmTokensEstimated ? "~" : "";
+    parts.push(`${approx}${COUNT.format(run.llmTokens)} tokens`);
+  }
+  if (run.usdMicros !== undefined) parts.push(formatReviewUsd(run.usdMicros));
+  return parts.length > 0 ? parts.join(" · ") : null;
+}

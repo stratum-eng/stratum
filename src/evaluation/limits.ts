@@ -191,3 +191,17 @@ export function llmReviewDeadlineMs(
   const waves = Math.ceil(MAX_LLM_REVIEW_PARTS / LLM_REVIEW_CONCURRENCY);
   return waves * llmTimeoutMs(config);
 }
+
+/**
+ * Output tokens one `llm` review call asks for (SI-30), and the share of each
+ * call the usage reservation sets aside for the answer. One number for every
+ * provider, and for the reservation, so what is asked for and what is reserved
+ * cannot drift apart.
+ *
+ * Workers AI defaults a text model to 256 output tokens when the request names
+ * none, which cut off any verdict that listed more than a finding or two and
+ * failed it closed: the gate rewarded short "looks fine" answers. A structured
+ * finding (file, line, severity, category, title, body, confidence) runs to
+ * 80-150 tokens, so this leaves room for about twenty.
+ */
+export const LLM_MAX_OUTPUT_TOKENS = 3_000;
