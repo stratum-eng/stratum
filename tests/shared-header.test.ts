@@ -7,7 +7,7 @@ import { readCommittedCss, renderHeaderCss } from "../website/scripts/mirror-hea
 /**
  * The app and the docs site render one header, not two that look alike.
  *
- * `src/ui/nav-css.ts` owns it: the app splices it into `src/ui/styles.ts`, and
+ * `src/ui/nav-css.ts` owns it: the app splices it into its stylesheet, and
  * `website/scripts/mirror-header.mjs` copies it into the docs site's
  * `src/styles/header.css`, which `website/src/components/Header.astro` renders
  * the app's markup against. Nothing regenerates that copy at build time, so

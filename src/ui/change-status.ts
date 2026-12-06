@@ -133,7 +133,7 @@ export function changeStatusLabel(
   }
 }
 
-/** The badge class for a tone, from the classes in src/ui/styles.ts. */
+/** The badge class for a tone, from the classes in src/ui/css/components.ts. */
 export function toneBadgeClass(tone: ChangeTone): string {
   switch (tone) {
     case "info":
