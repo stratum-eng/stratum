@@ -285,8 +285,8 @@ function sentDiffPortion(ai: AiBinding): string {
   return userMessage.content.split("Diff to review:\n")[1] ?? "";
 }
 
-describe("LLMEvaluator — diff truncation", () => {
-  it("diff longer than the 24000-char default is truncated before being sent to AI", async () => {
+describe("LLMEvaluator — diff window per call", () => {
+  it("a call carries at most the 24000-char default window", async () => {
     const ai = makeMockAi(JSON.stringify({ score: 0.9, passed: true, reason: "OK" }));
     const evaluator = new LLMEvaluator(new WorkersAiProvider(ai));
     const longDiff = "a".repeat(30000);
@@ -341,13 +341,26 @@ describe("LLMEvaluator — diff truncation", () => {
     expect(sentDiffPortion(ai).length).toBe(100_000);
   });
 
-  it("a truncated evaluation says so in the result issues", async () => {
+  it("a diff over the window is reviewed in parts, never truncated (SI-34)", async () => {
     const ai = makeMockAi(JSON.stringify({ score: 0.9, passed: true, reason: "OK" }));
     const evaluator = new LLMEvaluator(new WorkersAiProvider(ai));
     const result = await evaluator.evaluate("a".repeat(30000), makePolicy(), mockLogger);
+    const runMock = ai.run as ReturnType<typeof vi.fn>;
+    expect(runMock).toHaveBeenCalledTimes(2);
+    const sent = runMock.mock.calls.map(
+      (call) =>
+        (
+          (call as [string, { messages: Array<{ role: string; content: string }> }])[1].messages
+            .find((m) => m.role === "user")
+            ?.content.split("Diff to review:\n")[1] ?? ""
+        ).length,
+    );
+    expect(sent).toEqual([24000, 6000]);
     expect(result.success).toBe(true);
     if (result.success) {
-      expect(result.data.issues?.some((i) => i.includes("truncated"))).toBe(true);
+      expect(result.data.passed).toBe(true);
+      expect(result.data.issues?.some((i) => i.includes("truncated"))).toBeFalsy();
+      expect(result.data.reason).toContain("in 2 parts");
     }
   });
 

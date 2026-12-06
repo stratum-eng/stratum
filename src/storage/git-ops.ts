@@ -1,5 +1,6 @@
 import { createPatch } from "diff";
 import git, { Errors as GitErrors } from "isomorphic-git";
+import { quoteDiffName } from "../evaluation/diff-lines";
 import type { ArtifactsCreateResult, ArtifactsNamespace, Author, CommitLogEntry } from "../types";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
@@ -4246,7 +4247,10 @@ function fileHunks(
 ): string {
   // createPatch returns: "Index: <path>\n===...\n--- <path>\n+++ <path>\n@@ ... @@\n..."
   // We strip the Index/=== preamble and replace the --- / +++ markers with git-style ones.
-  const patch = createPatch(path, oldContent ?? "", newContent ?? "", "", "");
+  // The name given to createPatch only fills header lines rewritten below, so
+  // pass a fixed one: a real name holding a line break would split those
+  // lines and shift every position this relies on.
+  const patch = createPatch("file", oldContent ?? "", newContent ?? "", "", "");
   const lines = patch.split("\n");
   if (!lines.some((line) => line.startsWith("@@ "))) return "";
   // Drop the first two lines ("Index: …" and "===…"). The next two are the
@@ -4258,10 +4262,10 @@ function fileHunks(
     .slice(2)
     .map((line, index) => {
       if (index === 0 && line.startsWith("--- ")) {
-        return oldContent === undefined ? "--- /dev/null" : `--- a/${path}`;
+        return oldContent === undefined ? "--- /dev/null" : `--- ${quoteDiffName(`a/${path}`)}`;
       }
       if (index === 1 && line.startsWith("+++ ")) {
-        return newContent === undefined ? "+++ /dev/null" : `+++ b/${path}`;
+        return newContent === undefined ? "+++ /dev/null" : `+++ ${quoteDiffName(`b/${path}`)}`;
       }
       return line;
     })
@@ -4289,7 +4293,9 @@ function fileDiff(
   before: DiffSide | undefined,
   after: DiffSide | undefined,
 ): string | null {
-  const header = `diff --git a/${path} b/${path}\n`;
+  // Quoted as git quotes it, so a name holding a line break cannot end the
+  // header early and add lines after it (see quoteDiffName).
+  const header = `diff --git ${quoteDiffName(`a/${path}`)} ${quoteDiffName(`b/${path}`)}\n`;
   if (before === undefined && after === undefined) return null;
   if (before === undefined) {
     return `${header}new file mode ${after?.mode}\n${fileHunks(path, undefined, after?.content)}`;

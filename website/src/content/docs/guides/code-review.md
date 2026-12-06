@@ -306,8 +306,10 @@ carries `review` (`scope`, `toSha`, `fromSha`, `findings`):
 The index is fixed. The earlier finding is resolved. Reviewed up to 2222222: the 1 commit since 1111111, with 1 earlier finding re-checked.
 ```
 
-A review that did not finish (it failed closed, timed out, ran out of budget or
-read a truncated diff) marks nothing. When an earlier review finished at
+A review that did not finish (it failed closed, timed out, or its
+`maxReviewChars` budget ran out before every file was read) marks nothing. Nor
+does a failing review that a follow-up could not re-check: one that failed on a
+low score with no blocking finding, or on a named check. When an earlier review finished at
 another commit, its reason, and the change's own, say which commits after that
 one have not been reviewed. Every other evaluator, the secret scan included, still reads
 the whole change, and a follow-up review counts against the same AI review
@@ -417,6 +419,13 @@ review:
 - **`error` mode blocks.** A failing `error` check fails the AI review, and so
   the change, like a blocking finding. A `warning` check is reported and never
   decides anything.
+- **A change reviewed in parts answers each check in every part.** Each part
+  sees its own slice of the diff and the list of every file the change touches
+  (up to 200 names), and is told to fail a check only when what it can see shows
+  the check is not met. The check passes only when every part says it passes; a
+  failing part's reason is the one reported. A change made only of generated,
+  vendored or ignored files has nothing to answer from, so its checks are
+  reported as failed.
 - **A check nobody answered has not passed.** When the model leaves a check
   out, or the review times out or its answer cannot be read, the check is
   reported as failed, which blocks in `error` mode.

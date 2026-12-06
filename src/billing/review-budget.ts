@@ -35,7 +35,13 @@
  * Object meter, which is the billing service's, and these caps must hold
  * without it.
  */
-import type { LlmProvider, LlmResponse, LlmUsage, Message } from "../evaluation/llm-provider";
+import type {
+  LlmProvider,
+  LlmResponse,
+  LlmUsage,
+  Message,
+  RunOptions,
+} from "../evaluation/llm-provider";
 import { LlmProviderResponseError } from "../evaluation/llm-provider";
 import type { EvalPolicy, EvalResult, EvaluationContext, Evaluator } from "../evaluation/types";
 import { type OpsAlertEnv, raiseOpsAlert } from "../services/ops-alerts";
@@ -607,20 +613,62 @@ export class BudgetedLlmProvider implements LlmProvider {
     return spent;
   }
 
-  async run(model: string, messages: Message[]): Promise<Result<LlmResponse, AppError>> {
+  /**
+   * The estimates of this provider's calls that were admitted and have not yet
+   * recorded their spend. A review in parts runs several calls at once (SI-34),
+   * and each reads the recorded spend before any of them records its own, so
+   * each admission also counts the others still in flight: two parts that each
+   * fit cannot both be admitted past a cap that only one fits under.
+   */
+  private inFlightUsd = 0;
+
+  async run(
+    model: string,
+    messages: Message[],
+    options?: RunOptions,
+  ): Promise<Result<LlmResponse, AppError>> {
     const { env, logger, config, subject } = this.opts;
     const now = this.opts.now ?? (() => new Date());
     const estimate = usdForUsage(
       model,
-      { inputTokens: estimateInputTokens(messages), outputTokens: MAX_OUTPUT_TOKENS },
+      {
+        inputTokens: estimateInputTokens(messages),
+        outputTokens: options?.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
+      },
       config.prices,
     );
-    const decision = await checkReviewBudget(env.DB, logger, config, subject, estimate, now());
-    if (!decision.admitted) {
-      return err(new LlmProviderResponseError(decision.reason));
+    // Taken before the first await, so a call started alongside this one sees it.
+    const othersInFlight = this.inFlightUsd;
+    this.inFlightUsd += estimate;
+    try {
+      const decision = await checkReviewBudget(
+        env.DB,
+        logger,
+        config,
+        subject,
+        estimate + othersInFlight,
+        now(),
+      );
+      if (!decision.admitted) {
+        return err(new LlmProviderResponseError(decision.reason));
+      }
+      return await this.callAndRecord(model, messages, options);
+    } finally {
+      this.inFlightUsd -= estimate;
     }
+  }
 
-    const result = await this.inner.run(model, messages);
+  private async callAndRecord(
+    model: string,
+    messages: Message[],
+    options: RunOptions | undefined,
+  ): Promise<Result<LlmResponse, AppError>> {
+    const { env, logger, config, subject } = this.opts;
+    const now = this.opts.now ?? (() => new Date());
+    // The evaluator's output budget, JSON schema and reasoning effort reach
+    // the model through here: without them Workers AI answers on its own
+    // 256-token default.
+    const result = await this.inner.run(model, messages, options);
 
     // What the provider billed, where it said; an estimate where it answered
     // without counts; nothing for a failure that produced no tokens.

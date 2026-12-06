@@ -7928,9 +7928,9 @@ components:
           description: >
             How far this AI review read the change. Present only on an `llm`
             run whose verdict covers everything it was given; absent on every
-            other evaluator, on a review that failed closed, timed out, ran out
-            of budget or read a truncated diff, and on runs recorded before it
-            existed.
+            other evaluator, on a review that failed closed, timed out, or ran
+            out of budget before every file was read, and on runs recorded
+            before it existed.
           required: [scope, toSha, findings]
           properties:
             scope:

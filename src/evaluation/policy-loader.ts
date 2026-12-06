@@ -789,10 +789,18 @@ const LLM_CONFIG_KEYS = new Set([
   "model",
   "threshold",
   "maxDiffChars",
+  "maxReviewChars",
+  "ignore",
   "timeoutMs",
   "maxOutputTokens",
   "reasoningEffort",
 ]);
+
+/** Most `ignore` globs an `llm` entry may carry, and the longest one. */
+const MAX_LLM_IGNORE_GLOBS = 50;
+const MAX_LLM_IGNORE_GLOB_LENGTH = 200;
+/** Repo-relative path globs: no whitespace, no control characters. */
+const IGNORE_GLOB_PATTERN = /^[^\s\p{Cc}]+$/u;
 
 /**
  * Longest `model` a policy may name. Generous for every provider's identifiers
@@ -905,6 +913,40 @@ export function sanitizeLlmConfig(
     logger.warn("Ignoring policy field that is not a finite number", {
       field: "llm.maxDiffChars",
       submitted: forLog(source.maxDiffChars),
+    });
+  }
+
+  if (typeof source.maxReviewChars === "number" && Number.isFinite(source.maxReviewChars)) {
+    // Clamped by `llmReviewBudgetChars` at the point of use, like maxDiffChars.
+    config.maxReviewChars = source.maxReviewChars;
+  } else if (source.maxReviewChars !== undefined) {
+    logger.warn("Ignoring policy field that is not a finite number", {
+      field: "llm.maxReviewChars",
+      submitted: forLog(source.maxReviewChars),
+    });
+  }
+
+  // Dropped glob by glob rather than failing the file: a bad glob only means a
+  // file is reviewed that the author wanted left out, which is the safe side.
+  if (Array.isArray(source.ignore)) {
+    const globs: string[] = [];
+    for (const glob of source.ignore) {
+      if (
+        typeof glob === "string" &&
+        glob.length > 0 &&
+        glob.length <= MAX_LLM_IGNORE_GLOB_LENGTH &&
+        IGNORE_GLOB_PATTERN.test(glob) &&
+        globs.length < MAX_LLM_IGNORE_GLOBS
+      ) {
+        globs.push(glob);
+      } else {
+        logger.warn("Ignoring unusable llm.ignore glob", { submitted: forLog(glob) });
+      }
+    }
+    if (globs.length > 0) config.ignore = globs;
+  } else if (source.ignore !== undefined) {
+    logger.warn("Ignoring llm.ignore that is not a list of globs", {
+      submitted: forLog(source.ignore),
     });
   }
 

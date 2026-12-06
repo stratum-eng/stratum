@@ -406,6 +406,57 @@ describe("reserve and settle", () => {
   });
 });
 
+describe("the LLM review deadline and the hourly evaluation slot", () => {
+  it("gives the slot back when the deadline passes before any provider call", async () => {
+    const userId = nextUserId();
+    cachePlan(
+      "user",
+      userId,
+      plan({
+        meters: { ...UnlimitedEntitlements.meters, llm_tokens_month: 100_000 },
+        rates: { ...UnlimitedEntitlements.rates, evaluations_per_hour: 10 },
+      }),
+    );
+    const provider = llmProvider();
+    const settled: Array<[string, number]> = [];
+    // A reservation slow enough that the review's own deadline has passed by
+    // the time it returns: the review must start no call, and must not keep
+    // the slot of an evaluation that never reached the provider.
+    const slow = {
+      idFromName: meters.namespace.idFromName.bind(meters.namespace),
+      get: (id: unknown) => {
+        const stub = meters.namespace.get(id as never);
+        return {
+          ...stub,
+          read: stub.read.bind(stub),
+          setFloor: stub.setFloor.bind(stub),
+          settle: async (...args: Parameters<typeof stub.settle>) => {
+            settled.push([args[0], args[1]]);
+            return stub.settle(...args);
+          },
+          reserve: async (...args: Parameters<typeof stub.reserve>) => {
+            const answer = await stub.reserve(...args);
+            vi.setSystemTime(NOW + 60 * 60_000);
+            return answer;
+          },
+        };
+      },
+    } as unknown as Env["USAGE_METER"];
+
+    const result = await new LLMEvaluator(provider, "platform", {
+      env: makeEnv({ USAGE_METER: slow, ENTITLEMENTS_ENFORCE: "1" } as Partial<Env>),
+    }).evaluate("diff", POLICY, logger, billingContext(userId, userId));
+
+    expect(result.success && result.data.passed).toBe(false);
+    expect(result.success && result.data.reason).toContain("deadline");
+    expect(provider.run).not.toHaveBeenCalled();
+    // The slot comes back, and so does the whole token reservation.
+    expect(settled).toContainEqual(["evaluations_per_hour", -1]);
+    const stub = meters.namespace.get(meters.namespace.idFromName(`user:${userId}`));
+    expect((await stub.read(PERIOD)).counts.llm_tokens_month ?? 0).toBe(0);
+  });
+});
+
 describe("observe-only keeps measuring past the limit", () => {
   it("counts a refused reservation, so the overage is measurable", async () => {
     const userId = nextUserId();

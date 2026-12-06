@@ -213,12 +213,28 @@ describe("LLMEvaluator on a follow-up push", () => {
     expect(result.data.review?.blocking).toEqual([major]);
   });
 
-  it("marks nothing as reviewed when the diff it read was truncated", async () => {
+  it("marks nothing as reviewed when the review budget stopped short of the diff", async () => {
+    // Since SI-34 a diff larger than one call is read in parts, never
+    // truncated; what can still leave part of it unread is `maxReviewChars`.
+    const { p } = provider({ score: 1, summary: "Fine.", findings: [] });
+    const big = `${["src/c.ts", "src/d.ts"].map((path) => fileDiff(path, "x".repeat(1_500))).join("\n")}\n`;
+    const result = await new LLMEvaluator(p).evaluate(
+      big,
+      { evaluators: [{ type: "llm", threshold: 0.7, maxDiffChars: 1_000, maxReviewChars: 1_000 }] },
+      logger,
+    );
+    if (!result.success) throw result.error;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.review).toBeUndefined();
+  });
+
+  it("marks a diff larger than one call as reviewed once every part has read it", async () => {
     const { p } = provider({ score: 1, summary: "Fine.", findings: [] });
     const big = `${fileDiff("src/c.ts", "x".repeat(30_000))}\n`;
     const result = await new LLMEvaluator(p).evaluate(big, policy, logger);
     if (!result.success) throw result.error;
-    expect(result.data.review).toBeUndefined();
+    expect(result.data.passed).toBe(true);
+    expect(result.data.review).toEqual({ scope: "full", findings: [], blocking: [] });
   });
 
   it("carries an unfixed finding forward without the line it was first reported at", async () => {
