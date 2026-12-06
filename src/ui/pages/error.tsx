@@ -274,6 +274,8 @@ export async function serverErrorResponse(c: ErrorContext): Promise<Response> {
   if (!isFormSubmission(c) && (c.req.path.startsWith("/api/") || !acceptsHtml(c))) {
     return c.json({ error: "Internal server error" }, 500);
   }
-  // No user lookup here: the failure may well be the database itself.
-  return c.html(<ErrorPage status={500} />, 500);
+  // No user lookup here: the failure may well be the database itself. A form
+  // still gets its way back, as the middleware's 500 does.
+  const back = isFormSubmission(c) ? backPath(c) : undefined;
+  return c.html(<ErrorPage status={500} back={back} />, 500);
 }

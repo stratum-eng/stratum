@@ -256,6 +256,36 @@ describe("a form submitted from a page never ends on JSON", () => {
   });
 });
 
+describe("a page form whose route throws", () => {
+  it("gets the 500 page with a way back, not Sign in", async () => {
+    const { Hono } = await import("hono");
+    const { serverErrorResponse } = await import("../src/ui/pages/error");
+    const mini = new Hono<{ Bindings: Env }>();
+    mini.post("/api/act", () => {
+      throw new Error("boom");
+    });
+    mini.onError((_err, c) => serverErrorResponse(c));
+    const res = await mini.fetch(
+      new Request("http://localhost/api/act", {
+        method: "POST",
+        headers: {
+          Accept: HTML_ACCEPT,
+          "Content-Type": "application/x-www-form-urlencoded",
+          Referer: "http://localhost/changes/chg_abc123",
+        },
+        body: "",
+      }),
+      makeEnv(),
+    );
+    expect(res.status).toBe(500);
+    const html = await res.text();
+    expect(html).toContain("Something went wrong");
+    expect(html).not.toContain("boom");
+    expect(html).toMatch(/class="btn btn-primary" href="\/changes\/chg_abc123">\s*Go back\s*</);
+    expect(html).not.toContain('href="/auth/login">Sign in</a></div>');
+  });
+});
+
 describe("what a failed page form shows", () => {
   async function submit(status: number, body: Record<string, unknown>): Promise<string> {
     const { Hono } = await import("hono");
