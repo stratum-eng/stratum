@@ -355,6 +355,11 @@ describe("validateCase", () => {
     expect(validateCase({ ...testCase, shouldPass: true })).toEqual([
       "a case that should pass expects a blocker or major finding",
     ]);
+    expect(validateCase({ ...testCase, expected: [{ ...expected, severity: "minor" }] })).toEqual([
+      "a case that should fail expects no blocker or major finding",
+    ]);
+    // With no findings the case checks the verdict alone, as the canary's unsound change does.
+    expect(validateCase({ ...testCase, expected: [] })).toEqual([]);
   });
 });
 
