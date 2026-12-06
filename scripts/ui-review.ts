@@ -21,6 +21,8 @@ export interface Rule {
   pattern: RegExp;
   /** A line that also matches this is not a finding. */
   unless?: RegExp;
+  /** Words blanked out before matching, so they never count toward the pattern. */
+  ignoreWords?: RegExp;
   /** Files this rule does not apply to (the one place a thing is allowed). */
   skipFiles?: RegExp;
 }
@@ -187,7 +189,8 @@ export const RULES: readonly Rule[] = [
     blocking: false,
     what: "Title Case or an exclamation mark in UI copy: sentence case, no exclamation marks",
     pattern: />\s*([A-Z][a-z]+\s+){1,4}[A-Z][a-z]+\s*<|>[^<>{}]*[a-z]!\s*</,
-    unless: /\b(Stratum|GitHub|GitLab|Cloudflare|Workers|Markdown|PostHog|JetBrains)\b/,
+    // A product name is capitalized in sentence case too; it is blanked, not a waiver.
+    ignoreWords: /\b(Stratum|GitHub|GitLab|Cloudflare|Workers|Markdown|PostHog|JetBrains)\b/g,
   },
   {
     id: "A15",
@@ -216,8 +219,9 @@ export function checkAddedLines(lines: readonly AddedLine[]): Finding[] {
       if (code.trim() === "") continue;
       if (rule.skipFiles?.test(added.file)) continue;
       if (EXCEPTABLE.has(rule.id) && comments.includes(EXCEPTION_MARKER)) continue;
-      if (!rule.pattern.test(code)) continue;
-      if (rule.unless?.test(code)) continue;
+      const checked = rule.ignoreWords ? code.replace(rule.ignoreWords, "x") : code;
+      if (!rule.pattern.test(checked)) continue;
+      if (rule.unless?.test(checked)) continue;
       findings.push({
         id: rule.id,
         blocking: rule.blocking,

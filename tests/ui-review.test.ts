@@ -100,6 +100,9 @@ describe("checkAddedLines", () => {
     expect(ids("<span>Merge Change</span>")).toEqual(["A14"]);
     expect(ids("<span>Merge change</span>")).toEqual([]);
     expect(ids("<p>Saved it!</p>")).toEqual(["A14"]);
+    expect(ids("<p>Sign in with GitHub</p>")).toEqual([]);
+    expect(ids("<p>Connect Cloudflare Workers</p>")).toEqual([]);
+    expect(ids("<b>GitHub</b> <span>Merge Change</span>")).toEqual(["A14"]);
     expect(ids("<p>Simply connect a repo.</p>")).toEqual(["A16"]);
     expect(ids("<span>Stratum Review</span>")).toEqual([]);
   });
