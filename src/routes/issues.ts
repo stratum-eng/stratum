@@ -3,7 +3,12 @@ import { type EventActor, emitEvent } from "../queue/events";
 import { getChange } from "../storage/changes";
 import { isTargetDeleting } from "../storage/deletion";
 import { addIssueComment, listIssueComments } from "../storage/issue-comments";
-import { getLabelsForIssues, listIssueLabels, setIssueLabels } from "../storage/issue-labels";
+import {
+  editIssueLabels,
+  getLabelsForIssues,
+  listIssueLabels,
+  setIssueLabels,
+} from "../storage/issue-labels";
 import {
   type IssueStatus,
   createIssue,
@@ -130,6 +135,31 @@ function parseLabels(raw: unknown): { labels: string[] } | { error: string } {
   const unique = [...new Set(labels)];
   if (unique.length > MAX_LABELS_PER_ISSUE) {
     return { error: `an issue may have at most ${MAX_LABELS_PER_ISSUE} labels` };
+  }
+  return { labels: unique };
+}
+
+/**
+ * Validate an `addLabels` or `removeLabels` payload: the same strings as
+ * `labels` (trimmed, capped at MAX_LABEL_LENGTH, deduped), at most
+ * MAX_LABELS_PER_ISSUE of them, since no edit can usefully name more.
+ *
+ * @param raw - The value supplied for the field
+ * @param field - The field's name, for the 400 message
+ * @returns The unique trimmed labels, or an error string for the 400 response
+ */
+function parseLabelEdit(raw: unknown, field: string): { labels: string[] } | { error: string } {
+  if (!Array.isArray(raw)) return { error: `${field} must be an array of strings` };
+  const labels: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string" || !entry.trim()) {
+      return { error: `${field} must be non-empty strings` };
+    }
+    labels.push(entry.trim().slice(0, MAX_LABEL_LENGTH));
+  }
+  const unique = [...new Set(labels)];
+  if (unique.length > MAX_LABELS_PER_ISSUE) {
+    return { error: `${field} may name at most ${MAX_LABELS_PER_ISSUE} labels` };
   }
   return { labels: unique };
 }
@@ -391,6 +421,8 @@ app.patch("/:namespace/:slug/issues/:number", async (c) => {
     linkedChangeId?: unknown;
     assignee?: unknown;
     labels?: unknown;
+    addLabels?: unknown;
+    removeLabels?: unknown;
   }>(c, MAX_ISSUE_UPDATE_BODY_BYTES, logger).catch(() => ({}) as Record<string, unknown>);
   if (body instanceof Response) return body;
 
@@ -448,6 +480,25 @@ app.patch("/:namespace/:slug/issues/:number", async (c) => {
     if ("error" in parsed) return badRequest(parsed.error);
     labels = parsed.labels;
   }
+  // `addLabels`/`removeLabels` change only the labels they name, in one atomic
+  // write, so two clients editing different labels can't lose each other's edit
+  // (SI-77). They and `labels` describe the result two different ways, so one
+  // request takes one or the other.
+  let labelEdit: { add: string[]; remove: string[] } | undefined;
+  if (body.addLabels !== undefined || body.removeLabels !== undefined) {
+    if (labels !== undefined) {
+      return badRequest("pass either labels (the whole set) or addLabels/removeLabels, not both");
+    }
+    const add =
+      body.addLabels === undefined ? { labels: [] } : parseLabelEdit(body.addLabels, "addLabels");
+    if ("error" in add) return badRequest(add.error);
+    const remove =
+      body.removeLabels === undefined
+        ? { labels: [] }
+        : parseLabelEdit(body.removeLabels, "removeLabels");
+    if ("error" in remove) return badRequest(remove.error);
+    labelEdit = { add: add.labels, remove: remove.labels };
+  }
 
   const before = await getIssueByNumber(c.env.DB, logger, project.name, number, {
     projectId: project.id,
@@ -455,6 +506,24 @@ app.patch("/:namespace/:slug/issues/:number", async (c) => {
   if (!before.success) {
     if (before.error.code === "NOT_FOUND") return notFound("Issue", `#${number}`);
     return internalError(before.error.message);
+  }
+
+  // Refuse an edit that would leave more than the cap before anything is
+  // written, so a 400 never comes with half the PATCH applied. The write itself
+  // also holds the cap, against a writer that lands in between.
+  if (labelEdit !== undefined && labelEdit.add.length > 0) {
+    const current = await listIssueLabels(c.env.DB, logger, before.data.id);
+    if (!current.success) return internalError(current.error.message);
+    const removed = new Set(labelEdit.remove);
+    const projected = new Set([
+      ...current.data.filter((label) => !removed.has(label)),
+      ...labelEdit.add,
+    ]);
+    if (projected.size > MAX_LABELS_PER_ISSUE) {
+      return badRequest(
+        `an issue may have at most ${MAX_LABELS_PER_ISSUE} labels; this edit would leave ${projected.size}`,
+      );
+    }
   }
 
   const updateResult = await updateIssue(c.env.DB, logger, project.name, number, {
@@ -491,17 +560,34 @@ app.patch("/:namespace/:slug/issues/:number", async (c) => {
   // Labels are a full-set replace keyed by the issue's globally-unique id, so
   // setting/removing is one idempotent write. Omitting `labels` leaves them as-is.
   let finalLabels: string[];
+  let labelsNotAdded: string[] = [];
   if (labels !== undefined) {
     const setResult = await setIssueLabels(c.env.DB, logger, issue.id, labels);
     if (!setResult.success) return internalError(setResult.error.message);
     finalLabels = [...setResult.data].sort();
+  } else if (labelEdit !== undefined) {
+    const editResult = await editIssueLabels(
+      c.env.DB,
+      logger,
+      issue.id,
+      labelEdit,
+      MAX_LABELS_PER_ISSUE,
+    );
+    if (!editResult.success) return internalError(editResult.error.message);
+    finalLabels = editResult.data.labels;
+    labelsNotAdded = editResult.data.notAdded;
   } else {
     const labelsResult = await listIssueLabels(c.env.DB, logger, issue.id);
     if (!labelsResult.success) return internalError(labelsResult.error.message);
     finalLabels = labelsResult.data;
   }
 
-  return ok({ issue: { ...issue, labels: finalLabels } });
+  // Only when another writer filled the issue between the cap check and the
+  // write: the rest of the edit stands, and the reply says what didn't fit.
+  return ok({
+    issue: { ...issue, labels: finalLabels },
+    ...(labelsNotAdded.length > 0 ? { labelsNotAdded } : {}),
+  });
 });
 
 // POST /api/projects/:namespace/:slug/issues/:number/comments — Add a comment

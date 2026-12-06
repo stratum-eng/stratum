@@ -457,7 +457,14 @@ export class StratumClient {
   async updateIssue(
     ref: ProjectRef,
     number: number,
-    updates: { status?: "open" | "closed"; title?: string; body?: string; labels?: string[] },
+    updates: {
+      status?: "open" | "closed";
+      title?: string;
+      body?: string;
+      labels?: string[];
+      addLabels?: string[];
+      removeLabels?: string[];
+    },
   ) {
     return this.request<unknown>("PATCH", `${issuesPath(ref)}/${number}`, updates);
   }
