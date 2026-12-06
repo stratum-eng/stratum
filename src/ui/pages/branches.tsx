@@ -25,7 +25,8 @@ interface BranchSwitcherProps {
 export const BRANCH_MENU_LIMIT = 10;
 
 /**
- * The branch picker (SI-14): a `<details>` menu whose summary names the branch
+ * The branch picker (SI-14): the shared `<details>` menu (DESIGN.md, "Pickers";
+ * the Changes author filter is the other one) whose summary names the branch
  * on screen ("main ▾") and whose panel lists each branch as a link to
  * `?ref=<name>` on the same page. No client script, which is the house rule for
  * this UI (AGENTS.md), and no `<select>` plus a "Switch" button
@@ -53,32 +54,29 @@ export const BranchSwitcher: FC<BranchSwitcherProps> = ({
   const more = all.length > shown.length;
 
   return (
-    <details class="ref-picker">
-      <summary class="ref-picker-summary">
+    <details class="menu ref-picker">
+      <summary class="menu-summary">
         <span class="visually-hidden">Branch: </span>
         <span class="ref-picker-current">{currentRef}</span>
+        <span class="menu-chevron" aria-hidden="true" />
       </summary>
-      <div class="ref-picker-panel">
-        <p class="ref-picker-heading">Switch branch</p>
-        <ul class="ref-picker-list">
-          {shown.map((name) => {
-            const isCurrent = name === currentRef;
-            const href = `${action}${refQuery(name === defaultBranch ? undefined : name)}`;
-            return (
-              <li key={name}>
-                <a
-                  class={`ref-picker-item${isCurrent ? " ref-picker-item-current" : ""}`}
-                  href={href}
-                  {...(isCurrent ? { "aria-current": "true" } : {})}
-                >
-                  {name}
-                </a>
-              </li>
-            );
-          })}
+      <div class="menu-panel">
+        <p class="menu-heading">Switch branch</p>
+        <ul class="menu-list">
+          {shown.map((name) => (
+            <li key={name}>
+              <a
+                class="menu-item"
+                href={`${action}${refQuery(name === defaultBranch ? undefined : name)}`}
+                aria-current={name === currentRef ? "true" : undefined}
+              >
+                {name}
+              </a>
+            </li>
+          ))}
         </ul>
         {more && allBranchesHref !== undefined && (
-          <a class="ref-picker-all" href={allBranchesHref}>
+          <a class="menu-footer" href={allBranchesHref}>
             View all branches
           </a>
         )}

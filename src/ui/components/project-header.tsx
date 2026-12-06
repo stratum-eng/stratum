@@ -99,15 +99,20 @@ export const ProjectHeader: FC<ProjectHeaderProps> = ({ project, active, canWrit
           </a>
         ))}
         {overflowTabs.length > 0 && (
-          <details class="project-tabs-more">
-            <summary class="project-tab project-tabs-more-summary">More</summary>
-            <div class="project-tabs-more-panel">
+          <details class="menu project-tabs-more">
+            <summary class="project-tab project-tabs-more-summary">
+              More
+              <span class="menu-chevron" aria-hidden="true" />
+            </summary>
+            <ul class="menu-panel menu-panel-end">
               {overflowTabs.map((tab) => (
-                <a key={tab.key} href={tab.href} class="project-tabs-more-item">
-                  {tab.label}
-                </a>
+                <li key={tab.key}>
+                  <a class="menu-item" href={tab.href}>
+                    {tab.label}
+                  </a>
+                </li>
               ))}
-            </div>
+            </ul>
           </details>
         )}
       </nav>
