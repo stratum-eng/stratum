@@ -116,6 +116,17 @@ vi.mock("../src/storage/git-ops", () => ({
   ),
 }));
 
+// Mock the Changes list's reads (forge #21)
+vi.mock("../src/storage/change-list", () => ({
+  listChangePage: vi.fn(async () => ({ success: true, data: { rows: [], hasMore: false } })),
+  countChangesByState: vi.fn(async () => ({
+    success: true,
+    data: { open: 0, merged: 0, closed: 0, all: 0 },
+  })),
+  listChangeAuthors: vi.fn(async () => []),
+  loadChangeListFacts: vi.fn(async () => ({ gates: new Map(), reviews: new Map() })),
+}));
+
 // Mock changes storage
 vi.mock("../src/storage/changes", () => ({
   listChanges: vi.fn(async () => ({ success: true, data: [] })),
@@ -301,18 +312,26 @@ describe("Namespace Routes", () => {
   describe("GET /@namespace/:slug/changes", () => {
     it("lists a change under its title, and one without a title under its workspace", async () => {
       await createTestProject(env, "@testuser", "my-project", "user_test", "public");
-      const { listChanges } = await import("../src/storage/changes");
+      const { listChangePage, countChangesByState } = await import("../src/storage/change-list");
       const change = {
-        project: "my-project",
         status: "open",
         createdAt: "2026-11-10T00:00:00.000Z",
+        updatedAt: "2026-11-10T00:00:00.000Z",
+        touchesProtectedConfig: false,
       };
-      vi.mocked(listChanges).mockResolvedValueOnce({
+      vi.mocked(listChangePage).mockResolvedValueOnce({
         success: true,
-        data: [
-          { ...change, id: "chg_titled", workspace: "ws-one", title: "Retry the upload once" },
-          { ...change, id: "chg_untitled", workspace: "ws-two" },
-        ],
+        data: {
+          rows: [
+            { ...change, id: "chg_titled", workspace: "ws-one", title: "Retry the upload once" },
+            { ...change, id: "chg_untitled", workspace: "ws-two" },
+          ],
+          hasMore: false,
+        },
+      } as never);
+      vi.mocked(countChangesByState).mockResolvedValueOnce({
+        success: true,
+        data: { open: 2, merged: 0, closed: 0, all: 2 },
       } as never);
 
       const res = await app.fetch(request("GET", "/@testuser/my-project/changes"), env);
