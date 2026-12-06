@@ -59,6 +59,17 @@ describe("checkAddedLines", () => {
     ).toEqual([]);
     expect(ids('<p style={{ gap: "6px" }}>design-exception: in text</p>')).toEqual(["A3", "A4"]);
     expect(ids('<p title="/* design-exception: x */" style={{ width: w }}>')).toEqual(["A4"]);
+    expect(ids("<a style={{ width: w }}>https://example.com design-exception: no</a>")).toEqual([
+      "A4",
+    ]);
+  });
+
+  it("checks the code around comments and inside strings", () => {
+    expect(ids('{/* note */}<button class="btn btn-success">')).toEqual(["A15"]);
+    expect(ids('<p title="a // b" class="btn btn-ghost">')).toEqual(["A15"]);
+    expect(ids("  // .x { color: #f00; }")).toEqual([]);
+    expect(ids("  {/* <div style={{ width: w }}> */}")).toEqual([]);
+    expect(ids(" * old: color #f00")).toEqual([]);
   });
 
   it("flags locale dates as blocking and hand-built dates as candidates", () => {

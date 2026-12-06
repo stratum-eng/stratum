@@ -50,34 +50,48 @@ export const UI_PATHSPECS = [
  */
 export const EXCEPTION_MARKER = "design-exception:";
 
-// A comment's first or continuation line. A line holding "{", "}" or ";" is code
-// even when it starts with "*" (the universal selector: "* .foo { ... }").
-const COMMENT_START = /^\s*(\/\/|\/\*|\{\/\*|\*)/;
-const CODE_PUNCTUATION = /[{};]/;
-
-function isCommentLine(text: string): boolean {
-  if (!COMMENT_START.test(text)) return false;
-  // "//" and "{/*" lines are comments whatever they hold; "*" and "/*" ones only without code.
-  if (/^\s*(\/\/|\{\/\*)/.test(text)) return true;
-  return !CODE_PUNCTUATION.test(text.replace(/\/\*.*?\*\//g, ""));
-}
-
 /**
- * Whether the line explains a deliberate break of A1 to A4 in a comment. String
- * literals are removed first, so the marker inside a string doesn't count. Erring
- * this way only reports a finding that a person then clears.
+ * Splits one line into the code a rule checks and the text of its comments. Strings
+ * are kept as code, so "//" or "/*" inside one hides nothing. "//" opens a comment
+ * only at the start of the line or after whitespace, so "https://" in JSX text stays
+ * code. A comment left open runs to the end of the line. Every guess this makes
+ * keeps more text as code, which can only add a finding that a person then clears.
  */
-function hasExceptionComment(text: string): boolean {
-  const code = text.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g, '""');
-  return new RegExp(`(\\/\\*|\\/\\/|\\{\\/\\*).*${EXCEPTION_MARKER}`).test(code);
+function splitLine(text: string): { code: string; comments: string } {
+  let code = "";
+  let comments = "";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== ch) j += text[j] === "\\" ? 2 : 1;
+      code += text.slice(i, j + 1);
+      i = j + 1;
+      continue;
+    }
+    if (text.startsWith("{/*", i) || text.startsWith("/*", i)) {
+      const jsx = ch === "{";
+      const close = text.indexOf(jsx ? "*/}" : "*/", i + (jsx ? 3 : 2));
+      const stop = close === -1 ? text.length : close + (jsx ? 3 : 2);
+      comments += `${text.slice(i, stop)} `;
+      i = stop;
+      continue;
+    }
+    if (text.startsWith("//", i) && (i === 0 || /\s/.test(text.charAt(i - 1)))) {
+      comments += text.slice(i);
+      break;
+    }
+    code += ch;
+    i += 1;
+  }
+  return { code, comments };
 }
 
-/** The line without its trailing comments, which aren't shipped: `/* was #f87171 *\/`. */
-function withoutComments(text: string): string {
-  return text
-    .replace(/\{\/\*.*?\*\/\}/g, "")
-    .replace(/\/\*.*?(\*\/|$)/g, "")
-    .replace(/(^|\s)\/\/.*$/, "$1");
+// A block comment's continuation line starts with "*". A line holding "{", "}" or ";"
+// is code even so (the universal selector: "* .foo { ... }").
+function isCommentContinuation(text: string): boolean {
+  return /^\s*\*(?!\/)/.test(text) && !/[{};]/.test(text);
 }
 
 export const RULES: readonly Rule[] = [
@@ -197,10 +211,11 @@ export function checkAddedLines(lines: readonly AddedLine[]): Finding[] {
   const findings: Finding[] = [];
   for (const rule of RULES) {
     for (const added of lines) {
-      if (isCommentLine(added.text)) continue;
+      if (isCommentContinuation(added.text)) continue;
+      const { code, comments } = splitLine(added.text);
+      if (code.trim() === "") continue;
       if (rule.skipFiles?.test(added.file)) continue;
-      if (EXCEPTABLE.has(rule.id) && hasExceptionComment(added.text)) continue;
-      const code = withoutComments(added.text);
+      if (EXCEPTABLE.has(rule.id) && comments.includes(EXCEPTION_MARKER)) continue;
       if (!rule.pattern.test(code)) continue;
       if (rule.unless?.test(code)) continue;
       findings.push({
