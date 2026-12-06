@@ -1,10 +1,12 @@
 import type { FC } from "hono/jsx";
 import type { IssueComment } from "../../storage/issue-comments";
 import { type Issue, SYSTEM_AUTHOR_ID } from "../../storage/issues";
+import { toneBadgeClass } from "../change-status";
 import { ProjectHeader } from "../components/project-header";
 import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
 import { renderMarkdown } from "../markdown";
+import { issueStatusLabel } from "../status-labels";
 
 interface ProjectRef {
   name: string;
@@ -27,6 +29,8 @@ interface IssuesPageProps {
   hasNext: boolean;
   canWrite: boolean;
   user?: { id: string; email: string; username: string } | null;
+  /** Titles of linked changes by id; one without a title shows its id. */
+  changeTitles?: Record<string, string>;
 }
 
 /**
@@ -114,11 +118,11 @@ const GitHubBackLink: FC<{ href: string; label: string }> = ({ href, label }) =>
   </a>
 );
 
-const statusBadge = (status: Issue["status"]) =>
-  status === "open" ? "badge badge-open" : "badge badge-merged";
-
-/** The badge's words: the stored status is an enum. */
-const statusLabel = (status: Issue["status"]) => (status === "open" ? "Open" : "Closed");
+/** An issue's state badge, in the shared words and colours. */
+const StatusBadge: FC<{ status: Issue["status"] }> = ({ status }) => {
+  const { label, tone } = issueStatusLabel(status);
+  return <span class={toneBadgeClass(tone)}>{label}</span>;
+};
 
 /**
  * `keep` carries the filters a label link must not discard — the status tab and
@@ -156,6 +160,7 @@ export const IssuesPage: FC<IssuesPageProps> = ({
   hasNext,
   canWrite,
   user,
+  changeTitles = {},
 }) => {
   const base = `/${project.namespace}/${project.slug}/issues`;
   // Preserve the label/search filters when switching status tabs.
@@ -236,14 +241,14 @@ export const IssuesPage: FC<IssuesPageProps> = ({
         <ul class="issues-list">
           {issues.map((issue) => (
             <li key={issue.id} class="issues-item">
-              <span class={statusBadge(issue.status)}>{statusLabel(issue.status)}</span>
+              {filter === "all" && <StatusBadge status={issue.status} />}
               <a href={`${base}/${issue.number}`} class="issues-title">
                 #{issue.number} {issue.title}
               </a>
               <LabelChips labels={labels[issue.id] ?? []} base={base} keep={labelKeep} />
               {issue.linkedChangeId && (
                 <a href={`/changes/${issue.linkedChangeId}`} class="issues-linked-change">
-                  {issue.linkedChangeId}
+                  {changeTitles[issue.linkedChangeId] ?? issue.linkedChangeId}
                 </a>
               )}
               <span class="issues-meta">
@@ -289,6 +294,8 @@ interface IssueDetailPageProps {
   authors: Record<string, string>;
   canWrite: boolean;
   user?: { id: string; email: string; username: string } | null;
+  /** The linked change's title, when it has one. */
+  linkedChangeTitle?: string;
 }
 
 export const IssueDetailPage: FC<IssueDetailPageProps> = ({
@@ -301,6 +308,7 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
   authors,
   canWrite,
   user,
+  linkedChangeTitle,
 }) => {
   const base = `/${project.namespace}/${project.slug}/issues`;
   const apiBase = `/api/projects/${project.namespace}/${project.slug}/issues`;
@@ -314,7 +322,7 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
       </div>
 
       <div class="issue-status-row">
-        <span class={statusBadge(issue.status)}>{statusLabel(issue.status)}</span>
+        <StatusBadge status={issue.status} />
         <LabelChips labels={labels} base={base} />
         <span class="issues-meta">
           opened <Timestamp iso={issue.createdAt} /> by {authorLabel(issue, authors)}
@@ -347,7 +355,10 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
       {issue.linkedChangeId && (
         <div class="card" style={{ marginTop: "1rem" }}>
           <p style={{ margin: 0 }}>
-            Linked change: <a href={`/changes/${issue.linkedChangeId}`}>{issue.linkedChangeId}</a>
+            Linked change:{" "}
+            <a href={`/changes/${issue.linkedChangeId}`}>
+              {linkedChangeTitle ?? issue.linkedChangeId}
+            </a>
             {issue.status === "open" ? " — this issue closes automatically when it merges." : ""}
           </p>
         </div>

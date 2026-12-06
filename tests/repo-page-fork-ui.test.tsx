@@ -21,7 +21,14 @@ const baseProps = {
   nonce: "test-nonce",
 };
 
-describe("RepoPage — sync card provider label", () => {
+/** The sync line's words with the markup stripped, so a link doesn't split them. */
+const syncLine = (html: string) =>
+  (html.match(/<div class="repo-sync-line[^"]*">([\s\S]*?)<\/div>/)?.[1] ?? "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+describe("RepoPage — sync line (SI-16)", () => {
   it("(a) shows 'Forked from owner/repo' when both sourceOwner and sourceRepo are present", () => {
     const html = renderToString(
       <RepoPage
@@ -35,11 +42,13 @@ describe("RepoPage — sync card provider label", () => {
         }}
       />,
     );
-    expect(html).toContain("Forked from acme/api");
-    expect(html).not.toContain("GitHub");
+    expect(syncLine(html)).toContain("Forked from acme/api");
+    // One line under the header, not the old card with its labelled rows.
+    expect(html).not.toContain("sync-status-card");
+    expect(html).not.toContain("Last checked");
   });
 
-  it("(b) falls back to provider icon/name when sourceOwner or sourceRepo is absent", () => {
+  it("(b) names the source URL when sourceOwner or sourceRepo is absent", () => {
     const html = renderToString(
       <RepoPage
         {...baseProps}
@@ -51,8 +60,46 @@ describe("RepoPage — sync card provider label", () => {
         }}
       />,
     );
-    expect(html).toContain("GitHub");
+    expect(syncLine(html)).toContain("Synced from github.com/acme/api");
     expect(html).not.toContain("Forked from");
+  });
+
+  it("(g) says where the sync stands in the shared words and colours", () => {
+    const at = new Date(Date.now() - 4 * 3600_000).toISOString();
+    const html = renderToString(
+      <RepoPage
+        {...baseProps}
+        project={{
+          ...baseProject,
+          sourceUrl: "https://github.com/acme/api",
+          sourceProvider: "github",
+          lastSyncStatus: "success",
+          lastSyncedAt: at,
+          lastSyncedCommit: "abcdef1234567",
+          autoSyncEnabled: true,
+        }}
+      />,
+    );
+    expect(html).toContain('<span class="badge badge-success">Up to date</span>');
+    expect(syncLine(html)).toContain("Up to date synced 4h ago at abcdef1 · auto-sync on");
+  });
+
+  it("(h) shows a failed sync and its error on the line", () => {
+    const html = renderToString(
+      <RepoPage
+        {...baseProps}
+        project={{
+          ...baseProject,
+          sourceUrl: "https://github.com/acme/api",
+          sourceProvider: "github",
+          lastSyncStatus: "failed",
+          lastSyncError: "upstream unreachable",
+        }}
+      />,
+    );
+    expect(html).toContain('<span class="badge badge-error">Sync failed</span>');
+    expect(html).toContain("repo-sync-failed");
+    expect(html).toContain("upstream unreachable");
   });
 });
 
