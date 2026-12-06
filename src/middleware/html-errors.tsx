@@ -5,7 +5,7 @@ import { ErrorPage, type ErrorPageStatus, currentUser, wantsHtml } from "../ui/p
 import { createLogger } from "../utils/logger";
 import { setHtmlSecurityHeaders } from "./security-headers";
 
-const PAGE_STATUSES = new Set<number>([400, 403, 404, 409, 500]);
+const PAGE_STATUSES = new Set<number>([400, 403, 404, 409, 500, 501]);
 
 /** The page copy for a status the error page has no copy of its own for. */
 function pageStatus(status: number): ErrorPageStatus {
@@ -57,7 +57,7 @@ export const htmlErrorPagesMiddleware: MiddlewareHandler<{ Bindings: Env }> = as
 
   const status = pageStatus(res.status);
   const message = await messageFor(res);
-  // No user lookup for a 5xx: the failure may well be the database itself.
+  // No user lookup for a 500: the failure may well be the database itself.
   const user = status === 500 ? null : await currentUser(c);
   createLogger({ path: c.req.path, method: c.req.method }).debug("Serving a JSON error as a page", {
     status: res.status,

@@ -170,19 +170,31 @@ async function submittedValues(c: Context<{ Bindings: Env }>): Promise<NewProjec
 }
 
 /**
- * Wraps the routes the new-project form posts to (SI-23). The routes already
+ * The routes the new-project form posts to: blank mode, and import mode (its
+ * script points the form at the import route). Like the issue forms, the
+ * form posts to the API route itself, which redirects a form on success.
+ */
+export const NEW_PROJECT_FORM_PATHS = [
+  "/api/projects",
+  "/api/projects/:namespace/:slug/import",
+] as const;
+
+/**
+ * Wraps the routes the new-project form posts to (SI-23), registered on
+ * `NEW_PROJECT_FORM_PATHS` ahead of their routers. The routes already
  * re-render the form for the refusals a person can fix by editing a field;
  * this catches every other way they can end, so a browser never lands on a
  * JSON body: any JSON error (from the route or a middleware after this one)
  * and any thrown error become the form, refilled, with the reason above it.
  * 401 sends the person to sign in. A success, a redirect and an HTML answer
  * pass through untouched, and an API caller (a JSON body, or no
- * `Accept: text/html` on an `/api/` path) keeps the JSON contract.
+ * `Accept: text/html`) keeps the JSON contract.
  */
 export const newProjectFormFallback: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
   await next();
+  if (c.req.method !== "POST") return;
   const isForm = !(c.req.header("content-type") ?? "").includes("application/json");
-  if (!isForm || (c.req.path.startsWith("/api/") && !acceptsHtml(c))) return;
+  if (!isForm || !acceptsHtml(c)) return;
 
   const res = c.res;
   const threw = c.error !== undefined;

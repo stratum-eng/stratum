@@ -5,7 +5,7 @@ import type { Env } from "../../types";
 import { createLogger } from "../../utils/logger";
 import { Layout } from "../layout";
 
-export type ErrorPageStatus = 400 | 403 | 404 | 409 | 500;
+export type ErrorPageStatus = 400 | 403 | 404 | 409 | 500 | 501;
 
 const STATUS_COPY: Record<ErrorPageStatus, { title: string; hint: string }> = {
   400: {
@@ -27,6 +27,10 @@ const STATUS_COPY: Record<ErrorPageStatus, { title: string; hint: string }> = {
   500: {
     title: "Something went wrong",
     hint: "An unexpected error occurred on our side. Try again in a moment.",
+  },
+  501: {
+    title: "Not set up",
+    hint: "This feature is not set up on this Stratum server. Ask its administrator.",
   },
 };
 
