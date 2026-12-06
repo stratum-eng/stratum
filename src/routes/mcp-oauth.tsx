@@ -442,7 +442,7 @@ async function renderAuthorizeError(
       <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>{title} — Stratum</title>
+        <title>{title} · Stratum</title>
         <StylesheetLinks />
         <style>{CONSENT_CSS}</style>
       </head>
@@ -722,7 +722,7 @@ app.get("/oauth/authorize", async (c) => {
       <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Authorize — Stratum</title>
+        <title>Authorize · Stratum</title>
         <StylesheetLinks />
         <style>{CONSENT_CSS}</style>
       </head>

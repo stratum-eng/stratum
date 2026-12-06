@@ -17,7 +17,7 @@ interface WorkspacesProps {
 
 export const WorkspacesPage: FC<WorkspacesProps> = ({ project, workspaces, canWrite, user }) => {
   return (
-    <Layout title={`Workspaces — ${project.name}`} user={user}>
+    <Layout title={`Workspaces · ${project.name}`} user={user}>
       <ProjectHeader hasPageTitle project={project} canWrite={canWrite ?? false} />
       <div class="page-header">
         <h1>Workspaces</h1>

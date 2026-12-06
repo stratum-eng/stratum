@@ -178,7 +178,7 @@ export const IssuesPage: FC<IssuesPageProps> = ({
     return params ? `${base}?${params}` : base;
   };
   return (
-    <Layout title={`Issues — ${project.name}`} user={user}>
+    <Layout title={`Issues · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="issues" canWrite={canWrite}>
         {canWrite && (
           <a class="btn btn-primary" href={`${base}/new`}>
@@ -305,7 +305,7 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
   const base = `/${project.namespace}/${project.slug}/issues`;
   const apiBase = `/api/projects/${project.namespace}/${project.slug}/issues`;
   return (
-    <Layout title={`#${issue.number} ${issue.title} — ${project.name}`} user={user}>
+    <Layout title={`#${issue.number} ${issue.title} · ${project.name}`} user={user}>
       <ProjectHeader hasPageTitle project={project} active="issues" canWrite={canWrite} />
       <div class="page-header">
         <h1>
@@ -416,7 +416,7 @@ interface NewIssuePageProps {
 export const NewIssuePage: FC<NewIssuePageProps> = ({ project, user }) => {
   const apiBase = `/api/projects/${project.namespace}/${project.slug}/issues`;
   return (
-    <Layout title={`New issue — ${project.name}`} user={user}>
+    <Layout title={`New issue · ${project.name}`} user={user}>
       <ProjectHeader hasPageTitle project={project} active="issues" canWrite={true} />
       <div class="page-header">
         <h1>New issue</h1>

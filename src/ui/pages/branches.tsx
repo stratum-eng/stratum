@@ -125,7 +125,7 @@ export const BranchesPage: FC<BranchesProps> = ({
   user,
 }) => {
   return (
-    <Layout title={`Branches — ${project.name}`} user={user}>
+    <Layout title={`Branches · ${project.name}`} user={user}>
       {/* The shared project chrome carries the Branches tab, so the old
           "Back to repo" button is redundant — every section is one click away. */}
       <ProjectHeader hasPageTitle project={project} active="branches" />

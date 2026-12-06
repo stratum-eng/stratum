@@ -167,7 +167,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   // back to this page rather than JSON.
   const secretsApi = `/api/projects/${project.namespace}/${project.slug}/secrets`;
   return (
-    <Layout title={`Settings — ${project.name}`} user={user}>
+    <Layout title={`Settings · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="settings" canWrite={true} />
 
       <div class="card">

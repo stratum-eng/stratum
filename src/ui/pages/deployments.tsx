@@ -255,7 +255,7 @@ export const DeploymentsPage: FC<DeploymentsPageProps> = ({
 }) => {
   const base = `/${project.namespace}/${project.slug}/deployments`;
   return (
-    <Layout title={`Deployments — ${project.name}`} user={user}>
+    <Layout title={`Deployments · ${project.name}`} user={user}>
       <ProjectHeader hasPageTitle project={project} active="deployments" canWrite={canWrite} />
       <div class="page-header">
         <h1>Deployments</h1>
@@ -338,7 +338,7 @@ export const DeploymentDetailPage: FC<DeploymentDetailPageProps> = ({
 }) => {
   const base = `/${project.namespace}/${project.slug}/deployments`;
   return (
-    <Layout title={`${deploymentTitle(deployment)} — ${project.name}`} user={user}>
+    <Layout title={`${deploymentTitle(deployment)} · ${project.name}`} user={user}>
       <ProjectHeader hasPageTitle project={project} active="deployments" canWrite={canWrite} />
       <div class="page-header">
         <h1 class="deploy-title">
@@ -501,7 +501,7 @@ export const RollbackConfirmPage: FC<RollbackConfirmPageProps> = ({
 }) => {
   const base = `/${project.namespace}/${project.slug}/deployments`;
   return (
-    <Layout title={`Roll back ${deployment.name} — ${project.name}`} user={user}>
+    <Layout title={`Roll back ${deployment.name} · ${project.name}`} user={user}>
       <ProjectHeader hasPageTitle project={project} active="deployments" canWrite={true} />
       <div class="page-header">
         <h1>Roll back {deployment.name}</h1>

@@ -62,7 +62,7 @@ export const TagsPage: FC<TagsProps> = ({
   user,
 }) => {
   return (
-    <Layout title={`Tags — ${project.name}`} user={user}>
+    <Layout title={`Tags · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="tags" canWrite={canWrite ?? false} />
 
       {truncated && (
