@@ -312,7 +312,9 @@ sit under the field in `danger` text with `aria-describedby`.
 **Pickers (branch, ref, filter).** A choice that navigates is a list of links
 in a `<details>` menu, not a `<select>` plus a "Switch" button. The summary
 shows the current value and a chevron ("main ▾"); the panel is an overlay
-with a filter field when there are more than 10 options.
+listing each option as a link, the current one checked. A filter field needs
+script, so past 10 options the panel lists 10 (always including the current
+value) and ends with a link to the full list ("View all branches").
 
 **Tabs.** Underlined text tabs, `base` size, 2px `primary` underline on the
 active tab, `aria-current="page"`. When tabs don't fit (phones), the first
@@ -360,9 +362,24 @@ paths never wrap mid-token (they truncate with an ellipsis and a `title`).
 
 **Markdown.** All user- or agent-authored long text (README, issue body,
 comment, change description, evaluator reason) renders through the one
-sanitized Markdown renderer with GitHub-flavored extensions, including
-alerts (`> [!NOTE]`) and relative links resolved against the repo and ref.
-Showing raw Markdown syntax is a bug.
+sanitized Markdown renderer (`src/ui/markdown.ts`, class `markdown-body`)
+with GitHub-flavored extensions. Showing raw Markdown syntax is a bug.
+
+- Prose font, `base` size, `leading-prose`; running text stops at 72ch, code
+  blocks and tables may use the full width and scroll in their own box.
+- Alerts (`> [!NOTE]`) are callouts: a 3px left rule and a mono title in the
+  status color of their meaning. Note and Important use info, Tip success,
+  Warning warning, Caution danger. Important is not purple: that color means
+  merged and nothing else.
+- Task lists keep their state as disabled checkboxes; no other input survives.
+- Relative links resolve against the repo and the ref being browsed: a file
+  opens its blob page, a directory its README (or the file tree), and `#section`
+  the heading's `md-`-prefixed id. In a README or Markdown file they resolve
+  from that file's directory and `/path` means the repo root; in text written
+  on the site (issues, comments, descriptions) `/path` stays a site link.
+- An image stored in the repo shows as a link to the file until the app can
+  serve a file's raw bytes.
+- Markdown files open rendered, with their source in a disclosure below.
 
 **Code and diffs.** Mono, `sm`, `bg-panel`, own horizontal scroll, line
 numbers in `diff-gutter-text`. Split view is offered only above 960px.

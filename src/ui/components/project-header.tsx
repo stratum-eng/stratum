@@ -17,6 +17,11 @@ export interface ProjectRef {
   visibility?: string;
 }
 
+/** Tabs shown on a phone before the rest move into "More" (DESIGN.md, "Tabs"). */
+const PHONE_TABS = 4;
+/** Below 390px four labels and "More" no longer fit beside each other, so one more moves. */
+const NARROW_PHONE_TABS = 3;
+
 interface ProjectHeaderProps {
   project: ProjectRef;
   /** Which tab the current page belongs to; omit for pages outside the tab set. */
@@ -52,6 +57,25 @@ export const ProjectHeader: FC<ProjectHeaderProps> = ({ project, active, canWrit
       : []),
   ];
 
+  // Phones show four tabs (three on the narrowest) and put the rest under
+  // "More" (SI-14). The active tab is always among them: when it would
+  // overflow, it takes the last place. Every set is rendered; CSS picks one per
+  // width, so this needs no script and a desktop reader never sees the menu.
+  const activeIndex = tabs.findIndex((tab) => tab.key === active);
+  const visibleAt = (count: number): ProjectTab[] =>
+    activeIndex >= count
+      ? [...tabs.slice(0, count - 1).map((tab) => tab.key), tabs[activeIndex]?.key as ProjectTab]
+      : tabs.slice(0, count).map((tab) => tab.key);
+  const phoneVisible = visibleAt(PHONE_TABS);
+  const narrowVisible = visibleAt(NARROW_PHONE_TABS);
+  const overflowTabs = tabs.filter((tab) => !narrowVisible.includes(tab.key));
+  const phoneOverflow = new Set(
+    tabs.filter((tab) => !phoneVisible.includes(tab.key)).map((tab) => tab.key),
+  );
+  const narrowOnly = new Set(
+    overflowTabs.filter((tab) => !phoneOverflow.has(tab.key)).map((tab) => tab.key),
+  );
+
   return (
     <header class="project-header">
       <div class="project-header-row">
@@ -70,7 +94,9 @@ export const ProjectHeader: FC<ProjectHeaderProps> = ({ project, active, canWrit
           <a
             key={tab.key}
             href={tab.href}
-            class={`project-tab ${active === tab.key ? "project-tab-active" : ""}`}
+            class={`project-tab${active === tab.key ? " project-tab-active" : ""}${
+              phoneOverflow.has(tab.key) ? " project-tab-overflow" : ""
+            }${narrowOnly.has(tab.key) ? " project-tab-overflow-narrow" : ""}`}
             // The one interpolated `data-ph` in the app, and safe by
             // construction: `tab.key` is the ProjectTab union, so every value
             // it can produce is a literal a few lines above. Nothing here can
@@ -81,6 +107,23 @@ export const ProjectHeader: FC<ProjectHeaderProps> = ({ project, active, canWrit
             {tab.label}
           </a>
         ))}
+        {overflowTabs.length > 0 && (
+          <details class="menu project-tabs-more">
+            <summary class="project-tab project-tabs-more-summary">
+              More
+              <span class="menu-chevron" aria-hidden="true" />
+            </summary>
+            <ul class="menu-panel menu-panel-end">
+              {overflowTabs.map((tab) => (
+                <li key={tab.key} class={narrowOnly.has(tab.key) ? "menu-item-narrow" : undefined}>
+                  <a class="menu-item" href={tab.href}>
+                    {tab.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
       </nav>
     </header>
   );

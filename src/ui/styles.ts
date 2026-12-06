@@ -322,18 +322,6 @@ ${NAV_CSS}
   border: 1px solid var(--border);
 }
 
-.readme-content pre {
-  margin: 0;
-  padding: 1rem;
-  background: transparent;
-  color: var(--text-body);
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.9rem;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-wrap: break-word;
-}
-
 .btn {
   /* One shape for every button and button-styled link: a fixed control
      height with the label centred in it. Flex, not inline-block, so a link
@@ -813,7 +801,6 @@ ${NAV_CSS}
 .issues-meta { color: var(--text-muted); font-size: 0.8rem; }
 .issue-status-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
 .issue-body { margin-top: 1rem; }
-.issue-body-text { white-space: pre-wrap; word-break: break-word; font-family: inherit; margin: 0; }
 .issue-form { display: flex; flex-direction: column; gap: 0.75rem; max-width: 560px; }
 .issue-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--text-body); }
 .issue-label { background: #2a2a1a; color: #e0d080; text-decoration: none; text-transform: none; }
@@ -1065,10 +1052,6 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .review-item { flex-direction: column; align-items: stretch; gap: 0; }
 .review-actions .review-comment-form { flex-basis: 100%; min-width: 0; }
 .actor-name { overflow-wrap: anywhere; }
-.markdown-body { overflow-wrap: anywhere; min-width: 0; }
-.markdown-body > :first-child { margin-top: 0; }
-.markdown-body > :last-child { margin-bottom: 0; }
-.markdown-body table { display: block; overflow-x: auto; }
 
 /* Line comment threads (beneath the diff) */
 .line-threads { display: flex; flex-direction: column; gap: 1rem; }
@@ -1131,31 +1114,77 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
   .repo-sidebar { position: static; }
 }
 
-/* README rendered markdown */
-.readme-card h2 { margin-bottom: 1rem; }
+/*
+ * Rendered Markdown: READMEs, Markdown files, issue bodies, comments, change
+ * descriptions and review text all come through renderMarkdown() and wear this
+ * one class (DESIGN.md, "Markdown"). Running text is in the prose face and
+ * stops at 72ch; code and tables may use the full width.
+ */
+.readme-card h2 { margin-bottom: var(--space-4); }
+.markdown-body { overflow-wrap: anywhere; min-width: 0;
+  font-family: var(--font-prose); font-size: var(--text-base); line-height: var(--leading-prose); color: var(--text-body);
+}
+.markdown-body > :first-child { margin-top: 0; }
+.markdown-body > :last-child { margin-bottom: 0; }
+.markdown-body :where(p, li, dd, blockquote, .md-alert, h1, h2, h3, h4, h5, h6) { max-width: var(--prose-max); }
+.markdown-body :where(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--font-prose); color: var(--text-primary); line-height: var(--leading-tight);
+  text-wrap: balance; margin: var(--space-6) 0 var(--space-2); scroll-margin-top: var(--space-4);
+}
+.markdown-body h1 { font-size: var(--text-xl); padding-bottom: var(--space-2); border-bottom: 1px solid var(--divider); }
+.markdown-body h2 { font-size: var(--text-lg); padding-bottom: var(--space-1); border-bottom: 1px solid var(--divider); }
+.markdown-body h3 { font-size: var(--text-md); }
+.markdown-body :where(h4, h5, h6) { font-size: var(--text-base); }
+.markdown-body p { margin: var(--space-3) 0; text-wrap: pretty; }
+.markdown-body a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 0.15em; }
+.markdown-body a:hover { color: var(--accent-text-hover); }
+/* A badge row ([![CI](…)](…)) is a row of pictures, not underlined text. */
+.markdown-body a:has(> img) { text-decoration: none; }
+.markdown-body code {
+  font-family: var(--font-mono); font-size: 0.875em; /* relative to the line it sits in */
+  background: var(--bg-raised); padding: var(--space-0-5) var(--space-1); border-radius: var(--radius-sm); color: var(--text-primary);
+}
+.markdown-body pre {
+  background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4); overflow-x: auto; margin: var(--space-3) 0;
+  font-family: var(--font-mono); font-size: var(--text-sm); line-height: var(--leading-normal);
+  white-space: pre; overflow-wrap: normal;
+}
+.markdown-body pre code { background: none; padding: 0; font-size: inherit; color: var(--text-body); border-radius: 0; }
+.markdown-body blockquote {
+  border-left: 3px solid var(--border-strong); margin: var(--space-3) 0;
+  padding: 0 0 0 var(--space-4); color: var(--text-muted);
+}
+.markdown-body :where(ul, ol) { padding-left: var(--space-6); margin: var(--space-3) 0; }
+.markdown-body li { margin: var(--space-1) 0; }
+.markdown-body li > :where(ul, ol) { margin: var(--space-1) 0; }
+.markdown-body li:has(> input[type="checkbox"]) { list-style: none; margin-left: calc(-1 * var(--space-6)); padding-left: var(--space-1); }
+.markdown-body li > input[type="checkbox"] {
+  width: 1rem; height: 1rem; margin: 0 var(--space-2) 0 0; vertical-align: -0.15em; cursor: default;
+}
+.markdown-body table { display: block; overflow-x: auto; border-collapse: collapse; font-size: var(--text-sm); margin: var(--space-3) 0; }
+.markdown-body th { background: var(--bg-raised); color: var(--text-primary); font-weight: var(--weight-medium); text-align: left; padding: var(--space-2) var(--space-3); border: 1px solid var(--border-strong); }
+.markdown-body td { padding: var(--space-2) var(--space-3); border: 1px solid var(--border-strong); color: var(--text-body); }
+.markdown-body img { max-width: 100%; border-radius: var(--radius-sm); vertical-align: middle; }
+.markdown-body hr { border: none; border-top: 1px solid var(--divider); margin: var(--space-6) 0; }
+.markdown-body details { margin: var(--space-3) 0; }
+.markdown-body summary { cursor: pointer; color: var(--text-muted); }
 
-.readme-content { font-family: var(--font-prose); font-size: 0.9rem; line-height: 1.7; color: var(--text-body); }
-.readme-content h1 { font-size: 1.3rem; color: var(--text-primary); margin: 1.25rem 0 0.5rem; border-bottom: 1px solid var(--divider); padding-bottom: 0.3rem; }
-.readme-content h2 { font-size: 1.1rem; color: #e0e0e0; margin: 1.1rem 0 0.4rem; border-bottom: 1px solid var(--bg-raised); padding-bottom: 0.25rem; }
-.readme-content h3 { font-size: 0.95rem; color: #d0d0d0; margin: 0.9rem 0 0.3rem; }
-.readme-content h4, .readme-content h5, .readme-content h6 { color: #bbb; margin: 0.75rem 0 0.25rem; }
-.readme-content p { margin: 0.5rem 0; }
-.readme-content a { color: var(--accent-text); }
-.readme-content a:hover { text-decoration: underline; }
-.readme-content code { font-family: 'JetBrains Mono', monospace; font-size: 0.8em; background: var(--bg-raised); padding: 0.1em 0.35em; border-radius: 3px; color: #e0e0e0; }
-.readme-content pre { background: var(--bg-panel); border: 1px solid var(--divider); border-radius: 6px; padding: 1rem; overflow-x: auto; margin: 0.75rem 0; }
-.readme-content pre code { background: none; padding: 0; font-size: 0.8rem; color: #d4d4d4; }
-.readme-content blockquote { border-left: 3px solid var(--border-strong); margin: 0.75rem 0; padding: 0.25rem 0 0.25rem 1rem; color: var(--text-muted); }
-.readme-content ul, .readme-content ol { padding-left: 1.5rem; margin: 0.5rem 0; }
-.readme-content li { margin: 0.2rem 0; }
-.readme-content table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin: 0.75rem 0; }
-.readme-content th { background: var(--bg-raised); color: var(--text-body); font-weight: 600; text-align: left; padding: 0.4rem 0.6rem; border: 1px solid #2a2a2a; }
-.readme-content td { padding: 0.35rem 0.6rem; border: 1px solid var(--border); color: #bbb; }
-.readme-content tr:nth-child(even) td { background: var(--bg-panel); }
-.readme-content img { max-width: 100%; border-radius: 4px; }
-.readme-content hr { border: none; border-top: 1px solid var(--divider); margin: 1rem 0; }
-.readme-content details { margin: 0.5rem 0; }
-.readme-content summary { cursor: pointer; color: var(--text-muted); }
+/* GitHub alerts (> [!NOTE]): a callout in the status color its meaning maps to. */
+.md-alert {
+  --md-alert-color: var(--accent-text);
+  margin: var(--space-4) 0; padding: var(--space-2) var(--space-4);
+  border-left: 3px solid var(--md-alert-color); color: var(--text-body);
+}
+.md-alert > :last-child { margin-bottom: 0; }
+.md-alert p { margin: var(--space-2) 0; }
+.md-alert .md-alert-title {
+  margin: 0 0 var(--space-1); color: var(--md-alert-color);
+  font-family: var(--font-mono); font-size: var(--text-sm); font-weight: var(--weight-bold);
+}
+.md-alert-tip { --md-alert-color: var(--success-text); }
+.md-alert-warning { --md-alert-color: var(--warning-text); }
+.md-alert-caution { --md-alert-color: var(--danger-text); }
 
 /* user-select: all lets one click grab the whole command — no copy button, no JS. */
 .cli-hint {
@@ -1226,17 +1255,72 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .project-crumb-sep { color: var(--text-faint); }
 .project-crumb-name { font-weight: 700; color: var(--text-primary); }
 .project-crumb-name:hover { color: var(--accent-text); text-decoration: none; }
+/*
+ * Project tabs (DESIGN.md, "Tabs"). Every tab is inline above 640px; on a
+ * phone the first four stay and the rest move into a "More" <details> menu,
+ * with the active tab always among the four. No invisible scroller.
+ */
 .project-tabs {
-  display: flex; gap: 0.25rem; border-bottom: 1px solid var(--border);
-  overflow-x: auto; scrollbar-width: none;
+  display: flex; align-items: stretch; gap: 0; border-bottom: 1px solid var(--border);
 }
-.project-tabs::-webkit-scrollbar { display: none; }
 .project-tab {
-  padding: 0.45rem 0.85rem; color: var(--text-muted); font-size: 0.9rem;
+  display: inline-flex; align-items: center; min-height: var(--control-h);
+  padding: 0 var(--space-3); color: var(--text-muted); font-size: var(--text-base);
   border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
+  transition: color var(--duration-fast), border-color var(--duration-fast);
 }
 .project-tab:hover { color: var(--text-body); text-decoration: none; }
 .project-tab-active { color: var(--text-primary); border-bottom-color: var(--accent-text); }
+/* "More" is a tab that opens the shared menu (see "Menus" below); the extra
+   class outranks .menu's own display. */
+.project-tabs .project-tabs-more { display: none; }
+.project-tabs-more-summary { cursor: pointer; list-style: none; user-select: none; gap: var(--space-2); }
+.project-tabs-more-summary::-webkit-details-marker { display: none; }
+.project-tabs-more[open] > .project-tabs-more-summary { color: var(--text-primary); }
+.project-tabs-more[open] > .project-tabs-more-summary .menu-chevron { transform: translateY(2px) rotate(-135deg); }
+/* Inset, so the tab row's edge does not cut the ring. */
+.project-tabs-more-summary:focus-visible { outline-offset: -2px; }
+
+/* The fourth tab moves into "More" only on the narrowest phones. */
+.project-tabs-more .menu-item-narrow { display: none; }
+
+@media (max-width: 640px) {
+  .project-tab { min-height: var(--control-h-touch); padding: 0 var(--space-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .project-tab-overflow { display: none; }
+  .project-tabs .project-tabs-more { display: flex; flex: none; margin-left: auto; }
+}
+@media (max-width: 389px) {
+  .project-tab-overflow-narrow { display: none; }
+  .project-tabs-more .menu-item-narrow { display: list-item; }
+}
+
+/*
+ * The branch picker (DESIGN.md, "Pickers") is the shared menu: its summary
+ * names the branch on screen and keeps a long name to one line.
+ */
+.ref-picker .menu-summary { max-width: 16rem; }
+.ref-picker-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ref-picker .menu-panel { left: auto; right: 0; min-width: 16rem; max-height: none; max-width: min(28rem, calc(100vw - 2 * var(--space-4))); }
+.ref-picker .menu-item { overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 640px) {
+  .ref-picker .menu-panel { left: 0; right: auto; }
+}
+
+/* A Markdown file opens rendered; its source is one disclosure below. */
+.file-viewer-markdown { padding: var(--space-5); }
+.file-viewer-source { padding: 0; }
+.file-viewer-source > summary {
+  display: flex; align-items: center; min-height: var(--control-h); padding: 0 var(--space-5);
+  color: var(--text-muted); font-size: var(--text-sm); cursor: pointer;
+}
+.file-viewer-source > summary:hover { color: var(--text-body); }
+.file-viewer-source[open] > summary { border-bottom: 1px solid var(--border); }
+.file-viewer-source pre { margin: 0; padding: var(--space-4) var(--space-5); overflow-x: auto; font-size: var(--text-sm); }
+@media (max-width: 640px) {
+  .file-viewer-markdown { padding: var(--space-4); }
+  .file-viewer-source > summary { min-height: var(--control-h-touch); padding: 0 var(--space-4); }
+}
 
 .error-page { max-width: 480px; margin: 4rem auto; text-align: center; }
 .error-page-code {
@@ -1341,6 +1425,19 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .menu-item[aria-current="true"] { color: var(--text-primary); font-weight: var(--weight-medium); }
 .menu-item[aria-current="true"]::before { content: "✓"; color: var(--accent-text); margin-right: var(--space-2); }
 .menu-item:not([aria-current="true"]) { padding-left: calc(var(--space-3) + 1.5ch); }
+/* A panel at the right edge of its row opens leftward, so it stays on screen. */
+.menu-panel-end { left: auto; right: 0; }
+.menu-heading { padding: var(--space-2) var(--space-3) var(--space-1); color: var(--text-muted); font-size: var(--text-sm); }
+.menu-list { list-style: none; }
+/* A link past the list ("View all branches"), set apart by a rule. */
+.menu-footer {
+  display: block; margin-top: var(--space-1); padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--divider); font-size: var(--text-sm);
+}
+@media (max-width: 640px) {
+  .menu-summary { min-height: var(--control-h-touch); }
+  .menu-item, .menu-footer { display: flex; align-items: center; min-height: var(--control-h-touch); padding-top: 0; padding-bottom: 0; }
+}
 
 /* ============================================================================
    Form actions (SI-28): a form's submit and its Cancel sit together at the

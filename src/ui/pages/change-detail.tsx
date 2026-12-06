@@ -425,6 +425,13 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   // Mirrors the API: a re-run is refused while a run is being evaluated (its
   // checks are about to be dispatched anyway) and once the change is closed.
   const canRerunChecks = canReview && !isEvaluating && !TERMINAL_STATUSES.includes(change.status);
+  // Relative links in the description and review comments open the project's files,
+  // not a path under /changes/ (SI-13).
+  const repoPath = projectRef ? `/${projectRef.namespace}/${projectRef.slug}` : undefined;
+  const markdownOptions = {
+    headingOffset: 2,
+    ...(repoPath !== undefined ? { links: { repo: repoPath } } : {}),
+  };
 
   return (
     <Layout
@@ -469,7 +476,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           <div
             class="readme-content markdown-body"
             dangerouslySetInnerHTML={{
-              __html: renderMarkdown(change.description, { headingOffset: 2 }),
+              __html: renderMarkdown(change.description, markdownOptions),
             }}
           />
         </div>
@@ -881,7 +888,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                   <div
                     class="readme-content markdown-body review-comment"
                     dangerouslySetInnerHTML={{
-                      __html: renderMarkdown(review.comment, { headingOffset: 2 }),
+                      __html: renderMarkdown(review.comment, markdownOptions),
                     }}
                   />
                 )}
