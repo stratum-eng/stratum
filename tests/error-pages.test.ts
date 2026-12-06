@@ -225,6 +225,18 @@ describe("a form submitted from a page never ends on JSON", () => {
     expect(html).not.toContain("Go back");
   });
 
+  it("never links back to a protocol-relative path, which would leave the site", async () => {
+    const res = await app.fetch(
+      formPost("/api/changes/chg_abc123/nope", {
+        Referer: "http://localhost//evil.example/changes/x",
+      }),
+      makeEnv(),
+    );
+    const html = await res.text();
+    expect(html).not.toContain("evil.example");
+    expect(html).not.toContain("Go back");
+  });
+
   it("keeps JSON for an API caller that posts JSON", async () => {
     const res = await app.fetch(
       formPost("/api/changes/chg_abc123/github-pr", { "Content-Type": "application/json" }),

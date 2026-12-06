@@ -213,6 +213,8 @@ export function backPath(c: Pick<ErrorContext, "req">): string | undefined {
     const from = new URL(referer);
     if (from.host !== new URL(c.req.url).host) return undefined;
     if (isMachinePath(from.pathname)) return undefined;
+    // `//host/...` or `/\host/...` as an href leaves the site (protocol-relative).
+    if (from.pathname.startsWith("//") || from.pathname.startsWith("/\\")) return undefined;
     return `${from.pathname}${from.search}`;
   } catch {
     return undefined;
