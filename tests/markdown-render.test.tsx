@@ -1,0 +1,327 @@
+import { renderToString } from "hono/jsx/dom/server";
+import { describe, expect, it } from "vitest";
+import { ProjectHeader } from "../src/ui/components/project-header";
+import { Layout } from "../src/ui/layout";
+import { headingSlug, renderMarkdown } from "../src/ui/markdown";
+import { FileViewerPage } from "../src/ui/pages/file-viewer";
+import { IssueDetailPage } from "../src/ui/pages/issues";
+import { CSS } from "../src/ui/styles";
+
+// SI-13: one sanitized renderer for every piece of Markdown, with GitHub's
+// alerts and task lists, and relative links resolved against the repo.
+// SI-14: the project header on a phone.
+
+const README = { repo: "/@acme/app", dir: "" };
+
+describe("renderMarkdown: GitHub alerts", () => {
+  it.each([
+    ["NOTE", "note", "Note"],
+    ["TIP", "tip", "Tip"],
+    ["IMPORTANT", "important", "Important"],
+    ["WARNING", "warning", "Warning"],
+    ["CAUTION", "caution", "Caution"],
+  ])("renders > [!%s] as a titled callout", (marker, type, title) => {
+    const html = renderMarkdown(`> [!${marker}]\n> Read **this** first.`);
+    expect(html).toContain(`<div class="md-alert md-alert-${type}">`);
+    expect(html).toContain(`<p class="md-alert-title">${title}</p>`);
+    expect(html).toContain("<p>Read <strong>this</strong> first.</p>");
+    expect(html).not.toContain(`[!${marker}]`);
+    expect(html).not.toContain("<blockquote>");
+  });
+
+  it("accepts a lowercase marker and an alert with no body", () => {
+    expect(renderMarkdown("> [!warning]")).toContain('<p class="md-alert-title">Warning</p>');
+  });
+
+  it("leaves an ordinary quote, or a marker that is not on the first line, a quote", () => {
+    expect(renderMarkdown("> just a quote")).toContain("<blockquote>");
+    const late = renderMarkdown("> first line\n> [!NOTE]");
+    expect(late).toContain("<blockquote>");
+    expect(late).not.toContain("md-alert");
+  });
+
+  it("cannot be used to smuggle other classes onto a div", () => {
+    const html = renderMarkdown('<div class="md-alert evil nav-menu-toggle">x</div>');
+    expect(html).toContain('<div class="md-alert">');
+    expect(html).not.toContain("evil");
+  });
+});
+
+describe("renderMarkdown: task lists", () => {
+  it("keeps each item's state as a disabled checkbox", () => {
+    const html = renderMarkdown("- [x] shipped\n- [ ] not yet");
+    expect(html).toContain('<li><input type="checkbox" disabled checked /> shipped</li>');
+    expect(html).toContain('<li><input type="checkbox" disabled /> not yet</li>');
+  });
+
+  it("drops any other input, and cannot be made interactive", () => {
+    const html = renderMarkdown(
+      '<input type="text" name="q" value="x"><input type="checkbox" name="c" onclick="alert(1)">',
+    );
+    expect(html).not.toContain('type="text"');
+    expect(html).not.toContain("name=");
+    expect(html).not.toContain("onclick");
+    expect(html.trim()).toBe('<p><input type="checkbox" disabled /></p>');
+  });
+});
+
+describe("renderMarkdown: relative links (README)", () => {
+  it("opens a file on the blob route and keeps absolute URLs as written", () => {
+    const html = renderMarkdown(
+      "[roadmap](ROADMAP.md) [api](docs/api/errors.md) [site](https://example.com/x) [mail](mailto:a@b.co)",
+      { links: README },
+    );
+    expect(html).toContain('<a href="/@acme/app/blob/ROADMAP.md">roadmap</a>');
+    expect(html).toContain('<a href="/@acme/app/blob/docs/api/errors.md">api</a>');
+    expect(html).toContain(
+      '<a href="https://example.com/x" rel="noopener noreferrer" target="_blank">site</a>',
+    );
+    expect(html).toContain('<a href="mailto:a@b.co">mail</a>');
+  });
+
+  it("carries the branch being browsed", () => {
+    const html = renderMarkdown("[x](docs/x.md)", { links: { ...README, ref: "release/2.x" } });
+    expect(html).toContain('href="/@acme/app/blob/docs/x.md?ref=release%2F2.x"');
+  });
+
+  it("resolves ./, ../ and /path from the file's own directory, never above the root", () => {
+    const ctx = { repo: "/@acme/app", dir: "docs/guide" };
+    const html = renderMarkdown(
+      "[a](./a.md) [b](../b.md) [c](/c.md) [d](../../../../d.md) [e](sub/my%20file.md)",
+      { links: ctx },
+    );
+    expect(html).toContain('href="/@acme/app/blob/docs/guide/a.md"');
+    expect(html).toContain('href="/@acme/app/blob/docs/b.md"');
+    expect(html).toContain('href="/@acme/app/blob/c.md"');
+    expect(html).toContain('href="/@acme/app/blob/d.md"');
+    expect(html).toContain('href="/@acme/app/blob/docs/guide/sub/my%20file.md"');
+  });
+
+  it("points a heading link in another Markdown file at its prefixed anchor", () => {
+    const html = renderMarkdown("[npm](ROADMAP.md#Publish-to-npm) [line](src/a.ts#L10)", {
+      links: README,
+    });
+    expect(html).toContain('href="/@acme/app/blob/ROADMAP.md#md-publish-to-npm"');
+    expect(html).toContain('href="/@acme/app/blob/src/a.ts#L10"');
+  });
+
+  it("opens a directory's README, or the file tree when it has none", () => {
+    const files = new Set(["cli/README.md", "cli/src/index.ts", "website/astro.config.mjs"]);
+    const html = renderMarkdown("[cli](cli) [site](website/) [root](./)", {
+      links: { ...README, files },
+    });
+    expect(html).toContain('<a href="/@acme/app/blob/cli/README.md">cli</a>');
+    expect(html).toContain('<a href="/@acme/app">site</a>');
+    expect(html).toContain('<a href="/@acme/app">root</a>');
+  });
+
+  it("links a repo image to its file instead of showing a broken image", () => {
+    const html = renderMarkdown(
+      '![Architecture](docs/arch.png) ![](img/logo.svg) <img src="x.png">',
+      {
+        links: README,
+      },
+    );
+    expect(html).toContain('<a href="/@acme/app/blob/docs/arch.png">Architecture</a>');
+    expect(html).toContain('<a href="/@acme/app/blob/img/logo.svg">logo.svg</a>');
+    expect(html).toContain('<a href="/@acme/app/blob/x.png">x.png</a>');
+    expect(html).not.toContain("<img");
+  });
+
+  it("still never lets a javascript: destination through", () => {
+    const html = renderMarkdown("[x](javascript:alert(1)) [y](JaVaScRiPt:alert(1))", {
+      links: README,
+    });
+    expect(html).not.toMatch(/javascript:/i);
+  });
+});
+
+describe("renderMarkdown: heading anchors", () => {
+  it("gives headings prefixed, de-duplicated ids and rewrites #links to them", () => {
+    const html = renderMarkdown(
+      "## Quick start\n## Quick start\n\n[go](#quick-start) [again](#Quick-Start-1)",
+      {
+        links: README,
+        anchors: true,
+      },
+    );
+    expect(html).toContain('<h2 id="md-quick-start">Quick start</h2>');
+    expect(html).toContain('<h2 id="md-quick-start-1">Quick start</h2>');
+    expect(html).toContain('<a href="#md-quick-start">go</a>');
+    expect(html).toContain('<a href="#md-quick-start-1">again</a>');
+  });
+
+  it("adds no ids unless asked, so two comments on a page cannot repeat one", () => {
+    expect(renderMarkdown("## Quick start")).toBe("<h2>Quick start</h2>\n");
+  });
+
+  it("keeps only the renderer's own ids", () => {
+    const html = renderMarkdown('<h2 id="nav-menu">x</h2><h3 id="md-ok">y</h3>');
+    expect(html).toContain("<h2>x</h2>");
+    expect(html).toContain('<h3 id="md-ok">y</h3>');
+  });
+
+  it("slugs like GitHub", () => {
+    expect(headingSlug("Hello, World! `x`")).toBe("hello-world-x");
+    expect(headingSlug("Why Stratum?")).toBe("why-stratum");
+    expect(headingSlug("Ünïcode café")).toBe("ünïcode-café");
+  });
+});
+
+describe("renderMarkdown: text written on the site", () => {
+  it("resolves bare relative links from the repo root but leaves site paths alone", () => {
+    const html = renderMarkdown("[guide](docs/guide.md) [change](/changes/chg_1) [top](#x)", {
+      links: { repo: "/@acme/app" },
+    });
+    expect(html).toContain('href="/@acme/app/blob/docs/guide.md"');
+    expect(html).toContain('href="/changes/chg_1"');
+    expect(html).toContain('href="#x"');
+  });
+});
+
+const project = { name: "app", namespace: "@acme", slug: "app" };
+
+describe("IssueDetailPage renders Markdown (SI-13)", () => {
+  const html = renderToString(
+    <IssueDetailPage
+      project={project}
+      issue={{
+        id: "iss_1",
+        project: "app",
+        number: 4,
+        title: "Promote fails",
+        body: "Run `npm test` first.\n\n```sh\nnpm ci\n```\n\n**Fix:** see [deploy](docs/deploy.md).",
+        status: "open",
+        authorType: "user",
+        authorId: "u1",
+        createdAt: "2026-11-12T10:00:00.000Z",
+        updatedAt: "2026-11-12T10:00:00.000Z",
+      }}
+      labels={[]}
+      comments={[
+        {
+          id: "c1",
+          issueId: "iss_1",
+          authorType: "agent",
+          authorId: "a1",
+          body: "- [x] reproduced\n\n# Heading",
+          createdAt: "2026-11-13T10:00:00.000Z",
+        },
+      ]}
+      commentPage={0}
+      commentsHasNext={false}
+      authors={{ u1: "@jordan", a1: "@bot" }}
+      canWrite={false}
+    />,
+  );
+
+  it("shows formatted text, not raw syntax in a <pre>", () => {
+    expect(html).not.toContain("issue-body-text");
+    expect(html).toContain("<code>npm test</code>");
+    expect(html).toContain('<pre><code class="language-sh">npm ci\n</code></pre>');
+    expect(html).toContain("<strong>Fix:</strong>");
+    expect(html).not.toContain("**Fix:**");
+  });
+
+  it("opens relative links in the project's files", () => {
+    expect(html).toContain('<a href="/@acme/app/blob/docs/deploy.md">deploy</a>');
+  });
+
+  it("renders comments the same way, under the page's own headings", () => {
+    expect(html).toContain('<input type="checkbox" disabled checked /> reproduced');
+    expect(html).toContain("<h3>Heading</h3>");
+    expect(html).not.toContain("<h1>Heading</h1>");
+  });
+
+  it("dates the issue and its comments with the shared formatter", () => {
+    expect(html).toContain(
+      '<time datetime="2026-11-12T10:00:00.000Z" title="Nov 12, 2026, 10:00 UTC">',
+    );
+    expect(html).not.toMatch(/\d{1,2}\/\d{1,2}\/\d{4}/);
+  });
+});
+
+describe("FileViewerPage renders Markdown files", () => {
+  const html = renderToString(
+    <FileViewerPage
+      project={project}
+      path="docs/guide/start.md"
+      content={{ kind: "content", value: "# Start\n\nSee [the API](../api.md#Auth)." }}
+      refName="dev"
+      defaultBranch="main"
+    />,
+  );
+
+  it("shows the rendered text, links resolved from the file's directory", () => {
+    expect(html).toContain('<h1 id="md-start">Start</h1>');
+    expect(html).toContain('href="/@acme/app/blob/docs/api.md?ref=dev#md-auth"');
+  });
+
+  it("keeps the source one disclosure away", () => {
+    expect(html).toContain(
+      '<details class="card file-viewer-source"><summary>Markdown source</summary>',
+    );
+    expect(html).toContain("# Start");
+  });
+
+  it("leaves other files alone", () => {
+    const code = renderToString(
+      <FileViewerPage
+        project={project}
+        path="src/a.ts"
+        content={{ kind: "content", value: "x" }}
+      />,
+    );
+    expect(code).not.toContain("file-viewer-source");
+    expect(code).not.toContain("markdown-body");
+  });
+});
+
+describe("ProjectHeader on a phone (SI-14)", () => {
+  const header = (active: Parameters<typeof ProjectHeader>[0]["active"], canWrite = true) =>
+    renderToString(<ProjectHeader project={project} active={active} canWrite={canWrite} />);
+
+  it("keeps the first four tabs and puts the rest under More", () => {
+    const html = header("code");
+    for (const tab of ["code", "changes", "issues", "activity"]) {
+      expect(html).toMatch(new RegExp(`class="project-tab[^"]*" data-ph="project-tab-${tab}"`));
+      expect(html).not.toMatch(new RegExp(`project-tab-overflow" data-ph="project-tab-${tab}"`));
+    }
+    expect(html).toContain('<summary class="project-tab project-tabs-more-summary">More</summary>');
+    for (const label of ["Branches", "Tags", "Deploys", "Settings"]) {
+      expect(html).toContain(`class="project-tabs-more-item">${label}</a>`);
+    }
+  });
+
+  it("shows an active tab from the overflow in the fourth place", () => {
+    const html = header("deployments");
+    expect(html).toContain(
+      'class="project-tab project-tab-active" data-ph="project-tab-deployments" aria-current="page"',
+    );
+    expect(html).toContain(
+      'class="project-tab project-tab-overflow" data-ph="project-tab-activity"',
+    );
+    expect(html).toContain('class="project-tabs-more-item">Activity</a>');
+    expect(html).not.toContain('class="project-tabs-more-item">Deploys</a>');
+  });
+
+  it("hides the menu above 640px and the overflow below it, with no hidden scroller", () => {
+    expect(CSS).toMatch(/\.project-tabs-more \{ display: none;/);
+    expect(CSS).toMatch(/\.project-tab-overflow \{ display: none; \}/);
+    expect(CSS).not.toMatch(/\.project-tabs::-webkit-scrollbar/);
+    expect(CSS).toMatch(/\.project-tab \{ min-height: var\(--control-h-touch\)/);
+  });
+
+  it("makes the phone menu toggle a 44px icon button named Menu", () => {
+    const html = renderToString(
+      <Layout title="x" user={{ id: "u", email: "u@x.co", username: "u" }}>
+        <p>x</p>
+      </Layout>,
+    );
+    expect(html).toContain('class="nav-menu-toggle" aria-label="Menu"');
+    expect(html).toContain('<span class="nav-menu-glyph" aria-hidden="true"></span>');
+    expect(html).not.toContain(">menu</span>");
+    expect(CSS).toMatch(/width: var\(--control-h-touch\);\s*height: var\(--control-h-touch\);/);
+    expect(CSS).toMatch(/@media \(hover: hover\) \{\s*\.nav-menu-button:hover/);
+  });
+});
