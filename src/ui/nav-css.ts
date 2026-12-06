@@ -220,6 +220,13 @@ button.nav-auth-link {
   .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-glyph { background: transparent; }
   .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-glyph::before { transform: translateY(6px) rotate(45deg); }
   .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-glyph::after { transform: translateY(-6px) rotate(-45deg); }
+  /* Forced colors repaint backgrounds as Canvas, which would erase the lines. */
+  @media (forced-colors: active) {
+    .nav-menu-glyph,
+    .nav-menu-glyph::before,
+    .nav-menu-glyph::after { forced-color-adjust: none; background: CanvasText; }
+    .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-glyph { background: transparent; }
+  }
 
   .nav-menu-toggle ~ .nav-auth {
     display: none;
