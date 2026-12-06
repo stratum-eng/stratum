@@ -95,7 +95,7 @@ function TwoFactorPage(props: { nonce: string; error?: string }) {
       <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Verify it's you — Stratum</title>
+        <title>Verify it's you · Stratum</title>
         <StylesheetLinks />
         <style>{`
           .tf-page { min-height: 100vh; display: flex; flex-direction: column; background: var(--bg-primary); }

@@ -8,6 +8,7 @@ import { GitHubClient } from "../github/client";
 import { requestPushMirror } from "../github/mirror";
 import { importPullRequest, toExternalPullRequestView } from "../github/mirror-pulls";
 import { coAuthorTrailers } from "../github/pull-request-content";
+import { reportStandingVerdict } from "../github/report-standing";
 import {
   buildEvaluationReport,
   latestEvaluationReport,
@@ -105,6 +106,7 @@ import {
   ok,
   unauthorized,
 } from "../utils/response";
+import { startedAfter } from "../utils/run-order";
 
 /** The author's login in a pull request GitHub returned, when it names one. */
 function githubLoginOf(pr: unknown): string | undefined {
@@ -127,11 +129,12 @@ const MAX_MERGE_BATCH_BODY_BYTES = 1024 * 1024;
 // GitHub PR promotion body is a handful of short strings.
 const MAX_GITHUB_PR_BODY_BYTES = 1024 * 1024;
 
-// Merge-policy cache (ADR 004). Reading the policy clones the repo; under a swarm
-// of concurrent merges that per-request clone both throttles and de-coalesces the
-// DO group-commit. Cache per project with a short TTL AND deduplicate concurrent
-// loads (one clone per burst, not N). Gated on REPO_DO_ENABLED so tests — which
-// don't set the flag — always call loadPolicy fresh (no cross-test pollution).
+// Merge-policy cache (ADR 004). Reading the policy costs repository reads (a
+// clone when the native read is unavailable); under a swarm of concurrent merges
+// those per-request reads both throttle and de-coalesce the DO group-commit.
+// Cache per project with a short TTL AND deduplicate concurrent loads (one read
+// per burst, not N). Gated on REPO_DO_ENABLED so tests — which don't set the
+// flag — always call loadPolicy fresh (no cross-test pollution).
 const POLICY_CACHE_TTL_MS = 60_000;
 const policyCache = new Map<string, { policy: EvalPolicy; expires: number }>();
 const policyInflight = new Map<string, Promise<EvalPolicy>>();
@@ -140,13 +143,14 @@ const policyKvKey = (projectId: string) => `policy:${projectId}`;
 
 /**
  * Loads a project's merge policy through a two-level cache — in-isolate Map,
- * then KV (shared across isolates), then a clone via `loadPolicy`.
+ * then KV (shared across isolates), then `loadPolicy`, which reads natively and
+ * clones only when the native read fails.
  *
- * The cache exists because the hot merge paths would otherwise clone the repo
- * just to read `.stratum/policy.yaml`. Caching is gated on REPO_DO_ENABLED so
+ * The cache exists because the hot merge paths would otherwise read the
+ * repository on every merge just for `.stratum/policy.yaml`. Caching is gated on REPO_DO_ENABLED so
  * tests always load fresh with no KV access, and the TTL is the bound on how
  * long a branch-protection change takes to take effect here: shortening it
- * costs clones, lengthening it widens the window where a revoked rule still
+ * costs repository reads, lengthening it widens the window where a revoked rule still
  * applies.
  *
  * @param project - The project whose merge policy to load
@@ -164,7 +168,7 @@ async function loadMergePolicyCached(
   let inflight = cacheable ? policyInflight.get(project.id) : undefined;
   if (!inflight) {
     inflight = (async () => {
-      // Cross-isolate KV cache — avoids the repo clone on a cold isolate.
+      // Cross-isolate KV cache — avoids the repository read on a cold isolate.
       if (cacheable) {
         const kvHit = await env.STATE.get<EvalPolicy>(policyKvKey(project.id), "json").catch(
           () => null,
@@ -182,6 +186,7 @@ async function loadMergePolicyCached(
         logger,
         projectDefaultBranch(project),
         llmProviderCatalog(env, logger),
+        { artifacts: env.ARTIFACTS },
       );
       if (cacheable) {
         policyCache.set(project.id, { policy: loaded, expires: Date.now() + POLICY_CACHE_TTL_MS });
@@ -851,7 +856,7 @@ app.post("/changes/:id/merge", async (c) => {
   }
 
   // Branch protection: the policy's merge rules gate every merge path. Cached +
-  // coalesced so a swarm of merges doesn't each clone the repo for the policy file.
+  // coalesced so a swarm of merges doesn't each read the repo for the policy file.
   let mergePolicy: EvalPolicy;
   try {
     mergePolicy = await loadMergePolicyCached(c.env, project, logger);
@@ -2184,6 +2189,9 @@ app.post("/changes/:id/evaluate", async (c) => {
   // stale by the time a change is re-evaluated (#274). This route is
   // user-credentialed (agent tokens are rejected above), so the acting user is
   // the caller — the subject PRD §4a checks a limit against.
+  // This run's identity, recorded with its verdict: a run started later
+  // outranks it even on the same revision, which `evaluatedSha` cannot tell.
+  const inlineRun = { id: newEvaluationRunId(), startedAt: new Date().toISOString() };
   const evaluation = await evaluateWorkspace(c.env, logger, {
     project,
     workspaceRemote: workspace.remote,
@@ -2295,6 +2303,19 @@ app.post("/changes/:id/evaluate", async (c) => {
     changeId: id,
     evalRuns,
     dismissApprovals: tipChanged || baseChanged,
+    // A promoted change is re-evaluated for its follow-up commits (Stratum
+    // issue #2), so its verdict replaces `promoted`. A promotion that lands
+    // while this runs on a change that was not promoted still wins.
+    fromPromoted: change.status === "promoted",
+    ...(change.status === "promoted"
+      ? {
+          promotion: {
+            count: change.promotionCount ?? 0,
+            ...(change.githubHeadSha !== undefined ? { headSha: change.githubHeadSha } : {}),
+          },
+        }
+      : {}),
+    run: inlineRun,
     status: newStatus,
     opts: statusOpts,
   });
@@ -2307,6 +2328,24 @@ app.post("/changes/:id/evaluate", async (c) => {
     const now = await getChange(c.env.DB, logger, id);
     if (!now.success && now.error.code === "NOT_FOUND") return notFound("Change", id);
     const finalStatus = now.success ? now.data.status : undefined;
+    // Superseded: the change carries a later-started run, either an inline
+    // one that recorded its verdict first, or a queued run or sweep
+    // re-dispatch, which name their run as soon as they start.
+    if (
+      now.success &&
+      now.data.evalRequestedAt !== undefined &&
+      startedAfter({ startedAt: now.data.evalRequestedAt, id: now.data.evalRunId ?? "" }, inlineRun)
+    ) {
+      return c.json(
+        {
+          error:
+            "A later evaluation of this change superseded this one, so this evaluation's results and verdict were discarded.",
+          code: "EVALUATION_SUPERSEDED",
+          ...(finalStatus !== undefined ? { status: finalStatus } : {}),
+        },
+        409,
+      );
+    }
     return c.json(
       {
         error: `The change was ${finalStatus ?? "finalized"} while it was being evaluated, so this evaluation's results and verdict were discarded.`,
@@ -2347,8 +2386,12 @@ app.post("/changes/:id/evaluate", async (c) => {
 
   // The revision is pinned; announce it to the project's check runner (#414).
   // A new set of runs replaces whatever the previous revision's were waiting on.
+  // Only while the change still names this run: one that records after it (an
+  // overlapping evaluation, while the audit write above was awaited) dispatches
+  // its own, and this one must not end those runs or add its own beside them.
   await dispatchChecks(c.env, logger, {
     changeId: id,
+    forRun: inlineRun.id,
     ...dispatchTextOf(change),
     project,
     policy: evaluatedPolicy,
@@ -2367,19 +2410,18 @@ app.post("/changes/:id/evaluate", async (c) => {
   //
   // From the committed row, not the one read at entry: a pull request linked
   // while this ran (a promotion held by it, say) is where the verdict belongs.
-  const reportEvaluation = (async () => {
-    const committed = await getChange(c.env.DB, logger, id);
-    const reported = committed.success
-      ? committed.data
-      : { ...change, evaluatedSha, ...(workspaceHeadSha ? { workspaceHeadSha } : {}) };
-    await reportEvaluationToGitHub(
-      c.env,
-      reported,
-      project,
-      buildEvaluationReport(evalResult, evalRuns),
-      logger,
-    );
-  })();
+  //
+  // Overlapping runs' reports can interleave on GitHub, which keeps the last
+  // write: `reportStandingVerdict` re-reads the row after posting and posts
+  // the standing verdict while it names another run, so the pull request ends
+  // on the verdict that stands. A run superseded before it posts leaves the
+  // report to the run that superseded it.
+  const reportEvaluation = reportStandingVerdict(c.env, logger, {
+    changeId: id,
+    project,
+    runId: inlineRun.id,
+    report: buildEvaluationReport(evalResult, evalRuns),
+  });
   const waitUntil = getWaitUntil(c);
   if (waitUntil) {
     waitUntil(reportEvaluation);

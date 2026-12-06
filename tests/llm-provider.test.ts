@@ -81,6 +81,24 @@ beforeEach(() => {
 });
 
 describe("WorkersAiProvider", () => {
+  it("routes through an AI Gateway, with its metadata, only when one is named (SI-60)", async () => {
+    const run = vi.fn().mockResolvedValue({ response: "ok" });
+    const ai: AiBinding = { run };
+    const messages = [{ role: "user", content: "hi" }];
+
+    await new WorkersAiProvider(ai, {
+      gateway: { id: "stratum-review", metadata: { stratum_project: "proj_1" } },
+    }).run("@cf/model", messages);
+    expect(run).toHaveBeenLastCalledWith(
+      "@cf/model",
+      { messages },
+      { gateway: { id: "stratum-review", metadata: { stratum_project: "proj_1" } } },
+    );
+
+    await new WorkersAiProvider(ai).run("@cf/model", messages);
+    expect(run).toHaveBeenLastCalledWith("@cf/model", { messages });
+  });
+
   it("returns the binding's response text, and no usage when it reported none", async () => {
     const ai: AiBinding = { run: vi.fn().mockResolvedValue({ response: "hello" }) };
     const result = await new WorkersAiProvider(ai).run("@cf/model", [

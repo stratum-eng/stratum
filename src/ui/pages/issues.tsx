@@ -4,6 +4,7 @@ import { type Issue, SYSTEM_AUTHOR_ID } from "../../storage/issues";
 import { ProjectHeader } from "../components/project-header";
 import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
+import { renderMarkdown } from "../markdown";
 
 interface ProjectRef {
   name: string;
@@ -177,7 +178,7 @@ export const IssuesPage: FC<IssuesPageProps> = ({
     return params ? `${base}?${params}` : base;
   };
   return (
-    <Layout title={`Issues — ${project.name}`} user={user}>
+    <Layout title={`Issues · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="issues" canWrite={canWrite}>
         {canWrite && (
           <a class="btn btn-primary" href={`${base}/new`}>
@@ -199,7 +200,16 @@ export const IssuesPage: FC<IssuesPageProps> = ({
         <form method="get" action={base} class="issues-search">
           {filter !== "open" && <input type="hidden" name="status" value={filter} />}
           {activeLabel && <input type="hidden" name="label" value={activeLabel} />}
-          <input type="search" name="q" placeholder="Search issues…" value={query ?? ""} />
+          <label class="issues-search-label" for="issues-q">
+            Search
+          </label>
+          <input
+            id="issues-q"
+            type="search"
+            name="q"
+            placeholder="Title or text"
+            value={query ?? ""}
+          />
         </form>
         {activeLabel && (
           <span class="issues-meta">
@@ -252,6 +262,21 @@ export const IssuesPage: FC<IssuesPageProps> = ({
   );
 };
 
+/**
+ * An issue body or comment as formatted text (SI-13): most are written in
+ * Markdown, by people and by agents, and read as noise when shown raw.
+ * Relative links open the project's files on its default branch.
+ */
+const IssueText: FC<{ text: string; repo: string }> = ({ text, repo }) => (
+  // renderMarkdown() runs marked then sanitize-html — safe to inject
+  <div
+    class="markdown-body"
+    dangerouslySetInnerHTML={{
+      __html: renderMarkdown(text, { headingOffset: 2, links: { repo } }),
+    }}
+  />
+);
+
 interface IssueDetailPageProps {
   project: ProjectRef;
   issue: Issue;
@@ -280,8 +305,8 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
   const base = `/${project.namespace}/${project.slug}/issues`;
   const apiBase = `/api/projects/${project.namespace}/${project.slug}/issues`;
   return (
-    <Layout title={`#${issue.number} ${issue.title} — ${project.name}`} user={user}>
-      <ProjectHeader project={project} active="issues" canWrite={canWrite} />
+    <Layout title={`#${issue.number} ${issue.title} · ${project.name}`} user={user}>
+      <ProjectHeader hasPageTitle project={project} active="issues" canWrite={canWrite} />
       <div class="page-header">
         <h1>
           #{issue.number} {issue.title}
@@ -329,7 +354,11 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
       )}
 
       <div class="card issue-body">
-        {issue.body ? <pre class="issue-body-text">{issue.body}</pre> : <p>No description.</p>}
+        {issue.body ? (
+          <IssueText text={issue.body} repo={`/${project.namespace}/${project.slug}`} />
+        ) : (
+          <p>No description.</p>
+        )}
       </div>
 
       <div class="issue-comments">
@@ -349,7 +378,7 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
                 </>
               )}
             </div>
-            <pre class="issue-body-text">{comment.body}</pre>
+            <IssueText text={comment.body} repo={`/${project.namespace}/${project.slug}`} />
           </div>
         ))}
         <PageNav
@@ -387,8 +416,8 @@ interface NewIssuePageProps {
 export const NewIssuePage: FC<NewIssuePageProps> = ({ project, user }) => {
   const apiBase = `/api/projects/${project.namespace}/${project.slug}/issues`;
   return (
-    <Layout title={`New issue — ${project.name}`} user={user}>
-      <ProjectHeader project={project} active="issues" canWrite={true} />
+    <Layout title={`New issue · ${project.name}`} user={user}>
+      <ProjectHeader hasPageTitle project={project} active="issues" canWrite={true} />
       <div class="page-header">
         <h1>New issue</h1>
       </div>

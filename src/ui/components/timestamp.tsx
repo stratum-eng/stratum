@@ -27,3 +27,20 @@ export const Timestamp: FC<{ iso: string; class?: string; now?: Date }> = ({
 export const AbsoluteTime: FC<{ iso: string }> = ({ iso }) => (
   <time datetime={iso}>{formatAbsoluteUtc(iso)}</time>
 );
+
+/**
+ * A time of day in UTC ("18:54:07"), for log lines seconds apart, where the
+ * relative format would print the same "3m ago" on every line. The full UTC
+ * date and time are on hover. A value that isn't a date renders nothing, so
+ * one bad log entry can't take the whole card down.
+ */
+export const ClockTime: FC<{ value: string | number }> = ({ value }) => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  const iso = date.toISOString();
+  return (
+    <time datetime={iso} title={formatAbsoluteUtc(iso)}>
+      {iso.slice(11, 19)}
+    </time>
+  );
+};

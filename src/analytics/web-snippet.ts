@@ -159,7 +159,7 @@ export function bootstrapScript(config: WebAnalyticsConfig): string {
   // be worse than dropping them: silently wrong data rather than absent data.
   //
   // title holds the repo, file or issue name — src/ui/layout.tsx renders
-  // "{title} — Stratum" and pages set titles like "#42 Auth is broken —
+  // "{title} · Stratum" and pages set titles like "#42 Auth is broken ·
   // private-repo".
   var DROP = {
     $referrer: 1, $initial_referrer: 1, $session_entry_referrer: 1,

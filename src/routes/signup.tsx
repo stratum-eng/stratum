@@ -88,7 +88,7 @@ export const SIGNUP_PAGE_CSS = `
 						color: #ccc;
 					}
 					.form-label span {
-						color: #666;
+						color: var(--text-muted);
 						font-weight: 400;
 					}
 					.form-input {
@@ -118,7 +118,7 @@ export const SIGNUP_PAGE_CSS = `
 					}
 					.input-hint {
 						font-size: 0.8rem;
-						color: #666;
+						color: var(--text-muted);
 						display: flex;
 						align-items: center;
 						gap: 0.5rem;
@@ -173,8 +173,10 @@ export const SIGNUP_PAGE_CSS = `
 						padding: 0.5rem 0;
 					}
 					.checkbox-input {
-						width: 18px;
-						height: 18px;
+						width: var(--control-check);
+						height: var(--control-check);
+						margin: var(--space-0-5);
+						flex-shrink: 0;
 						accent-color: #7ca9f7;
 						cursor: pointer;
 					}
@@ -218,7 +220,7 @@ export const SIGNUP_PAGE_CSS = `
 				.auth-divider {
 						text-align: center;
 						margin: 1.5rem 0;
-						color: #666;
+						color: var(--text-muted);
 						font-size: 0.85rem;
 						position: relative;
 					}
@@ -364,7 +366,7 @@ app.get("/", (c) => {
       <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Create account — Stratum</title>
+        <title>Create account · Stratum</title>
         <link
           rel="icon"
           href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='6'%20fill='%230d0d0d'/%3E%3Ctext%20x='16'%20y='23'%20font-family='monospace'%20font-size='20'%20font-weight='700'%20fill='%237ca9f7'%20text-anchor='middle'%3ES%3C/text%3E%3C/svg%3E"

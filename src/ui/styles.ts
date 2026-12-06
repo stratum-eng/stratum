@@ -95,7 +95,7 @@ export const CSS = `
   /* ---- Space: 4px grid ---- */
   --space-0: 0;
   --space-px: 1px;
-  --space-0-5: 0.125rem; /* 2px  badge vertical padding only */
+  --space-0-5: 0.125rem; /* 2px  badge vertical padding, checkbox margin */
   --space-1: 0.25rem;    /* 4px */
   --space-2: 0.5rem;     /* 8px */
   --space-3: 0.75rem;    /* 12px */
@@ -110,6 +110,7 @@ export const CSS = `
   --control-h: 2.25rem;       /* 36px: buttons, inputs, selects (desktop) */
   --control-h-sm: 1.75rem;    /* 28px: dense table actions; never below 24px (WCAG 2.5.8) */
   --control-h-touch: 2.75rem; /* 44px: every control at <=640px */
+  --control-check: 1.25rem;   /* 20px: checkbox and radio; 24px target with its --space-0-5 margin */
   --content-max: 1100px;
   --prose-max: 72ch;
 
@@ -195,9 +196,14 @@ p, li, dd { text-wrap: pretty; }
   background-repeat: no-repeat;
 }
 
+/* A 20px box with 2px around it: the 24px target WCAG 2.2 SC 2.5.8 asks for,
+   whether or not the control sits in a <label> that widens it further. */
 :where(input[type="checkbox"], input[type="radio"]) {
-  width: 1.15rem; height: 1.15rem;
+  width: var(--control-check); height: var(--control-check);
+  margin: var(--space-0-5);
+  flex-shrink: 0;
   accent-color: var(--accent-solid);
+  cursor: pointer;
 }
 
 @media (max-width: 640px) {
@@ -230,10 +236,12 @@ body {
 a { color: var(--accent-text); text-decoration: none; }
 a:hover { color: var(--accent-text-hover); text-decoration: underline; }
 ${NAV_CSS}
+/* The content column. The footer (.site-footer) uses the same width and
+   gutter, so the page, its rule and the footer text share one left edge. */
 .main {
-  max-width: 1100px;
+  max-width: var(--content-max);
   margin: 0 auto;
-  padding: 2rem 1.5rem;
+  padding: var(--space-8) var(--space-6);
 }
 
 .page-header {
@@ -289,6 +297,58 @@ ${NAV_CSS}
 .table a { color: var(--accent-text); }
 /* Identifiers in a cell stay whole; the table scrolls sideways instead. */
 .table code { white-space: nowrap; }
+.table .cell-num { font-variant-numeric: tabular-nums; }
+/* Long text (an evaluator's reason, a check's summary) is prose, and a row that
+   holds some lines up at the top: a name halfway down a tall row reads as
+   belonging to nothing. */
+.table .cell-block { font-family: var(--font-prose); line-height: var(--leading-prose); max-width: 72ch; }
+.table:has(.cell-block) td { vertical-align: top; }
+/* Each run's evidence is its own table; fixed columns line the tables up. */
+.evidence-table { table-layout: fixed; }
+.evidence-table th:nth-child(1) { width: 10rem; }
+.evidence-table th:nth-child(2) { width: 6.5rem; }
+.evidence-table th:nth-child(3) { width: 5.5rem; }
+
+/* Phone tables (SI-12, DESIGN.md › Layout › Tables). At <=640px a table with
+   more than two columns is a stacked list: one block per row, the .cell-primary
+   cell on the first line, the other cells as meta on the second, a .cell-block
+   cell (long text) on a line of its own and .cell-actions last. A cell whose
+   value means nothing alone names itself with data-label ("Score 92%").
+   The header row stays in the markup, visually hidden, for screen readers. */
+@media (max-width: 640px) {
+  .table-stack, .table-stack tbody { display: block; width: 100%; }
+  .table-stack thead {
+    position: absolute; width: 1px; height: 1px;
+    clip-path: inset(50%); overflow: hidden; white-space: nowrap;
+  }
+  .table-stack tr {
+    display: flex; flex-wrap: wrap; align-items: baseline;
+    gap: var(--space-1) var(--space-3);
+    padding: var(--space-3) 0; border-bottom: 1px solid var(--border);
+  }
+  .table-stack tr:last-child { border-bottom: none; }
+  .table-stack td {
+    display: block; width: auto; max-width: 100%; min-width: 0; padding: 0;
+    border-bottom: none; text-align: left;
+    color: var(--text-muted); font-size: var(--text-sm); overflow-wrap: anywhere;
+  }
+  .table-stack td:empty { display: none; }
+  .table-stack td.cell-primary { order: -1; flex-basis: 100%; color: var(--text-primary); font-size: var(--text-base); }
+  .table-stack td.cell-block { flex-basis: 100%; max-width: none; color: var(--text-body); font-size: var(--text-base); }
+  .table-stack td.cell-actions { flex-basis: 100%; }
+  /* Evidence reads "LLM review · failed · Score 41%" on one line, the reason under it. */
+  .table-stack.evidence-table td.cell-primary { flex-basis: auto; font-weight: var(--weight-medium); }
+  .table-stack td[data-label]::before { content: attr(data-label) " "; }
+  /* An identifier keeps to one line and is cut with an ellipsis, never
+     broken one character per line. */
+  .table-stack code {
+    display: inline-block; max-width: 100%; overflow: hidden;
+    text-overflow: ellipsis; vertical-align: bottom;
+  }
+  .table-stack.commit-table td.commit-message {
+    max-width: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+}
 
 /* Sentence case, xs/500 (DESIGN.md "Badges"). */
 .badge {
@@ -320,18 +380,6 @@ ${NAV_CSS}
 .readme-card {
   background: var(--bg-panel);
   border: 1px solid var(--border);
-}
-
-.readme-content pre {
-  margin: 0;
-  padding: 1rem;
-  background: transparent;
-  color: var(--text-body);
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.9rem;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-wrap: break-word;
 }
 
 .btn {
@@ -367,6 +415,16 @@ ${NAV_CSS}
 .empty-state-hint { margin-top: 0.4rem; font-size: 0.85rem; color: var(--text-muted); }
 /* The one next action an empty state offers sits clear of the sentence above it. */
 .empty-state > .btn { margin-top: var(--space-4); }
+
+/* The signed-out home: what Stratum is, in a line, and the ways in. */
+.welcome { max-width: var(--prose-max); padding: var(--space-6) 0; }
+.welcome-title {
+  font-size: var(--text-xl); font-weight: var(--weight-bold); line-height: var(--leading-tight);
+  margin-bottom: var(--space-4);
+}
+.welcome-lead { color: var(--text-body); }
+.welcome-lead + .welcome-lead { margin-top: var(--space-3); }
+.welcome-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-6); }
 
 .file-list { list-style: none; }
 .file-item { padding: 0.3rem 0; border-bottom: 1px solid #161616; font-size: 0.85rem; color: var(--text-body); }
@@ -444,7 +502,6 @@ ${NAV_CSS}
 .icon-success { color: var(--success-text); }
 .icon-error { color: var(--error-text); }
 .icon-cancelled { color: var(--text-muted); }
-.icon-conflict { margin-right: 0.35rem; }
 
 .badge-queued { background: var(--bg-raised); color: var(--text-muted); }
 .badge-cloning { background: var(--accent); color: var(--accent-text); }
@@ -813,18 +870,23 @@ ${NAV_CSS}
 .issues-meta { color: var(--text-muted); font-size: 0.8rem; }
 .issue-status-row { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
 .issue-body { margin-top: 1rem; }
-.issue-body-text { white-space: pre-wrap; word-break: break-word; font-family: inherit; margin: 0; }
 .issue-form { display: flex; flex-direction: column; gap: 0.75rem; max-width: 560px; }
 .issue-form label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--text-body); }
 .issue-label { background: #2a2a1a; color: #e0d080; text-decoration: none; text-transform: none; }
 .issue-label:hover { color: #f0e4a0; }
-.issues-search { display: inline-flex; margin-left: auto; }
+.issues-search { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; }
+.issues-search-label { color: var(--text-muted); font-size: var(--text-sm); }
+@media (max-width: 640px) {
+  .issues-search { flex-basis: 100%; margin-left: 0; }
+  /* Sizing only: the field's look comes from the global control rule. */
+  .issues-search > input { flex: 1 1 0; width: 0; min-width: 0; }
+}
 .issue-comments { margin-top: 1.5rem; display: flex; flex-direction: column; gap: 0.75rem; }
 .issue-comments h2 { font-size: 1rem; margin: 0; }
 .issue-comment .issues-meta { margin-bottom: 0.5rem; }
 
 /* Syntax highlighting (server-side lexer) */
-.tok-comment { color: #6a737d; font-style: italic; }
+.tok-comment { color: var(--text-muted); font-style: italic; }
 .tok-string { color: #9ecbff; }
 .tok-number { color: #f8c555; }
 .tok-keyword { color: #f97583; }
@@ -935,13 +997,15 @@ ul.settings-help { padding-left: 1.25rem; }
 .settings-inline-form { display: flex; align-items: center; gap: 0.75rem 1.25rem; flex-wrap: wrap; margin-top: 1rem; }
 .settings-inline-form .checkbox-label { min-height: var(--control-h); }
 .settings-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
-input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--accent-text); flex-shrink: 0; cursor: pointer; }
 
 /* Danger zone (project + account deletion) */
 .danger-zone { border-color: var(--danger-border); }
 .danger-zone h2, .danger-zone h3 { color: var(--error-text); }
 .danger-zone p { color: var(--text-body); }
 .danger-zone form { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.75rem; }
+/* The confirm field's label sits over it, so the delete button lines up with the field. */
+.danger-zone form:has(.danger-confirm) { align-items: flex-end; }
+.danger-confirm { display: flex; flex-direction: column; gap: var(--space-1); color: var(--text-body); font-size: var(--text-sm); }
 .danger-zone input[type="text"] { min-width: 220px; }
 
 /* Sync status (repo page banner + sync page) */
@@ -994,42 +1058,13 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .btn-success { background: var(--success-surface); border-color: var(--success-border); color: var(--success-text); }
 .btn-info { background: var(--info-surface); border-color: var(--accent-border); color: var(--info-text); }
 
-/* Conflict resolution */
-.conflict-header {
-  display: flex; justify-content: space-between; align-items: center;
-  gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem;
-}
-.conflict-info { font-size: 0.85rem; color: var(--text-body); margin-bottom: 1rem; }
-.conflict-info p { margin: 0.2rem 0; }
-.conflicts-list { display: flex; flex-direction: column; gap: 1rem; }
-.conflict-file { border: 1px solid #2a2a2a; border-radius: 6px; padding: 0.75rem; }
-.conflict-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 1rem; }
+/* Diff file header (diff view) */
 .file-header {
   display: flex; justify-content: space-between; align-items: center;
   gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem;
 }
 .file-path { color: #e8e8e8; font-size: 0.85rem; word-break: break-all; }
-.file-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
-.diff-viewer { display: grid; gap: 0.75rem; }
-.diff-section { border: 1px solid var(--divider); border-radius: 4px; overflow: hidden; }
-.diff-header {
-  display: flex; gap: 0.75rem; align-items: baseline; flex-wrap: wrap;
-  padding: 0.4rem 0.6rem; background: #181818; font-size: 0.8rem;
-}
 .diff-label { color: var(--text-body); font-weight: 600; }
-.diff-commit { color: var(--accent-text); }
-.diff-time { color: var(--text-muted); margin-left: auto; }
-.diff-content {
-  margin: 0; padding: 0.6rem 0.75rem; overflow-x: auto; max-height: 240px;
-  font-size: 0.8rem; line-height: 1.5; background: var(--bg-panel); color: #d4d4d4;
-}
-.manual-edit { margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }
-.manual-edit label { font-size: 0.85rem; color: var(--text-body); }
-.manual-editor {
-  background: var(--bg-panel); border: 1px solid var(--border-strong); color: #d4d4d4;
-  padding: 0.6rem; border-radius: 4px; font-family: inherit; font-size: 0.8rem;
-  width: 100%;
-}
 
 /* Costs */
 .cost-list { list-style: none; padding: 0; margin: 0; font-size: 0.9rem; color: var(--text-body); }
@@ -1058,6 +1093,8 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
   padding: 0.5rem; border-radius: 4px; font-family: inherit;
 }
 .comment-form button { align-self: flex-start; }
+/* A visible label over a single field (DESIGN.md › Form controls). */
+.field-label { display: block; color: var(--text-body); font-size: var(--text-sm); }
 
 /* Change page on a phone (SI-24): every row wraps rather than widening the page. */
 .change-meta { overflow-wrap: anywhere; }
@@ -1065,10 +1102,6 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .review-item { flex-direction: column; align-items: stretch; gap: 0; }
 .review-actions .review-comment-form { flex-basis: 100%; min-width: 0; }
 .actor-name { overflow-wrap: anywhere; }
-.markdown-body { overflow-wrap: anywhere; min-width: 0; }
-.markdown-body > :first-child { margin-top: 0; }
-.markdown-body > :last-child { margin-bottom: 0; }
-.markdown-body table { display: block; overflow-x: auto; }
 
 /* Line comment threads (beneath the diff) */
 .line-threads { display: flex; flex-direction: column; gap: 1rem; }
@@ -1131,31 +1164,83 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
   .repo-sidebar { position: static; }
 }
 
-/* README rendered markdown */
-.readme-card h2 { margin-bottom: 1rem; }
+/*
+ * Rendered Markdown: READMEs, Markdown files, issue bodies, comments, change
+ * descriptions and review text all come through renderMarkdown() and wear this
+ * one class (DESIGN.md, "Markdown"). Running text is in the prose face and
+ * stops at 72ch; code and tables may use the full width.
+ */
+.readme-card h2 { margin-bottom: var(--space-4); }
+.markdown-body { overflow-wrap: anywhere; min-width: 0;
+  font-family: var(--font-prose); font-size: var(--text-base); line-height: var(--leading-prose); color: var(--text-body);
+}
+.markdown-body > :first-child { margin-top: 0; }
+.markdown-body > :last-child { margin-bottom: 0; }
+.markdown-body :where(p, li, dd, blockquote, .md-alert, h1, h2, h3, h4, h5, h6) { max-width: var(--prose-max); }
+.markdown-body :where(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--font-prose); color: var(--text-primary); line-height: var(--leading-tight);
+  text-wrap: balance; margin: var(--space-6) 0 var(--space-2); scroll-margin-top: var(--space-4);
+}
+.markdown-body h1 { font-size: var(--text-xl); padding-bottom: var(--space-2); border-bottom: 1px solid var(--divider); }
+.markdown-body h2 { font-size: var(--text-lg); padding-bottom: var(--space-1); border-bottom: 1px solid var(--divider); }
+.markdown-body h3 { font-size: var(--text-md); }
+.markdown-body :where(h4, h5, h6) { font-size: var(--text-base); }
+/* A README renders two levels down (# is an <h3>): the card's "README" is the
+   <h2> it sits under and the project is the page's <h1> (SI-25). Its headings
+   keep the look their Markdown level had. */
+.readme-card .markdown-body h3 { font-size: var(--text-xl); padding-bottom: var(--space-2); border-bottom: 1px solid var(--divider); }
+.readme-card .markdown-body h4 { font-size: var(--text-lg); padding-bottom: var(--space-1); border-bottom: 1px solid var(--divider); }
+.readme-card .markdown-body h5 { font-size: var(--text-md); }
+.markdown-body p { margin: var(--space-3) 0; text-wrap: pretty; }
+.markdown-body a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 0.15em; }
+.markdown-body a:hover { color: var(--accent-text-hover); }
+/* A badge row ([![CI](…)](…)) is a row of pictures, not underlined text. */
+.markdown-body a:has(> img) { text-decoration: none; }
+.markdown-body code {
+  font-family: var(--font-mono); font-size: 0.875em; /* relative to the line it sits in */
+  background: var(--bg-raised); padding: var(--space-0-5) var(--space-1); border-radius: var(--radius-sm); color: var(--text-primary);
+}
+.markdown-body pre {
+  background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4); overflow-x: auto; margin: var(--space-3) 0;
+  font-family: var(--font-mono); font-size: var(--text-sm); line-height: var(--leading-normal);
+  white-space: pre; overflow-wrap: normal;
+}
+.markdown-body pre code { background: none; padding: 0; font-size: inherit; color: var(--text-body); border-radius: 0; }
+.markdown-body blockquote {
+  border-left: 3px solid var(--border-strong); margin: var(--space-3) 0;
+  padding: 0 0 0 var(--space-4); color: var(--text-muted);
+}
+.markdown-body :where(ul, ol) { padding-left: var(--space-6); margin: var(--space-3) 0; }
+.markdown-body li { margin: var(--space-1) 0; }
+.markdown-body li > :where(ul, ol) { margin: var(--space-1) 0; }
+.markdown-body li:has(> input[type="checkbox"]) { list-style: none; margin-left: calc(-1 * var(--space-6)); padding-left: var(--space-1); }
+.markdown-body li > input[type="checkbox"] {
+  width: 1rem; height: 1rem; margin: 0 var(--space-2) 0 0; vertical-align: -0.15em; cursor: default;
+}
+.markdown-body table { display: block; overflow-x: auto; border-collapse: collapse; font-size: var(--text-sm); margin: var(--space-3) 0; }
+.markdown-body th { background: var(--bg-raised); color: var(--text-primary); font-weight: var(--weight-medium); text-align: left; padding: var(--space-2) var(--space-3); border: 1px solid var(--border-strong); }
+.markdown-body td { padding: var(--space-2) var(--space-3); border: 1px solid var(--border-strong); color: var(--text-body); }
+.markdown-body img { max-width: 100%; border-radius: var(--radius-sm); vertical-align: middle; }
+.markdown-body hr { border: none; border-top: 1px solid var(--divider); margin: var(--space-6) 0; }
+.markdown-body details { margin: var(--space-3) 0; }
+.markdown-body summary { cursor: pointer; color: var(--text-muted); }
 
-.readme-content { font-family: var(--font-prose); font-size: 0.9rem; line-height: 1.7; color: var(--text-body); }
-.readme-content h1 { font-size: 1.3rem; color: var(--text-primary); margin: 1.25rem 0 0.5rem; border-bottom: 1px solid var(--divider); padding-bottom: 0.3rem; }
-.readme-content h2 { font-size: 1.1rem; color: #e0e0e0; margin: 1.1rem 0 0.4rem; border-bottom: 1px solid var(--bg-raised); padding-bottom: 0.25rem; }
-.readme-content h3 { font-size: 0.95rem; color: #d0d0d0; margin: 0.9rem 0 0.3rem; }
-.readme-content h4, .readme-content h5, .readme-content h6 { color: #bbb; margin: 0.75rem 0 0.25rem; }
-.readme-content p { margin: 0.5rem 0; }
-.readme-content a { color: var(--accent-text); }
-.readme-content a:hover { text-decoration: underline; }
-.readme-content code { font-family: 'JetBrains Mono', monospace; font-size: 0.8em; background: var(--bg-raised); padding: 0.1em 0.35em; border-radius: 3px; color: #e0e0e0; }
-.readme-content pre { background: var(--bg-panel); border: 1px solid var(--divider); border-radius: 6px; padding: 1rem; overflow-x: auto; margin: 0.75rem 0; }
-.readme-content pre code { background: none; padding: 0; font-size: 0.8rem; color: #d4d4d4; }
-.readme-content blockquote { border-left: 3px solid var(--border-strong); margin: 0.75rem 0; padding: 0.25rem 0 0.25rem 1rem; color: var(--text-muted); }
-.readme-content ul, .readme-content ol { padding-left: 1.5rem; margin: 0.5rem 0; }
-.readme-content li { margin: 0.2rem 0; }
-.readme-content table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin: 0.75rem 0; }
-.readme-content th { background: var(--bg-raised); color: var(--text-body); font-weight: 600; text-align: left; padding: 0.4rem 0.6rem; border: 1px solid #2a2a2a; }
-.readme-content td { padding: 0.35rem 0.6rem; border: 1px solid var(--border); color: #bbb; }
-.readme-content tr:nth-child(even) td { background: var(--bg-panel); }
-.readme-content img { max-width: 100%; border-radius: 4px; }
-.readme-content hr { border: none; border-top: 1px solid var(--divider); margin: 1rem 0; }
-.readme-content details { margin: 0.5rem 0; }
-.readme-content summary { cursor: pointer; color: var(--text-muted); }
+/* GitHub alerts (> [!NOTE]): a callout in the status color its meaning maps to. */
+.md-alert {
+  --md-alert-color: var(--accent-text);
+  margin: var(--space-4) 0; padding: var(--space-2) var(--space-4);
+  border-left: 3px solid var(--md-alert-color); color: var(--text-body);
+}
+.md-alert > :last-child { margin-bottom: 0; }
+.md-alert p { margin: var(--space-2) 0; }
+.md-alert .md-alert-title {
+  margin: 0 0 var(--space-1); color: var(--md-alert-color);
+  font-family: var(--font-mono); font-size: var(--text-sm); font-weight: var(--weight-bold);
+}
+.md-alert-tip { --md-alert-color: var(--success-text); }
+.md-alert-warning { --md-alert-color: var(--warning-text); }
+.md-alert-caution { --md-alert-color: var(--danger-text); }
 
 /* user-select: all lets one click grab the whole command — no copy button, no JS. */
 .cli-hint {
@@ -1172,7 +1257,7 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
   display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 0.25rem 1rem; padding-left: 1.4rem;
 }
-.webhook-events .checkbox-label { font-size: 0.82rem; }
+.webhook-events .checkbox-label { font-size: var(--text-sm); }
 
 .token-reveal-row { display: flex; gap: 0.5rem; align-items: stretch; flex-wrap: wrap; }
 .token-reveal-row .settings-token { flex: 1; min-width: 240px; }
@@ -1222,46 +1307,116 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
   display: flex; align-items: baseline; gap: 0.4rem;
   font-size: 1.25rem; overflow-wrap: anywhere;
 }
+/* The crumb is the page's <h1> on section pages (SI-25) and a <p> on pages
+   with a title of their own; both read as the crumb, not as a heading. */
+.project-crumb-title {
+  display: flex; align-items: baseline; gap: var(--space-2); flex-wrap: wrap;
+  font-size: var(--text-lg); font-weight: 400; line-height: var(--leading-tight);
+}
 .project-crumb-namespace { color: var(--text-muted); }
 .project-crumb-sep { color: var(--text-faint); }
 .project-crumb-name { font-weight: 700; color: var(--text-primary); }
 .project-crumb-name:hover { color: var(--accent-text); text-decoration: none; }
+/*
+ * Project tabs (DESIGN.md, "Tabs"). Every tab is inline above 640px; on a
+ * phone the first four stay and the rest move into a "More" <details> menu,
+ * with the active tab always among the four. No invisible scroller.
+ */
 .project-tabs {
-  display: flex; gap: 0.25rem; border-bottom: 1px solid var(--border);
-  overflow-x: auto; scrollbar-width: none;
+  display: flex; align-items: stretch; gap: 0; border-bottom: 1px solid var(--border);
 }
-.project-tabs::-webkit-scrollbar { display: none; }
 .project-tab {
-  padding: 0.45rem 0.85rem; color: var(--text-muted); font-size: 0.9rem;
+  display: inline-flex; align-items: center; min-height: var(--control-h);
+  padding: 0 var(--space-3); color: var(--text-muted); font-size: var(--text-base);
   border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap;
+  transition: color var(--duration-fast), border-color var(--duration-fast);
 }
 .project-tab:hover { color: var(--text-body); text-decoration: none; }
 .project-tab-active { color: var(--text-primary); border-bottom-color: var(--accent-text); }
+/* "More" is a tab that opens the shared menu (see "Menus" below); the extra
+   class outranks .menu's own display. */
+.project-tabs .project-tabs-more { display: none; }
+.project-tabs-more-summary { cursor: pointer; list-style: none; user-select: none; gap: var(--space-2); }
+.project-tabs-more-summary::-webkit-details-marker { display: none; }
+.project-tabs-more[open] > .project-tabs-more-summary { color: var(--text-primary); }
+.project-tabs-more[open] > .project-tabs-more-summary .menu-chevron { transform: translateY(2px) rotate(-135deg); }
+/* Inset, so the tab row's edge does not cut the ring. */
+.project-tabs-more-summary:focus-visible { outline-offset: -2px; }
 
-.error-page { max-width: 480px; margin: 4rem auto; text-align: center; }
-.error-page-code {
-  font-size: 3.5rem; font-weight: 700; color: var(--text-faint);
-  letter-spacing: 0.1em; line-height: 1;
+/* The fourth tab moves into "More" only on the narrowest phones. */
+.project-tabs-more .menu-item-narrow { display: none; }
+
+@media (max-width: 640px) {
+  .project-tab { min-height: var(--control-h-touch); padding: 0 var(--space-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .project-tab-overflow { display: none; }
+  .project-tabs .project-tabs-more { display: flex; flex: none; margin-left: auto; }
 }
-.error-page-title { font-size: 1.4rem; font-weight: 700; margin: 0.75rem 0 0.5rem; }
-.error-page-hint { color: var(--text-muted); font-size: 0.9rem; margin-bottom: 1.5rem; overflow-wrap: anywhere; }
-.error-page-actions { display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; }
+@media (max-width: 389px) {
+  .project-tab-overflow-narrow { display: none; }
+  .project-tabs-more .menu-item-narrow { display: list-item; }
+}
+
+/*
+ * The branch picker (DESIGN.md, "Pickers") is the shared menu: its summary
+ * names the branch on screen and keeps a long name to one line.
+ */
+.ref-picker .menu-summary { max-width: 16rem; }
+.ref-picker-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ref-picker .menu-panel { left: auto; right: 0; min-width: 16rem; max-height: none; max-width: min(28rem, calc(100vw - 2 * var(--space-4))); }
+.ref-picker .menu-item { overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 640px) {
+  .ref-picker .menu-panel { left: 0; right: auto; }
+}
+
+/* A Markdown file opens rendered; its source is one disclosure below. */
+.file-viewer-markdown { padding: var(--space-5); }
+.file-viewer-source { padding: 0; }
+.file-viewer-source > summary {
+  display: flex; align-items: center; min-height: var(--control-h); padding: 0 var(--space-5);
+  color: var(--text-muted); font-size: var(--text-sm); cursor: pointer;
+}
+.file-viewer-source > summary:hover { color: var(--text-body); }
+.file-viewer-source[open] > summary { border-bottom: 1px solid var(--border); }
+.file-viewer-source pre { margin: 0; padding: var(--space-4) var(--space-5); overflow-x: auto; font-size: var(--text-sm); }
+@media (max-width: 640px) {
+  .file-viewer-markdown { padding: var(--space-4); }
+  .file-viewer-source > summary { min-height: var(--control-h-touch); padding: 0 var(--space-4); }
+}
+
+.error-page { max-width: 30rem; margin: var(--space-16) auto; text-align: center; }
+/* The code is ornament (aria-hidden; the h1 says it in words), so --text-faint is allowed. */
+.error-page-code {
+  font-size: var(--text-display); font-weight: var(--weight-bold); color: var(--text-faint);
+  line-height: 1; font-variant-numeric: tabular-nums;
+}
+.error-page-title {
+  font-size: var(--text-xl); font-weight: var(--weight-bold); line-height: var(--leading-tight);
+  margin: var(--space-3) 0 var(--space-2);
+}
+.error-page-hint { color: var(--text-muted); margin-bottom: var(--space-6); overflow-wrap: anywhere; }
+.error-page-actions { display: flex; gap: var(--space-3); justify-content: center; flex-wrap: wrap; }
 
 /* Commit table */
 .commit-table { table-layout: fixed; width: 100%; }
 .commit-sha { width: 72px; font-size: 0.8rem; color: var(--text-muted); }
 .commit-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 0; }
 .commit-author { width: 160px; font-size: 0.82rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.commit-date { width: 96px; font-size: 0.82rem; color: var(--text-muted); text-align: right; }
+.commit-date { width: 7rem; font-size: 0.82rem; color: var(--text-muted); text-align: right; }
+/* At <=640px the commit table stacks (.table-stack): message first, then SHA, author and date. */
 
 /* Site footer — carries the AGPL §13 source offer, so it is a legal notice
    rather than an ornament: --text-muted (7.3:1), never --text-faint. The
    separators are the only decorative part. */
+/* The footer box is .main's content box (its width less the gutter on each
+   side), not its padded box: the rule then spans the content and the text
+   starts on the content's left edge at every width. */
 .site-footer {
-  max-width: 1100px; margin: 0 auto; padding: 1.5rem 1.5rem 2.5rem;
+  width: min(calc(100% - 2 * var(--space-6)), calc(var(--content-max) - 2 * var(--space-6)));
+  margin: 0 auto; padding: var(--space-6) 0 var(--space-8);
   border-top: 1px solid var(--border);
-  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
-  font-size: 0.82rem; color: var(--text-muted);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  font-size: var(--text-sm); color: var(--text-muted);
 }
 .site-footer a { color: var(--text-muted); }
 .site-footer a:hover { color: var(--accent-text); }
@@ -1337,6 +1492,19 @@ input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--ac
 .menu-item[aria-current="true"] { color: var(--text-primary); font-weight: var(--weight-medium); }
 .menu-item[aria-current="true"]::before { content: "✓"; color: var(--accent-text); margin-right: var(--space-2); }
 .menu-item:not([aria-current="true"]) { padding-left: calc(var(--space-3) + 1.5ch); }
+/* A panel at the right edge of its row opens leftward, so it stays on screen. */
+.menu-panel-end { left: auto; right: 0; }
+.menu-heading { padding: var(--space-2) var(--space-3) var(--space-1); color: var(--text-muted); font-size: var(--text-sm); }
+.menu-list { list-style: none; }
+/* A link past the list ("View all branches"), set apart by a rule. */
+.menu-footer {
+  display: block; margin-top: var(--space-1); padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--divider); font-size: var(--text-sm);
+}
+@media (max-width: 640px) {
+  .menu-summary { min-height: var(--control-h-touch); }
+  .menu-item, .menu-footer { display: flex; align-items: center; min-height: var(--control-h-touch); padding-top: 0; padding-bottom: 0; }
+}
 
 /* ============================================================================
    Form actions (SI-28): a form's submit and its Cancel sit together at the
@@ -1453,7 +1621,9 @@ time { white-space: nowrap; }
   .changes-filters { flex-direction: column; align-items: stretch; }
   .changes-author .menu-summary { width: 100%; justify-content: space-between; min-height: var(--control-h-touch); }
   .changes-search { width: 100%; }
-  .changes-search input { flex: 1; width: auto; min-width: 0; }
+  /* A zero basis: a field's intrinsic width (about 20 characters) would
+     otherwise set the form's minimum and push the page sideways at 320px. */
+  .changes-search input { flex: 1 1 0; width: 0; min-width: 0; }
   .changes-search .btn { min-height: var(--control-h-touch); }
   .changes-filtered { margin-top: 0; }
   .change-row { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); padding: var(--space-3); }
@@ -1516,11 +1686,35 @@ time { white-space: nowrap; }
   margin-top: var(--space-1); padding-left: calc(1.15rem + var(--space-2));
   color: var(--text-muted); font-size: var(--text-sm);
 }
-/* A flex column would shrink the footer to its text; it spans like the app's. */
-.auth-shell .site-footer { width: 100%; }
+/* The sign-in page: a notice for an editor that is connecting, field help,
+   the remember-me box, the "or" rule between the email form and the
+   providers, and the link to sign up. */
+.auth-shell-notice {
+  margin-top: var(--space-4); padding: var(--space-3) var(--space-4);
+  background: var(--accent-surface); border: 1px solid var(--accent-border); border-radius: var(--radius-sm);
+  color: var(--text-body);
+}
+.auth-shell-alert a { color: var(--danger-text-soft); text-decoration: underline; }
+.auth-shell-help { color: var(--text-muted); font-size: var(--text-sm); }
+.auth-shell-check { display: flex; align-items: center; gap: var(--space-2); }
+.auth-shell-check label { color: var(--text-body); font-size: var(--text-sm); cursor: pointer; }
+.auth-shell-divider {
+  display: flex; align-items: center; gap: var(--space-4);
+  margin: var(--space-6) 0; color: var(--text-muted); font-size: var(--text-sm);
+}
+.auth-shell-divider::before,
+.auth-shell-divider::after { content: ""; flex: 1; border-top: 1px solid var(--border-strong); }
+.auth-shell-providers { display: flex; flex-direction: column; gap: var(--space-2); }
+.auth-shell-icon { width: var(--space-4); height: var(--space-4); flex-shrink: 0; }
+.auth-shell-alt {
+  margin-top: var(--space-6); padding-top: var(--space-6); border-top: 1px solid var(--border);
+  color: var(--text-body); text-align: center;
+}
 @media (max-width: 640px) {
   .auth-shell-main { align-items: flex-start; padding: var(--space-6) var(--space-4); }
   .auth-shell-card { padding: var(--space-5); }
+  /* Re-assert the 44px phone target: .auth-shell-submit comes after the .btn rule. */
+  .auth-shell-submit { min-height: var(--control-h-touch); }
 }
 
 /* A one-line outcome above a page's content: not a card, which holds more. */

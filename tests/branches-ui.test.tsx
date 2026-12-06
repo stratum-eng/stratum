@@ -12,7 +12,7 @@ import type { Env, ProjectEntry } from "../src/types";
 import { FileTree } from "../src/ui/components/file-tree";
 import { getFileContent } from "../src/ui/file-content";
 import { buildFileTree } from "../src/ui/file-tree";
-import { BranchSwitcher, BranchesPage } from "../src/ui/pages/branches";
+import { BRANCH_MENU_LIMIT, BranchSwitcher, BranchesPage } from "../src/ui/pages/branches";
 import { AppError } from "../src/utils/errors";
 import { err } from "../src/utils/result";
 
@@ -161,7 +161,7 @@ describe("BranchesPage", () => {
     expect(html).toContain("release/2.x");
     expect(html).toContain(DEFAULT_TIP.slice(0, 7));
     expect(html).toContain(FEATURE_TIP.slice(0, 7));
-    expect(html).toContain("default");
+    expect(html).toContain(">Default<");
     // The default branch keeps its bare URL; every other branch carries the ref.
     expect(html).toContain('href="/@owner/repo"');
     expect(html).toContain('href="/@owner/repo?ref=release%2F2.x"');
@@ -198,24 +198,30 @@ describe("BranchesPage", () => {
 });
 
 describe("BranchSwitcher", () => {
-  it("is a GET form over a select, with the current ref selected and no script", () => {
+  it("is a <details> menu of links to ?ref=, with the current branch checked and no script", () => {
     const html = renderToString(
       <BranchSwitcher
         action="/@owner/repo"
         branchNames={["main", "release/2.x"]}
         currentRef="release/2.x"
+        defaultBranch="main"
       />,
     );
 
-    expect(html).toContain('method="get"');
-    expect(html).toContain('action="/@owner/repo"');
-    expect(html).toContain('name="ref"');
-    expect(html).toContain('<option value="release/2.x" selected');
-    expect(html).not.toContain('<option value="main" selected');
-    // No client-side JavaScript in this UI (AGENTS.md) — the browser's own GET
-    // form serialisation is the whole mechanism.
+    // The shared menu component (DESIGN.md, "Pickers"), as on the Changes list.
+    expect(html).toContain('<details class="menu ref-picker">');
+    expect(html).toContain('<span class="ref-picker-current">release/2.x</span>');
+    expect(html).toContain(
+      '<a class="menu-item" href="/@owner/repo?ref=release%2F2.x" aria-current="true">release/2.x</a>',
+    );
+    // The default branch keeps its bare URL.
+    expect(html).toContain('<a class="menu-item" href="/@owner/repo">main</a>');
+    // A choice that navigates is a list of links, not a select plus a
+    // "Switch" button (DESIGN.md, "Pickers"), and needs no client script.
+    expect(html).not.toContain("<select");
+    expect(html).not.toContain("<form");
+    expect(html).not.toContain("Switch</button>");
     expect(html).not.toContain("<script");
-    expect(html).not.toContain("onchange");
   });
 
   it("renders nothing at all when no branches are known", () => {
@@ -223,15 +229,48 @@ describe("BranchSwitcher", () => {
       <BranchSwitcher action="/@owner/repo" branchNames={[]} currentRef="main" />,
     );
 
-    expect(html).not.toContain("<select");
+    expect(html).not.toContain("ref-picker");
   });
 
-  it("keeps the branch on screen selectable when a truncated listing omitted it", () => {
+  it("keeps the branch on screen in the menu when a truncated listing omitted it", () => {
     const html = renderToString(
       <BranchSwitcher action="/@owner/repo" branchNames={["main"]} currentRef="zz-experiment" />,
     );
 
-    expect(html).toContain('<option value="zz-experiment" selected');
+    expect(html).toContain('href="/@owner/repo?ref=zz-experiment" aria-current="true"');
+  });
+
+  it("lists ten branches and links the rest to the branches page", () => {
+    const names = Array.from({ length: 15 }, (_, i) => `b${String(i).padStart(2, "0")}`);
+    const html = renderToString(
+      <BranchSwitcher
+        action="/@owner/repo"
+        branchNames={names}
+        currentRef="b14"
+        allBranchesHref="/@owner/repo/branches"
+      />,
+    );
+
+    expect(html.match(/class="menu-item"/g)).toHaveLength(BRANCH_MENU_LIMIT);
+    // The branch on screen stays listed even when it falls past the cap.
+    expect(html).toContain('href="/@owner/repo?ref=b14" aria-current="true"');
+    expect(html).not.toContain(">b09<");
+    expect(html).toContain(
+      '<a class="menu-footer" href="/@owner/repo/branches">View all branches</a>',
+    );
+  });
+
+  it("offers no 'View all' link when every branch fits", () => {
+    const html = renderToString(
+      <BranchSwitcher
+        action="/@owner/repo"
+        branchNames={["main", "dev"]}
+        currentRef="main"
+        allBranchesHref="/@owner/repo/branches"
+      />,
+    );
+
+    expect(html).not.toContain("View all branches");
   });
 });
 
@@ -274,7 +313,7 @@ describe("UI GET /:namespace/:slug/branches", () => {
     expect(html).toContain("Branches");
     expect(html).toContain("release/2.x");
     expect(html).toContain(DEFAULT_TIP.slice(0, 7));
-    expect(html).toContain("default");
+    expect(html).toContain(">Default<");
   });
 
   it("lists against the project's own default branch, not a hardcoded 'main'", async () => {
@@ -408,8 +447,8 @@ describe("UI GET /:namespace/:slug — ?ref=", () => {
     const res = await app.fetch(req("/@owner/repo?ref=release/2.x"), env);
 
     const html = await res.text();
-    expect(html).toContain('name="ref"');
-    expect(html).toContain('<option value="release/2.x" selected');
+    expect(html).toContain('<span class="ref-picker-current">release/2.x</span>');
+    expect(html).toContain('href="/@owner/repo?ref=release%2F2.x" aria-current="true"');
   });
 
   it("404s an unknown ref, naming it, rather than falling back to the default", async () => {
@@ -468,7 +507,10 @@ describe("UI GET /:namespace/:slug/blob/* — ?ref=", () => {
     const html = await res.text();
     // The query string never leaks into the wildcard file path.
     expect(html).toContain('href="/@owner/repo?ref=release%2F2.x"');
-    expect(html).toContain('<option value="release/2.x" selected');
+    // Each branch in the menu reopens this same file on that branch.
+    expect(html).toContain(
+      'href="/@owner/repo/blob/src/index.ts?ref=release%2F2.x" aria-current="true"',
+    );
   });
 
   it("reads the default branch when no ref is given", async () => {

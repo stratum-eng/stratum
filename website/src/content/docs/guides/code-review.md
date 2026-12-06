@@ -206,6 +206,17 @@ when the PR is opened, and each later one after that. That makes
 `stratum/evaluation` usable as a required check in GitHub's branch protection.
 Each of the change's [checks](/guides/checks/#seeing-check-runs) is posted beside it
 as `stratum/check/<name>`, since checks finish after the verdict.
+To answer review on the pull request, push the fix to the change's workspace and
+evaluate the change again, then promote it again once it is accepted: the new
+revision goes to the same pull request, so it reaches GitHub only after passing
+the gates. Fetch the pull request's branch first and base the fix on it:
+promoting again force-pushes the workspace's tip over that branch, so a commit
+that is on the branch but not in the workspace (an edit made on GitHub, say) is
+removed from the pull request. A verdict on commits the pull request does not have yet updates the
+comment but sets no commit status, since the pull request's head is still the
+earlier revision. Promotion only ever pushes an evaluated revision, so when the
+workspace has commits newer than the one evaluated, the change page offers
+**Run evaluations again** in place of **Push to the pull request**.
 Posting it is best-effort and is not retried: if GitHub refused it when the PR
 was opened, the PR has no status until the change is evaluated again, and a
 required check would hold the merge. Promote the change again to re-post it. See

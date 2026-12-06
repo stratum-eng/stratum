@@ -5,6 +5,7 @@ import { ProjectHeader } from "../components/project-header";
 import type { FileContentResult } from "../file-content";
 import { highlightCode } from "../highlight";
 import { Layout } from "../layout";
+import { renderMarkdown } from "../markdown";
 import { BranchSwitcher } from "./branches";
 
 const extensionToLanguage: Record<string, string> = {
@@ -107,6 +108,10 @@ interface FileViewerPageProps {
   branchNames?: string[];
 }
 
+function isMarkdownFile(path: string): boolean {
+  return /\.(md|markdown|mdown|mkd)$/i.test(path);
+}
+
 /**
  * Renders one file's contents.
  *
@@ -128,12 +133,14 @@ export const FileViewerPage: FC<FileViewerPageProps> = ({
   const language = languageFromPath(path);
   const fileName = path.split("/").pop() ?? path;
   const currentRef = refName ?? defaultBranch;
-  // Switching branches re-requests THIS file on the chosen branch, so the form
-  // posts back to the blob URL rather than to the repo root.
+  // A Markdown file opens as formatted text, with its source one click away.
+  const rendered = isMarkdownFile(path);
+  // Switching branches re-requests THIS file on the chosen branch, so each
+  // branch in the menu links back to the blob URL rather than to the repo root.
   const blobPath = path.split("/").map(encodeURIComponent).join("/");
 
   return (
-    <Layout title={`${fileName} — ${project.name}`} user={user}>
+    <Layout title={`${fileName} · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="code" canWrite={canWrite ?? false} />
       <div class="page-header">
         <Breadcrumb namespace={namespace} slug={slug} filePath={path} refName={refName} />
@@ -142,12 +149,33 @@ export const FileViewerPage: FC<FileViewerPageProps> = ({
             action={`/${namespace}/${slug}/blob/${blobPath}`}
             branchNames={branchNames}
             currentRef={currentRef}
+            defaultBranch={defaultBranch}
+            allBranchesHref={`/${namespace}/${slug}/branches`}
           />
         )}
       </div>
 
       <div class="card file-viewer-content">
+        {content.kind === "content" && rendered && (
+          // A Markdown file reads as formatted text, as a README does; its
+          // relative links resolve from the file's own directory (SI-13).
+          // renderMarkdown() runs marked then sanitize-html — safe to inject
+          <div
+            class="markdown-body file-viewer-markdown"
+            dangerouslySetInnerHTML={{
+              __html: renderMarkdown(content.value, {
+                links: {
+                  repo: `/${namespace}/${slug}`,
+                  ref: refName,
+                  dir: path.split("/").slice(0, -1).join("/"),
+                },
+                anchors: true,
+              }),
+            }}
+          />
+        )}
         {content.kind === "content" &&
+          !rendered &&
           (() => {
             // highlightCode escapes its input; the returned markup is trusted.
             const highlighted = highlightCode(content.value, language);
@@ -169,6 +197,15 @@ export const FileViewerPage: FC<FileViewerPageProps> = ({
           <p class="file-viewer-message">File too large to display (&gt; 512 KB).</p>
         )}
       </div>
+
+      {content.kind === "content" && rendered && (
+        <details class="card file-viewer-source">
+          <summary>Markdown source</summary>
+          <pre>
+            <code class="language-markdown">{content.value}</code>
+          </pre>
+        </details>
+      )}
     </Layout>
   );
 };

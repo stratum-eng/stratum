@@ -9,6 +9,7 @@
  */
 import { Hono } from "hono";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { reportRetry } from "../src/github/report-standing";
 import { authMiddleware } from "../src/middleware/auth";
 import { changesRouter } from "../src/routes/changes";
 import type { Change, Env } from "../src/types";
@@ -116,8 +117,8 @@ vi.mock("../src/github/client", () => ({
 import { loadPolicy } from "../src/evaluation";
 import { GitHubClient } from "../src/github/client";
 import { getAgentByToken } from "../src/storage/agents";
-import { getChange, updateChangeStatus } from "../src/storage/changes";
-import { recordEvalRuns } from "../src/storage/eval-runs";
+import { getChange, recordReevaluation, updateChangeStatus } from "../src/storage/changes";
+import { listEvalRuns, recordEvalRuns } from "../src/storage/eval-runs";
 import { getDiffBetweenRepos } from "../src/storage/git-ops";
 import { getProject, getWorkspace } from "../src/storage/state";
 import { getUserByToken } from "../src/storage/users";
@@ -191,6 +192,7 @@ describe("POST /api/changes/:id/evaluate — GitHub verdict reporting", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    reportRetry.readDelaysMs = [0, 0, 0];
     app = makeApp();
     db = makeDb();
     env = {
@@ -336,6 +338,236 @@ describe("POST /api/changes/:id/evaluate — GitHub verdict reporting", () => {
       expect.objectContaining({ owner: "acme", repo: "api", issue_number: 42 }),
     );
     expect(client.setStatus).toHaveBeenCalled();
+  });
+
+  it("does not report its verdict once a later evaluation has committed (same revision too)", async () => {
+    // Read at entry as linked. By the time this run reports, another run has
+    // recorded its own verdict: the row is that run's, even on this revision.
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: prLinkedChange })
+      .mockResolvedValue({
+        success: true,
+        data: { ...prLinkedChange, evaluatedSha: "ws-oid", evalRunId: "erun_later" },
+      });
+
+    const res = await evaluate();
+    expect(res.status).toBe(200);
+    expect(client.postComment).not.toHaveBeenCalled();
+    expect(client.updateComment).not.toHaveBeenCalled();
+    expect(client.setStatus).not.toHaveBeenCalled();
+  });
+
+  it("reports when the committed row is this evaluation's", async () => {
+    let recordedRunId: string | undefined;
+    vi.mocked(recordReevaluation).mockImplementation(async (_db, _logger, args) => {
+      recordedRunId = args.run?.id;
+      return { success: true, data: { applied: true, runs: [], dismissedReviewerIds: [] } };
+    });
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: prLinkedChange })
+      .mockImplementation(async () => ({
+        success: true,
+        data: {
+          ...prLinkedChange,
+          evaluatedSha: "ws-oid",
+          ...(recordedRunId !== undefined ? { evalRunId: recordedRunId } : {}),
+        },
+      }));
+
+    const res = await evaluate();
+    expect(res.status).toBe(200);
+    expect(recordedRunId).toMatch(/\S/);
+    expect(client.postComment).toHaveBeenCalled();
+  });
+
+  it("re-posts the newer verdict when a later run records while this one reports", async () => {
+    // Interleaving: this run reads its own row and starts posting; meanwhile a
+    // later run records its verdict and reads the row as still this run's.
+    // The last post must be the later verdict, not this one.
+    let recordedRunId: string | undefined;
+    vi.mocked(recordReevaluation).mockImplementation(async (_db, _logger, args) => {
+      recordedRunId = args.run?.id;
+      return { success: true, data: { applied: true, runs: [], dismissedReviewerIds: [] } };
+    });
+    vi.mocked(listEvalRuns).mockResolvedValueOnce({
+      success: true,
+      data: [
+        {
+          id: "run_1",
+          changeId: "chg_abc123",
+          evaluatorType: "diff",
+          score: 0.1,
+          passed: false,
+          reason: "later verdict",
+          ranAt: "2026-12-05T10:00:05.000Z",
+          roundId: "2026-12-05T10:00:05.000Z#erun_zlater",
+        },
+        {
+          // Another run's round that sorts later (clock skew between
+          // isolates): its results must not be paired with the standing one.
+          id: "run_2",
+          changeId: "chg_abc123",
+          evaluatorType: "diff",
+          score: 1,
+          passed: true,
+          reason: "another run's results",
+          ranAt: "2026-12-05T10:00:09.000Z",
+          roundId: "2026-12-05T10:00:09.000Z#erun_other",
+        },
+      ],
+    } as unknown as Awaited<ReturnType<typeof listEvalRuns>>);
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: prLinkedChange })
+      .mockImplementation(async () => ({
+        success: true,
+        data:
+          client.postComment.mock.calls.length === 0
+            ? {
+                ...prLinkedChange,
+                evaluatedSha: "ws-oid",
+                ...(recordedRunId !== undefined ? { evalRunId: recordedRunId } : {}),
+              }
+            : {
+                ...prLinkedChange,
+                evaluatedSha: "ws-oid",
+                evalRunId: "erun_zlater",
+                evalScore: 0.1,
+                evalPassed: false,
+              },
+      }));
+
+    const res = await evaluate();
+    expect(res.status).toBe(200);
+    // Two posts, this run's and then the later verdict, which is the last word.
+    expect(client.postComment).toHaveBeenCalledTimes(2);
+    expect(client.postComment.mock.calls[0]?.[0]?.body).not.toContain("later verdict");
+    expect(client.postComment.mock.calls[1]?.[0]?.body).toContain("later verdict");
+    expect(client.postComment.mock.calls[1]?.[0]?.body).not.toContain("another run's results");
+  });
+
+  /** A stored round of run `runId`, with `reason` as its only result. */
+  function storedRound(runId: string, reason: string) {
+    return {
+      id: `evl_${runId}`,
+      changeId: "chg_abc123",
+      evaluatorType: "diff",
+      score: 0.2,
+      passed: false,
+      reason,
+      ranAt: "2026-12-05T10:00:05.000Z",
+      roundId: `2026-12-05T10:00:05.000Z#${runId}`,
+    };
+  }
+
+  /** The row once run `runId`'s verdict stands. */
+  function rowOf(runId: string): Change {
+    return {
+      ...prLinkedChange,
+      evaluatedSha: "ws-oid",
+      evalRunId: runId,
+      evalScore: 0.2,
+      evalPassed: false,
+    };
+  }
+
+  it("corrects a stale post even when the first read back fails", async () => {
+    let recordedRunId: string | undefined;
+    vi.mocked(recordReevaluation).mockImplementation(async (_db, _logger, args) => {
+      recordedRunId = args.run?.id;
+      return { success: true, data: { applied: true, runs: [], dismissedReviewerIds: [] } };
+    });
+    vi.mocked(listEvalRuns).mockResolvedValue({
+      success: true,
+      data: [storedRound("erun_later", "later verdict")],
+    } as unknown as Awaited<ReturnType<typeof listEvalRuns>>);
+    // Entry; this run's own row before it posts; then, after its post, one
+    // failed read, and the later run's row.
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: prLinkedChange })
+      .mockImplementationOnce(async () => ({
+        success: true,
+        data: { ...prLinkedChange, evaluatedSha: "ws-oid", evalRunId: recordedRunId ?? "" },
+      }))
+      .mockResolvedValueOnce({ success: false, error: new NotFoundError("Change", "x") })
+      .mockResolvedValue({ success: true, data: rowOf("erun_later") });
+
+    const res = await evaluate();
+    expect(res.status).toBe(200);
+    expect(client.postComment).toHaveBeenCalledTimes(2);
+    expect(client.postComment.mock.calls[1]?.[0]?.body).toContain("later verdict");
+  });
+
+  it("keeps following however many verdicts land, and reads back after the last post", async () => {
+    let recordedRunId: string | undefined;
+    vi.mocked(recordReevaluation).mockImplementation(async (_db, _logger, args) => {
+      recordedRunId = args.run?.id;
+      return { success: true, data: { applied: true, runs: [], dismissedReviewerIds: [] } };
+    });
+    // Each post is overtaken by one more run's verdict, a dozen times over.
+    const later = Array.from({ length: 12 }, (_, i) => `erun_l${String(i + 1).padStart(2, "0")}`);
+    vi.mocked(listEvalRuns).mockResolvedValue({
+      success: true,
+      data: later.map((runId) => storedRound(runId, `verdict of ${runId}`)),
+    } as unknown as Awaited<ReturnType<typeof listEvalRuns>>);
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: prLinkedChange })
+      .mockImplementation(async () => {
+        const posts = client.postComment.mock.calls.length;
+        if (posts === 0) {
+          return {
+            success: true,
+            data: { ...prLinkedChange, evaluatedSha: "ws-oid", evalRunId: recordedRunId ?? "" },
+          };
+        }
+        const runId = later[Math.min(posts, later.length) - 1] ?? "";
+        return { success: true, data: rowOf(runId) };
+      });
+
+    const res = await evaluate();
+    expect(res.status).toBe(200);
+    expect(client.postComment).toHaveBeenCalledTimes(1 + later.length);
+    expect(client.postComment.mock.calls.at(-1)?.[0]?.body).toContain("verdict of erun_l12");
+    // The last post was read back: one read per post, plus the entry read and
+    // the final read that found nothing newer.
+    expect(vi.mocked(getChange).mock.calls.length).toBe(1 + later.length + 2);
+  });
+
+  it("posts no results for a standing verdict whose round it cannot identify", async () => {
+    let recordedRunId: string | undefined;
+    vi.mocked(recordReevaluation).mockImplementation(async (_db, _logger, args) => {
+      recordedRunId = args.run?.id;
+      return { success: true, data: { applied: true, runs: [], dismissedReviewerIds: [] } };
+    });
+    // Only a round from before rounds carried their run: it may be any run's.
+    vi.mocked(listEvalRuns).mockResolvedValue({
+      success: true,
+      data: [{ ...storedRound("x", "unattributed"), roundId: "2026-12-05T10:00:05.000Z#evr_1" }],
+    } as unknown as Awaited<ReturnType<typeof listEvalRuns>>);
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: prLinkedChange })
+      .mockImplementation(async () => ({
+        success: true,
+        data:
+          client.postComment.mock.calls.length === 0
+            ? { ...prLinkedChange, evaluatedSha: "ws-oid", evalRunId: recordedRunId ?? "" }
+            : rowOf("erun_later"),
+      }));
+
+    const res = await evaluate();
+    expect(res.status).toBe(200);
+    expect(client.postComment).toHaveBeenCalledTimes(1);
+    expect(client.postComment.mock.calls[0]?.[0]?.body).not.toContain("unattributed");
+  });
+
+  it("posts nothing when the change cannot be read back after recording", async () => {
+    vi.mocked(getChange)
+      .mockResolvedValueOnce({ success: true, data: prLinkedChange })
+      .mockResolvedValue({ success: false, error: new NotFoundError("Change", "chg_abc123") });
+
+    await evaluate();
+    expect(client.postComment).not.toHaveBeenCalled();
+    expect(client.updateComment).not.toHaveBeenCalled();
+    expect(client.setStatus).not.toHaveBeenCalled();
   });
 
   it("does not touch GitHub when the change has no linked PR", async () => {

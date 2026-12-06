@@ -5,6 +5,7 @@
  */
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { reportStandingVerdict } from "../src/github/report-standing";
 import { authMiddleware } from "../src/middleware/auth";
 import { handleEvaluationQueue } from "../src/queue/evaluation-queue";
 import { changesRouter } from "../src/routes/changes";
@@ -36,6 +37,12 @@ vi.mock("../src/storage/artifacts-reads", () => ({
 vi.mock("../src/storage/repo-snapshot", () => ({
   readRepoSnapshot: vi.fn(async () => ({ success: true, data: null })),
 }));
+
+// The real reporter, watched: the queue path must report through it.
+vi.mock("../src/github/report-standing", async (importActual) => {
+  const actual = await importActual<typeof import("../src/github/report-standing")>();
+  return { ...actual, reportStandingVerdict: vi.fn(actual.reportStandingVerdict) };
+});
 
 vi.mock("../src/storage/deletion", () => ({
   isTargetDeleting: vi.fn(async () => false),
@@ -291,6 +298,12 @@ describe("asynchronous evaluation (#412)", () => {
     const body = (await res.json()) as { code: string; reasons: string[] };
     expect(body.code).toBe("PROTECTION_BLOCKED");
     expect(body.reasons).toEqual(["Requires 1 approval, has 0"]);
+    // Reported as the standing verdict of this run, like an inline evaluation.
+    expect(reportStandingVerdict).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ changeId: id, runId }),
+    );
   });
 
   it("fails a hanging llm evaluator closed after its timeout, and records the verdict", async () => {

@@ -24,34 +24,34 @@ const baseRepoProps = {
 };
 
 /**
- * #304: an empty repo showed a live "Sync Now" button next to "Not synced" and
+ * #304: an empty repo showed a live "Sync now" button next to "Not synced" and
  * an in-progress import badge. Content is the gate that makes those claims
  * consistent — the same one the pull-request card already used.
  */
-describe("RepoPage — Sync Now content gate", () => {
+describe("RepoPage — Sync now content gate", () => {
   const syncable = {
     ...baseProject,
     sourceUrl: "https://github.com/acme/api",
     sourceProvider: "github" as const,
   };
 
-  it("offers Sync Now when the repo has content", () => {
+  it("offers Sync now when the repo has content", () => {
     const html = renderToString(
       <RepoPage {...baseRepoProps} project={syncable} canSync={true} files={["README.md"]} />,
     );
-    expect(html).toContain("Sync Now");
+    expect(html).toContain("Sync now");
   });
 
-  it("hides Sync Now on an empty repo even when the project is syncable", () => {
+  it("hides Sync now on an empty repo even when the project is syncable", () => {
     const html = renderToString(
       <RepoPage {...baseRepoProps} project={syncable} canSync={true} files={[]} />,
     );
-    expect(html).not.toContain("Sync Now");
+    expect(html).not.toContain("Sync now");
   });
 
   // A failed listing yields no files too, but that is when a user most needs
   // the retry path — it must not be mistaken for an empty repository.
-  it("keeps Sync Now when the file listing failed rather than the repo being empty", () => {
+  it("keeps Sync now when the file listing failed rather than the repo being empty", () => {
     const html = renderToString(
       <RepoPage
         {...baseRepoProps}
@@ -61,14 +61,14 @@ describe("RepoPage — Sync Now content gate", () => {
         filesUnavailable={true}
       />,
     );
-    expect(html).toContain("Sync Now");
+    expect(html).toContain("Sync now");
   });
 
-  it("still hides Sync Now when the user lacks sync permission", () => {
+  it("still hides Sync now when the user lacks sync permission", () => {
     const html = renderToString(
       <RepoPage {...baseRepoProps} project={syncable} canSync={false} files={["README.md"]} />,
     );
-    expect(html).not.toContain("Sync Now");
+    expect(html).not.toContain("Sync now");
   });
 });
 
@@ -96,7 +96,7 @@ describe("ImportProgressCard — active statuses", () => {
   for (const status of ["queued", "cloning", "processing", "syncing"] as const) {
     it(`renders '${status}' as an in-progress import`, () => {
       const html = renderImport(status);
-      expect(html).toContain("Cancel Import");
+      expect(html).toContain("Cancel import");
       expect(html).toContain("/import/cancel");
     });
   }
@@ -107,7 +107,7 @@ describe("ImportProgressCard — active statuses", () => {
 
   for (const status of ["completed", "failed", "cancelled"] as const) {
     it(`does not offer Cancel for a '${status}' job`, () => {
-      expect(renderImport(status)).not.toContain("Cancel Import");
+      expect(renderImport(status)).not.toContain("Cancel import");
     });
   }
 });

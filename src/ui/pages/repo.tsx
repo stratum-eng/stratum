@@ -3,6 +3,7 @@ import type { GitProvider, ImportProgress } from "../../types";
 import { FileTree } from "../components/file-tree";
 import { ImportProgressCard } from "../components/import-progress";
 import { ProjectHeader } from "../components/project-header";
+import { Timestamp } from "../components/timestamp";
 import { buildFileTree } from "../file-tree";
 import { Layout } from "../layout";
 import { renderMarkdown } from "../markdown";
@@ -93,22 +94,6 @@ function getProviderName(provider?: GitProvider): string {
   }
 }
 
-function formatTimeAgo(dateString?: string): string {
-  if (!dateString) return "Never";
-  const date = new Date(dateString);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffMins = Math.floor(diffMs / 60000);
-  const diffHours = Math.floor(diffMs / 3600000);
-  const diffDays = Math.floor(diffMs / 86400000);
-
-  if (diffMins < 1) return "Just now";
-  if (diffMins < 60) return `${diffMins} minute${diffMins > 1 ? "s" : ""} ago`;
-  if (diffHours < 24) return `${diffHours} hour${diffHours > 1 ? "s" : ""} ago`;
-  if (diffDays < 30) return `${diffDays} day${diffDays > 1 ? "s" : ""} ago`;
-  return date.toLocaleDateString();
-}
-
 function truncateCommit(sha?: string): string {
   if (!sha) return "Unknown";
   return sha.slice(0, 7);
@@ -169,17 +154,17 @@ export const RepoPage: FC<RepoProps> = ({
             >
               {isSyncing ? (
                 <>
-                  <span class="spinner-small" /> Syncing...
+                  <span class="spinner-small" /> Syncing…
                 </>
               ) : hasUpdates ? (
                 <>
-                  Sync Now{" "}
+                  Sync now{" "}
                   {syncStatus?.commitsBehind
                     ? `(${syncStatus.commitsBehind} commit${syncStatus.commitsBehind > 1 ? "s" : ""} behind)`
                     : ""}
                 </>
               ) : (
-                <>Sync Now</>
+                <>Sync now</>
               )}
             </button>
           </form>
@@ -189,11 +174,13 @@ export const RepoPage: FC<RepoProps> = ({
             action={`/${project.namespace}/${project.slug}`}
             branchNames={branchNames}
             currentRef={currentRef}
+            defaultBranch={defaultBranch}
+            allBranchesHref={`/${project.namespace}/${project.slug}/branches`}
           />
         )}
       </ProjectHeader>
 
-      {/* Sync Status Banner */}
+      {/* Sync status banner */}
       {hasSource && (
         <div class={`card sync-status-card ${syncFailed ? "sync-error" : ""}`}>
           <div class="sync-status-header">
@@ -214,12 +201,12 @@ export const RepoPage: FC<RepoProps> = ({
             </div>
             <div class="sync-status-badge">
               {project.lastSyncStatus === "in_progress" && (
-                <span class="badge badge-info">Syncing...</span>
+                <span class="badge badge-info">Syncing…</span>
               )}
               {hasUpdates && project.lastSyncStatus !== "in_progress" && (
-                <span class="badge badge-warning">Updates Available</span>
+                <span class="badge badge-warning">Updates available</span>
               )}
-              {syncFailed && <span class="badge badge-error">Sync Failed</span>}
+              {syncFailed && <span class="badge badge-error">Sync failed</span>}
               {!hasUpdates && project.lastSyncStatus === "success" && (
                 <span class="badge badge-success">Up to date</span>
               )}
@@ -230,7 +217,9 @@ export const RepoPage: FC<RepoProps> = ({
           <div class="sync-status-details">
             <div class="sync-detail">
               <span class="sync-label">Last synced:</span>
-              <span class="sync-value">{formatTimeAgo(project.lastSyncedAt)}</span>
+              <span class="sync-value">
+                {project.lastSyncedAt ? <Timestamp iso={project.lastSyncedAt} /> : "Not synced yet"}
+              </span>
             </div>
             {project.lastSyncedCommit && (
               <div class="sync-detail">
@@ -241,7 +230,9 @@ export const RepoPage: FC<RepoProps> = ({
             {syncStatus?.lastCheckedAt && (
               <div class="sync-detail">
                 <span class="sync-label">Last checked:</span>
-                <span class="sync-value">{formatTimeAgo(syncStatus.lastCheckedAt)}</span>
+                <span class="sync-value">
+                  <Timestamp iso={syncStatus.lastCheckedAt} />
+                </span>
               </div>
             )}
             {project.autoSyncEnabled && (
@@ -273,7 +264,7 @@ export const RepoPage: FC<RepoProps> = ({
             as a pull request. Open your Changes to review and push.
           </p>
           <a href={`/${project.namespace}/${project.slug}/changes`} class="btn btn-primary">
-            Open Changes
+            Open changes
           </a>
         </div>
       )}
@@ -285,7 +276,7 @@ export const RepoPage: FC<RepoProps> = ({
             View and manage your changes before pushing them upstream.
           </p>
           <a href={`/${project.namespace}/${project.slug}/changes`} class="btn btn-primary">
-            Open Changes
+            Open changes
           </a>
         </div>
       )}
@@ -331,8 +322,20 @@ export const RepoPage: FC<RepoProps> = ({
               <h2>README</h2>
               {/* renderMarkdown() runs marked then sanitize-html — safe to inject */}
               <div
-                class="readme-content"
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(readme) }}
+                class="markdown-body"
+                dangerouslySetInnerHTML={{
+                  __html: renderMarkdown(readme, {
+                    links: {
+                      repo: `/${project.namespace}/${project.slug}`,
+                      ref: refName,
+                      dir: "",
+                      files: new Set(files),
+                    },
+                    anchors: true,
+                    // Under the card's "README" <h2>, below the page's <h1> (SI-25).
+                    headingOffset: 2,
+                  }),
+                }}
               />
             </div>
           )}
@@ -344,23 +347,31 @@ export const RepoPage: FC<RepoProps> = ({
                 <p>No commits yet.</p>
               </div>
             ) : (
-              <table class="table commit-table">
+              <table class="table table-stack commit-table">
                 <thead>
                   <tr>
-                    <th>SHA</th>
-                    <th>Message</th>
-                    <th>Author</th>
-                    <th>Date</th>
+                    <th scope="col" class="commit-sha">
+                      SHA
+                    </th>
+                    <th scope="col">Message</th>
+                    <th scope="col" class="commit-author">
+                      Author
+                    </th>
+                    <th scope="col" class="commit-date">
+                      Date
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {log.map((commit) => (
                     <tr key={commit.sha}>
                       <td class="mono commit-sha">{commit.sha.slice(0, 7)}</td>
-                      <td class="commit-message">{commit.message.split("\n")[0]}</td>
+                      <td class="commit-message cell-primary">{commit.message.split("\n")[0]}</td>
                       <td class="commit-author">{commit.author.replace(/<[^>]+>/, "").trim()}</td>
                       <td class="commit-date">
-                        {new Date(commit.timestamp * 1000).toLocaleDateString()}
+                        {Number.isFinite(commit.timestamp) && (
+                          <Timestamp iso={new Date(commit.timestamp * 1000).toISOString()} />
+                        )}
                       </td>
                     </tr>
                   ))}

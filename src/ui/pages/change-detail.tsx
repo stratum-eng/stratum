@@ -178,19 +178,19 @@ const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ?
 
 const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
   <div class="table-scroll">
-    <table class="table">
+    <table class="table table-stack evidence-table">
       <thead>
         <tr>
-          <th>Evaluator</th>
-          <th>Status</th>
-          <th>Score</th>
-          <th>Reason</th>
+          <th scope="col">Evaluator</th>
+          <th scope="col">Status</th>
+          <th scope="col">Score</th>
+          <th scope="col">Reason</th>
         </tr>
       </thead>
       <tbody>
         {runs.map((run) => (
           <tr key={run.id}>
-            <td>{evaluatorLabel(run.evaluatorType)}</td>
+            <td class="cell-primary">{evaluatorLabel(run.evaluatorType)}</td>
             <td>
               {run.passed ? (
                 <span class="badge badge-approved">passed</span>
@@ -198,8 +198,10 @@ const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
                 <span class="badge badge-rejected">failed</span>
               )}
             </td>
-            <td>{Math.round(run.score * 100)}%</td>
-            <td>
+            <td class="cell-num" data-label="Score">
+              {Math.round(run.score * 100)}%
+            </td>
+            <td class="cell-block">
               {run.reason}
               {run.issues !== undefined && run.issues.length > 0 && (
                 <ul class="issue-list">
@@ -411,6 +413,19 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     change.status === "promoted" &&
     change.githubPrState !== "closed" &&
     change.githubPrDraft !== false;
+  // Promotion pushes only the evaluated revision: a workspace whose tip has
+  // moved on is refused with STALE_WORKSPACE. So the page says which case this
+  // is before offering the push. `commits` is newest first; with no diff, or
+  // unrelated histories (no commits listed), the tip is not known, and that is
+  // said rather than read as "up to date".
+  const newestCommit = diffContext?.commits[0]?.oid;
+  const workspaceFreshness: "current" | "ahead" | "unknown" =
+    change.evaluatedSha === undefined || newestCommit === undefined
+      ? "unknown"
+      : newestCommit === change.evaluatedSha
+        ? "current"
+        : "ahead";
+  const workspaceAheadOfEvaluation = workspaceFreshness === "ahead";
   const canMerge = !hasGithubPr && canReview && MERGEABLE_STATUSES.includes(change.status);
   const canReject = !TERMINAL_STATUSES.includes(change.status);
   const hasActions = hasGithubPr || canMerge || canReject;
@@ -425,6 +440,13 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   // Mirrors the API: a re-run is refused while a run is being evaluated (its
   // checks are about to be dispatched anyway) and once the change is closed.
   const canRerunChecks = canReview && !isEvaluating && !TERMINAL_STATUSES.includes(change.status);
+  // Relative links in the description and review comments open the project's files,
+  // not a path under /changes/ (SI-13).
+  const repoPath = projectRef ? `/${projectRef.namespace}/${projectRef.slug}` : undefined;
+  const markdownOptions = {
+    headingOffset: 2,
+    ...(repoPath !== undefined ? { links: { repo: repoPath } } : {}),
+  };
 
   return (
     <Layout
@@ -433,7 +455,9 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
       usageNotice={usageNotice}
       {...(autoRefresh ? { refreshSeconds: 10 } : {})}
     >
-      {projectRef && <ProjectHeader project={projectRef} active="changes" canWrite={canReview} />}
+      {projectRef && (
+        <ProjectHeader hasPageTitle project={projectRef} active="changes" canWrite={canReview} />
+      )}
       <div class="page-header">
         <h1>
           {headline} <span class={toneBadgeClass(statusBadge.tone)}>{statusBadge.label}</span>
@@ -469,7 +493,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           <div
             class="readme-content markdown-body"
             dangerouslySetInnerHTML={{
-              __html: renderMarkdown(change.description, { headingOffset: 2 }),
+              __html: renderMarkdown(change.description, markdownOptions),
             }}
           />
         </div>
@@ -510,27 +534,90 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
               there, and Stratum reports this evaluation on the pull request.
             </p>
           )}
+          {hasGithubPr &&
+            canReview &&
+            change.status === "accepted" &&
+            workspaceAheadOfEvaluation && (
+              <p class="text-muted">
+                The workspace has commits newer than the evaluated revision. Run evaluations again
+                before pushing them to the pull request: only an evaluated revision is pushed.
+              </p>
+            )}
+          {hasGithubPr &&
+            canReview &&
+            change.status === "accepted" &&
+            change.evaluatedSha === undefined && (
+              <p class="text-muted">
+                No evaluated revision is recorded for this change, so there is nothing to push yet:
+                only an evaluated revision is pushed. Run evaluations again to record one.
+              </p>
+            )}
+          {hasGithubPr &&
+            canReview &&
+            change.status === "accepted" &&
+            change.evaluatedSha !== undefined &&
+            workspaceFreshness === "unknown" && (
+              <p class="text-muted">
+                Stratum could not read the workspace just now, so it cannot say whether it has
+                commits newer than the evaluated revision. Pushing sends only the evaluated
+                revision, and is refused if the workspace has moved on: run evaluations again first
+                if it has.
+              </p>
+            )}
           <div class="action-row">
             {hasGithubPr ? (
-              // One button, for the next thing to do with the pull request:
-              // take it out of draft while it is one, and open it after that.
-              // The sentence above links to it either way.
-              canMarkReady ? (
-                <form method="post" action={`/api/changes/${change.id}/github-pr/ready`}>
-                  <button type="submit" class="btn btn-primary">
-                    Mark ready for review
-                  </button>
-                </form>
-              ) : (
-                <a
-                  class="btn btn-primary"
-                  href={change.githubPrUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Open GitHub PR
-                </a>
-              )
+              <>
+                {/* Follow-up commits (Stratum issue #2): evaluate the
+                    workspace's new tip, then push the accepted revision to the
+                    same pull request. */}
+                {canReview &&
+                  change.status === "accepted" &&
+                  change.evaluatedSha !== undefined &&
+                  !workspaceAheadOfEvaluation && (
+                    <form method="post" action={`/api/changes/${change.id}/github-pr`}>
+                      <button type="submit" class="btn btn-primary">
+                        Push to the pull request
+                      </button>
+                    </form>
+                  )}
+                {/* One button, for the next thing to do with the pull request:
+                    take it out of draft while it is one, and open it after
+                    that. The sentence above links to it either way. */}
+                {canMarkReady ? (
+                  <form method="post" action={`/api/changes/${change.id}/github-pr/ready`}>
+                    <button type="submit" class="btn btn-primary">
+                      Mark ready for review
+                    </button>
+                  </form>
+                ) : (
+                  <a
+                    class={change.status === "accepted" && canReview ? "btn" : "btn btn-primary"}
+                    href={change.githubPrUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open GitHub PR
+                  </a>
+                )}
+                {canReview &&
+                  (change.status === "promoted" ||
+                    change.status === "accepted" ||
+                    change.status === "needs_changes" ||
+                    change.status === "open") && (
+                    <form method="post" action={`/api/changes/${change.id}/evaluate`}>
+                      <button
+                        type="submit"
+                        class={
+                          change.status === "accepted" && workspaceAheadOfEvaluation
+                            ? "btn btn-primary"
+                            : "btn"
+                        }
+                      >
+                        Run evaluations again
+                      </button>
+                    </form>
+                  )}
+              </>
             ) : (
               <>
                 {canMerge && (
@@ -689,19 +776,19 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
             the merge until it has passed.
           </p>
           <div class="table-scroll">
-            <table class="table">
+            <table class="table table-stack">
               <thead>
                 <tr>
-                  <th>Check</th>
-                  <th>Status</th>
-                  <th>Summary</th>
-                  {canRerunChecks && <th>Actions</th>}
+                  <th scope="col">Check</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Summary</th>
+                  {canRerunChecks && <th scope="col">Actions</th>}
                 </tr>
               </thead>
               <tbody>
                 {checks.map((check) => (
                   <tr key={check.id}>
-                    <td>
+                    <td class="cell-primary">
                       {check.name}
                       {check.attempt > 1 && (
                         <span class="text-muted"> (attempt {check.attempt})</span>
@@ -712,7 +799,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                         {checkStatusLabel(check.status)}
                       </span>
                     </td>
-                    <td>
+                    <td class="cell-block">
                       {check.summary ?? "—"}
                       {check.detailsUrl !== undefined && (
                         <>
@@ -724,7 +811,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                       )}
                     </td>
                     {canRerunChecks && (
-                      <td>
+                      <td class="cell-actions">
                         <form
                           method="post"
                           action={`/api/changes/${change.id}/checks/${check.id}/rerun`}
@@ -881,7 +968,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                   <div
                     class="readme-content markdown-body review-comment"
                     dangerouslySetInnerHTML={{
-                      __html: renderMarkdown(review.comment, { headingOffset: 2 }),
+                      __html: renderMarkdown(review.comment, markdownOptions),
                     }}
                   />
                 )}
@@ -943,7 +1030,10 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         )}
         {user && (
           <form method="post" action={`/api/changes/${change.id}/comments`} class="comment-form">
-            <textarea name="body" rows={3} placeholder="Leave a comment…" required />
+            <label class="field-label" for="change-comment-body">
+              Add a comment
+            </label>
+            <textarea id="change-comment-body" name="body" rows={3} required />
             <button type="submit" class="btn">
               Comment
             </button>

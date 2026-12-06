@@ -1,4 +1,5 @@
 import type { FC } from "hono/jsx";
+import { ClockTime } from "./timestamp";
 
 interface ImportProgressProps {
   namespace: string;
@@ -245,7 +246,7 @@ export function classifyError(errorMessage: string): ErrorInfo {
   ) {
     return {
       type: "AUTH_ERROR",
-      title: "Authentication Failed",
+      title: "Authentication failed",
       description:
         "We couldn't access the repository. This usually means the repository requires authentication or the provided credentials are invalid.",
       tips: [
@@ -255,7 +256,7 @@ export function classifyError(errorMessage: string): ErrorInfo {
         "Try accessing the repository directly in your browser to confirm it exists",
       ],
       actionButton: {
-        label: "Check Repository Access",
+        label: "Check repository access",
       },
     };
   }
@@ -264,7 +265,7 @@ export function classifyError(errorMessage: string): ErrorInfo {
   if (NETWORK_MARKERS.some((marker) => prose.includes(marker)) || hasTransportCode(proseRaw)) {
     return {
       type: "NETWORK_ERROR",
-      title: "Network Error",
+      title: "Network error",
       description:
         "We couldn't connect to the repository due to a network issue. This might be temporary.",
       tips: [
@@ -293,7 +294,7 @@ export function classifyError(errorMessage: string): ErrorInfo {
   ) {
     return {
       type: "GIT_ERROR",
-      title: "Git LFS Not Supported",
+      title: "Git LFS not supported",
       description:
         "This repository uses Git LFS, which Stratum does not support. There is no LFS batch endpoint, so the LFS client's request fails.",
       tips: [
@@ -320,7 +321,7 @@ export function classifyError(errorMessage: string): ErrorInfo {
   ) {
     return {
       type: "NOT_FOUND",
-      title: "Repository Not Found",
+      title: "Repository not found",
       description: "The repository or branch you specified could not be found.",
       tips: [
         "Double-check the repository URL for typos",
@@ -329,7 +330,7 @@ export function classifyError(errorMessage: string): ErrorInfo {
         "Check if the repository URL includes '.git' suffix and try without it",
       ],
       actionButton: {
-        label: "View Repository",
+        label: "View repository",
       },
     };
   }
@@ -342,7 +343,7 @@ export function classifyError(errorMessage: string): ErrorInfo {
   ) {
     return {
       type: "RATE_LIMITED",
-      title: "Rate Limited",
+      title: "Rate limited",
       description:
         "We've hit a rate limit while trying to access the repository. This is usually temporary.",
       tips: [
@@ -360,7 +361,7 @@ export function classifyError(errorMessage: string): ErrorInfo {
   if (prose.includes("git") || prose.includes("clone") || prose.includes("repository")) {
     return {
       type: "GIT_ERROR",
-      title: "Git Operation Failed",
+      title: "Git operation failed",
       description:
         "We encountered an error while trying to clone the repository. The repository might be large or have special requirements.",
       tips: [
@@ -375,11 +376,11 @@ export function classifyError(errorMessage: string): ErrorInfo {
   if (prose.includes("already exists")) {
     return {
       type: "ALREADY_EXISTS",
-      title: "Import Conflict",
+      title: "Import conflict",
       description:
         "A storage conflict was detected while setting up the repository. Retrying usually resolves this.",
       tips: [
-        "Click Retry Import — the conflict is typically resolved on the next attempt",
+        "Select Retry import — the conflict is typically resolved on the next attempt",
         "If retrying fails repeatedly, contact support with the error details below",
       ],
     };
@@ -396,7 +397,7 @@ export function classifyError(errorMessage: string): ErrorInfo {
   ) {
     return {
       type: "STORAGE_ERROR",
-      title: "Storage Error",
+      title: "Storage error",
       description: "An error occurred while storing the repository. This may be a temporary issue.",
       tips: [
         "The repository might be too large for our current storage limits",
@@ -412,7 +413,7 @@ export function classifyError(errorMessage: string): ErrorInfo {
     : "No error details available. Check the logs below.";
   return {
     type: "UNKNOWN_ERROR",
-    title: "Import Failed",
+    title: "Import failed",
     description: rawDetail,
     tips: [
       "Try the import again - this might have been a temporary issue",
@@ -421,6 +422,22 @@ export function classifyError(errorMessage: string): ErrorInfo {
       "Consider trying with different import settings (e.g., different branch or depth)",
     ],
   };
+}
+
+/** What each import status is called on the page; the stored status is an enum. */
+const IMPORT_STATUS_LABELS: Record<string, string> = {
+  queued: "Queued",
+  cloning: "Cloning",
+  processing: "Processing",
+  syncing: "Syncing",
+  completed: "Completed",
+  failed: "Failed",
+  cancelling: "Cancelling",
+  cancelled: "Cancelled",
+};
+
+function importStatusLabel(status: string): string {
+  return IMPORT_STATUS_LABELS[status] ?? status;
 }
 
 export const ImportProgressCard: FC<ImportProgressProps> = ({
@@ -480,16 +497,16 @@ export const ImportProgressCard: FC<ImportProgressProps> = ({
           {isCancelled && <span class="icon-cancelled">○</span>}
           Import{" "}
           {isComplete
-            ? "Complete"
+            ? "complete"
             : isFailed
-              ? "Failed"
+              ? "failed"
               : isCancelled
-                ? "Cancelled"
+                ? "cancelled"
                 : isCancelling
-                  ? "Cancelling…"
-                  : "in Progress"}
+                  ? "cancelling…"
+                  : "in progress"}
         </h2>
-        <span class={`badge badge-${status}`}>{status}</span>
+        <span class={`badge badge-${status}`}>{importStatusLabel(status)}</span>
       </div>
 
       <div class="import-source">
@@ -517,17 +534,16 @@ export const ImportProgressCard: FC<ImportProgressProps> = ({
         </div>
       )}
 
-      {/* Enhanced Error Section */}
+      {/* Error explanation */}
       {isFailed && errorInfo && (
         <div class="error-detail-section error-alert">
           <div class="error-header">
-            <span class="error-icon">⚠️</span>
             <h3>{errorInfo.title}</h3>
           </div>
           <p class="error-description">{errorInfo.description}</p>
 
           <div class="troubleshooting-section">
-            <h4>💡 Troubleshooting Tips</h4>
+            <h4>Troubleshooting tips</h4>
             <ul class="troubleshooting-tips">
               {errorInfo.tips.map((tip, i) => (
                 <li key={i}>{tip}</li>
@@ -550,11 +566,13 @@ export const ImportProgressCard: FC<ImportProgressProps> = ({
         </div>
       )}
 
-      {/* Technical Error Details (collapsible) */}
+      {/* Technical error details (collapsible) */}
       {errors.length > 0 && (
         <div class="errors-section technical-errors">
           <details>
-            <summary>Technical Details ({errors.length} errors)</summary>
+            <summary>
+              Technical details ({errors.length} {errors.length === 1 ? "error" : "errors"})
+            </summary>
             <ul class="error-list">
               {errors.slice(-5).map((e, i) => (
                 <li key={i} class="error-item">
@@ -574,7 +592,9 @@ export const ImportProgressCard: FC<ImportProgressProps> = ({
             <ul class="log-list">
               {logs.slice(-10).map((log, i) => (
                 <li key={i} class={`log-item log-${log.level}`}>
-                  <span class="log-time">{new Date(log.timestamp).toLocaleTimeString()}</span>
+                  <span class="log-time">
+                    <ClockTime value={log.timestamp} />
+                  </span>
                   <span class="log-message">{log.message}</span>
                 </li>
               ))}
@@ -591,7 +611,7 @@ export const ImportProgressCard: FC<ImportProgressProps> = ({
             action={`/api/projects/${namespace}/${slug}/import/cancel`}
           >
             <button type="submit" class="btn btn-danger">
-              Cancel Import
+              Cancel import
             </button>
           </form>
         </div>
@@ -713,7 +733,7 @@ export const ImportProgressCard: FC<ImportProgressProps> = ({
               // Update status badge
               const badge = document.querySelector('.badge');
               if (badge) {
-                badge.textContent = data.status;
+                badge.textContent = (${JSON.stringify(IMPORT_STATUS_LABELS)})[data.status] || data.status;
                 badge.className = 'badge badge-' + data.status;
               }
               
@@ -730,11 +750,11 @@ export const ImportProgressCard: FC<ImportProgressProps> = ({
               const header = document.querySelector('.import-header h2');
               if (header && (data.status === 'completed' || data.status === 'failed' || data.status === 'cancelled')) {
                 if (data.status === 'completed') {
-                  header.innerHTML = '<span class="icon-success">✓</span> Import Complete';
+                  header.innerHTML = '<span class="icon-success">✓</span> Import complete';
                 } else if (data.status === 'failed') {
-                  header.innerHTML = '<span class="icon-error">✗</span> Import Failed';
+                  header.innerHTML = '<span class="icon-error">✗</span> Import failed';
                 } else {
-                  header.innerHTML = '<span class="icon-cancelled">○</span> Import Cancelled';
+                  header.innerHTML = '<span class="icon-cancelled">○</span> Import cancelled';
                 }
               }
               

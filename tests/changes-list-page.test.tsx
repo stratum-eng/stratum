@@ -284,6 +284,6 @@ describe("ChangesPage", () => {
     });
     expect(html).toContain('href="/@acme/web/changes?state=merged">Newer</a>');
     expect(html).toContain('href="/@acme/web/changes?state=merged&amp;page=3">Older</a>');
-    expect(html).toContain("<title>Merged changes · web — Stratum</title>");
+    expect(html).toContain("<title>Merged changes · web · Stratum</title>");
   });
 });

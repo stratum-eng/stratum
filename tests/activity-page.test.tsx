@@ -2,7 +2,7 @@
 import { renderToString } from "hono/jsx/dom/server";
 import { describe, expect, it } from "vitest";
 import type { EventRecord } from "../src/storage/events";
-import { ActivityPage, describeEvent, relativeTime } from "../src/ui/pages/activity";
+import { ActivityPage, describeEvent } from "../src/ui/pages/activity";
 
 function makeEvent(overrides: Partial<EventRecord>): EventRecord {
   return {
@@ -77,24 +77,6 @@ describe("describeEvent", () => {
   });
 });
 
-describe("relativeTime", () => {
-  const now = new Date("2026-06-11T12:00:00Z");
-
-  it("renders coarse relative times", () => {
-    expect(relativeTime("2026-06-11T11:59:40Z", now)).toBe("just now");
-    expect(relativeTime("2026-06-11T11:30:00Z", now)).toBe("30m ago");
-    expect(relativeTime("2026-06-11T07:00:00Z", now)).toBe("5h ago");
-    expect(relativeTime("2026-06-08T12:00:00Z", now)).toBe("3d ago");
-  });
-
-  it("falls back to a date for old or invalid timestamps", () => {
-    expect(relativeTime("2025-01-01T00:00:00Z", now)).toBe(
-      new Date("2025-01-01T00:00:00Z").toLocaleDateString(),
-    );
-    expect(relativeTime("not-a-date", now)).toBe(new Date("not-a-date").toLocaleDateString());
-  });
-});
-
 describe("ActivityPage", () => {
   it("renders an empty state when there are no events", () => {
     const html = renderToString(<ActivityPage project={project} events={[]} user={null} />);
@@ -123,6 +105,21 @@ describe("ActivityPage", () => {
     expect(html).toContain("Change chg_42 merged → abcdef1");
     expect(html).toContain('href="/changes/chg_42"');
     expect(html).toContain("Workspace ws-9 created");
+    // The actor type is an enum; the badge says it in words, not shouted.
+    expect(html).toMatch(/activity-actor-user">\s*User\s*</);
+    expect(html).toMatch(/activity-actor-agent">\s*Agent\s*</);
+  });
+
+  it("dates each event with the shared relative format, absolute UTC on hover", () => {
+    const createdAt = "2026-01-02T03:04:05.000Z";
+    const html = renderToString(
+      <ActivityPage project={project} events={[makeEvent({ createdAt })]} user={null} />,
+    );
+    // Older than a week: the written date, never the locale's "1/2/2026".
+    expect(html).toContain(
+      `<time datetime="${createdAt}" title="Jan 2, 2026, 03:04 UTC">Jan 2, 2026</time>`,
+    );
+    expect(html).not.toContain("1/2/2026");
   });
 
   it("escapes untrusted payload content", () => {

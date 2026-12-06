@@ -167,7 +167,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   // back to this page rather than JSON.
   const secretsApi = `/api/projects/${project.namespace}/${project.slug}/secrets`;
   return (
-    <Layout title={`Settings — ${project.name}`} user={user}>
+    <Layout title={`Settings · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="settings" canWrite={true} />
 
       <div class="card">
@@ -613,13 +613,16 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
             to confirm.
           </p>
           <form method="post" action={`/api/projects/${project.namespace}/${project.slug}/delete`}>
-            <input
-              type="text"
-              name="confirm"
-              required
-              autocomplete="off"
-              placeholder={`${project.namespace}/${project.slug}`}
-            />
+            <label class="danger-confirm">
+              Project to delete
+              <input
+                type="text"
+                name="confirm"
+                required
+                autocomplete="off"
+                placeholder={`${project.namespace}/${project.slug}`}
+              />
+            </label>
             <button type="submit" class="btn btn-danger">
               Delete project
             </button>

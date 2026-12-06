@@ -1,6 +1,7 @@
 import type { FC } from "hono/jsx";
 import type { EventRecord } from "../../storage/events";
 import { ProjectHeader } from "../components/project-header";
+import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
 
 interface ActivityProps {
@@ -102,20 +103,8 @@ export function describeEvent(event: EventRecord): string {
   }
 }
 
-/** Coarse relative timestamp ("3h ago"); falls back to the date for older events. */
-export function relativeTime(iso: string, now: Date = new Date()): string {
-  const then = new Date(iso);
-  const diffMs = now.getTime() - then.getTime();
-  if (Number.isNaN(diffMs) || diffMs < 0) return then.toLocaleDateString();
-  const minutes = Math.floor(diffMs / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return then.toLocaleDateString();
-}
+/** What each kind of actor is called on a page; the stored type is an enum. */
+const ACTOR_LABELS: Record<string, string> = { user: "User", agent: "Agent", system: "System" };
 
 function changeLink(event: EventRecord): string | undefined {
   const changeId = asString(event.payload.changeId);
@@ -124,7 +113,7 @@ function changeLink(event: EventRecord): string | undefined {
 
 export const ActivityPage: FC<ActivityProps> = ({ project, events, canWrite, user }) => {
   return (
-    <Layout title={`Activity — ${project.name}`} user={user}>
+    <Layout title={`Activity · ${project.name}`} user={user}>
       <ProjectHeader project={project} active="activity" canWrite={canWrite ?? false} />
 
       {events.length === 0 ? (
@@ -139,12 +128,14 @@ export const ActivityPage: FC<ActivityProps> = ({ project, events, canWrite, use
             return (
               <li key={event.id} class="activity-item">
                 <span class={`activity-actor activity-actor-${event.actorType}`}>
-                  {event.actorType}
+                  {ACTOR_LABELS[event.actorType] ?? event.actorType}
                 </span>
                 <span class="activity-description">
                   {link ? <a href={link}>{description}</a> : description}
                 </span>
-                <span class="activity-time">{relativeTime(event.createdAt)}</span>
+                <span class="activity-time">
+                  <Timestamp iso={event.createdAt} />
+                </span>
               </li>
             );
           })}

@@ -204,6 +204,14 @@ export async function createCheckRuns(
     ciConfigDigest?: string;
     deadlineAt: string;
     supersede: "all" | "same-names";
+    /**
+     * The evaluation run whose verdict pinned `revision`. When given, nothing
+     * is ended or created unless the change still names that run and that
+     * revision, checked inside the batch: a run superseded while it dispatched
+     * must not end the pending runs of the verdict that replaced it, nor add
+     * its own beside them. An empty result then means "superseded".
+     */
+    forRun?: string;
     now?: string;
   },
 ): Promise<Result<CheckRun[], Error>> {
@@ -211,29 +219,42 @@ export async function createCheckRuns(
   if (names.length === 0) return ok([]);
   const now = args.now ?? new Date().toISOString();
 
+  // Every statement carries the same guard, so the batch is all or nothing.
+  const onRun =
+    args.forRun !== undefined
+      ? {
+          sql: " AND EXISTS (SELECT 1 FROM changes WHERE id = ? AND eval_run_id = ? AND evaluated_sha = ?)",
+          bindings: [changeId, args.forRun, revision],
+        }
+      : { sql: "", bindings: [] };
+
   try {
     const supersede =
       args.supersede === "all"
         ? db
             .prepare(
               `UPDATE checks SET status = 'errored', summary = ?, completed_at = ?, updated_at = ?
-               WHERE change_id = ? AND ${PENDING}`,
+               WHERE change_id = ? AND ${PENDING}${onRun.sql}`,
             )
-            .bind(CHECK_SUMMARY_SUPERSEDED, now, now, changeId)
+            .bind(CHECK_SUMMARY_SUPERSEDED, now, now, changeId, ...onRun.bindings)
         : db
             .prepare(
               `UPDATE checks SET status = 'errored', summary = ?, completed_at = ?, updated_at = ?
-               WHERE change_id = ? AND ${PENDING} AND name IN (${names.map(() => "?").join(", ")})`,
+               WHERE change_id = ? AND ${PENDING} AND name IN (${names.map(() => "?").join(", ")})${onRun.sql}`,
             )
-            .bind(CHECK_SUMMARY_SUPERSEDED, now, now, changeId, ...names);
+            .bind(CHECK_SUMMARY_SUPERSEDED, now, now, changeId, ...names, ...onRun.bindings);
 
+    // The attempt is an aggregate, which yields a row even when no earlier
+    // attempt exists, so the run guard filters the aggregate's row, not the
+    // rows it reads.
+    const nextAttempt = `SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(attempt), 0) + 1, 'queued', ?, ?, 0, ?, ?, ?
+       FROM checks WHERE change_id = ? AND revision = ? AND name = ?`;
     const insert = db.prepare(
       `INSERT INTO checks (
          id, change_id, project_id, revision, base_sha, name, attempt, status,
          secret_ref, ci_config_digest, last_sequence, created_at, updated_at, deadline_at
        )
-       SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(attempt), 0) + 1, 'queued', ?, ?, 0, ?, ?, ?
-       FROM checks WHERE change_id = ? AND revision = ? AND name = ?
+       ${onRun.sql === "" ? nextAttempt : `SELECT * FROM (${nextAttempt}) WHERE 1${onRun.sql}`}
        RETURNING *`,
     );
     const results = await db.batch<CheckRow>([
@@ -254,10 +275,19 @@ export async function createCheckRuns(
           changeId,
           revision,
           name,
+          ...onRun.bindings,
         ),
       ),
     ]);
     const created = results.slice(1).flatMap((result) => result.results.map(rowToCheck));
+    if (created.length === 0) {
+      logger.info("Check runs not created: the change moved on to another evaluation", {
+        changeId,
+        revision,
+        forRun: args.forRun,
+      });
+      return ok([]);
+    }
     logger.info("Check runs created", { changeId, revision, count: created.length });
     return ok(created);
   } catch (error) {
