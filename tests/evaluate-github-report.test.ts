@@ -91,6 +91,13 @@ vi.mock("../src/evaluation", () => ({
   })),
 }));
 
+// How far the change was last reviewed (SI-36) is read before evaluating; these
+// tests script `listEvalRuns` for the report, so that read stays out of them.
+vi.mock("../src/services/incremental-review", async (importActual) => {
+  const actual = await importActual<typeof import("../src/services/incremental-review")>();
+  return { ...actual, loadPriorReview: vi.fn(async () => undefined) };
+});
+
 vi.mock("../src/storage/eval-runs", () => ({
   listEvalRuns: vi.fn().mockResolvedValue([]),
   recordEvalRuns: vi.fn(),

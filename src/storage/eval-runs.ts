@@ -1,4 +1,4 @@
-import type { EvalResult } from "../evaluation/types";
+import type { EvalResult, ReviewCoverage } from "../evaluation/types";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
@@ -26,6 +26,8 @@ export interface EvalRun {
   llmTokensEstimated?: boolean;
   /** Dollars the operator paid for this run, in millionths. Platform AI review only. */
   usdMicros?: number;
+  /** What the AI review on this row read (SI-36); `llm` rows only. */
+  review?: ReviewCoverage;
   /**
    * False when the policy this run was evaluated under turned inline review
    * comments off (`review.inlineComments: false`, SI-62). Absent means on.
@@ -90,8 +92,38 @@ interface EvalRunRow {
   llm_tokens?: number | null;
   llm_tokens_estimated?: number | null;
   usd_micros?: number | null;
-  /** Absent on a database that has not run migration 092. */
+  /** Absent on a database that has not run migration 093. */
   inline_review?: number | null;
+  review?: string | null;
+}
+
+/** The `review` column's value for a result: JSON, or null when it has none. */
+export function serializeReview(result: Pick<EvalResult, "review">): string | null {
+  return result.review !== undefined ? JSON.stringify(result.review) : null;
+}
+
+/**
+ * The `review` column read back, or undefined when absent or malformed. A
+ * malformed value is treated as no review, which only costs a full review.
+ */
+export function parseReview(value: string | null | undefined): ReviewCoverage | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const { scope, toSha, fromSha, findings, blocking } = parsed as Record<string, unknown>;
+    if (scope !== "full" && scope !== "incremental") return undefined;
+    const strings = (value: unknown): value is string[] =>
+      Array.isArray(value) && value.every((f) => typeof f === "string");
+    if (!strings(findings)) return undefined;
+    const review: ReviewCoverage = { scope, findings };
+    if (strings(blocking)) review.blocking = blocking;
+    if (typeof toSha === "string") review.toSha = toSha;
+    if (typeof fromSha === "string") review.fromSha = fromSha;
+    return review;
+  } catch {
+    return undefined;
+  }
 }
 
 function rowToEvalRun(row: EvalRunRow): EvalRun {
@@ -110,6 +142,8 @@ function rowToEvalRun(row: EvalRunRow): EvalRun {
     run.llmTokensEstimated = row.llm_tokens_estimated === 1;
   }
   if (typeof row.usd_micros === "number") run.usdMicros = row.usd_micros;
+  const review = parseReview(row.review);
+  if (review !== undefined) run.review = review;
   if (row.inline_review === 0) run.inlineReview = false;
   if (row.issues !== null) {
     try {
@@ -134,7 +168,7 @@ export async function recordEvalRuns(
 
   try {
     const stmt = db.prepare(
-      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros, inline_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros, review, inline_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
 
     const runs: EvalRun[] = [];
@@ -180,6 +214,7 @@ export async function recordEvalRuns(
       };
       if (result.issues !== undefined) run.issues = result.issues;
       withEvalRunCost(run, result);
+      if (result.review !== undefined) run.review = result.review;
       if (result.inlineReview === false) run.inlineReview = false;
       runs.push(run);
 
@@ -195,6 +230,7 @@ export async function recordEvalRuns(
           ranAt,
           roundId,
           ...evalRunCostColumns(result),
+          serializeReview(result),
           evalRunInlineReviewColumn(result),
         ),
       );

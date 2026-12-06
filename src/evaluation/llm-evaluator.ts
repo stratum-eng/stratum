@@ -25,7 +25,13 @@ import {
   resolveCheckAnswers,
   schemaWithChecks,
 } from "./review-checks";
-import { VERDICT_SCHEMA, formatFinding, parseVerdict, sortFindings } from "./review-findings";
+import {
+  VERDICT_SCHEMA,
+  blocks,
+  formatFinding,
+  parseVerdict,
+  sortFindings,
+} from "./review-findings";
 import { GUIDANCE_SYSTEM_RULE, renderReviewGuidance } from "./review-guidance";
 import { sanitizePolicy } from "./sanitize-policy";
 import type {
@@ -34,6 +40,7 @@ import type {
   EvalResult,
   EvaluationContext,
   Evaluator,
+  IncrementalReviewInput,
   LlmEvaluatorConfig,
 } from "./types";
 
@@ -138,6 +145,27 @@ const SYSTEM_PROMPT = [
   '"title": "<one line>", "body": "<explanation>", "confidence": <0.0-1.0>}]}',
 ].join(" ");
 
+/**
+ * Most earlier findings one follow-up prompt lists (SI-36). A follow-up is only
+ * planned for at most this many (`planIncrementalReview`), so none is left
+ * unlisted and so unresolvable.
+ */
+export const MAX_PRIOR_FINDINGS = 30;
+/** Characters of one earlier finding a follow-up prompt quotes. */
+const MAX_PRIOR_FINDING_CHARS = 600;
+
+/**
+ * The verdict schema for a follow-up review: the same, plus the numbers of the
+ * earlier findings the new commits fix.
+ */
+const INCREMENTAL_VERDICT_SCHEMA: Record<string, unknown> = {
+  ...VERDICT_SCHEMA,
+  properties: {
+    ...(VERDICT_SCHEMA.properties as Record<string, unknown>),
+    resolved: { type: "array", items: { type: "integer", minimum: 1 } },
+  },
+};
+
 export class LLMEvaluator implements Evaluator {
   /** The model used when a policy's `llm` entry names none. */
   static readonly DEFAULT_MODEL = DEFAULT_MODEL;
@@ -207,9 +235,14 @@ export class LLMEvaluator implements Evaluator {
 
       logger.debug("LLM config", { model, threshold, maxDiffChars, timeoutMs });
 
-      const truncated = diff.length > maxDiffChars;
+      // A follow-up push is reviewed as its own commits (SI-36), when the
+      // caller found them to stand for the change; otherwise the whole diff.
+      const incremental = context?.incrementalReview;
+      const priorFindings = incremental?.priorFindings ?? [];
+      const reviewDiff = incremental ? incremental.diff : diff;
+      const truncated = reviewDiff.length > maxDiffChars;
       const truncationNote = truncated
-        ? `Diff truncated for review: evaluated first ${maxDiffChars} of ${diff.length} chars`
+        ? `Diff truncated for review: evaluated first ${maxDiffChars} of ${reviewDiff.length} chars`
         : undefined;
 
       const policyContext = JSON.stringify(sanitizePolicy(policy));
@@ -226,14 +259,16 @@ export class LLMEvaluator implements Evaluator {
 
       // The project's own review guidance (SI-37), read from the base branch
       // and fenced as repository configuration. Path instructions are chosen
-      // by every file the change touches, not only the part that fits.
-      const guidance = renderReviewGuidance(policy.review, diffFilePaths(diff));
+      // by every file the review reads, not only the part that fits: on a
+      // follow-up (SI-36), the files of the new commits.
+      const guidance = renderReviewGuidance(policy.review, diffFilePaths(reviewDiff));
       // What was cut from the guidance or could not be used, listed with the
       // findings so the author knows what the reviewer did not see.
       const guidanceNotes = guidance.notes.map((note) => `Review guidance: ${note}`);
       // Named checks (SI-61), answered in the same call. Each result is an
       // issue line the pull request report reads back for its rows and statuses.
       const checks = policy.review?.checks ?? [];
+      const verdictSchema = incremental ? INCREMENTAL_VERDICT_SCHEMA : VERDICT_SCHEMA;
       const checkLines = (results: ReviewCheckResult[]) => results.map(formatCheckIssue);
 
       // The policy leads, so the cached prompt prefix a project's reviews share
@@ -243,7 +278,10 @@ export class LLMEvaluator implements Evaluator {
       const sections = [`Policy context: ${policyContext}`];
       if (guidance.text) sections.push(guidance.text);
       if (intent) sections.push(intent);
-      sections.push(`Diff to review:\n${diff.slice(0, maxDiffChars)}`);
+      // In the user message, not the system prompt, so a follow-up shares the
+      // cached prefix too.
+      if (incremental) sections.push(followUpBlock(incremental));
+      sections.push(`Diff to review:\n${reviewDiff.slice(0, maxDiffChars)}`);
       const messages = [
         {
           role: "system",
@@ -340,7 +378,7 @@ export class LLMEvaluator implements Evaluator {
           this.provider.run(model, messages, {
             maxOutputTokens,
             ...(config?.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
-            jsonSchema: checks.length > 0 ? schemaWithChecks(VERDICT_SCHEMA) : VERDICT_SCHEMA,
+            jsonSchema: checks.length > 0 ? schemaWithChecks(verdictSchema) : verdictSchema,
           }),
         timeoutMs,
       );
@@ -479,29 +517,75 @@ export class LLMEvaluator implements Evaluator {
       const checkResults = resolveCheckAnswers(checks, parsed.checks);
       const checkFailed = checkResults.some(checkBlocks);
       let score = parsed.score;
-      const passed = parsed.passed && !checkFailed && score >= threshold;
+      let passed = parsed.passed && !checkFailed && score >= threshold;
       if ((parsed.shape === "findings" && !parsed.passed) || checkFailed) {
         score = Math.min(score, Math.max(0, threshold - 0.01));
       }
-      const modelIssues = [
-        ...sortFindings(parsed.findings).map(formatFinding),
-        ...neutralizeCheckLines(parsed.issues),
-      ];
+      // An earlier finding stays open unless the follow-up says the new
+      // commits fix it, and an open one fails the change whatever the new code
+      // scored: the last review failed on it (SI-36).
+      const resolved = resolvedNumbers(responseText);
+      const stillOpen = priorFindings.filter((_, index) => !resolved.has(index + 1));
+      // Every open one is listed again, so it stays visible (and its thread on
+      // GitHub stays open); only one that failed the last review fails this one.
+      const priorBlocking = new Set(incremental?.priorBlocking ?? []);
+      // Without the line it was first reported at: the code may have moved
+      // since, and a line that is stale would anchor it to unrelated code.
+      const open = stillOpen.map(withoutLine);
+      const openBlocking = stillOpen
+        .filter((finding) => priorBlocking.has(finding))
+        .map(withoutLine);
+      if (openBlocking.length > 0) {
+        passed = false;
+        score = Math.min(score, Math.max(0, threshold - 0.01));
+      }
+      const sorted = sortFindings(parsed.findings);
+      const legacyIssues = neutralizeCheckLines(parsed.issues);
+      const modelIssues = [...sorted.map(formatFinding), ...legacyIssues];
       const issues = [
+        ...open,
         ...checkLines(checkResults),
         ...modelIssues,
         ...(truncationNote ? [truncationNote] : []),
         ...guidanceNotes,
       ];
+      // What the next follow-up re-checks: every finding still open, and
+      // which of them failed the change. A passing legacy verdict's issues
+      // never did.
+      const findings = [...new Set([...open, ...modelIssues])];
+      const blocking = [
+        ...new Set([
+          ...openBlocking,
+          ...sorted.filter(blocks).map(formatFinding),
+          ...(parsed.shape === "legacy" && !parsed.passed ? legacyIssues : []),
+        ]),
+      ];
 
-      logger.info("LLM evaluation complete", { score, passed, truncated });
+      logger.info("LLM evaluation complete", {
+        score,
+        passed,
+        truncated,
+        scope: incremental ? "incremental" : "full",
+        openPriorFindings: open.length,
+      });
 
       return ok({
         score,
         passed,
-        reason: parsed.reason,
+        reason: `${parsed.reason}${openFindingsSentence(open.length, priorFindings.length)}`,
         ...(issues.length > 0 ? { issues } : {}),
         costs,
+        // Only a review that read everything it was given marks the change as
+        // reviewed that far (SI-36); a truncated one leaves the last mark.
+        ...(truncated
+          ? {}
+          : {
+              review: {
+                scope: incremental ? ("incremental" as const) : ("full" as const),
+                findings,
+                blocking,
+              },
+            }),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -556,6 +640,74 @@ export class LLMEvaluator implements Evaluator {
       }
     }
   }
+}
+
+/**
+ * What a follow-up review is told: it reads only the commits since the last
+ * review, and which earlier findings to re-check, by number.
+ */
+function followUpBlock(incremental: IncrementalReviewInput): string {
+  const lines = [
+    `Follow-up review: this change was already reviewed up to commit ${incremental.sinceSha.slice(0, 12)}.`,
+    "The diff below is only what was pushed since then, not the whole change: review it,",
+    "and do not report code as missing because it is outside this diff.",
+  ];
+  const listed = incremental.priorFindings.slice(0, MAX_PRIOR_FINDINGS);
+  if (listed.length > 0) {
+    lines.push(
+      "These findings remain open from the last review. Add a `resolved` array to your answer with",
+      "the number of each one this diff fixes; leave a finding out unless the diff shows it fixed,",
+      "and do not report these findings again:",
+    );
+    listed.forEach((finding, index) => {
+      const flat = finding.replace(/\s+/g, " ");
+      const text =
+        flat.length > MAX_PRIOR_FINDING_CHARS
+          ? `${flat.slice(0, MAX_PRIOR_FINDING_CHARS)}...`
+          : flat;
+      lines.push(`${index + 1}. ${text}`);
+    });
+  }
+  return lines.join("\n");
+}
+
+/**
+ * The earlier findings a follow-up's answer says are fixed, by number. Only
+ * whole positive numbers count; anything else fixes nothing.
+ */
+function resolvedNumbers(text: string): Set<number> {
+  const trimmed = text.trim();
+  const fenced = /^```[A-Za-z]*\s*\n([\s\S]*?)\n?```$/.exec(trimmed);
+  try {
+    const body: unknown = JSON.parse(fenced?.[1] ?? trimmed);
+    if (body === null || typeof body !== "object" || Array.isArray(body)) return new Set();
+    const list = (body as Record<string, unknown>).resolved;
+    if (!Array.isArray(list)) return new Set();
+    return new Set(
+      list.filter((n): n is number => typeof n === "number" && Number.isInteger(n) && n > 0),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * A finding as `formatFinding` writes it, without its `:line` or `:start-end`.
+ * Any other text, a legacy verdict's bare issue among it, is left as it is.
+ */
+export function withoutLine(finding: string): string {
+  return finding.replace(/^(\[(?:blocker|major|minor|nit)\] \S+?):\d+(?:-\d+)?(?= )/, "$1");
+}
+
+/** The sentence a follow-up's reason ends with about the earlier findings. */
+function openFindingsSentence(open: number, total: number): string {
+  if (total === 0) return "";
+  if (open === 0) {
+    return total === 1
+      ? " The earlier finding is resolved."
+      : ` All ${total} earlier findings are resolved.`;
+  }
+  return ` ${open} of ${total} earlier ${total === 1 ? "finding is" : "findings are"} still open.`;
 }
 
 /** Does the text parse as JSON, after one optional code fence? */

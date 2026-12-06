@@ -288,15 +288,21 @@ function sameLogin(a: string | null | undefined, b: string): boolean {
  * Whether the `llm` runs read the whole change and produced a verdict, so a
  * finding they did not report again can be taken as fixed. A run that failed
  * closed, errored, was refused by a budget, or reviewed only part of the change
- * passes no such judgement: it failed without findings, or said it was partial.
+ * passes no such judgement: it failed without findings, said it was partial,
+ * or noted that its diff was truncated.
  */
 export function reviewWasComplete(
-  runs: ReadonlyArray<{ passed: boolean; reason: string }>,
+  runs: ReadonlyArray<{ passed: boolean; reason: string; issues?: string[] }>,
   findingsPerRun: readonly number[],
 ): boolean {
   if (runs.length === 0) return false;
   return runs.every(
-    (run, i) => (run.passed || (findingsPerRun[i] ?? 0) > 0) && !/partial review/i.test(run.reason),
+    (run, i) =>
+      (run.passed || (findingsPerRun[i] ?? 0) > 0) &&
+      !/partial review/i.test(run.reason) &&
+      // A review cut at its window never read the rest of the diff, so a
+      // finding there it did not repeat is unread, not fixed.
+      !(run.issues ?? []).some((issue) => issue.startsWith("Diff truncated for review")),
   );
 }
 

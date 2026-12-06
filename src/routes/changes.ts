@@ -28,6 +28,7 @@ import {
 import { dispatchChecks, dispatchTextOf } from "../services/check-runs";
 import { type DispatchOutcome, dispatchEvaluationRun } from "../services/evaluation-run";
 import { dropRejectedConnection, resolvePrAuthor } from "../services/github-pr-author";
+import { loadPriorReview } from "../services/incremental-review";
 import { changePageUrl, recordPromotionWaiting } from "../services/promotion-waiting";
 import { getCommitLogPreferNative } from "../storage/artifacts-reads";
 import { recordAudit } from "../storage/audit";
@@ -2201,12 +2202,16 @@ app.post("/changes/:id/evaluate", async (c) => {
   // This run's identity, recorded with its verdict: a run started later
   // outranks it even on the same revision, which `evaluatedSha` cannot tell.
   const inlineRun = { id: newEvaluationRunId(), startedAt: new Date().toISOString() };
+  // How far the change was last reviewed, so a follow-up push is reviewed as
+  // its new commits (SI-36).
+  const priorReview = await loadPriorReview(c.env.DB, logger, id);
   const evaluation = await evaluateWorkspace(c.env, logger, {
     project,
     workspaceRemote: workspace.remote,
     actorUserId: userId,
     ...(getWaitUntil(c) ? { waitUntil: getWaitUntil(c) } : {}),
     change: { title: change.title, description: change.description },
+    ...(priorReview !== undefined ? { priorReview } : {}),
   });
   if (!evaluation.success) {
     if (evaluation.error.code === "DIFF_BUILD_BUSY") {
