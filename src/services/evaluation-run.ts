@@ -252,6 +252,8 @@ export async function runEvaluationJob(
   // `change.evaluated` finds the revision's checks already queued.
   await dispatchChecks(env, log, {
     changeId,
+    // A later run that begins while this one dispatches takes the change over.
+    forRun: runId,
     ...dispatchTextOf(change),
     project,
     policy,
