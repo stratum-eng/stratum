@@ -38,6 +38,7 @@ import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { evaluateWorkspace } from "./change-flow";
 import { dispatchChecks, dispatchTextOf } from "./check-runs";
+import { loadPriorReview } from "./incremental-review";
 
 /**
  * A run that could not produce a verdict. `permanent` decides whether the
@@ -163,12 +164,16 @@ export async function runEvaluationJob(
   // decides attribution, never whether the gate runs.
   const actorUserId = (requester.success ? requester.data : undefined) ?? change.createdByUserId;
 
+  // How far the change was last reviewed, so a follow-up push is reviewed as
+  // its new commits (SI-36).
+  const priorReview = await loadPriorReview(env.DB, log, changeId);
   const evaluation = await evaluateWorkspace(env, log, {
     project,
     workspaceRemote: workspaceResult.data.remote,
     ...(actorUserId !== undefined ? { actorUserId } : {}),
     ...(waitUntil !== undefined ? { waitUntil } : {}),
     change: { title: change.title, description: change.description },
+    ...(priorReview !== undefined ? { priorReview } : {}),
   });
   if (!evaluation.success) {
     const { message: why, code, statusCode } = evaluation.error;

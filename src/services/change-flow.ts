@@ -58,6 +58,7 @@ import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
 import { cacheEvaluatedDiff } from "./change-diff";
 import { dispatchChecks, dispatchTextOf } from "./check-runs";
+import { type PriorReview, planIncrementalReview, stampReviews } from "./incremental-review";
 
 /**
  * The create-change + evaluate pipeline, extracted from the REST route so every
@@ -579,9 +580,14 @@ export async function evaluateWorkspace(
     waitUntil?: (promise: Promise<unknown>) => void;
     /** The change's title and description, shown to the `llm` reviewer (SI-30). */
     change?: ChangeIntent;
+    /**
+     * The change's last finished AI review, when it has one (SI-36). A tip
+     * that only adds commits on top of it is reviewed as the diff since then.
+     */
+    priorReview?: PriorReview;
   },
 ): Promise<Result<WorkspaceEvaluation, AppError>> {
-  const { project, workspaceRemote, actorUserId, waitUntil } = args;
+  const { project, workspaceRemote, actorUserId, waitUntil, priorReview } = args;
   const intent = changeIntent(args.change);
   const [projectReadToken, workspaceReadToken] = await Promise.all([
     freshRepoToken(env.ARTIFACTS, project.remote, "read", logger),
@@ -656,13 +662,45 @@ export async function evaluateWorkspace(
   // subject gates the meters and is recorded in the ledger, so resolving it
   // twice would pay for two agent walks and could name two different payers.
   const billingSubject = await resolveBillingSubject(env.DB, logger, project);
+  // Only worth the reads when an AI review will run to use it. Named review
+  // checks (SI-61) are questions about the whole change, which a diff of the
+  // new commits cannot answer, so a policy with any is reviewed in full.
+  const reviewChecks = policy.review?.checks?.length ?? 0;
+  if (priorReview !== undefined && reviewChecks > 0) {
+    logger.info("Reviewing the whole change: the policy names review checks", { reviewChecks });
+  }
+  const incremental =
+    priorReview !== undefined && reviewChecks === 0 && evaluators.some(({ type }) => type === "llm")
+      ? await planIncrementalReview({
+          artifacts: env.ARTIFACTS,
+          workspaceRemote,
+          logger,
+          prior: priorReview,
+          tipSha: evaluatedSha,
+          forkPointSha: mergeBaseOid,
+          fullDiff: diff,
+        })
+      : null;
   // The commit the diff was built against, from the diff's own clones: a base
   // resolved separately could name a tree these hunks do not apply to (#274).
-  const { evalRuns, evalResult } = await runEvaluation(evaluators, diff, policy, logger, {
+  const evaluated = await runEvaluation(evaluators, diff, policy, logger, {
     baseSha: mergeBaseOid,
     billing: billingContextFor(billingSubject, project.id, actorUserId),
     ...(intent ? { change: intent } : {}),
+    ...(incremental !== null ? { incrementalReview: incremental.input } : {}),
   });
+  const stamped = stampReviews(evaluated.evalRuns, {
+    tipSha: evaluatedSha,
+    prior: priorReview,
+    incremental,
+  });
+  const evalRuns = stamped.runs;
+  // The change's own verdict says it too, since that is the reason the change
+  // page and the API lead with.
+  const evalResult =
+    stamped.note === ""
+      ? evaluated.evalResult
+      : { ...evaluated.evalResult, reason: `${evaluated.evalResult.reason} ${stamped.note}` };
 
   return ok({
     diff,

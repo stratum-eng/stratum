@@ -33,6 +33,58 @@ export interface EvalResult {
    * including BYOK review, whose dollars are on the project's own bill.
    */
   usdMicros?: number;
+  /**
+   * What an AI review read (SI-36). Set by the `llm` evaluator only when its
+   * verdict covers everything it was given: a review that failed closed, timed
+   * out or ran out of budget leaves it unset, so the change is not marked as
+   * reviewed past the last review that finished.
+   */
+  review?: ReviewCoverage;
+}
+
+/**
+ * How far one AI review read a change. The evaluator sets `scope` and
+ * `findings`; the caller, which knows the commits, stamps `toSha` and
+ * `fromSha` before the verdict is recorded.
+ */
+export interface ReviewCoverage {
+  /** `full`: the whole change. `incremental`: only the commits after `fromSha`. */
+  scope: "full" | "incremental";
+  /** The commit the review read the change up to. */
+  toSha?: string;
+  /** For an incremental review, the commit the previous review read up to. */
+  fromSha?: string;
+  /**
+   * Every finding still open after the review: the model's own, and on an
+   * incremental review the earlier ones it did not see resolved. Never the
+   * evaluator's notes about coverage or guidance, so the next review re-checks
+   * only findings.
+   */
+  findings: string[];
+  /**
+   * The subset of `findings` that fails the change (a confident blocker or
+   * major, or a failing legacy verdict's issues). Absent on rows written
+   * before it existed, read as none.
+   */
+  blocking?: string[];
+}
+
+/**
+ * A follow-up review of a change (SI-36): the diff since the last finished
+ * review, and that review's open findings to re-check against it.
+ */
+export interface IncrementalReviewInput {
+  /** The commit the previous review read up to. */
+  sinceSha: string;
+  /** `sinceSha..tip` within the workspace: only the new commits. */
+  diff: string;
+  /** Open findings of the previous review, in its words. */
+  priorFindings: string[];
+  /**
+   * Those of `priorFindings` that failed it. One the new commits do not fix
+   * keeps the change failing; any other is only listed again.
+   */
+  priorBlocking: string[];
 }
 
 /**
@@ -113,6 +165,12 @@ export interface EvaluationContext {
    * is no change yet (a manual conflict resolution) or it has neither field.
    */
   change?: ChangeIntent;
+  /**
+   * Set when the `llm` evaluator may review only what changed since its last
+   * finished review (SI-36). Every other evaluator reads the whole diff and
+   * ignores this.
+   */
+  incrementalReview?: IncrementalReviewInput;
 }
 
 /** A change's title and description, as its author wrote them. */

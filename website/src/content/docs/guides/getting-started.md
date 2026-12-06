@@ -307,6 +307,11 @@ request stands even if the evaluation then passes. Every evaluator runs under it
 timeout plus a short grace), so one that hangs fails closed on its own and the
 rest still report. See [ADR 009](https://github.com/stratum-eng/stratum/blob/main/docs/adr/009-asynchronous-evaluation.md).
 
+**Re-evaluating reviews only what is new.** After a follow-up push, the `llm`
+evaluator reads only the commits since its last finished review, and re-checks
+the findings it left open; see
+[Follow-up pushes](/guides/code-review/#follow-up-pushes-are-reviewed-as-their-new-commits).
+
 A policy may declare **at most 16 `evaluators:` entries**; more than that is a
 policy error and blocks merges, the same as any other unusable entry. (The
 `deploys:` list has the same cap, for the same reason: one merge must not turn
