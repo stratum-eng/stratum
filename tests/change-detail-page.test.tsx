@@ -1,5 +1,5 @@
 import { renderToString } from "hono/jsx/dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChangeDetailPage, splitEvalRounds } from "../src/ui/pages/change-detail";
 import { CSS } from "../src/ui/styles";
 
@@ -44,7 +44,9 @@ describe("ChangeDetailPage provenance and merge metadata", () => {
     expect(html).toContain("GPT builder");
     expect(html).not.toContain("agent_gpt");
     expect(html).toContain("<dt>Merged</dt>");
-    expect(html).toContain(new Date("2026-01-03T10:00:00.000Z").toLocaleString());
+    expect(html).toContain(
+      '<time datetime="2026-01-03T10:00:00.000Z" title="Jan 3, 2026, 10:00 UTC">Jan 3, 2026</time>',
+    );
   });
 
   it("omits the provenance card and merged row when absent", () => {
@@ -452,6 +454,10 @@ describe("ChangeDetailPage: what the change is", () => {
 });
 
 describe("ChangeDetailPage: names, Markdown and phone layout (SI-24)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const userId = "usr_12972b35ff2445d28f2f31974d4f3520";
   const agentId = "agt_demo1";
   const actors = { users: { [userId]: "jo" }, agents: { [agentId]: "Demo builder" } };
@@ -558,9 +564,12 @@ describe("ChangeDetailPage: names, Markdown and phone layout (SI-24)", () => {
   });
 
   it("dates reviews and comments with the shared formatter inside <time>", () => {
+    vi.useFakeTimers({ now: new Date("2027-01-20T00:00:00.000Z") });
     const html = page();
     expect(html).toContain('<time datetime="2026-12-05T14:30:00.000Z"');
-    expect(html).toContain(">Dec 5, 2026</time>");
+    expect(html).toContain(
+      'datetime="2026-12-05T14:30:00.000Z" title="Dec 5, 2026, 14:30 UTC" class="review-time">Dec 5, 2026</time>',
+    );
   });
 
   it("marks the rows that must wrap on a phone", () => {
@@ -593,5 +602,79 @@ describe("ChangeDetailPage: names, Markdown and phone layout (SI-24)", () => {
     });
     expect(html).toContain("promoted to GitHub");
     expect(html).not.toContain("Imported from");
+  });
+});
+
+describe("ChangeDetailPage: one status vocabulary and one date format (SI-16)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function badge(
+    change: Partial<{ status: string; githubPrDraft: boolean; githubPrState: string }>,
+    layerMode?: boolean,
+  ): string {
+    return renderToString(
+      <ChangeDetailPage
+        change={{ ...baseChange, status: "open", ...change }}
+        evalRuns={[]}
+        provenance={null}
+        user={null}
+        {...(layerMode !== undefined ? { layerMode } : {})}
+      />,
+    );
+  }
+
+  it("labels the status badge in words, never the stored value", () => {
+    const needs = badge({ status: "needs_changes" });
+    expect(needs).toContain(">Needs changes</span>");
+    expect(needs).not.toContain(">needs_changes<");
+    expect(badge({ status: "evaluating" })).toContain(">Checking</span>");
+    expect(badge({ status: "open" })).toContain(">Not evaluated</span>");
+  });
+
+  it("says Ready to promote for a project linked to GitHub, Ready to merge otherwise", () => {
+    expect(badge({ status: "accepted" }, true)).toContain(">Ready to promote</span>");
+    expect(badge({ status: "accepted" }, false)).toContain(">Ready to merge</span>");
+  });
+
+  it("follows the pull request for a promoted change, as the Changes list does", () => {
+    expect(badge({ status: "promoted", githubPrDraft: true })).toContain(">Draft PR</span>");
+    expect(badge({ status: "promoted", githubPrDraft: false })).toContain(">In review</span>");
+    expect(badge({ status: "promoted", githubPrState: "merged" })).toContain(">Merged</span>");
+  });
+
+  it("labels check runs in words", () => {
+    const html = renderToString(
+      <ChangeDetailPage
+        change={{ ...baseChange, status: "accepted" }}
+        evalRuns={[]}
+        checks={[
+          {
+            id: "chk_1",
+            changeId: "chg_test123",
+            revision: "abc123",
+            name: "lint",
+            attempt: 1,
+            status: "errored",
+            createdAt: "2026-01-01T02:00:00.000Z",
+            deadlineAt: "2026-01-01T03:00:00.000Z",
+          },
+        ]}
+        provenance={null}
+        canReview={true}
+        user={null}
+      />,
+    );
+    expect(html).toContain(">Errored</span>");
+    expect(html).not.toContain(">errored</span>");
+  });
+
+  it("dates recent events relatively, with the UTC time on hover", () => {
+    vi.useFakeTimers({ now: new Date("2026-01-01T05:00:00.000Z") });
+    const html = render("open");
+    expect(html).toContain(
+      '<time datetime="2026-01-01T02:00:00.000Z" title="Jan 1, 2026, 02:00 UTC">3h ago</time>',
+    );
   });
 });
