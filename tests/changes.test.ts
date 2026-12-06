@@ -3411,9 +3411,16 @@ describe("POST /api/changes/:id/github-pr", () => {
       if (opts.retryAfterAtLeast === undefined) expect(retryAfter).toBe(30);
       else expect(retryAfter).toBeGreaterThanOrEqual(opts.retryAfterAtLeast);
       expect(retryAfter).toBeLessThanOrEqual(3600);
-      const body = (await res.json()) as { code: string; error: string };
+      const body = (await res.json()) as {
+        code: string;
+        error: string;
+        retryAfterSeconds: number;
+      };
       expect(body.code).toBe("PROMOTION_CHECK_UNAVAILABLE");
-      expect(body.error).toContain("try promoting again");
+      // The wait is in the body and the words too: an MCP client passes on
+      // the message, not the header.
+      expect(body.retryAfterSeconds).toBe(retryAfter);
+      expect(body.error).toContain("try promoting again in");
       expect(body.error).toContain("not an answer about the change");
       expect(body.error).not.toContain("has to promote it");
       expect(pushBranchToRemote).not.toHaveBeenCalled();
@@ -3485,6 +3492,22 @@ describe("POST /api/changes/:id/github-pr", () => {
           }),
       );
       await checkUnavailable(await promoteAsAgent(), { retryAfterAtLeast: 590 });
+      expect(treeReads()).toBe(1);
+    });
+
+    it("passes on GitHub's own Retry-After for a secondary rate limit, in the words too", async () => {
+      answerGitHub(
+        () =>
+          new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json", "Retry-After": "300" },
+          }),
+      );
+      const res = await promoteAsAgent();
+      expect(res.headers.get("Retry-After")).toBe("300");
+      const body = (await res.clone().json()) as { error: string };
+      expect(body.error).toContain("try promoting again in 5 minutes");
+      await checkUnavailable(res, { retryAfterAtLeast: 300 });
       expect(treeReads()).toBe(1);
     });
 

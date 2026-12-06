@@ -3636,7 +3636,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    properties:
+                      retryAfterSeconds:
+                        type: integer
+                        description: The same wait as `Retry-After`.
 
   /api/changes/{id}/github-pr/ready:
     parameters:

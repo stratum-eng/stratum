@@ -462,6 +462,9 @@ export class GitHubClient {
         networkError?: boolean;
         githubMessage?: string;
         errors?: GithubErrorDetail[];
+        /** GitHub's own `Retry-After`, in ms, when it sent one (a secondary
+         * rate limit or a 429). */
+        retryAfterMs?: number;
       }
   > {
     const maxRetries = requestOpts.maxRetries ?? MAX_RETRIES;
@@ -552,12 +555,16 @@ export class GitHubClient {
         if (isCircuitFailureStatus(response.status)) {
           this.recordCircuit(endpoint, false);
         }
+        const retryAfterSeconds = Number.parseInt(response.headers.get("Retry-After") ?? "", 10);
         return {
           success: false,
           error: `GitHub API error: ${response.status} - ${errorText}`,
           status: response.status,
           githubMessage,
           errors,
+          ...(Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+            ? { retryAfterMs: retryAfterSeconds * 1000 }
+            : {}),
         };
       }
 
@@ -1030,14 +1037,20 @@ export class GitHubClient {
         result.status === 429 ||
         (result.status === 403 && /secondary rate limit/i.test(result.githubMessage ?? ""));
       if (result.rateLimited === true || secondary) {
+        // GitHub's own wait when it gave one: its Retry-After, or the time
+        // until the primary limit resets. Otherwise at least a minute, which
+        // is what it asks after a secondary limit.
         const untilReset =
           result.rateLimitResetAt !== undefined ? result.rateLimitResetAt - Date.now() : 0;
         return {
           success: false,
           error: result.error,
           transient: true,
-          // GitHub asks for at least a minute after a secondary limit.
-          retryAfterMs: Math.max(untilReset, SECONDARY_RATE_LIMIT_WAIT_MS),
+          retryAfterMs: Math.max(
+            result.retryAfterMs ?? 0,
+            untilReset,
+            result.retryAfterMs === undefined ? SECONDARY_RATE_LIMIT_WAIT_MS : 0,
+          ),
         };
       }
       return {

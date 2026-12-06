@@ -2698,6 +2698,13 @@ const PROMOTION_CHECK_RETRY_AFTER_SECONDS = 30;
 /** The longest wait a promotion check suggests, however far off a rate-limit reset is. */
 const PROMOTION_CHECK_RETRY_AFTER_MAX_SECONDS = 3600;
 
+/** "30 seconds", "10 minutes": a wait in words, rounded up to whole minutes past one. */
+function describeWait(seconds: number): string {
+  if (seconds < 60) return `${seconds} seconds`;
+  const minutes = Math.ceil(seconds / 60);
+  return minutes === 1 ? "a minute" : `${minutes} minutes`;
+}
+
 /**
  * Runs `attempt` up to three times while it reports a failure worth retrying,
  * pausing between tries. Returns the last result.
@@ -2756,9 +2763,11 @@ async function promotionNeedsPerson(
   if (change.evaluatedSha === undefined) {
     return needsPerson(`This change has no evaluated revision on record. ${askPerson}`);
   }
-  // The check could not run, so it has no answer about the change yet.
-  const tryAgain =
-    "This is not an answer about the change: try promoting again in a moment. If it keeps happening, tell whoever runs this Stratum instance.";
+  // The check could not run, so it has no answer about the change yet. The
+  // wait is in the words as well as in Retry-After, because an MCP client
+  // passes on the message and not the header.
+  const tryAgain = (seconds: number) =>
+    `This is not an answer about the change: try promoting again in ${describeWait(seconds)}. If it keeps happening, tell whoever runs this Stratum instance.`;
   // Reading the two repositories is infrastructure, and it fails now and then
   // for reasons that are gone a second later: try again before giving up.
   const compared = await withPromotionCheckRetries(
@@ -2785,7 +2794,7 @@ async function promotionNeedsPerson(
     });
     return {
       kind: "unavailable",
-      reason: `The change's ${GITHUB_CONFIG_DIR}/ could not be compared with the project's right now. ${tryAgain}`,
+      reason: `The change's ${GITHUB_CONFIG_DIR}/ could not be compared with the project's right now. ${tryAgain(PROMOTION_CHECK_RETRY_AFTER_SECONDS)}`,
       retryAfterSeconds: PROMOTION_CHECK_RETRY_AFTER_SECONDS,
     };
   }
@@ -2828,14 +2837,17 @@ async function promotionNeedsPerson(
       transient: onGitHub.transient,
     });
     if (onGitHub.transient) {
-      const waitSeconds = Math.ceil((onGitHub.retryAfterMs ?? 0) / 1000);
+      const retryAfterSeconds = Math.min(
+        Math.max(
+          Math.ceil((onGitHub.retryAfterMs ?? 0) / 1000),
+          PROMOTION_CHECK_RETRY_AFTER_SECONDS,
+        ),
+        PROMOTION_CHECK_RETRY_AFTER_MAX_SECONDS,
+      );
       return {
         kind: "unavailable",
-        reason: `The repository's ${GITHUB_CONFIG_DIR}/ on GitHub could not be read right now. ${tryAgain}`,
-        retryAfterSeconds: Math.min(
-          Math.max(waitSeconds, PROMOTION_CHECK_RETRY_AFTER_SECONDS),
-          PROMOTION_CHECK_RETRY_AFTER_MAX_SECONDS,
-        ),
+        reason: `The repository's ${GITHUB_CONFIG_DIR}/ on GitHub could not be read right now. ${tryAgain(retryAfterSeconds)}`,
+        retryAfterSeconds,
       };
     }
     // GitHub answered, and not with a tree that can say what .github is: no
@@ -3109,9 +3121,17 @@ app.post("/changes/:id/github-pr", async (c) => {
       // Not a refusal of the change: the check could not run. Nothing was
       // pushed yet, so the caller can simply ask again (SI-75).
       logger.warn("Promotion check unavailable", { changeId: id, agentId });
-      return c.json({ error: refusal.reason, code: "PROMOTION_CHECK_UNAVAILABLE" }, 503, {
-        "Retry-After": String(refusal.retryAfterSeconds),
-      });
+      return c.json(
+        {
+          error: refusal.reason,
+          code: "PROMOTION_CHECK_UNAVAILABLE",
+          retryAfterSeconds: refusal.retryAfterSeconds,
+        },
+        503,
+        {
+          "Retry-After": String(refusal.retryAfterSeconds),
+        },
+      );
     }
     if (refusal) {
       logger.warn("Refusing promotion by a delegated credential", {

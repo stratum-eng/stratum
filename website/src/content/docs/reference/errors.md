@@ -147,7 +147,8 @@ codes are in the [OpenAPI specification](/reference/openapi/).
   compares the change's `.github/` with the project's and with GitHub's, and one
   of those reads could not be made: the repositories still couldn't be read after
   retrying, or GitHub was unreachable, failing or rate-limiting (then
-  `Retry-After` is GitHub's own wait, up to an hour). The check has no answer
+  `Retry-After` is GitHub's own wait, up to an hour). The body repeats the wait as
+  `retryAfterSeconds`, and the message says it in words. The check has no answer
   about the change yet, so a later try may still be refused with
   `PROMOTION_NEEDS_PERSON`. Nothing was pushed and nobody is emailed: promote
   again after the wait, and if it keeps happening, tell whoever runs the instance
