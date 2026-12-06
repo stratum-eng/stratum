@@ -175,6 +175,7 @@ button.nav-auth-link {
  */
 .nav-menu-toggle { display: none; }
 .nav-menu-button { display: none; }
+.nav-menu-close { display: none; }
 
 @media (max-width: 640px) {
   .nav { padding: 0.6rem 1rem; }
@@ -204,37 +205,61 @@ button.nav-auth-link {
     transition: background-color var(--duration-fast), color var(--duration-fast);
   }
   @media (hover: hover) {
-    .nav-menu-button:hover { background: var(--bg-raised); color: var(--text-primary); }
+    .nav-menu-button:hover { background-color: var(--bg-raised); color: var(--text-primary); }
   }
   .nav-menu-toggle:focus-visible ~ .nav-menu-button {
     outline: 2px solid var(--accent-text);
     outline-offset: 2px;
   }
-  /* The middle line, with the top and bottom lines as its shadows' stand-ins. */
-  .nav-menu-glyph,
-  .nav-menu-glyph::before,
-  .nav-menu-glyph::after {
-    display: block;
+  /*
+   * The glyph is drawn on the label itself: its background is the middle
+   * line, ::before and ::after the top and bottom, and the three fold into a
+   * cross while the menu is open. The words "Menu" and "Close" stay in the
+   * markup, visually hidden, as the button's accessible name in each state.
+   */
+  .nav-menu-button {
+    position: relative;
+    background-image: linear-gradient(currentColor, currentColor);
+    background-size: 1.125rem 2px;
+    background-position: center;
+    background-repeat: no-repeat;
+  }
+  .nav-menu-button::before,
+  .nav-menu-button::after {
+    content: "";
+    position: absolute;
+    left: calc(50% - 0.5625rem);
+    top: calc(50% - 1px);
     width: 1.125rem;
     height: 2px;
     border-radius: 1px;
     background: currentColor;
-    transition: transform var(--duration-fast), background-color var(--duration-fast);
+    transition: transform var(--duration-fast);
   }
-  .nav-menu-glyph { position: relative; }
-  .nav-menu-glyph::before,
-  .nav-menu-glyph::after { content: ""; position: absolute; left: 0; }
-  .nav-menu-glyph::before { top: -6px; }
-  .nav-menu-glyph::after { top: 6px; }
-  .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-glyph { background: transparent; }
-  .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-glyph::before { transform: translateY(6px) rotate(45deg); }
-  .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-glyph::after { transform: translateY(-6px) rotate(-45deg); }
+  .nav-menu-button::before { transform: translateY(-6px); }
+  .nav-menu-button::after { transform: translateY(6px); }
+  .nav-menu-toggle:checked ~ .nav-menu-button { background-size: 0 0; }
+  .nav-menu-toggle:checked ~ .nav-menu-button::before { transform: rotate(45deg); }
+  .nav-menu-toggle:checked ~ .nav-menu-button::after { transform: rotate(-45deg); }
+  .nav-menu-open,
+  .nav-menu-close {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-open { display: none; }
+  .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-close { display: inline; }
   /* Forced colors repaint backgrounds as Canvas, which would erase the lines. */
   @media (forced-colors: active) {
-    .nav-menu-glyph,
-    .nav-menu-glyph::before,
-    .nav-menu-glyph::after { forced-color-adjust: none; background: CanvasText; }
-    .nav-menu-toggle:checked ~ .nav-menu-button .nav-menu-glyph { background: transparent; }
+    .nav-menu-button,
+    .nav-menu-button::before,
+    .nav-menu-button::after { forced-color-adjust: none; }
+    .nav-menu-button { color: CanvasText; background-color: Canvas; }
+    .nav-menu-button::before,
+    .nav-menu-button::after { background: CanvasText; }
   }
 
   .nav-menu-toggle ~ .nav-auth {
