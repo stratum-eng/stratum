@@ -9,7 +9,7 @@
  *   npm run eval:review -- [--provider workers-ai|anthropic|openai] [--model M[#EFFORT]]
  *     [--judge-model M | --judge location] [--case NAME]... [--repeat N]
  *     [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
- *     [--reasoning-effort none|low|medium|high] [--out FILE]
+ *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--out FILE]
  *
  * With the gate's own model and no other flag, the gate's defaults apply, so a
  * baseline measures the gate as projects run it. Any other model is a candidate
@@ -17,7 +17,9 @@
  * otherwise: the longest timeout a policy allows, the widest diff window, and
  * 16,000 output tokens, since a reasoning model spends its thinking from them.
  * `--model ID#EFFORT` is the same as `--model ID --reasoning-effort EFFORT`, so
- * the workflow's one model input can carry both.
+ * the workflow's one model input can carry both. Candidates review four cases at
+ * a time (`--concurrency`), so 24 cases at up to two minutes each finish inside
+ * the workflow's 30-minute limit; the baseline reviews one at a time.
  *
  * Credentials come from the environment, never from flags:
  *   workers-ai  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Workers AI Read)
@@ -43,6 +45,7 @@ import {
   dollars,
   llmJudge,
   locationJudge,
+  mapPool,
   reviewCase,
   scoreCase,
   summarize,
@@ -73,6 +76,7 @@ type Args = {
   timeoutMs?: number;
   maxOutputTokens?: number;
   reasoningEffort?: LlmReasoningEffort;
+  concurrency?: number;
   out?: string;
 };
 
@@ -107,6 +111,7 @@ function parseArgs(argv: string[]): Args {
     else if (flag === "--repeat") args.repeat = Number(value());
     else if (flag === "--max-diff-chars") args.maxDiffChars = Number(value());
     else if (flag === "--timeout-ms") args.timeoutMs = Number(value());
+    else if (flag === "--concurrency") args.concurrency = Number(value());
     else if (flag === "--out") args.out = value();
     else throw new Error(`unknown flag ${flag}`);
   }
@@ -130,6 +135,7 @@ const CANDIDATE_BUDGET = {
   timeoutMs: MAX_LLM_TIMEOUT_MS,
   maxDiffChars: 100_000,
   maxOutputTokens: 16_000,
+  concurrency: 4,
 };
 
 function need(name: string): string {
@@ -231,8 +237,6 @@ const pct = (n: number) => `${(n * 100).toFixed(1)}%`;
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const { provider, model } = makeProvider(args);
-  const metered = new MeteredProvider(provider);
-  const evaluator = new LLMEvaluator(metered);
   const judge: Judge =
     args.judgeModel === "location" ? locationJudge : llmJudge(provider, args.judgeModel ?? model);
   const candidate = model !== LLMEvaluator.DEFAULT_MODEL;
@@ -255,10 +259,13 @@ async function main(): Promise<void> {
   const cases = loadCases(args.cases);
   const scores: CaseScore[] = [];
   const price = MODEL_PRICES[model];
+  const concurrency = args.concurrency ?? (candidate ? CANDIDATE_BUDGET.concurrency : 1);
 
   for (let round = 0; round < args.repeat; round++) {
-    for (const testCase of cases) {
-      metered.reset();
+    // Each case gets its own meter, so cases reviewed side by side are counted apart.
+    const roundScores = await mapPool(cases, concurrency, async (testCase) => {
+      const metered = new MeteredProvider(provider);
+      const evaluator = new LLMEvaluator(metered);
       const started = Date.now();
       const result = await reviewCase(evaluator, testCase, policy, quiet);
       const latencyMs = Date.now() - started;
@@ -274,7 +281,6 @@ async function main(): Promise<void> {
         judgedBy = ` (judge failed: ${error instanceof Error ? error.message.slice(0, 80) : "error"}; judged by location)`;
         return scoreCase(testCase, result, locationJudge, usage);
       });
-      scores.push(score);
       const verdict = score.error ? `ERROR ${score.error}` : score.passed ? "pass" : "fail";
       console.log(
         `${testCase.name.padEnd(22)} ${verdict.padEnd(5)} found ${score.found}/${score.expected}` +
@@ -282,7 +288,9 @@ async function main(): Promise<void> {
           ` ${score.inputTokens}+${score.outputTokens} tok` +
           `${price ? ` $${dollars(score, price).toFixed(5)}` : ""} ${latencyMs} ms${judgedBy}`,
       );
-    }
+      return score;
+    });
+    scores.push(...roundScores);
   }
 
   const summary = summarize(scores, price);
@@ -291,7 +299,7 @@ async function main(): Promise<void> {
     `model            ${args.provider} ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}`,
   );
   console.log(
-    `budget           ${timeoutMs ?? "gate default"} ms, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens`,
+    `budget           ${timeoutMs ?? "gate default"} ms, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens, ${concurrency} at a time`,
   );
   console.log(
     `judge            ${args.judgeModel === "location" ? "location only" : (args.judgeModel ?? model)}`,
