@@ -30,6 +30,9 @@
  * verdict's bare strings, coverage notes) are not findings and stay in the
  * verdict comment only.
  *
+ * A project turns this off with `review.inlineComments: false` in its policy
+ * (SI-62); the verdict comment and status are posted either way.
+ *
  * Best-effort like the rest of the GitHub report: every failure logs and
  * returns, and anything this cannot read safely (who we are on GitHub, which
  * threads are ours) stops it before it posts, since posting blind is what
@@ -346,6 +349,12 @@ export async function postInlineReview(
 
   const runs = evaluation.results.filter((r) => r.evaluatorType === REVIEW_EVALUATOR);
   if (runs.length === 0) return { ...outcome, skipped: "no review ran" };
+  // The project turned inline comments off (`review.inlineComments: false`,
+  // SI-62): post nothing and resolve nothing, so a thread a person left open
+  // is not closed by a feature they switched off.
+  if (runs.some((run) => run.inlineReview === false)) {
+    return { ...outcome, skipped: "turned off by policy" };
+  }
   const perRun = runs.map((run) =>
     (run.issues ?? []).map(parseFindingLine).filter((f): f is InlineFinding => f !== null),
   );

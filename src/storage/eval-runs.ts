@@ -26,6 +26,21 @@ export interface EvalRun {
   llmTokensEstimated?: boolean;
   /** Dollars the operator paid for this run, in millionths. Platform AI review only. */
   usdMicros?: number;
+  /**
+   * False when the policy this run was evaluated under turned inline review
+   * comments off (`review.inlineComments: false`, SI-62). Absent means on.
+   */
+  inlineReview?: false;
+}
+
+/**
+ * The `inline_review` column of an `eval_runs` row: 0 when the policy turned
+ * inline review comments off, NULL otherwise (the default, on). Stored with the
+ * run so a report rebuilt from storage, on promotion, honours the policy the
+ * verdict was reached under without loading it again.
+ */
+export function evalRunInlineReviewColumn(result: EvalResult): 0 | null {
+  return result.inlineReview === false ? 0 : null;
 }
 
 /**
@@ -75,6 +90,8 @@ interface EvalRunRow {
   llm_tokens?: number | null;
   llm_tokens_estimated?: number | null;
   usd_micros?: number | null;
+  /** Absent on a database that has not run migration 092. */
+  inline_review?: number | null;
 }
 
 function rowToEvalRun(row: EvalRunRow): EvalRun {
@@ -93,6 +110,7 @@ function rowToEvalRun(row: EvalRunRow): EvalRun {
     run.llmTokensEstimated = row.llm_tokens_estimated === 1;
   }
   if (typeof row.usd_micros === "number") run.usdMicros = row.usd_micros;
+  if (row.inline_review === 0) run.inlineReview = false;
   if (row.issues !== null) {
     try {
       const parsed = JSON.parse(row.issues);
@@ -116,7 +134,7 @@ export async function recordEvalRuns(
 
   try {
     const stmt = db.prepare(
-      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros, inline_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
 
     const runs: EvalRun[] = [];
@@ -162,6 +180,7 @@ export async function recordEvalRuns(
       };
       if (result.issues !== undefined) run.issues = result.issues;
       withEvalRunCost(run, result);
+      if (result.inlineReview === false) run.inlineReview = false;
       runs.push(run);
 
       statements.push(
@@ -176,6 +195,7 @@ export async function recordEvalRuns(
           ranAt,
           roundId,
           ...evalRunCostColumns(result),
+          evalRunInlineReviewColumn(result),
         ),
       );
     }
