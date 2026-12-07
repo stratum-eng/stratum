@@ -329,7 +329,8 @@ fixture or a doc that merely shows a policy file's diff is not one.
   30 matching lines) or list a directory, all at the change's own commit. It
   gets at most three rounds of at most six requests, twelve and 30,000
   characters of results in all, and must give its verdict after the last;
-  every round is another model call inside the same `timeoutMs`, metered like
+  every round is another model call, each allowed its own `timeoutMs` and all
+  within the review's overall deadline (three times `timeoutMs`), metered like
   the first. Files the review leaves out (lockfiles, generated and vendored
   code, your `ignore` globs) are not read, and a read that fails is reported
   to the reviewer rather than failing the review. It is off by default while

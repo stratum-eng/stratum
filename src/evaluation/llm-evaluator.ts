@@ -574,6 +574,7 @@ export class LLMEvaluator implements Evaluator {
                 exploreFiles
                   ? new ExploreSession(exploreFiles, exploreLimits, config?.ignore ?? [])
                   : undefined,
+                reviewDeadlineAt,
               ),
             ),
         );
@@ -853,6 +854,7 @@ export class LLMEvaluator implements Evaluator {
     logger: Logger,
     source: { source?: "byok" },
     explore?: ExploreSession,
+    reviewDeadlineAt?: number,
   ): Promise<PartOutcome> {
     if (!explore) {
       const step = await this.callPart(
@@ -871,9 +873,10 @@ export class LLMEvaluator implements Evaluator {
         ? { kind: "failed", how: "closed", why: "response asked to read files", cost: step.cost }
         : step;
     }
-    // Exploration (SI-89): every call of the part shares its deadline, and
-    // what the calls before the verdict cost is added to the part's cost.
-    const deadlineAt = Date.now() + timeoutMs;
+    // Exploration (SI-89): `timeoutMs` bounds each call, as it does for a
+    // review that does not explore, and the review's own deadline bounds the
+    // part. What the calls before the verdict cost is added to the part's cost.
+    const deadlineAt = reviewDeadlineAt ?? Date.now() + timeoutMs;
     let conversation = messages;
     const transcript: string[] = [];
     let spent: CostSample | undefined;
@@ -885,7 +888,11 @@ export class LLMEvaluator implements Evaluator {
           model,
         });
         return withSpent(
-          { kind: "failed", how: "closed", why: `no verdict within ${timeoutMs}ms` },
+          {
+            kind: "failed",
+            how: "closed",
+            why: "the review's deadline passed while the reviewer was reading the repository",
+          },
           spent,
         );
       }
@@ -893,13 +900,14 @@ export class LLMEvaluator implements Evaluator {
       // JSON mode would hold the answer to the verdict's shape, so the calls
       // that may read go without it; the last one keeps it.
       const callOptions = mayExplore ? withoutJsonSchema(options) : options;
+      const callMs = Math.min(timeoutMs, remainingMs);
       const step = await this.callPart(
         model,
         conversation,
         estimate,
         callOptions,
-        remainingMs,
-        timeoutMs,
+        callMs,
+        callMs,
         logger,
         source,
         mayExplore,
@@ -914,7 +922,11 @@ export class LLMEvaluator implements Evaluator {
       if (answered === TIMED_OUT) {
         logger.warn("Exploration reads outlasted the review's deadline, failing closed", { model });
         return withSpent(
-          { kind: "failed", how: "closed", why: `no verdict within ${timeoutMs}ms` },
+          {
+            kind: "failed",
+            how: "closed",
+            why: "the review's deadline passed while the reviewer was reading the repository",
+          },
           spent,
         );
       }
