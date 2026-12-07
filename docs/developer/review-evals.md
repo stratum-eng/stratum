@@ -71,6 +71,14 @@ Commits the checkout lacks are fetched from `origin` first (CI's checkout is sha
 credentials for the job); a commit that cannot be fetched stops the run rather than measuring that
 case without context.
 
+**Exploration (SI-89).** Off by default, as in the gate (`llm.explore`). `--explore`, or `+explore`
+in the workflow's model input (`openai/gpt-5.6-luna#high+explore`, after any `+context`), lets the
+reviewer read the repository itself before its verdict: it may answer with requests to read a file or
+line range, search for a word or list a directory at the case's commit, and is shown the results, at
+most three rounds of six requests, twelve and 30,000 characters per part of the review (`DEFAULT_EXPLORE_LIMITS` in
+`src/evaluation/review-explore.ts`). Each round is another call, so tokens and dollars per review count
+every call. Commits the checkout lacks are fetched as for repository context. `+repeat=N` in the model input sets the rounds from the workflow (`--repeat`), for a one-round smoke test before a full run.
+
 **In CI.** `.github/workflows/review-eval.yml` runs the suite on every ready pull request that
 touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, and on demand from the
 Actions tab (`workflow_dispatch`, optionally with another model). The numbers are in the job summary
@@ -260,6 +268,7 @@ chat completions endpoint, not the gate's binding.
 | Luna high + context | 13.3 (13–14) | 20.5% (22.6%) | 51.4% | 6, 5, 5 | 16,305 + 7,735 | $0.0125 | 67 s |
 | Luna high + fuller-hunt prompt (PR #593, closed) | 16.0 (14–19) | 24.6% (26.2%) | 51.4% | 8, 5, 4 | 11,610 + 8,665 | $0.0127 | 76 s |
 | Luna high + context with callers and tests (PR #594) | 14.7 (13–16) | 22.6% (24.1%) | 58.3% | 4, 8, 6 | 16,392 + 7,775 | $0.0126 | 76 s |
+| Luna high + exploration (SI-89, PR #598), **one round** | 14 | 21.5% (21.5%) | 58.3% | 5 | 56,979 + 17,196 | $0.0320 | 161 s |
 
 No known false alarm was reported again in any of these runs; unlisted findings, which need
 triage, ran at 0.8 to 1.5 a case.
@@ -271,6 +280,12 @@ fell below it (13.3 against 15 to 16), so none of them is a gain, and context co
 in advisory mode (PR #596, `advisory: true`): its verdict and findings are posted, and the gate never
 blocks a merge on them. All of these remain far from the launch bar: about 5 of the 22 findings on
 the bar's cases.
+
+**Exploration (SI-89, Dec 7).** Letting Luna read the repository itself before its verdict, as
+CodeRabbit's reviewer does, placed 14 of 65 in one round, just below the diff-only rounds (15 to 16)
+and not above them, at nearly three times the cost and more than twice the latency; it also left about one
+unlisted finding a case for triage. Only one round was run, to keep the day's eval spend near $3, so
+it is not a measured mean. It stays off (`llm.explore`) and in the suite for the next model or prompt.
 
 ## Next
 

@@ -181,15 +181,33 @@ export function llmReviewBudgetChars(
 }
 
 /**
+ * Rounds of read requests an exploring reviewer may make before its verdict
+ * (SI-89), each another call. Here so the review's deadline can count them.
+ */
+export const LLM_EXPLORE_ROUNDS = 3;
+/**
+ * The longest an exploring review may take however many parts it has: ten
+ * minutes, so a review that reads can never hold an evaluation for long.
+ */
+export const MAX_EXPLORING_REVIEW_MS = 600_000;
+
+/**
  * The longest an `llm` review can take: every wave of parallel calls running
  * to its own timeout. The evaluator's outer deadline is sized from this, so a
- * review in parts is never cut off by a deadline sized for one call.
+ * review in parts is never cut off by a deadline sized for one call. A review
+ * that explores (SI-89) makes up to {@link LLM_EXPLORE_ROUNDS} more calls per
+ * part, one after another, so each wave gets that many more timeouts, within
+ * {@link MAX_EXPLORING_REVIEW_MS}.
  */
 export function llmReviewDeadlineMs(
-  config: { timeoutMs?: number; maxDiffChars?: number; maxReviewChars?: number } | undefined,
+  config:
+    | { timeoutMs?: number; maxDiffChars?: number; maxReviewChars?: number; explore?: boolean }
+    | undefined,
 ): number {
   const waves = Math.ceil(MAX_LLM_REVIEW_PARTS / LLM_REVIEW_CONCURRENCY);
-  return waves * llmTimeoutMs(config);
+  const plain = waves * llmTimeoutMs(config);
+  if (config?.explore !== true) return plain;
+  return Math.max(plain, Math.min(MAX_EXPLORING_REVIEW_MS, plain * (LLM_EXPLORE_ROUNDS + 1)));
 }
 
 /**

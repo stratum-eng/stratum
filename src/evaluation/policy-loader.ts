@@ -791,6 +791,7 @@ const LLM_CONFIG_KEYS = new Set([
   "maxDiffChars",
   "maxReviewChars",
   "contextChars",
+  "explore",
   "advisory",
   "ignore",
   "timeoutMs",
@@ -936,6 +937,16 @@ export function sanitizeLlmConfig(
     logger.warn("Ignoring policy field that is not a boolean", {
       field: "llm.advisory",
       submitted: forLog(source.advisory),
+    });
+  }
+
+  if (typeof source.explore === "boolean") {
+    if (source.explore) config.explore = true;
+  } else if (source.explore !== undefined) {
+    // Ignored rather than rejected: the default is the review as it always was.
+    logger.warn("Ignoring policy field that is not a boolean", {
+      field: "llm.explore",
+      submitted: forLog(source.explore),
     });
   }
 

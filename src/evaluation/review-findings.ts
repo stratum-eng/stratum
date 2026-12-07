@@ -190,7 +190,7 @@ export function formatFinding(finding: ReviewFinding): string {
   return `[${finding.severity}] ${where} ${finding.title}${body} (${finding.category}, confidence ${confidence})`;
 }
 
-function unfence(text: string): string {
+export function unfence(text: string): string {
   const trimmed = text.trim();
   const fenced = /^```[A-Za-z]*\s*\n([\s\S]*?)\n?```$/.exec(trimmed);
   return fenced?.[1] ?? trimmed;

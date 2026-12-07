@@ -469,6 +469,14 @@ export interface LlmEvaluatorConfig {
    */
   contextChars?: number;
   /**
+   * `true` lets the reviewer read the repository itself while it reviews
+   * (SI-89): before its verdict it may ask to read files or line ranges,
+   * search for a word or list a directory at the reviewed revision, a few
+   * rounds within fixed limits (`DEFAULT_EXPLORE_LIMITS`). Off by default
+   * until the review eval suite shows it helps.
+   */
+  explore?: boolean;
+  /**
    * `true` makes the AI review advisory (SI-33): it still runs, posts its
    * findings and records its cost, but its verdict never fails the change.
    * The run's reason says whether it would have failed, so a soak can count
