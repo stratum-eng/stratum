@@ -831,6 +831,11 @@ export function explainCase(testCase: ReviewCase, score: CaseScore): string[] {
   const where = (f: { file?: string; line?: number; endLine?: number }) =>
     `${f.file ?? "?"}:${f.line ?? "?"}${f.endLine && f.endLine !== f.line ? `-${f.endLine}` : ""}`;
   const out: string[] = [];
+  // A failing verdict with nothing reported is usually the gate failing
+  // closed (a timeout, an unreadable answer), which no other line shows.
+  if (!score.passed && score.reported === 0 && score.reason) {
+    out.push(`  REASON    ${score.reason.replace(/\s+/g, " ").slice(0, 200)}`);
+  }
   expected.forEach((e, ei) => {
     const ri = byExpected.get(ei);
     const r = ri === undefined ? undefined : score.findings[ri];

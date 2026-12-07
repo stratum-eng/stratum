@@ -113,12 +113,7 @@ export function exploreSystemRule(limits: ExploreLimits): string {
  * carries `requests`.
  */
 export function parseExploreRequests(text: string): ExploreRequest[] | null {
-  let body: unknown;
-  try {
-    body = JSON.parse(unfence(text));
-  } catch {
-    return null;
-  }
+  const body = parseObject(text);
   if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
   const answer = body as Record<string, unknown>;
   if (!Array.isArray(answer.requests)) return null;
@@ -129,6 +124,35 @@ export function parseExploreRequests(text: string): ExploreRequest[] | null {
     if (request) requests.push(request);
   }
   return requests;
+}
+
+/**
+ * The answer as JSON: whole, inside one code fence, or the outermost braces of
+ * an answer that wrapped its object in a sentence. Null when none parses.
+ */
+function parseObject(text: string): unknown {
+  const unfenced = unfence(text);
+  try {
+    return JSON.parse(unfenced);
+  } catch {
+    const first = unfenced.indexOf("{");
+    const last = unfenced.lastIndexOf("}");
+    if (first === -1 || last <= first) return null;
+    try {
+      return JSON.parse(unfenced.slice(first, last + 1));
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * A round's requests as the next call shows them back to the model: rebuilt
+ * from what was parsed, never the model's own text, so nothing else it wrote
+ * is replayed.
+ */
+export function describeRequests(requests: readonly ExploreRequest[]): string {
+  return JSON.stringify({ requests });
 }
 
 function normalizeRequest(raw: unknown): ExploreRequest | null {

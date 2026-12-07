@@ -78,6 +78,12 @@ describe("parseExploreRequests", () => {
     ]);
   });
 
+  it("finds a request object wrapped in a sentence", () => {
+    expect(
+      parseExploreRequests('I need more context. {"requests": [{"tool": "list", "path": "src"}]}'),
+    ).toEqual([{ tool: "list", path: "src" }]);
+  });
+
   it("is not a request object when the answer is a verdict or not JSON", () => {
     expect(parseExploreRequests('{"score": 1, "summary": "ok", "findings": []}')).toBeNull();
     expect(parseExploreRequests('{"score": 1, "requests": []}')).toBeNull();
@@ -271,10 +277,16 @@ describe("LLMEvaluator with exploration", () => {
     expect(sent[0]?.messages[0]?.content).toContain(exploreSystemRule(DEFAULT_EXPLORE_LIMITS));
     // The reads go without JSON mode; the conversation carries the request and the results.
     expect(sent[0]?.options?.jsonSchema).toBeUndefined();
+    // Still one system and one user turn: the user turn grows by the round's
+    // requests, rebuilt from what was parsed, and their results.
+    const first = sent[0]?.messages ?? [];
     const second = sent[1]?.messages ?? [];
-    expect(second[2]).toEqual({ role: "assistant", content: ask });
-    expect(second[3]?.role).toBe("user");
-    expect(second[3]?.content).toContain("src/api/handler.ts:2: await save(req.id);");
+    expect(second.map((m) => m.role)).toEqual(["system", "user"]);
+    expect(second[1]?.content.startsWith(first[1]?.content ?? "-")).toBe(true);
+    expect(second[1]?.content).toContain(
+      'Your read requests, round 1: {"requests":[{"tool":"search","query":"save"}]}',
+    );
+    expect(second[1]?.content).toContain("src/api/handler.ts:2: await save(req.id);");
     const tokens = (result.data.costs ?? []).reduce((sum, c) => sum + c.quantity, 0);
     expect(tokens).toBe(220);
   });

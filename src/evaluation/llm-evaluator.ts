@@ -46,6 +46,7 @@ import {
   DEFAULT_EXPLORE_LIMITS,
   type ExploreRequest,
   ExploreSession,
+  describeRequests,
   exploreSystemRule,
   parseExploreRequests,
 } from "./review-explore";
@@ -873,6 +874,7 @@ export class LLMEvaluator implements Evaluator {
     // what the calls before the verdict cost is added to the part's cost.
     const deadlineAt = Date.now() + timeoutMs;
     let conversation = messages;
+    const transcript: string[] = [];
     let spent: CostSample | undefined;
     for (;;) {
       const remainingMs = deadlineAt - Date.now();
@@ -918,11 +920,18 @@ export class LLMEvaluator implements Evaluator {
         requests: step.requests.length,
         roundsLeft: explore.roundsLeft,
       });
-      conversation = [
-        ...conversation,
-        { role: "assistant", content: step.text },
-        { role: "user", content: answered },
-      ];
+      // One user turn that grows, not an assistant turn per round: a turn the
+      // model wrote is not taken the same way by every provider (Cloudflare's
+      // OpenAI-compatible endpoint among them), and the original prompt stays
+      // the prefix every call shares, which providers cache.
+      transcript.push(
+        `Your read requests, round ${transcript.length + 1}: ${describeRequests(step.requests)}\n\n${answered}`,
+      );
+      conversation = messages.map((message, index) =>
+        index === messages.length - 1
+          ? { ...message, content: `${message.content}\n\n${transcript.join("\n\n")}` }
+          : message,
+      );
     }
   }
 
@@ -1045,7 +1054,7 @@ export class LLMEvaluator implements Evaluator {
 
       if (allowExplore) {
         const requests = parseExploreRequests(responseText);
-        if (requests !== null) return { kind: "explore", requests, text: responseText, cost };
+        if (requests !== null) return { kind: "explore", requests, cost };
       }
       if (!isJson(responseText)) return failClosed("response was not valid JSON");
       const parsed = parseVerdict(responseText);
@@ -1087,8 +1096,6 @@ type CostSample = NonNullable<EvalResult["costs"]>[number];
 interface ExploreStep {
   kind: "explore";
   requests: ExploreRequest[];
-  /** The answer as the model wrote it, sent back as its own turn. */
-  text: string;
   cost: CostSample;
 }
 
