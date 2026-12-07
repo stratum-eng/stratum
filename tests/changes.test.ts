@@ -68,6 +68,18 @@ vi.mock("../src/storage/git-ops", async (importActual) => {
   };
 });
 
+// Promote first pushes only what GitHub lacks (SI-95). Most of this suite was
+// written against the full-history push, so by default that first way reports
+// it cannot settle the walk and the route falls back to it; the minimal way's
+// own route behaviour is under "pushing only what GitHub lacks" below, and the
+// push itself against real repositories in github-push.test.ts.
+vi.mock("../src/storage/github-push", () => ({
+  pushMissingToGitHub: vi.fn(async () => ({
+    success: false,
+    error: { kind: "needs-full-history", reason: "test default" },
+  })),
+}));
+
 // No change in this suite came from a mirror's pull request (#420); that path
 // has its own suite, on a real database, in mirror-pull-requests.test.ts.
 vi.mock("../src/storage/external-pull-requests", () => ({
@@ -271,6 +283,7 @@ import {
   resolveLocalTip,
   rootEntryDiffers,
 } from "../src/storage/git-ops";
+import { pushMissingToGitHub } from "../src/storage/github-push";
 import { packObjects } from "../src/storage/object-loader";
 import { recordProvenance } from "../src/storage/provenance";
 import { getProject, getWorkspace } from "../src/storage/state";
@@ -2879,7 +2892,7 @@ describe("POST /api/changes/:id/github-pr", () => {
       expect.anything(),
       // #181: the fork copies the parent's default branch under the same name,
       // so a `develop`-default project has no `main` for the clone to find.
-      { ref: "develop", fullHistory: true, timeoutMs: 120_000 },
+      { ref: "develop", fullHistory: true, noCheckout: true, timeoutMs: 120_000 },
     );
     // …and its tip is pushed to the Stratum-owned head ref on GitHub. The
     // pushed LOCAL ref has to be the same branch the clone above asked for:
@@ -3424,7 +3437,8 @@ describe("POST /api/changes/:id/github-pr", () => {
         // The agent, not its owner.
         expect.objectContaining({ promotedBy: "agent_test" }),
       );
-      // The whole .github entry is compared, on the project's own branch.
+      // The whole .github entry is compared, on the project's own branch,
+      // reading the workspace from the clone the promotion already made.
       expect(rootEntryDiffers).toHaveBeenCalledWith(
         githubProject.remote,
         "artifacts-token",
@@ -3433,7 +3447,9 @@ describe("POST /api/changes/:id/github-pr", () => {
         expect.anything(),
         ".github",
         "develop",
+        { fs: {}, dir: "/" },
       );
+      expect(cloneRepo).toHaveBeenCalledTimes(2);
     });
 
     it("cannot promote a change the gates have not accepted", async () => {
@@ -3896,7 +3912,7 @@ describe("POST /api/changes/:id/github-pr", () => {
         mockWorkspace.remote,
         "artifacts-token",
         expect.anything(),
-        { ref: "release-2026", fullHistory: true, timeoutMs: 120_000 },
+        { ref: "release-2026", fullHistory: true, noCheckout: true, timeoutMs: 120_000 },
       );
       expect(resolveLocalTip).toHaveBeenCalledWith({}, "/", "release-2026");
     });
@@ -3912,6 +3928,148 @@ describe("POST /api/changes/:id/github-pr", () => {
         "chg_abc123",
         "promoted",
         expect.not.objectContaining({ githubHeadSha: expect.anything() }),
+      );
+    });
+  });
+
+  describe("pushing only what GitHub lacks (SI-95)", () => {
+    const pushedMinimal = {
+      success: true as const,
+      data: {
+        commits: 1,
+        objects: 3,
+        bytes: 1200,
+        remoteChecks: 1,
+        deepenRounds: 0,
+        upToDate: false,
+      },
+    };
+
+    beforeEach(() => {
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: { ...acceptedChange, evaluatedSha: "sha-evaluated" },
+      });
+      vi.mocked(resolveLocalTip).mockResolvedValue({ success: true, data: "sha-evaluated" });
+    });
+
+    it("clones shallow, pushes from that clone, and never clones in full", async () => {
+      vi.mocked(pushMissingToGitHub).mockResolvedValueOnce(pushedMinimal);
+
+      const res = await promote();
+
+      expect(res.status).toBe(200);
+      expect(cloneRepo).toHaveBeenCalledTimes(1);
+      expect(cloneRepo).toHaveBeenCalledWith(
+        mockWorkspace.remote,
+        "artifacts-token",
+        expect.anything(),
+        { ref: "develop", depth: 10, noCheckout: true },
+      );
+      expect(pushMissingToGitHub).toHaveBeenCalledWith(
+        {},
+        "/",
+        expect.objectContaining({
+          url: "https://github.com/acme/widgets.git",
+          remoteRef: "refs/heads/stratum/chg_abc123",
+          localRef: "develop",
+          token: "ghp_secret_token",
+          startDepth: 10,
+        }),
+        expect.anything(),
+      );
+      expect(pushBranchToRemote).not.toHaveBeenCalled();
+      // The evaluated-revision gate still runs first, and the PR comes after.
+      const tipOrder = vi.mocked(resolveLocalTip).mock.invocationCallOrder[0] ?? -1;
+      const pushOrder = vi.mocked(pushMissingToGitHub).mock.invocationCallOrder[0] ?? -1;
+      const prOrder = fetchMock.mock.invocationCallOrder.at(-1) ?? -1;
+      expect(tipOrder).toBeLessThan(pushOrder);
+      expect(pushOrder).toBeLessThan(prOrder);
+      expect(updateChangeStatus).toHaveBeenCalledWith(
+        env.DB,
+        expect.anything(),
+        "chg_abc123",
+        "promoted",
+        expect.objectContaining({ githubHeadSha: "sha-evaluated" }),
+      );
+    });
+
+    it("asks GitHub whether it has a commit, and treats a 404 as no", async () => {
+      vi.mocked(pushMissingToGitHub).mockResolvedValueOnce(pushedMinimal);
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.includes("/git/commits/")) {
+          return url.endsWith("a".repeat(40))
+            ? new Response("{}", { status: 200 })
+            : new Response('{"message":"Not Found"}', { status: 404 });
+        }
+        return githubPrCreated(url);
+      });
+      await promote();
+      const remoteHas = vi.mocked(pushMissingToGitHub).mock.calls[0]?.[2].remoteHas;
+      expect(remoteHas).toBeDefined();
+      await expect(remoteHas?.("a".repeat(40))).resolves.toBe("yes");
+      await expect(remoteHas?.("b".repeat(40))).resolves.toBe("no");
+      expect(fetchMock).toHaveBeenCalledWith(
+        `https://api.github.com/repos/acme/widgets/git/commits/${"a".repeat(40)}`,
+        expect.anything(),
+      );
+    });
+
+    it("falls back to the full clone and push when GitHub refuses what it sent", async () => {
+      vi.mocked(pushMissingToGitHub).mockResolvedValueOnce({
+        success: false,
+        error: { kind: "rejected", reason: "unpack: missing necessary objects" },
+      });
+
+      const res = await promote();
+
+      expect(res.status).toBe(200);
+      expect(cloneRepo).toHaveBeenLastCalledWith(
+        mockWorkspace.remote,
+        "artifacts-token",
+        expect.anything(),
+        { ref: "develop", fullHistory: true, noCheckout: true, timeoutMs: 120_000 },
+      );
+      expect(pushBranchToRemote).toHaveBeenCalledWith(
+        {},
+        "/",
+        expect.objectContaining({ force: true, localRef: "develop" }),
+        expect.anything(),
+      );
+    });
+
+    it("holds the full clone to the evaluated revision too", async () => {
+      // The first clone is at the evaluated revision; by the time the fallback
+      // clones again, the workspace has moved on.
+      vi.mocked(resolveLocalTip)
+        .mockResolvedValueOnce({ success: true, data: "sha-evaluated" })
+        .mockResolvedValueOnce({ success: true, data: "sha-advanced" });
+
+      const res = await promote();
+
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { code: string }).code).toBe("STALE_WORKSPACE");
+      expect(pushBranchToRemote).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalledWith(
+        "https://api.github.com/repos/acme/widgets/pulls",
+        expect.anything(),
+      );
+    });
+
+    it("reports a push that could not be made, without a second try in full", async () => {
+      vi.mocked(pushMissingToGitHub).mockResolvedValueOnce({
+        success: false,
+        error: { kind: "error", error: new AppError("Git error: timed out", "GIT_ERROR", 502) },
+      });
+
+      const res = await promote();
+
+      expect(res.status).toBe(502);
+      expect(cloneRepo).toHaveBeenCalledTimes(1);
+      expect(pushBranchToRemote).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalledWith(
+        "https://api.github.com/repos/acme/widgets/pulls",
+        expect.anything(),
       );
     });
   });
@@ -3948,7 +4106,7 @@ describe("POST /api/changes/:id/github-pr", () => {
       mockWorkspace.remote,
       "artifacts-token",
       expect.anything(),
-      { ref: "trunk", fullHistory: true, timeoutMs: 120_000 },
+      { ref: "trunk", fullHistory: true, noCheckout: true, timeoutMs: 120_000 },
     );
   });
 
@@ -3969,7 +4127,7 @@ describe("POST /api/changes/:id/github-pr", () => {
       mockWorkspace.remote,
       "artifacts-token",
       expect.anything(),
-      { ref: "develop", fullHistory: true, timeoutMs: 120_000 },
+      { ref: "develop", fullHistory: true, noCheckout: true, timeoutMs: 120_000 },
     );
     // `release/2026-08` is not in the fork, and neither is `main`.
     expect(pushBranchToRemote).toHaveBeenCalledWith(
