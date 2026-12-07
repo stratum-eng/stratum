@@ -6,6 +6,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { parsePolicyContent } from "../src/evaluation/policy-loader";
 import type { EvalResult, Evaluator, LlmEvaluatorConfig } from "../src/evaluation/types";
+import { reviewWasComplete } from "../src/github/inline-review";
 import {
   ADVISORY_WOULD_FAIL,
   ADVISORY_WOULD_PASS,
@@ -74,6 +75,20 @@ describe("runEvaluation with an advisory review", () => {
     });
     expect(evalResult.passed).toBe(true);
     expect(evalResult.issues).toEqual(["[major] src/a.ts:3 Null check missing"]);
+    // What it would have decided stays in the change's own reason.
+    expect(evalResult.reason).toContain(`${ADVISORY_WOULD_FAIL} One blocking finding.`);
+  });
+
+  it("does not count a failed-closed advisory review as a complete one", () => {
+    const timedOut = advisoryResult({ score: 0, passed: false, reason: "llm timed out" });
+    expect(timedOut.passed).toBe(true);
+    // No findings and its own verdict failed: earlier findings must stay open.
+    expect(reviewWasComplete([timedOut], [0])).toBe(false);
+    // A failing advisory review that did report findings read the change.
+    expect(reviewWasComplete([timedOut], [2])).toBe(true);
+    expect(reviewWasComplete([advisoryResult({ score: 1, passed: true, reason: "ok" })], [0])).toBe(
+      true,
+    );
   });
 
   it("says a passing review would have passed", () => {
