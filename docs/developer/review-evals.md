@@ -268,6 +268,7 @@ chat completions endpoint, not the gate's binding.
 | Luna high + context | 13.3 (13–14) | 20.5% (22.6%) | 51.4% | 6, 5, 5 | 16,305 + 7,735 | $0.0125 | 67 s |
 | Luna high + fuller-hunt prompt (PR #593, closed) | 16.0 (14–19) | 24.6% (26.2%) | 51.4% | 8, 5, 4 | 11,610 + 8,665 | $0.0127 | 76 s |
 | Luna high + context with callers and tests (PR #594) | 14.7 (13–16) | 22.6% (24.1%) | 58.3% | 4, 8, 6 | 16,392 + 7,775 | $0.0126 | 76 s |
+| Luna high + exploration (SI-89, PR #598), **one round** | 14 | 21.5% (21.5%) | 58.3% | 5 | 56,979 + 17,196 | $0.0320 | 161 s |
 
 No known false alarm was reported again in any of these runs; unlisted findings, which need
 triage, ran at 0.8 to 1.5 a case.
@@ -279,6 +280,12 @@ fell below it (13.3 against 15 to 16), so none of them is a gain, and context co
 in advisory mode (PR #596, `advisory: true`): its verdict and findings are posted, and the gate never
 blocks a merge on them. All of these remain far from the launch bar: about 5 of the 22 findings on
 the bar's cases.
+
+**Exploration (SI-89, Dec 7).** Letting Luna read the repository itself before its verdict, as
+CodeRabbit's reviewer does, placed 14 of 65 in one round, inside the diff-only spread (15 to 16) and
+not above it, at nearly three times the cost and more than twice the latency; it also left about one
+unlisted finding a case for triage. Only one round was run, to keep the day's eval spend near $3, so
+it is not a measured mean. It stays off (`llm.explore`) and in the suite for the next model or prompt.
 
 ## Next
 
