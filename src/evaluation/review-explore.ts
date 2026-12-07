@@ -377,6 +377,7 @@ export class ExploreSession {
 
   /** Left out as the review leaves it out: never under `.stratum/` or `.github/`. */
   private isIgnored(path: string): boolean {
+    if (path === ".stratum" || path === ".github") return false;
     return !isProtectedPath(path) && this.ignored.some((matches) => matches(path));
   }
 
@@ -526,7 +527,11 @@ export class ExploreSession {
  * cannot close the fence early and pass what follows off as the prompt's own.
  */
 function unfenced(text: string): string {
-  return text.split(EXPLORE_OPEN).join("").split(EXPLORE_CLOSE).join("");
+  // Rewritten, not deleted: deleting could join the text around a marker
+  // into a new one. The rewritten form cannot rebuild either marker.
+  return text
+    .replaceAll(EXPLORE_CLOSE, "</exploration-results >")
+    .replaceAll(EXPLORE_OPEN, "<exploration-results >");
 }
 
 /**
