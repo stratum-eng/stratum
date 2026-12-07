@@ -571,7 +571,13 @@ export class LLMEvaluator implements Evaluator {
               logger,
               source,
               exploreFiles
-                ? new ExploreSession(exploreFiles, exploreLimits, config?.ignore ?? [])
+                ? new ExploreSession(
+                    exploreFiles,
+                    exploreLimits,
+                    config?.ignore ?? [],
+                    Date.now,
+                    logger,
+                  )
                 : undefined,
               reviewDeadlineAt,
             ),
@@ -895,15 +901,19 @@ export class LLMEvaluator implements Evaluator {
           spent,
         );
       }
-      const mayExplore = explore.roundsLeft > 0 && explore.requestsLeft > 0;
+      const mayExplore = explore.canRead;
       // JSON mode would hold the answer to the verdict's shape, so the calls
       // that may read go without it; the last one keeps it.
       const callOptions = mayExplore ? withoutJsonSchema(options) : options;
       const callMs = Math.min(timeoutMs, remainingMs);
+      // A later call resends what was read, so its bound is its own prompt's.
+      const callEstimate =
+        Math.ceil(conversation.reduce((sum, m) => sum + m.content.length, 0) / 4) +
+        (options.maxOutputTokens ?? 0);
       const step = await this.callPart(
         model,
         conversation,
-        estimate,
+        Math.max(estimate, callEstimate),
         callOptions,
         callMs,
         callMs,
@@ -938,7 +948,7 @@ export class LLMEvaluator implements Evaluator {
       // OpenAI-compatible endpoint among them), and the original prompt stays
       // the prefix every call shares, which providers cache.
       transcript.push(
-        `Your read requests, round ${transcript.length + 1}: ${describeRequests(step.requests)}\n\n${answered}`,
+        `Your read requests, round ${transcript.length + 1}: ${describeRequests(step.requests, explore.limits.readsPerRound)}\n\n${answered}`,
       );
       conversation = messages.map((message, index) =>
         index === messages.length - 1

@@ -75,7 +75,7 @@ case without context.
 in the workflow's model input (`openai/gpt-5.6-luna#high+explore`, after any `+context`), lets the
 reviewer read the repository itself before its verdict: it may answer with requests to read a file or
 line range, search for a word or list a directory at the case's commit, and is shown the results, at
-most three rounds of six requests, twelve and 30,000 characters in all (`DEFAULT_EXPLORE_LIMITS` in
+most three rounds of six requests, twelve and 30,000 characters per part of the review (`DEFAULT_EXPLORE_LIMITS` in
 `src/evaluation/review-explore.ts`). Each round is another call, so tokens and dollars per review count
 every call. Commits the checkout lacks are fetched as for repository context. `+repeat=N` in the model input sets the rounds from the workflow (`--repeat`), for a one-round smoke test before a full run.
 

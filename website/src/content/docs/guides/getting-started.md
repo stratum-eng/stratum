@@ -331,13 +331,14 @@ fixture or a doc that merely shows a policy file's diff is not one.
   and, before it answers, the reviewer may ask to read a file or a range of
   its lines (at most 200), search the repository for a word or phrase (at most
   30 matching lines) or list a directory, all at the change's own commit. It
-  gets at most three rounds of at most six requests, twelve and 30,000
-  characters of results in all, and must give its verdict after the last;
-  every round is another model call, each allowed its own `timeoutMs` and all
-  within the review's overall deadline (three times `timeoutMs`), metered like
-  the first. Files the review leaves out (lockfiles, generated and vendored
-  code, your `ignore` globs) are not read, and a read that fails is reported
-  to the reviewer rather than failing the review. It is off by default while
+  gets, for each part of the review, at most three rounds of at most six
+  requests, twelve and 30,000 characters of results in all, and must give its
+  verdict after the last; every round is another model call, each allowed its
+  own `timeoutMs` and metered like the first. A review that explores may take
+  up to four times as long as one that does not, and never more than ten
+  minutes. Files the review leaves out (lockfiles, generated and vendored code,
+  your `ignore` globs, but never `.stratum/` or `.github/`) are not read, and a
+  read that fails is reported to the reviewer rather than failing the review. It is off by default while
   Stratum's review evals measure whether it finds more problems.
 
   The reviewer sees the change's title and description as well as the diff,

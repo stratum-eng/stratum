@@ -604,7 +604,8 @@ async function main(): Promise<void> {
     // What the reviewer actually said when the gate could not read it: the
     // results file keeps only the reason, and the cause is in the text.
     if (score.reason?.includes("not valid JSON") && metered.lastText !== undefined) {
-      lines.push(`  ANSWER    ${metered.lastText.replace(/\s+/g, " ").slice(0, 400)}`);
+      // The case's last answer: in a review in parts it may be another part's.
+      lines.push(`  LAST ANSWER ${metered.lastText.replace(/\s+/g, " ").slice(0, 400)}`);
     }
     console.log(lines.join("\n"));
     return score;

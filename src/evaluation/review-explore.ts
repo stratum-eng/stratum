@@ -1,5 +1,3 @@
-import type { ReviewFileSource } from "./review-context";
-import { unfence } from "./review-findings";
 /**
  * Agentic exploration for the `llm` review (SI-89): the reviewer reads the
  * repository itself while it reviews, instead of only what it was handed.
@@ -24,7 +22,11 @@ import { unfence } from "./review-findings";
  * with a verdict. Exploration is a help, never a gate: a read that fails says
  * so to the model and the review goes on.
  */
-import { DEFAULT_IGNORE_GLOBS, compileGlob } from "./review-plan";
+import type { Logger } from "../utils/logger";
+import { LLM_EXPLORE_ROUNDS } from "./limits";
+import type { ReviewFileSource } from "./review-context";
+import { unfence } from "./review-findings";
+import { DEFAULT_IGNORE_GLOBS, compileGlob, isProtectedPath } from "./review-plan";
 
 /** One read the model asks for. */
 export type ExploreRequest =
@@ -51,7 +53,7 @@ export interface ExploreLimits {
  * 12,000 characters a round and 30,000 in all, about as much as one diff window.
  */
 export const DEFAULT_EXPLORE_LIMITS: ExploreLimits = {
-  rounds: 3,
+  rounds: LLM_EXPLORE_ROUNDS,
   readsPerRound: 6,
   reads: 12,
   charsPerRound: 12_000,
@@ -71,7 +73,17 @@ const MAX_LIST_ENTRIES = 200;
 /** Characters of one matching line a search shows. */
 const MAX_HIT_LINE_CHARS = 200;
 /** Files read per `readFiles` call while searching. */
-const SEARCH_BATCH = 200;
+const SEARCH_BATCH = 50;
+/** Files one part's searches read in all, across every search. */
+const MAX_SESSION_SEARCH_FILES = 3_000;
+/**
+ * Characters of file text one part keeps for later requests. Up to four parts
+ * explore at once in a Worker isolate of 128 MB, so the cache is bounded well
+ * below that; past it, files are still read, just not kept.
+ */
+const MAX_CACHED_CHARS = 4_000_000;
+/** The least budget a result section is worth writing for. */
+const MIN_SECTION_CHARS = 200;
 /** How long one search may read before it answers with what it has. */
 const SEARCH_TIME_MS = 5_000;
 /** Longest search query accepted. */
@@ -204,8 +216,11 @@ export function jsonValues(text: string): unknown[] {
  * from what was parsed, never the model's own text, so nothing else it wrote
  * is replayed.
  */
-export function describeRequests(requests: readonly ExploreRequest[]): string {
-  return JSON.stringify({ requests });
+export function describeRequests(
+  requests: readonly ExploreRequest[],
+  limit = DEFAULT_EXPLORE_LIMITS.readsPerRound,
+): string {
+  return JSON.stringify({ requests: requests.slice(0, limit) });
 }
 
 function normalizeRequest(raw: unknown): ExploreRequest | null {
@@ -264,12 +279,17 @@ export class ExploreSession {
   private readonly ignored: ((path: string) => boolean)[];
   private listing: Promise<string[] | null> | undefined;
   private readonly texts = new Map<string, string | null>();
+  /** Characters held in {@link texts}; past {@link MAX_CACHED_CHARS} new reads are not kept. */
+  private cachedChars = 0;
+  /** Files the part's searches may still read, across every search. */
+  private searchFilesLeft = MAX_SESSION_SEARCH_FILES;
 
   constructor(
     private readonly files: ReviewFileSource,
     readonly limits: ExploreLimits = DEFAULT_EXPLORE_LIMITS,
     ignore: readonly string[] = [],
     private readonly now: () => number = Date.now,
+    private readonly logger?: Logger,
   ) {
     this.readsLeft = limits.reads;
     this.charsLeft = limits.chars;
@@ -287,43 +307,62 @@ export class ExploreSession {
   }
 
   /**
+   * Whether the reviewer may ask for another round: rounds, requests and
+   * characters all left. The answer to the last round says so, and the next
+   * call is the verdict's, with JSON mode back on.
+   */
+  get canRead(): boolean {
+    return this.roundsLeft > 0 && this.readsLeft > 0 && this.charsLeft > MIN_SECTION_CHARS;
+  }
+
+  /**
    * Answer one round of requests, as the user turn the model reads next: the
    * results, fenced as repository content, and what it may still ask for.
+   * Only the first {@link ExploreLimits.readsPerRound} requests are looked at;
+   * the rest are counted in one line, so a long list cannot grow the prompt.
    */
   async answer(requests: readonly ExploreRequest[]): Promise<string> {
     this.roundsDone += 1;
     let roundChars = this.limits.charsPerRound;
     const sections: string[] = [];
-    let answered = 0;
-    for (const request of requests) {
-      if (answered >= this.limits.readsPerRound || this.readsLeft <= 0) {
+    const taken = requests.slice(0, this.limits.readsPerRound);
+    for (const request of taken) {
+      if (this.readsLeft <= 0) {
         sections.push(`### ${describe(request)}\nNot read: the request limit is reached.`);
         continue;
       }
       const budget = Math.min(roundChars, this.charsLeft);
-      if (budget <= 200) {
+      if (budget <= MIN_SECTION_CHARS) {
         sections.push(`### ${describe(request)}\nNot read: the reading budget is used up.`);
         continue;
       }
-      answered += 1;
       this.readsLeft -= 1;
       let body: string;
       try {
         body = await this.run(request);
-      } catch {
+      } catch (error) {
+        this.logger?.warn("Exploration read failed; the reviewer was told so", {
+          tool: request.tool,
+          error: error instanceof Error ? error.message : String(error),
+        });
         body = "Could not be read.";
       }
-      const section = clip(`### ${describe(request)}\n${body}`, budget);
+      const section = clip(`### ${describe(request)}\n${unfenced(body)}`, budget);
       roundChars -= section.length;
       this.charsLeft -= section.length;
       sections.push(section);
     }
+    if (requests.length > taken.length) {
+      const more = requests.length - taken.length;
+      sections.push(
+        `${more} more request${more === 1 ? "" : "s"} not read: at most ${this.limits.readsPerRound} a round.`,
+      );
+    }
     if (requests.length === 0)
       sections.push("No usable requests: each needs a tool and a path or query.");
-    const last = this.roundsLeft === 0 || this.readsLeft === 0 || this.charsLeft <= 200;
-    const next = last
-      ? "No more reads are allowed. Answer now with ONLY the verdict JSON object, as instructed."
-      : `You may make ${this.roundsLeft} more round${this.roundsLeft === 1 ? "" : "s"} of requests (${this.readsLeft} reads, ${this.charsLeft} characters left), or answer with the verdict.`;
+    const next = this.canRead
+      ? `You may make ${this.roundsLeft} more round${this.roundsLeft === 1 ? "" : "s"} of requests (${this.readsLeft} reads, ${this.charsLeft} characters left), or answer with the verdict.`
+      : "No more reads are allowed. Answer now with ONLY the verdict JSON object, as instructed.";
     return `${EXPLORE_OPEN}\n${sections.join("\n\n")}\n${EXPLORE_CLOSE}\n\n${next}`;
   }
 
@@ -336,18 +375,45 @@ export class ExploreSession {
     return this.search(request.query, path);
   }
 
+  /** Left out as the review leaves it out: never under `.stratum/` or `.github/`. */
   private isIgnored(path: string): boolean {
-    return this.ignored.some((matches) => matches(path));
+    return !isProtectedPath(path) && this.ignored.some((matches) => matches(path));
   }
 
-  private async text(paths: readonly string[]): Promise<void> {
-    const missing = paths.filter((path) => !this.texts.has(path));
-    if (missing.length === 0) return;
-    const read = await this.files.readFiles(missing);
-    for (const path of missing) {
-      const text = read.get(path) ?? null;
-      this.texts.set(path, text !== null && text.length <= MAX_SOURCE_FILE_CHARS ? text : null);
+  /**
+   * The texts of these paths: from the cache, or read and kept while the
+   * cache has room. Past {@link MAX_CACHED_CHARS} a read is returned and not
+   * kept, so a part's searches cannot fill the isolate's memory.
+   */
+  private async text(paths: readonly string[]): Promise<Map<string, string | null>> {
+    const out = new Map<string, string | null>();
+    const missing: string[] = [];
+    for (const path of paths) {
+      if (this.texts.has(path)) out.set(path, this.texts.get(path) ?? null);
+      else missing.push(path);
     }
+    if (missing.length === 0) return out;
+    let read: Map<string, string | null>;
+    try {
+      read = await this.files.readFiles(missing);
+    } catch (error) {
+      this.logger?.warn("Exploration could not read files at the reviewed revision", {
+        files: missing.length,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+    for (const path of missing) {
+      const raw = read.get(path) ?? null;
+      const text = raw !== null && raw.length <= MAX_SOURCE_FILE_CHARS ? raw : null;
+      out.set(path, text);
+      const size = text?.length ?? 0;
+      if (this.cachedChars + size <= MAX_CACHED_CHARS) {
+        this.texts.set(path, text);
+        this.cachedChars += size;
+      }
+    }
+    return out;
   }
 
   private allFiles(): Promise<string[] | null> {
@@ -355,7 +421,12 @@ export class ExploreSession {
       this.listing = this.files.listFiles
         ? this.files.listFiles().then(
             (paths) => paths.filter((path) => !this.isIgnored(path)).sort(),
-            () => null,
+            (error: unknown) => {
+              this.logger?.warn("Exploration could not list files at the reviewed revision", {
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return null;
+            },
           )
         : Promise.resolve(null);
     }
@@ -364,8 +435,7 @@ export class ExploreSession {
 
   private async read(path: string, start?: number, end?: number): Promise<string> {
     if (path === "") return this.list(path);
-    await this.text([path]);
-    const text = this.texts.get(path) ?? null;
+    const text = (await this.text([path])).get(path) ?? null;
     if (text === null) {
       const all = await this.allFiles();
       if (all?.some((file) => file.startsWith(`${path}/`))) return this.list(path);
@@ -405,12 +475,12 @@ export class ExploreSession {
     const all = await this.allFiles();
     if (all === null) return "Cannot search at this revision.";
     const prefix = path === "" ? "" : `${path}/`;
-    const candidates = all
-      .filter(
-        (file) =>
-          (prefix === "" || file.startsWith(prefix) || file === path) && SEARCHABLE.test(file),
-      )
-      .slice(0, MAX_SEARCH_FILES);
+    const eligible = all.filter(
+      (file) =>
+        (prefix === "" || file.startsWith(prefix) || file === path) && SEARCHABLE.test(file),
+    );
+    const allowed = Math.min(MAX_SEARCH_FILES, this.searchFilesLeft);
+    const candidates = eligible.slice(0, allowed);
     const matcher = queryMatcher(query);
     const hits: string[] = [];
     let searched = 0;
@@ -419,10 +489,11 @@ export class ExploreSession {
     for (let at = 0; at < candidates.length; at += SEARCH_BATCH) {
       if (this.now() > stopAt) break;
       const batch = candidates.slice(at, at + SEARCH_BATCH);
-      await this.text(batch);
+      const texts = await this.text(batch);
+      this.searchFilesLeft -= batch.length;
       for (const file of batch) {
         searched += 1;
-        const text = this.texts.get(file);
+        const text = texts.get(file);
         if (!text || !matcher(text)) continue;
         const lines = text.split("\n");
         for (let i = 0; i < lines.length; i += 1) {
@@ -434,9 +505,12 @@ export class ExploreSession {
         }
       }
     }
+    // Never a silent "no matches" for files the limits kept it from reading.
     const scope =
-      searched < candidates.length
-        ? `searched ${searched} of ${candidates.length} files before the time limit`
+      searched < eligible.length
+        ? `searched ${searched} of ${eligible.length} files, stopped by ${
+            searched < candidates.length ? "the time limit" : "the file limit"
+          }; narrow it with a path`
         : `searched ${searched} files`;
     if (total === 0) return `No matches (${scope}).`;
     const more = total - hits.length;
@@ -445,6 +519,14 @@ export class ExploreSession {
       ...hits,
     ].join("\n");
   }
+}
+
+/**
+ * Repository text with the results fence's own markers taken out, so a file
+ * cannot close the fence early and pass what follows off as the prompt's own.
+ */
+function unfenced(text: string): string {
+  return text.split(EXPLORE_OPEN).join("").split(EXPLORE_CLOSE).join("");
 }
 
 /**
@@ -473,7 +555,7 @@ function describe(request: ExploreRequest): string {
 }
 
 function oneLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim().slice(0, 200);
+  return unfenced(text).replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
 /** Cut a section to a budget at a line boundary, saying so. */
