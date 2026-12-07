@@ -113,37 +113,90 @@ export function exploreSystemRule(limits: ExploreLimits): string {
  * carries `requests`.
  */
 export function parseExploreRequests(text: string): ExploreRequest[] | null {
-  const body = parseObject(text);
-  if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
-  const answer = body as Record<string, unknown>;
-  if (!Array.isArray(answer.requests)) return null;
-  if (Array.isArray(answer.findings) || typeof answer.score === "number") return null;
+  let asked = false;
   const requests: ExploreRequest[] = [];
-  for (const raw of answer.requests) {
-    const request = normalizeRequest(raw);
-    if (request) requests.push(request);
+  for (const value of jsonValues(text)) {
+    // A list of requests with no wrapper, or one request on its own (some
+    // models write one object per line), is read as the requests it is.
+    const items = Array.isArray(value)
+      ? value
+      : isRecord(value) && typeof value.tool === "string"
+        ? [value]
+        : isRecord(value) &&
+            Array.isArray(value.requests) &&
+            !Array.isArray(value.findings) &&
+            typeof value.score !== "number"
+          ? value.requests
+          : undefined;
+    if (items === undefined) continue;
+    const parsed = items.map(normalizeRequest).filter((r): r is ExploreRequest => r !== null);
+    if (Array.isArray(value) && parsed.length === 0) continue;
+    asked = true;
+    requests.push(...parsed);
   }
-  return requests;
+  return asked ? requests : null;
 }
 
 /**
- * The answer as JSON: whole, inside one code fence, or the outermost braces of
- * an answer that wrapped its object in a sentence. Null when none parses.
+ * The verdict object in an answer that wrapped it in other text, as JSON text,
+ * or null when there is not exactly one object that looks like a verdict. Only
+ * an exploring review reads answers this leniently.
  */
-function parseObject(text: string): unknown {
-  const unfenced = unfence(text);
+export function embeddedVerdict(text: string): string | null {
+  const verdicts = jsonValues(text).filter(
+    (value) => isRecord(value) && typeof value.score === "number",
+  );
+  return verdicts.length === 1 ? JSON.stringify(verdicts[0]) : null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * Every JSON object or array in an answer: the whole answer (or one code
+ * fence) when it parses, otherwise each balanced `{...}` or `[...]` at the
+ * top level that does, in order. Strings are skipped while matching braces.
+ */
+export function jsonValues(text: string): unknown[] {
   try {
-    return JSON.parse(unfenced);
+    return [JSON.parse(unfence(text))];
   } catch {
-    const first = unfenced.indexOf("{");
-    const last = unfenced.lastIndexOf("}");
-    if (first === -1 || last <= first) return null;
-    try {
-      return JSON.parse(unfenced.slice(first, last + 1));
-    } catch {
-      return null;
+    // Read piece by piece below.
+  }
+  const values: unknown[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      if (depth > 0) inString = true;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if ((ch === "}" || ch === "]") && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start !== -1) {
+        try {
+          values.push(JSON.parse(text.slice(start, i + 1)));
+        } catch {
+          // Not JSON (prose in brackets): skip it.
+        }
+        start = -1;
+      }
     }
   }
+  return values;
 }
 
 /**

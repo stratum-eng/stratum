@@ -47,6 +47,7 @@ import {
   type ExploreRequest,
   ExploreSession,
   describeRequests,
+  embeddedVerdict,
   exploreSystemRule,
   parseExploreRequests,
 } from "./review-explore";
@@ -902,6 +903,7 @@ export class LLMEvaluator implements Evaluator {
         logger,
         source,
         mayExplore,
+        true,
       );
       if (step.kind !== "explore") return withSpent(step, spent);
       spent = addCost(spent, step.cost);
@@ -951,6 +953,7 @@ export class LLMEvaluator implements Evaluator {
     logger: Logger,
     source: { source?: "byok" },
     allowExplore: boolean,
+    lenientJson = false,
   ): Promise<PartOutcome | ExploreStep> {
     try {
       const raced = await withDeadline<Result<LlmResponse, AppError>>(
@@ -1056,8 +1059,14 @@ export class LLMEvaluator implements Evaluator {
         const requests = parseExploreRequests(responseText);
         if (requests !== null) return { kind: "explore", requests, cost };
       }
-      if (!isJson(responseText)) return failClosed("response was not valid JSON");
-      const parsed = parseVerdict(responseText);
+      // An exploring reviewer is asked for two kinds of answer and sometimes
+      // wraps the verdict in prose; its one verdict object is read from it.
+      const verdictText =
+        lenientJson && !isJson(responseText)
+          ? (embeddedVerdict(responseText) ?? responseText)
+          : responseText;
+      if (!isJson(verdictText)) return failClosed("response was not valid JSON");
+      const parsed = parseVerdict(verdictText);
       if (parsed === null) {
         return failClosed("response JSON missing score/summary/findings fields");
       }
@@ -1071,7 +1080,7 @@ export class LLMEvaluator implements Evaluator {
         issues: parsed.issues,
         shape: parsed.shape,
         checks: parsed.checks,
-        resolved: [...resolvedNumbers(responseText)],
+        resolved: [...resolvedNumbers(verdictText)],
         cost,
       };
     } catch (error) {

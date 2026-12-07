@@ -138,15 +138,17 @@ function parseArgs(argv: string[]): Args {
       }
       args.provider = p;
     } else if (flag === "--model") {
-      // `ID[#EFFORT][+context[=N]][+explore]`: the workflow's one model input
-      // carries the effort, the repository context (SI-34) and exploration
-      // (SI-89) too, both off by default.
+      // `ID[#EFFORT][+context[=N]][+explore][+repeat=N]`: the workflow's one
+      // model input carries the effort, the repository context (SI-34),
+      // exploration (SI-89), both off by default, and the rounds too.
       const [spec = "", ...suffixes] = value().split("+");
       const [model, effort] = spec.split("#", 2);
       args.model = model;
       if (effort !== undefined) args.reasoningEffort = reasoningEffort(effort);
       for (const suffix of suffixes) {
+        const rounds = /^repeat=(\d+)$/.exec(suffix);
         if (suffix === "explore") args.explore = true;
+        else if (rounds) args.repeat = Number(rounds[1]);
         else args.contextChars = contextChars(suffix);
       }
     } else if (flag === "--reasoning-effort") args.reasoningEffort = reasoningEffort(value());
@@ -180,7 +182,9 @@ function contextChars(value: string): number {
   if (value === "context") return SUGGESTED_REVIEW_CONTEXT_CHARS;
   const match = /^context=(\d+)$/.exec(value);
   if (!match) {
-    throw new Error(`model suffix must be +context, +context=N or +explore, not +${value}`);
+    throw new Error(
+      `model suffix must be +context, +context=N, +explore or +repeat=N, not +${value}`,
+    );
   }
   return Number(match[1]);
 }
@@ -593,10 +597,15 @@ async function main(): Promise<void> {
     const lines = [
       `${repeat > 1 ? `r${round + 1} ` : ""}${testCase.name.padEnd(22)} ${verdict.padEnd(5)} found ${score.found}/${score.expected}` +
         ` (anywhere ${score.foundAnywhere}) reported ${score.reported} fp ${score.falsePositives} unlisted ${score.unlisted}` +
-        ` ${score.inputTokens}+${score.outputTokens} tok` +
+        ` ${score.inputTokens}+${score.outputTokens} tok ${metered.meter.calls} call${metered.meter.calls === 1 ? "" : "s"}` +
         `${price ? ` $${dollars(score, price).toFixed(5)}` : ""} ${latencyMs} ms${judgedBy}`,
     ];
     if (args.explain ?? candidate) lines.push(...explainCase(testCase, score));
+    // What the reviewer actually said when the gate could not read it: the
+    // results file keeps only the reason, and the cause is in the text.
+    if (score.reason?.includes("not valid JSON") && metered.lastText !== undefined) {
+      lines.push(`  ANSWER    ${metered.lastText.replace(/\s+/g, " ").slice(0, 400)}`);
+    }
     console.log(lines.join("\n"));
     return score;
   });

@@ -77,7 +77,7 @@ reviewer read the repository itself before its verdict: it may answer with reque
 line range, search for a word or list a directory at the case's commit, and is shown the results, at
 most three rounds of six requests, twelve and 30,000 characters in all (`DEFAULT_EXPLORE_LIMITS` in
 `src/evaluation/review-explore.ts`). Each round is another call, so tokens and dollars per review count
-every call. Commits the checkout lacks are fetched as for repository context.
+every call. Commits the checkout lacks are fetched as for repository context. `+repeat=N` in the model input sets the rounds from the workflow (`--repeat`), for a one-round smoke test before a full run.
 
 **In CI.** `.github/workflows/review-eval.yml` runs the suite on every ready pull request that
 touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, and on demand from the

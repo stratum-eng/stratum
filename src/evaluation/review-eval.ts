@@ -363,6 +363,8 @@ export interface Meter {
  */
 export class MeteredProvider implements LlmProvider {
   readonly meter: Meter = { calls: 0, inputTokens: 0, outputTokens: 0, unmetered: 0 };
+  /** The text of the last answer that arrived, so a run can show what could not be read. */
+  lastText: string | undefined;
 
   constructor(private readonly inner: LlmProvider) {}
 
@@ -373,6 +375,7 @@ export class MeteredProvider implements LlmProvider {
   ): Promise<Result<LlmResponse, AppError>> {
     const result = await this.inner.run(model, messages, options);
     this.meter.calls += 1;
+    if (result.success) this.lastText = result.data.text;
     const usage = result.success
       ? result.data.usage
       : (result.error as { usage?: LlmResponse["usage"] }).usage;

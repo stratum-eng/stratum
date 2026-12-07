@@ -13,6 +13,7 @@ import {
   EXPLORE_OPEN,
   ExploreSession,
   MAX_READ_LINES,
+  embeddedVerdict,
   exploreSystemRule,
   normalizeRepoPath,
   parseExploreRequests,
@@ -84,11 +85,40 @@ describe("parseExploreRequests", () => {
     ).toEqual([{ tool: "list", path: "src" }]);
   });
 
+  it("reads requests written one per line, or as a bare list", () => {
+    const lines = '{"tool": "read", "path": "a.ts"}\n{"tool": "search", "query": "x {y}"}';
+    expect(parseExploreRequests(lines)).toEqual([
+      { tool: "read", path: "a.ts" },
+      { tool: "search", query: "x {y}" },
+    ]);
+    expect(parseExploreRequests('[{"tool": "list", "path": "src"}]')).toEqual([
+      { tool: "list", path: "src" },
+    ]);
+  });
+
+  it("prefers the reads when a request object comes before a verdict", () => {
+    expect(
+      parseExploreRequests(
+        '{"requests": [{"tool": "list", "path": "src"}]}\n{"score": 1, "summary": "ok", "findings": []}',
+      ),
+    ).toEqual([{ tool: "list", path: "src" }]);
+  });
+
   it("is not a request object when the answer is a verdict or not JSON", () => {
     expect(parseExploreRequests('{"score": 1, "summary": "ok", "findings": []}')).toBeNull();
     expect(parseExploreRequests('{"score": 1, "requests": []}')).toBeNull();
     expect(parseExploreRequests("LGTM")).toBeNull();
     expect(parseExploreRequests("[]")).toBeNull();
+  });
+});
+
+describe("embeddedVerdict", () => {
+  it("reads the one verdict object in an answer that wrapped it in prose", () => {
+    expect(
+      embeddedVerdict('Here is my review:\n{"score": 1, "summary": "ok", "findings": []}\nDone.'),
+    ).toBe('{"score":1,"summary":"ok","findings":[]}');
+    expect(embeddedVerdict('{"score": 1} and {"score": 0}')).toBeNull();
+    expect(embeddedVerdict("no json")).toBeNull();
   });
 });
 
@@ -303,6 +333,14 @@ describe("LLMEvaluator with exploration", () => {
       "No more reads are allowed.",
     );
     expect(last?.options?.jsonSchema).toBeDefined();
+  });
+
+  it("reads a verdict the exploring reviewer wrapped in prose", async () => {
+    const { provider } = scripted([`I checked the callers. ${verdict}`]);
+    const result = await new LLMEvaluator(provider).evaluate(DIFF, exploring, logger, {
+      files: source().src,
+    });
+    expect(result.success && result.data.issues?.join("\n")).toContain("Caller does not await");
   });
 
   it("fails closed when the reviewer still asks to read after its last round", async () => {
