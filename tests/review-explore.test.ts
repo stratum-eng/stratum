@@ -104,6 +104,16 @@ describe("parseExploreRequests", () => {
     ).toEqual([{ tool: "list", path: "src" }]);
   });
 
+  it("trims a search query before its length limit, and drops one that is only spaces", () => {
+    const padded = `${" ".repeat(250)}loadRow`;
+    expect(
+      parseExploreRequests(JSON.stringify({ requests: [{ tool: "search", query: padded }] })),
+    ).toEqual([{ tool: "search", query: "loadRow" }]);
+    expect(
+      parseExploreRequests(JSON.stringify({ requests: [{ tool: "search", query: "   " }] })),
+    ).toEqual([]);
+  });
+
   it("is not a request object when the answer is a verdict or not JSON", () => {
     expect(parseExploreRequests('{"score": 1, "summary": "ok", "findings": []}')).toBeNull();
     expect(parseExploreRequests('{"score": 1, "requests": []}')).toBeNull();
@@ -350,6 +360,34 @@ describe("LLMEvaluator with exploration", () => {
     });
     expect(result.success && result.data.passed).toBe(false);
     expect(sent).toHaveLength(DEFAULT_EXPLORE_LIMITS.rounds + 1);
+  });
+
+  it("charges a call that times out one call's bound, not the whole part's", async () => {
+    const sent: Message[][] = [];
+    const provider: LlmProvider = {
+      run: vi.fn(async (_model: string, messages: Message[]) => {
+        sent.push(messages);
+        if (sent.length === 1)
+          return ok({ text: ask, usage: { inputTokens: 100, outputTokens: 10 } });
+        return new Promise<never>(() => {});
+      }),
+    };
+    const policy: EvalPolicy = {
+      evaluators: [{ type: "llm", model: "m", explore: true, timeoutMs: 1000 }],
+    };
+    const result = await new LLMEvaluator(provider).evaluate(DIFF, policy, logger, {
+      files: source().src,
+    });
+    expect(result.success && result.data.passed).toBe(false);
+    const promptChars = (sent[1] ?? []).reduce((sum, m) => sum + m.content.length, 0);
+    const firstChars = (sent[0] ?? []).reduce((sum, m) => sum + m.content.length, 0);
+    const oneCall = Math.ceil(firstChars / 4) + 3_000;
+    const tokens = (result.success ? (result.data.costs ?? []) : []).reduce(
+      (sum, c) => sum + c.quantity,
+      0,
+    );
+    expect(promptChars).toBeGreaterThan(firstChars);
+    expect(tokens).toBe(110 + oneCall);
   });
 
   it("sends the prompt it always has when exploration is off or nothing can be read", async () => {

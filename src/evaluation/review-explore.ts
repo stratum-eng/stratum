@@ -221,10 +221,11 @@ function normalizeRequest(raw: unknown): ExploreRequest | null {
       ...(lineNumber(r.end) !== undefined ? { end: lineNumber(r.end) } : {}),
     };
   }
-  if (tool === "search" && typeof r.query === "string" && r.query.trim() !== "") {
+  const query = typeof r.query === "string" ? r.query.trim().slice(0, MAX_QUERY_CHARS).trim() : "";
+  if (tool === "search" && query !== "") {
     return {
       tool: "search",
-      query: r.query.slice(0, MAX_QUERY_CHARS),
+      query,
       ...(path !== undefined && path.trim() !== "" ? { path } : {}),
     };
   }

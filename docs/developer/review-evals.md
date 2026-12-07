@@ -282,8 +282,8 @@ blocks a merge on them. All of these remain far from the launch bar: about 5 of 
 the bar's cases.
 
 **Exploration (SI-89, Dec 7).** Letting Luna read the repository itself before its verdict, as
-CodeRabbit's reviewer does, placed 14 of 65 in one round, inside the diff-only spread (15 to 16) and
-not above it, at nearly three times the cost and more than twice the latency; it also left about one
+CodeRabbit's reviewer does, placed 14 of 65 in one round, just below the diff-only rounds (15 to 16)
+and not above them, at nearly three times the cost and more than twice the latency; it also left about one
 unlisted finding a case for triage. Only one round was run, to keep the day's eval spend near $3, so
 it is not a measured mean. It stays off (`llm.explore`) and in the suite for the next model or prompt.
 

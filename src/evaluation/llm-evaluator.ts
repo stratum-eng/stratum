@@ -457,7 +457,7 @@ export class LLMEvaluator implements Evaluator {
           ? oneCall * (exploreLimits.rounds + 1) +
             Math.ceil(exploreLimits.chars / 4) * exploreLimits.rounds
           : oneCall;
-        return { messages, promptChars, estimate };
+        return { messages, promptChars, estimate, callEstimate: oneCall };
       });
       const estimate = requests.reduce((sum, r) => sum + r.estimate, 0);
 
@@ -560,23 +560,22 @@ export class LLMEvaluator implements Evaluator {
         // hourly evaluation slot back.
         reachedProvider = true;
         const wave = await Promise.all(
-          requests
-            .slice(start, start + LLM_REVIEW_CONCURRENCY)
-            .map((request) =>
-              this.runPart(
-                model,
-                request.messages,
-                request.estimate,
-                runOptions,
-                partTimeoutMs,
-                logger,
-                source,
-                exploreFiles
-                  ? new ExploreSession(exploreFiles, exploreLimits, config?.ignore ?? [])
-                  : undefined,
-                reviewDeadlineAt,
-              ),
+          requests.slice(start, start + LLM_REVIEW_CONCURRENCY).map((request) =>
+            this.runPart(
+              model,
+              request.messages,
+              // One call's bound: what a call that times out is charged.
+              request.callEstimate,
+              runOptions,
+              partTimeoutMs,
+              logger,
+              source,
+              exploreFiles
+                ? new ExploreSession(exploreFiles, exploreLimits, config?.ignore ?? [])
+                : undefined,
+              reviewDeadlineAt,
             ),
+          ),
         );
         outcomes.push(...wave);
         if (wave.some((outcome) => outcome.kind !== "verdict")) break;
