@@ -39,12 +39,16 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
   animation: spin 1s linear infinite;
 }
 
+/* Sits inside buttons and status text, so it is drawn in the text colour around
+   it: a three-quarter arc in currentColor turns visibly on any button, where an
+   accent arc on a grey ring vanished against the primary button's accent fill
+   (SI-96). */
 .spinner-small {
   display: inline-block;
   width: 12px;
   height: 12px;
-  border: 2px solid var(--border-strong);
-  border-top-color: var(--accent-text);
+  border: 2px solid currentColor;
+  border-right-color: transparent;
   border-radius: 50%;
   animation: spin 1s linear infinite;
   vertical-align: -1px;
@@ -52,6 +56,21 @@ export const IMPORT_PROGRESS_CSS = `/* Import Progress Styles */
 
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+@keyframes spinner-pulse {
+  50% { opacity: 0.3; }
+}
+
+/* Reduce Motion stops every animation (globals). A spinner that stops looks
+   finished, so here it stays still and fades in and out instead: work in
+   progress, with nothing moving. Its own selectors and !important outrank the
+   global rule's universal one. */
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .spinner-small {
+    animation: spinner-pulse 1.6s ease-in-out infinite !important;
+  }
 }
 
 .icon-success { color: var(--success-text); }
