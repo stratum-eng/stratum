@@ -39,6 +39,7 @@
  * would duplicate comments.
  */
 
+import { reviewVerdictPassed } from "../evaluation/advisory";
 import type { Logger } from "../utils/logger";
 import type { GitHubClient, ReviewThreadSummary } from "./client";
 import type { EvaluationReport } from "./sync";
@@ -298,7 +299,9 @@ export function reviewWasComplete(
   if (runs.length === 0) return false;
   return runs.every(
     (run, i) =>
-      (run.passed || (findingsPerRun[i] ?? 0) > 0) &&
+      // An advisory review that failed closed (a timeout, an unreadable answer)
+      // is passed by advisory mode, but it read nothing: its own verdict decides.
+      (reviewVerdictPassed(run) || (findingsPerRun[i] ?? 0) > 0) &&
       !/partial review/i.test(run.reason) &&
       // A review cut at its window never read the rest of the diff, so a
       // finding there it did not repeat is unread, not fixed.
