@@ -310,8 +310,24 @@ npx wrangler d1 execute stratum --remote --command "<rollback SQL>"
 First-party CI (#415) is run by a separate Worker in `ci-executor/`, with its
 own Wrangler config, its own pinned Wrangler version and a container image. It
 is **not** deployed by `ci.yml` and not by `wrangler deploy` from the repo
-root: nothing deploys it automatically yet. Stratum without it works as
+root: nothing deploys it automatically. Stratum without it works as
 before; a project with a `.stratum/ci.yaml` gets `errored` checks.
+
+For our own instances it is deployed by hand with the **Deploy CI Executor**
+workflow (`.github/workflows/deploy-ci-executor.yml`, forge #10): run it from
+the Actions tab with `staging` or `production`. It creates the environment's
+log bucket if missing, deploys `ci-executor/` with `--env <environment>` (the
+`[env.staging]`/`[env.production]` sections in `ci-executor/wrangler.toml`),
+and sets a freshly generated `CI_EXECUTOR_SECRET` on both the executor and the
+matching Stratum Worker. Run it before Stratum's `CI_EXECUTOR` service binding
+for that environment is deployed. Running it again rotates the secret.
+
+Setting a secret creates and deploys a new version of the Stratum Worker,
+made of the code already deployed plus the new secret. Nothing is uploaded
+from the checkout, so this is not a second way to deploy `main`. After a
+rollback, Wrangler refuses the secret edit while the latest uploaded version is
+not the deployed one, and the workflow fails before it changes Stratum. Deploy
+the version you mean to keep (`wrangler versions deploy`), then run it again.
 
 The ordered procedure — bucket, variables, deploy, the shared
 `CI_EXECUTOR_SECRET` on both Workers, the `CI_EXECUTOR` service binding,
