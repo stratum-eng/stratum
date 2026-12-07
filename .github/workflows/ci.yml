@@ -303,6 +303,10 @@ jobs:
     permissions:
       issues: write
       contents: read
+      # For the "deployed in run N" comments (SI-81): which commit production
+      # ran before, and which pull requests the new commits came from.
+      deployments: read
+      pull-requests: read
     outputs:
       deployment_url: ${{ steps.deploy.outputs.url }}
     steps:
@@ -383,6 +387,25 @@ jobs:
           curl -sfS --retry 5 --retry-delay 5 "$PRODUCTION_URL/api/health"
           echo "✓ Health check passed"
 
+      # The Worker reports the commit it was built from (SI-81). A mismatch
+      # means the deploy did not take, or the build stopped stamping it; either
+      # way nobody can trust "is my commit live?" until it is fixed. A new
+      # version can take a few seconds to reach every location, hence the wait.
+      - name: Smoke test - Deployed commit
+        env:
+          PRODUCTION_URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            deployed=$(curl -sfS "$PRODUCTION_URL/api/health/simple" | jq -r '.deployed.commit // empty')
+            if [ "$deployed" = "$GITHUB_SHA" ]; then
+              echo "✓ Production runs $GITHUB_SHA"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Production reports commit '${deployed:-none}', expected $GITHUB_SHA"
+          exit 1
+
       - name: Smoke test - Critical paths
         env:
           PRODUCTION_URL: ${{ steps.deploy.outputs.url }}
@@ -414,6 +437,17 @@ jobs:
                 'Deployment verified',
               ])
               .write();
+
+      # "Is my merge live?" answered where people look: the deploy guard skips a
+      # merged commit's own deploy when a newer one is queued, so its CI run is
+      # no record. Best effort; it warns rather than failing the deploy.
+      - name: Comment on deployed pull requests
+        if: success()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { commentOnDeployedPrs } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/deployed-pr-comments.mjs`);
+            await commentOnDeployedPrs({ github, context, core });
 
       - name: Notify on failure
         if: failure()
