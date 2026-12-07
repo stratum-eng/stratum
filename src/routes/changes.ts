@@ -2978,7 +2978,39 @@ async function pushPromotedBranch(
   return { pushed: true, path: "full", stats: {} };
 }
 
+/** What one promotion timed, logged once when it ends (SI-95). */
+interface PromotionTiming {
+  timer: PhaseTimer;
+  startedAt: number;
+  pushPath?: "minimal" | "full";
+  pushStats: Record<string, number | boolean>;
+  /** Set once the promotion reaches its git work: a refusal before that has
+   * nothing worth timing. */
+  log?: (status: number | "threw") => void;
+}
+
 app.post("/changes/:id/github-pr", async (c) => {
+  const timing: PromotionTiming = {
+    timer: new PhaseTimer(),
+    startedAt: Date.now(),
+    pushStats: {},
+  };
+  let status: number | "threw" = "threw";
+  try {
+    const response = await promoteToGitHub(c, timing);
+    status = response.status;
+    return response;
+  } finally {
+    // Every way out, a refusal or a failure as much as a pull request: the
+    // slow promotions are the ones worth seeing.
+    timing.log?.(status);
+  }
+});
+
+async function promoteToGitHub(
+  c: Context<{ Bindings: Env }, "/changes/:id/github-pr">,
+  timing: PromotionTiming,
+): Promise<Response> {
   const logger = createLogger({
     requestId: crypto.randomUUID(),
     userId: c.get("userId"),
@@ -3161,18 +3193,15 @@ app.post("/changes/:id/github-pr", async (c) => {
   const branch = `stratum/${change.id}`;
 
   // Where a promotion's time goes (SI-95): one log line per promotion.
-  const timer = new PhaseTimer();
-  const startedAt = Date.now();
-  let pushPath: "minimal" | "full" = "minimal";
-  let pushStats: Record<string, number | boolean> = {};
-  const logTiming = (outcome: string) =>
+  const { timer } = timing;
+  timing.log = (status) =>
     logger.info("Promotion timing", {
       changeId: id,
-      outcome,
-      totalMs: Date.now() - startedAt,
+      status,
+      totalMs: Date.now() - timing.startedAt,
       phases: timer.toObject(),
-      pushPath,
-      ...pushStats,
+      ...(timing.pushPath !== undefined ? { pushPath: timing.pushPath } : {}),
+      ...timing.pushStats,
     });
 
   const repoTokenResult = await freshRepoToken(c.env.ARTIFACTS, workspaceRemote, "read", logger);
@@ -3366,8 +3395,8 @@ app.post("/changes/:id/github-pr", async (c) => {
     });
     return appError(pushResult.error);
   }
-  pushPath = pushResult.path;
-  pushStats = pushResult.stats;
+  timing.pushPath = pushResult.path;
+  timing.pushStats = pushResult.stats;
 
   // Re-promotion: the PR already exists and the force-push above refreshed its
   // head, so skip the create call (GitHub 422s on a duplicate head ref).
@@ -3449,7 +3478,6 @@ app.post("/changes/:id/github-pr", async (c) => {
       },
       project,
     );
-    logTiming("repushed");
     return okOrFormRedirect(c, id, {
       changeId: id,
       github: {
@@ -3637,7 +3665,6 @@ app.post("/changes/:id/github-pr", async (c) => {
   }
 
   await reportVerdictOnPromotion(c, logger, { ...change, ...prLink }, project);
-  logTiming(result.reused ? "reused" : "opened");
 
   // Who GitHub says the author is, which on a reused pull request is whoever
   // opened it the first time and not who was chosen just now.
@@ -3668,6 +3695,6 @@ app.post("/changes/:id/github-pr", async (c) => {
         : {}),
     },
   });
-});
+}
 
 export { app as changesRouter };
