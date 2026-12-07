@@ -276,7 +276,7 @@ fixture or a doc that merely shows a policy file's diff is not one.
   `timeoutMs` is how long each call may take (default 30s,
   clamped to 1s–120s) — a model that has not answered by then **fails closed**,
   score 0 (a model that reasons before it answers can take longer than the
-  default on a large diff, so raise `timeoutMs` if you name one); `maxOutputTokens` is how many tokens each answer may use (default 3,000, clamped to 500–32,000), and a model that reasons before it answers spends its reasoning from the same budget, so raise it if you name one; `reasoningEffort` (`none`, `low`, `medium` or `high`) sets how hard such a model thinks, on Workers AI, OpenAI-compatible providers and Anthropic, where `none` means `low` (unset, the model's own default); `contextChars` turns on repository context and bounds how much each call carries beside its diff (off by default; 24,000 is a good value; clamped to 0–100,000; see below); `advisory: true` makes the review advisory: it still runs, posts its findings and counts toward the spend caps, but its verdict never fails the change, and its reason starts "Advisory, would have failed:" or "Advisory, would have passed:" so you can see what a blocking review would have decided before you make it one (off by default); `provider` runs the review on your own key instead of the
+  default on a large diff, so raise `timeoutMs` if you name one); `maxOutputTokens` is how many tokens each answer may use (default 3,000, clamped to 500–32,000), and a model that reasons before it answers spends its reasoning from the same budget, so raise it if you name one; `reasoningEffort` (`none`, `low`, `medium` or `high`) sets how hard such a model thinks, on Workers AI, OpenAI-compatible providers and Anthropic, where `none` means `low` (unset, the model's own default); `contextChars` turns on repository context and bounds how much each call carries beside its diff (off by default; 24,000 is a good value; clamped to 0–100,000; see below); `explore: true` lets the reviewer read the repository itself before its verdict (off by default; see below); `advisory: true` makes the review advisory: it still runs, posts its findings and counts toward the spend caps, but its verdict never fails the change, and its reason starts "Advisory, would have failed:" or "Advisory, would have passed:" so you can see what a blocking review would have decided before you make it one (off by default); `provider` runs the review on your own key instead of the
   instance's binding (see [Bringing your own model key](#bringing-your-own-model-key)).
   An unavailable model or unparseable verdict fails closed. Token usage is
   recorded on the change as a cost record — the counts the provider reports,
@@ -322,6 +322,18 @@ fixture or a doc that merely shows a policy file's diff is not one.
   files cannot be read, the review goes on with the diff alone. It is off by
   default because on Stratum's own review evals it has not yet found more
   problems, and it adds about half again the tokens each review reads.
+
+  **The reviewer can also read the repository itself.** Set `explore: true`
+  and, before it answers, the reviewer may ask to read a file or a range of
+  its lines (at most 200), search the repository for a word or phrase (at most
+  30 matching lines) or list a directory, all at the change's own commit. It
+  gets at most three rounds of at most six requests, twelve and 30,000
+  characters of results in all, and must give its verdict after the last;
+  every round is another model call inside the same `timeoutMs`, metered like
+  the first. Files the review leaves out (lockfiles, generated and vendored
+  code, your `ignore` globs) are not read, and a read that fails is reported
+  to the reviewer rather than failing the review. It is off by default while
+  Stratum's review evals measure whether it finds more problems.
 
   The reviewer sees the change's title and description as well as the diff,
   marked as the author's own text, so it can judge whether the change does what

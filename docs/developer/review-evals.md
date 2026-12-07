@@ -71,6 +71,14 @@ Commits the checkout lacks are fetched from `origin` first (CI's checkout is sha
 credentials for the job); a commit that cannot be fetched stops the run rather than measuring that
 case without context.
 
+**Exploration (SI-89).** Off by default, as in the gate (`llm.explore`). `--explore`, or `+explore`
+in the workflow's model input (`openai/gpt-5.6-luna#high+explore`, after any `+context`), lets the
+reviewer read the repository itself before its verdict: it may answer with requests to read a file or
+line range, search for a word or list a directory at the case's commit, and is shown the results, at
+most three rounds of six requests, twelve and 30,000 characters in all (`DEFAULT_EXPLORE_LIMITS` in
+`src/evaluation/review-explore.ts`). Each round is another call, so tokens and dollars per review count
+every call. Commits the checkout lacks are fetched as for repository context.
+
 **In CI.** `.github/workflows/review-eval.yml` runs the suite on every ready pull request that
 touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, and on demand from the
 Actions tab (`workflow_dispatch`, optionally with another model). The numbers are in the job summary

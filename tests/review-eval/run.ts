@@ -10,7 +10,7 @@
  *     [--judge-model M | --judge location] [--case NAME]... [--repeat N]
  *     [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
  *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain]
- *     [--context-chars N] [--out FILE]
+ *     [--context-chars N] [--explore] [--out FILE]
  *   npm run eval:review -- --rescore FILE [--out FILE]
  *
  * With the gate's own model and no other flag, the gate's defaults apply, so a
@@ -39,6 +39,10 @@
  * or `--model ID+context` (24,000) / `ID+context=N`, turns it on: the reviewer then
  * reads the code around each case as the gate would, from git at the case's own
  * commit, fetched from `origin` when the checkout lacks it.
+ *
+ * Exploration (SI-89) is off by default too. `--explore`, or `--model ID+explore`,
+ * lets the reviewer read files, search and list directories at the case's commit
+ * itself before its verdict, within the gate's limits (`DEFAULT_EXPLORE_LIMITS`).
  *
  * Credentials come from the environment, never from flags:
  *   workers-ai  CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (Workers AI Read); a model
@@ -112,6 +116,7 @@ type Args = {
   concurrency?: number;
   explain?: boolean;
   contextChars?: number;
+  explore?: boolean;
   out?: string;
   rescore?: string;
 };
@@ -133,13 +138,17 @@ function parseArgs(argv: string[]): Args {
       }
       args.provider = p;
     } else if (flag === "--model") {
-      // `ID[#EFFORT][+context[=N]]`: the workflow's one model input carries the
-      // effort and the repository context too (SI-34), which is off by default.
-      const [spec = "", contextPart] = value().split("+", 2);
+      // `ID[#EFFORT][+context[=N]][+explore]`: the workflow's one model input
+      // carries the effort, the repository context (SI-34) and exploration
+      // (SI-89) too, both off by default.
+      const [spec = "", ...suffixes] = value().split("+");
       const [model, effort] = spec.split("#", 2);
       args.model = model;
       if (effort !== undefined) args.reasoningEffort = reasoningEffort(effort);
-      if (contextPart !== undefined) args.contextChars = contextChars(contextPart);
+      for (const suffix of suffixes) {
+        if (suffix === "explore") args.explore = true;
+        else args.contextChars = contextChars(suffix);
+      }
     } else if (flag === "--reasoning-effort") args.reasoningEffort = reasoningEffort(value());
     else if (flag === "--max-output-tokens") args.maxOutputTokens = Number(value());
     else if (flag === "--judge-model") args.judgeModel = value();
@@ -155,6 +164,7 @@ function parseArgs(argv: string[]): Args {
     else if (flag === "--explain") args.explain = true;
     else if (flag === "--no-explain") args.explain = false;
     else if (flag === "--context-chars") args.contextChars = Number(value());
+    else if (flag === "--explore") args.explore = true;
     else if (flag === "--out") args.out = value();
     else if (flag === "--rescore") args.rescore = value();
     else throw new Error(`unknown flag ${flag}`);
@@ -169,7 +179,9 @@ const DEFAULT_REPEAT = 3;
 function contextChars(value: string): number {
   if (value === "context") return SUGGESTED_REVIEW_CONTEXT_CHARS;
   const match = /^context=(\d+)$/.exec(value);
-  if (!match) throw new Error(`model suffix must be +context or +context=N, not +${value}`);
+  if (!match) {
+    throw new Error(`model suffix must be +context, +context=N or +explore, not +${value}`);
+  }
   return Number(match[1]);
 }
 
@@ -530,12 +542,14 @@ async function main(): Promise<void> {
         ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(args.reasoningEffort !== undefined ? { reasoningEffort: args.reasoningEffort } : {}),
         ...(args.contextChars !== undefined ? { contextChars: args.contextChars } : {}),
+        ...(args.explore ? { explore: true } : {}),
       },
     ],
   };
   const cases = loadCases(args.cases);
   const withContext = (args.contextChars ?? 0) > 0;
-  if (withContext) ensureCommits(cases);
+  const readsFiles = withContext || args.explore === true;
+  if (readsFiles) ensureCommits(cases);
   const price = MODEL_PRICES[model];
   const repeat = Math.max(1, Math.floor(args.repeat) || 1);
   // Per round: a candidate's four, the baseline's one. The rounds run side by
@@ -558,7 +572,7 @@ async function main(): Promise<void> {
       testCase,
       policy,
       quiet,
-      withContext && testCase.source?.sha ? gitFiles(testCase.source.sha) : undefined,
+      readsFiles && testCase.source?.sha ? gitFiles(testCase.source.sha) : undefined,
     );
     const latencyMs = Date.now() - started;
     const usage = {
@@ -591,6 +605,7 @@ async function main(): Promise<void> {
     `model            ${args.provider} ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}`,
     `budget           ${timeoutMs ?? "gate default"} ms, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens, ${concurrency} at a time`,
     `context          ${withContext ? `${args.contextChars} chars per call ceiling, files at each case's commit` : "off (diff alone)"}`,
+    `explore          ${args.explore ? "on (the reviewer reads, searches and lists at each case's commit)" : "off"}`,
     `judge            ${args.judgeModel === "location" ? "location only" : (args.judgeModel ?? model)}`,
   ]);
 
@@ -610,6 +625,7 @@ async function main(): Promise<void> {
     timeoutMs: timeoutMs ?? null,
     maxOutputTokens: maxOutputTokens ?? null,
     contextChars: withContext ? args.contextChars : 0,
+    explore: args.explore === true,
     repeat,
     summary,
     rounds: summarizeRounds(scores, price).rounds,

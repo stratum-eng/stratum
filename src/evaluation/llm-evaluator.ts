@@ -43,6 +43,13 @@ import {
   reviewContextChars,
 } from "./review-context";
 import {
+  DEFAULT_EXPLORE_LIMITS,
+  type ExploreRequest,
+  ExploreSession,
+  exploreSystemRule,
+  parseExploreRequests,
+} from "./review-explore";
+import {
   type ReviewFinding,
   VERDICT_SCHEMA,
   blocks,
@@ -403,9 +410,16 @@ export class LLMEvaluator implements Evaluator {
             )
           : "",
       );
-      const requestSystemPrompt = partContexts.some((text) => text !== "")
-        ? `${systemPrompt} ${CONTEXT_SYSTEM_RULE}`
-        : systemPrompt;
+      // Agentic exploration (SI-89): the reviewer may read the repository
+      // itself before its verdict, a few bounded rounds per part. Off unless
+      // the policy turns it on and the caller can read files.
+      const exploreFiles = config?.explore === true ? context?.files : undefined;
+      const exploreLimits = DEFAULT_EXPLORE_LIMITS;
+      const requestSystemPrompt = [
+        systemPrompt,
+        ...(partContexts.some((text) => text !== "") ? [CONTEXT_SYSTEM_RULE] : []),
+        ...(exploreFiles ? [exploreSystemRule(exploreLimits)] : []),
+      ].join(" ");
       // Named checks are questions about the whole change, and each part sees
       // only its slice, so every part is also shown what the change touches.
       const changedFiles = checks.length > 0 ? diffFilePaths(reviewDiff) : [];
@@ -433,8 +447,14 @@ export class LLMEvaluator implements Evaluator {
         ];
         const promptChars = messages.reduce((sum, m) => sum + m.content.length, 0);
         // An upper bound, as the reservation needs: ~4 chars per token is the
-        // conservative direction for English and code, plus the answer.
-        const estimate = Math.ceil(promptChars / 4) + maxOutputTokens;
+        // conservative direction for English and code, plus the answer. An
+        // exploring part may call once per round and once more for the
+        // verdict, each call resending the prompt and what was read so far.
+        const oneCall = Math.ceil(promptChars / 4) + maxOutputTokens;
+        const estimate = exploreFiles
+          ? oneCall * (exploreLimits.rounds + 1) +
+            Math.ceil(exploreLimits.chars / 4) * exploreLimits.rounds
+          : oneCall;
         return { messages, promptChars, estimate };
       });
       const estimate = requests.reduce((sum, r) => sum + r.estimate, 0);
@@ -549,6 +569,9 @@ export class LLMEvaluator implements Evaluator {
                 partTimeoutMs,
                 logger,
                 source,
+                exploreFiles
+                  ? new ExploreSession(exploreFiles, exploreLimits, config?.ignore ?? [])
+                  : undefined,
               ),
             ),
         );
@@ -827,7 +850,99 @@ export class LLMEvaluator implements Evaluator {
     timeoutMs: number,
     logger: Logger,
     source: { source?: "byok" },
+    explore?: ExploreSession,
   ): Promise<PartOutcome> {
+    if (!explore) {
+      const step = await this.callPart(
+        model,
+        messages,
+        estimate,
+        options,
+        timeoutMs,
+        timeoutMs,
+        logger,
+        source,
+        false,
+      );
+      // Unreachable: a call that may not explore never answers with requests.
+      return step.kind === "explore"
+        ? { kind: "failed", how: "closed", why: "response asked to read files", cost: step.cost }
+        : step;
+    }
+    // Exploration (SI-89): every call of the part shares its deadline, and
+    // what the calls before the verdict cost is added to the part's cost.
+    const deadlineAt = Date.now() + timeoutMs;
+    let conversation = messages;
+    let spent: CostSample | undefined;
+    for (;;) {
+      const remainingMs = deadlineAt - Date.now();
+      if (remainingMs <= 0) {
+        logger.warn("LLM evaluation timed out while exploring, failing closed", {
+          timeoutMs,
+          model,
+        });
+        return withSpent(
+          { kind: "failed", how: "closed", why: `no verdict within ${timeoutMs}ms` },
+          spent,
+        );
+      }
+      const mayExplore = explore.roundsLeft > 0 && explore.requestsLeft > 0;
+      // JSON mode would hold the answer to the verdict's shape, so the calls
+      // that may read go without it; the last one keeps it.
+      const callOptions = mayExplore ? withoutJsonSchema(options) : options;
+      const step = await this.callPart(
+        model,
+        conversation,
+        estimate,
+        callOptions,
+        remainingMs,
+        timeoutMs,
+        logger,
+        source,
+        mayExplore,
+      );
+      if (step.kind !== "explore") return withSpent(step, spent);
+      spent = addCost(spent, step.cost);
+      const answered = await withDeadline(
+        () => explore.answer(step.requests),
+        Math.max(1, deadlineAt - Date.now()),
+      );
+      if (answered === TIMED_OUT) {
+        logger.warn("Exploration reads outlasted the review's deadline, failing closed", { model });
+        return withSpent(
+          { kind: "failed", how: "closed", why: `no verdict within ${timeoutMs}ms` },
+          spent,
+        );
+      }
+      logger.debug("Reviewer read the repository", {
+        requests: step.requests.length,
+        roundsLeft: explore.roundsLeft,
+      });
+      conversation = [
+        ...conversation,
+        { role: "assistant", content: step.text },
+        { role: "user", content: answered },
+      ];
+    }
+  }
+
+  /**
+   * One model call: one part of the diff, raced against the policy's deadline,
+   * read into a verdict, a reason it could not be, or (when `allowExplore`)
+   * the reviewer's requests to read the repository first. Never throws.
+   * `timeoutMs` bounds this call; `reportMs` is the limit a timeout names.
+   */
+  private async callPart(
+    model: string,
+    messages: Message[],
+    estimate: number,
+    options: ProviderRunOptions,
+    timeoutMs: number,
+    reportMs: number,
+    logger: Logger,
+    source: { source?: "byok" },
+    allowExplore: boolean,
+  ): Promise<PartOutcome | ExploreStep> {
     try {
       const raced = await withDeadline<Result<LlmResponse, AppError>>(
         () => this.provider.run(model, messages, options),
@@ -840,11 +955,11 @@ export class LLMEvaluator implements Evaluator {
         // estimate charges what the call could have cost, which is the honest
         // upper bound when the provider never said. The ledger records the
         // same number, marked estimated, so the counter and the ledger agree.
-        logger.warn("LLM evaluation timed out, failing closed", { timeoutMs, model });
+        logger.warn("LLM evaluation timed out, failing closed", { timeoutMs: reportMs, model });
         return {
           kind: "failed",
           how: "closed",
-          why: `no verdict within ${timeoutMs}ms`,
+          why: `no verdict within ${reportMs}ms`,
           cost: { kind: "llm_tokens", quantity: estimate, estimated: true, ...source },
         };
       }
@@ -928,6 +1043,10 @@ export class LLMEvaluator implements Evaluator {
         };
       };
 
+      if (allowExplore) {
+        const requests = parseExploreRequests(responseText);
+        if (requests !== null) return { kind: "explore", requests, text: responseText, cost };
+      }
       if (!isJson(responseText)) return failClosed("response was not valid JSON");
       const parsed = parseVerdict(responseText);
       if (parsed === null) {
@@ -963,6 +1082,51 @@ export class LLMEvaluator implements Evaluator {
 
 /** One recorded cost sample. */
 type CostSample = NonNullable<EvalResult["costs"]>[number];
+
+/** An exploring reviewer's answer that asks to read before its verdict (SI-89). */
+interface ExploreStep {
+  kind: "explore";
+  requests: ExploreRequest[];
+  /** The answer as the model wrote it, sent back as its own turn. */
+  text: string;
+  cost: CostSample;
+}
+
+/** Two cost samples as one: summed, estimated if either was. */
+function addCost(a: CostSample | undefined, b: CostSample | undefined): CostSample | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return {
+    ...a,
+    quantity: a.quantity + b.quantity,
+    ...(a.estimated || b.estimated ? { estimated: true } : {}),
+  };
+}
+
+/**
+ * A part's outcome with what its exploring calls cost added (SI-89). A
+ * transport failure after paid calls becomes a failed part that records them,
+ * since a transport outcome carries no cost.
+ */
+function withSpent(outcome: PartOutcome, spent: CostSample | undefined): PartOutcome {
+  if (!spent) return outcome;
+  if (outcome.kind === "transport") {
+    return {
+      kind: "failed",
+      how: "error",
+      why: `the provider failed while the reviewer was reading the repository: ${outcome.error.message}`,
+      cost: spent,
+    };
+  }
+  const cost = addCost(spent, outcome.cost);
+  return cost ? { ...outcome, cost } : outcome;
+}
+
+/** The run options without JSON mode, for a call whose answer may be a read request. */
+function withoutJsonSchema(options: ProviderRunOptions): ProviderRunOptions {
+  const { jsonSchema: _omitted, ...rest } = options;
+  return rest;
+}
 
 /** What one part's model call came to. */
 /** The options every part's provider call is made with. */
