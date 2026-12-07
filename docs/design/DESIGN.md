@@ -259,9 +259,12 @@ one component. No pills for buttons.
 - Only color, background-color, border-color and opacity transition, at
   `fast` (120ms). Opening a menu or `<details>` may use `base` (180ms).
 - No layout animation, no bounce, no entrance animation, no skeleton shimmer.
-- `prefers-reduced-motion: reduce` disables all transitions and animations.
+- `prefers-reduced-motion: reduce` disables all transitions and animations,
+  with one exception: a spinner fades in and out (opacity only, nothing moves)
+  instead of stopping, because a stopped spinner reads as finished.
 - Loading is shown with text ("Evaluating…") plus a small spinner only where
   a server action is in flight.
+  The spinner is drawn in `currentColor`, so it shows on any button fill.
 - **Actions that run in place** (the change page, SI-87). A form whose press
   should not leave the page is still a plain `<form method="post">` that works
   with JavaScript off; it opts in with `data-inline-action`, and its button
