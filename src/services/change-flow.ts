@@ -14,6 +14,7 @@ import {
   diffTouchesProtectedConfig,
   loadPolicy,
 } from "../evaluation";
+import { ADVISORY_WOULD_FAIL, advisoryResult } from "../evaluation/advisory";
 import { DEFAULT_TOTAL_BUDGET_MS, llmReviewDeadlineMs, llmTimeoutMs } from "../evaluation/limits";
 import { resolveLlmProvider } from "../evaluation/llm-byok";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
@@ -419,17 +420,7 @@ export interface EvaluationRun {
 }
 
 /** Reason prefixes an advisory review's verdict carries, for counting a soak. */
-export const ADVISORY_WOULD_FAIL = "Advisory, would have failed:";
-export const ADVISORY_WOULD_PASS = "Advisory, would have passed:";
-
-/** An AI review's result as an advisory one: passed, with what it decided kept in the reason. */
-export function advisoryResult(result: EvalResult): EvalResult {
-  return {
-    ...result,
-    passed: true,
-    reason: `${result.passed ? ADVISORY_WOULD_PASS : ADVISORY_WOULD_FAIL} ${result.reason}`,
-  };
-}
+export { ADVISORY_WOULD_FAIL, ADVISORY_WOULD_PASS, advisoryResult } from "../evaluation/advisory";
 
 /**
  * Run every evaluator over a diff and aggregate the verdict, applying the
@@ -546,6 +537,23 @@ export async function runEvaluation(
               : `${blockingFailure.result.reason} ${aggregateResult.reason}`,
           issues: aggregateResult.issues,
         };
+  // The aggregate reason lists only failing runs, and an advisory review never
+  // fails. Keep what it would have decided in the change's reason, which the
+  // push response and the change page show, so it is not hidden behind "All
+  // evaluators passed." when it would have held the change.
+  const advisoryFailure = evalRuns.find(
+    ({ evaluatorType, result }) =>
+      evaluatorType === "llm" && result.reason.startsWith(ADVISORY_WOULD_FAIL),
+  );
+  if (advisoryFailure && !evalResult.reason.includes(advisoryFailure.result.reason)) {
+    return {
+      evalRuns,
+      evalResult: {
+        ...evalResult,
+        reason: `${evalResult.reason} ${advisoryFailure.result.reason}`,
+      },
+    };
+  }
   return { evalRuns, evalResult };
 }
 
