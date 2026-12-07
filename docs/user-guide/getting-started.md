@@ -367,7 +367,9 @@ the change page's **Refresh** link to see it. A change cannot merge, and cannot
 be approved, while it is `evaluating`; you can still request changes, and that
 request stands even if the evaluation then passes. Every evaluator runs under its own deadline (its configured
 timeout plus a short grace; for `llm`, three waves of `timeoutMs`, since a large
-diff is reviewed in up to twelve calls four at a time, plus 10 seconds), so one
+diff is reviewed in up to twelve calls four at a time, plus 10 seconds, and with
+`explore: true` four times that, 6 minutes at the default `timeoutMs` and never
+more than 10), so one
 that hangs fails closed on its own and the rest still report. See [ADR 009](../adr/009-asynchronous-evaluation.md).
 
 **Re-evaluating reviews only what is new.** After a follow-up push, the `llm`
