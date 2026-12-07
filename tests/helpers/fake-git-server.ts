@@ -316,6 +316,7 @@ export class FakeGitRemote {
 
     const send: string[] = [];
     const newShallow: string[] = [];
+    const unshallow: string[] = [];
     const seen = new Set<string>(wants);
     let level = [...wants];
     for (let d = 1; level.length > 0; d++) {
@@ -328,8 +329,14 @@ export class FakeGitRemote {
           if (parents.length > 0 && !clientShallow.has(oid)) newShallow.push(oid);
           continue;
         }
-        // Nothing behind a commit the client already has needs sending.
-        if (has.has(oid)) continue;
+        // A commit on the client's shallow edge that is now inside the
+        // window: the client gets its parents and drops the edge, as a real
+        // server answers a deepening fetch.
+        if (clientShallow.has(oid)) unshallow.push(oid);
+        // Nothing behind a commit the client already has needs sending,
+        // unless the fetch deepens: then the window is measured from the
+        // wants, through what the client has, out to its new edge.
+        else if (has.has(oid) && depth === null) continue;
         for (const parent of parents) {
           if (!seen.has(parent)) {
             seen.add(parent);
@@ -356,6 +363,7 @@ export class FakeGitRemote {
     const out: Uint8Array[] = [];
     if (depth !== null) {
       for (const oid of newShallow) out.push(encodePktLine(`shallow ${oid}\n`));
+      for (const oid of unshallow) out.push(encodePktLine(`unshallow ${oid}\n`));
       out.push(FLUSH_PKT);
     }
     out.push(encodePktLine("NAK\n"));

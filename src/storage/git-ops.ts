@@ -4398,7 +4398,12 @@ export async function findForkPoint(args: {
 }
 
 /** Fetch more history for the branch a clone made by {@link cloneRepo} tracks. */
-function deepenClone(fs: NodeFS, token: string, branch: string, logger: Logger): DeepenFetch {
+export function deepenClone(
+  fs: NodeFS,
+  token: string,
+  branch: string,
+  logger: Logger,
+): DeepenFetch {
   return async (increment) => {
     const result = await fromPromise(
       withTimeout(
@@ -4414,14 +4419,12 @@ function deepenClone(fs: NodeFS, token: string, branch: string, logger: Logger):
           onAuth: makeAuth(token),
         }),
         DEEPEN_FETCH_TIMEOUT_MS,
-        "getDiffBetweenRepos: git.fetch deepen",
+        "deepenClone: git.fetch",
       ),
     );
     if (!result.success) {
-      logger.error("Failed to fetch more history for a change diff", result.error, { branch });
-      return err(
-        new ExternalServiceError("Git", "Failed to fetch more history for the diff", result.error),
-      );
+      logger.error("Failed to fetch more history into a clone", result.error, { branch });
+      return err(new ExternalServiceError("Git", "Failed to fetch more history", result.error));
     }
     return ok(undefined);
   };
@@ -4808,6 +4811,9 @@ export async function rootEntryDiffers(
   logger: Logger,
   name: string,
   branch = "main",
+  /** A clone of the workspace's `branch` the caller already holds, read instead
+   * of cloning it again (Promote has one; SI-95). */
+  reuse?: { fs: NodeFS },
 ): Promise<
   Result<
     { differs: boolean; workspaceOid: string; workspaceEntryOid: string | null; baseOid: string },
@@ -4815,7 +4821,10 @@ export async function rootEntryDiffers(
   >
 > {
   const tipOnly = { ref: branch, depth: 1, noCheckout: true };
-  const workspaceClone = await cloneRepo(workspaceRemote, workspaceToken, logger, tipOnly);
+  const workspaceClone =
+    reuse !== undefined
+      ? ok(reuse)
+      : await cloneRepo(workspaceRemote, workspaceToken, logger, tipOnly);
   if (!workspaceClone.success) return err(workspaceClone.error);
   const baseClone = await cloneRepo(baseRemote, baseToken, logger, tipOnly);
   if (!baseClone.success) return err(baseClone.error);

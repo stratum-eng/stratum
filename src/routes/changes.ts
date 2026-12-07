@@ -69,6 +69,7 @@ import {
   type StagedTreeItem,
   batchMergeStagedTrees,
   cloneRepo,
+  deepenClone,
   freshRepoToken,
   mergeWorkspaceIntoProject,
   parseStagedTree,
@@ -80,6 +81,7 @@ import {
 } from "../storage/git-ops";
 import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
+import { pushMissingToGitHub } from "../storage/github-push";
 import { recordProvenance } from "../storage/provenance";
 import { pushMirrorMode } from "../storage/push-mirrors";
 import { getProject, getWorkspace } from "../storage/state";
@@ -98,6 +100,7 @@ import { getWaitUntil } from "../utils/execution-ctx";
 import { newId } from "../utils/ids";
 import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
+import { PhaseTimer } from "../utils/phase-timer";
 import { readJsonWithLimit } from "../utils/request-body";
 import {
   appError,
@@ -2757,9 +2760,11 @@ async function promotionNeedsPerson(
     branch: string;
     /** The repository the pull request will be opened on, and its base branch. */
     github: { token: string; owner: string; repo: string; base: string };
+    /** The workspace clone the promotion already made, read instead of a new one. */
+    workspaceClone?: { fs: NodeFS };
   },
 ): Promise<PromotionRefusal | null> {
-  const { change, project, workspaceRemote, workspaceToken, branch, github } = args;
+  const { change, project, workspaceRemote, workspaceToken, branch, github, workspaceClone } = args;
   const needsPerson = (reason: string, waitsOn?: PromotionWaitReason): PromotionRefusal => ({
     kind: "needs-person",
     reason,
@@ -2795,6 +2800,7 @@ async function promotionNeedsPerson(
         logger,
         GITHUB_CONFIG_DIR,
         branch,
+        workspaceClone,
       );
     },
     () => true,
@@ -2876,6 +2882,100 @@ async function promotionNeedsPerson(
     );
   }
   return null;
+}
+
+/**
+ * How much of the workspace's history Promote clones to start with. A change is
+ * usually a few commits on top of a commit GitHub already has; the push deepens
+ * the clone when it is not (SI-95).
+ */
+const PROMOTE_CLONE_DEPTH = 10;
+/** Same budget the full clone always had (#332). */
+const PROMOTE_FULL_CLONE_TIMEOUT_MS = 120_000;
+
+/**
+ * Push the promoted revision to `stratum/<change id>` on GitHub.
+ *
+ * First the way that sends GitHub only what it lacks, from the shallow clone
+ * the promotion already holds. When that cannot settle what GitHub has, or
+ * GitHub refuses what it sent, the way Promote always pushed: a full-history
+ * clone and isomorphic-git's force-push. The full clone is a new read of the
+ * workspace, so it is held to the same evaluated revision as the first one.
+ */
+async function pushPromotedBranch(
+  logger: Logger,
+  args: {
+    clone: { fs: NodeFS; dir: string };
+    workspaceRemote: string;
+    workspaceToken: string;
+    defaultBranch: string;
+    github: { token: string; owner: string; repo: string };
+    branch: string;
+    /** The revision that was evaluated; the full clone must still be at it. */
+    expectedTip: string | undefined;
+  },
+): Promise<
+  | { pushed: true; path: "minimal" | "full"; stats: Record<string, number | boolean> }
+  | { pushed: false; error: Parameters<typeof appError>[0] }
+  | { pushed: false; staleTip: string }
+> {
+  const { clone, workspaceRemote, workspaceToken, defaultBranch, github, branch } = args;
+  const url = `https://github.com/${github.owner}/${github.repo}.git`;
+  const client = new GitHubClient(github.token, logger);
+  const minimal = await pushMissingToGitHub(
+    clone.fs,
+    clone.dir,
+    {
+      url,
+      remoteRef: `refs/heads/${branch}`,
+      localRef: defaultBranch,
+      token: github.token,
+      remoteHas: (sha) => client.hasCommit(github.owner, github.repo, sha),
+      deepen: deepenClone(clone.fs, workspaceToken, defaultBranch, logger),
+      startDepth: PROMOTE_CLONE_DEPTH,
+    },
+    logger,
+  );
+  if (minimal.success) return { pushed: true, path: "minimal", stats: { ...minimal.data } };
+  if (minimal.error.kind === "error") return { pushed: false, error: minimal.error.error };
+  logger.warn("Promote is pushing from full history", {
+    branch,
+    why: minimal.error.kind,
+    reason: minimal.error.reason,
+  });
+
+  const full = await cloneRepo(workspaceRemote, workspaceToken, logger, {
+    ref: defaultBranch,
+    fullHistory: true,
+    noCheckout: true,
+    timeoutMs: PROMOTE_FULL_CLONE_TIMEOUT_MS,
+  });
+  if (!full.success) return { pushed: false, error: full.error };
+  if (args.expectedTip !== undefined) {
+    const tip = await resolveLocalTip(full.data.fs, full.data.dir, defaultBranch);
+    if (!tip.success) return { pushed: false, error: tip.error };
+    if (tip.data !== args.expectedTip) {
+      return { pushed: false, staleTip: tip.data };
+    }
+  }
+  const pushed = await pushBranchToRemote(
+    full.data.fs,
+    full.data.dir,
+    {
+      url,
+      remoteRef: `refs/heads/${branch}`,
+      token: github.token,
+      // Must match the clone ref above: the clone is singleBranch, so on a
+      // non-main-default project it holds only `defaultBranch` and a push of
+      // `main` fails locally before the request is even made.
+      localRef: defaultBranch,
+      // The Stratum-owned ref: re-promotion must move it to the current tip.
+      force: true,
+    },
+    logger,
+  );
+  if (!pushed.success) return { pushed: false, error: pushed.error };
+  return { pushed: true, path: "full", stats: {} };
 }
 
 app.post("/changes/:id/github-pr", async (c) => {
@@ -3060,24 +3160,38 @@ app.post("/changes/:id/github-pr", async (c) => {
 
   const branch = `stratum/${change.id}`;
 
+  // Where a promotion's time goes (SI-95): one log line per promotion.
+  const timer = new PhaseTimer();
+  const startedAt = Date.now();
+  let pushPath: "minimal" | "full" = "minimal";
+  let pushStats: Record<string, number | boolean> = {};
+  const logTiming = (outcome: string) =>
+    logger.info("Promotion timing", {
+      changeId: id,
+      outcome,
+      totalMs: Date.now() - startedAt,
+      phases: timer.toObject(),
+      pushPath,
+      ...pushStats,
+    });
+
   const repoTokenResult = await freshRepoToken(c.env.ARTIFACTS, workspaceRemote, "read", logger);
   if (!repoTokenResult.success) return internalError(repoTokenResult.error.message);
-  // GitHub shares no objects with the workspace repo, so a shallow clone's
-  // history would be incomplete once pushed there — clone in full.
+  // Shallow and without a working copy: the push below sends GitHub only the
+  // commits it lacks, so it needs history back to the first commit GitHub has,
+  // and deepens this clone itself when that is further back (SI-95). Nothing
+  // here reads files, only git objects.
   // `ref` is the project's default branch, which the workspace fork copies under
   // the same name. Since SA-6 that is also exactly `base` — the caller can no
   // longer supply one — but the two are kept distinct because they name
   // different things: a ref in the fork versus a branch on GitHub.
-  const cloneResult = await cloneRepo(workspaceRemote, repoTokenResult.data, logger, {
-    ref: defaultBranch,
-    fullHistory: true,
-    // Overrides cloneRepo's 30s default (#332): that budget is sized for a
-    // shallow clone, and this one is deliberately full-history (see above).
-    // Still a live request, not a background job, so this stays well under
-    // backup's 300s — 120s matches importFromGitHub's existing budget for a
-    // comparably-sized full clone elsewhere in this codebase.
-    timeoutMs: 120_000,
-  });
+  const cloneResult = await timer.measure("clone", () =>
+    cloneRepo(workspaceRemote, repoTokenResult.data, logger, {
+      ref: defaultBranch,
+      depth: PROMOTE_CLONE_DEPTH,
+      noCheckout: true,
+    }),
+  );
   if (!cloneResult.success) return appError(cloneResult.error);
 
   // The evaluation gate is only meaningful if the code published to GitHub is
@@ -3124,14 +3238,17 @@ app.post("/changes/:id/github-pr", async (c) => {
   // "A person" means a browser session, as it does for approvals: an API token
   // or an OAuth grant acts for a user but is exactly what an agent is handed.
   if (delegated) {
-    const refusal = await promotionNeedsPerson(c.env, logger, {
-      change,
-      project,
-      workspaceRemote,
-      workspaceToken: repoTokenResult.data,
-      branch: defaultBranch,
-      github: { token: githubToken, owner: repo.owner, repo: repo.repo, base },
-    });
+    const refusal = await timer.measure("delegatedCheck", () =>
+      promotionNeedsPerson(c.env, logger, {
+        change,
+        project,
+        workspaceRemote,
+        workspaceToken: repoTokenResult.data,
+        branch: defaultBranch,
+        github: { token: githubToken, owner: repo.owner, repo: repo.repo, base },
+        workspaceClone: cloneResult.data,
+      }),
+    );
     if (refusal?.kind === "stale") {
       // Reachable only if the workspace advanced between the clone checked
       // above and this one. The same answer as that check gives.
@@ -3188,10 +3305,8 @@ app.post("/changes/:id/github-pr", async (c) => {
   // after review asked for changes, and also the rarer case of a pull request
   // that exists on GitHub but not on the change's record.
   if (delegated) {
-    const toDraft = await new GitHubClient(githubToken, logger).returnHeadPRsToDraft(
-      repo.owner,
-      repo.repo,
-      branch,
+    const toDraft = await timer.measure("returnToDraft", () =>
+      new GitHubClient(githubToken, logger).returnHeadPRsToDraft(repo.owner, repo.repo, branch),
     );
     if (!toDraft.success) {
       logger.error("Could not return the change's pull request to draft", undefined, {
@@ -3225,29 +3340,34 @@ app.post("/changes/:id/github-pr", async (c) => {
     }
   }
 
-  const pushResult = await pushBranchToRemote(
-    cloneResult.data.fs,
-    cloneResult.data.dir,
-    {
-      url: `https://github.com/${repo.owner}/${repo.repo}.git`,
-      remoteRef: `refs/heads/${branch}`,
-      token: githubToken,
-      // Must match the clone ref above: the clone is singleBranch, so on a
-      // non-main-default project it holds only `defaultBranch` and a push of
-      // `main` fails locally before the request is even made.
-      localRef: defaultBranch,
-      // The Stratum-owned ref: re-promotion must move it to the current tip.
-      force: true,
-    },
-    logger,
-  );
-  if (!pushResult.success) {
+  const pushStarted = Date.now();
+  const pushResult = await pushPromotedBranch(logger, {
+    clone: cloneResult.data,
+    workspaceRemote,
+    workspaceToken: repoTokenResult.data,
+    defaultBranch,
+    github: { token: githubToken, owner: repo.owner, repo: repo.repo },
+    branch,
+    expectedTip: publishedSha,
+  });
+  timer.add("push", Date.now() - pushStarted);
+  if (!pushResult.pushed) {
+    if ("staleTip" in pushResult) {
+      logger.warn("Workspace advanced past the evaluated revision; rejecting promotion", {
+        changeId: id,
+        evaluatedSha: change.evaluatedSha,
+        currentTip: pushResult.staleTip,
+      });
+      return staleWorkspaceResponse(c, change.evaluatedSha, pushResult.staleTip);
+    }
     logger.error("Failed to push change branch to GitHub", pushResult.error, {
       changeId: id,
       branch,
     });
     return appError(pushResult.error);
   }
+  pushPath = pushResult.path;
+  pushStats = pushResult.stats;
 
   // Re-promotion: the PR already exists and the force-push above refreshed its
   // head, so skip the create call (GitHub 422s on a duplicate head ref).
@@ -3329,6 +3449,7 @@ app.post("/changes/:id/github-pr", async (c) => {
       },
       project,
     );
+    logTiming("repushed");
     return okOrFormRedirect(c, id, {
       changeId: id,
       github: {
@@ -3378,6 +3499,7 @@ app.post("/changes/:id/github-pr", async (c) => {
   // something a promotion should fail on.
   // An agent promoting acts for its owner, the person answerable for it: the
   // pull request is theirs, and GitHub then stops them approving it themselves.
+  const prStarted = Date.now();
   let author = await resolvePrAuthor(c.env, userId ?? agentOwnerId, logger);
   let result =
     author.kind === "user"
@@ -3397,6 +3519,7 @@ app.post("/changes/:id/github-pr", async (c) => {
     result = undefined;
   }
   result ??= await new GitHubClient(githubToken, logger).createOrReusePR(prOptions, isReusable);
+  timer.add("pullRequest", Date.now() - prStarted);
 
   if (!result.success) {
     if (result.networkError) {
@@ -3514,6 +3637,7 @@ app.post("/changes/:id/github-pr", async (c) => {
   }
 
   await reportVerdictOnPromotion(c, logger, { ...change, ...prLink }, project);
+  logTiming(result.reused ? "reused" : "opened");
 
   // Who GitHub says the author is, which on a reused pull request is whoever
   // opened it the first time and not who was chosen just now.

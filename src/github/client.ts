@@ -449,7 +449,14 @@ export class GitHubClient {
   private async request<T>(
     endpoint: string,
     options: RequestInit = {},
-    requestOpts: { maxRetries?: number; timeoutMs?: number; retryCount?: number } = {},
+    requestOpts: {
+      maxRetries?: number;
+      timeoutMs?: number;
+      retryCount?: number;
+      /** A 404 is an answer ("there is no such thing"), not a failure: it is
+       * neither logged as an error nor counted against the repository. */
+      notFoundIsAnswer?: boolean;
+    } = {},
   ): Promise<
     | { success: true; data: T; status: number }
     | {
@@ -542,6 +549,12 @@ export class GitHubClient {
         await discardResponseBody(response, this.logger, endpoint);
         await new Promise((resolve) => setTimeout(resolve, delay));
         return this.request(endpoint, options, { ...requestOpts, retryCount: retryCount + 1 });
+      }
+
+      if (response.status === 404 && requestOpts.notFoundIsAnswer === true) {
+        await discardResponseBody(response, this.logger, endpoint);
+        this.recordCircuit(endpoint, true);
+        return { success: false, error: "Not Found", status: 404 };
       }
 
       if (!response.ok) {
@@ -778,6 +791,23 @@ export class GitHubClient {
     );
     if (!result.success) return { success: false, error: result.error, status: result.status };
     return { success: true, data: result.data };
+  }
+
+  /**
+   * Whether the repository holds a commit. `unknown` when GitHub could not be
+   * asked (network, rate limit, 5xx, open circuit): never a guess either way.
+   * One try with a short deadline, because the caller has a fallback.
+   */
+  async hasCommit(owner: string, repo: string, sha: string): Promise<"yes" | "no" | "unknown"> {
+    if (!/^[0-9a-f]{40}$/.test(sha)) return "unknown";
+    const result = await this.request<unknown>(
+      `/repos/${owner}/${repo}/git/commits/${sha}`,
+      {},
+      { timeoutMs: DEFAULT_TIMEOUT_MS, maxRetries: 0, notFoundIsAnswer: true },
+    );
+    if (result.success) return "yes";
+    // 422 is GitHub's answer for an object that exists but is not a commit.
+    return result.status === 404 || result.status === 422 ? "no" : "unknown";
   }
 
   /**
