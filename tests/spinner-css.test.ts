@@ -20,17 +20,22 @@ describe("button spinner", () => {
   });
 
   it("keeps a still, fading cue with Reduce Motion on instead of stopping", () => {
-    const reduced = CSS.slice(CSS.lastIndexOf("@media (prefers-reduced-motion: reduce)"));
+    // Anchored to the spinner's own stylesheet part, so where other parts
+    // put their own reduced-motion rules does not matter.
+    const reduced = IMPORT_PROGRESS_CSS.slice(
+      IMPORT_PROGRESS_CSS.indexOf("@media (prefers-reduced-motion: reduce)"),
+    );
     expect(reduced).toMatch(
       /\.spinner,\s*\.spinner-small\s*\{\s*animation: spinner-pulse [^;]*infinite !important;/,
     );
     // The pulse changes opacity only: nothing moves.
-    const pulse = ruleFor(CSS, "@keyframes spinner-pulse");
+    const pulse = ruleFor(IMPORT_PROGRESS_CSS, "@keyframes spinner-pulse");
     expect(pulse).toContain("opacity");
     expect(pulse).not.toContain("transform");
-    // Later in the cascade than the global rule that stops every animation.
-    expect(CSS.indexOf("animation: spinner-pulse")).toBeGreaterThan(
-      CSS.indexOf("animation-iteration-count: 1 !important"),
-    );
+    // It wins over globals' rule that stops every animation by specificity:
+    // both are !important, and a class outranks the universal selector, in
+    // whatever order the parts are joined. Both have to reach the stylesheet.
+    expect(CSS).toContain(IMPORT_PROGRESS_CSS);
+    expect(CSS).toMatch(/\*, \*::before, \*::after \{[^}]*animation-duration: 0\.01ms !important/);
   });
 });
