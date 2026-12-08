@@ -474,6 +474,21 @@ Per-user OAuth tokens (`users.github_access_token`) are a separate path.
 **Promote Change to PR** (`POST /changes/:id/github-pr`): pushes the change's
 branch and creates the GitHub PR with the resolved credential above.
 
+The push (`src/storage/github-push.ts`, SI-95) clones the workspace 10 commits
+deep with no working copy, walks back from the evaluated tip to the first
+commits GitHub already has (a ref tip GitHub advertises, else one
+`GET /repos/{owner}/{repo}/git/commits/{sha}` each), deepening the clone when
+the walk reaches its edge, and posts a pack of only the new commits, trees and
+blobs to `git-receive-pack`. isomorphic-git's own `push` is not used for this
+first try because it stops only at advertised tips: once GitHub's `main` has
+moved past the workspace's base, it packs the whole history. When the walk
+cannot be settled, or GitHub refuses the pack, the route falls back to a
+full-history clone and isomorphic-git's force-push, held to the same evaluated
+revision. Every promotion that reaches its git work logs one `Promotion timing`
+line: the status, `totalMs`, per-phase ms (`clone`, `delegatedCheck`,
+`returnToDraft`, `push`, `pullRequest`), `pushPath` (`minimal` or `full`) and
+what was sent (`commits`, `objects`, `bytes`, `remoteChecks`, `deepenRounds`).
+
 **Evaluation verdict reporting** (`src/github/sync.ts`): after every evaluation
 of a change whose project has a GitHub source and which has a linked PR, the
 verdict is reported to GitHub — best-effort, so a GitHub failure never fails
