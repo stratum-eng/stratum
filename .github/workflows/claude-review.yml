@@ -29,10 +29,15 @@ concurrency:
 jobs:
   review:
     # Canonical repo only; drafts and fork PRs skipped (fork runs get no secrets, and
-    # the action refuses forks by default too); bot senders skipped, matching pr-agent.
+    # the action refuses forks by default too). Bot senders are skipped, matching
+    # pr-agent, with one exception: Stratum's "Mark ready" button marks the PR ready as
+    # the Stratum app, so stratum-eng[bot]'s ready_for_review must start the review
+    # (it is also named in allowed_bots below, or the action refuses the bot actor).
     if: >
       github.repository == 'stratum-eng/stratum' &&
-      github.event.sender.type != 'Bot' &&
+      (github.event.sender.type != 'Bot' ||
+        (github.event.action == 'ready_for_review' &&
+         github.event.sender.login == 'stratum-eng[bot]')) &&
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
@@ -76,6 +81,8 @@ jobs:
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Only the Stratum app, and the job's `if` lets it in on ready_for_review only.
+          allowed_bots: "stratum-eng"
           # Anthropic's code-review plugin: parallel bug and rules agents, each finding
           # re-checked before it is posted, inline comments or one "no issues" summary.
           plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"

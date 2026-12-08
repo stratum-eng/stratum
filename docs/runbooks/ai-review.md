@@ -218,7 +218,8 @@ rate limits / spend caps on the Cloudflare gateway are the backstop.
 `.github/workflows/claude-review.yml` runs the official Claude Code GitHub Action
 (`anthropics/claude-code-action`, pinned by commit) with Anthropic's `code-review` plugin, beside
 PR-Agent and CodeRabbit, for a two-week comparison (Stratum issue SI-63). Same triggers as
-PR-Agent: once per non-draft, non-fork PR, on opened / reopened / ready_for_review. The plugin
+PR-Agent: once per non-draft, non-fork PR, on opened / reopened / ready_for_review, except that
+a PR marked ready by Stratum's "Mark ready" button (sent as `stratum-eng[bot]`) is reviewed too. The plugin
 runs parallel bug and rules agents, re-checks each finding, and posts an inline comment per
 confirmed issue or one "No issues found" summary. Comments come from `claude[bot]`.
 
