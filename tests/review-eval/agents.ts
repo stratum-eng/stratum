@@ -432,8 +432,9 @@ export function codexEnv(home: string, token: string): Record<string, string | u
   const keep = ["PATH", "TMPDIR", "LANG", "TERM"];
   return {
     ...Object.fromEntries(keep.map((name) => [name, process.env[name]])),
-    // Its own HOME and npm cache, so it can't read the runner's ~/.npmrc or
-    // anything else under the real home directory.
+    // Its own HOME and npm cache, so npm and the CLI don't pick up the runner's
+    // ~/.npmrc or other home-directory config by default. This is not a
+    // filesystem boundary: the process can still read absolute paths.
     HOME: home,
     npm_config_cache: CODEX_NPM_CACHE,
     CODEX_HOME: home,
@@ -711,7 +712,7 @@ export function installOcr(): string {
     { stdio: "inherit", env: codexEnv(prefix, "") },
   );
   const bin = join(prefix, "node_modules", ".bin", "ocr");
-  execFileSync(bin, ["--version"], { stdio: "inherit" });
+  execFileSync(bin, ["--version"], { stdio: "inherit", env: codexEnv(prefix, "") });
   return bin;
 }
 
