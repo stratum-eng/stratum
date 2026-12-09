@@ -77,6 +77,6 @@ describe("the Codex process environment", () => {
         "npm_config_cache",
       ].sort(),
     );
-    delete process.env.SOME_OTHER_TOKEN;
+    process.env.SOME_OTHER_TOKEN = undefined;
   });
 });
