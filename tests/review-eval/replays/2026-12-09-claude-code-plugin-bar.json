@@ -1,0 +1,85 @@
+{
+  "reviewer": "Claude Code, code-review plugin procedure (bar cases and clean negatives only)",
+  "method": "Claude Code agent run per case in this session's cloud container, as a subagent, with the whole repository at the case's commit (git archive, no history, the suite's own answer files removed), the diff and the PR text; one round. tokens = the agent's reported total tokens for the run (system prompt, tool results and cache reads included), not split into input and output. latencyMs = the agent's wall time.",
+  "cases": {
+    "pr-495-4a734ef": {
+      "findings": [],
+      "latencyMs": 44955,
+      "tokens": 222314
+    },
+    "pr-495-8945435": {
+      "findings": [
+        {
+          "file": "docs/api/openapi.yml",
+          "line": 7672,
+          "endLine": 7675,
+          "severity": "minor",
+          "summary": "The Change schema still says evalRunId is 'Absent on changes evaluated inline', but this PR makes every inline re-evaluation record its run id and start time (recordReevaluation now writes eval_run_id and eval_requested_at from inlineRun). The public API docs are now wrong about the response shape. AGENTS.md: 'A change to user-facing config, API shape, or evaluator/policy behavior also updates the public docs ... in the same PR'."
+        }
+      ],
+      "latencyMs": 96653,
+      "tokens": 250323
+    },
+    "pr-495-ca3d78a": {
+      "findings": [],
+      "latencyMs": 71229,
+      "tokens": 239959
+    },
+    "pr-495-ce2f66c": {
+      "findings": [],
+      "latencyMs": 68953,
+      "tokens": 235056
+    },
+    "pr-495-d3d04f7": {
+      "findings": [],
+      "latencyMs": 69102,
+      "tokens": 227237
+    },
+    "pr-496-4692e9f": {
+      "findings": [
+        {
+          "file": "docs/api/endpoints/changes.md",
+          "line": 10,
+          "endLine": 15,
+          "severity": "minor",
+          "summary": "The new docs say the one-segment /api/projects/{name}/changes form still works for listing with a legacy project name. It does not. The projects router (mounted before the changes router) matches GET /:namespace/:slug with namespace='legacy-project', slug='changes'. The PR's next() passthrough only fires when the namespace contains '/', so a bare name runs getProjectByPath and returns 404 \"Project 'legacy-project/changes' not found\". The same claim is in the website mirror (website/src/content/docs/reference/endpoints.md:365-370) and in the openapi.yml listChangesLegacy parameter description. The CLI's new listChanges legacy branch, with its comment and test, also deliberately targets this path, which 404s."
+        }
+      ],
+      "latencyMs": 41207,
+      "tokens": 203286
+    },
+    "pr-497-286cba5": {
+      "findings": [],
+      "latencyMs": 19389,
+      "tokens": 193476
+    },
+    "pr-500-b3773f1": {
+      "findings": [],
+      "latencyMs": 26731,
+      "tokens": 197071
+    },
+    "pr-498-adddc36": {
+      "findings": [],
+      "latencyMs": 35153,
+      "tokens": 202424
+    },
+    "pr-499-55d342d": {
+      "findings": [
+        {
+          "file": "scripts/deploy-guard.mjs",
+          "line": 46,
+          "endLine": 53,
+          "severity": "minor",
+          "summary": "The guard skips a run's deploy whenever main has moved on, whether or not the newer commit's run will pass. So if run A passes and the head commit B then fails its tests, neither one deploys, and production stays behind A even though A passed. The skip summary still says the run for B deploys instead, which is wrong in that case. The PR description also claims production ends 'on the last commit that passed, if the head fails its tests', and the code does not do that."
+        }
+      ],
+      "latencyMs": 33921,
+      "tokens": 207615
+    },
+    "pr-502-0b7ea0f": {
+      "findings": [],
+      "latencyMs": 24577,
+      "tokens": 197351
+    }
+  }
+}

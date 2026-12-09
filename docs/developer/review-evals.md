@@ -287,6 +287,49 @@ and not above them, at nearly three times the cost and more than twice the laten
 unlisted finding a case for triage. Only one round was run, to keep the day's eval spend near $3, so
 it is not a measured mean. It stays off (`llm.explore`) and in the suite for the next model or prompt.
 
+### Agent reviewers with the whole repository (Dec 9)
+
+`--model replay:FILE` scores findings an agent produced elsewhere (Claude Code, run per case with the
+repository at the case's commit); `--model codex:MODEL#EFFORT` runs Codex CLI per case in a snapshot of
+the repository at the case's commit (no history, the suite's own answer files removed), read-only,
+through Cloudflare's OpenAI-compatible endpoint on the suite's token (`tests/review-eval/agents.ts`).
+Both work from the workflow's model input. Codex takes `+strict` (a stricter brief: only what must be
+fixed before merging, `major` only with a named ordinary trigger, at most five findings), `+verify` (a second pass that re-checks each
+finding against the code and keeps the confirmed ones), `+floor=SEV` (drop findings below a severity),
+`+cap=N` (keep the N most serious) and `+cases=bar` (only the #495 to #502 cases), as in
+`codex:gpt-6.2-sol#medium+verify+cases=bar`. A verifier that gives no answer leaves the first pass's
+findings standing, and the case's reason says so. One round each; same judge (gpt-oss-120b).
+
+| Setting | Placed of 65 | Recall (anywhere) | Verdicts right | Bar set | Findings / case | $ / review | p50 latency |
+|---|---|---|---|---|---|---|---|
+| Claude Code, thorough brief (replay) | 27 | 41.5% (44.6%) | 50.0% | 12 | 3.5 | not metered | 55 s |
+| Claude Code, code-review plugin procedure (replay, 11 cases) | | | 8 of 11 | 1 | 0.2 | not metered | 42 s |
+| Codex CLI 0.175.0, GPT-6.2 Sol high | 45 | 69.2% (76.9%) | 41.7% | 18 | 9.6 | $0.436 | 182 s |
+| Codex, GPT-6.2 Sol high + verifier, bar cases only | | | 1 of 3 clean | 14 | 7.8 | $0.646 | 284 s |
+| Codex, GPT-6.2 Sol medium + verifier, bar cases only | | | 0 of 3 clean | 16 | 6.7 | $0.444 | 162 s |
+| Codex, GPT-6.2 Sol medium + strict brief, bar cases only | | | 1 of 3 clean | 12 | 4.1 | $0.261 | 76 s |
+
+Codex is the first setting near the launch bar, at about 40 times Luna's cost and with about seven
+unlisted findings a case still to triage. One Codex case crashed at start-up and counts as a miss.
+
+Triaging all 220 findings of the high run against the code: 50 matched a known finding, 42 more were
+real and worth a comment, 102 were accurate but too minor to raise, 25 pre-existing and 1 wrong, so 42%
+of what it says is worth an author's time. It fails clean cases on inflated severity: 60 of the 170
+unmatched findings were tagged above what they deserve, nearly all `major`. The verifier pass (same
+model) kept 83 to 88% of findings and did not lower severities, so it adds cost without cutting noise; a
+floor or cap on the severity tag cuts real finds as fast as noise. Five of the 21 findings on the three
+clean cases were real and should be triaged into them.
+
+The strict brief (medium effort) cut findings to about four a case and cost to $0.26, and raised
+precision to 49% (22 of 45 real, 16 accurate but minor, 5 pre-existing, 2 wrong). It passed one clean
+case; the other two failed on findings the triage rates real and major (#499: re-running a failed
+production deploy can redeploy an older commit; #502: CI runs for every hosted project with no
+per-project limit), so those two cases' labels need another look. A review reads about 650k input
+tokens, 87% of them cached, and writes about 4k; uncached input is about 60% of the cost. The
+`FINDINGS` log line now carries cached input, turns and commands per case, and `filesOpened`, an
+estimate from the file paths named in its commands (a search such as `rg foo src` reads files it
+doesn't name, so they aren't counted).
+
 ## Next
 
 - SI-30: output budget, structured findings with file and line, the change's title and description in

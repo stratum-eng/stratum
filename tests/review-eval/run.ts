@@ -95,6 +95,15 @@ import {
 } from "../../src/evaluation/types";
 import type { AiBinding } from "../../src/types";
 import type { Logger } from "../../src/utils/logger";
+import {
+  type AgentOptions,
+  type AgentReviewer,
+  codexReviewer,
+  installCodex,
+  parseAgentOption,
+  probeCodexRoute,
+  replayReviewer,
+} from "./agents";
 
 /** Every case file, read by Vite at load time (not node:fs: see tests/node-fs.d.ts). */
 const CASE_FILES = import.meta.glob<string>("./cases/*.json", {
@@ -117,6 +126,10 @@ type Args = {
   explain?: boolean;
   contextChars?: number;
   explore?: boolean;
+  /** `+verify`, `+floor=SEV`, `+cap=N` for an agentic reviewer (agents.ts). */
+  agent?: AgentOptions;
+  /** `+cases=bar`: only the bar cases (#495 to #502), for a cheaper agentic run. */
+  barOnly?: boolean;
   out?: string;
   rescore?: string;
 };
@@ -147,8 +160,11 @@ function parseArgs(argv: string[]): Args {
       if (effort !== undefined) args.reasoningEffort = reasoningEffort(effort);
       for (const suffix of suffixes) {
         const rounds = /^repeat=(\d+)$/.exec(suffix);
+        args.agent ??= {};
         if (suffix === "explore") args.explore = true;
         else if (rounds) args.repeat = Number(rounds[1]);
+        else if (suffix === "cases=bar") args.barOnly = true;
+        else if (parseAgentOption(suffix, args.agent)) continue;
         else args.contextChars = contextChars(suffix);
       }
     } else if (flag === "--reasoning-effort") args.reasoningEffort = reasoningEffort(value());
@@ -515,6 +531,20 @@ async function main(): Promise<void> {
     rescore(args.rescore, args.out);
     return;
   }
+  const agentic = args.model?.startsWith("replay:") || args.model?.startsWith("codex:");
+  // Options that only an agentic reviewer reads fail loudly elsewhere, so a run
+  // never looks tightened when it was not.
+  const agentOptions = Object.keys(args.agent ?? {});
+  if (agentOptions.length > 0 && !args.model?.startsWith("codex:")) {
+    throw new Error(`+${agentOptions.join(", +")} applies only to a codex: model`);
+  }
+  if (args.barOnly && !agentic) {
+    throw new Error("+cases=bar applies only to a replay: or codex: model; use --case here");
+  }
+  if (agentic) {
+    await runAgentic(args);
+    return;
+  }
   const { provider, model } = makeProvider(args);
   // A judge model gets its own provider, chosen by its id the same way, so a
   // Claude or OpenAI candidate is judged by the same `@cf/` model as the
@@ -642,6 +672,156 @@ async function main(): Promise<void> {
     cases: scores,
     unlisted: unlistedFindings(scores),
   });
+}
+
+/** The cases the launch bar is set on: CodeRabbit's and PR-Agent's Dec 5 findings on #495 to #502. */
+const BAR_PRS = new Set([495, 496, 497, 498, 499, 500, 501, 502]);
+
+/**
+ * An agentic reviewer (`replay:PATH`, `codex:MODEL[#EFFORT]`, see agents.ts):
+ * the agent reviews each case in a checkout of the whole repository, and its
+ * findings are scored with the same judge, location rules and summary as a
+ * model call. Its own tokens and dollars are reported as the agent gave them.
+ */
+async function runAgentic(args: Args): Promise<void> {
+  const spec = args.model ?? "";
+  let reviewer: AgentReviewer;
+  let label: string;
+  let concurrency = args.concurrency ?? 8;
+  if (spec.startsWith("replay:")) {
+    const replay = replayReviewer(spec.slice("replay:".length));
+    reviewer = replay.reviewer;
+    label = replay.label;
+    concurrency = args.concurrency ?? 4;
+  } else {
+    const model = spec.slice("codex:".length);
+    const accountId = need("CLOUDFLARE_ACCOUNT_ID");
+    const token = need("CLOUDFLARE_API_TOKEN");
+    const route = await probeCodexRoute(accountId, token, model);
+    installCodex();
+    // Ten minutes a case: a full-repository review takes several, and the
+    // workflow's 30 minutes hold three waves of eight.
+    const options = args.agent ?? {};
+    reviewer = codexReviewer(
+      route,
+      model,
+      args.reasoningEffort,
+      token,
+      args.timeoutMs ?? 600_000,
+      options,
+    );
+    const tightening = [
+      options.strict ? "strict brief" : "",
+      options.verify ? "verifier pass" : "",
+      options.floor ? `floor ${options.floor}` : "",
+      options.cap !== undefined ? `cap ${options.cap}` : "",
+    ].filter((t) => t !== "");
+    label = `codex ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}${tightening.length ? `, ${tightening.join(", ")}` : ""}`;
+  }
+  if (!args.judgeModel)
+    throw new Error("an agentic reviewer needs --judge-model or --judge location");
+  const judge: Judge =
+    args.judgeModel === "location"
+      ? locationJudge
+      : llmJudge(
+          makeProvider({
+            ...args,
+            provider: args.judgeModel.startsWith("@cf/") ? "workers-ai" : args.provider,
+            model: args.judgeModel,
+          }).provider,
+          args.judgeModel,
+        );
+  const cases = loadCases(args.cases).filter(
+    (c) => !args.barOnly || BAR_PRS.has(c.source?.pr ?? 0),
+  );
+  ensureCommits(cases);
+  const repeat = Math.max(1, Math.floor(args.repeat) || 1);
+  const work = Array.from({ length: repeat }, (_, round) =>
+    cases.map((testCase) => ({ round, testCase })),
+  ).flat();
+  const dollarsByCase: number[] = [];
+  const scores = await mapPool(work, concurrency, async ({ round, testCase }) => {
+    const review = await reviewer(testCase);
+    if (review.dollars !== undefined) dollarsByCase.push(review.dollars);
+    const usage = {
+      inputTokens: review.inputTokens,
+      outputTokens: review.outputTokens,
+      latencyMs: review.latencyMs,
+    };
+    let judgedBy = "";
+    const scored = await scoreCase(testCase, review.result, judge, usage).catch(async (error) => {
+      judgedBy = ` (judge failed: ${error instanceof Error ? error.message.slice(0, 80) : "error"}; judged by location)`;
+      return scoreCase(testCase, review.result, locationJudge, usage);
+    });
+    // A judge failure is kept with the case, so a results file says which cases
+    // were scored by location alone.
+    const score: CaseScore & { judgeFallback?: string } = {
+      ...scored,
+      round,
+      ...(judgedBy ? { judgeFallback: judgedBy.trim() } : {}),
+    };
+    const verdict = score.error ? `ERROR ${score.error}` : score.passed ? "pass" : "fail";
+    console.log(
+      [
+        `${repeat > 1 ? `r${round + 1} ` : ""}${testCase.name.padEnd(22)} ${verdict.padEnd(5)} found ${score.found}/${score.expected}` +
+          ` (anywhere ${score.foundAnywhere}) reported ${score.reported} fp ${score.falsePositives} unlisted ${score.unlisted}` +
+          ` ${score.inputTokens}+${score.outputTokens} tok` +
+          `${review.dollars !== undefined ? ` $${review.dollars.toFixed(4)}` : ""} ${score.latencyMs} ms${judgedBy}`,
+        ...explainCase(testCase, score),
+        // Every finding in full, before and after any tightening, so a run's
+        // log alone is enough to triage it (the results artifact is not always reachable).
+        `FINDINGS ${testCase.name} ${JSON.stringify({ findings: review.findings ?? [], raw: review.rawFindings ?? null, verifyMs: review.verifyMs ?? null, cachedInputTokens: review.cachedInputTokens ?? null, work: review.work ?? null })}`,
+      ].join("\n"),
+    );
+    return score;
+  });
+
+  const barCases = new Set(cases.filter((c) => BAR_PRS.has(c.source?.pr ?? 0)).map((c) => c.name));
+  const bar = scores.filter((s) => barCases.has(s.name));
+  const barExpected = bar.reduce((t, s) => t + s.expected, 0) / repeat;
+  const barFound = bar.reduce((t, s) => t + s.found, 0) / repeat;
+  const barAnywhere = bar.reduce((t, s) => t + s.foundAnywhere, 0) / repeat;
+  const sorted = [...dollarsByCase].sort((a, b) => a - b);
+  const meanDollars = sorted.length ? sorted.reduce((t, d) => t + d, 0) / sorted.length : undefined;
+  const summary = printSummary(scores, undefined, [
+    `model            agent: ${label}`,
+    `judge            ${args.judgeModel === "location" ? "location only" : args.judgeModel}`,
+  ]);
+  console.log(
+    `bar set          ${barFound.toFixed(1)} of ${barExpected} placed on the #495-#502 cases (${barAnywhere.toFixed(1)} anywhere)`,
+  );
+  if (meanDollars !== undefined) {
+    console.log(
+      `agent dollars    $${meanDollars.toFixed(4)} per review at list price (median $${(sorted[Math.floor(sorted.length / 2)] ?? 0).toFixed(4)})`,
+    );
+  }
+  writeResults(
+    args.out ??
+      new URL(
+        `results/${new Date().toISOString().slice(0, 10)}-${resultsName(`agent ${label}${args.barOnly ? " bar" : ""}`)}.json`,
+        import.meta.url,
+      ),
+    {
+      ranAt: new Date().toISOString(),
+      provider: "agent",
+      model: label,
+      judge: args.judgeModel,
+      // Cases the judge failed on, scored by location alone (each case says why).
+      judgeFallbacks: scores.filter((s) => "judgeFallback" in s).length,
+      repeat,
+      summary,
+      bar: {
+        cases: [...barCases],
+        expected: barExpected,
+        found: barFound,
+        foundAnywhere: barAnywhere,
+      },
+      agentDollarsPerReview: meanDollars ?? null,
+      rounds: summarizeRounds(scores, undefined).rounds,
+      cases: scores,
+      unlisted: unlistedFindings(scores),
+    },
+  );
 }
 
 main().catch((error: unknown) => {

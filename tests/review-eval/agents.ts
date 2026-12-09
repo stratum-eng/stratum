@@ -1,0 +1,627 @@
+/**
+ * Agentic reviewers for the review eval suite: a reviewer that works in a
+ * checkout of the whole repository at the case's commit, as Claude Code or
+ * Codex would in a container, instead of a single model call on the diff.
+ *
+ * Two kinds, chosen by the `--model` value so the workflow's one model input
+ * can pick them:
+ *
+ * - `replay:PATH`: findings an agent already produced outside this runner
+ *   (Claude Code, run as a coding agent with the repository checked out),
+ *   read from a JSON file and scored here with the same judge and rules as
+ *   every other setting. No reviewer is called.
+ * - `codex:MODEL[#EFFORT]`: OpenAI's Codex CLI (`codex exec`), run per case in
+ *   a snapshot of the repository at the case's commit, read-only sandbox,
+ *   through Cloudflare AI Gateway on the suite's Cloudflare token (Unified
+ *   Billing, no OpenAI key).
+ *
+ * Both are eval tooling only: nothing here is used by the gate.
+ */
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ReviewCase } from "../../src/evaluation/review-eval";
+import type { EvalResult } from "../../src/evaluation/types";
+import { AppError } from "../../src/utils/errors";
+import type { Result } from "../../src/utils/result";
+
+/** One finding as an agent reports it. */
+export interface AgentFinding {
+  file?: string;
+  line?: number;
+  endLine?: number;
+  severity?: string;
+  summary: string;
+}
+
+/** What an agentic review of one case came to. */
+export interface AgentReview {
+  result: Result<EvalResult, AppError>;
+  inputTokens: number;
+  outputTokens: number;
+  /** Cached input tokens, part of `inputTokens`, where the agent reports them. */
+  cachedInputTokens?: number;
+  /** Dollars at list price, when the agent's tokens can be priced. */
+  dollars?: number;
+  latencyMs: number;
+  /** The findings scored, as the agent gave them (after any verifier, floor and cap). */
+  findings?: AgentFinding[];
+  /** The first pass's findings, before the verifier, floor and cap. */
+  rawFindings?: AgentFinding[];
+  /** Wall time of the verifier pass, part of `latencyMs`. */
+  verifyMs?: number;
+  /** What the agent did for its tokens, first pass then verifier. */
+  work?: AgentWork[];
+}
+
+export type AgentReviewer = (testCase: ReviewCase) => Promise<AgentReview>;
+
+/** The verdict the suite's own rule gives: only a major or worse finding fails a change. */
+export function agentVerdict(findings: readonly AgentFinding[], note: string): EvalResult {
+  const blocking = findings.filter((f) => f.severity === "major" || f.severity === "blocker");
+  return {
+    passed: blocking.length === 0,
+    score: blocking.length === 0 ? 1 : 0,
+    reason: note,
+    // A finding's location goes into its text the way the scorer reads it:
+    // `path:start-end`, a path the diff touches.
+    issues: findings.map((f) => {
+      const where = f.file
+        ? `${f.file}${f.line ? `:${f.line}${f.endLine && f.endLine > f.line ? `-${f.endLine}` : ""}` : ""} `
+        : "";
+      return `${where}[${f.severity ?? "unrated"}] ${f.summary}`;
+    }),
+  };
+}
+
+// ---------------------------------------------------------------- replay
+
+interface ReplayFile {
+  reviewer: string;
+  cases: Record<
+    string,
+    {
+      findings: AgentFinding[];
+      latencyMs: number;
+      tokens?: number;
+      inputTokens?: number;
+      outputTokens?: number;
+      dollars?: number;
+    }
+  >;
+}
+
+/** `replay:PATH`: score findings an agent produced elsewhere. */
+export function replayReviewer(path: string): { reviewer: AgentReviewer; label: string } {
+  const file = JSON.parse(readFileSync(path, "utf8")) as ReplayFile;
+  return {
+    label: file.reviewer,
+    reviewer: async (testCase) => {
+      const entry = file.cases[testCase.name];
+      if (!entry) {
+        return {
+          result: { success: false, error: new AppError("no replayed review", "NO_REPLAY") },
+          inputTokens: 0,
+          outputTokens: 0,
+          latencyMs: 0,
+        };
+      }
+      return {
+        result: {
+          success: true,
+          data: agentVerdict(entry.findings, `replayed from ${file.reviewer}`),
+        },
+        inputTokens: entry.inputTokens ?? entry.tokens ?? 0,
+        outputTokens: entry.outputTokens ?? 0,
+        ...(entry.dollars !== undefined ? { dollars: entry.dollars } : {}),
+        latencyMs: entry.latencyMs,
+      };
+    },
+  };
+}
+
+// ---------------------------------------------------------------- codex
+
+/** Pinned so a run is repeatable; the latest on npm on Dec 9, 2026. */
+export const CODEX_VERSION = "0.175.0";
+
+/**
+ * List prices, USD per million tokens (OpenAI's API pricing page, standard
+ * tier, Dec 9, 2026). Cached input is billed at its own rate.
+ */
+export const CODEX_PRICES: Record<string, { input: number; cached: number; output: number }> = {
+  "gpt-6.2-sol": { input: 2, cached: 0.1, output: 10 },
+  "gpt-6.2-astra": { input: 8, cached: 0.4, output: 40 },
+  "gpt-6.1-terra": { input: 1, cached: 0.05, output: 5 },
+};
+
+/** The task each agent is given: the same brief as the Claude Code run. */
+export const AGENT_REVIEW_PROMPT = `You are reviewing one pull request to the Stratum repository, as a senior engineer would. This is an offline evaluation: post nothing anywhere, change no file, and do not use git, the network, or any path outside the current directory.
+
+Inputs, in the current directory:
+- pr.md: the pull request's title and description (the author's intent).
+- diff.patch: the unified diff under review.
+- repo/: the whole repository checked out at the pull request's head commit (the code after the change). Read AGENTS.md there first: it holds the repository's rules for contributors and reviewers (docs, changelog, tests, conventions). For UI files (src/ui/, src/routes/*.tsx, src/middleware/*.tsx, website/) also apply docs/design/DESIGN.md.
+
+Your job: find every real problem in this change that the author should fix before merging. Explore the repository freely to confirm each one: read callers of changed functions, other code paths that should have changed alongside, tests, docs, and the API spec. Look especially for: logic errors and races, behaviour broken for existing callers or old data, state that can go stale, security problems, missing or wrong documentation or OpenAPI updates that AGENTS.md requires, and claims in the description the code does not meet. Report only problems you have confirmed by reading the code; no style nits, no "consider adding a test" unless AGENTS.md requires it, no pre-existing problems the diff does not touch or make worse.
+
+Severity: blocker (breaks the product or security), major (wrong behaviour, data loss or a security gap in normal use), minor (edge case, docs or spec gap, misleading text, small inconsistency), nit (cosmetic).
+
+Answer with JSON only: {"findings":[{"file":"path/as/in/the/diff","line":123,"endLine":130,"severity":"major","summary":"one or two sentences: what is wrong and what it breaks"}]}. file is a path the diff changes when the problem is in a changed file (the root-cause file if the defect spans files); line and endLine are line numbers in the NEW version of that file (0 if none). An empty list is a valid answer when the change is sound.`;
+
+/**
+ * The stricter brief (`+strict`), from triaging the Dec 9 Codex run: of 220
+ * findings, 1 was wrong but 127 were accurate and not worth a comment or not
+ * caused by the change, and "major" was inflated on 60 of 170. It keeps the
+ * hunt the same and asks for a short, ranked list with a severity rule that
+ * names its trigger.
+ */
+export const AGENT_STRICT_PROMPT = `${AGENT_REVIEW_PROMPT}
+
+Be strict about what you report. A maintainer reads every finding, so each one costs their time.
+- Report only problems the author should fix before merging. Leave out anything accurate but not worth a review comment: wording and naming, cosmetic UI, inputs or timing that would not happen in normal use, defence-in-depth ideas, and "could be clearer" docs. Leave out problems that existed before this change and that it does not make worse.
+- major or blocker only when you can name a concrete, ordinary situation in which the code now does the wrong thing (wrong result, lost or exposed data, a security hole, a broken caller or a broken page), and you say that situation in the summary. A gap in docs, OpenAPI or a changelog that AGENTS.md requires is minor. Everything else is minor at most.
+- Report at most 5 findings, most important first. If more qualify, keep the 5 that matter most. If nothing qualifies, return an empty list: a clean change is a valid result.`;
+
+const FINDINGS_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["findings"],
+  properties: {
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["file", "line", "endLine", "severity", "summary"],
+        properties: {
+          file: { type: "string" },
+          line: { type: "integer" },
+          endLine: { type: "integer" },
+          severity: { type: "string", enum: ["blocker", "major", "minor", "nit"] },
+          summary: { type: "string" },
+        },
+      },
+    },
+  },
+};
+
+/** Files that hold the suite's own answers, removed from a case's snapshot unless the diff touches them. */
+function isAnswerFile(path: string): boolean {
+  return (
+    /^tests\/review-eval\/(cases|results|replays)\//.test(path) ||
+    path === "docs/developer/review-evals.md"
+  );
+}
+
+/**
+ * A directory holding the repository at the case's commit (no `.git`, so no
+ * later history), its diff and its description. Answer files are left out so
+ * the reviewer is blind to what the suite expects.
+ */
+export function caseWorkspace(testCase: ReviewCase): string {
+  const sha = testCase.source?.sha;
+  if (!sha) throw new Error(`${testCase.name} names no commit`);
+  const dir = mkdtempSync(join(tmpdir(), `review-${testCase.name}-`));
+  try {
+    const repo = join(dir, "repo");
+    execFileSync("mkdir", ["-p", repo]);
+    const tar = join(dir, "repo.tar");
+    execFileSync("git", ["archive", "-o", tar, sha]);
+    execFileSync("tar", ["-xf", tar, "-C", repo]);
+    rmSync(tar, { force: true });
+    const touched = new Set(
+      [...testCase.diff.matchAll(/^(?:\+\+\+ b|--- a)\/(.+)$/gm)].map((m) => m[1] ?? ""),
+    );
+    const files = execFileSync("git", ["ls-tree", "-r", "--name-only", sha], {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    }).split("\n");
+    for (const path of files) {
+      if (path && isAnswerFile(path) && !touched.has(path)) {
+        rmSync(join(repo, path), { force: true });
+      }
+    }
+    writeFileSync(join(dir, "diff.patch"), testCase.diff);
+    writeFileSync(
+      join(dir, "pr.md"),
+      `# ${testCase.title ?? ""}\n\n${testCase.description ?? ""}\n`,
+    );
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+  return dir;
+}
+
+/** Run one process, collecting stdout, with a hard deadline. */
+export function runProcess(
+  cmd: string,
+  args: string[],
+  opts: { cwd: string; env: Record<string, string | undefined>; timeoutMs: number },
+): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+  return new Promise((resolve) => {
+    // Its own process group, so a timeout can end npx and the Codex binary under it.
+    const child = spawn(cmd, args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const settle = (code: number | null, timedOut: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, timedOut });
+    };
+    const timer = setTimeout(() => {
+      try {
+        execFileSync("kill", ["-KILL", "--", `-${child.pid}`], { stdio: "ignore" });
+      } catch {
+        child.kill("SIGKILL");
+      }
+      // Don't wait for "close": a surviving grandchild can hold the pipes open.
+      settle(null, true);
+    }, opts.timeoutMs);
+    child.stdout.on("data", (d) => {
+      stdout += d.toString();
+    });
+    child.stderr.on("data", (d) => {
+      stderr = (stderr + d.toString()).slice(-4000);
+    });
+    child.on("close", (code) => settle(code, false));
+  });
+}
+
+/** Where Codex sends its model calls, and the model id that endpoint takes. */
+export interface CodexRoute {
+  baseUrl: string;
+  model: string;
+}
+
+/**
+ * Find a Cloudflare route that speaks the OpenAI Responses API (the only wire
+ * API Codex's custom providers support) for this model on this token: AI
+ * Gateway's OpenAI provider path on the account's default gateway, then the
+ * REST API's OpenAI-compatible endpoint. Each answer is printed, so a run that
+ * finds none says why.
+ */
+export async function probeCodexRoute(
+  accountId: string,
+  token: string,
+  model: string,
+): Promise<CodexRoute> {
+  const candidates: CodexRoute[] = [
+    { baseUrl: `https://gateway.ai.cloudflare.com/v1/${accountId}/default/openai`, model },
+    {
+      baseUrl: `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1`,
+      model: `openai/${model}`,
+    },
+  ];
+  const tried: string[] = [];
+  for (const route of candidates) {
+    const response = await fetch(`${route.baseUrl}/responses`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ model: route.model, input: "Reply with OK.", max_output_tokens: 64 }),
+    }).catch((error: unknown) => error as Error);
+    if (response instanceof Error) {
+      tried.push(`${route.baseUrl} (${route.model}): ${response.message}`);
+      continue;
+    }
+    const text = await response.text();
+    tried.push(`${route.baseUrl} (${route.model}): HTTP ${response.status} ${text.slice(0, 200)}`);
+    if (response.ok) {
+      console.log(`codex route      ${route.baseUrl} model ${route.model}`);
+      return route;
+    }
+  }
+  throw new Error(
+    `no Cloudflare route serves ${model} on the Responses API:\n  ${tried.join("\n  ")}`,
+  );
+}
+
+/** Severities from most to least serious, for the floor and the cap. */
+const SEVERITY_RANK: Record<string, number> = { blocker: 0, major: 1, minor: 2, nit: 3 };
+
+/**
+ * Tightening applied to an agent's findings (`+floor=SEV`, `+cap=N`, `+verify`
+ * after the model in the workflow's model input): drop findings below a
+ * severity, keep only the N most serious, and run a second pass that re-checks
+ * each finding against the code and keeps the ones it confirms.
+ */
+export interface AgentOptions {
+  /** `+strict`: the stricter brief ({@link AGENT_STRICT_PROMPT}). */
+  strict?: boolean;
+  floor?: "blocker" | "major" | "minor" | "nit";
+  cap?: number;
+  verify?: boolean;
+}
+
+/** Parse one `+suffix` of an agentic model value; false when it is not an agent option. */
+export function parseAgentOption(suffix: string, into: AgentOptions): boolean {
+  if (suffix === "strict") {
+    into.strict = true;
+    return true;
+  }
+  if (suffix === "verify") {
+    into.verify = true;
+    return true;
+  }
+  const floor = /^floor=(blocker|major|minor|nit)$/.exec(suffix);
+  if (floor) {
+    into.floor = floor[1] as AgentOptions["floor"];
+    return true;
+  }
+  const cap = /^cap=(\d+)$/.exec(suffix);
+  if (cap) {
+    into.cap = Number(cap[1]);
+    return true;
+  }
+  return false;
+}
+
+/** The floor and the cap, applied in that order; a stable sort keeps the agent's order within a severity. */
+export function tighten(findings: readonly AgentFinding[], options: AgentOptions): AgentFinding[] {
+  const rank = (f: AgentFinding) => SEVERITY_RANK[f.severity ?? "nit"] ?? 3;
+  const floor = options.floor ? (SEVERITY_RANK[options.floor] ?? 3) : 3;
+  const kept = findings.filter((f) => rank(f) <= floor);
+  if (options.cap === undefined) return kept;
+  return [...kept].sort((a, b) => rank(a) - rank(b)).slice(0, options.cap);
+}
+
+/** The verifier's brief: re-check another reviewer's findings, keep only the confirmed ones. */
+export const AGENT_VERIFY_PROMPT = `Another reviewer reviewed one pull request to the Stratum repository and reported the findings in findings.json. Your job is to check each one, not to look for new problems. This is an offline evaluation: post nothing, change no file, and do not use git, the network, or any path outside the current directory.
+
+Inputs, in the current directory: pr.md (the pull request's title and description), diff.patch (the diff under review), repo/ (the repository at the pull request's head commit; AGENTS.md there holds the repository's rules), findings.json (the findings to check).
+
+For each finding, read the code it points at and whatever else you need, and keep it only if all of these hold: the problem is real in this code (not a misreading, not prevented elsewhere); the diff introduces it or makes it worse (not pre-existing); it would happen in normal use or breaks a written rule in AGENTS.md (not a far-fetched input or a matter of taste); and an experienced maintainer of this repository would want it fixed before merging. When in doubt, drop it. You may correct a kept finding's severity, file or lines; do not reword it beyond that.
+
+Answer with JSON only: {"findings":[...]} with the kept findings, in the same shape as findings.json. An empty list is a valid answer.`;
+
+/** Where an agent's tokens went: the work behind its cost. */
+export interface AgentWork {
+  /** Turns Codex reported (`turn.completed`). */
+  turns: number;
+  /** Shell commands it ran to read the repository. */
+  commands: number;
+  /** Distinct repository files its commands named. */
+  filesOpened: number;
+  /** Reasoning items it emitted. */
+  reasoningItems: number;
+}
+
+interface CodexPass {
+  findings?: AgentFinding[];
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  work: AgentWork;
+  error?: string;
+}
+
+/** Repository paths a shell command names (`repo/src/x.ts`, `src/x.ts`). */
+const COMMAND_PATH =
+  /(?:^|[\s'"=])(?:\.\/)?(?:repo\/)?((?:src|tests|docs|scripts|migrations|cli|agent|website|ci-executor|\.github|\.stratum)\/[\w./@-]+\.\w+|AGENTS\.md|diff\.patch|pr\.md)/g;
+
+/**
+ * The environment Codex runs with: only what npx and Codex need, never the
+ * runner's own (a CI job's other credentials stay out of reach of a
+ * model-driven process that reads untrusted repository text).
+ */
+export function codexEnv(home: string, token: string): Record<string, string | undefined> {
+  const keep = ["PATH", "HOME", "TMPDIR", "LANG", "TERM", "npm_config_cache"];
+  return {
+    ...Object.fromEntries(keep.map((name) => [name, process.env[name]])),
+    CODEX_HOME: home,
+    // The only credential it gets: the Cloudflare token its model calls go out on.
+    CLOUDFLARE_API_KEY: token,
+  };
+}
+
+/** One `codex exec` in `dir`, answering with findings in the suite's schema. */
+async function codexPass(
+  dir: string,
+  home: string,
+  prompt: string,
+  token: string,
+  timeoutMs: number,
+): Promise<CodexPass> {
+  rmSync(join(home, "answer.json"), { force: true });
+  // The token goes to this one process only, as Codex's CI guidance asks.
+  const out = await runProcess(
+    "npx",
+    [
+      "-y",
+      `@openai/codex@${CODEX_VERSION}`,
+      "exec",
+      "--json",
+      "--ephemeral",
+      "--skip-git-repo-check",
+      "--sandbox",
+      "read-only",
+      "--output-schema",
+      join(home, "schema.json"),
+      "-o",
+      join(home, "answer.json"),
+      prompt,
+    ],
+    { cwd: dir, env: codexEnv(home, token), timeoutMs },
+  );
+  const pass: CodexPass = {
+    inputTokens: 0,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+    work: { turns: 0, commands: 0, filesOpened: 0, reasoningItems: 0 },
+  };
+  const files = new Set<string>();
+  for (const line of out.stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const event = JSON.parse(line) as {
+        type?: string;
+        usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number };
+        item?: { type?: string; command?: string };
+      };
+      if (event.type === "turn.completed" && event.usage) {
+        pass.work.turns += 1;
+        pass.inputTokens += event.usage.input_tokens ?? 0;
+        pass.cachedInputTokens += event.usage.cached_input_tokens ?? 0;
+        pass.outputTokens += event.usage.output_tokens ?? 0;
+      }
+      if (event.type === "item.completed" && event.item?.type === "command_execution") {
+        pass.work.commands += 1;
+        for (const match of (event.item.command ?? "").matchAll(COMMAND_PATH)) {
+          if (match[1]) files.add(match[1]);
+        }
+      }
+      if (event.type === "item.completed" && event.item?.type === "reasoning") {
+        pass.work.reasoningItems += 1;
+      }
+    } catch {
+      // not an event line
+    }
+  }
+  pass.work.filesOpened = files.size;
+  try {
+    const answer = JSON.parse(readFileSync(join(home, "answer.json"), "utf8")) as {
+      findings?: AgentFinding[];
+    };
+    if (answer.findings) pass.findings = answer.findings;
+  } catch {
+    // no answer file
+  }
+  if (!pass.findings) {
+    const why = out.timedOut ? `timed out after ${timeoutMs} ms` : `exit ${out.code}`;
+    pass.error = `codex gave no answer (${why}): ${out.stderr.replace(/\s+/g, " ").slice(-300)}`;
+  }
+  return pass;
+}
+
+/** Fetch and unpack the pinned Codex CLI once, so cases started side by side don't race npx's cache. */
+export function installCodex(): void {
+  execFileSync("npx", ["-y", `@openai/codex@${CODEX_VERSION}`, "--version"], {
+    stdio: "inherit",
+    env: codexEnv(tmpdir(), ""),
+  });
+}
+
+/**
+ * `codex:MODEL[#EFFORT][+verify][+floor=SEV][+cap=N]`: Codex CLI in a
+ * read-only sandbox over a snapshot of the case's commit, then the optional
+ * verifier pass, floor and cap. `rawFindings` is the first pass's answer, so
+ * one run also measures the untightened setting.
+ */
+export function codexReviewer(
+  route: CodexRoute,
+  priceModel: string,
+  effort: string | undefined,
+  token: string,
+  timeoutMs: number,
+  options: AgentOptions = {},
+): AgentReviewer {
+  const price = CODEX_PRICES[priceModel];
+  return async (testCase) => {
+    let dir: string;
+    try {
+      dir = caseWorkspace(testCase);
+    } catch (error) {
+      // One case's checkout failing must not end the whole run.
+      return {
+        result: {
+          success: false,
+          error: new AppError(
+            `could not prepare the case's checkout: ${error instanceof Error ? error.message : String(error)}`,
+            "CODEX_FAILED",
+          ),
+        },
+        inputTokens: 0,
+        outputTokens: 0,
+        latencyMs: 0,
+      };
+    }
+    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
+    try {
+      writeFileSync(
+        join(home, "config.toml"),
+        [
+          'model_provider = "cloudflare-ai-gateway"',
+          `model = ${JSON.stringify(route.model)}`,
+          ...(effort ? [`model_reasoning_effort = ${JSON.stringify(effort)}`] : []),
+          "",
+          "[model_providers.cloudflare-ai-gateway]",
+          'name = "Cloudflare AI Gateway"',
+          `base_url = ${JSON.stringify(route.baseUrl)}`,
+          'env_key = "CLOUDFLARE_API_KEY"',
+          'wire_api = "responses"',
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(join(home, "schema.json"), JSON.stringify(FINDINGS_SCHEMA));
+      const started = Date.now();
+      const brief = options.strict ? AGENT_STRICT_PROMPT : AGENT_REVIEW_PROMPT;
+      const first = await codexPass(dir, home, brief, token, timeoutMs);
+      let final = first;
+      let verifyMs = 0;
+      let note = `codex ${route.model}`;
+      if (options.verify && first.findings && first.findings.length > 0) {
+        writeFileSync(join(dir, "findings.json"), JSON.stringify({ findings: first.findings }));
+        const verifyStarted = Date.now();
+        final = await codexPass(dir, home, AGENT_VERIFY_PROMPT, token, timeoutMs);
+        verifyMs = Date.now() - verifyStarted;
+        if (!final.findings) {
+          // A verifier that gives no answer leaves the first pass's findings
+          // standing, so its failure is not scored as a missed review.
+          note = `codex ${route.model}; verifier gave no answer (${final.error ?? "no answer"}), first pass kept`;
+          final = { ...final, findings: first.findings };
+        }
+      }
+      const latencyMs = Date.now() - started;
+      const verified = final !== first;
+      const inputTokens = first.inputTokens + (verified ? final.inputTokens : 0);
+      const cachedInputTokens = first.cachedInputTokens + (verified ? final.cachedInputTokens : 0);
+      const outputTokens = first.outputTokens + (verified ? final.outputTokens : 0);
+      const dollars = price
+        ? ((inputTokens - cachedInputTokens) * price.input +
+            cachedInputTokens * price.cached +
+            outputTokens * price.output) /
+          1_000_000
+        : undefined;
+      const usage = {
+        inputTokens,
+        cachedInputTokens,
+        outputTokens,
+        latencyMs,
+        ...(dollars !== undefined ? { dollars } : {}),
+        ...(first.findings ? { rawFindings: first.findings } : {}),
+        ...(verifyMs > 0 ? { verifyMs } : {}),
+        work: verified ? [first.work, final.work] : [first.work],
+      };
+      if (!final.findings) {
+        return {
+          ...usage,
+          result: {
+            success: false,
+            error: new AppError(final.error ?? "codex failed", "CODEX_FAILED"),
+          },
+        };
+      }
+      const kept = tighten(final.findings, options);
+      return {
+        ...usage,
+        findings: kept,
+        result: { success: true, data: agentVerdict(kept, note) },
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  };
+}
