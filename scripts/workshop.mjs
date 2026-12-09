@@ -286,6 +286,19 @@ function latestCheckRuns(checkRuns) {
   return [...byName.values()];
 }
 
+/** The newest status per context. GitHub's combined status already does this; keep it true. */
+function latestStatuses(statuses) {
+  const byContext = new Map();
+  for (const status of statuses) {
+    const previous = byContext.get(status.context);
+    const when = String(status.updated_at ?? status.created_at ?? "");
+    if (!previous || when > String(previous.updated_at ?? previous.created_at ?? "")) {
+      byContext.set(status.context, status);
+    }
+  }
+  return [...byContext.values()];
+}
+
 /**
  * Where a workshop pull request stands, from what GitHub reports about its head.
  *
@@ -358,6 +371,7 @@ export function mergeDecision({
       reasons.push(`${run.name} is ${run.conclusion}`);
     }
   }
+  statuses = latestStatuses(statuses);
   const evaluation = statuses.find((status) => status.context === REQUIRED_STATUS);
   if (!evaluation || evaluation.state === "pending") {
     pending = true;
@@ -485,12 +499,16 @@ export async function postDispatchedReview({ github, context, core }) {
   const { owner, repo } = context.repo;
   const pull_number = Number(process.env.PR_NUMBER);
   const sha = process.env.HEAD_SHA ?? "";
-  let findings = [];
+  // No readable findings is a failed review, never an empty one: the run fails,
+  // and the merge pass starts the review again or leaves the PR for a person.
+  let findings;
   try {
-    findings = JSON.parse(process.env.REVIEW || "{}").findings ?? [];
+    findings = JSON.parse(process.env.REVIEW ?? "").findings;
   } catch {
-    core.warning("The review returned no readable findings; posting nothing.");
-    return;
+    findings = undefined;
+  }
+  if (!Array.isArray(findings)) {
+    throw new Error("The review returned no readable findings; failing the run.");
   }
   const payload = reviewPayload(findings, sha);
   if (payload.count === 0) {
@@ -726,13 +744,20 @@ async function unresolvedThreadCount(github, owner, repo, number) {
 async function finishIssue(stratum, issueNumber, prNumber, mergeSha) {
   const fresh = await stratum.get(issueNumber);
   if (fresh.status !== "open") return false;
-  await stratum.update(issueNumber, {
-    body: withWorkshopStatus(fresh.body ?? "", `merged in PR #${prNumber}`),
-  });
-  await stratum.comment(
-    issueNumber,
-    `Merged by the workshop in GitHub PR #${prNumber} (commit ${mergeSha.slice(0, 7)}). CI - Main Branch deploys it, and posts "Deployed to production" on the pull request when production has it.`,
-  );
+  // Each step is skipped when an earlier pass already did it, so a pass that
+  // failed half way is finished by the next one without doubling anything.
+  const merged = `merged in PR #${prNumber}`;
+  if (parseWorkshopSection(fresh.body)?.status !== merged) {
+    await stratum.update(issueNumber, { body: withWorkshopStatus(fresh.body ?? "", merged) });
+  }
+  const note = `Merged by the workshop in GitHub PR #${prNumber}`;
+  const comments = await stratum.comments(issueNumber);
+  if (!comments.some((comment) => comment.body?.startsWith(note))) {
+    await stratum.comment(
+      issueNumber,
+      `${note} (commit ${mergeSha.slice(0, 7)}). CI - Main Branch deploys it, and posts "Deployed to production" on the pull request when production has it.`,
+    );
+  }
   await stratum.update(issueNumber, { status: "closed" });
   return true;
 }
@@ -773,7 +798,9 @@ async function reconcileMerged({ github, owner, repo, stratum, core }) {
       if (issueNumber === null) continue;
       const issue = await stratum.get(issueNumber).catch(() => null);
       const status = parseWorkshopSection(issue?.body)?.status.toLowerCase() ?? "";
-      if (!issue || issue.status !== "open" || !status.startsWith("claimed")) continue;
+      // Claimed (nothing done yet) or merged in this PR (an earlier pass got part way).
+      const ours = status.startsWith("claimed") || status === `merged in pr #${pr.number}`;
+      if (!issue || issue.status !== "open" || !ours) continue;
       if (await finishIssue(stratum, issueNumber, pr.number, String(pr.merge_commit_sha ?? ""))) {
         lines.push(`Closed SI-${issueNumber}, merged earlier in PR #${pr.number}.`);
       }
@@ -1018,40 +1045,64 @@ export async function checkPlan({ core }) {
 }
 
 /**
+ * The usage files the agent jobs saved, one `usage.json` per artifact folder:
+ * `{ role, issue, kind, outcome, result }`, where `result` holds the Claude Code
+ * result message's `num_turns`, `total_cost_usd` and `usage`.
+ */
+export function usageEntries(files) {
+  return files.map((entry) => {
+    const issue = Number(entry?.issue);
+    return {
+      role: String(entry?.role || "unknown"),
+      issue: Number.isInteger(issue) && issue > 0 ? issue : null,
+      kind: String(entry?.kind || ""),
+      outcome: String(entry?.outcome || "unknown"),
+      usage: usageFromExecution(
+        entry?.result && typeof entry.result === "object" && Object.keys(entry.result).length > 0
+          ? [{ type: "result", ...entry.result }]
+          : null,
+      ),
+    };
+  });
+}
+
+/**
+ * Writes each agent run's token use to the scoreboard. Runs in its own job, so
+ * the Stratum token is never in a machine an agent used.
+ *
  * @param {{ github: any, context: any, core: any }} args The github-script globals.
  */
 export async function record({ core }) {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
   const stratum = stratumFromEnv();
   const scoreboard = Number(process.env.WORKSHOP_SCOREBOARD);
-  const file = process.env.EXECUTION_FILE;
-  let messages = null;
-  if (file) {
-    try {
-      const { readFile } = await import("node:fs/promises");
-      messages = JSON.parse(await readFile(file, "utf8"));
-    } catch (error) {
-      core.warning(`Could not read the execution file: ${error.message}`);
+  const dir = process.env.USAGE_DIR ?? "";
+  const files = [];
+  try {
+    for (const name of await readdir(dir)) {
+      try {
+        files.push(JSON.parse(await readFile(join(dir, name, "usage.json"), "utf8")));
+      } catch (error) {
+        core.warning(`Could not read ${name}: ${error.message}`);
+      }
     }
+  } catch {
+    core.info("No usage files: no agent ran.");
   }
-  const usage = usageFromExecution(messages);
   const { date, hour, minute } = centralTime(new Date());
-  const line = usageLine({
-    role: process.env.ROLE || "foreman",
-    issue: process.env.ISSUE ? Number(process.env.ISSUE) : null,
-    kind: process.env.KIND || "",
-    outcome: process.env.OUTCOME || "unknown",
-    usage,
-    runUrl: process.env.RUN_URL ?? "",
-    when: `${date} ${hour}:${String(minute).padStart(2, "0")}`,
-  });
-  core.info(line);
-  core.summary.addRaw(`${line}\n`);
-  await core.summary.write();
-  if (stratum && scoreboard) {
-    try {
-      await stratum.comment(scoreboard, line);
-    } catch (error) {
-      core.warning(`Could not write to the scoreboard: ${error.message}`);
+  const when = `${date} ${hour}:${String(minute).padStart(2, "0")}`;
+  for (const entry of usageEntries(files)) {
+    const line = usageLine({ ...entry, runUrl: process.env.RUN_URL ?? "", when });
+    core.info(line);
+    core.summary.addRaw(`${line}\n\n`);
+    if (stratum && scoreboard) {
+      try {
+        await stratum.comment(scoreboard, line);
+      } catch (error) {
+        core.warning(`Could not write to the scoreboard: ${error.message}`);
+      }
     }
   }
+  await core.summary.write();
 }

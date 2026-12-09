@@ -12,6 +12,11 @@
 #   4. plan     plain code: caps the plan to the free slots and the daily task cap.
 #   5. work     Claude Code, one job per assignment, in its role
 #               (docs/workshop/roles/): builder, designer, tester or reviewer.
+#   6. record   plain code: each agent run's token use, to the day's scoreboard.
+#
+# The Stratum token never reaches an agent: in agent jobs a relay running as its
+# own user holds it, and the agent loses sudo first; plan and record use it in
+# fresh machines (docs/workshop/actions.md, "Guardrails").
 #
 # Agents work through Stratum, so every change passes Stratum's gates and Stratum
 # opens its pull request. The agents' GitHub token can't push or merge
@@ -130,22 +135,46 @@ jobs:
       statuses: read
       actions: read
     outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      count: ${{ steps.plan.outputs.count }}
+      plan: ${{ steps.claude.outputs.structured_output }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 50
           persist-credentials: false
 
-      - name: Stratum MCP config
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      # The agent never holds the Stratum token: a relay running as its own user
+      # holds it and adds it to MCP requests, and the agent's shell loses sudo
+      # before Claude Code starts (docs/workshop/actions.md, "Guardrails").
+      - name: Start the Stratum relay
         env:
           STRATUM_API_TOKEN: ${{ secrets.STRATUM_API_TOKEN }}
         run: |
-          umask 077
-          jq -n --arg url "$STRATUM_URL/mcp" --arg auth "Bearer $STRATUM_API_TOKEN" \
-            '{mcpServers: {stratum: {type: "http", url: $url, headers: {Authorization: $auth}}}}' \
-            > "$RUNNER_TEMP/stratum-mcp.json"
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin stratum-relay
+          sudo install -d -o root -g root -m 755 /opt/stratum-relay
+          sudo install -o root -g root -m 644 scripts/workshop-mcp-proxy.mjs /opt/stratum-relay/relay.mjs
+          node_bin=$(command -v node)
+          printf '%s' "$STRATUM_API_TOKEN" | sudo -u stratum-relay env -i \
+            "PATH=$(dirname "$node_bin"):/usr/bin:/bin" RELAY_PORT=8787 STRATUM_MCP_URL="$STRATUM_URL/mcp" \
+            nohup "$node_bin" /opt/stratum-relay/relay.mjs > "$RUNNER_TEMP/relay.log" 2>&1 &
+          for _ in $(seq 1 40); do grep -q '^ready' "$RUNNER_TEMP/relay.log" && break; sleep 0.25; done
+          grep -q '^ready' "$RUNNER_TEMP/relay.log" || { echo "::error::The Stratum relay didn't start"; cat "$RUNNER_TEMP/relay.log"; exit 1; }
+          echo '{"mcpServers":{"stratum":{"type":"http","url":"http://127.0.0.1:8787/mcp"}}}' > "$RUNNER_TEMP/stratum-mcp.json"
+
+      - name: Drop root for the agent
+        run: |
+          # Docker access is root by another name.
+          sudo systemctl stop docker.socket docker.service 2>/dev/null || true
+          sudo chmod 000 /var/run/docker.sock 2>/dev/null || true
+          sudo sh -c 'rm -f /etc/sudoers.d/*'
+          sudo -k
+          if sudo -n true 2>/dev/null; then
+            echo "::error::sudo still works after removing the runner's sudoers entry; refusing to start the agent."
+            exit 1
+          fi
 
       - name: Foreman
         id: claude
@@ -172,13 +201,58 @@ jobs:
             --disallowedTools mcp__stratum__stratum_create_change mcp__stratum__stratum_promote_change mcp__stratum__stratum_merge_change mcp__stratum__stratum_commit mcp__stratum__stratum_create_workspace
             --json-schema '{"type":"object","required":["assignments","report"],"properties":{"assignments":{"type":"array","items":{"type":"object","required":["issue","role","kind"],"properties":{"issue":{"type":"integer"},"role":{"enum":["builder","designer","tester","reviewer"]},"kind":{"enum":["new","resume","review"]},"pr":{"type":["integer","null"]},"why":{"type":"string"}}}},"report":{"type":"string"}}}'
 
+      # Token use, extracted here without any secret and recorded by the record
+      # job, so no Stratum credential is ever in the agent's machine.
+      - name: Save usage
+        if: always()
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          ROLE: foreman
+          ISSUE: ''
+          KIND: ''
+          OUTCOME: ${{ steps.claude.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/usage"
+          result='{}'
+          if [ -n "$EXECUTION_FILE" ] && [ -f "$EXECUTION_FILE" ]; then
+            result=$(jq -c '[.[]? | select(.type == "result")] | last // {} | {num_turns, total_cost_usd, usage}' "$EXECUTION_FILE" 2>/dev/null || echo '{}')
+          fi
+          jq -n --arg role "$ROLE" --arg issue "$ISSUE" --arg kind "$KIND" --arg outcome "$OUTCOME" \
+            --argjson result "$result" '{role: $role, issue: $issue, kind: $kind, outcome: $outcome, result: $result}' \
+            > "$RUNNER_TEMP/usage/usage.json"
+
+      - name: Upload usage
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: usage-foreman
+          path: ${{ runner.temp }}/usage/usage.json
+          retention-days: 7
+
+  # Plain code, in a fresh machine the agent never touched, so the Stratum token
+  # used here is out of the agent's reach.
+  plan:
+    name: Plan
+    needs: [gate, foreman]
+    if: always() && needs.gate.outputs.run == 'true' && needs.foreman.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
       - name: Plan
         id: plan
-        if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           STRATUM_API_TOKEN: ${{ secrets.STRATUM_API_TOKEN }}
-          FOREMAN_PLAN: ${{ steps.claude.outputs.structured_output }}
+          FOREMAN_PLAN: ${{ needs.foreman.outputs.plan }}
           WORKSHOP_SLOTS: ${{ needs.gate.outputs.slots }}
           WORKSHOP_REMAINING_NEW: ${{ needs.gate.outputs.remaining_new }}
           WORKSHOP_SCOREBOARD: ${{ needs.gate.outputs.scoreboard }}
@@ -188,41 +262,22 @@ jobs:
             const w = await import(`${process.env.GITHUB_WORKSPACE}/scripts/workshop.mjs`);
             await w.checkPlan({ github, context, core });
 
-      - name: Record usage
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          STRATUM_API_TOKEN: ${{ secrets.STRATUM_API_TOKEN }}
-          WORKSHOP_SCOREBOARD: ${{ needs.gate.outputs.scoreboard }}
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
-          ROLE: foreman
-          OUTCOME: ${{ steps.claude.outcome }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        with:
-          script: |
-            const w = await import(`${process.env.GITHUB_WORKSPACE}/scripts/workshop.mjs`);
-            await w.record({ github, context, core });
-
-      - name: Remove the MCP config
-        if: always()
-        run: rm -f "$RUNNER_TEMP/stratum-mcp.json"
-
   work:
     name: ${{ matrix.role }} on SI-${{ matrix.issue }}
-    needs: [gate, foreman]
+    needs: [gate, plan]
     # A dry run plans with no slots, so its plan is empty; the dry-run test here
     # is the second lock on the same door.
     if: >
-      always() && needs.foreman.result == 'success' && needs.gate.outputs.dry_run != 'true' &&
-      needs.foreman.outputs.count != '' && needs.foreman.outputs.count != '0'
+      always() && needs.plan.result == 'success' && needs.gate.outputs.dry_run != 'true' &&
+      needs.plan.outputs.count != '' && needs.plan.outputs.count != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      # The plan step already caps assignments to WORKSHOP_SLOTS; raise this with it
+      # The plan job already caps assignments to WORKSHOP_SLOTS; raise this with it
       # past 2, which the ramp in docs/workshop/README.md doesn't allow yet.
       max-parallel: 2
-      matrix: ${{ fromJSON(needs.foreman.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     permissions:
       contents: read # no push to GitHub: code reaches GitHub only through Stratum
       pull-requests: write # reply on and resolve review threads, post a review
@@ -246,19 +301,45 @@ jobs:
         if: matrix.role != 'reviewer'
         run: npm ci
 
+      # Before sudo goes: the designer takes screenshots with a headless browser.
+      - name: Install a headless browser
+        if: matrix.role == 'designer'
+        run: npx --yes playwright@1 install --with-deps chromium
+
       - name: Git identity
         run: |
           git config --global user.name "Stratum workshop"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Stratum MCP config
+      # The agent never holds the Stratum token: a relay running as its own user
+      # holds it and adds it to MCP requests, and the agent's shell loses sudo
+      # before Claude Code starts (docs/workshop/actions.md, "Guardrails").
+      - name: Start the Stratum relay
         env:
           STRATUM_API_TOKEN: ${{ secrets.STRATUM_API_TOKEN }}
         run: |
-          umask 077
-          jq -n --arg url "$STRATUM_URL/mcp" --arg auth "Bearer $STRATUM_API_TOKEN" \
-            '{mcpServers: {stratum: {type: "http", url: $url, headers: {Authorization: $auth}}}}' \
-            > "$RUNNER_TEMP/stratum-mcp.json"
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin stratum-relay
+          sudo install -d -o root -g root -m 755 /opt/stratum-relay
+          sudo install -o root -g root -m 644 scripts/workshop-mcp-proxy.mjs /opt/stratum-relay/relay.mjs
+          node_bin=$(command -v node)
+          printf '%s' "$STRATUM_API_TOKEN" | sudo -u stratum-relay env -i \
+            "PATH=$(dirname "$node_bin"):/usr/bin:/bin" RELAY_PORT=8787 STRATUM_MCP_URL="$STRATUM_URL/mcp" \
+            nohup "$node_bin" /opt/stratum-relay/relay.mjs > "$RUNNER_TEMP/relay.log" 2>&1 &
+          for _ in $(seq 1 40); do grep -q '^ready' "$RUNNER_TEMP/relay.log" && break; sleep 0.25; done
+          grep -q '^ready' "$RUNNER_TEMP/relay.log" || { echo "::error::The Stratum relay didn't start"; cat "$RUNNER_TEMP/relay.log"; exit 1; }
+          echo '{"mcpServers":{"stratum":{"type":"http","url":"http://127.0.0.1:8787/mcp"}}}' > "$RUNNER_TEMP/stratum-mcp.json"
+
+      - name: Drop root for the agent
+        run: |
+          # Docker access is root by another name.
+          sudo systemctl stop docker.socket docker.service 2>/dev/null || true
+          sudo chmod 000 /var/run/docker.sock 2>/dev/null || true
+          sudo sh -c 'rm -f /etc/sudoers.d/*'
+          sudo -k
+          if sudo -n true 2>/dev/null; then
+            echo "::error::sudo still works after removing the runner's sudoers entry; refusing to start the agent."
+            exit 1
+          fi
 
       - name: ${{ matrix.role }}
         id: claude
@@ -297,23 +378,63 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      - name: Record usage
+      # Token use, extracted here without any secret and recorded by the record
+      # job, so no Stratum credential is ever in the agent's machine.
+      - name: Save usage
         if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          STRATUM_API_TOKEN: ${{ secrets.STRATUM_API_TOKEN }}
-          WORKSHOP_SCOREBOARD: ${{ needs.gate.outputs.scoreboard }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           ROLE: ${{ matrix.role }}
           ISSUE: ${{ matrix.issue }}
           KIND: ${{ matrix.kind }}
           OUTCOME: ${{ steps.claude.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/usage"
+          result='{}'
+          if [ -n "$EXECUTION_FILE" ] && [ -f "$EXECUTION_FILE" ]; then
+            result=$(jq -c '[.[]? | select(.type == "result")] | last // {} | {num_turns, total_cost_usd, usage}' "$EXECUTION_FILE" 2>/dev/null || echo '{}')
+          fi
+          jq -n --arg role "$ROLE" --arg issue "$ISSUE" --arg kind "$KIND" --arg outcome "$OUTCOME" \
+            --argjson result "$result" '{role: $role, issue: $issue, kind: $kind, outcome: $outcome, result: $result}' \
+            > "$RUNNER_TEMP/usage/usage.json"
+
+      - name: Upload usage
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: usage-${{ matrix.role }}-SI-${{ matrix.issue }}
+          path: ${{ runner.temp }}/usage/usage.json
+          retention-days: 7
+
+  # Plain code, in a fresh machine: writes each agent run's token use to the
+  # day's scoreboard issue.
+  record:
+    name: Record usage
+    needs: [gate, foreman, work]
+    if: always() && needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Download usage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: usage-*
+          path: ${{ runner.temp }}/usage
+      - name: Record
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          STRATUM_API_TOKEN: ${{ secrets.STRATUM_API_TOKEN }}
+          WORKSHOP_SCOREBOARD: ${{ needs.gate.outputs.scoreboard }}
+          USAGE_DIR: ${{ runner.temp }}/usage
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
             const w = await import(`${process.env.GITHUB_WORKSPACE}/scripts/workshop.mjs`);
             await w.record({ github, context, core });
-
-      - name: Remove the MCP config
-        if: always()
-        run: rm -f "$RUNNER_TEMP/stratum-mcp.json"

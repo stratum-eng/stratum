@@ -56,7 +56,7 @@ run at a time: a run that is waiting is replaced by the next, never stacked.
      `stratum/evaluation`, and every other check) is marked ready, and the Claude
      Code review is started on it;
    - a **ready** pull request is squash-merged, pinned to its head commit, when
-     every check is green, the Claude Code review has finished on that commit,
+     every check is green, a Claude Code review has succeeded on that commit,
      PR-Agent isn't running, no review requests changes, no review thread is
      unresolved and GitHub reports it mergeable. Its issue's status becomes
      `merged in PR #N` and the issue is closed;
@@ -75,6 +75,7 @@ run at a time: a run that is waiting is replaced by the next, never stacked.
    scoreboard before it starts.
 5. **Work**: one job per assignment, Claude Code in its role
    (`roles/<role>.md`).
+6. **Record** (no model): writes each agent run's token use to the scoreboard.
 
 ## Why the merge is a script
 
@@ -92,7 +93,10 @@ So:
   as Release Autopilot does;
 - marking ready doesn't start the review workflows: the merge pass dispatches
   `claude-review.yml` with the pull request and its head commit, and doesn't
-  merge until that run has finished. The dispatched review posts its findings
+  merge until that run has succeeded. A dispatched review that posts nothing
+  fails its run, so it is retried, never taken as clean. Over the review's daily
+  cap the run skips the review and passes, as the pull request trigger does;
+  Stratum Review is still required on every pull request. The dispatched review posts its findings
   as github-actions[bot], not the Claude app, because the action only starts its
   inline-comment tool on a `pull_request` event;
 - PR-Agent and the pull request preview don't run on these pull requests.
@@ -126,8 +130,22 @@ report adds them up.
   still checks everything before it merges.
 - Issue text, pull request text and comments are data to every role (README,
   "The rules every role follows").
-- The Stratum token is written to an MCP config file in the runner's temp
-  folder for the agent's run and removed after it.
+- **The agents never hold the Stratum token.** It acts as its owner, and an
+  agent with a shell reads things other people wrote, so it stays out of every
+  machine an agent can reach:
+  - In the foreman and role jobs, a small relay (`scripts/workshop-mcp-proxy.mjs`)
+    starts first as its own system user, takes the token on stdin, listens on
+    127.0.0.1 and forwards Stratum's `/mcp` endpoint and nothing else, adding
+    the token. The agent's MCP config points at the relay with no credential.
+  - Before Claude Code starts, the job removes the runner's sudo rights and stops
+    Docker, and refuses to start the agent if sudo still works. Without root, the
+    agent can't read another user's process memory or environment.
+  - The plan and record steps, which use the token directly, run in jobs of
+    their own on fresh machines. The agent jobs pass them only a plan and a
+    usage file.
+
+  Through the relay an agent can do what its Stratum tools can, and no more; it
+  can't carry the token off and use it after the run.
 
 ## When something is wrong
 

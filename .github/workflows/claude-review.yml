@@ -205,6 +205,7 @@ jobs:
           persist-credentials: false
 
       - name: Post the findings
+        id: post
         if: steps.review.outcome == 'success' && steps.review.outputs.structured_output != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
@@ -215,3 +216,15 @@ jobs:
           script: |
             const w = await import(`${process.env.GITHUB_WORKSPACE}/_main/scripts/workshop.mjs`);
             await w.postDispatchedReview({ github, context, core });
+
+      # The workshop merges only after a review that succeeded on the commit, so a
+      # review that ran but posted nothing fails the run (the merge pass then starts
+      # it again, or leaves the pull request for a person). Over the daily cap,
+      # nothing ran, and the run passes as the PR-event review does.
+      - name: Fail when no review was posted
+        if: >
+          always() && steps.cap.outputs.under_cap == 'true' &&
+          steps.post.outcome != 'success'
+        run: |
+          echo "::error::The Claude Code review didn't produce findings to post (review step: ${{ steps.review.outcome }})."
+          exit 1

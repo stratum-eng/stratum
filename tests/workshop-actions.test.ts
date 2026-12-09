@@ -10,6 +10,12 @@ import { parse } from "yaml";
 import claudeReviewWorkflow from "../.github/workflows/claude-review.yml?raw";
 import workshopWorkflow from "../.github/workflows/workshop.yml?raw";
 import {
+  isAllowedRequest,
+  startRelay,
+  upstreamHeaders,
+  // @ts-expect-error - plain .mjs script the workflow runs with node; no types.
+} from "../scripts/workshop-mcp-proxy.mjs";
+import {
   MAX_REVIEW_ATTEMPTS,
   MERGED_MARKER,
   STARTED_MARKER,
@@ -23,11 +29,13 @@ import {
   mergeDecision,
   mergePass,
   parseWorkshopSection,
+  postDispatchedReview,
   reviewPayload,
   reviewRunName,
   startedToday,
   stratumClient,
   toCount,
+  usageEntries,
   usageFromExecution,
   usageLine,
   withWorkshopStatus,
@@ -335,6 +343,19 @@ describe("merge decision", () => {
     ).toBe("blocked");
   });
 
+  it("reads only the newest status of a context", () => {
+    expect(
+      mergeDecision(
+        baseInput({
+          statuses: [
+            { context: "stratum/evaluation", state: "failure", updated_at: "2026-12-09T14:00:00Z" },
+            { context: "stratum/evaluation", state: "success", updated_at: "2026-12-09T15:00:00Z" },
+          ],
+        }),
+      ).action,
+    ).toBe("merge");
+  });
+
   it("reads only the newest run of a check", () => {
     const old = { ...green("Lint"), conclusion: "failure", started_at: "2026-12-09T14:00:00Z" };
     expect(mergeDecision(baseInput({ checkRuns: [old, ...greenChecks] })).action).toBe("merge");
@@ -477,7 +498,71 @@ describe("usage on the scoreboard", () => {
   });
 });
 
+describe("usage files from the agent jobs", () => {
+  it("reads each saved result, and marks a run that saved none", () => {
+    const [builder, foreman] = usageEntries([
+      {
+        role: "builder",
+        issue: "67",
+        kind: "new",
+        outcome: "success",
+        result: {
+          num_turns: 3,
+          total_cost_usd: 0.5,
+          usage: { input_tokens: 10, output_tokens: 20 },
+        },
+      },
+      { role: "foreman", issue: "", kind: "", outcome: "failure", result: {} },
+    ]);
+    expect(builder).toMatchObject({ role: "builder", issue: 67, kind: "new" });
+    expect(builder.usage).toMatchObject({
+      turns: 3,
+      inputTokens: 10,
+      outputTokens: 20,
+      found: true,
+    });
+    expect(foreman).toMatchObject({ role: "foreman", issue: null, outcome: "failure" });
+    expect(foreman.usage.found).toBe(false);
+  });
+});
+
 describe("the dispatched Claude Code review", () => {
+  it("fails the run when the review returned nothing readable", async () => {
+    vi.stubEnv("REVIEW", "not json");
+    vi.stubEnv("PR_NUMBER", "612");
+    vi.stubEnv("HEAD_SHA", SHA);
+    const github = {
+      rest: { issues: { createComment: vi.fn() }, pulls: { createReview: vi.fn() } },
+    };
+    try {
+      await expect(
+        postDispatchedReview({
+          github,
+          context: { repo: { owner: "o", repo: "r" } },
+          core: { warning: vi.fn() },
+        }),
+      ).rejects.toThrow(/no readable findings/);
+      vi.stubEnv("REVIEW", '{"summary":"no findings key"}');
+      await expect(
+        postDispatchedReview({
+          github,
+          context: { repo: { owner: "o", repo: "r" } },
+          core: { warning: vi.fn() },
+        }),
+      ).rejects.toThrow(/no readable findings/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(github.rest.issues.createComment).not.toHaveBeenCalled();
+  });
+
+  it("fails the dispatched run when no review was posted", () => {
+    const review = parse(claudeReviewWorkflow) as Workflow;
+    const last = job(review, "review_dispatched").steps.at(-1);
+    expect(last?.name).toBe("Fail when no review was posted");
+    expect(last?.if).toContain("steps.post.outcome != 'success'");
+  });
+
   it("names its run so the merge pass can find it", () => {
     expect(reviewRunName(612, SHA)).toBe(`Claude Code review PR #612 @ ${SHA}`);
     const workflow = parse(claudeReviewWorkflow) as { "run-name": string };
@@ -514,6 +599,72 @@ describe("the dispatched Claude Code review", () => {
     const payload = reviewPayload([], SHA);
     expect(payload.count).toBe(0);
     expect(payload.body).toContain("No issues found.");
+  });
+});
+
+describe("the Stratum relay", () => {
+  it("relays the MCP endpoint only, with the token added and nothing else passed", () => {
+    expect(isAllowedRequest("POST", "/mcp")).toBe(true);
+    expect(isAllowedRequest("GET", "/mcp?x=1")).toBe(true);
+    expect(isAllowedRequest("POST", "/api/projects/@stratum/stratum/issues")).toBe(false);
+    expect(isAllowedRequest("PUT", "/mcp")).toBe(false);
+    expect(
+      upstreamHeaders(
+        {
+          "content-type": "application/json",
+          cookie: "a=b",
+          authorization: "Bearer other",
+          "mcp-session-id": "s1",
+        },
+        "t0k",
+      ),
+    ).toEqual({
+      "content-type": "application/json",
+      "mcp-session-id": "s1",
+      authorization: "Bearer t0k",
+    });
+  });
+
+  it("forwards a request and its answer, and refuses anything else", async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    const server = await startRelay({
+      token: "t0k",
+      upstream: "https://stratum.test/mcp",
+      fetchImpl: async (url: string, init: RequestInit) => {
+        seen.push({ url, init });
+        return new Response('{"jsonrpc":"2.0","id":1,"result":{}}', {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "mcp-session-id": "s9",
+            "set-cookie": "x=y",
+          },
+        });
+      },
+    });
+    try {
+      const address = server.address() as { port: number };
+      const ok = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer stolen?" },
+        body: '{"jsonrpc":"2.0","id":1,"method":"ping"}',
+      });
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get("mcp-session-id")).toBe("s9");
+      expect(ok.headers.get("set-cookie")).toBeNull();
+      expect(await ok.text()).toContain('"result"');
+      expect(seen[0]?.url).toBe("https://stratum.test/mcp");
+      expect((seen[0]?.init.headers as Record<string, string>).authorization).toBe("Bearer t0k");
+      const refused = await fetch(`http://127.0.0.1:${address.port}/api/anything`);
+      expect(refused.status).toBe(404);
+      expect(seen).toHaveLength(1);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("won't start without a token", async () => {
+    await expect(startRelay({ token: "" })).rejects.toThrow(/no Stratum token/);
   });
 });
 
@@ -688,6 +839,22 @@ describe("the merge pass", () => {
     expect(f.merges).toEqual([]);
   });
 
+  it("finishes an issue an earlier pass marked merged but didn't close, without doubling", async () => {
+    const merged = {
+      ...openPr,
+      state: "closed",
+      merged_at: "2026-12-09T15:00:00Z",
+      merge_commit_sha: "fedcba9876543210",
+    };
+    const half = {
+      ...claimedIssue,
+      body: withWorkshopStatus(claimedIssue.body, "merged in PR #608"),
+    };
+    const f = fakes({ closed: [merged], issues: { 67: half } });
+    await f.run();
+    expect(f.patches.map((p) => p.body)).toEqual([{ status: "closed" }]);
+  });
+
   it("closes the issue of a workshop pull request an earlier pass merged but couldn't finish", async () => {
     const merged = {
       ...openPr,
@@ -705,6 +872,8 @@ describe("the merge pass", () => {
 });
 
 interface Step {
+  name?: string;
+  if?: string;
   uses?: string;
   run?: string;
   with?: Record<string, string>;
@@ -771,12 +940,42 @@ describe("the workflow", () => {
     expect(job(workflow, "work").strategy?.["max-parallel"]).toBe(2);
   });
 
-  it("records usage even when the agent fails", () => {
+  it("records usage even when the agent fails, from a machine the agent never used", () => {
     for (const name of ["foreman", "work"]) {
-      const record = job(workflow, name).steps.find((s) => s.with?.script?.includes("w.record("));
-      expect(record, name).toBeDefined();
-      expect((record as Step & { if?: string }).if).toBe("always()");
+      const save = job(workflow, name).steps.find((s) => s.name === "Save usage");
+      expect(save?.if, name).toBe("always()");
+      expect(JSON.stringify(save?.env ?? {}), name).not.toContain("secrets.");
     }
+    const record = job(workflow, "record");
+    expect(record.if).toContain("always()");
+    expect(record.needs).toEqual(["gate", "foreman", "work"]);
+    expect(record.steps.some((s) => s.with?.script?.includes("w.record("))).toBe(true);
+  });
+
+  it("keeps the Stratum token out of every machine an agent runs in", () => {
+    for (const [name, j] of Object.entries(workflow.jobs)) {
+      const steps = j.steps;
+      const claude = steps.findIndex((s) => s.uses?.startsWith("anthropics/claude-code-action@"));
+      const withToken = steps
+        .map((s, i) => ({ s, i }))
+        .filter(({ s }) => JSON.stringify(s).includes("secrets.STRATUM_API_TOKEN"));
+      if (claude === -1) continue;
+      // Only the relay step sees it, and it runs before the agent, as another user.
+      expect(
+        withToken.map(({ s }) => s.name),
+        name,
+      ).toEqual(["Start the Stratum relay"]);
+      const relay = steps.findIndex((s) => s.name === "Start the Stratum relay");
+      const drop = steps.findIndex((s) => s.name === "Drop root for the agent");
+      expect(relay, name).toBeLessThan(drop);
+      expect(drop, name).toBeLessThan(claude);
+      expect(steps[relay]?.run, name).toContain("sudo -u stratum-relay env -i");
+      expect(steps[drop]?.run, name).toContain("if sudo -n true");
+      // The agent's MCP config names the relay, never the token.
+      expect(steps[relay]?.run, name).toContain('"url":"http://127.0.0.1:8787/mcp"');
+    }
+    expect(usesClaude(job(workflow, "plan"))).toBe(false);
+    expect(usesClaude(job(workflow, "record"))).toBe(false);
   });
 
   it("lets the merge pass start the review it waits for", () => {
