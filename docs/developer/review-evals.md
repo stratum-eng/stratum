@@ -326,7 +326,9 @@ case; the other two failed on findings the triage rates real and major (#499: re
 production deploy can redeploy an older commit; #502: CI runs for every hosted project with no
 per-project limit), so those two cases' labels need another look. A review reads about 650k input
 tokens, 87% of them cached, and writes about 4k; uncached input is about 60% of the cost. The
-`FINDINGS` log line now carries cached input, turns, commands and files opened per case.
+`FINDINGS` log line now carries cached input, turns and commands per case, and `filesOpened`, an
+estimate from the file paths named in its commands (a search such as `rg foo src` reads files it
+doesn't name, so they aren't counted).
 
 ## Next
 
