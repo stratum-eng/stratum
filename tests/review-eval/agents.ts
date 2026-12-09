@@ -45,6 +45,12 @@ export interface AgentReview {
   /** Dollars at list price, when the agent's tokens can be priced. */
   dollars?: number;
   latencyMs: number;
+  /** The findings scored, as the agent gave them (after any verifier, floor and cap). */
+  findings?: AgentFinding[];
+  /** The first pass's findings, before the verifier, floor and cap. */
+  rawFindings?: AgentFinding[];
+  /** Wall time of the verifier pass, part of `latencyMs`. */
+  verifyMs?: number;
 }
 
 export type AgentReviewer = (testCase: ReviewCase) => Promise<AgentReview>;
@@ -286,13 +292,145 @@ export async function probeCodexRoute(
   );
 }
 
-/** `codex:MODEL[#EFFORT]`: Codex CLI in a read-only sandbox over a snapshot of the case's commit. */
+/** Severities from most to least serious, for the floor and the cap. */
+const SEVERITY_RANK: Record<string, number> = { blocker: 0, major: 1, minor: 2, nit: 3 };
+
+/**
+ * Tightening applied to an agent's findings (`+floor=SEV`, `+cap=N`, `+verify`
+ * after the model in the workflow's model input): drop findings below a
+ * severity, keep only the N most serious, and run a second pass that re-checks
+ * each finding against the code and keeps the ones it confirms.
+ */
+export interface AgentOptions {
+  floor?: "blocker" | "major" | "minor" | "nit";
+  cap?: number;
+  verify?: boolean;
+}
+
+/** Parse one `+suffix` of an agentic model value; false when it is not an agent option. */
+export function parseAgentOption(suffix: string, into: AgentOptions): boolean {
+  if (suffix === "verify") {
+    into.verify = true;
+    return true;
+  }
+  const floor = /^floor=(blocker|major|minor|nit)$/.exec(suffix);
+  if (floor) {
+    into.floor = floor[1] as AgentOptions["floor"];
+    return true;
+  }
+  const cap = /^cap=(\d+)$/.exec(suffix);
+  if (cap) {
+    into.cap = Number(cap[1]);
+    return true;
+  }
+  return false;
+}
+
+/** The floor and the cap, applied in that order; a stable sort keeps the agent's order within a severity. */
+export function tighten(findings: readonly AgentFinding[], options: AgentOptions): AgentFinding[] {
+  const rank = (f: AgentFinding) => SEVERITY_RANK[f.severity ?? "nit"] ?? 3;
+  const floor = options.floor ? (SEVERITY_RANK[options.floor] ?? 3) : 3;
+  const kept = findings.filter((f) => rank(f) <= floor);
+  if (options.cap === undefined) return kept;
+  return [...kept].sort((a, b) => rank(a) - rank(b)).slice(0, options.cap);
+}
+
+/** The verifier's brief: re-check another reviewer's findings, keep only the confirmed ones. */
+export const AGENT_VERIFY_PROMPT = `Another reviewer reviewed one pull request to the Stratum repository and reported the findings in findings.json. Your job is to check each one, not to look for new problems. This is an offline evaluation: post nothing, change no file, and do not use git, the network, or any path outside the current directory.
+
+Inputs, in the current directory: pr.md (the pull request's title and description), diff.patch (the diff under review), repo/ (the repository at the pull request's head commit; AGENTS.md there holds the repository's rules), findings.json (the findings to check).
+
+For each finding, read the code it points at and whatever else you need, and keep it only if all of these hold: the problem is real in this code (not a misreading, not prevented elsewhere); the diff introduces it or makes it worse (not pre-existing); it would happen in normal use or breaks a written rule in AGENTS.md (not a far-fetched input or a matter of taste); and an experienced maintainer of this repository would want it fixed before merging. When in doubt, drop it. You may correct a kept finding's severity, file or lines; do not reword it beyond that.
+
+Answer with JSON only: {"findings":[...]} with the kept findings, in the same shape as findings.json. An empty list is a valid answer.`;
+
+interface CodexPass {
+  findings?: AgentFinding[];
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  error?: string;
+}
+
+/** One `codex exec` in `dir`, answering with findings in the suite's schema. */
+async function codexPass(
+  dir: string,
+  home: string,
+  prompt: string,
+  token: string,
+  timeoutMs: number,
+): Promise<CodexPass> {
+  rmSync(join(home, "answer.json"), { force: true });
+  // The token goes to this one process only, as Codex's CI guidance asks.
+  const out = await run(
+    "npx",
+    [
+      "-y",
+      `@openai/codex@${CODEX_VERSION}`,
+      "exec",
+      "--json",
+      "--ephemeral",
+      "--skip-git-repo-check",
+      "--sandbox",
+      "read-only",
+      "--output-schema",
+      join(home, "schema.json"),
+      "-o",
+      join(home, "answer.json"),
+      prompt,
+    ],
+    { cwd: dir, env: { ...process.env, CODEX_HOME: home, CLOUDFLARE_API_KEY: token }, timeoutMs },
+  );
+  const pass: CodexPass = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+  for (const line of out.stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const event = JSON.parse(line) as {
+        type?: string;
+        usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number };
+      };
+      if (event.type === "turn.completed" && event.usage) {
+        pass.inputTokens += event.usage.input_tokens ?? 0;
+        pass.cachedInputTokens += event.usage.cached_input_tokens ?? 0;
+        pass.outputTokens += event.usage.output_tokens ?? 0;
+      }
+    } catch {
+      // not an event line
+    }
+  }
+  try {
+    const answer = JSON.parse(readFileSync(join(home, "answer.json"), "utf8")) as {
+      findings?: AgentFinding[];
+    };
+    if (answer.findings) pass.findings = answer.findings;
+  } catch {
+    // no answer file
+  }
+  if (!pass.findings) {
+    const why = out.timedOut ? `timed out after ${timeoutMs} ms` : `exit ${out.code}`;
+    pass.error = `codex gave no answer (${why}): ${out.stderr.replace(/\s+/g, " ").slice(-300)}`;
+  }
+  return pass;
+}
+
+/** Fetch and unpack the pinned Codex CLI once, so cases started side by side don't race npx's cache. */
+export function installCodex(): void {
+  execFileSync("npx", ["-y", `@openai/codex@${CODEX_VERSION}`, "--version"], { stdio: "inherit" });
+}
+
+/**
+ * `codex:MODEL[#EFFORT][+verify][+floor=SEV][+cap=N]`: Codex CLI in a
+ * read-only sandbox over a snapshot of the case's commit, then the optional
+ * verifier pass, floor and cap. `rawFindings` is the first pass's answer, so
+ * one run also measures the untightened setting.
+ */
 export function codexReviewer(
   route: CodexRoute,
   priceModel: string,
   effort: string | undefined,
   token: string,
   timeoutMs: number,
+  options: AgentOptions = {},
 ): AgentReviewer {
   const price = CODEX_PRICES[priceModel];
   return async (testCase) => {
@@ -302,64 +440,34 @@ export function codexReviewer(
       writeFileSync(
         join(home, "config.toml"),
         [
-          `model_provider = "cloudflare-ai-gateway"`,
+          'model_provider = "cloudflare-ai-gateway"',
           `model = ${JSON.stringify(route.model)}`,
           ...(effort ? [`model_reasoning_effort = ${JSON.stringify(effort)}`] : []),
           "",
           "[model_providers.cloudflare-ai-gateway]",
-          `name = "Cloudflare AI Gateway"`,
+          'name = "Cloudflare AI Gateway"',
           `base_url = ${JSON.stringify(route.baseUrl)}`,
-          `env_key = "CLOUDFLARE_API_KEY"`,
-          `wire_api = "responses"`,
+          'env_key = "CLOUDFLARE_API_KEY"',
+          'wire_api = "responses"',
           "",
         ].join("\n"),
       );
       writeFileSync(join(home, "schema.json"), JSON.stringify(FINDINGS_SCHEMA));
       const started = Date.now();
-      // The token goes to this one process only, as Codex's CI guidance asks.
-      const out = await run(
-        "npx",
-        [
-          "-y",
-          `@openai/codex@${CODEX_VERSION}`,
-          "exec",
-          "--json",
-          "--ephemeral",
-          "--skip-git-repo-check",
-          "--sandbox",
-          "read-only",
-          "--output-schema",
-          join(home, "schema.json"),
-          "-o",
-          join(home, "answer.json"),
-          AGENT_REVIEW_PROMPT,
-        ],
-        {
-          cwd: dir,
-          env: { ...process.env, CODEX_HOME: home, CLOUDFLARE_API_KEY: token },
-          timeoutMs,
-        },
-      );
-      const latencyMs = Date.now() - started;
-      let inputTokens = 0;
-      let cachedInputTokens = 0;
-      let outputTokens = 0;
-      for (const line of out.stdout.split("\n")) {
-        if (!line.startsWith("{")) continue;
-        try {
-          const event = JSON.parse(line) as {
-            type?: string;
-            usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number };
-          };
-          if (event.type === "turn.completed" && event.usage) {
-            inputTokens += event.usage.input_tokens ?? 0;
-            cachedInputTokens += event.usage.cached_input_tokens ?? 0;
-            outputTokens += event.usage.output_tokens ?? 0;
-          }
-        } catch {
-          // not an event line
-        }
+      const first = await codexPass(dir, home, AGENT_REVIEW_PROMPT, token, timeoutMs);
+      let final = first;
+      let verifyMs = 0;
+      if (options.verify && first.findings && first.findings.length > 0) {
+        writeFileSync(join(dir, "findings.json"), JSON.stringify({ findings: first.findings }));
+        const verifyStarted = Date.now();
+        final = await codexPass(dir, home, AGENT_VERIFY_PROMPT, token, timeoutMs);
+        verifyMs = Date.now() - verifyStarted;
       }
+      const latencyMs = Date.now() - started;
+      const inputTokens = first.inputTokens + (final === first ? 0 : final.inputTokens);
+      const cachedInputTokens =
+        first.cachedInputTokens + (final === first ? 0 : final.cachedInputTokens);
+      const outputTokens = first.outputTokens + (final === first ? 0 : final.outputTokens);
       const dollars = price
         ? ((inputTokens - cachedInputTokens) * price.input +
             cachedInputTokens * price.cached +
@@ -372,31 +480,23 @@ export function codexReviewer(
         outputTokens,
         latencyMs,
         ...(dollars !== undefined ? { dollars } : {}),
+        ...(first.findings ? { rawFindings: first.findings } : {}),
+        ...(verifyMs > 0 ? { verifyMs } : {}),
       };
-      let answer: { findings?: AgentFinding[] } | undefined;
-      try {
-        answer = JSON.parse(readFileSync(join(home, "answer.json"), "utf8")) as {
-          findings?: AgentFinding[];
-        };
-      } catch {
-        answer = undefined;
-      }
-      if (!answer?.findings) {
-        const why = out.timedOut ? `timed out after ${timeoutMs} ms` : `exit ${out.code}`;
+      if (!final.findings) {
         return {
           ...usage,
           result: {
             success: false,
-            error: new AppError(
-              `codex gave no answer (${why}): ${out.stderr.replace(/\s+/g, " ").slice(-300)}`,
-              "CODEX_FAILED",
-            ),
+            error: new AppError(final.error ?? "codex failed", "CODEX_FAILED"),
           },
         };
       }
+      const kept = tighten(final.findings, options);
       return {
         ...usage,
-        result: { success: true, data: agentVerdict(answer.findings, `codex ${route.model}`) },
+        findings: kept,
+        result: { success: true, data: agentVerdict(kept, `codex ${route.model}`) },
       };
     } finally {
       rmSync(dir, { recursive: true, force: true });

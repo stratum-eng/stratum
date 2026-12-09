@@ -95,7 +95,15 @@ import {
 } from "../../src/evaluation/types";
 import type { AiBinding } from "../../src/types";
 import type { Logger } from "../../src/utils/logger";
-import { type AgentReviewer, codexReviewer, probeCodexRoute, replayReviewer } from "./agents";
+import {
+  type AgentOptions,
+  type AgentReviewer,
+  codexReviewer,
+  installCodex,
+  parseAgentOption,
+  probeCodexRoute,
+  replayReviewer,
+} from "./agents";
 
 /** Every case file, read by Vite at load time (not node:fs: see tests/node-fs.d.ts). */
 const CASE_FILES = import.meta.glob<string>("./cases/*.json", {
@@ -118,6 +126,8 @@ type Args = {
   explain?: boolean;
   contextChars?: number;
   explore?: boolean;
+  /** `+verify`, `+floor=SEV`, `+cap=N` for an agentic reviewer (agents.ts). */
+  agent?: AgentOptions;
   out?: string;
   rescore?: string;
 };
@@ -148,8 +158,10 @@ function parseArgs(argv: string[]): Args {
       if (effort !== undefined) args.reasoningEffort = reasoningEffort(effort);
       for (const suffix of suffixes) {
         const rounds = /^repeat=(\d+)$/.exec(suffix);
+        args.agent ??= {};
         if (suffix === "explore") args.explore = true;
         else if (rounds) args.repeat = Number(rounds[1]);
+        else if (parseAgentOption(suffix, args.agent)) continue;
         else args.contextChars = contextChars(suffix);
       }
     } else if (flag === "--reasoning-effort") args.reasoningEffort = reasoningEffort(value());
@@ -673,10 +685,24 @@ async function runAgentic(args: Args): Promise<void> {
     const accountId = need("CLOUDFLARE_ACCOUNT_ID");
     const token = need("CLOUDFLARE_API_TOKEN");
     const route = await probeCodexRoute(accountId, token, model);
+    installCodex();
     // Ten minutes a case: a full-repository review takes several, and the
     // workflow's 30 minutes hold three waves of eight.
-    reviewer = codexReviewer(route, model, args.reasoningEffort, token, args.timeoutMs ?? 600_000);
-    label = `codex ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}`;
+    const options = args.agent ?? {};
+    reviewer = codexReviewer(
+      route,
+      model,
+      args.reasoningEffort,
+      token,
+      args.timeoutMs ?? 600_000,
+      options,
+    );
+    const tightening = [
+      options.verify ? "verifier pass" : "",
+      options.floor ? `floor ${options.floor}` : "",
+      options.cap !== undefined ? `cap ${options.cap}` : "",
+    ].filter((t) => t !== "");
+    label = `codex ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}${tightening.length ? `, ${tightening.join(", ")}` : ""}`;
   }
   if (!args.judgeModel)
     throw new Error("an agentic reviewer needs --judge-model or --judge location");
@@ -720,6 +746,9 @@ async function runAgentic(args: Args): Promise<void> {
           ` ${score.inputTokens}+${score.outputTokens} tok` +
           `${review.dollars !== undefined ? ` $${review.dollars.toFixed(4)}` : ""} ${score.latencyMs} ms${judgedBy}`,
         ...explainCase(testCase, score),
+        // Every finding in full, before and after any tightening, so a run's
+        // log alone is enough to triage it (the results artifact is not always reachable).
+        `FINDINGS ${testCase.name} ${JSON.stringify({ findings: review.findings ?? [], raw: review.rawFindings ?? null, verifyMs: review.verifyMs ?? null })}`,
       ].join("\n"),
     );
     return score;

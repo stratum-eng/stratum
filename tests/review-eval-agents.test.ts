@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import { locateInText } from "../src/evaluation/review-eval";
+import {
+  type AgentFinding,
+  type AgentOptions,
+  agentVerdict,
+  parseAgentOption,
+  tighten,
+} from "./review-eval/agents";
+
+const f = (severity: string, summary: string): AgentFinding => ({
+  file: "src/a.ts",
+  line: 10,
+  endLine: 12,
+  severity,
+  summary,
+});
+
+describe("agentic reviewers in the review eval suite", () => {
+  it("fails a change only on a major or blocker finding, as the case rule does", () => {
+    expect(agentVerdict([f("minor", "a"), f("nit", "b")], "x").passed).toBe(true);
+    expect(agentVerdict([f("minor", "a"), f("major", "b")], "x").passed).toBe(false);
+    expect(agentVerdict([], "x").passed).toBe(true);
+  });
+
+  it("writes each finding's location where the scorer reads it", () => {
+    const [issue = ""] = agentVerdict([f("minor", "stale docs")], "x").issues ?? [];
+    expect(locateInText(issue, ["src/a.ts"])).toEqual({ file: "src/a.ts", line: 10, endLine: 12 });
+  });
+
+  it("parses the agent suffixes and leaves others to the caller", () => {
+    const options: AgentOptions = {};
+    expect(parseAgentOption("verify", options)).toBe(true);
+    expect(parseAgentOption("floor=minor", options)).toBe(true);
+    expect(parseAgentOption("cap=4", options)).toBe(true);
+    expect(parseAgentOption("context", options)).toBe(false);
+    expect(options).toEqual({ verify: true, floor: "minor", cap: 4 });
+  });
+
+  it("drops findings below the floor, then keeps the most serious up to the cap", () => {
+    const findings = [
+      f("nit", "1"),
+      f("minor", "2"),
+      f("blocker", "3"),
+      f("minor", "4"),
+      f("major", "5"),
+    ];
+    expect(tighten(findings, { floor: "minor" }).map((x) => x.summary)).toEqual([
+      "2",
+      "3",
+      "4",
+      "5",
+    ]);
+    expect(tighten(findings, { cap: 2 }).map((x) => x.summary)).toEqual(["3", "5"]);
+    expect(tighten(findings, { floor: "major", cap: 1 }).map((x) => x.summary)).toEqual(["3"]);
+    expect(tighten(findings, {})).toHaveLength(5);
+  });
+});
