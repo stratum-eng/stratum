@@ -306,7 +306,7 @@ jobs:
       # For the "deployed in run N" comments (SI-81): which commit production
       # ran before, and which pull requests the new commits came from.
       deployments: read
-      pull-requests: read
+      pull-requests: write
     outputs:
       deployment_url: ${{ steps.deploy.outputs.url }}
     steps:
