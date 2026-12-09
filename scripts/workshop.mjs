@@ -63,6 +63,8 @@ export const OUT_OF_BOUNDS_FILES = [
 ];
 
 export const SCOREBOARD_PREFIX = "Workshop scoreboard";
+/** Dispatched reviews that may fail on one commit before the merge pass stops retrying. */
+export const MAX_REVIEW_ATTEMPTS = 2;
 /** Marks the plan step's line for a task it starts; `startedToday` counts these. */
 export const STARTED_MARKER = "workshop-started:";
 export const MERGED_MARKER = "workshop-merged:";
@@ -91,6 +93,16 @@ export function centralTime(date) {
 export function inWorkingHours(date) {
   const { hour } = centralTime(date);
   return hour >= WORK_START_HOUR && hour <= WORK_END_HOUR;
+}
+
+/**
+ * A configured count (slots, the daily cap): a whole number 0 or more. Anything
+ * else counts as 0, so a typo in a repository variable starts nothing rather
+ * than lifting the cap.
+ */
+export function toCount(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 0 ? number : 0;
 }
 
 /** A path the workshop must never change. */
@@ -195,7 +207,8 @@ export function capAssignments(assignments, { slots, remainingNew }) {
   const kept = [];
   const dropped = [];
   const seen = new Set();
-  let newLeft = Math.max(0, remainingNew);
+  const slotCount = toCount(slots);
+  let newLeft = toCount(remainingNew);
   for (const raw of Array.isArray(assignments) ? assignments : []) {
     const issue = Number(raw?.issue);
     const role = String(raw?.role ?? "");
@@ -226,7 +239,7 @@ export function capAssignments(assignments, { slots, remainingNew }) {
       dropped.push({ label, reason: "issue already assigned this run" });
       continue;
     }
-    if (kept.length >= slots) {
+    if (kept.length >= slotCount) {
       dropped.push({ label, reason: "no free slot" });
       continue;
     }
@@ -300,7 +313,15 @@ export function mergeDecision({
   const reasons = [];
   if (pr.state !== "open") return { action: "skip", reasons: ["closed"] };
 
-  const outside = files.map((file) => file.filename).filter(isOutOfBounds);
+  // A rename lists the old path as previous_filename: moving a protected file
+  // out of bounds changes it as much as editing it does.
+  const outside = [
+    ...new Set(
+      files.flatMap((file) => [file.filename, file.previous_filename]).filter(
+        (path) => typeof path === "string" && isOutOfBounds(path),
+      ),
+    ),
+  ];
   if (outside.length > 0) {
     return {
       action: "skip",
@@ -386,8 +407,22 @@ export function mergeDecision({
   if (reviewRuns.some((run) => run.status !== "completed")) {
     return { action: "wait", reasons: ["the Claude Code review is still running"] };
   }
-  if (reviewRuns.length === 0) {
-    return { action: "review", reasons: ["the Claude Code review has not run on this commit"] };
+  if (!reviewRuns.some((run) => run.conclusion === "success")) {
+    const failed = reviewRuns.length;
+    if (failed >= MAX_REVIEW_ATTEMPTS) {
+      return {
+        action: "blocked",
+        reasons: [`the Claude Code review failed ${failed} times on this commit; a person looks at it`],
+      };
+    }
+    return {
+      action: "review",
+      reasons: [
+        failed === 0
+          ? "the Claude Code review has not run on this commit"
+          : "the Claude Code review failed on this commit; starting it again",
+      ],
+    };
   }
   if (prAgentRunning) return { action: "wait", reasons: ["PR-Agent is still running"] };
 
@@ -473,15 +508,33 @@ export async function postDispatchedReview({ github, context, core }) {
       comments: payload.comments,
     });
   } catch (error) {
-    // A line outside the diff makes GitHub refuse the whole review. Post the
-    // findings as one comment instead, so none is lost.
-    core.warning(`Inline review refused (${error.message}); posting the findings as one comment.`);
-    const listed = payload.comments.map((c) => `- \`${c.path}:${c.line}\` ${c.body}`).join("\n");
+    // A line outside the diff makes GitHub refuse the whole review. Post each
+    // finding as its own review instead, so every one GitHub can place is still
+    // an inline thread (which holds the merge until it is resolved), and list the
+    // rest in one comment so none is lost.
+    core.warning(`Inline review refused (${error.message}); posting the findings one by one.`);
+    const unplaced = [];
+    for (const comment of payload.comments) {
+      try {
+        await github.rest.pulls.createReview({
+          owner,
+          repo,
+          pull_number,
+          commit_id: sha,
+          event: "COMMENT",
+          comments: [comment],
+        });
+      } catch {
+        unplaced.push(`- \`${comment.path}:${comment.line}\` ${comment.body}`);
+      }
+    }
     await github.rest.issues.createComment({
       owner,
       repo,
       issue_number: pull_number,
-      body: `${payload.body}\n\n${listed}`,
+      body: unplaced.length
+        ? `${payload.body}\n\nGitHub couldn't place these on a line of the diff:\n${unplaced.join("\n")}`
+        : payload.body,
     });
   }
 }
@@ -603,8 +656,8 @@ export async function gate({ github, context, core }) {
 
   const board = await scoreboardIssue(stratum, date);
   const started = startedToday(await stratum.comments(board.number));
-  const slots = Math.max(0, Number(process.env.WORKSHOP_SLOTS || 2));
-  const dailyCap = Math.max(0, Number(process.env.WORKSHOP_DAILY_TASKS || 2));
+  const slots = toCount(process.env.WORKSHOP_SLOTS ?? 2);
+  const dailyCap = toCount(process.env.WORKSHOP_DAILY_TASKS ?? 2);
   const remaining = Math.max(0, dailyCap - started);
   const dryRun = process.env.WORKSHOP_DRY_RUN === "true";
 
@@ -615,6 +668,7 @@ export async function gate({ github, context, core }) {
     remaining_new: dryRun ? 0 : remaining,
     scoreboard: board.number,
     today: date,
+    dry_run: dryRun,
     reason: "",
   });
   core.summary.addRaw(
@@ -668,6 +722,91 @@ async function unresolvedThreadCount(github, owner, repo, number) {
   return count;
 }
 
+/** Mark a merged workshop task merged and close it. Safe to repeat. */
+async function finishIssue(stratum, issueNumber, prNumber, mergeSha) {
+  const fresh = await stratum.get(issueNumber);
+  if (fresh.status !== "open") return false;
+  await stratum.update(issueNumber, {
+    body: withWorkshopStatus(fresh.body ?? "", `merged in PR #${prNumber}`),
+  });
+  await stratum.comment(
+    issueNumber,
+    `Merged by the workshop in GitHub PR #${prNumber} (commit ${mergeSha.slice(0, 7)}). CI - Main Branch deploys it, and posts "Deployed to production" on the pull request when production has it.`,
+  );
+  await stratum.update(issueNumber, { status: "closed" });
+  return true;
+}
+
+async function dispatchCi(github, owner, repo) {
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: "ci.yml", ref: "main" });
+      return;
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+
+/**
+ * Recently merged workshop pull requests whose issue an earlier pass couldn't
+ * close (Stratum was down for a moment): close it now.
+ */
+async function reconcileMerged({ github, owner, repo, stratum, core }) {
+  const lines = [];
+  try {
+    const { data: closed } = await github.rest.pulls.list({
+      owner,
+      repo,
+      state: "closed",
+      base: "main",
+      sort: "updated",
+      direction: "desc",
+      per_page: 30,
+    });
+    for (const pr of closed) {
+      if (!pr.merged_at || !pr.head?.ref?.startsWith("stratum/chg_")) continue;
+      const issueNumber = workshopIssueNumber(pr.body);
+      if (issueNumber === null) continue;
+      const issue = await stratum.get(issueNumber).catch(() => null);
+      const status = parseWorkshopSection(issue?.body)?.status.toLowerCase() ?? "";
+      if (!issue || issue.status !== "open" || !status.startsWith("claimed")) continue;
+      if (await finishIssue(stratum, issueNumber, pr.number, String(pr.merge_commit_sha ?? ""))) {
+        lines.push(`Closed SI-${issueNumber}, merged earlier in PR #${pr.number}.`);
+      }
+    }
+  } catch (error) {
+    core.warning(`Could not reconcile merged pull requests: ${error.message}`);
+  }
+  return lines;
+}
+
+/**
+ * Start CI - Main Branch on main's head if nothing has: a merge this script
+ * made whose dispatch failed would otherwise never deploy.
+ */
+async function ensureMainBuilt({ github, owner, repo, core }) {
+  try {
+    const { data: branch } = await github.rest.repos.getBranch({ owner, repo, branch: "main" });
+    const { data } = await github.rest.actions.listWorkflowRuns({
+      owner,
+      repo,
+      workflow_id: "ci.yml",
+      head_sha: branch.commit.sha,
+      per_page: 5,
+    });
+    if (data.workflow_runs.length > 0) return [];
+    await dispatchCi(github, owner, repo);
+    return [`Started CI - Main Branch for main's head ${branch.commit.sha.slice(0, 7)}, which had no run.`];
+  } catch (error) {
+    core.warning(`Could not check main's CI: ${error.message}`);
+    return [];
+  }
+}
+
 /**
  * @param {{ github: any, context: any, core: any }} args The github-script globals.
  */
@@ -678,6 +817,11 @@ export async function mergePass({ github, context, core }) {
   const scoreboard = Number(process.env.WORKSHOP_SCOREBOARD);
   const lines = [];
   let merged = 0;
+
+  // Catch up on what an earlier pass couldn't finish: a merged workshop pull
+  // request whose issue is still open, and a main whose head CI never started.
+  lines.push(...(await reconcileMerged({ github, owner, repo, stratum, core })));
+  lines.push(...(await ensureMainBuilt({ github, owner, repo, core })));
 
   const pulls = await paginate(github, github.rest.pulls.list, {
     owner,
@@ -778,17 +922,10 @@ export async function mergePass({ github, context, core }) {
         const mergedLine = `${MERGED_MARKER} SI-${issueNumber} in PR #${pr.number} (${pr.title}), commit ${String(result.sha).slice(0, 7)}`;
         lines.push(`${label}: merged as ${String(result.sha).slice(0, 7)}.`);
         try {
-          const fresh = await stratum.get(issueNumber);
-          await stratum.update(issueNumber, {
-            body: withWorkshopStatus(fresh.body ?? "", `merged in PR #${pr.number}`),
-          });
-          await stratum.comment(
-            issueNumber,
-            `Merged by the workshop in GitHub PR #${pr.number} (commit ${String(result.sha).slice(0, 7)}). CI - Main Branch deploys it, and posts "Deployed to production" on the pull request when production has it.`,
-          );
-          await stratum.update(issueNumber, { status: "closed" });
+          await finishIssue(stratum, issueNumber, pr.number, String(result.sha));
           if (scoreboard) await stratum.comment(scoreboard, mergedLine);
         } catch (error) {
+          // The next pass's reconcile step finishes it.
           core.warning(`Merged ${label}, but could not update SI-${issueNumber}: ${error.message}`);
         }
       } else {
@@ -803,13 +940,14 @@ export async function mergePass({ github, context, core }) {
   if (merged > 0) {
     // A merge made with GITHUB_TOKEN triggers no push workflows, so start the
     // deploy the way Release Autopilot does. ci.yml's own guards deploy only main.
-    await github.rest.actions.createWorkflowDispatch({
-      owner,
-      repo,
-      workflow_id: "ci.yml",
-      ref: "main",
-    });
-    lines.push(`Started CI - Main Branch for ${merged} merge(s).`);
+    // If this fails, the next pass's ensureMainBuilt starts it.
+    try {
+      await dispatchCi(github, owner, repo);
+      lines.push(`Started CI - Main Branch for ${merged} merge(s).`);
+    } catch (error) {
+      core.warning(`Could not start CI - Main Branch: ${error.message}; the next run retries.`);
+      lines.push("Could not start CI - Main Branch; the next run retries.");
+    }
   }
 
   core.setOutput("merged", String(merged));
@@ -831,8 +969,8 @@ export async function checkPlan({ core }) {
   } catch {
     plan = {};
   }
-  const slots = Math.max(0, Number(process.env.WORKSHOP_SLOTS || 0));
-  const remainingNew = Math.max(0, Number(process.env.WORKSHOP_REMAINING_NEW || 0));
+  const slots = toCount(process.env.WORKSHOP_SLOTS);
+  const remainingNew = toCount(process.env.WORKSHOP_REMAINING_NEW);
   const scoreboard = Number(process.env.WORKSHOP_SCOREBOARD);
   const runUrl = process.env.RUN_URL ?? "";
 

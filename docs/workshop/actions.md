@@ -18,7 +18,8 @@ Two secrets, both repository secrets on `stratum-eng/stratum`:
 Without `STRATUM_API_TOKEN` the gate stops every run with "the
 STRATUM_API_TOKEN secret is not set".
 
-Optional repository variables:
+Optional repository variables. A count that isn't a whole number 0 or more
+reads as 0, so a typo stops work rather than lifting a cap:
 
 | Variable | Default | What |
 | --- | --- | --- |
@@ -59,10 +60,15 @@ run at a time: a run that is waiting is replaced by the next, never stacked.
      PR-Agent isn't running, no review requests changes, no review thread is
      unresolved and GitHub reports it mergeable. Its issue's status becomes
      `merged in PR #N` and the issue is closed;
+   - a Claude Code review that failed on the head commit is started again, and
+     after two failures the pull request is left for a person;
    - anything else waits, or is left for a builder to fix (the foreman resumes
      it).
 
-   After a merge it starts `CI - Main Branch` (`ci.yml`), which deploys.
+   After a merge it starts `CI - Main Branch` (`ci.yml`), which deploys. Each
+   pass also catches up on what an earlier one couldn't finish: it starts
+   `ci.yml` if `main`'s head has no run, and closes the issue of a recently
+   merged workshop pull request that is still open.
 3. **Foreman**: Claude Code with `foreman.md`. Triage, contracts, and a plan.
 4. **Plan** (no model): keeps the assignments that fit the slots and the day's
    cap, checks each against its issue, and logs each new task on the
@@ -111,7 +117,7 @@ report adds them up.
 
 - Out-of-bounds paths (`README.md`, "Out of bounds") are refused twice: Stratum
   won't let a scoped token promote a `.github/` change, and the merge pass skips
-  any pull request touching the list.
+  any pull request touching the list, including by renaming a file out of it.
 - Agents never merge: their token has no write access to the repository's
   contents, and their tools deny `gh pr merge`, `gh pr create` and
   `git push origin`. Their prompts forbid marking ready, and their tools deny

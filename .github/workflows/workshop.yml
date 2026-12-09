@@ -65,6 +65,7 @@ jobs:
       remaining_new: ${{ steps.gate.outputs.remaining_new }}
       scoreboard: ${{ steps.gate.outputs.scoreboard }}
       today: ${{ steps.gate.outputs.today }}
+      dry_run: ${{ steps.gate.outputs.dry_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -209,8 +210,10 @@ jobs:
   work:
     name: ${{ matrix.role }} on SI-${{ matrix.issue }}
     needs: [gate, foreman]
+    # A dry run plans with no slots, so its plan is empty; the dry-run test here
+    # is the second lock on the same door.
     if: >
-      always() && needs.foreman.result == 'success' &&
+      always() && needs.foreman.result == 'success' && needs.gate.outputs.dry_run != 'true' &&
       needs.foreman.outputs.count != '' && needs.foreman.outputs.count != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 75

@@ -10,6 +10,7 @@ import { parse } from "yaml";
 import claudeReviewWorkflow from "../.github/workflows/claude-review.yml?raw";
 import workshopWorkflow from "../.github/workflows/workshop.yml?raw";
 import {
+  MAX_REVIEW_ATTEMPTS,
   MERGED_MARKER,
   STARTED_MARKER,
   USAGE_MARKER,
@@ -26,6 +27,7 @@ import {
   reviewRunName,
   startedToday,
   stratumClient,
+  toCount,
   usageFromExecution,
   usageLine,
   withWorkshopStatus,
@@ -226,6 +228,26 @@ describe("the daily cap and the plan", () => {
     ]);
   });
 
+  it("reads a malformed count as zero, so a typo can't lift a cap", () => {
+    expect(toCount("2")).toBe(2);
+    expect(toCount(0)).toBe(0);
+    for (const bad of ["two", "", undefined, "-1", "1.5", "Infinity", null]) {
+      expect(toCount(bad), String(bad)).toBe(0);
+    }
+    expect(
+      capAssignments([{ issue: 1, role: "builder", kind: "new" }], {
+        slots: Number.NaN,
+        remainingNew: 2,
+      }).kept,
+    ).toEqual([]);
+    expect(
+      capAssignments([{ issue: 1, role: "builder", kind: "new" }], {
+        slots: 2,
+        remainingNew: Number.NaN,
+      }).kept,
+    ).toEqual([]);
+  });
+
   it("starts nothing with no slots, whatever the plan says", () => {
     expect(
       capAssignments([{ issue: 1, role: "builder", kind: "new" }], { slots: 0, remainingNew: 2 })
@@ -354,6 +376,32 @@ describe("merge decision", () => {
       mergeDecision(baseInput({ pr: { state: "open", draft: false, mergeable_state: "dirty" } }))
         .action,
     ).toBe("blocked");
+  });
+
+  it("counts a rename's old path: moving a protected file out is changing it", () => {
+    const renamed = mergeDecision(
+      baseInput({
+        files: [
+          { filename: "src/middleware/auth-old.ts", previous_filename: "src/middleware/auth.ts" },
+        ],
+      }),
+    );
+    expect(renamed.action).toBe("skip");
+    expect(renamed.reasons[0]).toContain("src/middleware/auth.ts");
+  });
+
+  it("starts the review again when it failed, and stops retrying after a few", () => {
+    const failed = { status: "completed", conclusion: "failure" };
+    expect(mergeDecision(baseInput({ claudeReviewRuns: [failed] })).action).toBe("review");
+    expect(
+      mergeDecision(baseInput({ claudeReviewRuns: Array(MAX_REVIEW_ATTEMPTS).fill(failed) }))
+        .action,
+    ).toBe("blocked");
+    expect(
+      mergeDecision(
+        baseInput({ claudeReviewRuns: [failed, { status: "completed", conclusion: "success" }] }),
+      ).action,
+    ).toBe("merge");
   });
 
   it("waits for the Claude Code review on this commit, and starts it if it never ran", () => {
@@ -491,59 +539,66 @@ describe("the Stratum client", () => {
 });
 
 describe("the merge pass", () => {
-  it("merges a finished workshop pull request, closes its issue and starts the deploy", async () => {
+  const openPr = {
+    number: 608,
+    title: "Match the PR number in webhooks (SI-67)",
+    body: "Fixes SI-67\n\nWorkshop: SI-67",
+    state: "open",
+    draft: false,
+    mergeable_state: "clean",
+    node_id: "PR_1",
+    head: { ref: "stratum/chg_abc", sha: SHA, repo: { full_name: "stratum-eng/stratum" } },
+  };
+  const MAIN = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+  /** GitHub and Stratum fakes for one pass. */
+  function fakes({
+    open = [] as unknown[],
+    closed = [] as unknown[],
+    mainHasCiRun = true,
+    issues = { 67: claimedIssue } as Record<number, unknown>,
+  }) {
     const calls: string[] = [];
-    const patches: unknown[] = [];
-    const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
-      const method = init.method ?? "GET";
-      calls.push(
-        `${method} ${url.replace("https://app.usestratum.dev/api/projects/@stratum/stratum", "")}`,
-      );
-      if (method === "GET" && url.endsWith("/issues/67"))
-        return Response.json({ issue: claimedIssue });
-      if (method === "PATCH") patches.push(JSON.parse(String(init.body)));
-      return Response.json({ ok: true });
-    });
-    vi.stubGlobal("fetch", fetchImpl);
+    const patches: { issue: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        const method = init.method ?? "GET";
+        const path = url.replace("https://app.usestratum.dev/api/projects/@stratum/stratum", "");
+        calls.push(`${method} ${path}`);
+        const number = Number(path.match(/^\/issues\/(\d+)$/)?.[1]);
+        if (method === "GET" && number) {
+          const issue = issues[number];
+          return issue ? Response.json({ issue }) : new Response("missing", { status: 404 });
+        }
+        if (method === "PATCH") patches.push({ issue: path, body: JSON.parse(String(init.body)) });
+        return Response.json({ ok: true });
+      }),
+    );
     vi.stubEnv("STRATUM_API_TOKEN", "t0k");
     vi.stubEnv("WORKSHOP_SCOREBOARD", "700");
 
-    const pr = {
-      number: 608,
-      title: "Match the PR number in webhooks (SI-67)",
-      body: "Fixes SI-67\n\nWorkshop: SI-67",
-      state: "open",
-      draft: false,
-      mergeable_state: "clean",
-      node_id: "PR_1",
-      head: { ref: "stratum/chg_abc", sha: SHA, repo: { full_name: "stratum-eng/stratum" } },
-    };
     const dispatches: unknown[] = [];
     const merges: unknown[] = [];
-    const list = (data: unknown) => vi.fn(async () => ({ data }));
+    const data = (value: unknown) => vi.fn(async () => ({ data: value }));
     const github = {
       rest: {
         pulls: {
-          list: list([
-            pr,
-            {
-              ...pr,
-              number: 1,
-              body: "Not a workshop PR",
-              head: { ...pr.head, ref: "stratum/chg_x" },
-            },
-          ]),
-          get: list(pr),
-          listFiles: list([{ filename: "src/github/webhooks.ts" }]),
-          listReviews: list([]),
+          list: vi.fn(async ({ state }: { state: string }) => ({
+            data: state === "open" ? open : closed,
+          })),
+          get: data(openPr),
+          listFiles: data([{ filename: "src/github/webhooks.ts" }]),
+          listReviews: data([]),
           merge: vi.fn(async (args: unknown) => {
             merges.push(args);
             return { data: { sha: "fedcba9876543210" } };
           }),
         },
-        checks: { listForRef: list({ check_runs: greenChecks }) },
+        checks: { listForRef: data({ check_runs: greenChecks }) },
         repos: {
-          getCombinedStatusForRef: list({
+          getBranch: data({ commit: { sha: MAIN } }),
+          getCombinedStatusForRef: data({
             statuses: [{ context: "stratum/evaluation", state: "success" }],
           }),
         },
@@ -560,7 +615,9 @@ describe("the merge pass", () => {
                         display_title: reviewRunName(608, SHA),
                       },
                     ]
-                  : [],
+                  : workflow_id === "ci.yml" && mainHasCiRun
+                    ? [{ id: 1 }]
+                    : [],
             },
           })),
           createWorkflowDispatch: vi.fn(async (args: unknown) => {
@@ -578,22 +635,30 @@ describe("the merge pass", () => {
       })),
     };
     const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
-    const core = { setOutput: vi.fn(), warning: vi.fn(), info: vi.fn(), summary };
     summary.addRaw.mockReturnValue(summary);
+    const core = { setOutput: vi.fn(), warning: vi.fn(), info: vi.fn(), summary };
+    const run = async () => {
+      try {
+        await mergePass({
+          github,
+          context: { repo: { owner: "stratum-eng", repo: "stratum" } },
+          core,
+        });
+      } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+      }
+    };
+    return { run, calls, patches, dispatches, merges, core };
+  }
 
-    try {
-      await mergePass({
-        github,
-        context: { repo: { owner: "stratum-eng", repo: "stratum" } },
-        core,
-      });
-    } finally {
-      vi.unstubAllGlobals();
-      vi.unstubAllEnvs();
-    }
+  it("merges a finished workshop pull request, closes its issue and starts the deploy", async () => {
+    const notWorkshop = { ...openPr, number: 1, body: "Not a workshop PR" };
+    const f = fakes({ open: [openPr, notWorkshop] });
+    await f.run();
 
-    expect(core.warning).not.toHaveBeenCalled();
-    expect(merges).toEqual([
+    expect(f.core.warning).not.toHaveBeenCalled();
+    expect(f.merges).toEqual([
       {
         owner: "stratum-eng",
         repo: "stratum",
@@ -603,15 +668,39 @@ describe("the merge pass", () => {
         commit_title: "Match the PR number in webhooks (SI-67) (#608)",
       },
     ]);
-    expect(dispatches).toEqual([
+    expect(f.dispatches).toEqual([
       { owner: "stratum-eng", repo: "stratum", workflow_id: "ci.yml", ref: "main" },
     ]);
-    expect(patches).toEqual([
+    expect(f.patches.map((p) => p.body)).toEqual([
       { body: withWorkshopStatus(claimedIssue.body, "merged in PR #608") },
       { status: "closed" },
     ]);
-    expect(calls).toContain("POST /issues/700/comments");
-    expect(core.setOutput).toHaveBeenCalledWith("merged", "1");
+    expect(f.calls).toContain("POST /issues/700/comments");
+    expect(f.core.setOutput).toHaveBeenCalledWith("merged", "1");
+  });
+
+  it("starts CI on main's head when nothing has, so a failed dispatch catches up", async () => {
+    const f = fakes({ mainHasCiRun: false });
+    await f.run();
+    expect(f.dispatches).toEqual([
+      { owner: "stratum-eng", repo: "stratum", workflow_id: "ci.yml", ref: "main" },
+    ]);
+    expect(f.merges).toEqual([]);
+  });
+
+  it("closes the issue of a workshop pull request an earlier pass merged but couldn't finish", async () => {
+    const merged = {
+      ...openPr,
+      state: "closed",
+      merged_at: "2026-12-09T15:00:00Z",
+      merge_commit_sha: "fedcba9876543210",
+    };
+    const f = fakes({ closed: [merged, { ...merged, number: 2, merged_at: null }] });
+    await f.run();
+    expect(f.patches.map((p) => p.body)).toEqual([
+      { body: withWorkshopStatus(claimedIssue.body, "merged in PR #608") },
+      { status: "closed" },
+    ]);
   });
 });
 
