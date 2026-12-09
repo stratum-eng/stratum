@@ -300,6 +300,16 @@ finding against the code and keeps the confirmed ones), `+floor=SEV` (drop findi
 `codex:gpt-6.2-sol#medium+verify+cases=bar`. A verifier that gives no answer leaves the first pass's
 findings standing, and the case's reason says so. One round each; same judge (gpt-oss-120b).
 
+`--model ocr:MODEL[#EFFORT]` runs Alibaba's OpenCodeReview CLI (pinned in `OCR_VERSION`) on the same
+snapshot, made into a git repository whose last commit is exactly the case's diff, with the pull
+request's description as its background and the same Cloudflare route as Codex. EFFORT is
+OpenCodeReview's own (`low`, `medium`, `high` review rounds), and its `critical`, `high`, `medium` and
+`low` map to the suite's `blocker`, `major`, `minor` and `nit`. Each case is held to 400,000 tokens,
+and `+spend=DOLLARS` starts a case only while the dollars spent plus a worst case for every case in
+flight stay under the cap, so a run stops at it (as in `ocr:gpt-5.6-luna+spend=1+cases=bar`). Cached
+input is priced as fresh input, so its dollars are an upper bound. OpenCodeReview skips Markdown and
+test files by default, so docs, changelog and test findings are out of its reach.
+
 | Setting | Placed of 65 | Recall (anywhere) | Verdicts right | Bar set | Findings / case | $ / review | p50 latency |
 |---|---|---|---|---|---|---|---|
 | Claude Code, thorough brief (replay) | 27 | 41.5% (44.6%) | 50.0% | 12 | 3.5 | not metered | 55 s |

@@ -34,8 +34,9 @@ describe("agentic reviewers in the review eval suite", () => {
     expect(parseAgentOption("floor=minor", options)).toBe(true);
     expect(parseAgentOption("cap=4", options)).toBe(true);
     expect(parseAgentOption("strict", options)).toBe(true);
+    expect(parseAgentOption("spend=0.5", options)).toBe(true);
     expect(parseAgentOption("context", options)).toBe(false);
-    expect(options).toEqual({ verify: true, floor: "minor", cap: 4, strict: true });
+    expect(options).toEqual({ verify: true, floor: "minor", cap: 4, strict: true, spend: 0.5 });
   });
 
   it("drops findings below the floor, then keeps the most serious up to the cap", () => {

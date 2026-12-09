@@ -98,8 +98,11 @@ import type { Logger } from "../../src/utils/logger";
 import {
   type AgentOptions,
   type AgentReviewer,
+  OCR_VERSION,
   codexReviewer,
   installCodex,
+  installOcr,
+  ocrReviewer,
   parseAgentOption,
   probeCodexRoute,
   replayReviewer,
@@ -531,12 +534,22 @@ async function main(): Promise<void> {
     rescore(args.rescore, args.out);
     return;
   }
-  const agentic = args.model?.startsWith("replay:") || args.model?.startsWith("codex:");
+  const agentic =
+    args.model?.startsWith("replay:") ||
+    args.model?.startsWith("codex:") ||
+    args.model?.startsWith("ocr:");
   // Options that only an agentic reviewer reads fail loudly elsewhere, so a run
   // never looks tightened when it was not.
   const agentOptions = Object.keys(args.agent ?? {});
-  if (agentOptions.length > 0 && !args.model?.startsWith("codex:")) {
-    throw new Error(`+${agentOptions.join(", +")} applies only to a codex: model`);
+  const ocr = args.model?.startsWith("ocr:") === true;
+  if (agentOptions.length > 0 && !args.model?.startsWith("codex:") && !ocr) {
+    throw new Error(`+${agentOptions.join(", +")} applies only to a codex: or ocr: model`);
+  }
+  if (ocr && (args.agent?.strict || args.agent?.verify)) {
+    throw new Error("+strict and +verify apply only to a codex: model");
+  }
+  if (args.agent?.spend !== undefined && !ocr) {
+    throw new Error("+spend applies only to an ocr: model");
   }
   if (args.barOnly && !agentic) {
     throw new Error("+cases=bar applies only to a replay: or codex: model; use --case here");
@@ -709,6 +722,30 @@ async function runAgentic(args: Args): Promise<void> {
     reviewer = replay.reviewer;
     label = replay.label;
     concurrency = args.concurrency ?? 4;
+  } else if (spec.startsWith("ocr:")) {
+    const model = spec.slice("ocr:".length);
+    const accountId = need("CLOUDFLARE_ACCOUNT_ID");
+    const token = need("CLOUDFLARE_API_TOKEN");
+    const route = await probeCodexRoute(accountId, token, model);
+    const bin = installOcr();
+    const options = args.agent ?? {};
+    // Eight minutes a case and four at a time: three waves fit the workflow's 30 minutes.
+    reviewer = ocrReviewer(
+      bin,
+      route,
+      model,
+      args.reasoningEffort,
+      token,
+      args.timeoutMs ?? 480_000,
+      options,
+    );
+    concurrency = args.concurrency ?? 4;
+    const settings = [
+      options.spend !== undefined ? `spend cap $${options.spend}` : "",
+      options.floor ? `floor ${options.floor}` : "",
+      options.cap !== undefined ? `cap ${options.cap}` : "",
+    ].filter((t) => t !== "");
+    label = `opencodereview ${OCR_VERSION} ${model}${args.reasoningEffort ? ` (effort ${args.reasoningEffort})` : ""}${settings.length ? `, ${settings.join(", ")}` : ""}`;
   } else {
     const model = spec.slice("codex:".length);
     const accountId = need("CLOUDFLARE_ACCOUNT_ID");
