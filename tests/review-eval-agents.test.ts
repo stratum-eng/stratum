@@ -65,6 +65,9 @@ describe("the Codex process environment", () => {
     const env = codexEnv("/tmp/home", "cf-token");
     expect(env.CLOUDFLARE_API_KEY).toBe("cf-token");
     expect(env.CODEX_HOME).toBe("/tmp/home");
+    // Its own home and npm cache, not the runner's.
+    expect(env.HOME).toBe("/tmp/home");
+    expect(env.npm_config_cache).toContain("stratum-review-eval-npm-cache");
     expect(env.SOME_OTHER_TOKEN).toBeUndefined();
     expect(Object.keys(env).sort()).toEqual(
       [
@@ -85,13 +88,28 @@ describe("the Codex process environment", () => {
 describe("the Codex process deadline", () => {
   it("ends at the deadline even when a grandchild holds the output open", async () => {
     const { runProcess } = await import("./review-eval/agents");
+    const { execFileSync } = await import("node:child_process");
     const started = Date.now();
-    const out = await runProcess("sh", ["-c", "sleep 30 & sleep 30"], {
+    // The grandchild prints its PID first, so the test can check that it died.
+    const out = await runProcess("sh", ["-c", "sleep 30 & echo $!; sleep 30"], {
       cwd: ".",
       env: { PATH: process.env.PATH },
       timeoutMs: 300,
     });
     expect(out.timedOut).toBe(true);
     expect(Date.now() - started).toBeLessThan(5_000);
+    const pid = out.stdout.trim();
+    expect(pid).toMatch(/^\d+$/);
+    const alive = () => {
+      try {
+        execFileSync("kill", ["-0", pid], { stdio: "ignore" });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const deadline = Date.now() + 2_000;
+    while (alive() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    expect(alive()).toBe(false);
   });
 });

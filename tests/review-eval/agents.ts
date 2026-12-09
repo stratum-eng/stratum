@@ -126,6 +126,9 @@ export function replayReviewer(path: string): { reviewer: AgentReviewer; label: 
 /** Pinned so a run is repeatable; the latest on npm on Dec 9, 2026. */
 export const CODEX_VERSION = "0.175.0";
 
+/** npx's cache for the Codex CLI, shared by installCodex and every case, apart from the runner's own. */
+const CODEX_NPM_CACHE = join(tmpdir(), "stratum-review-eval-npm-cache");
+
 /**
  * List prices, USD per million tokens (OpenAI's API pricing page, standard
  * tier, Dec 9, 2026). Cached input is billed at its own rate.
@@ -274,6 +277,8 @@ export function runProcess(
       stderr = (stderr + d.toString()).slice(-4000);
     });
     child.on("close", (code) => settle(code, false));
+    // A spawn that fails (ENOENT, EMFILE) emits "error" and may never emit "close".
+    child.on("error", () => settle(null, false));
   });
 }
 
@@ -417,9 +422,13 @@ const COMMAND_PATH =
  * model-driven process that reads untrusted repository text).
  */
 export function codexEnv(home: string, token: string): Record<string, string | undefined> {
-  const keep = ["PATH", "HOME", "TMPDIR", "LANG", "TERM", "npm_config_cache"];
+  const keep = ["PATH", "TMPDIR", "LANG", "TERM"];
   return {
     ...Object.fromEntries(keep.map((name) => [name, process.env[name]])),
+    // Its own HOME and npm cache, so it can't read the runner's ~/.npmrc or
+    // anything else under the real home directory.
+    HOME: home,
+    npm_config_cache: CODEX_NPM_CACHE,
     CODEX_HOME: home,
     // The only credential it gets: the Cloudflare token its model calls go out on.
     CLOUDFLARE_API_KEY: token,

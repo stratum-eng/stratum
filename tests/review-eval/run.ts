@@ -541,6 +541,14 @@ async function main(): Promise<void> {
   if (args.barOnly && !agentic) {
     throw new Error("+cases=bar applies only to a replay: or codex: model; use --case here");
   }
+  if (agentic && (args.contextChars !== undefined || args.explore)) {
+    throw new Error(
+      "+context and +explore apply only to a model call, not a replay: or codex: model",
+    );
+  }
+  if (args.model?.startsWith("replay:") && args.reasoningEffort !== undefined) {
+    throw new Error("#EFFORT does not apply to a replay: model");
+  }
   if (agentic) {
     await runAgentic(args);
     return;
@@ -683,6 +691,14 @@ const BAR_PRS = new Set([495, 496, 497, 498, 499, 500, 501, 502]);
  * findings are scored with the same judge, location rules and summary as a
  * model call. Its own tokens and dollars are reported as the agent gave them.
  */
+/** Median of sorted numbers: the middle one, or the mean of the two middle ones. */
+function median(sorted: number[]): number {
+  if (sorted.length === 0) return 0;
+  const mid = Math.floor(sorted.length / 2);
+  const hi = sorted[mid] ?? 0;
+  return sorted.length % 2 ? hi : ((sorted[mid - 1] ?? 0) + hi) / 2;
+}
+
 async function runAgentic(args: Args): Promise<void> {
   const spec = args.model ?? "";
   let reviewer: AgentReviewer;
@@ -792,7 +808,7 @@ async function runAgentic(args: Args): Promise<void> {
   );
   if (meanDollars !== undefined) {
     console.log(
-      `agent dollars    $${meanDollars.toFixed(4)} per review at list price (median $${(sorted[Math.floor(sorted.length / 2)] ?? 0).toFixed(4)})`,
+      `agent dollars    $${meanDollars.toFixed(4)} per review at list price (median $${median(sorted).toFixed(4)})`,
     );
   }
   writeResults(
