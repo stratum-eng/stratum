@@ -479,3 +479,149 @@ describe("handlePullRequestReview", () => {
     expect(updateChangeStatus).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------
+// PR-number match (SI-67): the change is found by branch name, so an event from
+// another pull request on the same branch must not act on it.
+// ---------------------------------------------------------------------------
+
+describe("pull request events for another PR on the change's branch", () => {
+  const PROMOTED = { ...CHANGE, githubPrNumber: 42 };
+  const OTHER_PR = 7;
+
+  function spyLogger() {
+    const debug = vi.fn();
+    return {
+      log: { ...logger, debug } as typeof logger,
+      debug,
+    };
+  }
+
+  function prPayload(action: string, number: number, merged = false) {
+    return {
+      action,
+      number,
+      pull_request: {
+        title: "Test PR",
+        body: "",
+        state: action === "closed" ? "closed" : "open",
+        merged,
+        merged_at: merged ? "2026-12-05T18:56:27Z" : null,
+        html_url: `https://github.com/owner/repo/pull/${number}`,
+        head: { ref: "ws-1234", sha: "abc1234" },
+        base: { ref: "main" },
+        user: { login: "author" },
+      },
+      repository: { owner: { login: "owner" }, name: "repo" },
+    };
+  }
+
+  function reviewPayload(number: number) {
+    return {
+      action: "submitted",
+      pull_request: { number, head: { ref: "ws-1234" } },
+      review: { state: "changes_requested", user: { login: "reviewer" } },
+      repository: { owner: { login: "owner" }, name: "repo" },
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getProjectByGitHubRepo).mockResolvedValue({
+      success: true,
+      data: PROJECT,
+    } as Awaited<ReturnType<typeof getProjectByGitHubRepo>>);
+    vi.mocked(getChangeByGitHubBranch).mockResolvedValue(PROMOTED);
+    vi.mocked(updateChangeStatus).mockResolvedValue({ success: true, data: undefined });
+  });
+
+  function expectUntouched() {
+    expect(markChangeMerged).not.toHaveBeenCalled();
+    expect(markChangeClosedUnmerged).not.toHaveBeenCalled();
+    expect(recordGithubPrLink).not.toHaveBeenCalled();
+    expect(updateChangeStatus).not.toHaveBeenCalled();
+    expect(applyExternalChangesRequested).not.toHaveBeenCalled();
+  }
+
+  it.each([
+    ["closed as merged", "closed", true],
+    ["closed without merging", "closed", false],
+    ["converted to draft", "converted_to_draft", false],
+    ["marked ready", "ready_for_review", false],
+  ] as const)("ignores a %s event from another PR number", async (_label, action, merged) => {
+    const { log, debug } = spyLogger();
+    await expect(
+      handlePullRequest(makeEnv(), prPayload(action, OTHER_PR, merged), log),
+    ).resolves.toBeUndefined();
+
+    expectUntouched();
+    expect(debug).toHaveBeenCalledWith(
+      expect.stringContaining("another pull request"),
+      expect.objectContaining({ changeId: CHANGE.id, eventPrNumber: OTHER_PR, changePrNumber: 42 }),
+    );
+  });
+
+  it("ignores a changes-requested review from another PR number", async () => {
+    const { log, debug } = spyLogger();
+    await expect(
+      handlePullRequestReview(makeEnv(), reviewPayload(OTHER_PR), log),
+    ).resolves.toBeUndefined();
+
+    expectUntouched();
+    expect(debug).toHaveBeenCalledWith(
+      expect.stringContaining("another pull request"),
+      expect.objectContaining({ changeId: CHANGE.id, eventPrNumber: OTHER_PR, changePrNumber: 42 }),
+    );
+  });
+
+  it("still applies each event when the PR number matches", async () => {
+    const env = makeEnv();
+    await handlePullRequest(env, prPayload("closed", 42, true), logger);
+    expect(markChangeMerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
+      mergedAt: "2026-12-05T18:56:27Z",
+    });
+
+    await handlePullRequest(env, prPayload("closed", 42, false), logger);
+    expect(markChangeClosedUnmerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id);
+
+    await handlePullRequest(env, prPayload("converted_to_draft", 42), logger);
+    expect(recordGithubPrLink).toHaveBeenLastCalledWith(env.DB, logger, CHANGE.id, {
+      githubPrDraft: true,
+    });
+
+    await handlePullRequestReview(env, reviewPayload(42), logger);
+    expect(updateChangeStatus).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, "needs_changes");
+  });
+
+  it("still applies each event to a change with no stored PR number", async () => {
+    vi.mocked(getChangeByGitHubBranch).mockResolvedValue(CHANGE);
+    const env = makeEnv();
+
+    await handlePullRequest(env, prPayload("closed", OTHER_PR, true), logger);
+    expect(markChangeMerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
+      mergedAt: "2026-12-05T18:56:27Z",
+    });
+
+    await handlePullRequest(env, prPayload("closed", OTHER_PR, false), logger);
+    expect(markChangeClosedUnmerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id);
+
+    await handlePullRequest(env, prPayload("converted_to_draft", OTHER_PR), logger);
+    expect(recordGithubPrLink).toHaveBeenLastCalledWith(env.DB, logger, CHANGE.id, {
+      githubPrDraft: true,
+    });
+
+    await handlePullRequestReview(env, reviewPayload(OTHER_PR), logger);
+    expect(updateChangeStatus).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, "needs_changes");
+  });
+
+  it("leaves the opened/synchronize link update as it was", async () => {
+    const env = makeEnv();
+    await handlePullRequest(env, prPayload("synchronize", OTHER_PR), logger);
+    expect(recordGithubPrLink).toHaveBeenCalledWith(
+      env.DB,
+      logger,
+      CHANGE.id,
+      expect.objectContaining({ githubPrNumber: OTHER_PR, githubHeadSha: "abc1234" }),
+    );
+  });
+});

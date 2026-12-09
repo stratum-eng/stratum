@@ -1,0 +1,2 @@
+### Fixed
+- **GitHub events from another pull request on the same branch no longer change a promoted change.** Closing, merging, marking ready or draft, or requesting changes on a different pull request opened from a change's `stratum/<change id>` branch (an earlier one that was closed, or one opened by hand) used to act on the change. Stratum now checks the event's pull request number against the one the change opened and ignores the rest.
