@@ -287,6 +287,23 @@ and not above them, at nearly three times the cost and more than twice the laten
 unlisted finding a case for triage. Only one round was run, to keep the day's eval spend near $3, so
 it is not a measured mean. It stays off (`llm.explore`) and in the suite for the next model or prompt.
 
+### Agent reviewers with the whole repository (Dec 9)
+
+`--model replay:FILE` scores findings an agent produced elsewhere (Claude Code, run per case with the
+repository at the case's commit); `--model codex:MODEL#EFFORT` runs Codex CLI per case in a snapshot of
+the repository at the case's commit (no history, the suite's own answer files removed), read-only,
+through Cloudflare's OpenAI-compatible endpoint on the suite's token (`tests/review-eval/agents.ts`).
+Both work from the workflow's model input. One round each; same judge (gpt-oss-120b).
+
+| Setting | Placed of 65 | Recall (anywhere) | Verdicts right | Bar set | Findings / case | $ / review | p50 latency |
+|---|---|---|---|---|---|---|---|
+| Claude Code, thorough brief (replay) | 27 | 41.5% (44.6%) | 50.0% | 12 | 3.5 | not metered | 55 s |
+| Claude Code, code-review plugin procedure (replay, 11 cases) | | | 8 of 11 | 1 | 0.2 | not metered | 42 s |
+| Codex CLI 0.175.0, GPT-6.2 Sol high | 45 | 69.2% (76.9%) | 41.7% | 18 | 9.6 | $0.436 | 182 s |
+
+Codex is the first setting near the launch bar, at about 40 times Luna's cost and with about seven
+unlisted findings a case still to triage. One Codex case crashed at start-up and counts as a miss.
+
 ## Next
 
 - SI-30: output budget, structured findings with file and line, the change's title and description in
