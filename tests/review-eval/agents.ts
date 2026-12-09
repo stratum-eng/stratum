@@ -148,6 +148,20 @@ Severity: blocker (breaks the product or security), major (wrong behaviour, data
 
 Answer with JSON only: {"findings":[{"file":"path/as/in/the/diff","line":123,"endLine":130,"severity":"major","summary":"one or two sentences: what is wrong and what it breaks"}]}. file is a path the diff changes when the problem is in a changed file (the root-cause file if the defect spans files); line and endLine are line numbers in the NEW version of that file (0 if none). An empty list is a valid answer when the change is sound.`;
 
+/**
+ * The stricter brief (`+strict`), from triaging the Dec 9 Codex run: of 220
+ * findings, 1 was wrong but 127 were accurate and not worth a comment or not
+ * caused by the change, and "major" was inflated on 60 of 170. It keeps the
+ * hunt the same and asks for a short, ranked list with a severity rule that
+ * names its trigger.
+ */
+export const AGENT_STRICT_PROMPT = `${AGENT_REVIEW_PROMPT}
+
+Be strict about what you report. A maintainer reads every finding, so each one costs their time.
+- Report only problems the author should fix before merging. Leave out anything accurate but not worth a review comment: wording and naming, cosmetic UI, inputs or timing that would not happen in normal use, defence-in-depth ideas, and "could be clearer" docs. Leave out problems that existed before this change and that it does not make worse.
+- major or blocker only when you can name a concrete, ordinary situation in which the code now does the wrong thing (wrong result, lost or exposed data, a security hole, a broken caller or a broken page), and you say that situation in the summary. A gap in docs, OpenAPI or a changelog that AGENTS.md requires is minor. Everything else is minor at most.
+- Report at most 5 findings, most important first. If more qualify, keep the 5 that matter most. If nothing qualifies, return an empty list: a clean change is a valid result.`;
+
 const FINDINGS_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -188,45 +202,68 @@ export function caseWorkspace(testCase: ReviewCase): string {
   const sha = testCase.source?.sha;
   if (!sha) throw new Error(`${testCase.name} names no commit`);
   const dir = mkdtempSync(join(tmpdir(), `review-${testCase.name}-`));
-  const repo = join(dir, "repo");
-  execFileSync("mkdir", ["-p", repo]);
-  const tar = join(dir, "repo.tar");
-  execFileSync("git", ["archive", "-o", tar, sha]);
-  execFileSync("tar", ["-xf", tar, "-C", repo]);
-  rmSync(tar, { force: true });
-  const touched = new Set(
-    [...testCase.diff.matchAll(/^(?:\+\+\+ b|--- a)\/(.+)$/gm)].map((m) => m[1] ?? ""),
-  );
-  const files = execFileSync("git", ["ls-tree", "-r", "--name-only", sha], {
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  }).split("\n");
-  for (const path of files) {
-    if (path && isAnswerFile(path) && !touched.has(path)) rmSync(join(repo, path), { force: true });
+  try {
+    const repo = join(dir, "repo");
+    execFileSync("mkdir", ["-p", repo]);
+    const tar = join(dir, "repo.tar");
+    execFileSync("git", ["archive", "-o", tar, sha]);
+    execFileSync("tar", ["-xf", tar, "-C", repo]);
+    rmSync(tar, { force: true });
+    const touched = new Set(
+      [...testCase.diff.matchAll(/^(?:\+\+\+ b|--- a)\/(.+)$/gm)].map((m) => m[1] ?? ""),
+    );
+    const files = execFileSync("git", ["ls-tree", "-r", "--name-only", sha], {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    }).split("\n");
+    for (const path of files) {
+      if (path && isAnswerFile(path) && !touched.has(path)) {
+        rmSync(join(repo, path), { force: true });
+      }
+    }
+    writeFileSync(join(dir, "diff.patch"), testCase.diff);
+    writeFileSync(
+      join(dir, "pr.md"),
+      `# ${testCase.title ?? ""}\n\n${testCase.description ?? ""}\n`,
+    );
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
   }
-  writeFileSync(join(dir, "diff.patch"), testCase.diff);
-  writeFileSync(join(dir, "pr.md"), `# ${testCase.title ?? ""}\n\n${testCase.description ?? ""}\n`);
   return dir;
 }
 
 /** Run one process, collecting stdout, with a hard deadline. */
-function run(
+export function runProcess(
   cmd: string,
   args: string[],
   opts: { cwd: string; env: Record<string, string | undefined>; timeoutMs: number },
 ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   return new Promise((resolve) => {
+    // Its own process group, so a timeout can end npx and the Codex binary under it.
     const child = spawn(cmd, args, {
       cwd: opts.cwd,
       env: opts.env,
       stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
     });
     let stdout = "";
     let stderr = "";
-    let timedOut = false;
+    let settled = false;
+    const settle = (code: number | null, timedOut: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, timedOut });
+    };
     const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
+      try {
+        execFileSync("kill", ["-KILL", "--", `-${child.pid}`], { stdio: "ignore" });
+      } catch {
+        child.kill("SIGKILL");
+      }
+      // Don't wait for "close": a surviving grandchild can hold the pipes open.
+      settle(null, true);
     }, opts.timeoutMs);
     child.stdout.on("data", (d) => {
       stdout += d.toString();
@@ -234,10 +271,7 @@ function run(
     child.stderr.on("data", (d) => {
       stderr = (stderr + d.toString()).slice(-4000);
     });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr, timedOut });
-    });
+    child.on("close", (code) => settle(code, false));
   });
 }
 
@@ -302,6 +336,8 @@ const SEVERITY_RANK: Record<string, number> = { blocker: 0, major: 1, minor: 2, 
  * each finding against the code and keeps the ones it confirms.
  */
 export interface AgentOptions {
+  /** `+strict`: the stricter brief ({@link AGENT_STRICT_PROMPT}). */
+  strict?: boolean;
   floor?: "blocker" | "major" | "minor" | "nit";
   cap?: number;
   verify?: boolean;
@@ -309,6 +345,10 @@ export interface AgentOptions {
 
 /** Parse one `+suffix` of an agentic model value; false when it is not an agent option. */
 export function parseAgentOption(suffix: string, into: AgentOptions): boolean {
+  if (suffix === "strict") {
+    into.strict = true;
+    return true;
+  }
   if (suffix === "verify") {
     into.verify = true;
     return true;
@@ -377,7 +417,7 @@ async function codexPass(
 ): Promise<CodexPass> {
   rmSync(join(home, "answer.json"), { force: true });
   // The token goes to this one process only, as Codex's CI guidance asks.
-  const out = await run(
+  const out = await runProcess(
     "npx",
     [
       "-y",
@@ -452,7 +492,24 @@ export function codexReviewer(
 ): AgentReviewer {
   const price = CODEX_PRICES[priceModel];
   return async (testCase) => {
-    const dir = caseWorkspace(testCase);
+    let dir: string;
+    try {
+      dir = caseWorkspace(testCase);
+    } catch (error) {
+      // One case's checkout failing must not end the whole run.
+      return {
+        result: {
+          success: false,
+          error: new AppError(
+            `could not prepare the case's checkout: ${error instanceof Error ? error.message : String(error)}`,
+            "CODEX_FAILED",
+          ),
+        },
+        inputTokens: 0,
+        outputTokens: 0,
+        latencyMs: 0,
+      };
+    }
     const home = mkdtempSync(join(tmpdir(), "codex-home-"));
     try {
       writeFileSync(
@@ -472,20 +529,28 @@ export function codexReviewer(
       );
       writeFileSync(join(home, "schema.json"), JSON.stringify(FINDINGS_SCHEMA));
       const started = Date.now();
-      const first = await codexPass(dir, home, AGENT_REVIEW_PROMPT, token, timeoutMs);
+      const brief = options.strict ? AGENT_STRICT_PROMPT : AGENT_REVIEW_PROMPT;
+      const first = await codexPass(dir, home, brief, token, timeoutMs);
       let final = first;
       let verifyMs = 0;
+      let note = `codex ${route.model}`;
       if (options.verify && first.findings && first.findings.length > 0) {
         writeFileSync(join(dir, "findings.json"), JSON.stringify({ findings: first.findings }));
         const verifyStarted = Date.now();
         final = await codexPass(dir, home, AGENT_VERIFY_PROMPT, token, timeoutMs);
         verifyMs = Date.now() - verifyStarted;
+        if (!final.findings) {
+          // A verifier that gives no answer leaves the first pass's findings
+          // standing, so its failure is not scored as a missed review.
+          note = `codex ${route.model}; verifier gave no answer (${final.error ?? "no answer"}), first pass kept`;
+          final = { ...final, findings: first.findings };
+        }
       }
       const latencyMs = Date.now() - started;
-      const inputTokens = first.inputTokens + (final === first ? 0 : final.inputTokens);
-      const cachedInputTokens =
-        first.cachedInputTokens + (final === first ? 0 : final.cachedInputTokens);
-      const outputTokens = first.outputTokens + (final === first ? 0 : final.outputTokens);
+      const verified = final !== first;
+      const inputTokens = first.inputTokens + (verified ? final.inputTokens : 0);
+      const cachedInputTokens = first.cachedInputTokens + (verified ? final.cachedInputTokens : 0);
+      const outputTokens = first.outputTokens + (verified ? final.outputTokens : 0);
       const dollars = price
         ? ((inputTokens - cachedInputTokens) * price.input +
             cachedInputTokens * price.cached +
@@ -514,7 +579,7 @@ export function codexReviewer(
       return {
         ...usage,
         findings: kept,
-        result: { success: true, data: agentVerdict(kept, `codex ${route.model}`) },
+        result: { success: true, data: agentVerdict(kept, note) },
       };
     } finally {
       rmSync(dir, { recursive: true, force: true });

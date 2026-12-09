@@ -531,7 +531,17 @@ async function main(): Promise<void> {
     rescore(args.rescore, args.out);
     return;
   }
-  if (args.model?.startsWith("replay:") || args.model?.startsWith("codex:")) {
+  const agentic = args.model?.startsWith("replay:") || args.model?.startsWith("codex:");
+  // Options that only an agentic reviewer reads fail loudly elsewhere, so a run
+  // never looks tightened when it was not.
+  const agentOptions = Object.keys(args.agent ?? {});
+  if (agentOptions.length > 0 && !args.model?.startsWith("codex:")) {
+    throw new Error(`+${agentOptions.join(", +")} applies only to a codex: model`);
+  }
+  if (args.barOnly && !agentic) {
+    throw new Error("+cases=bar applies only to a replay: or codex: model; use --case here");
+  }
+  if (agentic) {
     await runAgentic(args);
     return;
   }
@@ -701,6 +711,7 @@ async function runAgentic(args: Args): Promise<void> {
       options,
     );
     const tightening = [
+      options.strict ? "strict brief" : "",
       options.verify ? "verifier pass" : "",
       options.floor ? `floor ${options.floor}` : "",
       options.cap !== undefined ? `cap ${options.cap}` : "",
@@ -742,7 +753,13 @@ async function runAgentic(args: Args): Promise<void> {
       judgedBy = ` (judge failed: ${error instanceof Error ? error.message.slice(0, 80) : "error"}; judged by location)`;
       return scoreCase(testCase, review.result, locationJudge, usage);
     });
-    const score: CaseScore = { ...scored, round };
+    // A judge failure is kept with the case, so a results file says which cases
+    // were scored by location alone.
+    const score: CaseScore & { judgeFallback?: string } = {
+      ...scored,
+      round,
+      ...(judgedBy ? { judgeFallback: judgedBy.trim() } : {}),
+    };
     const verdict = score.error ? `ERROR ${score.error}` : score.passed ? "pass" : "fail";
     console.log(
       [
@@ -781,7 +798,7 @@ async function runAgentic(args: Args): Promise<void> {
   writeResults(
     args.out ??
       new URL(
-        `results/${new Date().toISOString().slice(0, 10)}-${resultsName(spec.replace(/^replay:.*\//, "replay-"))}.json`,
+        `results/${new Date().toISOString().slice(0, 10)}-${resultsName(`agent ${label}${args.barOnly ? " bar" : ""}`)}.json`,
         import.meta.url,
       ),
     {
@@ -789,6 +806,8 @@ async function runAgentic(args: Args): Promise<void> {
       provider: "agent",
       model: label,
       judge: args.judgeModel,
+      // Cases the judge failed on, scored by location alone (each case says why).
+      judgeFallbacks: scores.filter((s) => "judgeFallback" in s).length,
       repeat,
       summary,
       bar: {

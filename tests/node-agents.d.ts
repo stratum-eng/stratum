@@ -22,6 +22,7 @@ declare module "node:child_process" {
     on(event: "data", listener: (chunk: { toString(): string }) => void): void;
   }
   interface ChildProcess {
+    pid?: number;
     stdout: ChildStream;
     stderr: ChildStream;
     kill(signal?: string): boolean;
@@ -34,6 +35,7 @@ declare module "node:child_process" {
       cwd?: string;
       env?: Record<string, string | undefined>;
       stdio?: readonly ("ignore" | "pipe" | "inherit")[];
+      detached?: boolean;
     },
   ): ChildProcess;
 }

@@ -33,8 +33,9 @@ describe("agentic reviewers in the review eval suite", () => {
     expect(parseAgentOption("verify", options)).toBe(true);
     expect(parseAgentOption("floor=minor", options)).toBe(true);
     expect(parseAgentOption("cap=4", options)).toBe(true);
+    expect(parseAgentOption("strict", options)).toBe(true);
     expect(parseAgentOption("context", options)).toBe(false);
-    expect(options).toEqual({ verify: true, floor: "minor", cap: 4 });
+    expect(options).toEqual({ verify: true, floor: "minor", cap: 4, strict: true });
   });
 
   it("drops findings below the floor, then keeps the most serious up to the cap", () => {
@@ -77,6 +78,20 @@ describe("the Codex process environment", () => {
         "npm_config_cache",
       ].sort(),
     );
-    process.env.SOME_OTHER_TOKEN = undefined;
+    Reflect.deleteProperty(process.env, "SOME_OTHER_TOKEN");
+  });
+});
+
+describe("the Codex process deadline", () => {
+  it("ends at the deadline even when a grandchild holds the output open", async () => {
+    const { runProcess } = await import("./review-eval/agents");
+    const started = Date.now();
+    const out = await runProcess("sh", ["-c", "sleep 30 & sleep 30"], {
+      cwd: ".",
+      env: { PATH: process.env.PATH },
+      timeoutMs: 300,
+    });
+    expect(out.timedOut).toBe(true);
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 });

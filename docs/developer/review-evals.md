@@ -293,17 +293,18 @@ it is not a measured mean. It stays off (`llm.explore`) and in the suite for the
 repository at the case's commit); `--model codex:MODEL#EFFORT` runs Codex CLI per case in a snapshot of
 the repository at the case's commit (no history, the suite's own answer files removed), read-only,
 through Cloudflare's OpenAI-compatible endpoint on the suite's token (`tests/review-eval/agents.ts`).
-Both work from the workflow's model input. Codex takes `+verify` (a second pass that re-checks each
+Both work from the workflow's model input. Codex takes `+strict` (a stricter brief: only what must be
+fixed before merging, `major` only with a named ordinary trigger, at most five findings), `+verify` (a second pass that re-checks each
 finding against the code and keeps the confirmed ones), `+floor=SEV` (drop findings below a severity),
 `+cap=N` (keep the N most serious) and `+cases=bar` (only the #495 to #502 cases), as in
-`codex:gpt-6.2-sol#medium+verify+cases=bar`. One round each; same judge (gpt-oss-120b).
+`codex:gpt-6.2-sol#medium+verify+cases=bar`. A verifier that gives no answer leaves the first pass's
+findings standing, and the case's reason says so. One round each; same judge (gpt-oss-120b).
 
 | Setting | Placed of 65 | Recall (anywhere) | Verdicts right | Bar set | Findings / case | $ / review | p50 latency |
 |---|---|---|---|---|---|---|---|
 | Claude Code, thorough brief (replay) | 27 | 41.5% (44.6%) | 50.0% | 12 | 3.5 | not metered | 55 s |
 | Claude Code, code-review plugin procedure (replay, 11 cases) | | | 8 of 11 | 1 | 0.2 | not metered | 42 s |
 | Codex CLI 0.175.0, GPT-6.2 Sol high | 45 | 69.2% (76.9%) | 41.7% | 18 | 9.6 | $0.436 | 182 s |
-
 | Codex, GPT-6.2 Sol high + verifier, bar cases only | | | 1 of 3 clean | 14 | 7.8 | $0.646 | 284 s |
 | Codex, GPT-6.2 Sol medium + verifier, bar cases only | | | 0 of 3 clean | 16 | 6.7 | $0.444 | 162 s |
 
