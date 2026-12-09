@@ -15,6 +15,9 @@ declare module "node:path" {
 }
 
 declare module "node:child_process" {
+  interface ExecOptions {
+    env?: Record<string, string | undefined>;
+  }
   interface ChildStream {
     on(event: "data", listener: (chunk: { toString(): string }) => void): void;
   }

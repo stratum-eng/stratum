@@ -56,3 +56,27 @@ describe("agentic reviewers in the review eval suite", () => {
     expect(tighten(findings, {})).toHaveLength(5);
   });
 });
+
+describe("the Codex process environment", () => {
+  it("passes only the Cloudflare token and what npx needs, never other credentials", async () => {
+    const { codexEnv } = await import("./review-eval/agents");
+    process.env.SOME_OTHER_TOKEN = "x";
+    const env = codexEnv("/tmp/home", "cf-token");
+    expect(env.CLOUDFLARE_API_KEY).toBe("cf-token");
+    expect(env.CODEX_HOME).toBe("/tmp/home");
+    expect(env.SOME_OTHER_TOKEN).toBeUndefined();
+    expect(Object.keys(env).sort()).toEqual(
+      [
+        "CLOUDFLARE_API_KEY",
+        "CODEX_HOME",
+        "HOME",
+        "LANG",
+        "PATH",
+        "TERM",
+        "TMPDIR",
+        "npm_config_cache",
+      ].sort(),
+    );
+    delete process.env.SOME_OTHER_TOKEN;
+  });
+});

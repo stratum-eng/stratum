@@ -352,6 +352,21 @@ interface CodexPass {
   error?: string;
 }
 
+/**
+ * The environment Codex runs with: only what npx and Codex need, never the
+ * runner's own (a CI job's other credentials stay out of reach of a
+ * model-driven process that reads untrusted repository text).
+ */
+export function codexEnv(home: string, token: string): Record<string, string | undefined> {
+  const keep = ["PATH", "HOME", "TMPDIR", "LANG", "TERM", "npm_config_cache"];
+  return {
+    ...Object.fromEntries(keep.map((name) => [name, process.env[name]])),
+    CODEX_HOME: home,
+    // The only credential it gets: the Cloudflare token its model calls go out on.
+    CLOUDFLARE_API_KEY: token,
+  };
+}
+
 /** One `codex exec` in `dir`, answering with findings in the suite's schema. */
 async function codexPass(
   dir: string,
@@ -379,7 +394,7 @@ async function codexPass(
       join(home, "answer.json"),
       prompt,
     ],
-    { cwd: dir, env: { ...process.env, CODEX_HOME: home, CLOUDFLARE_API_KEY: token }, timeoutMs },
+    { cwd: dir, env: codexEnv(home, token), timeoutMs },
   );
   const pass: CodexPass = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
   for (const line of out.stdout.split("\n")) {
@@ -415,7 +430,10 @@ async function codexPass(
 
 /** Fetch and unpack the pinned Codex CLI once, so cases started side by side don't race npx's cache. */
 export function installCodex(): void {
-  execFileSync("npx", ["-y", `@openai/codex@${CODEX_VERSION}`, "--version"], { stdio: "inherit" });
+  execFileSync("npx", ["-y", `@openai/codex@${CODEX_VERSION}`, "--version"], {
+    stdio: "inherit",
+    env: codexEnv(tmpdir(), ""),
+  });
 }
 
 /**
