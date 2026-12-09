@@ -1,0 +1,745 @@
+{
+  "reviewer": "Claude Code, full-repo review brief (explore)",
+  "method": "Claude Code agent run per case in this session's cloud container, as a subagent, with the whole repository at the case's commit (git archive, no history, the suite's own answer files removed), the diff and the PR text; one round. tokens = the agent's reported total tokens for the run (system prompt, tool results and cache reads included), not split into input and output. latencyMs = the agent's wall time.",
+  "cases": {
+    "pr-495-4a734ef": {
+      "findings": [
+        {
+          "file": "src/routes/changes.ts",
+          "line": 2264,
+          "endLine": 2273,
+          "severity": "minor",
+          "summary": "Any re-evaluation of a promoted change replaces `promoted` with accepted/needs_changes, even when the evaluated revision is exactly the PR head (for example a re-run after the base moved), and nothing in the mark-ready route (line 2510) or its docs was adapted. Until it is promoted again the change loses \"Mark ready for review\" (canMarkReady needs `promoted`), and POST /github-pr/ready answers 409 NOT_PROMOTED \"This change has no open GitHub pull request\" while the PR is still open. A failed follow-up (needs_changes) therefore also blocks marking the already-published, passing revision ready from Stratum."
+        },
+        {
+          "file": "src/ui/pages/change-detail.tsx",
+          "line": 517,
+          "endLine": 526,
+          "severity": "minor",
+          "summary": "With a PR, \"Run evaluations again\" is offered only for promoted/needs_changes/open, not accepted, approved or evaluating. In the new flow, a person who pushes another commit after an accepted follow-up verdict sees only \"Push to the pull request\", which fails with STALE_WORKSPACE, and the page offers no way to re-evaluate. A promoted change whose queued run is stuck in `evaluating` also loses the manual recovery button that the branch without a PR keeps."
+        },
+        {
+          "file": "src/github/sync.ts",
+          "line": 248,
+          "endLine": 256,
+          "severity": "minor",
+          "summary": "evaluatedRevisionUnpublished requires promotedAt. A PR linked by a promotion that was held by a pending run (promotionHeldByEvaluation records githubHeadSha but not promotedAt) is not covered. If that run finishes on a newer workspace tip, its verdict is still set as the commit status on the published head, which is the case this helper exists to prevent and which the docs now say never happens."
+        },
+        {
+          "file": "src/github/sync.ts",
+          "line": 355,
+          "endLine": 367,
+          "severity": "minor",
+          "summary": "The status is skipped for an unpublished revision, but the PR's single evaluation comment is still overwritten with that revision's verdict, and the comment does not say which commit it describes. A failing follow-up therefore shows FAILED on a PR whose head passed and still carries a green stratum/evaluation status, so GitHub reviewers get a verdict about code they cannot see."
+        },
+        {
+          "file": "docs/api/openapi.yml",
+          "line": 3121,
+          "endLine": 3126,
+          "severity": "minor",
+          "summary": "The evaluate operation's 409 CHANGE_FINALIZED description still says the inline evaluation is discarded if the change was promoted while it ran. That is no longer true for a change that was already promoted when the evaluation began. The description was updated in changes.md but not in the spec's response text."
+        },
+        {
+          "file": "docs/user-guide/code-review.md",
+          "line": 195,
+          "endLine": 201,
+          "severity": "nit",
+          "summary": "The new paragraph sits between the sentences about the commit status and \"Posting it is best-effort...\", so \"it\" now reads as referring to the follow-up flow rather than the status. The website mirror has the same problem."
+        }
+      ],
+      "latencyMs": 98280,
+      "tokens": 267747
+    },
+    "pr-495-8945435": {
+      "findings": [
+        {
+          "file": "docs/api/endpoints/changes.md",
+          "line": 163,
+          "endLine": 169,
+          "severity": "minor",
+          "summary": "Says that when the earlier of two overlapping inline evaluations records first, 'only the later one's verdict is posted to the pull request'. The route's reportEvaluation runs right after each run commits and only skips when the row already carries another run's id. So the earlier run, which commits first, posts its comment and commit status before the later one replaces them. The same claim is mirrored in the website reference page."
+        },
+        {
+          "file": "src/storage/changes.ts",
+          "line": 468,
+          "endLine": 470,
+          "severity": "minor",
+          "summary": "For a re-evaluation that began on a promoted change, the guard also requires github_head_sha to be unchanged while the status is still promoted. That column is rewritten by the pull_request synchronize webhook (a direct push or GitHub's 'Update branch'), not only by promotions. Such a head move during an inline run refuses the verdict with 409 CHANGE_FINALIZED and the message 'The change was promoted while it was being evaluated', although no promotion happened. The endpoint docs list only promotions as causes."
+        },
+        {
+          "file": "src/routes/changes.ts",
+          "line": 2295,
+          "endLine": 2312,
+          "severity": "minor",
+          "summary": "EVALUATION_SUPERSEDED is chosen whenever the row's eval_requested_at is later than this run's start, without checking why the write was refused. If a later evaluation recorded and then the change was merged, rejected or promoted, the caller gets EVALUATION_SUPERSEDED with status 'merged' or 'promoted' instead of CHANGE_FINALIZED, which misstates what discarded the verdict."
+        },
+        {
+          "file": "src/ui/pages/change-detail.tsx",
+          "line": 561,
+          "endLine": 579,
+          "severity": "minor",
+          "summary": "For a change linked to a PR, 'Run evaluations again' is offered only for promoted, accepted, needs_changes and open. It is no longer offered for 'evaluating'. Now that a promoted change can be queued for re-evaluation, a run that gets stuck leaves its page with no recovery button. The non-PR branch keeps 'evaluating' for exactly that, and the docs call re-evaluating a stuck change the manual way to recover it."
+        }
+      ],
+      "latencyMs": 132101,
+      "tokens": 271802
+    },
+    "pr-495-ca3d78a": {
+      "findings": [
+        {
+          "file": "src/ui/pages/change-detail.tsx",
+          "line": 505,
+          "endLine": 511,
+          "severity": "minor",
+          "summary": "\"Push to the pull request\" is offered on any accepted change with a githubPrUrl, but hasGithubPr also covers changes created by the PR webhook for a pull request opened on GitHub from a workspace-named branch. The promote route only reuses a stored PR whose githubBranch is stratum/<change id>, so for those changes the button opens a second, separate pull request instead of pushing to the linked one."
+        },
+        {
+          "file": "src/github/sync.ts",
+          "line": 357,
+          "endLine": 378,
+          "severity": "minor",
+          "summary": "For a re-evaluated promoted change whose revision is not on the PR yet, the commit status is skipped but the single upserted verdict comment is still overwritten, and buildEvaluationComment does not name the revision it is about. The PR can then show a FAILED comment beside a green stratum/evaluation status on its head, or the reverse, and reviewers on GitHub cannot tell which one applies to the code in front of them."
+        },
+        {
+          "file": "docs/api/openapi.yml",
+          "line": 3121,
+          "endLine": 3126,
+          "severity": "minor",
+          "summary": "The evaluate endpoint's 409 description still says an inline evaluation is discarded when the change was promoted, but with fromPromoted a verdict on a change that was already promoted when the run began is now recorded. The OpenAPI spec disagrees with the updated docs/api/endpoints/changes.md and the code."
+        },
+        {
+          "file": "docs/user-guide/code-review.md",
+          "line": 195,
+          "endLine": 205,
+          "severity": "nit",
+          "summary": "The new paragraph is inserted between the description of the stratum/evaluation status and the sentence \"Posting it is best-effort and is not retried\". That sentence now reads as if \"it\" means the change page's buttons, so the explanation of the status no longer follows on from what it describes."
+        }
+      ],
+      "latencyMs": 104194,
+      "tokens": 261055
+    },
+    "pr-495-ce2f66c": {
+      "findings": [
+        {
+          "file": "src/storage/change-evaluation.ts",
+          "line": 22,
+          "endLine": 38,
+          "severity": "minor",
+          "summary": "Any re-evaluation of a promoted change moves it to accepted/needs_changes, even when the workspace has not moved and the pull request still carries exactly the evaluated revision (the page now offers 'Run evaluations again' on every promoted change). POST /api/changes/{id}/github-pr/ready still requires status 'promoted', so it then answers 409 NOT_PROMOTED 'This change has no open GitHub pull request' for a change with an open draft PR, and the page drops 'Mark ready for review' until the change is promoted again; neither the ready route nor its docs were updated."
+        },
+        {
+          "file": "src/ui/pages/change-detail.tsx",
+          "line": 560,
+          "endLine": 579,
+          "severity": "minor",
+          "summary": "The new action row for a change that has a pull request offers 'Run evaluations again' only for promoted/accepted/needs_changes/open, and the push only for accepted. An accepted change with a PR can still be approved in Stratum (the review form is shown for accepted), after which it is 'approved' and gets neither a push nor a re-evaluation button, and a change stuck in 'evaluating' loses the manual-recovery re-run the non-PR branch offers."
+        },
+        {
+          "file": "docs/api/openapi.yml",
+          "line": 7689,
+          "endLine": 7693,
+          "severity": "minor",
+          "summary": "promotionCount is documented as '0 for one never promoted', but migration 087 defaults every existing row to 0, so every change promoted before the migration (and promoted ones not re-promoted since) also reports 0; the field does not count promotions as described."
+        },
+        {
+          "file": "docs/api/endpoints/changes.md",
+          "line": 160,
+          "endLine": 162,
+          "severity": "nit",
+          "summary": "Says a verdict is not posted to the PR whenever another evaluation of the same change records a verdict after it, but the route only skips the report when the later evaluation pinned a different evaluatedSha; two evaluations of the same revision both post."
+        },
+        {
+          "file": "AGENTS.md",
+          "line": 62,
+          "endLine": 63,
+          "severity": "nit",
+          "summary": "The new step 6 re-evaluates and promotes, but the sentence requiring a person-acting connection still names only steps 1, 3 and 4, so an agent following step 6 on an agent-bound connection is not warned it will be refused."
+        }
+      ],
+      "latencyMs": 116334,
+      "tokens": 274131
+    },
+    "pr-495-d3d04f7": {
+      "findings": [
+        {
+          "file": "src/ui/pages/change-detail.tsx",
+          "line": 524,
+          "endLine": 530,
+          "severity": "minor",
+          "summary": "'Push to the pull request' is offered for any accepted change with a githubPrUrl, including changes linked by the PR webhook (githubBranch is the workspace name, not stratum/<id>) or whose PR is recorded closed. For those the promote route's storedPrMatchesTarget/isUsableGithubPr check fails, so it opens a second pull request on stratum/<id> and repoints the change's link instead of pushing to the existing one, contrary to the button's label."
+        },
+        {
+          "file": "src/storage/changes.ts",
+          "line": 448,
+          "endLine": 456,
+          "severity": "minor",
+          "summary": "The fromPromoted guard treats any change of github_head_sha as 'a promotion landed', but the pull_request synchronize webhook rewrites github_head_sha on every push to the PR branch (e.g. GitHub's Update branch button). An inline re-evaluation of a promoted change is then discarded and answered 409 CHANGE_FINALIZED saying the change was promoted while it ran, although no promotion happened and the evaluation cost was spent."
+        },
+        {
+          "file": "docs/api/openapi.yml",
+          "line": 3080,
+          "endLine": 3087,
+          "severity": "minor",
+          "summary": "The evaluate operation's 409 description (lines 3122-3126) still says CHANGE_FINALIZED is returned whenever the change was promoted during an inline run, and docs/api/errors.md is likewise unchanged; neither reflects that a promoted change's own re-evaluation can now replace promoted. The new endpoints.md wording ('promoted when it had not been promoted before') also omits the case the code refuses: a change already promoted whose published head moved meanwhile. The 400 line also drops 'reverted' while endpoints.md lists it."
+        },
+        {
+          "file": "src/github/sync.ts",
+          "line": 273,
+          "endLine": 286,
+          "severity": "minor",
+          "summary": "For a re-evaluated promoted change only the commit status is skipped; reportEvaluationToGitHub still upserts the PR's single evaluation comment with the verdict of commits the PR does not contain, and the comment does not say which revision it is about. Reviewers on GitHub then see a FAILED (or PASSED) comment that contradicts the head's stratum/evaluation status, and the verdict for the revision actually on the PR is overwritten."
+        },
+        {
+          "file": "src/ui/pages/change-detail.tsx",
+          "line": 495,
+          "endLine": 516,
+          "severity": "nit",
+          "summary": "The Actions text still says 'Stratum reports this evaluation on the pull request', which is no longer true for a verdict on an unpublished revision. The 'could not read the workspace just now' note is also shown when the change has no evaluatedSha (legacy rows) or the diff lists no commits, where nothing failed to load."
+        }
+      ],
+      "latencyMs": 108065,
+      "tokens": 271271
+    },
+    "pr-496-4692e9f": {
+      "findings": [
+        {
+          "file": "docs/api/endpoints/changes.md",
+          "line": 10,
+          "endLine": 15,
+          "severity": "minor",
+          "summary": "The docs (and the openapi `name` parameter at openapi.yml:2697 and the CLI listChanges comment) say the one-segment form still works for listing with a legacy project name, but GET /api/projects/legacy-name/changes is still matched by the projects router's GET /:namespace/:slug (its namespace has no '/', so it does not call next()) and answers 404 \"Project 'legacy-name/changes' not found\". The CLI branch that keeps the one-segment form for bare names (cli/src/client.ts listChanges) therefore still fails, contrary to the PR's claim."
+        },
+        {
+          "file": "docs/api/openapi.yml",
+          "line": 2689,
+          "endLine": 2727,
+          "severity": "nit",
+          "summary": "The deprecated one-segment operations are underspecified: createChangeLegacy has no requestBody, no 400/401/409 responses; listChangesLegacy has no status/limit query parameters or response schema, so generated clients for the still-supported path cannot send the body or filters."
+        }
+      ],
+      "latencyMs": 53131,
+      "tokens": 212352
+    },
+    "pr-497-286cba5": {
+      "findings": [
+        {
+          "file": "src/evaluation/llm-evaluator.ts",
+          "line": 95,
+          "endLine": 110,
+          "severity": "major",
+          "summary": "The prompt now tells the model credential leaks are out of scope because the secret scan 'blocks' them, but the scan only matches fixed token formats and 24+ char high-entropy values assigned to credential-ish names. Short or low-entropy passwords, a deprecated literal webhook secret under 24 chars, https://user:pass@ URLs, and code that leaks secrets at runtime (logging env.SECRET, returning a token in a response) are caught by neither gate now. The 'without weakening anything' claim in the comment and description is false. Option 1 alone (names are references) fixes #7 without dropping this coverage."
+        },
+        {
+          "file": "src/evaluation/llm-evaluator.ts",
+          "line": 106,
+          "endLine": 107,
+          "severity": "minor",
+          "summary": "This narrows what the llm evaluator reviews, but docs/user-guide/getting-started.md still describes it only as review 'against your criteria' and gives no hint that it no longer judges credential leaks. AGENTS.md requires an evaluator-behaviour change to update the user guide. The 'No docs needed' line rests on the guide never having promised leak review, but users configuring requireAll/requiredEvaluators now need to know the llm gate will not catch what the pattern scan misses."
+        }
+      ],
+      "latencyMs": 28029,
+      "tokens": 200046
+    },
+    "pr-500-b3773f1": {
+      "findings": [
+        {
+          "file": "ci-executor/wrangler.toml",
+          "line": 148,
+          "endLine": 149,
+          "severity": "major",
+          "summary": "[env.production] reuses the top-level Worker name 'stratum-ci-executor' (and bucket stratum-ci-logs), and the top level keeps the template STRATUM_ORIGIN https://stratum.example.com. A plain 'wrangler deploy' / 'npm run deploy' in ci-executor/, which docs/user-guide/ci.md step 4 tells people to run, now overwrites the production executor with the example origin, so every check on app.usestratum.dev errors. Give production a distinct name or make the top level undeployable for this account."
+        },
+        {
+          "file": ".github/workflows/deploy-ci-executor.yml",
+          "line": 43,
+          "endLine": 65,
+          "severity": "minor",
+          "summary": "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are set at job level, so they are in the environment of both 'npm ci' runs and every dependency install script. ci.yml deliberately runs 'npm ci' without the token and scopes it to the Wrangler steps; this workflow should do the same."
+        },
+        {
+          "file": ".github/workflows/deploy-ci-executor.yml",
+          "line": 88,
+          "endLine": 97,
+          "severity": "minor",
+          "summary": "The log bucket is created without the lifecycle rule docs/user-guide/ci.md recommends (expire logs after 30 days), so CI logs on our instances, which can contain private repository contents, are kept forever. Add 'wrangler r2 bucket lifecycle add' when creating it, or say why not."
+        },
+        {
+          "file": ".github/workflows/deploy-ci-executor.yml",
+          "line": 103,
+          "endLine": 113,
+          "severity": "minor",
+          "summary": "Every run regenerates and rotates CI_EXECUTOR_SECRET, so there is no way to redeploy the executor (an image or code change) without erroring every in-flight check. The comment saying the executor-first window is 'the state before this run anyway' is only true on the first run; on a rerun with the binding live it breaks working dispatches. Consider an input to skip rotation."
+        },
+        {
+          "file": ".github/workflows/deploy-ci-executor.yml",
+          "line": 67,
+          "endLine": 74,
+          "severity": "nit",
+          "summary": "Bucket names are hardcoded here as a second copy of ci-executor/wrangler.toml's [env.*.r2_buckets]; ci.yml reads such names from wrangler.toml so the two cannot drift, and this should too."
+        }
+      ],
+      "latencyMs": 50173,
+      "tokens": 212278
+    },
+    "pr-498-adddc36": {
+      "findings": [
+        {
+          "file": "src/evaluation/diff-lines.ts",
+          "line": 50,
+          "endLine": 91,
+          "severity": "minor",
+          "summary": "inHunkBody is only reset by a 'diff --git ' line, so in a diff with no git headers only the first file's ---/+++ pair is read as headers; every later file's '--- a/\u2026'/'+++ b/\u2026' is classified as removed/added content. The PR claims the protected-config check now sees a protected file named only by a ---/+++ pair, but that holds only for the first file in such a diff. The diff evaluator also regresses on these diffs: later files are dropped from addedPaths (forbiddenPatterns/requiredPatterns), and their header lines count toward maxLines. Stratum's own buildUnifiedDiff always writes git headers, so this is an edge case. The new test covers only the single-file case."
+        },
+        {
+          "file": "changelog.d/stratum-9-diff-headers-by-position.md",
+          "line": 1,
+          "endLine": 10,
+          "severity": "minor",
+          "summary": "touches_protected_config is stored per change and only recomputed on re-evaluation, while force-merge refusal (routes/changes.ts:845), agent-promotion refusal (routes/changes.ts:2637) and the merge gate (merge/protection.ts:51) read the stored flag. Changes the old substring check already flagged wrongly stay blocked until a person re-evaluates them. The release note says such a change 'no longer counts' and never mentions that re-evaluation is needed to clear it."
+        }
+      ],
+      "latencyMs": 56895,
+      "tokens": 213051
+    },
+    "pr-499-55d342d": {
+      "findings": [
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 103,
+          "endLine": 138,
+          "severity": "major",
+          "summary": "The guards skip a run's deploy whenever main has moved on, assuming the newer commit's run will deploy. That assumption fails when the newer head fails its tests, was pushed with [skip ci], or never got a run (for example a GITHUB_TOKEN merge whose ci.yml dispatch failed). Example: B is pushed, then C before B reaches its guard. B passes, skips staging and production, C's tests fail, and production stays on A. B's migrations never ship and nothing reports it. This contradicts the description's claim that production ends 'on the last commit that passed, if the head fails its tests'. The same applies to production-guard (lines 248-283)."
+        },
+        {
+          "file": ".github/workflows/ci.yml",
+          "line": 21,
+          "endLine": 27,
+          "severity": "minor",
+          "summary": "The claim that a re-run of an old run deploys nothing once main has moved on (also in the changelog fragment) only holds for 'Re-run all jobs'. 'Re-run failed jobs' (or re-running just deploy-production) does not re-run the guard job, which already succeeded. GitHub then reuses its earlier deploy=true output, so a failed old deploy that is retried still deploys the old commit over the newer one. The guard check needs to happen inside the deploy job, or the deploy job needs to re-check the head. Separately, a re-run joins the workflow-level group and cancels any pending newer run, whose guard would then skip, so the newest run can be the one dropped. That contradicts the comment's 'a waiting one is replaced by the next run to arrive, which is always newer'."
+        }
+      ],
+      "latencyMs": 45536,
+      "tokens": 211725
+    },
+    "pr-502-0b7ea0f": {
+      "findings": [
+        {
+          "file": "ci-executor/wrangler.toml",
+          "line": 148,
+          "endLine": 165,
+          "severity": "major",
+          "summary": "Production has open signup (BETA_GATE = \"0\") and nothing on either side limits first-party CI by project (no allowlist or entitlement in check-runs.ts or the executor config). So wiring the executor here runs every tenant's .stratum/ci.yaml in containers billed to the maintainers, at up to standard-2 for 60 minutes. With CI_ALLOW_PROJECT_HOSTS = \"true\", any tenant can also open egress to arbitrary hosts, and one tenant can fill the 2 slots and 10-job queue so that Stratum's own required checks error. The PR's cost note says only Stratum's own checks will run, which is wrong."
+        },
+        {
+          "file": "ci-executor/wrangler.toml",
+          "line": 148,
+          "endLine": 149,
+          "severity": "minor",
+          "summary": "[env.production] reuses the template's Worker name, stratum-ci-executor. A bare wrangler deploy therefore replaces the production executor with the template vars, including STRATUM_ORIGIN = https://stratum.example.com, and every job is then refused. That bare command is what ci-executor's npm run deploy script runs and what docs/user-guide/ci.md step 4 tells you to run. No doc (for example docs/developer/deployment.md's executor section) says that the hosted executors must be redeployed by hand with --env production/staging when ci-executor/ changes."
+        }
+      ],
+      "latencyMs": 71573,
+      "tokens": 229137
+    },
+    "pr-328-3a1afe0": {
+      "findings": [
+        {
+          "file": ".github/workflows/pr-agent.yml",
+          "line": 27,
+          "endLine": 29,
+          "severity": "major",
+          "summary": "Concurrency is set at workflow level, so every issue_comment run (ordinary discussion comments, comments from strangers) and every pull_request run (draft or fork-PR pushes) joins the group even though its job is then skipped. GitHub keeps only one pending run per group, so a queued /review or /ask waiting behind an in-flight review is silently cancelled by the next plain comment. A push to a draft or fork PR also cancels a collaborator's in-flight /review (cancel-in-progress is true). The 'only push events cancel' guarantee in the comment and runbook does not hold. Moving the concurrency block onto the job, after the if gate, would fix this."
+        },
+        {
+          "file": ".github/workflows/pr-agent.yml",
+          "line": 57,
+          "endLine": 76,
+          "severity": "minor",
+          "summary": "The daily cap counts only runs whose conclusion is success. Runs cancelled by a newer push, after describe or review has already spent tokens, and runs that fail never count, so rapid pushes are not bounded by the cap. That contradicts the 'counter cannot be outrun' comment and the runbook's 'Collaborators: bounded' claim."
+        },
+        {
+          "file": ".github/workflows/pr-agent.yml",
+          "line": 46,
+          "endLine": 49,
+          "severity": "minor",
+          "summary": "The issue_comment gate never checks github.event.issue.pull_request. Any collaborator comment starting with '/' on a plain issue (not a PR) still starts the paid PR-Agent step and uses up the daily cap, although the workflow and runbook say commands are for PRs."
+        },
+        {
+          "file": "docs/runbooks/ai-review.md",
+          "line": 1,
+          "endLine": 1,
+          "severity": "nit",
+          "summary": "The new runbook is missing from the runbooks list in the docs/README.md directory tree, which still shows only the three existing runbooks."
+        }
+      ],
+      "latencyMs": 48938,
+      "tokens": 192748
+    },
+    "pr-328-c4b6a3b": {
+      "findings": [
+        {
+          "file": ".github/workflows/pr-agent.yml",
+          "line": 84,
+          "endLine": 85,
+          "severity": "major",
+          "summary": "The model chain is inverted: config.model is glm-5.3-flash and the full glm-5.3 is only the first fallback, while the header comment, the runbook table, the 'Known limitations' note and the PR description all say glm-5.3 is primary with flash as fallback. Every review runs on the flash tier, so the documented quality and cost claims (/bin/bash.03-0.08 per review on GLM-5.3) do not hold."
+        },
+        {
+          "file": ".github/workflows/pr-agent.yml",
+          "line": 21,
+          "endLine": 28,
+          "severity": "major",
+          "summary": "The concurrency group is workflow-level with cancel-in-progress and is keyed only on the PR/issue number, and issue_comment runs on every comment. So any comment on the PR cancels the in-flight auto-review before the job-level if or the command check is applied: an ordinary discussion comment, a comment from another bot (e.g. CodeRabbit), or one from a non-collaborator stranger. The tokens already spent are wasted and no review is posted. The trigger should be limited to slash-command comments, or comment runs should use a separate group."
+        },
+        {
+          "file": ".github/workflows/pr-agent.yml",
+          "line": 54,
+          "endLine": 71,
+          "severity": "major",
+          "summary": "The daily cap counts only completed runs with status=success, so it does not bound spend as the docs claim. In-progress runs are not counted, so parallel runs on several PRs all pass the check. Runs cancelled by cancel-in-progress after tokens were spent, and runs that fail or time out, are never counted, so repeated pushes or failures give unbounded paid calls. Meanwhile every non-command collaborator comment (including on plain issues) counts as a successful run, so the cap can be used up without any review being done."
+        },
+        {
+          "file": "docs/runbooks/ai-review.md",
+          "line": 57,
+          "endLine": 61,
+          "severity": "minor",
+          "summary": "Security posture overstates the controls. It says strangers can do nothing, but a non-collaborator comment still cancels an in-flight paid review through the workflow-level concurrency group. It says the 50-run cap 'bounds total spend even for a compromised collaborator account', but cancelled, failed and in-progress runs are not counted (see workflow findings)."
+        },
+        {
+          "file": "docs/runbooks/ai-review.md",
+          "line": 86,
+          "endLine": 87,
+          "severity": "minor",
+          "summary": "The runbook points readers to ~/projects/indy/.claude/ship/PRD.md, a path on the author's own machine that is not in the repository, so no other maintainer can follow the reference. It also leaks a private project path."
+        },
+        {
+          "file": "docs/runbooks/ai-review.md",
+          "line": 1,
+          "endLine": 5,
+          "severity": "nit",
+          "summary": "The new runbook is not added to the runbooks list in docs/README.md, which indexes every file under docs/runbooks/."
+        }
+      ],
+      "latencyMs": 25095,
+      "tokens": 186381
+    },
+    "pr-519-bace5cd": {
+      "findings": [
+        {
+          "file": "src/evaluation/policy-loader.ts",
+          "line": 176,
+          "endLine": 184,
+          "severity": "major",
+          "summary": "Every null from the native readFile is mapped to {status: \"missing\"}, but readFile returns null whenever the path does not resolve to a file, which also covers a missing tree or blob object (e.g. at a shallow-import boundary). The clone path deliberately separates absent (FS_ERROR) from unreadable (GIT_ERROR) so unknown is never read as not there, and native-diff falls back to cloning on a missing blob. Here a read that fails this way silently drops .stratum/policy.yaml or .stratum/ci.yaml, so the default policy is used and CI required checks disappear (the gate fails open) instead of failing closed or cloning. It also lets evaluation disagree with the merge-gate policy read in routes/changes.ts, which still clones."
+        },
+        {
+          "file": "src/evaluation/policy-loader.ts",
+          "line": 195,
+          "endLine": 202,
+          "severity": "minor",
+          "summary": "The PR changes src/evaluation/ (a DOCS_TRIGGERS path in scripts/pr-docs.ts) but updates nothing under docs/user-guide/ or docs/api/, and its description has no 'No docs needed: <why>' line. AGENTS.md requires one or the other, so the Docs & Changelog check will fail."
+        }
+      ],
+      "latencyMs": 33868,
+      "tokens": 209279
+    },
+    "pr-520-81d3838": {
+      "findings": [
+        {
+          "file": "src/ui/pages/change-detail.tsx",
+          "line": 411,
+          "endLine": 525,
+          "severity": "minor",
+          "summary": "The new 'Imported from pull request' line only renders when change.githubPrUrl is set (hasGithubPr && fromGithub). Imported and external changes never get githubPrUrl: createExternalChange and importPullRequest do not write it, and promotion is refused while the mirror is on. So the PR's 'imported changes say they were imported' claim is never met for a real imported change. The test only passes because it builds an impossible state (status external with githubPrUrl). In the one case where both are present (an imported change promoted after the mirror was turned off), the page calls the Stratum-promoted PR 'Imported from', links its number, and drops the draft and 'review happens there' text. The line should link externalPullRequest.url and number, and should not depend on githubPrUrl."
+        },
+        {
+          "file": "src/ui/format.ts",
+          "line": 56,
+          "endLine": 74,
+          "severity": "minor",
+          "summary": "This adds a second evaluatorLabel/EVALUATOR_LABELS map, but src/ui/change-status.ts already has one (used by the Changes list), and the two disagree: 'Diff' vs 'Diff check', 'Checks' vs 'CI checks'. The same failing gate is now named differently on the list and on the change page, which breaks DESIGN.md's 'one label map in code' rule. Reuse or move the existing map instead of duplicating it."
+        },
+        {
+          "file": "src/ui/components/timestamp.tsx",
+          "line": 4,
+          "endLine": 9,
+          "severity": "minor",
+          "summary": "The new Timestamp always shows the absolute date (formatDate) and puts the raw ISO string, with seconds and milliseconds, in title. DESIGN.md 'Dates' and checklist item C require relative time under 7 days and formatAbsoluteUtc in title; main already has formatRelative, formatAbsoluteUtc and a TimeAgo in changes.tsx. It also drops the time of day the old rendering showed, so same-day reviews and comments can no longer be told apart."
+        },
+        {
+          "file": "src/ui/markdown.ts",
+          "line": 35,
+          "endLine": 66,
+          "severity": "minor",
+          "summary": "The shared renderer allows <img> with any http(s) src, and there is no img-src CSP. Until now it applied only to repo READMEs. Applying it to change comments and descriptions means any signed-in user who can read a project, including a public one, can embed remote images that fire when maintainers open the change page: tracking pixels that leak viewer IPs, and the fact that a private change was viewed. The PR defers this to SI-49, but this change is what introduces the exposure."
+        },
+        {
+          "file": "src/ui/styles.ts",
+          "line": 1005,
+          "endLine": 1014,
+          "severity": "nit",
+          "summary": "AGENTS.md requires UI changes to paste REVIEW_CHECKLIST section A output and attach 390px and 1366px screenshots in the PR description. The description has neither, so the 'fits a phone' claim these rules are meant to deliver is unverified."
+        }
+      ],
+      "latencyMs": 81416,
+      "tokens": 243356
+    },
+    "pr-523-28b0c4a": {
+      "findings": [
+        {
+          "file": "src/ui/pages/change-detail.tsx",
+          "line": 306,
+          "endLine": 316,
+          "severity": "minor",
+          "summary": "The pull request card keeps the word \"at\" in front of the new <Timestamp>, which now renders a relative or date-only string, so it reads \"<sha> at 3h ago\" and \"Confirmed by a maintainer at 3h ago\" (or \"at Dec 5, 2026\"). The wording needs to change to fit the shared format, for example \"Imported <sha> 3h ago\" and \"Confirmed by a maintainer 3h ago\"."
+        }
+      ],
+      "latencyMs": 43850,
+      "tokens": 212260
+    },
+    "pr-542-4455c64": {
+      "findings": [
+        {
+          "file": "src/ui/pages/activity.tsx",
+          "line": 153,
+          "endLine": 157,
+          "severity": "minor",
+          "summary": "Event types not in the switch fall to the default branch, which returns only a lead and never a link. The old feed linked every event that carried payload.changeId, so deployment.requested rows (system events that include changeId, emitted from src/deploy/runner.ts) no longer link to their change, and they read as a bare 'Deployment requested' with no name or target. This contradicts the PR's claim that every row links its object."
+        },
+        {
+          "file": "src/ui/pages/activity.tsx",
+          "line": 128,
+          "endLine": 134,
+          "severity": "minor",
+          "summary": "issue.closed names the closing change as plain text ('with <title>'), and nothing links to it. Before this change, the row linked to /changes/<id>. The changelog says activity rows link the change by its title, but here the change can't be reached from the feed."
+        },
+        {
+          "file": "src/ui/styles.ts",
+          "line": 759,
+          "endLine": 765,
+          "severity": "minor",
+          "summary": "The agent tag now uses --merged-surface/--merged-text. DESIGN.md says the merged colour means 'merged only' and that badge colours carry state, never decoration. Because ActorName is shared, the change page and deployments also show every agent in the colour that means a merged change. This is a design-rule violation that reviewers block on."
+        },
+        {
+          "file": "src/ui/styles.ts",
+          "line": 737,
+          "endLine": 741,
+          "severity": "minor",
+          "summary": "The actor column is fixed at 11rem, and .activity-who .actor-name becomes a flex container. A user's @handle is then an anonymous flex item that the parent clips with no ellipsis: text-overflow doesn't reach into a flex child. Neither user nor agent names get a title attribute, so a long name is cut off and can't be read in full. DESIGN.md asks for truncation with an ellipsis and a title."
+        },
+        {
+          "file": "src/ui/pages/repo.tsx",
+          "line": 166,
+          "endLine": 191,
+          "severity": "nit",
+          "summary": "The description and changelog say the line reads 'Forked from acme/api \u00b7 Up to date \u00b7 synced 4h ago at abcdef1 \u00b7 auto-sync on', but only the auto-sync part gets a ' \u00b7 '. Source, badge and 'synced \u2026' run together as text ('acme/api Up to date synced 4h ago', as the new test itself asserts). Also, a non-GitHub source that has never synced reads 'Synced from <url> Not synced', which contradicts itself."
+        },
+        {
+          "file": "src/ui/styles.ts",
+          "line": 887,
+          "endLine": 887,
+          "severity": "nit",
+          "summary": ".issues-linked-change now has overflow-wrap:anywhere and drops the mono font. When no title is found and the link falls back to the change id, the id can break mid-token. DESIGN.md says IDs never wrap mid-token."
+        }
+      ],
+      "latencyMs": 70885,
+      "tokens": 241341
+    },
+    "pr-542-69c2e20": {
+      "findings": [
+        {
+          "file": "src/ui/pages/activity.tsx",
+          "line": 177,
+          "endLine": 193,
+          "severity": "major",
+          "summary": "foldActivity folds consecutive system events by type alone, ignoring the payload, but change.evaluated (change-flow.ts, evaluation-run.ts), change.reverted and auto-close issue.closed (issue-autoclose.ts loops and emits one per issue) are all emitted with a system actor. Evaluations of different changes, with different pass/fail outcomes, collapse into one row such as \"Gates passed on <newest change> x3\", and several issues closed by one merge read as \"Closed issue #3 ... x2\", hiding the other changes' failures and the other issues. DESIGN.md only allows collapsing identical system events; the fold should also compare the payload (changeId, issueNumber, passed, repo)."
+        },
+        {
+          "file": "src/ui/styles.ts",
+          "line": 756,
+          "endLine": 762,
+          "severity": "minor",
+          "summary": "The new agent tag is coloured with --merged-surface/--merged-text, but DESIGN.md reserves that purple pair for merged only (\"that color means merged and nothing else\"), and the Changes list's agent tag (.change-agent-tag) is neutral. ActorName is shared, so this purple agent tag also shows on the change page, deployments and diff views, next to real Merged badges."
+        },
+        {
+          "file": "changelog.d/si-16-shared-vocabulary.md",
+          "line": 9,
+          "endLine": 10,
+          "severity": "minor",
+          "summary": "The release note (and PR description) quote the sync line as \"Forked from acme/api \u00b7 Up to date \u00b7 synced 4h ago...\", but repo.tsx renders no separator between the source, the badge and the time. Only gap spacing separates them, so the text actually reads \"Forked from acme/api Up to date synced 4h ago at abcdef1 \u00b7 auto-sync on\" (the new test asserts exactly that). The shipped release-note wording doesn't match what users see."
+        }
+      ],
+      "latencyMs": 52321,
+      "tokens": 233225
+    },
+    "pr-543-391e9f4": {
+      "findings": [
+        {
+          "file": ".coderabbit.yaml",
+          "line": 20,
+          "endLine": 23,
+          "severity": "nit",
+          "summary": "The existing pre_merge_checks comment still says switching the docs check to \"error\" mode 'withholds approval until resolved', but this change turns CodeRabbit approvals off, so error mode would no longer withhold anything; the comment now misleads whoever later flips it to error expecting it to block."
+        }
+      ],
+      "latencyMs": 39795,
+      "tokens": 203609
+    },
+    "pr-553-80b45bf": {
+      "findings": [
+        {
+          "file": "AGENTS.md",
+          "line": 61,
+          "endLine": 63,
+          "severity": "major",
+          "summary": "The PR-Agent check filters workflow runs by ?branch=<branch>, but runs started by a /review, /improve or /ask comment (issue_comment events) run on the default branch, so their head_branch is main, not stratum/<change id> (pr-agent.yml triggers on issue_comment; docs/runbooks/ai-review.md says comment runs use the default branch). Since pushes never re-trigger PR-Agent, a /review comment is the only way to get a fresh review, and that in-flight or queued run never shows up in this query. An agent following the rule can merge while it is still running, which is the post-merge finding this change is meant to prevent."
+        },
+        {
+          "file": "AGENTS.md",
+          "line": 57,
+          "endLine": 63,
+          "severity": "minor",
+          "summary": "Step 5 says to wait for every bot to finish on the head commit, but the PR-Agent test only checks that no run is queued or in progress, so it also passes when PR-Agent never ran. That covers a PR that is still a draft (promote opens it as a draft and pr-agent.yml skips drafts until ready_for_review), one opened by the Stratum app (Bot senders are skipped), or one checked just after it was marked ready, before the run is queued. PR-Agent also never reviews a head commit pushed after its first run. The check should require a completed run since the PR was marked ready, and the text should not promise a review of the head commit."
+        }
+      ],
+      "latencyMs": 25172,
+      "tokens": 187156
+    },
+    "pr-554-1427607": {
+      "findings": [
+        {
+          "file": "src/routes/changes.ts",
+          "line": 2748,
+          "endLine": 2756,
+          "severity": "major",
+          "summary": "isBehindProject(change) compares forkPointSha with baseSha as recorded when the change was evaluated, but rootEntryDiffers compares against the project's live tip. After a sync that brings new .github/ commits to the project, a change that was not behind at evaluation (and does not touch .github/) is classed github_workflows. Its owner gets an email saying it changes GitHub workflows, and the list says only a person can promote it, when the agent only needs to update the workspace. Changes evaluated before forkPointSha existed always count as not behind."
+        },
+        {
+          "file": "src/services/promotion-waiting.ts",
+          "line": 140,
+          "endLine": 214,
+          "severity": "major",
+          "summary": "A send that fails for good (recipient's users row gone after account erasure, or a send that keeps throwing) gives the claim back. The row is then picked up again every five minutes forever. The sweep orders by promotion_notified_at with LIMIT 25, so once 25 such rows exist they fill every batch, and no other change's reminder is ever sent."
+        },
+        {
+          "file": "src/services/promotion-waiting.ts",
+          "line": 69,
+          "endLine": 81,
+          "severity": "minor",
+          "summary": "A repeat refusal for the same revision keeps notified_at but overwrites promotion_waiting_user_id, reason and URL. If a different person's credential (another user, or another owner's agent) is refused later, nobody new is emailed. The change page then shows '@B was emailed', which is false, and the 24-hour reminder goes to B instead of A, who got the first notice."
+        },
+        {
+          "file": "migrations/090_promotion_waiting.sql",
+          "line": 15,
+          "endLine": 16,
+          "severity": "minor",
+          "summary": "The PR says user erasure already covers the new columns, but promotion_waiting_user_id is not in deletion.ts IDENTITY_COLUMNS. An erased user's id stays on changes in org-owned projects. That also feeds the endless-retry reminder problem, because getUser no longer finds the user."
+        },
+        {
+          "file": "src/storage/changes.ts",
+          "line": 99,
+          "endLine": 100,
+          "severity": "minor",
+          "summary": "rowToChange now attaches promotionWaiting (with the recipient's userId, sha and timestamps) to every Change. GET /api/changes/:id and stratum_get_change return it raw to anyone who can read the project, including stale records for older revisions or non-accepted changes that the UI filters out. The Change schema in docs/api/openapi.yml was not updated to document the field."
+        }
+      ],
+      "latencyMs": 74799,
+      "tokens": 234520
+    },
+    "pr-554-24e4c0b": {
+      "findings": [
+        {
+          "file": "src/storage/changes.ts",
+          "line": 99,
+          "endLine": 100,
+          "severity": "minor",
+          "summary": "rowToChange now puts `promotionWaiting` (since, reason, sha, the recipient's userId, notifiedAt, remindedAt) on every Change, so GET /api/changes/:id, the project changes list API and the MCP get-change tool return it. That is an API shape change, but the Change schema in docs/api/openapi.yml and docs/api/endpoints/changes.md were not updated. Unlike the UI, the API does not filter it to an accepted change at the evaluated revision, so stale records (after re-evaluation, rejection or merge) are returned as if current."
+        },
+        {
+          "file": "src/services/promotion-waiting.ts",
+          "line": 287,
+          "endLine": 332,
+          "severity": "minor",
+          "summary": "The sweep retries every unsent notice and due reminder every five minutes with no backoff or attempt limit, ordered oldest first with LIMIT 25. Sends that keep failing (for example a recipient address the mail binding rejects) stay at the head of the queue forever, so once there are 25 of them, newer unsent notices and reminders are never retried. That contradicts the docs' promise that a failed notice is retried 'until it goes out'."
+        },
+        {
+          "file": "src/routes/changes.ts",
+          "line": 2750,
+          "endLine": 2759,
+          "severity": "minor",
+          "summary": "`github_workflows` is recorded only when the project tip still equals change.baseSha. On a project that is synced often (AGENTS.md has every agent sync before forking), a change that really edits `.github/` is usually refused after the project has moved, and no one is notified, with nothing shown. The PR description says it notifies whenever `.github/` differs and the workspace is not behind. It does not mention this condition, which silently drops the motivating case (other work queued behind the change)."
+        }
+      ],
+      "latencyMs": 83945,
+      "tokens": 236135
+    },
+    "pr-563-6fb2683": {
+      "findings": [
+        {
+          "file": "src/evaluation/llm-evaluator.ts",
+          "line": 621,
+          "endLine": 634,
+          "severity": "minor",
+          "summary": "The follow-up prompt lists every open earlier finding (including nits and other non-blocking ones, and even when the last review passed) under the heading 'These findings failed the last review'. This misleads the model; it may lower its score because of old nits, and a score below the threshold fails the change. That contradicts the documented rule that a finding which never failed the change does not start failing it later. The heading should separate blocking findings from merely open ones."
+        },
+        {
+          "file": "src/storage/review-delta.ts",
+          "line": 68,
+          "endLine": 72,
+          "severity": "minor",
+          "summary": "buildReviewDelta walks the whole 64-level window from the tip, following every parent, with an empty commit cache. It does not stop once the reviewed commit and the fork point are found, so every follow-up evaluation adds up to 64 serial readCommit round trips before any evaluator starts, even when the reviewed commit is one commit back. In histories with many merges, this all-parents walk can also exceed the 1000-read commit budget, so the review silently falls back to a full review every time."
+        },
+        {
+          "file": "docs/user-guide/code-review.md",
+          "line": 293,
+          "endLine": 295,
+          "severity": "minor",
+          "summary": "EvalRun responses now carry a new 'review' object (scope, toSha, fromSha, findings, blocking), and the guide documents it as part of the API. But the EvalRun schema in docs/api/openapi.yml was not updated, so the API reference does not describe this field, which AGENTS.md requires for an API shape change. The guide and the migration 090 comment also leave out the 'blocking' key that is stored and returned."
+        }
+      ],
+      "latencyMs": 148305,
+      "tokens": 262430
+    },
+    "pr-566-75373ba": {
+      "findings": [
+        {
+          "file": "src/routes/changes.ts",
+          "line": 332,
+          "endLine": 341,
+          "severity": "major",
+          "summary": "The description (and the changelog's 'follows the policy its verdict was reached under') says the verdict posted on promotion now uses the standing run's round (published.evalRunId). postPromotionVerdict still calls latestEvaluationReport(published, runs.data) with no { runId }, so with overlapping evaluations the promoted PR can get another run's results and that run's inlineComments setting. The two promised route tests are also not in the diff."
+        },
+        {
+          "file": "src/github/inline-review.ts",
+          "line": 293,
+          "endLine": 301,
+          "severity": "major",
+          "summary": "The description says a review whose diff was truncated no longer counts as complete. That is not implemented. reviewWasComplete only checks reason for 'partial review', but the llm evaluator puts 'Diff truncated for review: ...' in issues, not reason. A truncated review still resolves inline threads for findings in the part it never read. The promised truncated-review test in tests/github-inline-review.test.ts is missing too."
+        },
+        {
+          "file": "migrations/092_eval_run_inline_review.sql",
+          "line": 1,
+          "endLine": 8,
+          "severity": "minor",
+          "summary": "The description names the migration 093_eval_run_inline_review.sql, but the diff and the changelog add 092, skipping 090 and 091 after 089. The number the author meant is unclear: if 092 is already used on main, the files collide, and if not, the description is wrong."
+        },
+        {
+          "file": "src/storage/eval-runs.ts",
+          "line": 29,
+          "endLine": 33,
+          "severity": "minor",
+          "summary": "EvalRun gains inlineReview, which rowToEvalRun sets and which the change and evaluate API responses now return in evalRuns. docs/api/openapi.yml's EvalRun schema is not updated. AGENTS.md requires the API docs to change with the API shape."
+        },
+        {
+          "file": "docs/user-guide/code-review.md",
+          "line": 313,
+          "endLine": 315,
+          "severity": "minor",
+          "summary": "The canonical review: block example, which readers copy to set up guidance, now sets inlineComments: false. Copying it as-is silently turns off inline PR comments. It should show the key commented out or with its default, true. The same applies to the website mirror."
+        }
+      ],
+      "latencyMs": 50949,
+      "tokens": 215559
+    }
+  }
+}

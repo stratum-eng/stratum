@@ -1,0 +1,406 @@
+/**
+ * Agentic reviewers for the review eval suite: a reviewer that works in a
+ * checkout of the whole repository at the case's commit, as Claude Code or
+ * Codex would in a container, instead of a single model call on the diff.
+ *
+ * Two kinds, chosen by the `--model` value so the workflow's one model input
+ * can pick them:
+ *
+ * - `replay:PATH`: findings an agent already produced outside this runner
+ *   (Claude Code, run as a coding agent with the repository checked out),
+ *   read from a JSON file and scored here with the same judge and rules as
+ *   every other setting. No reviewer is called.
+ * - `codex:MODEL[#EFFORT]`: OpenAI's Codex CLI (`codex exec`), run per case in
+ *   a snapshot of the repository at the case's commit, read-only sandbox,
+ *   through Cloudflare AI Gateway on the suite's Cloudflare token (Unified
+ *   Billing, no OpenAI key).
+ *
+ * Both are eval tooling only: nothing here is used by the gate.
+ */
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ReviewCase } from "../../src/evaluation/review-eval";
+import type { EvalResult } from "../../src/evaluation/types";
+import { AppError } from "../../src/utils/errors";
+import type { Result } from "../../src/utils/result";
+
+/** One finding as an agent reports it. */
+export interface AgentFinding {
+  file?: string;
+  line?: number;
+  endLine?: number;
+  severity?: string;
+  summary: string;
+}
+
+/** What an agentic review of one case came to. */
+export interface AgentReview {
+  result: Result<EvalResult, AppError>;
+  inputTokens: number;
+  outputTokens: number;
+  /** Cached input tokens, part of `inputTokens`, where the agent reports them. */
+  cachedInputTokens?: number;
+  /** Dollars at list price, when the agent's tokens can be priced. */
+  dollars?: number;
+  latencyMs: number;
+}
+
+export type AgentReviewer = (testCase: ReviewCase) => Promise<AgentReview>;
+
+/** The verdict the suite's own rule gives: only a major or worse finding fails a change. */
+export function agentVerdict(findings: readonly AgentFinding[], note: string): EvalResult {
+  const blocking = findings.filter((f) => f.severity === "major" || f.severity === "blocker");
+  return {
+    passed: blocking.length === 0,
+    score: blocking.length === 0 ? 1 : 0,
+    reason: note,
+    // A finding's location goes into its text the way the scorer reads it:
+    // `path:start-end`, a path the diff touches.
+    issues: findings.map((f) => {
+      const where = f.file
+        ? `${f.file}${f.line ? `:${f.line}${f.endLine && f.endLine > f.line ? `-${f.endLine}` : ""}` : ""} `
+        : "";
+      return `${where}[${f.severity ?? "unrated"}] ${f.summary}`;
+    }),
+  };
+}
+
+// ---------------------------------------------------------------- replay
+
+interface ReplayFile {
+  reviewer: string;
+  cases: Record<
+    string,
+    {
+      findings: AgentFinding[];
+      latencyMs: number;
+      tokens?: number;
+      inputTokens?: number;
+      outputTokens?: number;
+      dollars?: number;
+    }
+  >;
+}
+
+/** `replay:PATH`: score findings an agent produced elsewhere. */
+export function replayReviewer(path: string): { reviewer: AgentReviewer; label: string } {
+  const file = JSON.parse(readFileSync(path, "utf8")) as ReplayFile;
+  return {
+    label: file.reviewer,
+    reviewer: async (testCase) => {
+      const entry = file.cases[testCase.name];
+      if (!entry) {
+        return {
+          result: { success: false, error: new AppError("no replayed review", "NO_REPLAY") },
+          inputTokens: 0,
+          outputTokens: 0,
+          latencyMs: 0,
+        };
+      }
+      return {
+        result: {
+          success: true,
+          data: agentVerdict(entry.findings, `replayed from ${file.reviewer}`),
+        },
+        inputTokens: entry.inputTokens ?? entry.tokens ?? 0,
+        outputTokens: entry.outputTokens ?? 0,
+        ...(entry.dollars !== undefined ? { dollars: entry.dollars } : {}),
+        latencyMs: entry.latencyMs,
+      };
+    },
+  };
+}
+
+// ---------------------------------------------------------------- codex
+
+/** Pinned so a run is repeatable; the latest on npm on Dec 9, 2026. */
+export const CODEX_VERSION = "0.175.0";
+
+/**
+ * List prices, USD per million tokens (OpenAI's API pricing page, standard
+ * tier, Dec 9, 2026). Cached input is billed at its own rate.
+ */
+export const CODEX_PRICES: Record<string, { input: number; cached: number; output: number }> = {
+  "gpt-6.2-sol": { input: 2, cached: 0.1, output: 10 },
+  "gpt-6.2-astra": { input: 8, cached: 0.4, output: 40 },
+  "gpt-6.1-terra": { input: 1, cached: 0.05, output: 5 },
+};
+
+/** The task each agent is given: the same brief as the Claude Code run. */
+export const AGENT_REVIEW_PROMPT = `You are reviewing one pull request to the Stratum repository, as a senior engineer would. This is an offline evaluation: post nothing anywhere, change no file, and do not use git, the network, or any path outside the current directory.
+
+Inputs, in the current directory:
+- pr.md: the pull request's title and description (the author's intent).
+- diff.patch: the unified diff under review.
+- repo/: the whole repository checked out at the pull request's head commit (the code after the change). Read AGENTS.md there first: it holds the repository's rules for contributors and reviewers (docs, changelog, tests, conventions). For UI files (src/ui/, src/routes/*.tsx, src/middleware/*.tsx, website/) also apply docs/design/DESIGN.md.
+
+Your job: find every real problem in this change that the author should fix before merging. Explore the repository freely to confirm each one: read callers of changed functions, other code paths that should have changed alongside, tests, docs, and the API spec. Look especially for: logic errors and races, behaviour broken for existing callers or old data, state that can go stale, security problems, missing or wrong documentation or OpenAPI updates that AGENTS.md requires, and claims in the description the code does not meet. Report only problems you have confirmed by reading the code; no style nits, no "consider adding a test" unless AGENTS.md requires it, no pre-existing problems the diff does not touch or make worse.
+
+Severity: blocker (breaks the product or security), major (wrong behaviour, data loss or a security gap in normal use), minor (edge case, docs or spec gap, misleading text, small inconsistency), nit (cosmetic).
+
+Answer with JSON only: {"findings":[{"file":"path/as/in/the/diff","line":123,"endLine":130,"severity":"major","summary":"one or two sentences: what is wrong and what it breaks"}]}. file is a path the diff changes when the problem is in a changed file (the root-cause file if the defect spans files); line and endLine are line numbers in the NEW version of that file (0 if none). An empty list is a valid answer when the change is sound.`;
+
+const FINDINGS_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["findings"],
+  properties: {
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["file", "line", "endLine", "severity", "summary"],
+        properties: {
+          file: { type: "string" },
+          line: { type: "integer" },
+          endLine: { type: "integer" },
+          severity: { type: "string", enum: ["blocker", "major", "minor", "nit"] },
+          summary: { type: "string" },
+        },
+      },
+    },
+  },
+};
+
+/** Files that hold the suite's own answers, removed from a case's snapshot unless the diff touches them. */
+function isAnswerFile(path: string): boolean {
+  return (
+    /^tests\/review-eval\/(cases|results|replays)\//.test(path) ||
+    path === "docs/developer/review-evals.md"
+  );
+}
+
+/**
+ * A directory holding the repository at the case's commit (no `.git`, so no
+ * later history), its diff and its description. Answer files are left out so
+ * the reviewer is blind to what the suite expects.
+ */
+export function caseWorkspace(testCase: ReviewCase): string {
+  const sha = testCase.source?.sha;
+  if (!sha) throw new Error(`${testCase.name} names no commit`);
+  const dir = mkdtempSync(join(tmpdir(), `review-${testCase.name}-`));
+  const repo = join(dir, "repo");
+  execFileSync("mkdir", ["-p", repo]);
+  const tar = join(dir, "repo.tar");
+  execFileSync("git", ["archive", "-o", tar, sha]);
+  execFileSync("tar", ["-xf", tar, "-C", repo]);
+  rmSync(tar, { force: true });
+  const touched = new Set(
+    [...testCase.diff.matchAll(/^(?:\+\+\+ b|--- a)\/(.+)$/gm)].map((m) => m[1] ?? ""),
+  );
+  const files = execFileSync("git", ["ls-tree", "-r", "--name-only", sha], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  }).split("\n");
+  for (const path of files) {
+    if (path && isAnswerFile(path) && !touched.has(path)) rmSync(join(repo, path), { force: true });
+  }
+  writeFileSync(join(dir, "diff.patch"), testCase.diff);
+  writeFileSync(join(dir, "pr.md"), `# ${testCase.title ?? ""}\n\n${testCase.description ?? ""}\n`);
+  return dir;
+}
+
+/** Run one process, collecting stdout, with a hard deadline. */
+function run(
+  cmd: string,
+  args: string[],
+  opts: { cwd: string; env: Record<string, string | undefined>; timeoutMs: number },
+): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, {
+      cwd: opts.cwd,
+      env: opts.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, opts.timeoutMs);
+    child.stdout.on("data", (d) => {
+      stdout += d.toString();
+    });
+    child.stderr.on("data", (d) => {
+      stderr = (stderr + d.toString()).slice(-4000);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr, timedOut });
+    });
+  });
+}
+
+/** Where Codex sends its model calls, and the model id that endpoint takes. */
+export interface CodexRoute {
+  baseUrl: string;
+  model: string;
+}
+
+/**
+ * Find a Cloudflare route that speaks the OpenAI Responses API (the only wire
+ * API Codex's custom providers support) for this model on this token: AI
+ * Gateway's OpenAI provider path on the account's default gateway, then the
+ * REST API's OpenAI-compatible endpoint. Each answer is printed, so a run that
+ * finds none says why.
+ */
+export async function probeCodexRoute(
+  accountId: string,
+  token: string,
+  model: string,
+): Promise<CodexRoute> {
+  const candidates: CodexRoute[] = [
+    { baseUrl: `https://gateway.ai.cloudflare.com/v1/${accountId}/default/openai`, model },
+    {
+      baseUrl: `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1`,
+      model: `openai/${model}`,
+    },
+  ];
+  const tried: string[] = [];
+  for (const route of candidates) {
+    const response = await fetch(`${route.baseUrl}/responses`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ model: route.model, input: "Reply with OK.", max_output_tokens: 64 }),
+    }).catch((error: unknown) => error as Error);
+    if (response instanceof Error) {
+      tried.push(`${route.baseUrl} (${route.model}): ${response.message}`);
+      continue;
+    }
+    const text = await response.text();
+    tried.push(`${route.baseUrl} (${route.model}): HTTP ${response.status} ${text.slice(0, 200)}`);
+    if (response.ok) {
+      console.log(`codex route      ${route.baseUrl} model ${route.model}`);
+      return route;
+    }
+  }
+  throw new Error(
+    `no Cloudflare route serves ${model} on the Responses API:\n  ${tried.join("\n  ")}`,
+  );
+}
+
+/** `codex:MODEL[#EFFORT]`: Codex CLI in a read-only sandbox over a snapshot of the case's commit. */
+export function codexReviewer(
+  route: CodexRoute,
+  priceModel: string,
+  effort: string | undefined,
+  token: string,
+  timeoutMs: number,
+): AgentReviewer {
+  const price = CODEX_PRICES[priceModel];
+  return async (testCase) => {
+    const dir = caseWorkspace(testCase);
+    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
+    try {
+      writeFileSync(
+        join(home, "config.toml"),
+        [
+          `model_provider = "cloudflare-ai-gateway"`,
+          `model = ${JSON.stringify(route.model)}`,
+          ...(effort ? [`model_reasoning_effort = ${JSON.stringify(effort)}`] : []),
+          "",
+          "[model_providers.cloudflare-ai-gateway]",
+          `name = "Cloudflare AI Gateway"`,
+          `base_url = ${JSON.stringify(route.baseUrl)}`,
+          `env_key = "CLOUDFLARE_API_KEY"`,
+          `wire_api = "responses"`,
+          "",
+        ].join("\n"),
+      );
+      writeFileSync(join(home, "schema.json"), JSON.stringify(FINDINGS_SCHEMA));
+      const started = Date.now();
+      // The token goes to this one process only, as Codex's CI guidance asks.
+      const out = await run(
+        "npx",
+        [
+          "-y",
+          `@openai/codex@${CODEX_VERSION}`,
+          "exec",
+          "--json",
+          "--ephemeral",
+          "--skip-git-repo-check",
+          "--sandbox",
+          "read-only",
+          "--output-schema",
+          join(home, "schema.json"),
+          "-o",
+          join(home, "answer.json"),
+          AGENT_REVIEW_PROMPT,
+        ],
+        {
+          cwd: dir,
+          env: { ...process.env, CODEX_HOME: home, CLOUDFLARE_API_KEY: token },
+          timeoutMs,
+        },
+      );
+      const latencyMs = Date.now() - started;
+      let inputTokens = 0;
+      let cachedInputTokens = 0;
+      let outputTokens = 0;
+      for (const line of out.stdout.split("\n")) {
+        if (!line.startsWith("{")) continue;
+        try {
+          const event = JSON.parse(line) as {
+            type?: string;
+            usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number };
+          };
+          if (event.type === "turn.completed" && event.usage) {
+            inputTokens += event.usage.input_tokens ?? 0;
+            cachedInputTokens += event.usage.cached_input_tokens ?? 0;
+            outputTokens += event.usage.output_tokens ?? 0;
+          }
+        } catch {
+          // not an event line
+        }
+      }
+      const dollars = price
+        ? ((inputTokens - cachedInputTokens) * price.input +
+            cachedInputTokens * price.cached +
+            outputTokens * price.output) /
+          1_000_000
+        : undefined;
+      const usage = {
+        inputTokens,
+        cachedInputTokens,
+        outputTokens,
+        latencyMs,
+        ...(dollars !== undefined ? { dollars } : {}),
+      };
+      let answer: { findings?: AgentFinding[] } | undefined;
+      try {
+        answer = JSON.parse(readFileSync(join(home, "answer.json"), "utf8")) as {
+          findings?: AgentFinding[];
+        };
+      } catch {
+        answer = undefined;
+      }
+      if (!answer?.findings) {
+        const why = out.timedOut ? `timed out after ${timeoutMs} ms` : `exit ${out.code}`;
+        return {
+          ...usage,
+          result: {
+            success: false,
+            error: new AppError(
+              `codex gave no answer (${why}): ${out.stderr.replace(/\s+/g, " ").slice(-300)}`,
+              "CODEX_FAILED",
+            ),
+          },
+        };
+      }
+      return {
+        ...usage,
+        result: { success: true, data: agentVerdict(answer.findings, `codex ${route.model}`) },
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  };
+}
