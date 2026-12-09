@@ -212,3 +212,31 @@ rate limits / spend caps on the Cloudflare gateway are the backstop.
 - A build-your-own alternative (a Cloudflare Worker reviewer with a custom rubric) was specced
   and shelved in favor of PR-Agent; revisit as a Stratum-native feature once the project
   self-hosts off GitHub.
+
+## Claude Code review (trial)
+
+`.github/workflows/claude-review.yml` runs the official Claude Code GitHub Action
+(`anthropics/claude-code-action`, pinned by commit) with Anthropic's `code-review` plugin, beside
+PR-Agent and CodeRabbit, for a two-week comparison (Stratum issue SI-63). Same triggers as
+PR-Agent: once per non-draft, non-fork PR, on opened / reopened / ready_for_review, except that
+a PR marked ready by Stratum's "Mark ready" button (sent as `stratum-eng[bot]`) is reviewed too. The plugin
+runs parallel bug and rules agents, re-checks each finding, and posts an inline comment per
+confirmed issue or one "No issues found" summary. Comments come from `claude[bot]`.
+
+**Billing.** It authenticates with a Claude subscription token, not an API key, so a review
+spends the subscriber's plan usage, not money. Anthropic allows that token for the subscriber's
+own work only: use this workflow on repositories we own, never to review other people's
+projects (Stratum Review for outside projects stays on API keys).
+
+**Setup.** Run `claude setup-token` on a machine signed in to the subscription, and save the
+printed token as the repository Actions secret `CLAUDE_CODE_OAUTH_TOKEN`. The Claude GitHub App
+must be installed on the repository (the action exchanges the job's `id-token` for an app token
+to post comments; the workflow's own token is read-only).
+
+**Bounds.** At most 20 successful runs a day (same best-effort cap as PR-Agent), a 20-minute
+job timeout, and the review step is `continue-on-error`: an expired token or a hit usage limit
+leaves the PR green. It is not a required check. The plugin is fetched from Anthropic's official
+plugin marketplace at run time; the action itself is pinned.
+
+**Turning it off.** Disable the workflow in the Actions tab, or delete the secret (the step then
+fails softly). To end the trial, delete `.github/workflows/claude-review.yml` and the secret.
