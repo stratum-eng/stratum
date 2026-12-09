@@ -318,6 +318,7 @@ test files by default, so docs, changelog and test findings are out of its reach
 | Codex, GPT-6.2 Sol high + verifier, bar cases only | | | 1 of 3 clean | 14 | 7.8 | $0.646 | 284 s |
 | Codex, GPT-6.2 Sol medium + verifier, bar cases only | | | 0 of 3 clean | 16 | 6.7 | $0.444 | 162 s |
 | Codex, GPT-6.2 Sol medium + strict brief, bar cases only | | | 1 of 3 clean | 12 | 4.1 | $0.261 | 76 s |
+| OpenCodeReview 1.14.10, GPT-5.6 Luna, bar cases only (10 of 11 run) | | | 2 of 2 clean | 3 | 2.1 | $0.065 (upper bound) | 67 s |
 
 Codex is the first setting near the launch bar, at about 40 times Luna's cost and with about seven
 unlisted findings a case still to triage. One Codex case crashed at start-up and counts as a miss.
@@ -339,6 +340,11 @@ tokens, 87% of them cached, and writes about 4k; uncached input is about 60% of 
 `FINDINGS` log line now carries cached input, turns and commands per case, and `filesOpened`, an
 estimate from the file paths named in its commands (a search such as `rg foo src` reads files it
 doesn't name, so they aren't counted).
+
+OpenCodeReview on Luna (`ocr:gpt-5.6-luna+spend=1+cases=bar`, under a $1 cap; one clean case was held
+back by the cap) placed 3 of the 22 bar findings, and 5 of its 21 findings were worth raising (24%). It
+averaged about 286k input tokens a review, and the larger cases ran to the 400k-token cap, so it is
+cheap because Luna is, not because it reads less.
 
 ## Next
 
