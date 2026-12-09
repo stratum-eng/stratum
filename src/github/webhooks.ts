@@ -224,6 +224,35 @@ async function handlePush(
 }
 
 /**
+ * Whether a pull request event is about the pull request this change opened.
+ * The change is found by branch name, and a branch name can carry more than one
+ * pull request: an earlier one that was closed, or one someone opened by hand
+ * from `stratum/<change id>`. Once the change knows its pull request's number,
+ * an event for any other number is not about it (SI-67). A change with no
+ * stored number has nothing to compare, so it keeps taking the event.
+ *
+ * A mismatch is a normal delivery, not a failure: it is logged at debug level
+ * and the caller returns without recording an error.
+ */
+function eventIsForChangesPullRequest(
+  change: { id: string; githubPrNumber?: number },
+  eventPrNumber: number,
+  logger: Logger,
+  event: string,
+): boolean {
+  if (change.githubPrNumber === undefined || change.githubPrNumber === eventPrNumber) {
+    return true;
+  }
+  logger.debug("Pull request event is for another pull request on the change's branch; ignored", {
+    changeId: change.id,
+    event,
+    eventPrNumber,
+    changePrNumber: change.githubPrNumber,
+  });
+  return false;
+}
+
+/**
  * Handle pull request event from GitHub.
  * Maps PR open/close/merge to Stratum Change records.
  * Exported for testing.
@@ -387,6 +416,7 @@ export async function handlePullRequest(
       pr.head.ref,
     );
     if (!existing) return;
+    if (!eventIsForChangesPullRequest(existing, prNumber, logger, action)) return;
     await recordGithubPrLink(env.DB, logger, existing.id, {
       githubPrDraft: action === "converted_to_draft",
     });
@@ -405,6 +435,7 @@ export async function handlePullRequest(
       logger.debug("No Change found for closed PR branch", { branch: pr.head.ref });
       return;
     }
+    if (!eventIsForChangesPullRequest(existing, prNumber, logger, action)) return;
 
     const mergedAt = pr.merged_at;
     const written = await applyPullRequestClosed(env.DB, logger, existing, {
@@ -508,6 +539,7 @@ export async function handlePullRequestReview(
     logger.debug("No Change found for reviewed PR branch", { branch: headRef });
     return;
   }
+  if (!eventIsForChangesPullRequest(existing, prNumber, logger, "review")) return;
 
   // A GitHub "approved" review must NOT move a Change into a mergeable state.
   // The reviewer is an arbitrary GitHub identity with no mapping to an authorized
