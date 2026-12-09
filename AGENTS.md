@@ -73,6 +73,12 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    then promote again. It says nothing
    about the change, so don't hand the change to a person for it; if it keeps happening, say
    so to the person you are working for.
+
+   **If only a person can promote it** (the change edits `.github/` or the merge-protection
+   config, or promotion answers `PROMOTION_NEEDS_PERSON`), run the full local suite before you
+   hand it over: `npm run typecheck`, `npm run lint`, `npm test` and `npm run precheck`, all
+   passing on the workspace's tip. Every failed CI round on such a change costs a person another
+   promotion, so it should reach them once.
 5. **Review, CI and merge happen on that pull request**, as before. **Before merging, let the
    review bots finish on the head commit, then read what they found** (Stratum issue #70). Green
    required checks are not enough: the bots are not required checks, and a finding that lands
