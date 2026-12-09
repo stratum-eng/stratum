@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-09
+
+### Changed
+- **Promote to GitHub is much faster.** It used to clone the change's whole history and, once GitHub's `main` had moved on since the workspace was forked, upload the repository's entire history to GitHub on every press. It now clones shallow and sends GitHub only the change's own commits and the files they add or change, asking GitHub which commits it already has. If that cannot be settled it falls back to the old full push, so promotion never depends on the shortcut.
+
+### Fixed
+- **The spinner on a pressed button now visibly turns.** On primary buttons such as Promote its moving arc was the same blue as the button, so it looked frozen; it is now drawn in the button's text colour. With Reduce Motion on it fades in and out instead of stopping.
+- **An advisory AI review no longer hides what it would have decided, or closes findings it never re-read.** When an advisory review would have failed the change, the change's own reason (shown by `git push` and on the change page) now carries its "Advisory, would have failed:" reason instead of only "All evaluators passed." And an advisory review that failed closed with no findings, such as one that timed out, no longer counts as a complete review, so earlier review threads on the pull request stay open.
+- **GitHub events from another pull request on the same branch no longer change a promoted change.** Closing, merging, marking ready or draft, or requesting changes on a different pull request opened from a change's `stratum/<change id>` branch (an earlier one that was closed, or one opened by hand) used to act on the change. Stratum now checks the event's pull request number against the one the change opened and ignores the rest.
+
+### Added
+- **An advisory AI review.** `advisory: true` on a policy's `llm` entry keeps the review running, its findings posted and its cost counted, but its verdict never fails the change. Each verdict says whether a blocking review would have failed it, so a project can try a stricter reviewer before letting it gate merges.
+- **The hosted AI review can run a third-party model.** An `llm` entry may name a model from Cloudflare's catalog such as `openai/gpt-5.6-luna`; it runs through the instance's Workers AI binding and AI Gateway (the operator's `REVIEW_AI_GATEWAY_ID`, or the account's default gateway) and is billed to the account's Cloudflare credits. The review budgets price GPT-5.6 Luna at its list rates.
+- **The AI review's repository context now includes callers and tests.** With `llm.contextChars`
+  set, each review call also shows the code elsewhere that uses what the change edits, adds or
+  removes: its callers first, then the tests that exercise it, found by searching the repository at
+  the change's commit. A bug that only shows where a changed function is called can now be seen.
+  Context stays off unless a policy turns it on.
+- **The AI review can read the repository itself before its verdict.** Set `explore: true` on the
+  `llm` entry and the reviewer may ask to read files or line ranges, search for a word or list a
+  directory at the change's commit, at most three rounds and 30,000 characters of results, before
+  it answers. Off by default while the review evals measure whether it finds more problems.
+
 ## [0.7.0] - 2026-12-06
 
 ### Fixed
@@ -2489,7 +2512,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes, GitHub import/sync, server-rendered web UI, email and GitHub OAuth authentication,
   API tokens, agent identities, and provenance tracking.
 
-[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/stratum-eng/stratum/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/stratum-eng/stratum/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/stratum-eng/stratum/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/stratum-eng/stratum/compare/v0.4.0...v0.5.0

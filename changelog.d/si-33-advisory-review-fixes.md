@@ -1,2 +1,0 @@
-### Fixed
-- **An advisory AI review no longer hides what it would have decided, or closes findings it never re-read.** When an advisory review would have failed the change, the change's own reason (shown by `git push` and on the change page) now carries its "Advisory, would have failed:" reason instead of only "All evaluators passed." And an advisory review that failed closed with no findings, such as one that timed out, no longer counts as a complete review, so earlier review threads on the pull request stay open.
