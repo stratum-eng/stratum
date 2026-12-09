@@ -83,5 +83,6 @@ Your final answer is the structured output the workflow asks for:
   - `{ "type": "review", "pr": 612, "commit_id": "<head sha>", "body": "...", "comments": [ { "path", "line", "body" } ] }`
 
   An empty list when there's nothing to write. The workflow makes a write only
-  on the open workshop pull request for your own issue, and always as a comment,
-  never an approval.
+  on the open workshop pull request for your own issue. A review is always
+  posted as a comment, never an approval or a request for changes; a dismissal
+  is made only of CodeRabbit's request for changes.

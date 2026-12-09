@@ -96,9 +96,8 @@ So:
 - marking ready doesn't start the review workflows: the merge pass dispatches
   `claude-review.yml` with the pull request and its head commit, and doesn't
   merge until that run has succeeded. A dispatched review that posts nothing
-  fails its run, so it is retried, never taken as clean. Over the review's daily
-  cap the run skips the review and passes, as the pull request trigger does;
-  Stratum Review is still required on every pull request. The dispatched review posts its findings
+  fails its run, over the review's daily cap included, so it is retried, never
+  taken as clean. The dispatched review posts its findings
   as github-actions[bot], not the Claude app, because the action only starts its
   inline-comment tool on a `pull_request` event;
 - PR-Agent and the pull request preview don't run on these pull requests.
@@ -149,8 +148,12 @@ report adds them up.
     their own on fresh machines. The agent jobs pass them only a plan and a
     usage file.
 
-  Through the relay an agent can do what its Stratum tools can, and no more; it
-  can't carry the token off and use it after the run.
+  The relay also limits which Stratum tools each role may call, whatever the
+  agent's own settings say: the foreman can read, sync and manage issues; a
+  builder, designer or tester can also work in a workspace and open, evaluate
+  and promote changes; a reviewer can read and comment. No role can merge,
+  review, reject, or touch organizations, teams or projects. The agent can't
+  carry the token off and use it after the run.
 
 ## When something is wrong
 

@@ -11,7 +11,9 @@ import { parse } from "yaml";
 import claudeReviewWorkflow from "../.github/workflows/claude-review.yml?raw";
 import workshopWorkflow from "../.github/workflows/workshop.yml?raw";
 import {
+  RELAY_PROFILES,
   isAllowedRequest,
+  refusedTools,
   startRelay,
   upstreamHeaders,
   // @ts-expect-error - plain .mjs script the workflow runs with node; no types.
@@ -24,6 +26,7 @@ import {
   assignmentFitsIssue,
   capAssignments,
   centralTime,
+  checkPlan,
   inWorkingHours,
   isOutOfBounds,
   isPauseIssue,
@@ -282,6 +285,58 @@ describe("the daily cap and the plan", () => {
         .kept,
     ).toEqual([]);
     expect(capAssignments(undefined, { slots: 2, remainingNew: 2 }).kept).toEqual([]);
+  });
+
+  it("checks issues before capping, so a bad assignment can't use up the day's cap", async () => {
+    const issues: Record<number, unknown> = {
+      1: {
+        status: "open",
+        title: "Already claimed",
+        body: contract("claimed 2026-12-09 by builder"),
+      },
+      2: { status: "open", title: "Ready to build", body: contract("contracted") },
+    };
+    const posted: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        const number = Number(url.match(/\/issues\/(\d+)$/)?.[1]);
+        if ((init.method ?? "GET") === "GET" && number)
+          return Response.json({ issue: issues[number] });
+        posted.push(String(init.body));
+        return Response.json({ ok: true });
+      }),
+    );
+    vi.stubEnv("STRATUM_API_TOKEN", "t0k");
+    vi.stubEnv("WORKSHOP_SLOTS", "2");
+    vi.stubEnv("WORKSHOP_REMAINING_NEW", "1");
+    vi.stubEnv("WORKSHOP_SCOREBOARD", "700");
+    vi.stubEnv(
+      "FOREMAN_PLAN",
+      JSON.stringify({
+        assignments: [
+          { issue: 1, role: "builder", kind: "new" },
+          { issue: 2, role: "builder", kind: "new" },
+        ],
+        report: "",
+      }),
+    );
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    const core = { setOutput: vi.fn(), summary };
+    try {
+      await checkPlan({ core });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+    expect(core.setOutput).toHaveBeenCalledWith(
+      "matrix",
+      JSON.stringify({
+        include: [{ issue: 2, role: "builder", kind: "new", pr: null, title: "Ready to build" }],
+      }),
+    );
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toContain(`${STARTED_MARKER} SI-2`);
   });
 
   it("checks each assignment against its issue", () => {
@@ -794,6 +849,7 @@ describe("the Stratum relay", () => {
     const seen: { url: string; init: RequestInit }[] = [];
     const server = await startRelay({
       token: "t0k",
+      profile: "builder",
       upstream: "https://stratum.test/mcp",
       fetchImpl: async (url: string, init: RequestInit) => {
         seen.push({ url, init });
@@ -822,14 +878,51 @@ describe("the Stratum relay", () => {
       expect((seen[0]?.init.headers as Record<string, string>).authorization).toBe("Bearer t0k");
       const refused = await fetch(`http://127.0.0.1:${address.port}/api/anything`);
       expect(refused.status).toBe(404);
+      const merge = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"stratum_merge_change"}}',
+      });
+      expect(merge.status).toBe(403);
       expect(seen).toHaveLength(1);
     } finally {
       server.close();
     }
   });
 
-  it("won't start without a token", async () => {
-    await expect(startRelay({ token: "" })).rejects.toThrow(/no Stratum token/);
+  it("won't start without a token or a known profile", async () => {
+    await expect(startRelay({ token: "", profile: "builder" })).rejects.toThrow(/no Stratum token/);
+    await expect(startRelay({ token: "t", profile: "admin" })).rejects.toThrow(
+      /unknown relay profile/,
+    );
+  });
+
+  it("lets each role call only its own Stratum tools", () => {
+    const call = (name: string) =>
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name } });
+    expect(refusedTools(call("stratum_promote_change"), RELAY_PROFILES.builder)).toEqual([]);
+    expect(refusedTools(call("stratum_promote_change"), RELAY_PROFILES.foreman)).toEqual([
+      "stratum_promote_change",
+    ]);
+    expect(refusedTools(call("stratum_comment_change"), RELAY_PROFILES.reviewer)).toEqual([]);
+    expect(refusedTools(call("stratum_update_issue"), RELAY_PROFILES.reviewer)).toEqual([
+      "stratum_update_issue",
+    ]);
+    // A batch is checked message by message, and other methods pass.
+    const batch = `[${call("stratum_get_issue")},{"jsonrpc":"2.0","id":3,"method":"tools/list"},${call("stratum_merge_change")}]`;
+    expect(refusedTools(batch, RELAY_PROFILES.builder)).toEqual(["stratum_merge_change"]);
+    expect(refusedTools("not json", RELAY_PROFILES.builder)).toEqual(["(unreadable request)"]);
+    for (const tools of Object.values(RELAY_PROFILES) as string[][]) {
+      for (const never of [
+        "stratum_merge_change",
+        "stratum_review_change",
+        "stratum_reject_change",
+        "stratum_add_org_member",
+        "stratum_create_project",
+      ]) {
+        expect(tools).not.toContain(never);
+      }
+    }
   });
 });
 

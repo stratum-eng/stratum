@@ -158,7 +158,7 @@ jobs:
           sudo install -o root -g root -m 644 scripts/workshop-mcp-proxy.mjs /opt/stratum-relay/relay.mjs
           node_bin=$(command -v node)
           printf '%s' "$STRATUM_API_TOKEN" | sudo -u stratum-relay env -i \
-            "PATH=$(dirname "$node_bin"):/usr/bin:/bin" RELAY_PORT=8787 STRATUM_MCP_URL="$STRATUM_URL/mcp" \
+            "PATH=$(dirname "$node_bin"):/usr/bin:/bin" RELAY_PORT=8787 RELAY_PROFILE=foreman STRATUM_MCP_URL="$STRATUM_URL/mcp" \
             nohup "$node_bin" /opt/stratum-relay/relay.mjs > "$RUNNER_TEMP/relay.log" 2>&1 &
           for _ in $(seq 1 40); do grep -q '^ready' "$RUNNER_TEMP/relay.log" && break; sleep 0.25; done
           grep -q '^ready' "$RUNNER_TEMP/relay.log" || { echo "::error::The Stratum relay didn't start"; cat "$RUNNER_TEMP/relay.log"; exit 1; }
@@ -325,13 +325,15 @@ jobs:
       - name: Start the Stratum relay
         env:
           STRATUM_API_TOKEN: ${{ secrets.STRATUM_API_TOKEN }}
+          # The Stratum tools this role may call (scripts/workshop-mcp-proxy.mjs).
+          RELAY_PROFILE: ${{ matrix.role == 'reviewer' && 'reviewer' || 'builder' }}
         run: |
           sudo useradd --system --no-create-home --shell /usr/sbin/nologin stratum-relay
           sudo install -d -o root -g root -m 755 /opt/stratum-relay
           sudo install -o root -g root -m 644 scripts/workshop-mcp-proxy.mjs /opt/stratum-relay/relay.mjs
           node_bin=$(command -v node)
           printf '%s' "$STRATUM_API_TOKEN" | sudo -u stratum-relay env -i \
-            "PATH=$(dirname "$node_bin"):/usr/bin:/bin" RELAY_PORT=8787 STRATUM_MCP_URL="$STRATUM_URL/mcp" \
+            "PATH=$(dirname "$node_bin"):/usr/bin:/bin" RELAY_PORT=8787 RELAY_PROFILE="$RELAY_PROFILE" STRATUM_MCP_URL="$STRATUM_URL/mcp" \
             nohup "$node_bin" /opt/stratum-relay/relay.mjs > "$RUNNER_TEMP/relay.log" 2>&1 &
           for _ in $(seq 1 40); do grep -q '^ready' "$RUNNER_TEMP/relay.log" && break; sleep 0.25; done
           grep -q '^ready' "$RUNNER_TEMP/relay.log" || { echo "::error::The Stratum relay didn't start"; cat "$RUNNER_TEMP/relay.log"; exit 1; }

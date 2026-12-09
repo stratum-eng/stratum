@@ -34,6 +34,78 @@ export const FORWARDED_REQUEST_HEADERS = [
 /** Response headers passed back. */
 export const FORWARDED_RESPONSE_HEADERS = ["content-type", "mcp-session-id", "cache-control"];
 
+const READ_TOOLS = [
+  "stratum_whoami",
+  "stratum_get_project",
+  "stratum_list_files",
+  "stratum_get_file",
+  "stratum_list_branches",
+  "stratum_get_activity",
+  "stratum_get_sync_status",
+  "stratum_get_usage",
+  "stratum_get_change",
+  "stratum_list_changes",
+  "stratum_list_change_comments",
+  "stratum_list_checks",
+  "stratum_list_issues",
+  "stratum_get_issue",
+  "stratum_list_issue_comments",
+];
+
+/**
+ * The Stratum tools each role may call through the relay. The agent has a
+ * shell and could call the relay directly, so this list, not Claude Code's
+ * tool settings, is what limits it. No role may merge, review, reject, or touch
+ * organizations, teams or projects.
+ */
+export const RELAY_PROFILES = {
+  foreman: [
+    ...READ_TOOLS,
+    "stratum_sync_project",
+    "stratum_create_issue",
+    "stratum_update_issue",
+    "stratum_comment_issue",
+    "stratum_comment_change",
+  ],
+  builder: [
+    ...READ_TOOLS,
+    "stratum_sync_project",
+    "stratum_create_workspace",
+    "stratum_workspace_remote",
+    "stratum_commit",
+    "stratum_create_change",
+    "stratum_update_change",
+    "stratum_evaluate_change",
+    "stratum_promote_change",
+    "stratum_rerun_check",
+    "stratum_comment_change",
+    "stratum_update_issue",
+    "stratum_comment_issue",
+  ],
+  reviewer: [...READ_TOOLS, "stratum_comment_change"],
+};
+
+/**
+ * The tools a JSON-RPC body calls that the profile doesn't allow. A batch is
+ * checked message by message; a body that isn't JSON is refused whole.
+ */
+export function refusedTools(body, allowed) {
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return ["(unreadable request)"];
+  }
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  const refused = [];
+  for (const message of messages) {
+    if (message?.method !== "tools/call") continue;
+    const name = String(message?.params?.name ?? "");
+    if (!allowed.includes(name)) refused.push(name || "(no name)");
+  }
+  return refused;
+}
+
 /** Whether the relay forwards this request: the MCP path and its methods only. */
 export function isAllowedRequest(method, url) {
   const path = String(url ?? "").split("?")[0];
@@ -58,8 +130,16 @@ async function readToken(stream) {
 }
 
 /** Start the relay. Returns the server once it listens. */
-export async function startRelay({ token, upstream = UPSTREAM_DEFAULT, port = 0, fetchImpl = fetch }) {
+export async function startRelay({
+  token,
+  profile,
+  upstream = UPSTREAM_DEFAULT,
+  port = 0,
+  fetchImpl = fetch,
+}) {
   if (!token) throw new Error("no Stratum token on stdin");
+  const allowed = RELAY_PROFILES[profile];
+  if (!allowed) throw new Error(`unknown relay profile "${profile}"`);
   const server = createServer(async (req, res) => {
     if (!isAllowedRequest(req.method, req.url)) {
       res.writeHead(404, { "content-type": "text/plain" }).end("Only /mcp is relayed.\n");
@@ -68,6 +148,19 @@ export async function startRelay({ token, upstream = UPSTREAM_DEFAULT, port = 0,
     try {
       const body =
         req.method === "POST" ? Buffer.concat(await Array.fromAsync(req)) : undefined;
+      if (body) {
+        const refused = refusedTools(body.toString("utf8"), allowed);
+        if (refused.length > 0) {
+          res.writeHead(403, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32001, message: `Not allowed for this workshop role: ${refused.join(", ")}` },
+            }),
+          );
+          return;
+        }
+      }
       const response = await fetchImpl(upstream, {
         method: req.method,
         headers: upstreamHeaders(req.headers, token),
@@ -96,6 +189,7 @@ if (isMain) {
   const token = await readToken(process.stdin);
   const server = await startRelay({
     token,
+    profile: process.env.RELAY_PROFILE,
     upstream: process.env.STRATUM_MCP_URL || UPSTREAM_DEFAULT,
     port: Number(process.env.RELAY_PORT || 0),
   });

@@ -65,6 +65,8 @@ export const OUT_OF_BOUNDS_FILES = [
 export const SCOREBOARD_PREFIX = "Workshop scoreboard";
 /** Dispatched reviews that may fail on one commit before the merge pass stops retrying. */
 export const MAX_REVIEW_ATTEMPTS = 2;
+/** The most assignments a plan is read for; anything past this is dropped unread. */
+export const MAX_PLAN_LENGTH = 10;
 /** Marks the plan step's line for a task it starts; `startedToday` counts these. */
 export const STARTED_MARKER = "workshop-started:";
 export const MERGED_MARKER = "workshop-merged:";
@@ -572,9 +574,10 @@ export async function postDispatchedReview({ github, context, core }) {
 
 /** A small client for the Stratum issues API (docs/user-guide/issues.md). */
 export function stratumClient({ token, baseUrl, project, fetchImpl = fetch }) {
-  const root = `${baseUrl.replace(/\/$/, "")}/api/projects/${project}/issues`;
-  const call = async (method, path, body) => {
-    const response = await fetchImpl(`${root}${path}`, {
+  const base = baseUrl.replace(/\/$/, "");
+  const root = `${base}/api/projects/${project}/issues`;
+  const call = async (method, path, body, url = `${root}${path}`) => {
+    const response = await fetchImpl(url, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -590,6 +593,8 @@ export function stratumClient({ token, baseUrl, project, fetchImpl = fetch }) {
     return response.json();
   };
   return {
+    /** The user the token acts as. */
+    me: async () => call("GET", "", undefined, `${base}/api/users/me`),
     list: async (query) => {
       const params = new URLSearchParams({ limit: "500", ...query });
       return (await call("GET", `?${params}`)).issues ?? [];
@@ -619,15 +624,21 @@ function stratumFromEnv() {
   });
 }
 
-/** Today's scoreboard issue: found by title, opened if missing; earlier days' are closed. */
+/**
+ * Today's scoreboard issue: found by title among the issues the workflow's own
+ * token opened, opened if missing; earlier days' are closed. An issue with the
+ * same title that someone else opened is ignored, so nobody can hand the
+ * workflow a scoreboard whose count it doesn't control.
+ */
 async function scoreboardIssue(stratum, today) {
   const title = `${SCOREBOARD_PREFIX} ${today}`;
-  const open = await stratum.list({ status: "open", q: SCOREBOARD_PREFIX });
-  let current = open.find((issue) => issue.title === title);
-  for (const issue of open) {
-    if (issue.title?.startsWith(SCOREBOARD_PREFIX) && issue.title !== title) {
-      await stratum.update(issue.number, { status: "closed" });
-    }
+  const me = await stratum.me();
+  const ours = (await stratum.list({ status: "open", q: SCOREBOARD_PREFIX })).filter(
+    (issue) => issue.authorId === me.id && issue.title?.startsWith(SCOREBOARD_PREFIX),
+  );
+  let current = ours.find((issue) => issue.title === title);
+  for (const issue of ours) {
+    if (issue.title !== title) await stratum.update(issue.number, { status: "closed" });
   }
   if (!current) {
     current = await stratum.create(
@@ -916,7 +927,8 @@ export async function mergePass({ github, context, core }) {
           status,
           per_page: 20,
         });
-        if (data.workflow_runs.length > 0) prAgentRunning = true;
+        // Only PR-Agent on this pull request's head holds its merge.
+        if (data.workflow_runs.some((run) => run.head_sha === sha)) prAgentRunning = true;
       }
 
       const decision = mergeDecision({
@@ -1014,17 +1026,31 @@ export async function checkPlan({ core }) {
   const scoreboard = Number(process.env.WORKSHOP_SCOREBOARD);
   const runUrl = process.env.RUN_URL ?? "";
 
-  const { kept, dropped } = capAssignments(plan.assignments, { slots, remainingNew });
-  const accepted = [];
-  for (const assignment of kept) {
+  // Check every assignment against its issue first, then cap: an assignment that
+  // doesn't fit its issue must not use up a slot or the day's cap.
+  const shaped = capAssignments(plan.assignments, {
+    slots: MAX_PLAN_LENGTH,
+    remainingNew: MAX_PLAN_LENGTH,
+  });
+  const dropped = [...shaped.dropped];
+  const fitting = [];
+  const titles = new Map();
+  for (const assignment of shaped.kept) {
     const issue = await stratum.get(assignment.issue).catch(() => null);
     const problem = assignmentFitsIssue(assignment, issue);
     if (problem) {
       dropped.push({ label: `SI-${assignment.issue} as ${assignment.role}`, reason: problem });
       continue;
     }
-    accepted.push({ ...assignment, title: String(issue.title ?? "").slice(0, 120) });
+    titles.set(assignment.issue, String(issue.title ?? "").slice(0, 120));
+    fitting.push(assignment);
   }
+  const capped = capAssignments(fitting, { slots, remainingNew });
+  dropped.push(...capped.dropped);
+  const accepted = capped.kept.map((assignment) => ({
+    ...assignment,
+    title: titles.get(assignment.issue) ?? "",
+  }));
 
   // Count a new task before it runs, so a worker that dies still counts.
   for (const assignment of accepted) {
