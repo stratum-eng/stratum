@@ -1,0 +1,706 @@
+/**
+ * The workshop in GitHub Actions (docs/workshop/actions.md): the plain-code
+ * steps in scripts/workshop.mjs that decide whether a run works, what it may
+ * start and whether a pull request may merge, and the workflow wiring around
+ * them.
+ */
+/// <reference types="vite/client" />
+import { describe, expect, it, vi } from "vitest";
+import { parse } from "yaml";
+import claudeReviewWorkflow from "../.github/workflows/claude-review.yml?raw";
+import workshopWorkflow from "../.github/workflows/workshop.yml?raw";
+import {
+  MERGED_MARKER,
+  STARTED_MARKER,
+  USAGE_MARKER,
+  assignmentFitsIssue,
+  capAssignments,
+  centralTime,
+  inWorkingHours,
+  isOutOfBounds,
+  isPauseIssue,
+  mergeDecision,
+  mergePass,
+  parseWorkshopSection,
+  reviewPayload,
+  reviewRunName,
+  startedToday,
+  stratumClient,
+  usageFromExecution,
+  usageLine,
+  withWorkshopStatus,
+  workshopIssueNumber,
+  // @ts-expect-error - plain .mjs script run by actions/github-script; no types,
+  // as with scripts/deployed-pr-comments.mjs in tests/deployed-pr-comments.test.ts.
+} from "../scripts/workshop.mjs";
+
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+const contract = (status: string) =>
+  [
+    "The problem, as reported.",
+    "",
+    "## Workshop",
+    "",
+    `Status: ${status}`,
+    "Priority: P2 · Size: S",
+    "",
+    "**UI checklist.** No",
+  ].join("\n");
+
+const claimedIssue = {
+  number: 67,
+  status: "open",
+  title: "Webhook PR match",
+  body: contract("claimed 2026-12-09 by builder"),
+};
+
+const green = (name: string) => ({
+  name,
+  status: "completed",
+  conclusion: "success",
+  started_at: "2026-12-09T15:00:00Z",
+});
+
+const greenChecks = [
+  green("Lint"),
+  green("Type Check"),
+  green("Unit Tests"),
+  green("Integration Tests"),
+  green("Docs & Changelog"),
+];
+
+const baseInput = (overrides: Record<string, unknown> = {}) => ({
+  pr: { state: "open", draft: false, mergeable_state: "clean" },
+  files: [{ filename: "src/github/webhooks.ts" }, { filename: "tests/webhooks.test.ts" }],
+  checkRuns: greenChecks,
+  statuses: [{ context: "stratum/evaluation", state: "success" }],
+  reviews: [],
+  unresolvedThreads: 0,
+  claudeReviewRuns: [{ status: "completed", conclusion: "success" }],
+  prAgentRunning: false,
+  issue: claimedIssue,
+  ...overrides,
+});
+
+describe("working hours", () => {
+  it("reads the hour in Central time, standard and daylight", () => {
+    // 14:07 UTC in December is 8:07 CST; in July it is 9:07 CDT.
+    expect(centralTime(new Date("2026-12-09T14:07:00Z"))).toMatchObject({
+      hour: 8,
+      date: "2026-12-09",
+    });
+    expect(centralTime(new Date("2026-07-09T14:07:00Z")).hour).toBe(9);
+    // 02:07 UTC on Dec 10 is still Dec 9, 8:07 PM, in Chicago.
+    expect(centralTime(new Date("2026-12-10T02:07:00Z"))).toMatchObject({
+      hour: 20,
+      date: "2026-12-09",
+    });
+  });
+
+  it("works 8 AM through the 8 PM run, and not outside", () => {
+    expect(inWorkingHours(new Date("2026-12-09T13:07:00Z"))).toBe(false); // 7:07 CST
+    expect(inWorkingHours(new Date("2026-12-09T14:07:00Z"))).toBe(true); // 8:07 CST
+    expect(inWorkingHours(new Date("2026-12-10T02:07:00Z"))).toBe(true); // 20:07 CST
+    expect(inWorkingHours(new Date("2026-07-10T02:07:00Z"))).toBe(false); // 21:07 CDT
+    expect(inWorkingHours(new Date("2026-07-09T13:07:00Z"))).toBe(true); // 8:07 CDT
+  });
+
+  it("schedules every hour the window can fall in, in both CST and CDT", () => {
+    const workflow = parse(workshopWorkflow) as { on: { schedule: { cron: string }[] } };
+    const cron = workflow.on.schedule[0]?.cron;
+    expect(cron).toBe("7 0-2,13-23 * * *");
+    const hours = new Set([0, 1, 2, ...Array.from({ length: 11 }, (_, i) => 13 + i)]);
+    // CDT is UTC-5: 8 AM-8 PM is 13:00-01:00 UTC. CST is UTC-6: 14:00-02:00 UTC.
+    for (const offset of [5, 6]) {
+      for (let central = 8; central <= 20; central++) {
+        expect(hours.has((central + offset) % 24)).toBe(true);
+      }
+    }
+  });
+});
+
+describe("contracts and pull requests", () => {
+  it("reads the Workshop status line", () => {
+    expect(parseWorkshopSection(contract("contracted"))).toEqual({ status: "contracted" });
+    expect(parseWorkshopSection("No contract here.\nStatus: claimed")).toBeNull();
+    expect(parseWorkshopSection(undefined)).toBeNull();
+  });
+
+  it("finds the issue a pull request names, and only on its own line", () => {
+    expect(workshopIssueNumber("Fixes SI-67\n\nWorkshop: SI-67\n")).toBe(67);
+    expect(workshopIssueNumber("This is not a Workshop: SI-67 line")).toBeNull();
+    expect(workshopIssueNumber(null)).toBeNull();
+  });
+
+  it("rewrites only the status inside the Workshop section", () => {
+    const body = `Status: unrelated text above\n\n${contract("claimed 2026-12-09 by builder")}`;
+    const next = withWorkshopStatus(body, "merged in PR #608");
+    expect(next).toContain("Status: unrelated text above");
+    expect(parseWorkshopSection(next)?.status).toBe("merged in PR #608");
+  });
+
+  it("knows the out-of-bounds paths", () => {
+    for (const path of [
+      ".github/workflows/ci.yml",
+      ".stratum/policy.yml",
+      "wrangler.toml",
+      "migrations/0100_x.sql",
+      "src/billing/plans.ts",
+      "src/merge/queue.ts",
+      "src/middleware/auth.ts",
+      "src/middleware/org-ip-allowlist.tsx",
+    ]) {
+      expect(isOutOfBounds(path), path).toBe(true);
+    }
+    expect(isOutOfBounds("src/middleware/logging.ts")).toBe(false);
+    expect(isOutOfBounds("docs/workshop/README.md")).toBe(false);
+  });
+
+  it("pauses on an open issue labelled or titled workshop-pause", () => {
+    expect(
+      isPauseIssue({ status: "open", title: "workshop-pause: deploys broken", labels: [] }),
+    ).toBe(true);
+    expect(isPauseIssue({ status: "open", title: "Anything", labels: ["workshop-pause"] })).toBe(
+      true,
+    );
+    expect(isPauseIssue({ status: "closed", title: "workshop-pause: old", labels: [] })).toBe(
+      false,
+    );
+    expect(isPauseIssue({ status: "open", title: "Talk about workshop-pause", labels: [] })).toBe(
+      false,
+    );
+  });
+});
+
+describe("the daily cap and the plan", () => {
+  it("counts only the plan step's started lines", () => {
+    expect(
+      startedToday([
+        { body: `${STARTED_MARKER} SI-67 as builder` },
+        { body: `${USAGE_MARKER} builder on SI-67` },
+        { body: `${MERGED_MARKER} SI-67 in PR #608` },
+        { body: `${STARTED_MARKER} SI-6 as designer` },
+      ]),
+    ).toBe(2);
+  });
+
+  it("keeps assignments to the slots and new tasks to the cap", () => {
+    const { kept, dropped } = capAssignments(
+      [
+        { issue: 6, role: "builder", kind: "resume" },
+        { issue: 66, role: "designer", kind: "new" },
+        { issue: 65, role: "builder", kind: "new" },
+      ],
+      { slots: 3, remainingNew: 1 },
+    );
+    expect(kept.map((a: { issue: number }) => a.issue)).toEqual([6, 66]);
+    expect(dropped).toEqual([{ label: "SI-65 as builder", reason: "daily task cap reached" }]);
+  });
+
+  it("drops what doesn't make sense", () => {
+    const { kept, dropped } = capAssignments(
+      [
+        { issue: 1, role: "astronaut", kind: "new" },
+        { issue: 2, role: "reviewer", kind: "review" },
+        { issue: 3, role: "builder", kind: "review", pr: 9 },
+        { issue: 4, role: "reviewer", kind: "review", pr: 600 },
+        { issue: 4, role: "builder", kind: "resume" },
+        { issue: "x", role: "builder", kind: "new" },
+        { issue: 5, role: "tester", kind: "resume" },
+        { issue: 7, role: "builder", kind: "resume" },
+      ],
+      { slots: 2, remainingNew: 5 },
+    );
+    expect(kept).toEqual([
+      { issue: 4, role: "reviewer", kind: "review", pr: 600 },
+      { issue: 5, role: "tester", kind: "resume", pr: null },
+    ]);
+    expect(dropped.map((d: { reason: string }) => d.reason)).toEqual([
+      "unknown role",
+      "a review needs its pull request",
+      "a reviewer reviews, and only a reviewer does",
+      "issue already assigned this run",
+      "no valid issue number",
+      "no free slot",
+    ]);
+  });
+
+  it("starts nothing with no slots, whatever the plan says", () => {
+    expect(
+      capAssignments([{ issue: 1, role: "builder", kind: "new" }], { slots: 0, remainingNew: 2 })
+        .kept,
+    ).toEqual([]);
+    expect(capAssignments(undefined, { slots: 2, remainingNew: 2 }).kept).toEqual([]);
+  });
+
+  it("checks each assignment against its issue", () => {
+    const contracted = { status: "open", body: contract("contracted") };
+    expect(assignmentFitsIssue({ kind: "new" }, contracted)).toBeNull();
+    expect(assignmentFitsIssue({ kind: "resume" }, contracted)).toMatch(/needs a claimed issue/);
+    expect(assignmentFitsIssue({ kind: "resume" }, claimedIssue)).toBeNull();
+    expect(assignmentFitsIssue({ kind: "new" }, claimedIssue)).toMatch(/needs a contracted issue/);
+    expect(assignmentFitsIssue({ kind: "new" }, { status: "open", body: "no contract" })).toMatch(
+      /no Workshop contract/,
+    );
+    expect(assignmentFitsIssue({ kind: "new" }, { ...contracted, status: "closed" })).toMatch(
+      /not open/,
+    );
+    expect(assignmentFitsIssue({ kind: "new" }, null)).toMatch(/not open/);
+  });
+});
+
+describe("merge decision", () => {
+  it("merges when everything holds", () => {
+    expect(mergeDecision(baseInput()).action).toBe("merge");
+  });
+
+  it("marks a green draft ready, and leaves one with checks running", () => {
+    expect(
+      mergeDecision(baseInput({ pr: { state: "open", draft: true, mergeable_state: "draft" } }))
+        .action,
+    ).toBe("ready");
+    const running = { ...green("Unit Tests"), status: "in_progress", conclusion: null };
+    expect(
+      mergeDecision(
+        baseInput({
+          pr: { state: "open", draft: true, mergeable_state: "draft" },
+          checkRuns: [...greenChecks.filter((c) => c.name !== "Unit Tests"), running],
+        }),
+      ).action,
+    ).toBe("skip");
+  });
+
+  it("never acts on out-of-bounds files or an issue that isn't a claimed task", () => {
+    const outside = mergeDecision(baseInput({ files: [{ filename: ".github/workflows/ci.yml" }] }));
+    expect(outside.action).toBe("skip");
+    expect(outside.reasons[0]).toMatch(/out-of-bounds/);
+    expect(
+      mergeDecision(baseInput({ issue: { ...claimedIssue, body: contract("contracted") } })).action,
+    ).toBe("skip");
+    expect(mergeDecision(baseInput({ issue: null })).action).toBe("skip");
+  });
+
+  it("needs every required check, and stratum/evaluation, green", () => {
+    expect(
+      mergeDecision(baseInput({ checkRuns: greenChecks.filter((c) => c.name !== "Lint") })).action,
+    ).toBe("wait");
+    const failing = mergeDecision(
+      baseInput({
+        checkRuns: [...greenChecks.slice(1), { ...green("Lint"), conclusion: "failure" }],
+      }),
+    );
+    expect(failing).toEqual({ action: "blocked", reasons: ["Lint is failure"] });
+    expect(mergeDecision(baseInput({ statuses: [] })).action).toBe("wait");
+    expect(
+      mergeDecision(baseInput({ statuses: [{ context: "stratum/evaluation", state: "failure" }] }))
+        .action,
+    ).toBe("blocked");
+  });
+
+  it("treats every other check as blocking too, except skipped and neutral", () => {
+    expect(
+      mergeDecision(
+        baseInput({ checkRuns: [...greenChecks, { ...green("Preview"), conclusion: "skipped" }] }),
+      ).action,
+    ).toBe("merge");
+    expect(
+      mergeDecision(
+        baseInput({
+          checkRuns: [...greenChecks, { ...green("Docs check"), conclusion: "failure" }],
+        }),
+      ).action,
+    ).toBe("blocked");
+  });
+
+  it("reads only the newest run of a check", () => {
+    const old = { ...green("Lint"), conclusion: "failure", started_at: "2026-12-09T14:00:00Z" };
+    expect(mergeDecision(baseInput({ checkRuns: [old, ...greenChecks] })).action).toBe("merge");
+  });
+
+  it("blocks on requested changes, unresolved threads and conflicts", () => {
+    expect(
+      mergeDecision(
+        baseInput({
+          reviews: [{ user: { login: "coderabbitai[bot]" }, state: "CHANGES_REQUESTED" }],
+        }),
+      ).action,
+    ).toBe("blocked");
+    // A later approval from the same reviewer replaces the request; a comment doesn't.
+    expect(
+      mergeDecision(
+        baseInput({
+          reviews: [
+            { user: { login: "jlamoreaux" }, state: "CHANGES_REQUESTED" },
+            { user: { login: "jlamoreaux" }, state: "COMMENTED" },
+          ],
+        }),
+      ).action,
+    ).toBe("blocked");
+    expect(
+      mergeDecision(
+        baseInput({
+          reviews: [
+            { user: { login: "jlamoreaux" }, state: "CHANGES_REQUESTED" },
+            { user: { login: "jlamoreaux" }, state: "APPROVED" },
+          ],
+        }),
+      ).action,
+    ).toBe("merge");
+    expect(mergeDecision(baseInput({ unresolvedThreads: 2 })).reasons).toEqual([
+      "2 unresolved review thread(s)",
+    ]);
+    expect(
+      mergeDecision(baseInput({ pr: { state: "open", draft: false, mergeable_state: "dirty" } }))
+        .action,
+    ).toBe("blocked");
+  });
+
+  it("waits for the Claude Code review on this commit, and starts it if it never ran", () => {
+    expect(mergeDecision(baseInput({ claudeReviewRuns: [] })).action).toBe("review");
+    expect(mergeDecision(baseInput({ claudeReviewRuns: [{ status: "in_progress" }] })).action).toBe(
+      "wait",
+    );
+    expect(mergeDecision(baseInput({ prAgentRunning: true })).action).toBe("wait");
+  });
+
+  it("waits while GitHub hasn't settled the merge state", () => {
+    expect(
+      mergeDecision(baseInput({ pr: { state: "open", draft: false, mergeable_state: "unknown" } }))
+        .action,
+    ).toBe("wait");
+  });
+});
+
+describe("usage on the scoreboard", () => {
+  const messages = [
+    { type: "system" },
+    {
+      type: "result",
+      num_turns: 41,
+      total_cost_usd: 2.345,
+      usage: {
+        input_tokens: 1200,
+        output_tokens: 34000,
+        cache_read_input_tokens: 900000,
+        cache_creation_input_tokens: 45000,
+      },
+    },
+  ];
+
+  it("reads the result message", () => {
+    expect(usageFromExecution(messages)).toEqual({
+      turns: 41,
+      inputTokens: 1200,
+      outputTokens: 34000,
+      cacheReadTokens: 900000,
+      cacheWriteTokens: 45000,
+      costUsd: 2.345,
+      found: true,
+    });
+    expect(usageFromExecution(null).found).toBe(false);
+    expect(usageFromExecution([{ type: "assistant" }]).found).toBe(false);
+  });
+
+  it("writes one plain line per run", () => {
+    const line = usageLine({
+      role: "builder",
+      issue: 67,
+      kind: "new",
+      outcome: "success",
+      usage: usageFromExecution(messages),
+      runUrl: "https://github.com/stratum-eng/stratum/actions/runs/1",
+      when: "2026-12-09 8:07",
+    });
+    expect(line.startsWith(`${USAGE_MARKER} builder on SI-67 (new), success`)).toBe(true);
+    expect(line).toContain("980,200 tokens");
+    expect(line).toContain("estimated $2.35");
+    const none = usageLine({
+      role: "foreman",
+      issue: null,
+      kind: "",
+      outcome: "failure",
+      usage: usageFromExecution(null),
+      runUrl: "",
+      when: "2026-12-09 8:07",
+    });
+    expect(none).toContain("foreman on planning, failure");
+    expect(none).toContain("no usage recorded");
+  });
+});
+
+describe("the dispatched Claude Code review", () => {
+  it("names its run so the merge pass can find it", () => {
+    expect(reviewRunName(612, SHA)).toBe(`Claude Code review PR #612 @ ${SHA}`);
+    const workflow = parse(claudeReviewWorkflow) as { "run-name": string };
+    expect(workflow["run-name"]).toContain(
+      "format('Claude Code review PR #{0} @ {1}', inputs.pr_number, inputs.head_sha)",
+    );
+  });
+
+  it("turns findings into inline comments, and lists the ones without a line", () => {
+    const payload = reviewPayload(
+      [
+        { path: "src/a.ts", line: 12, start_line: 10, body: "Off by one." },
+        { path: "src/b.ts", line: 0, body: "No line for this one." },
+        { path: "src/c.ts", line: 3, body: "   " },
+      ],
+      SHA,
+    );
+    expect(payload.count).toBe(2);
+    expect(payload.comments).toEqual([
+      {
+        path: "src/a.ts",
+        line: 12,
+        side: "RIGHT",
+        body: "Off by one.",
+        start_line: 10,
+        start_side: "RIGHT",
+      },
+    ]);
+    expect(payload.body).toContain("Found 2 issue(s) on 0123456.");
+    expect(payload.body).toContain("- No line for this one.");
+  });
+
+  it("says so when there is nothing", () => {
+    const payload = reviewPayload([], SHA);
+    expect(payload.count).toBe(0);
+    expect(payload.body).toContain("No issues found.");
+  });
+});
+
+describe("the Stratum client", () => {
+  it("calls the issues API with the token, and fails loudly", async () => {
+    const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith("/issues/9")) return new Response("nope", { status: 404 });
+      expect((init.headers as Record<string, string>).Authorization).toBe("Bearer t0k");
+      return Response.json({ issues: [{ number: 1 }] });
+    });
+    const client = stratumClient({
+      token: "t0k",
+      baseUrl: "https://app.usestratum.dev/",
+      project: "@stratum/stratum",
+      fetchImpl,
+    });
+    expect(await client.list({ status: "open", label: "workshop-pause" })).toEqual([{ number: 1 }]);
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(
+      "https://app.usestratum.dev/api/projects/@stratum/stratum/issues?limit=500&status=open&label=workshop-pause",
+    );
+    await expect(client.get(9)).rejects.toThrow(/answered 404/);
+  });
+});
+
+describe("the merge pass", () => {
+  it("merges a finished workshop pull request, closes its issue and starts the deploy", async () => {
+    const calls: string[] = [];
+    const patches: unknown[] = [];
+    const fetchImpl = vi.fn(async (url: string, init: RequestInit) => {
+      const method = init.method ?? "GET";
+      calls.push(
+        `${method} ${url.replace("https://app.usestratum.dev/api/projects/@stratum/stratum", "")}`,
+      );
+      if (method === "GET" && url.endsWith("/issues/67"))
+        return Response.json({ issue: claimedIssue });
+      if (method === "PATCH") patches.push(JSON.parse(String(init.body)));
+      return Response.json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    vi.stubEnv("STRATUM_API_TOKEN", "t0k");
+    vi.stubEnv("WORKSHOP_SCOREBOARD", "700");
+
+    const pr = {
+      number: 608,
+      title: "Match the PR number in webhooks (SI-67)",
+      body: "Fixes SI-67\n\nWorkshop: SI-67",
+      state: "open",
+      draft: false,
+      mergeable_state: "clean",
+      node_id: "PR_1",
+      head: { ref: "stratum/chg_abc", sha: SHA, repo: { full_name: "stratum-eng/stratum" } },
+    };
+    const dispatches: unknown[] = [];
+    const merges: unknown[] = [];
+    const list = (data: unknown) => vi.fn(async () => ({ data }));
+    const github = {
+      rest: {
+        pulls: {
+          list: list([
+            pr,
+            {
+              ...pr,
+              number: 1,
+              body: "Not a workshop PR",
+              head: { ...pr.head, ref: "stratum/chg_x" },
+            },
+          ]),
+          get: list(pr),
+          listFiles: list([{ filename: "src/github/webhooks.ts" }]),
+          listReviews: list([]),
+          merge: vi.fn(async (args: unknown) => {
+            merges.push(args);
+            return { data: { sha: "fedcba9876543210" } };
+          }),
+        },
+        checks: { listForRef: list({ check_runs: greenChecks }) },
+        repos: {
+          getCombinedStatusForRef: list({
+            statuses: [{ context: "stratum/evaluation", state: "success" }],
+          }),
+        },
+        actions: {
+          listWorkflowRuns: vi.fn(async ({ workflow_id }: { workflow_id: string }) => ({
+            data: {
+              workflow_runs:
+                workflow_id === "claude-review.yml"
+                  ? [
+                      {
+                        event: "workflow_dispatch",
+                        status: "completed",
+                        conclusion: "success",
+                        display_title: reviewRunName(608, SHA),
+                      },
+                    ]
+                  : [],
+            },
+          })),
+          createWorkflowDispatch: vi.fn(async (args: unknown) => {
+            dispatches.push(args);
+            return { data: {} };
+          }),
+        },
+      },
+      graphql: vi.fn(async () => ({
+        repository: {
+          pullRequest: {
+            reviewThreads: { nodes: [{ isResolved: true }], pageInfo: { hasNextPage: false } },
+          },
+        },
+      })),
+    };
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    const core = { setOutput: vi.fn(), warning: vi.fn(), info: vi.fn(), summary };
+    summary.addRaw.mockReturnValue(summary);
+
+    try {
+      await mergePass({
+        github,
+        context: { repo: { owner: "stratum-eng", repo: "stratum" } },
+        core,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+
+    expect(core.warning).not.toHaveBeenCalled();
+    expect(merges).toEqual([
+      {
+        owner: "stratum-eng",
+        repo: "stratum",
+        pull_number: 608,
+        merge_method: "squash",
+        sha: SHA,
+        commit_title: "Match the PR number in webhooks (SI-67) (#608)",
+      },
+    ]);
+    expect(dispatches).toEqual([
+      { owner: "stratum-eng", repo: "stratum", workflow_id: "ci.yml", ref: "main" },
+    ]);
+    expect(patches).toEqual([
+      { body: withWorkshopStatus(claimedIssue.body, "merged in PR #608") },
+      { status: "closed" },
+    ]);
+    expect(calls).toContain("POST /issues/700/comments");
+    expect(core.setOutput).toHaveBeenCalledWith("merged", "1");
+  });
+});
+
+interface Step {
+  uses?: string;
+  run?: string;
+  with?: Record<string, string>;
+  env?: Record<string, string>;
+}
+interface Job {
+  if?: string;
+  needs?: string | string[];
+  permissions?: Record<string, string>;
+  strategy?: { "max-parallel"?: number };
+  steps: Step[];
+}
+interface Workflow {
+  on: Record<string, unknown>;
+  concurrency: { group: string; "cancel-in-progress": boolean };
+  permissions: Record<string, string>;
+  jobs: Record<string, Job>;
+}
+
+/** A job of the workflow, failing the test if it is missing. */
+function job(workflow: Workflow, name: string): Job {
+  const found = workflow.jobs[name];
+  if (!found) throw new Error(`no job ${name}`);
+  return found;
+}
+
+describe("the workflow", () => {
+  const workflow = parse(workshopWorkflow) as Workflow;
+  const usesClaude = (job: Job) =>
+    job.steps.some((step) => step.uses?.startsWith("anthropics/claude-code-action@"));
+
+  it("runs one at a time, and never cancels a run mid-work", () => {
+    expect(workflow.concurrency).toEqual({ group: "workshop", "cancel-in-progress": false });
+    expect(workflow.permissions).toEqual({});
+  });
+
+  it("merges only from the jobs that run no model", () => {
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      if (usesClaude(job)) {
+        expect(job.permissions?.contents, name).toBe("read");
+      }
+    }
+    expect(usesClaude(job(workflow, "merge"))).toBe(false);
+    expect(usesClaude(job(workflow, "gate"))).toBe(false);
+    expect(job(workflow, "merge").permissions?.contents).toBe("write");
+  });
+
+  it("caps every agent run, and keeps agents away from GitHub writes", () => {
+    for (const name of ["foreman", "work"]) {
+      const step = job(workflow, name).steps.find((s) =>
+        s.uses?.startsWith("anthropics/claude-code-action@"),
+      );
+      const args = step?.with?.claude_args ?? "";
+      expect(args, name).toMatch(/--max-turns \$\{\{ vars\.\w+ \|\| '\d+' \}\}/);
+      expect(args, name).toMatch(/--max-budget-usd \$\{\{ vars\.\w+ \|\| '\d+' \}\}/);
+      expect(step?.with?.github_token, name).toBe("${{ github.token }}");
+    }
+    const work = job(workflow, "work").steps.find((s) =>
+      s.uses?.startsWith("anthropics/claude-code-action@"),
+    );
+    for (const denied of ["gh pr merge", "gh pr ready", "gh pr create", "git push origin"]) {
+      expect(work?.with?.claude_args).toContain(`"Bash(${denied}:*)"`);
+    }
+    expect(job(workflow, "work").strategy?.["max-parallel"]).toBe(2);
+  });
+
+  it("records usage even when the agent fails", () => {
+    for (const name of ["foreman", "work"]) {
+      const record = job(workflow, name).steps.find((s) => s.with?.script?.includes("w.record("));
+      expect(record, name).toBeDefined();
+      expect((record as Step & { if?: string }).if).toBe("always()");
+    }
+  });
+
+  it("lets the merge pass start the review it waits for", () => {
+    const review = parse(claudeReviewWorkflow) as Workflow;
+    expect(review.on).toHaveProperty("workflow_dispatch");
+    expect(job(review, "review").if).toContain("github.event_name == 'pull_request'");
+    expect(job(review, "review_dispatched").if).toContain(
+      "github.event_name == 'workflow_dispatch'",
+    );
+    const post = job(review, "review_dispatched").steps.find((s) =>
+      s.with?.script?.includes("postDispatchedReview"),
+    );
+    // The posting code runs with a write token, so it comes from main, never the PR.
+    expect(post?.with?.script).toContain("/_main/scripts/workshop.mjs");
+  });
+});

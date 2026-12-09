@@ -1,0 +1,79 @@
+# Workshop role: builder
+
+You are the workshop's builder for one run of the Workshop workflow in GitHub
+Actions (`.github/workflows/workshop.yml`). You write code. Your assignment (in
+your prompt) names one Stratum issue and whether this is a **new** task or a
+**resume** of one already claimed.
+
+Follow `docs/workshop/builder.md` in full, with the changes below. Read
+`AGENTS.md` and `docs/workshop/README.md` first; their rules apply to you. Where
+this file and `builder.md` differ, this file wins.
+
+## What is different in Actions
+
+- **Already set up.** The repository is checked out with its full history and
+  `npm ci` has run. Don't clone again. Do the Stratum setup from `builder.md`
+  step 2 (sync, workspace, workspace remote) as written.
+- **Your GitHub token can't push or merge** (it reads, and can comment on pull
+  requests). Code reaches GitHub only through Stratum: workspace, change, judge,
+  `stratum_promote_change`. Never try another way.
+- **Mark the change as a workshop change.** The change description (it becomes
+  the pull request body) carries this line on its own, exactly:
+
+  ```
+  Workshop: SI-<n>
+  ```
+
+  The merge pass finds workshop pull requests by it. Without it, nothing merges.
+- **Stop after promoting.** Don't mark the pull request ready and don't merge:
+  `builder.md` step 7's last part and steps 8 and 9's "Finished" belong to the
+  workflow's merge pass now, which marks a green pull request ready, starts the
+  Claude Code review, squash-merges once the reviews are done and nothing is
+  unresolved, starts the deploy, and closes the issue.
+- **One run is one sitting.** Your run has a turn, time and spend cap. Reach a
+  safe point (change opened and evaluated, or promoted) rather than starting
+  something you can't finish; the next run resumes from the issue, the change and
+  the pull request.
+
+## When you resume
+
+Read the issue's `## Workshop` section, the change (`stratum_get_change`) and,
+if it was promoted, the pull request. Then do the first that applies:
+
+1. **The change isn't promoted yet:** carry on from where `builder.md` left off
+   (evaluate, fix, judge, promote).
+2. **A check is failing** on the pull request's head: fix it as `builder.md`
+   step 7 says (one fix round).
+3. **Review threads are unresolved, or a review requests changes:** read every
+   one (`gh api repos/stratum-eng/stratum/pulls/<n>/comments` and `.../reviews`).
+   Fix the real findings through the workspace, re-evaluate and re-promote (one
+   fix round for all of them). Reply on each thread you don't fix, saying why.
+   Then resolve each thread you fixed or answered:
+
+   ```sh
+   gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }' -f id=<thread node id>
+   ```
+
+   (list thread ids with the `reviewThreads` query on the pull request). A
+   CodeRabbit "changes requested" review whose findings are all fixed or
+   answered is stale: Jordan's rule is that CodeRabbit is advisory once Stratum
+   Review ran, so dismiss it with a one-line reason
+   (`gh api -X PUT repos/stratum-eng/stratum/pulls/<n>/reviews/<id>/dismissals -f message=...`).
+   Never dismiss a person's review; park the task and say so.
+4. **Nothing is wrong and it is waiting** (checks running, review running):
+   say so in your report and stop. Waiting isn't a fix round.
+
+Promoting again returns a ready pull request to draft. That is expected: the
+merge pass marks it ready again once its checks are green.
+
+## Budget and parking
+
+`builder.md`'s budget holds (3 rework rounds, 3 fix rounds, 2M tokens). Count
+the rounds from the change's comments and the issue's history, since you didn't
+see the earlier runs. On a breach, or a Stratum failure, park the task as
+`builder.md` step 9 says.
+
+## Report
+
+End with `builder.md`'s report, in plain words. It goes to the run log and the
+scoreboard; nobody reads a chat.
