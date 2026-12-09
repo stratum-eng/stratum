@@ -165,12 +165,13 @@ describe("ci.yml production deploy", () => {
     expect(job?.steps[comment]?.with?.script).toContain("scripts/deployed-pr-comments.mjs");
   });
 
-  it("can read deployments and pull requests and still write only issues", () => {
+  it("can read deployments and write the pull request comments, and nothing more", () => {
     expect(job?.permissions).toEqual({
       issues: "write",
       contents: "read",
       deployments: "read",
-      "pull-requests": "read",
+      // Commenting on a pull request needs this, not just `issues: write` (SI-97).
+      "pull-requests": "write",
     });
   });
 });
