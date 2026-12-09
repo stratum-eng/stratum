@@ -307,6 +307,7 @@ findings standing, and the case's reason says so. One round each; same judge (gp
 | Codex CLI 0.175.0, GPT-6.2 Sol high | 45 | 69.2% (76.9%) | 41.7% | 18 | 9.6 | $0.436 | 182 s |
 | Codex, GPT-6.2 Sol high + verifier, bar cases only | | | 1 of 3 clean | 14 | 7.8 | $0.646 | 284 s |
 | Codex, GPT-6.2 Sol medium + verifier, bar cases only | | | 0 of 3 clean | 16 | 6.7 | $0.444 | 162 s |
+| Codex, GPT-6.2 Sol medium + strict brief, bar cases only | | | 1 of 3 clean | 12 | 4.1 | $0.261 | 76 s |
 
 Codex is the first setting near the launch bar, at about 40 times Luna's cost and with about seven
 unlisted findings a case still to triage. One Codex case crashed at start-up and counts as a miss.
@@ -318,6 +319,14 @@ unmatched findings were tagged above what they deserve, nearly all `major`. The 
 model) kept 83 to 88% of findings and did not lower severities, so it adds cost without cutting noise; a
 floor or cap on the severity tag cuts real finds as fast as noise. Five of the 21 findings on the three
 clean cases were real and should be triaged into them.
+
+The strict brief (medium effort) cut findings to about four a case and cost to $0.26, and raised
+precision to 49% (22 of 45 real, 16 accurate but minor, 5 pre-existing, 2 wrong). It passed one clean
+case; the other two failed on findings the triage rates real and major (#499: re-running a failed
+production deploy can redeploy an older commit; #502: CI runs for every hosted project with no
+per-project limit), so those two cases' labels need another look. A review reads about 650k input
+tokens, 87% of them cached, and writes about 4k; uncached input is about 60% of the cost. The
+`FINDINGS` log line now carries cached input, turns, commands and files opened per case.
 
 ## Next
 
