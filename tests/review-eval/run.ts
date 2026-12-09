@@ -770,7 +770,7 @@ async function runAgentic(args: Args): Promise<void> {
         ...explainCase(testCase, score),
         // Every finding in full, before and after any tightening, so a run's
         // log alone is enough to triage it (the results artifact is not always reachable).
-        `FINDINGS ${testCase.name} ${JSON.stringify({ findings: review.findings ?? [], raw: review.rawFindings ?? null, verifyMs: review.verifyMs ?? null })}`,
+        `FINDINGS ${testCase.name} ${JSON.stringify({ findings: review.findings ?? [], raw: review.rawFindings ?? null, verifyMs: review.verifyMs ?? null, cachedInputTokens: review.cachedInputTokens ?? null, work: review.work ?? null })}`,
       ].join("\n"),
     );
     return score;

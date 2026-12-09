@@ -51,6 +51,8 @@ export interface AgentReview {
   rawFindings?: AgentFinding[];
   /** Wall time of the verifier pass, part of `latencyMs`. */
   verifyMs?: number;
+  /** What the agent did for its tokens, first pass then verifier. */
+  work?: AgentWork[];
 }
 
 export type AgentReviewer = (testCase: ReviewCase) => Promise<AgentReview>;
@@ -384,13 +386,30 @@ For each finding, read the code it points at and whatever else you need, and kee
 
 Answer with JSON only: {"findings":[...]} with the kept findings, in the same shape as findings.json. An empty list is a valid answer.`;
 
+/** Where an agent's tokens went: the work behind its cost. */
+export interface AgentWork {
+  /** Turns Codex reported (`turn.completed`). */
+  turns: number;
+  /** Shell commands it ran to read the repository. */
+  commands: number;
+  /** Distinct repository files its commands named. */
+  filesOpened: number;
+  /** Reasoning items it emitted. */
+  reasoningItems: number;
+}
+
 interface CodexPass {
   findings?: AgentFinding[];
   inputTokens: number;
   cachedInputTokens: number;
   outputTokens: number;
+  work: AgentWork;
   error?: string;
 }
+
+/** Repository paths a shell command names (`repo/src/x.ts`, `src/x.ts`). */
+const COMMAND_PATH =
+  /(?:^|[\s'"=])(?:\.\/)?(?:repo\/)?((?:src|tests|docs|scripts|migrations|cli|agent|website|ci-executor|\.github|\.stratum)\/[\w./@-]+\.\w+|AGENTS\.md|diff\.patch|pr\.md)/g;
 
 /**
  * The environment Codex runs with: only what npx and Codex need, never the
@@ -436,23 +455,41 @@ async function codexPass(
     ],
     { cwd: dir, env: codexEnv(home, token), timeoutMs },
   );
-  const pass: CodexPass = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+  const pass: CodexPass = {
+    inputTokens: 0,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+    work: { turns: 0, commands: 0, filesOpened: 0, reasoningItems: 0 },
+  };
+  const files = new Set<string>();
   for (const line of out.stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
     try {
       const event = JSON.parse(line) as {
         type?: string;
         usage?: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number };
+        item?: { type?: string; command?: string };
       };
       if (event.type === "turn.completed" && event.usage) {
+        pass.work.turns += 1;
         pass.inputTokens += event.usage.input_tokens ?? 0;
         pass.cachedInputTokens += event.usage.cached_input_tokens ?? 0;
         pass.outputTokens += event.usage.output_tokens ?? 0;
+      }
+      if (event.type === "item.completed" && event.item?.type === "command_execution") {
+        pass.work.commands += 1;
+        for (const match of (event.item.command ?? "").matchAll(COMMAND_PATH)) {
+          if (match[1]) files.add(match[1]);
+        }
+      }
+      if (event.type === "item.completed" && event.item?.type === "reasoning") {
+        pass.work.reasoningItems += 1;
       }
     } catch {
       // not an event line
     }
   }
+  pass.work.filesOpened = files.size;
   try {
     const answer = JSON.parse(readFileSync(join(home, "answer.json"), "utf8")) as {
       findings?: AgentFinding[];
@@ -565,6 +602,7 @@ export function codexReviewer(
         ...(dollars !== undefined ? { dollars } : {}),
         ...(first.findings ? { rawFindings: first.findings } : {}),
         ...(verifyMs > 0 ? { verifyMs } : {}),
+        work: verified ? [first.work, final.work] : [first.work],
       };
       if (!final.findings) {
         return {
