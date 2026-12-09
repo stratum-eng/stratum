@@ -304,8 +304,19 @@ finding against the code and keeps the confirmed ones), `+floor=SEV` (drop findi
 | Claude Code, code-review plugin procedure (replay, 11 cases) | | | 8 of 11 | 1 | 0.2 | not metered | 42 s |
 | Codex CLI 0.175.0, GPT-6.2 Sol high | 45 | 69.2% (76.9%) | 41.7% | 18 | 9.6 | $0.436 | 182 s |
 
+| Codex, GPT-6.2 Sol high + verifier, bar cases only | | | 1 of 3 clean | 14 | 7.8 | $0.646 | 284 s |
+| Codex, GPT-6.2 Sol medium + verifier, bar cases only | | | 0 of 3 clean | 16 | 6.7 | $0.444 | 162 s |
+
 Codex is the first setting near the launch bar, at about 40 times Luna's cost and with about seven
 unlisted findings a case still to triage. One Codex case crashed at start-up and counts as a miss.
+
+Triaging all 220 findings of the high run against the code: 50 matched a known finding, 42 more were
+real and worth a comment, 102 were accurate but too minor to raise, 25 pre-existing and 1 wrong, so 42%
+of what it says is worth an author's time. It fails clean cases on inflated severity: 60 of the 170
+unmatched findings were tagged above what they deserve, nearly all `major`. The verifier pass (same
+model) kept 83 to 88% of findings and did not lower severities, so it adds cost without cutting noise; a
+floor or cap on the severity tag cuts real finds as fast as noise. Five of the 21 findings on the three
+clean cases were real and should be triaged into them.
 
 ## Next
 
