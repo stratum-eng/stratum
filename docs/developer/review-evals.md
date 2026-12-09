@@ -293,7 +293,10 @@ it is not a measured mean. It stays off (`llm.explore`) and in the suite for the
 repository at the case's commit); `--model codex:MODEL#EFFORT` runs Codex CLI per case in a snapshot of
 the repository at the case's commit (no history, the suite's own answer files removed), read-only,
 through Cloudflare's OpenAI-compatible endpoint on the suite's token (`tests/review-eval/agents.ts`).
-Both work from the workflow's model input. One round each; same judge (gpt-oss-120b).
+Both work from the workflow's model input. Codex takes `+verify` (a second pass that re-checks each
+finding against the code and keeps the confirmed ones), `+floor=SEV` (drop findings below a severity),
+`+cap=N` (keep the N most serious) and `+cases=bar` (only the #495 to #502 cases), as in
+`codex:gpt-6.2-sol#medium+verify+cases=bar`. One round each; same judge (gpt-oss-120b).
 
 | Setting | Placed of 65 | Recall (anywhere) | Verdicts right | Bar set | Findings / case | $ / review | p50 latency |
 |---|---|---|---|---|---|---|---|

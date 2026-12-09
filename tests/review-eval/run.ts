@@ -128,6 +128,8 @@ type Args = {
   explore?: boolean;
   /** `+verify`, `+floor=SEV`, `+cap=N` for an agentic reviewer (agents.ts). */
   agent?: AgentOptions;
+  /** `+cases=bar`: only the bar cases (#495 to #502), for a cheaper agentic run. */
+  barOnly?: boolean;
   out?: string;
   rescore?: string;
 };
@@ -161,6 +163,7 @@ function parseArgs(argv: string[]): Args {
         args.agent ??= {};
         if (suffix === "explore") args.explore = true;
         else if (rounds) args.repeat = Number(rounds[1]);
+        else if (suffix === "cases=bar") args.barOnly = true;
         else if (parseAgentOption(suffix, args.agent)) continue;
         else args.contextChars = contextChars(suffix);
       }
@@ -717,7 +720,9 @@ async function runAgentic(args: Args): Promise<void> {
           }).provider,
           args.judgeModel,
         );
-  const cases = loadCases(args.cases);
+  const cases = loadCases(args.cases).filter(
+    (c) => !args.barOnly || BAR_PRS.has(c.source?.pr ?? 0),
+  );
   ensureCommits(cases);
   const repeat = Math.max(1, Math.floor(args.repeat) || 1);
   const work = Array.from({ length: repeat }, (_, round) =>
