@@ -243,3 +243,6 @@ Your final answer is the structured output the workflow asks for:
   (or null), and `why` is one plain sentence.
 - `report`: step 9's report, in plain words. The workflow posts it on the
   scoreboard.
+- `soak_ledger`: on the run that writes step 8's soak ledger, the comment's
+  text, or null. Your GitHub token is read-only here; the workflow posts it on
+  GitHub issue #423 for you.

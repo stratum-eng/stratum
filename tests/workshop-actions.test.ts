@@ -5,6 +5,7 @@
  * them.
  */
 /// <reference types="vite/client" />
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import claudeReviewWorkflow from "../.github/workflows/claude-review.yml?raw";
@@ -30,8 +31,10 @@ import {
   mergePass,
   parseWorkshopSection,
   postDispatchedReview,
+  record,
   reviewPayload,
   reviewRunName,
+  shapeWrite,
   startedToday,
   stratumClient,
   toCount,
@@ -80,18 +83,31 @@ const greenChecks = [
   green("Docs & Changelog"),
 ];
 
-const baseInput = (overrides: Record<string, unknown> = {}) => ({
-  pr: { state: "open", draft: false, mergeable_state: "clean" },
-  files: [{ filename: "src/github/webhooks.ts" }, { filename: "tests/webhooks.test.ts" }],
-  checkRuns: greenChecks,
-  statuses: [{ context: "stratum/evaluation", state: "success" }],
-  reviews: [],
-  unresolvedThreads: 0,
-  claudeReviewRuns: [{ status: "completed", conclusion: "success" }],
-  prAgentRunning: false,
-  issue: claimedIssue,
-  ...overrides,
-});
+const baseInput = (overrides: Record<string, unknown> = {}) => {
+  const files = (overrides.files as unknown[] | undefined) ?? [
+    { filename: "src/github/webhooks.ts" },
+    { filename: "tests/webhooks.test.ts" },
+  ];
+  return {
+    checkRuns: greenChecks,
+    statuses: [{ context: "stratum/evaluation", state: "success" }],
+    reviews: [],
+    unresolvedThreads: 0,
+    claudeReviewRuns: [{ status: "completed", conclusion: "success" }],
+    prAgentRunning: false,
+    issue: claimedIssue,
+    ...overrides,
+    files,
+    // GitHub's own count of changed files; the listing above is complete unless a test says not.
+    pr: {
+      state: "open",
+      draft: false,
+      mergeable_state: "clean",
+      changed_files: files.length,
+      ...((overrides.pr as Record<string, unknown> | undefined) ?? {}),
+    },
+  };
+};
 
 describe("working hours", () => {
   it("reads the hour in Central time, standard and daylight", () => {
@@ -184,14 +200,18 @@ describe("contracts and pull requests", () => {
 });
 
 describe("the daily cap and the plan", () => {
-  it("counts only the plan step's started lines", () => {
+  it("counts only the plan step's started lines, written by the workflow", () => {
     expect(
-      startedToday([
-        { body: `${STARTED_MARKER} SI-67 as builder` },
-        { body: `${USAGE_MARKER} builder on SI-67` },
-        { body: `${MERGED_MARKER} SI-67 in PR #608` },
-        { body: `${STARTED_MARKER} SI-6 as designer` },
-      ]),
+      startedToday(
+        [
+          { body: `${STARTED_MARKER} SI-67 as builder`, authorId: "usr_workflow" },
+          { body: `${USAGE_MARKER} builder on SI-67`, authorId: "usr_workflow" },
+          { body: `${MERGED_MARKER} SI-67 in PR #608`, authorId: "usr_workflow" },
+          { body: `${STARTED_MARKER} SI-6 as designer`, authorId: "usr_workflow" },
+          { body: `${STARTED_MARKER} fake, to use up the cap`, authorId: "usr_someone" },
+        ],
+        "usr_workflow",
+      ),
     ).toBe(2);
   });
 
@@ -399,6 +419,13 @@ describe("merge decision", () => {
     ).toBe("blocked");
   });
 
+  it("won't decide on a file listing shorter than the pull request", () => {
+    const short = mergeDecision(baseInput({ pr: { changed_files: 3001 } }));
+    expect(short.action).toBe("skip");
+    expect(short.reasons[0]).toMatch(/listed 2 of its 3001/);
+    expect(mergeDecision(baseInput({ pr: { changed_files: undefined } })).action).toBe("skip");
+  });
+
   it("counts a rename's old path: moving a protected file out is changing it", () => {
     const renamed = mergeDecision(
       baseInput({
@@ -602,6 +629,144 @@ describe("the dispatched Claude Code review", () => {
   });
 });
 
+describe("GitHub writes the agents ask for", () => {
+  it("shapes the four kinds, and refuses anything else", () => {
+    expect(
+      shapeWrite({
+        type: "review",
+        pr: 612,
+        commit_id: SHA,
+        body: "### Workshop review",
+        event: "APPROVE",
+        comments: [
+          { path: "src/a.ts", line: 4, body: "x" },
+          { path: "src/b.ts", line: 0, body: "y" },
+        ],
+      }),
+    ).toEqual({
+      write: {
+        type: "review",
+        pr: 612,
+        commitId: SHA,
+        body: "### Workshop review",
+        comments: [{ path: "src/a.ts", line: 4, side: "RIGHT", body: "x" }],
+      },
+    });
+    expect(
+      shapeWrite({ type: "review", pr: 612, commit_id: "main", body: "x" }).refused,
+    ).toBeDefined();
+    expect(
+      shapeWrite({ type: "reply", pr: 612, comment_id: 9, body: "Fixed in the next commit." })
+        .write,
+    ).toEqual({
+      type: "reply",
+      pr: 612,
+      commentId: 9,
+      body: "Fixed in the next commit.",
+    });
+    expect(shapeWrite({ type: "resolve", pr: 612, thread_id: "PRRT_kwDO1" }).write?.threadId).toBe(
+      "PRRT_kwDO1",
+    );
+    expect(shapeWrite({ type: "resolve", pr: 612, thread_id: "x; rm -rf" }).refused).toBeDefined();
+    expect(
+      shapeWrite({ type: "dismiss", pr: 612, review_id: 5, message: "Fixed." }).write?.reviewId,
+    ).toBe(5);
+    expect(shapeWrite({ type: "merge", pr: 612 }).refused).toMatch(/isn't a write/);
+    expect(shapeWrite({ type: "reply", comment_id: 9, body: "x" }).refused).toBe("no pull request");
+  });
+
+  it("makes only the checked writes, from a machine the agent never used", async () => {
+    const dir = mkdtempSync("/tmp/workshop-usage-");
+    const save = async (name: string, body: unknown) => {
+      mkdirSync(`${dir}/${name}`);
+      writeFileSync(`${dir}/${name}/usage.json`, JSON.stringify(body));
+    };
+    await save("usage-builder-SI-67", {
+      role: "builder",
+      issue: "67",
+      kind: "resume",
+      outcome: "success",
+      result: {},
+      output: {
+        report: "done",
+        github: [
+          { type: "review", pr: 612, commit_id: SHA, body: "### Workshop review", comments: [] },
+          { type: "review", pr: 1, commit_id: SHA, body: "not a workshop PR" },
+          { type: "dismiss", pr: 612, review_id: 77, message: "stale" },
+          { type: "dismiss", pr: 612, review_id: 78, message: "stale" },
+          { type: "reply", pr: 612, comment_id: 900, body: "Not on this PR" },
+        ],
+      },
+    });
+    await save("usage-foreman", {
+      role: "foreman",
+      issue: "",
+      output: { assignments: [], report: "r", soak_ledger: "Soak day 2" },
+      result: {},
+    });
+
+    const workshopPr = {
+      number: 612,
+      state: "open",
+      body: "Fixes SI-67\n\nWorkshop: SI-67",
+      head: { ref: "stratum/chg_x", sha: SHA, repo: { full_name: "stratum-eng/stratum" } },
+    };
+    const github = {
+      rest: {
+        pulls: {
+          get: vi.fn(async ({ pull_number }: { pull_number: number }) => ({
+            data:
+              pull_number === 612
+                ? workshopPr
+                : { ...workshopPr, number: 1, body: "Something else" },
+          })),
+          createReview: vi.fn(async () => ({ data: {} })),
+          getReview: vi.fn(async ({ review_id }: { review_id: number }) => ({
+            data: {
+              user: { login: review_id === 77 ? "coderabbitai[bot]" : "jlamoreaux" },
+              state: "CHANGES_REQUESTED",
+            },
+          })),
+          dismissReview: vi.fn(async () => ({ data: {} })),
+          getReviewComment: vi.fn(async () => ({
+            data: { pull_request_url: "https://api.github.com/repos/stratum-eng/stratum/pulls/5" },
+          })),
+          createReplyForReviewComment: vi.fn(),
+        },
+        issues: { createComment: vi.fn(async () => ({ data: {} })) },
+      },
+      graphql: vi.fn(),
+    };
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    summary.addRaw.mockReturnValue(summary);
+    vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv("STRATUM_API_TOKEN", "");
+    try {
+      await record({
+        github,
+        context: { repo: { owner: "stratum-eng", repo: "stratum" } },
+        core: { warning: vi.fn(), info: vi.fn(), summary },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    expect(github.rest.pulls.createReview).toHaveBeenCalledTimes(1);
+    expect(github.rest.pulls.createReview).toHaveBeenCalledWith(
+      expect.objectContaining({ pull_number: 612, event: "COMMENT", commit_id: SHA }),
+    );
+    expect(github.rest.pulls.dismissReview).toHaveBeenCalledTimes(1);
+    expect(github.rest.pulls.dismissReview).toHaveBeenCalledWith(
+      expect.objectContaining({ review_id: 77 }),
+    );
+    expect(github.rest.pulls.createReplyForReviewComment).not.toHaveBeenCalled();
+    expect(github.rest.issues.createComment).toHaveBeenCalledWith(
+      expect.objectContaining({ issue_number: 423, body: "Soak day 2" }),
+    );
+  });
+});
+
 describe("the Stratum relay", () => {
   it("relays the MCP endpoint only, with the token added and nothing else passed", () => {
     expect(isAllowedRequest("POST", "/mcp")).toBe(true);
@@ -697,6 +862,7 @@ describe("the merge pass", () => {
     state: "open",
     draft: false,
     mergeable_state: "clean",
+    changed_files: 1,
     node_id: "PR_1",
     head: { ref: "stratum/chg_abc", sha: SHA, repo: { full_name: "stratum-eng/stratum" } },
   };
@@ -938,6 +1104,14 @@ describe("the workflow", () => {
       expect(work?.with?.claude_args).toContain(`"Bash(${denied}:*)"`);
     }
     expect(job(workflow, "work").strategy?.["max-parallel"]).toBe(2);
+    // The agents' GitHub token can't write anything: their writes go through the
+    // after job, which runs no model.
+    for (const name of ["foreman", "work"]) {
+      for (const [scope, level] of Object.entries(job(workflow, name).permissions ?? {})) {
+        expect(level, `${name} ${scope}`).toBe("read");
+      }
+    }
+    expect(job(workflow, "record").permissions?.["pull-requests"]).toBe("write");
   });
 
   it("records usage even when the agent fails, from a machine the agent never used", () => {

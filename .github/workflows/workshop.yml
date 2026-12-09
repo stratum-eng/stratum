@@ -129,7 +129,7 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
-      issues: write # the daily soak ledger comment on GitHub issue #423 (foreman.md step 8)
+      issues: read
       pull-requests: read
       checks: read
       statuses: read
@@ -199,14 +199,17 @@ jobs:
             --mcp-config ${{ runner.temp }}/stratum-mcp.json
             --allowedTools Read Glob Grep "Bash(gh api:*)" "Bash(git log:*)" "Bash(git show:*)" mcp__stratum
             --disallowedTools mcp__stratum__stratum_create_change mcp__stratum__stratum_promote_change mcp__stratum__stratum_merge_change mcp__stratum__stratum_commit mcp__stratum__stratum_create_workspace
-            --json-schema '{"type":"object","required":["assignments","report"],"properties":{"assignments":{"type":"array","items":{"type":"object","required":["issue","role","kind"],"properties":{"issue":{"type":"integer"},"role":{"enum":["builder","designer","tester","reviewer"]},"kind":{"enum":["new","resume","review"]},"pr":{"type":["integer","null"]},"why":{"type":"string"}}}},"report":{"type":"string"}}}'
+            --json-schema '{"type":"object","required":["assignments","report"],"properties":{"assignments":{"type":"array","items":{"type":"object","required":["issue","role","kind"],"properties":{"issue":{"type":"integer"},"role":{"enum":["builder","designer","tester","reviewer"]},"kind":{"enum":["new","resume","review"]},"pr":{"type":["integer","null"]},"why":{"type":"string"}}}},"report":{"type":"string"},"soak_ledger":{"type":["string","null"]}}}'
 
-      # Token use, extracted here without any secret and recorded by the record
-      # job, so no Stratum credential is ever in the agent's machine.
+      # Token use and the agent's answer, saved here without any secret and handled
+      # by the after job, so no credential that can write is in the agent's machine.
       - name: Save usage
         if: always()
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          # What the agent asks to write to GitHub travels with its usage; the
+          # after job checks and makes each write.
+          STRUCTURED_OUTPUT: ${{ steps.claude.outputs.structured_output }}
           ROLE: foreman
           ISSUE: ''
           KIND: ''
@@ -218,7 +221,9 @@ jobs:
             result=$(jq -c '[.[]? | select(.type == "result")] | last // {} | {num_turns, total_cost_usd, usage}' "$EXECUTION_FILE" 2>/dev/null || echo '{}')
           fi
           jq -n --arg role "$ROLE" --arg issue "$ISSUE" --arg kind "$KIND" --arg outcome "$OUTCOME" \
-            --argjson result "$result" '{role: $role, issue: $issue, kind: $kind, outcome: $outcome, result: $result}' \
+            --argjson result "$result" --arg output "$STRUCTURED_OUTPUT" \
+            '{role: $role, issue: $issue, kind: $kind, outcome: $outcome, result: $result,
+              output: ($output | try fromjson catch null)}' \
             > "$RUNNER_TEMP/usage/usage.json"
 
       - name: Upload usage
@@ -279,8 +284,11 @@ jobs:
       max-parallel: 2
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     permissions:
-      contents: read # no push to GitHub: code reaches GitHub only through Stratum
-      pull-requests: write # reply on and resolve review threads, post a review
+      # Read only. Code reaches GitHub only through Stratum, and every other GitHub
+      # write an agent wants (a review, a reply, a resolved thread) goes in its
+      # final answer for the after job to check and make.
+      contents: read
+      pull-requests: read
       issues: read
       checks: read
       statuses: read
@@ -366,6 +374,7 @@ jobs:
             --mcp-config ${{ runner.temp }}/stratum-mcp.json
             --allowedTools Bash Read Edit Write Glob Grep Agent TodoWrite mcp__stratum
             --disallowedTools "Bash(git push origin:*)" "Bash(gh pr create:*)" "Bash(gh pr merge:*)" "Bash(gh pr ready:*)" mcp__stratum__stratum_merge_change
+            --json-schema '{"type":"object","required":["report","github"],"properties":{"report":{"type":"string"},"github":{"type":"array","items":{"type":"object","required":["type","pr"],"properties":{"type":{"enum":["review","reply","resolve","dismiss"]},"pr":{"type":"integer"},"commit_id":{"type":"string"},"body":{"type":"string"},"comments":{"type":"array","items":{"type":"object","required":["path","line","body"],"properties":{"path":{"type":"string"},"line":{"type":"integer"},"start_line":{"type":["integer","null"]},"body":{"type":"string"}}}},"comment_id":{"type":"integer"},"thread_id":{"type":"string"},"review_id":{"type":"integer"},"message":{"type":"string"}}}}}}'
 
       # The designer and builders save before and after screenshots here
       # (docs/workshop/roles/designer.md); the change description links the run.
@@ -378,12 +387,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      # Token use, extracted here without any secret and recorded by the record
-      # job, so no Stratum credential is ever in the agent's machine.
+      # Token use and the agent's answer, saved here without any secret and handled
+      # by the after job, so no credential that can write is in the agent's machine.
       - name: Save usage
         if: always()
         env:
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          # What the agent asks to write to GitHub travels with its usage; the
+          # after job checks and makes each write.
+          STRUCTURED_OUTPUT: ${{ steps.claude.outputs.structured_output }}
           ROLE: ${{ matrix.role }}
           ISSUE: ${{ matrix.issue }}
           KIND: ${{ matrix.kind }}
@@ -395,7 +407,9 @@ jobs:
             result=$(jq -c '[.[]? | select(.type == "result")] | last // {} | {num_turns, total_cost_usd, usage}' "$EXECUTION_FILE" 2>/dev/null || echo '{}')
           fi
           jq -n --arg role "$ROLE" --arg issue "$ISSUE" --arg kind "$KIND" --arg outcome "$OUTCOME" \
-            --argjson result "$result" '{role: $role, issue: $issue, kind: $kind, outcome: $outcome, result: $result}' \
+            --argjson result "$result" --arg output "$STRUCTURED_OUTPUT" \
+            '{role: $role, issue: $issue, kind: $kind, outcome: $outcome, result: $result,
+              output: ($output | try fromjson catch null)}' \
             > "$RUNNER_TEMP/usage/usage.json"
 
       - name: Upload usage
@@ -406,17 +420,20 @@ jobs:
           path: ${{ runner.temp }}/usage/usage.json
           retention-days: 7
 
-  # Plain code, in a fresh machine: writes each agent run's token use to the
-  # day's scoreboard issue.
+  # Plain code, in a fresh machine: makes the GitHub writes the agents asked for,
+  # after checking each (scripts/workshop.mjs, applyWrites), and writes each agent
+  # run's token use to the day's scoreboard issue.
   record:
-    name: Record usage
+    name: After the agents
     needs: [gate, foreman, work]
     if: always() && needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
+      pull-requests: write # reviews, replies, resolved threads, CodeRabbit dismissals
+      issues: write # the foreman's daily soak ledger on GitHub issue #423
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -14,9 +14,11 @@ this file and `builder.md` differ, this file wins.
 - **Already set up.** The repository is checked out with its full history and
   `npm ci` has run. Don't clone again. Do the Stratum setup from `builder.md`
   step 2 (sync, workspace, workspace remote) as written.
-- **Your GitHub token can't push or merge** (it reads, and can comment on pull
-  requests). Code reaches GitHub only through Stratum: workspace, change, judge,
-  `stratum_promote_change`. Never try another way.
+- **Your GitHub token is read-only.** Code reaches GitHub only through Stratum:
+  workspace, change, judge, `stratum_promote_change`. Never try another way.
+  Anything else you'd write on a pull request (a reply, a resolved thread, a
+  dismissal) goes in your final answer's `github` list, and the workflow makes
+  each write after checking it (see "What you return").
 - **Mark the change as a workshop change.** The change description (it becomes
   the pull request body) carries this line on its own, exactly:
 
@@ -47,19 +49,14 @@ if it was promoted, the pull request. Then do the first that applies:
 3. **Review threads are unresolved, or a review requests changes:** read every
    one (`gh api repos/stratum-eng/stratum/pulls/<n>/comments` and `.../reviews`).
    Fix the real findings through the workspace, re-evaluate and re-promote (one
-   fix round for all of them). Reply on each thread you don't fix, saying why.
-   Then resolve each thread you fixed or answered:
-
-   ```sh
-   gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }' -f id=<thread node id>
-   ```
-
-   (list thread ids with the `reviewThreads` query on the pull request). A
-   CodeRabbit "changes requested" review whose findings are all fixed or
-   answered is stale: Jordan's rule is that CodeRabbit is advisory once Stratum
-   Review ran, so dismiss it with a one-line reason
-   (`gh api -X PUT repos/stratum-eng/stratum/pulls/<n>/reviews/<id>/dismissals -f message=...`).
-   Never dismiss a person's review; park the task and say so.
+   fix round for all of them). Then, in your answer's `github` list: a `reply`
+   on each thread you don't fix, saying why, and a `resolve` for each thread you
+   fixed or answered (list thread ids with the `reviewThreads` GraphQL query on
+   the pull request). A CodeRabbit "changes requested" review whose findings are
+   all fixed or answered is stale: Jordan's rule is that CodeRabbit is advisory
+   once Stratum Review ran, so ask for a `dismiss` with a one-line reason. The
+   workflow dismisses only CodeRabbit's requests for changes; a person's review
+   it never touches, so park the task and say so.
 4. **Nothing is wrong and it is waiting** (checks running, review running):
    say so in your report and stop. Waiting isn't a fix round.
 
@@ -73,7 +70,18 @@ the rounds from the change's comments and the issue's history, since you didn't
 see the earlier runs. On a breach, or a Stratum failure, park the task as
 `builder.md` step 9 says.
 
-## Report
+## What you return
 
-End with `builder.md`'s report, in plain words. It goes to the run log and the
-scoreboard; nobody reads a chat.
+Your final answer is the structured output the workflow asks for:
+
+- `report`: `builder.md`'s report, in plain words. It goes to the run log;
+  nobody reads a chat.
+- `github`: the pull request writes you want made, each one of:
+  - `{ "type": "reply", "pr": 612, "comment_id": 123, "body": "..." }`
+  - `{ "type": "resolve", "pr": 612, "thread_id": "PRRT_..." }`
+  - `{ "type": "dismiss", "pr": 612, "review_id": 456, "message": "..." }`
+  - `{ "type": "review", "pr": 612, "commit_id": "<head sha>", "body": "...", "comments": [ { "path", "line", "body" } ] }`
+
+  An empty list when there's nothing to write. The workflow makes a write only
+  on the open workshop pull request for your own issue, and always as a comment,
+  never an approval.

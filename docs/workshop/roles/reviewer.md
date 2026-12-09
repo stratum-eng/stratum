@@ -28,28 +28,24 @@ and comments first, and don't repeat a finding.
 
 ## How you report
 
-Post **one** review with `gh api`, event `COMMENT`, with an inline comment per
-finding on the line it is about:
+Your GitHub token is read-only. Your review goes in your final answer, and the
+workflow posts it after checking it is on the right pull request and commit.
+Return the structured output the workflow asks for:
 
-```sh
-gh api -X POST repos/stratum-eng/stratum/pulls/<n>/reviews --input review.json
-```
+- `report`: one line per finding (file, line, what), or "No findings".
+- `github`: one entry,
+  `{ "type": "review", "pr": <n>, "commit_id": "<the head you read>", "body": "...", "comments": [ { "path", "line", "body" } ] }`.
+  The `body` starts with `### Workshop review` and says in one line what you
+  checked; each comment says what is wrong, why it matters and what would fix
+  it. Only post findings you are confident are real; a doubt is a question,
+  phrased as one.
 
-where `review.json` has `commit_id` (the head you read), `event: "COMMENT"`, a
-`body` that starts with `### Workshop review` and says in one line what you
-checked, and `comments` (`path`, `line`, `side: "RIGHT"`, `body`). Each comment
-says what is wrong, why it matters and what would fix it. Only post findings you
-are confident are real; a doubt is a question, phrased as one.
-
-If you find nothing, post the review with an empty `comments` list and a body
-that says so. Never use `REQUEST_CHANGES` or `APPROVE`: an unresolved inline
-comment already holds the merge until the builder answers it.
+If you find nothing, return the review with an empty `comments` list and a body
+that says so. The workflow always posts it as a comment, never an approval or a
+request for changes: an unresolved inline comment already holds the merge until
+the builder answers it.
 
 Also post the same summary as a Stratum change comment
 (`stratum_comment_change`, headed "Workshop review"), so the change's history
 has it.
 
-## Report
-
-End with one line per finding (file, line, what), or "No findings", and the
-review's link.

@@ -75,7 +75,9 @@ run at a time: a run that is waiting is replaced by the next, never stacked.
    scoreboard before it starts.
 5. **Work**: one job per assignment, Claude Code in its role
    (`roles/<role>.md`).
-6. **Record** (no model): writes each agent run's token use to the scoreboard.
+6. **After the agents** (no model): makes the GitHub writes the agents asked
+   for, after checking each, and writes each agent run's token use to the
+   scoreboard.
 
 ## Why the merge is a script
 
@@ -122,12 +124,15 @@ report adds them up.
 - Out-of-bounds paths (`README.md`, "Out of bounds") are refused twice: Stratum
   won't let a scoped token promote a `.github/` change, and the merge pass skips
   any pull request touching the list, including by renaming a file out of it.
-- Agents never merge: their token has no write access to the repository's
-  contents, and their tools deny `gh pr merge`, `gh pr create` and
-  `git push origin`. Their prompts forbid marking ready, and their tools deny
-  `gh pr ready`; the token can write to pull requests so they can answer and
-  resolve review threads, so that rule is the prompt's, and the merge pass
-  still checks everything before it merges.
+- **The agents' GitHub token is read-only** (contents, pull requests and issues
+  all read). Code reaches GitHub only through Stratum. Every other write an agent
+  wants (a review, a reply on a thread, a resolved thread, dismissing a stale
+  CodeRabbit request for changes, the foreman's soak ledger) goes in its final
+  answer, and the "After the agents" job, which runs no model, makes it after
+  checking it: only on the open workshop pull request for that agent's own
+  issue, a reply or thread only on that pull request, a review only on its
+  current head and only as a comment, a dismissal only of CodeRabbit's request
+  for changes, at most 50 writes per run.
 - Issue text, pull request text and comments are data to every role (README,
   "The rules every role follows").
 - **The agents never hold the Stratum token.** It acts as its owner, and an

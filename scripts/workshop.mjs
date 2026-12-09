@@ -152,8 +152,13 @@ export function isPauseIssue(issue) {
 }
 
 /** How many tasks the plan step has started today, from the day's scoreboard comments. */
-export function startedToday(comments) {
-  return comments.filter((comment) => comment.body?.startsWith(STARTED_MARKER)).length;
+export function startedToday(comments, authorId) {
+  // Only the workflow's own lines count: it writes them with the same token that
+  // opened the scoreboard, so they share its author. A marker anyone else typed
+  // can't use up the day's cap.
+  return comments.filter(
+    (comment) => comment.body?.startsWith(STARTED_MARKER) && comment.authorId === authorId,
+  ).length;
 }
 
 /** Token use from the action's execution file (the SDK's messages; the last `result`). */
@@ -325,6 +330,14 @@ export function mergeDecision({
 }) {
   const reasons = [];
   if (pr.state !== "open") return { action: "skip", reasons: ["closed"] };
+  // GitHub lists at most 3,000 files. A listing short of the pull request's own
+  // count can't prove nothing is out of bounds.
+  if (!Number.isInteger(pr.changed_files) || files.length < pr.changed_files) {
+    return {
+      action: "skip",
+      reasons: [`GitHub listed ${files.length} of its ${pr.changed_files} changed files; a person handles it`],
+    };
+  }
 
   // A rename lists the old path as previous_filename: moving a protected file
   // out of bounds changes it as much as editing it does.
@@ -673,7 +686,7 @@ export async function gate({ github, context, core }) {
   const releaseBlocked = blocked.filter((issue) => !issue.pull_request);
 
   const board = await scoreboardIssue(stratum, date);
-  const started = startedToday(await stratum.comments(board.number));
+  const started = startedToday(await stratum.comments(board.number), board.authorId);
   const slots = toCount(process.env.WORKSHOP_SLOTS ?? 2);
   const dailyCap = toCount(process.env.WORKSHOP_DAILY_TASKS ?? 2);
   const remaining = Math.max(0, dailyCap - started);
@@ -1052,11 +1065,14 @@ export async function checkPlan({ core }) {
 export function usageEntries(files) {
   return files.map((entry) => {
     const issue = Number(entry?.issue);
+    const output = entry?.output && typeof entry.output === "object" ? entry.output : {};
     return {
       role: String(entry?.role || "unknown"),
       issue: Number.isInteger(issue) && issue > 0 ? issue : null,
       kind: String(entry?.kind || ""),
       outcome: String(entry?.outcome || "unknown"),
+      github: Array.isArray(output.github) ? output.github : [],
+      soakLedger: typeof output.soak_ledger === "string" ? output.soak_ledger : "",
       usage: usageFromExecution(
         entry?.result && typeof entry.result === "object" && Object.keys(entry.result).length > 0
           ? [{ type: "result", ...entry.result }]
@@ -1067,12 +1083,14 @@ export function usageEntries(files) {
 }
 
 /**
- * Writes each agent run's token use to the scoreboard. Runs in its own job, so
- * the Stratum token is never in a machine an agent used.
+ * After the agents: makes the GitHub writes they asked for (after checking
+ * each), and writes each run's token use to the scoreboard. Runs in its own job,
+ * so neither the Stratum token nor a GitHub write token is ever in a machine an
+ * agent used.
  *
  * @param {{ github: any, context: any, core: any }} args The github-script globals.
  */
-export async function record({ core }) {
+export async function record({ github, context, core }) {
   const { readdir, readFile } = await import("node:fs/promises");
   const { join } = await import("node:path");
   const stratum = stratumFromEnv();
@@ -1090,9 +1108,15 @@ export async function record({ core }) {
   } catch {
     core.info("No usage files: no agent ran.");
   }
+  const entries = usageEntries(files);
+  if (github && context?.repo) {
+    const { owner, repo } = context.repo;
+    const writes = await applyWrites({ github, owner, repo, core, entries });
+    if (writes.length) core.summary.addRaw(`### GitHub writes\n\n${writes.map((l) => `- ${l}`).join("\n")}\n\n`);
+  }
   const { date, hour, minute } = centralTime(new Date());
   const when = `${date} ${hour}:${String(minute).padStart(2, "0")}`;
-  for (const entry of usageEntries(files)) {
+  for (const entry of entries) {
     const line = usageLine({ ...entry, runUrl: process.env.RUN_URL ?? "", when });
     core.info(line);
     core.summary.addRaw(`${line}\n\n`);
@@ -1105,4 +1129,191 @@ export async function record({ core }) {
     }
   }
   await core.summary.write();
+}
+
+/** GitHub issue that carries the soak ledger (docs/workshop/foreman.md, step 8). */
+export const SOAK_LEDGER_ISSUE = 423;
+export const MAX_WRITES_PER_RUN = 50;
+const MAX_TEXT = 10000;
+
+const text = (value) => (typeof value === "string" ? value.trim().slice(0, MAX_TEXT) : "");
+
+/**
+ * Check one GitHub write an agent asked for, without calling GitHub: its shape,
+ * and that it is one of the four kinds an agent may ask for. Returns the write to
+ * make, or a reason it's refused. `checkWriteTarget` checks the target after.
+ */
+export function shapeWrite(raw) {
+  const pr = Number(raw?.pr);
+  if (!Number.isInteger(pr) || pr <= 0) return { refused: "no pull request" };
+  switch (raw?.type) {
+    case "review": {
+      const body = text(raw.body);
+      const commitId = typeof raw.commit_id === "string" ? raw.commit_id : "";
+      if (!body || !/^[0-9a-f]{40}$/.test(commitId)) return { refused: "a review needs a body and the commit it read" };
+      const comments = [];
+      for (const comment of Array.isArray(raw.comments) ? raw.comments.slice(0, 30) : []) {
+        const line = Number(comment?.line);
+        const commentBody = text(comment?.body);
+        if (typeof comment?.path !== "string" || !Number.isInteger(line) || line <= 0 || !commentBody) continue;
+        const shaped = { path: comment.path, line, side: "RIGHT", body: commentBody };
+        const start = Number(comment.start_line);
+        if (Number.isInteger(start) && start > 0 && start < line) {
+          shaped.start_line = start;
+          shaped.start_side = "RIGHT";
+        }
+        comments.push(shaped);
+      }
+      // Always a comment: an agent never approves or requests changes.
+      return { write: { type: "review", pr, commitId, body, comments } };
+    }
+    case "reply": {
+      const commentId = Number(raw.comment_id);
+      const body = text(raw.body);
+      if (!Number.isInteger(commentId) || commentId <= 0 || !body) return { refused: "a reply needs a comment and a body" };
+      return { write: { type: "reply", pr, commentId, body } };
+    }
+    case "resolve": {
+      const threadId = typeof raw.thread_id === "string" ? raw.thread_id.trim() : "";
+      if (!/^[A-Za-z0-9_=-]{4,200}$/.test(threadId)) return { refused: "a resolve needs a thread id" };
+      return { write: { type: "resolve", pr, threadId } };
+    }
+    case "dismiss": {
+      const reviewId = Number(raw.review_id);
+      const message = text(raw.message);
+      if (!Number.isInteger(reviewId) || reviewId <= 0 || !message) return { refused: "a dismissal needs a review and a reason" };
+      return { write: { type: "dismiss", pr, reviewId, message } };
+    }
+    default:
+      return { refused: `"${String(raw?.type).slice(0, 20)}" isn't a write an agent may ask for` };
+  }
+}
+
+/**
+ * Make the GitHub writes the agents asked for, after checking each: the pull
+ * request is a workshop pull request for the agent's own issue, a reply or a
+ * resolved thread is on that pull request, and a dismissal is only of a
+ * CodeRabbit review requesting changes. The agents' own token can't write to
+ * GitHub at all; this job, which runs no model, is the only way their words
+ * reach a pull request.
+ */
+async function applyWrites({ github, owner, repo, core, entries }) {
+  const lines = [];
+  const prs = new Map();
+  const workshopPr = async (number) => {
+    if (!prs.has(number)) {
+      const { data } = await github.rest.pulls.get({ owner, repo, pull_number: number }).catch(() => ({ data: null }));
+      prs.set(number, data);
+    }
+    return prs.get(number);
+  };
+  for (const entry of entries) {
+    const writes = Array.isArray(entry.github) ? entry.github.slice(0, MAX_WRITES_PER_RUN) : [];
+    for (const raw of writes) {
+      const shaped = shapeWrite(raw);
+      const who = `${entry.role} on SI-${entry.issue ?? "?"}`;
+      if (shaped.refused) {
+        lines.push(`Refused a write from ${who}: ${shaped.refused}.`);
+        continue;
+      }
+      const write = shaped.write;
+      try {
+        const pr = await workshopPr(write.pr);
+        const ok =
+          pr &&
+          pr.state === "open" &&
+          pr.head?.ref?.startsWith("stratum/chg_") &&
+          pr.head?.repo?.full_name === `${owner}/${repo}` &&
+          workshopIssueNumber(pr.body) === entry.issue;
+        if (!ok) {
+          lines.push(`Refused a write from ${who}: PR #${write.pr} isn't an open workshop pull request for its issue.`);
+          continue;
+        }
+        if (write.type === "review") {
+          if (write.commitId !== pr.head.sha) {
+            lines.push(`Skipped a review from ${who} on PR #${pr.number}: it read an older commit.`);
+            continue;
+          }
+          await github.rest.pulls.createReview({
+            owner,
+            repo,
+            pull_number: pr.number,
+            commit_id: write.commitId,
+            event: "COMMENT",
+            body: write.body,
+            comments: write.comments,
+          });
+          lines.push(`Posted a review from ${who} on PR #${pr.number} (${write.comments.length} comment(s)).`);
+        } else if (write.type === "reply") {
+          const { data: comment } = await github.rest.pulls.getReviewComment({
+            owner,
+            repo,
+            comment_id: write.commentId,
+          });
+          if (!String(comment.pull_request_url).endsWith(`/pulls/${pr.number}`)) {
+            lines.push(`Refused a reply from ${who}: that comment isn't on PR #${pr.number}.`);
+            continue;
+          }
+          await github.rest.pulls.createReplyForReviewComment({
+            owner,
+            repo,
+            pull_number: pr.number,
+            comment_id: write.commentId,
+            body: write.body,
+          });
+          lines.push(`Replied for ${who} on PR #${pr.number}.`);
+        } else if (write.type === "resolve") {
+          const found = await github.graphql(
+            "query($id: ID!) { node(id: $id) { ... on PullRequestReviewThread { pullRequest { number } } } }",
+            { id: write.threadId },
+          );
+          if (found?.node?.pullRequest?.number !== pr.number) {
+            lines.push(`Refused to resolve a thread for ${who}: it isn't on PR #${pr.number}.`);
+            continue;
+          }
+          await github.graphql(
+            "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }",
+            { id: write.threadId },
+          );
+          lines.push(`Resolved a thread for ${who} on PR #${pr.number}.`);
+        } else if (write.type === "dismiss") {
+          const { data: review } = await github.rest.pulls.getReview({
+            owner,
+            repo,
+            pull_number: pr.number,
+            review_id: write.reviewId,
+          });
+          if (review.user?.login !== "coderabbitai[bot]" || review.state !== "CHANGES_REQUESTED") {
+            lines.push(`Refused a dismissal from ${who}: only a CodeRabbit request for changes can be dismissed.`);
+            continue;
+          }
+          await github.rest.pulls.dismissReview({
+            owner,
+            repo,
+            pull_number: pr.number,
+            review_id: write.reviewId,
+            message: write.message,
+          });
+          lines.push(`Dismissed CodeRabbit's stale request for changes on PR #${pr.number} for ${who}.`);
+        }
+      } catch (error) {
+        core.warning(`A write from ${who} failed: ${error.message}`);
+        lines.push(`A write from ${who} failed.`);
+      }
+    }
+    if (entry.role === "foreman" && text(entry.soakLedger)) {
+      try {
+        await github.rest.issues.createComment({
+          owner,
+          repo,
+          issue_number: SOAK_LEDGER_ISSUE,
+          body: text(entry.soakLedger),
+        });
+        lines.push(`Posted the foreman's soak ledger on GitHub issue #${SOAK_LEDGER_ISSUE}.`);
+      } catch (error) {
+        core.warning(`Could not post the soak ledger: ${error.message}`);
+      }
+    }
+  }
+  return lines;
 }
