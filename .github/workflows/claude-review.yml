@@ -81,6 +81,11 @@ jobs:
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # TEMPORARY, for diagnosis (Dec 10 2026): the sanitized log shows only
+          # "is_error: true" after 68 ms, not the error text. Full output prints every
+          # Claude message and tool result to this public repository's Actions log.
+          # Remove this line once one failing run's log has been read.
+          show_full_output: "true"
           # Only the Stratum app, and the job's `if` lets it in on ready_for_review only.
           allowed_bots: "stratum-eng"
           # Anthropic's code-review plugin: parallel bug and rules agents, each finding
