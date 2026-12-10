@@ -130,8 +130,15 @@ describe("the OpenCodeReview reviewer", () => {
     const { mkdtempSync, writeFileSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
-    const bin = join(mkdtempSync(join(tmpdir(), "fake-ocr-")), "ocr");
-    const write = json === undefined ? "" : `printf '%s' '${json}' > "$out"`;
+    const dir = mkdtempSync(join(tmpdir(), "fake-ocr-"));
+    const bin = join(dir, "ocr");
+    // The JSON goes in a file the script copies, so no quote in it can break the script.
+    let write = "";
+    if (json !== undefined) {
+      const canned = join(dir, "canned.json");
+      writeFileSync(canned, json);
+      write = `cp "${canned}" "$out"`;
+    }
     writeFileSync(
       bin,
       `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --output ] && out="$2"; shift; done\n${write}\n`,
@@ -194,13 +201,13 @@ describe("the OpenCodeReview reviewer", () => {
   it("maps comments to findings and prices the reported usage", async () => {
     const { ocrReviewer } = await import("./review-eval/agents");
     const bin = await fakeOcr(
-      '{"summary":{"input_tokens":1000000,"output_tokens":100000,"cache_read_tokens":0},"comments":[{"path":"tsconfig.json","start_line":2,"severity":"high","content":"a  real\\nproblem"}]}',
+      `{"summary":{"input_tokens":1000000,"output_tokens":100000,"cache_read_tokens":0},"comments":[{"path":"tsconfig.json","start_line":2,"severity":"high","content":"don't  merge\\nthis"}]}`,
     );
     const review = ocrReviewer(bin, route, "gpt-5.6-luna", undefined, "t", 30_000, { spend: 1 });
     const out = await review(await headCase());
     expect(out.result.success).toBe(true);
     expect(out.rawFindings).toEqual([
-      { file: "tsconfig.json", line: 2, severity: "major", summary: "a real problem" },
+      { file: "tsconfig.json", line: 2, severity: "major", summary: "don't merge this" },
     ]);
     // 1M input at $0.20 plus 100k output at $1.20.
     expect(out.dollars).toBeCloseTo(0.32, 6);
