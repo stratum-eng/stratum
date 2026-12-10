@@ -137,7 +137,8 @@ describe("the OpenCodeReview reviewer", () => {
     if (json !== undefined) {
       const canned = join(dir, "canned.json");
       writeFileSync(canned, json);
-      write = `cp "${canned}" "$out"`;
+      // Found next to the script by "$0", so the temp path never passes through the shell.
+      write = 'cp "$(dirname "$0")/canned.json" "$out"';
     }
     writeFileSync(
       bin,
