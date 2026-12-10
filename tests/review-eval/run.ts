@@ -98,6 +98,8 @@ import type { Logger } from "../../src/utils/logger";
 import {
   type AgentOptions,
   type AgentReviewer,
+  OCR_EFFORTS,
+  OCR_PRICES,
   OCR_VERSION,
   codexReviewer,
   installCodex,
@@ -550,6 +552,17 @@ async function main(): Promise<void> {
   }
   if (args.agent?.spend !== undefined && !ocr) {
     throw new Error("+spend applies only to an ocr: model");
+  }
+  if (
+    ocr &&
+    args.reasoningEffort !== undefined &&
+    !(OCR_EFFORTS as readonly string[]).includes(args.reasoningEffort)
+  ) {
+    throw new Error(`#EFFORT for an ocr: model is ${OCR_EFFORTS.join(", ")}`);
+  }
+  const ocrModel = ocr ? (args.model ?? "").slice("ocr:".length) : "";
+  if (ocr && args.agent?.spend !== undefined && !OCR_PRICES[ocrModel]) {
+    throw new Error(`+spend needs a price for ${ocrModel}`);
   }
   if (args.barOnly && !agentic) {
     throw new Error("+cases=bar applies only to a replay: or codex: model; use --case here");

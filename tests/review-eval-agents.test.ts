@@ -86,6 +86,42 @@ describe("the Codex process environment", () => {
   });
 });
 
+describe("the OpenCodeReview spend cap", () => {
+  it("starts a case only while the worst case for every case in flight fits", async () => {
+    const { SpendGuard } = await import("./review-eval/agents");
+    const guard = new SpendGuard(0.25, 0.1);
+    expect(guard.tryStart()).toBe(true);
+    expect(guard.tryStart()).toBe(true);
+    // A third in flight would reserve $0.30 against a $0.25 cap.
+    expect(guard.tryStart()).toBe(false);
+    expect(guard.charge(0.02)).toBe(0.02);
+    guard.finish();
+    // $0.02 spent plus two worst cases is $0.22, under the cap.
+    expect(guard.tryStart()).toBe(true);
+  });
+
+  it("charges a case that ends without usage its worst case", async () => {
+    const { SpendGuard } = await import("./review-eval/agents");
+    const guard = new SpendGuard(1, 0.1);
+    expect(guard.tryStart()).toBe(true);
+    expect(guard.charge(undefined)).toBe(0.1);
+    guard.finish();
+    expect(guard.spent).toBeCloseTo(0.1);
+  });
+
+  it("starts every case when there is no cap", async () => {
+    const { SpendGuard } = await import("./review-eval/agents");
+    const guard = new SpendGuard(undefined, 5);
+    for (let i = 0; i < 10; i++) expect(guard.tryStart()).toBe(true);
+  });
+
+  it("reserves output at a tenth of the token budget", async () => {
+    const { ocrWorstCase } = await import("./review-eval/agents");
+    // 400k at $0.20/M input, plus 72k at $1.20/M output.
+    expect(ocrWorstCase({ input: 0.2, output: 1.2 }, 400_000)).toBeCloseTo(0.1664, 4);
+  });
+});
+
 describe("the Codex process deadline", () => {
   it("ends at the deadline even when a grandchild holds the output open", async () => {
     const { runProcess } = await import("./review-eval/agents");

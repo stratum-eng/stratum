@@ -278,7 +278,10 @@ export function runProcess(
     });
     child.on("close", (code) => settle(code, false));
     // A spawn that fails (ENOENT, EMFILE) emits "error" and may never emit "close".
-    child.on("error", () => settle(null, false));
+    child.on("error", (error) => {
+      stderr = `${stderr}${error.message}`.slice(-4000);
+      settle(null, false);
+    });
   });
 }
 
@@ -657,6 +660,51 @@ export const OCR_PRICES: Record<string, { input: number; cached: number; output:
   "gpt-5.6-luna": { input: 0.2, cached: 0.2, output: 1.2 },
 };
 
+/** The effort levels OpenCodeReview takes (its number of review rounds). */
+export const OCR_EFFORTS = ["low", "medium", "high"] as const;
+
+/**
+ * A case's worst cost under a token budget. The budget counts input and output
+ * together; output is reserved at a tenth of it (a review's output runs at 1 to
+ * 3% of its input), plus the CLI's one final round past the budget.
+ */
+export function ocrWorstCase(
+  price: { input: number; output: number },
+  tokenBudget: number,
+): number {
+  const output = tokenBudget / 10 + 32_000;
+  return (tokenBudget * price.input + output * price.output) / 1_000_000;
+}
+
+/**
+ * Admission for a run with a dollar cap: a case starts only while the dollars
+ * spent plus a worst case for every case in flight, this one included, stay
+ * under the cap. A case that ends without a price is charged its worst case.
+ */
+export class SpendGuard {
+  spent = 0;
+  private inFlight = 0;
+  constructor(
+    private readonly cap: number | undefined,
+    private readonly worstCase: number,
+  ) {}
+  tryStart(): boolean {
+    if (this.cap !== undefined && this.spent + (this.inFlight + 1) * this.worstCase > this.cap) {
+      return false;
+    }
+    this.inFlight++;
+    return true;
+  }
+  charge(dollars: number | undefined): number {
+    const charged = dollars ?? this.worstCase;
+    this.spent += charged;
+    return charged;
+  }
+  finish(): void {
+    this.inFlight--;
+  }
+}
+
 /** OpenCodeReview's severities, on the suite's scale. */
 const OCR_SEVERITY: Record<string, string> = {
   critical: "blocker",
@@ -781,11 +829,7 @@ export function ocrReviewer(
   if (options.spend !== undefined && !price) {
     throw new Error(`+spend needs a price for ${priceModel}`);
   }
-  // A case's worst cost: its whole token budget at the input price, plus the
-  // CLI's one final round past the budget at the output price.
-  const worstCase = price ? (tokenBudget * price.input + 32_000 * price.output) / 1_000_000 : 0;
-  let spent = 0;
-  let inFlight = 0;
+  const guard = price ? new SpendGuard(options.spend, ocrWorstCase(price, tokenBudget)) : undefined;
   const failed = (message: string): AgentReview => ({
     result: { success: false, error: new AppError(message, "OCR_FAILED") },
     inputTokens: 0,
@@ -793,12 +837,11 @@ export function ocrReviewer(
     latencyMs: 0,
   });
   return async (testCase) => {
-    if (options.spend !== undefined && spent + (inFlight + 1) * worstCase > options.spend) {
+    if (guard && !guard.tryStart()) {
       return failed(
-        `not run: the $${options.spend} spend cap was reached ($${spent.toFixed(4)} spent)`,
+        `not run: the $${options.spend} spend cap was reached ($${guard.spent.toFixed(4)} spent)`,
       );
     }
-    inFlight++;
     let dir: string | undefined;
     try {
       let repo: string;
@@ -844,15 +887,17 @@ export function ocrReviewer(
       const outputTokens = parsed?.summary?.output_tokens ?? 0;
       // Without a usage summary (a timeout or a crash) the case is charged its
       // worst case, so the cap still holds.
-      const dollars = price
-        ? parsed?.summary
-          ? ((inputTokens - cachedInputTokens) * price.input +
-              cachedInputTokens * price.cached +
-              outputTokens * price.output) /
-            1_000_000
-          : worstCase
-        : undefined;
-      if (dollars !== undefined) spent += dollars;
+      const dollars =
+        price && guard
+          ? guard.charge(
+              parsed?.summary
+                ? ((inputTokens - cachedInputTokens) * price.input +
+                    cachedInputTokens * price.cached +
+                    outputTokens * price.output) /
+                    1_000_000
+                : undefined,
+            )
+          : undefined;
       const byTool = parsed?.tool_calls?.by_tool ?? {};
       const usage = {
         inputTokens,
@@ -891,7 +936,7 @@ export function ocrReviewer(
         result: { success: true, data: agentVerdict(kept, note) },
       };
     } finally {
-      inFlight--;
+      guard?.finish();
       if (dir) rmSync(dir, { recursive: true, force: true });
     }
   };
