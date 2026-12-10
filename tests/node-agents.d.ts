@@ -27,6 +27,7 @@ declare module "node:child_process" {
     stderr: ChildStream;
     kill(signal?: string): boolean;
     on(event: "close", listener: (code: number | null) => void): void;
+    on(event: "error", listener: (err: Error) => void): void;
   }
   export function spawn(
     command: string,

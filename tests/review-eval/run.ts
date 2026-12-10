@@ -98,8 +98,13 @@ import type { Logger } from "../../src/utils/logger";
 import {
   type AgentOptions,
   type AgentReviewer,
+  OCR_EFFORTS,
+  OCR_PRICES,
+  OCR_VERSION,
   codexReviewer,
   installCodex,
+  installOcr,
+  ocrReviewer,
   parseAgentOption,
   probeCodexRoute,
   replayReviewer,
@@ -531,15 +536,44 @@ async function main(): Promise<void> {
     rescore(args.rescore, args.out);
     return;
   }
-  const agentic = args.model?.startsWith("replay:") || args.model?.startsWith("codex:");
+  const agentic =
+    args.model?.startsWith("replay:") ||
+    args.model?.startsWith("codex:") ||
+    args.model?.startsWith("ocr:");
   // Options that only an agentic reviewer reads fail loudly elsewhere, so a run
   // never looks tightened when it was not.
   const agentOptions = Object.keys(args.agent ?? {});
-  if (agentOptions.length > 0 && !args.model?.startsWith("codex:")) {
-    throw new Error(`+${agentOptions.join(", +")} applies only to a codex: model`);
+  const ocr = args.model?.startsWith("ocr:") === true;
+  if (agentOptions.length > 0 && !args.model?.startsWith("codex:") && !ocr) {
+    throw new Error(`+${agentOptions.join(", +")} applies only to a codex: or ocr: model`);
+  }
+  if (ocr && (args.agent?.strict || args.agent?.verify)) {
+    throw new Error("+strict and +verify apply only to a codex: model");
+  }
+  if (args.agent?.spend !== undefined && !ocr) {
+    throw new Error("+spend applies only to an ocr: model");
+  }
+  if (
+    ocr &&
+    args.reasoningEffort !== undefined &&
+    !(OCR_EFFORTS as readonly string[]).includes(args.reasoningEffort)
+  ) {
+    throw new Error(`#EFFORT for an ocr: model is ${OCR_EFFORTS.join(", ")}`);
+  }
+  const ocrModel = ocr ? (args.model ?? "").slice("ocr:".length) : "";
+  if (ocr && args.agent?.spend !== undefined && !OCR_PRICES[ocrModel]) {
+    throw new Error(`+spend needs a price for ${ocrModel}`);
   }
   if (args.barOnly && !agentic) {
     throw new Error("+cases=bar applies only to a replay: or codex: model; use --case here");
+  }
+  if (agentic && (args.contextChars !== undefined || args.explore)) {
+    throw new Error(
+      "+context and +explore apply only to a model call, not a replay: or codex: model",
+    );
+  }
+  if (args.model?.startsWith("replay:") && args.reasoningEffort !== undefined) {
+    throw new Error("#EFFORT does not apply to a replay: model");
   }
   if (agentic) {
     await runAgentic(args);
@@ -683,6 +717,14 @@ const BAR_PRS = new Set([495, 496, 497, 498, 499, 500, 501, 502]);
  * findings are scored with the same judge, location rules and summary as a
  * model call. Its own tokens and dollars are reported as the agent gave them.
  */
+/** Median of sorted numbers: the middle one, or the mean of the two middle ones. */
+function median(sorted: number[]): number {
+  if (sorted.length === 0) return 0;
+  const mid = Math.floor(sorted.length / 2);
+  const hi = sorted[mid] ?? 0;
+  return sorted.length % 2 ? hi : ((sorted[mid - 1] ?? 0) + hi) / 2;
+}
+
 async function runAgentic(args: Args): Promise<void> {
   const spec = args.model ?? "";
   let reviewer: AgentReviewer;
@@ -693,6 +735,30 @@ async function runAgentic(args: Args): Promise<void> {
     reviewer = replay.reviewer;
     label = replay.label;
     concurrency = args.concurrency ?? 4;
+  } else if (spec.startsWith("ocr:")) {
+    const model = spec.slice("ocr:".length);
+    const accountId = need("CLOUDFLARE_ACCOUNT_ID");
+    const token = need("CLOUDFLARE_API_TOKEN");
+    const route = await probeCodexRoute(accountId, token, model);
+    const bin = installOcr();
+    const options = args.agent ?? {};
+    // Eight minutes a case and four at a time: three waves fit the workflow's 30 minutes.
+    reviewer = ocrReviewer(
+      bin,
+      route,
+      model,
+      args.reasoningEffort,
+      token,
+      args.timeoutMs ?? 480_000,
+      options,
+    );
+    concurrency = args.concurrency ?? 4;
+    const settings = [
+      options.spend !== undefined ? `spend cap $${options.spend}` : "",
+      options.floor ? `floor ${options.floor}` : "",
+      options.cap !== undefined ? `cap ${options.cap}` : "",
+    ].filter((t) => t !== "");
+    label = `opencodereview ${OCR_VERSION} ${model}${args.reasoningEffort ? ` (effort ${args.reasoningEffort})` : ""}${settings.length ? `, ${settings.join(", ")}` : ""}`;
   } else {
     const model = spec.slice("codex:".length);
     const accountId = need("CLOUDFLARE_ACCOUNT_ID");
@@ -792,7 +858,7 @@ async function runAgentic(args: Args): Promise<void> {
   );
   if (meanDollars !== undefined) {
     console.log(
-      `agent dollars    $${meanDollars.toFixed(4)} per review at list price (median $${(sorted[Math.floor(sorted.length / 2)] ?? 0).toFixed(4)})`,
+      `agent dollars    $${meanDollars.toFixed(4)} per review at list price (median $${median(sorted).toFixed(4)})`,
     );
   }
   writeResults(

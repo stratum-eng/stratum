@@ -126,6 +126,9 @@ export function replayReviewer(path: string): { reviewer: AgentReviewer; label: 
 /** Pinned so a run is repeatable; the latest on npm on Dec 9, 2026. */
 export const CODEX_VERSION = "0.175.0";
 
+/** npx's cache for the Codex CLI, shared by installCodex and every case, apart from the runner's own. */
+const CODEX_NPM_CACHE = join(tmpdir(), "stratum-review-eval-npm-cache");
+
 /**
  * List prices, USD per million tokens (OpenAI's API pricing page, standard
  * tier, Dec 9, 2026). Cached input is billed at its own rate.
@@ -274,6 +277,11 @@ export function runProcess(
       stderr = (stderr + d.toString()).slice(-4000);
     });
     child.on("close", (code) => settle(code, false));
+    // A spawn that fails (ENOENT, EMFILE) emits "error" and may never emit "close".
+    child.on("error", (error) => {
+      stderr = `${stderr}${error.message}`.slice(-4000);
+      settle(null, false);
+    });
   });
 }
 
@@ -343,6 +351,8 @@ export interface AgentOptions {
   floor?: "blocker" | "major" | "minor" | "nit";
   cap?: number;
   verify?: boolean;
+  /** `+spend=DOLLARS`: stop starting cases at this run total (ocr: only). */
+  spend?: number;
 }
 
 /** Parse one `+suffix` of an agentic model value; false when it is not an agent option. */
@@ -358,6 +368,11 @@ export function parseAgentOption(suffix: string, into: AgentOptions): boolean {
   const floor = /^floor=(blocker|major|minor|nit)$/.exec(suffix);
   if (floor) {
     into.floor = floor[1] as AgentOptions["floor"];
+    return true;
+  }
+  const spend = /^spend=(\d+(?:\.\d+)?)$/.exec(suffix);
+  if (spend) {
+    into.spend = Number(spend[1]);
     return true;
   }
   const cap = /^cap=(\d+)$/.exec(suffix);
@@ -417,9 +432,14 @@ const COMMAND_PATH =
  * model-driven process that reads untrusted repository text).
  */
 export function codexEnv(home: string, token: string): Record<string, string | undefined> {
-  const keep = ["PATH", "HOME", "TMPDIR", "LANG", "TERM", "npm_config_cache"];
+  const keep = ["PATH", "TMPDIR", "LANG", "TERM"];
   return {
     ...Object.fromEntries(keep.map((name) => [name, process.env[name]])),
+    // Its own HOME and npm cache, so npm and the CLI don't pick up the runner's
+    // ~/.npmrc or other home-directory config by default. This is not a
+    // filesystem boundary: the process can still read absolute paths.
+    HOME: home,
+    npm_config_cache: CODEX_NPM_CACHE,
     CODEX_HOME: home,
     // The only credential it gets: the Cloudflare token its model calls go out on.
     CLOUDFLARE_API_KEY: token,
@@ -622,6 +642,302 @@ export function codexReviewer(
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(home, { recursive: true, force: true });
+    }
+  };
+}
+
+// ---------------------------------------------------------------- OpenCodeReview
+
+/** Pinned so a run is repeatable; the latest on npm on Dec 9, 2026. */
+export const OCR_VERSION = "1.14.10";
+
+/**
+ * List prices per million tokens. Cached input is priced as fresh input, since
+ * no cached price is published for these on Cloudflare, so a run's dollars are
+ * an upper bound.
+ */
+export const OCR_PRICES: Record<string, { input: number; cached: number; output: number }> = {
+  "gpt-5.6-luna": { input: 0.2, cached: 0.2, output: 1.2 },
+};
+
+/** The effort levels OpenCodeReview takes (its number of review rounds). */
+export const OCR_EFFORTS = ["low", "medium", "high"] as const;
+
+/**
+ * A case's worst cost under a token budget. The budget counts input and output
+ * together; output is reserved at a tenth of it (a review's output runs at 1 to
+ * 3% of its input), plus the CLI's one final round past the budget.
+ */
+export function ocrWorstCase(
+  price: { input: number; output: number },
+  tokenBudget: number,
+): number {
+  const output = tokenBudget / 10 + 32_000;
+  return (tokenBudget * price.input + output * price.output) / 1_000_000;
+}
+
+/**
+ * Admission for a run with a dollar cap: a case starts only while the dollars
+ * spent plus a worst case for every case in flight, this one included, stay
+ * under the cap. A case that ends without a price is charged its worst case.
+ */
+export class SpendGuard {
+  spent = 0;
+  private inFlight = 0;
+  constructor(
+    private readonly cap: number | undefined,
+    private readonly worstCase: number,
+  ) {}
+  tryStart(): boolean {
+    if (this.cap !== undefined && this.spent + (this.inFlight + 1) * this.worstCase > this.cap) {
+      return false;
+    }
+    this.inFlight++;
+    return true;
+  }
+  charge(dollars: number | undefined): number {
+    const charged = dollars ?? this.worstCase;
+    this.spent += charged;
+    return charged;
+  }
+  finish(): void {
+    this.inFlight--;
+  }
+}
+
+/** OpenCodeReview's severities, on the suite's scale. */
+const OCR_SEVERITY: Record<string, string> = {
+  critical: "blocker",
+  high: "major",
+  medium: "minor",
+  low: "nit",
+};
+
+/**
+ * Turn a case's checkout into a git repository whose last commit is exactly
+ * the case's diff: the parent is the head snapshot with the diff reversed.
+ * OpenCodeReview reviews a commit, and this keeps it blind to later history.
+ */
+export function ocrRepo(dir: string): string {
+  const repo = join(dir, "repo");
+  const git = (...args: string[]) =>
+    execFileSync(
+      "git",
+      [
+        "-C",
+        repo,
+        "-c",
+        "user.name=review-eval",
+        "-c",
+        "user.email=review-eval@example.invalid",
+        ...args,
+      ],
+      { stdio: "ignore" },
+    );
+  git("init", "-q");
+  git("apply", "-R", join(dir, "diff.patch"));
+  git("add", "-A");
+  git("commit", "-q", "--no-verify", "-m", "base");
+  git("apply", join(dir, "diff.patch"));
+  git("add", "-A");
+  git("commit", "-q", "--no-verify", "-m", "change under review");
+  return repo;
+}
+
+/** Install the pinned OpenCodeReview CLI once and return the path to its `ocr` command. */
+export function installOcr(): string {
+  const prefix = join(tmpdir(), "stratum-review-eval-ocr");
+  execFileSync(
+    "npm",
+    [
+      "install",
+      "--prefix",
+      prefix,
+      "--no-audit",
+      "--no-fund",
+      `@alibaba-group/open-code-review@${OCR_VERSION}`,
+    ],
+    { stdio: "inherit", env: codexEnv(prefix, "") },
+  );
+  const bin = join(prefix, "node_modules", ".bin", "ocr");
+  execFileSync(bin, ["--version"], { stdio: "inherit", env: codexEnv(prefix, "") });
+  return bin;
+}
+
+/**
+ * The environment OpenCodeReview runs with: its own home (so no saved config or
+ * Claude Code variables steer it), no update check, and the model endpoint as
+ * OCR_LLM_* variables. The Cloudflare token is the only credential it gets.
+ */
+export function ocrEnv(
+  home: string,
+  route: CodexRoute,
+  token: string,
+): Record<string, string | undefined> {
+  const keep = ["PATH", "TMPDIR", "LANG", "TERM"];
+  return {
+    ...Object.fromEntries(keep.map((name) => [name, process.env[name]])),
+    HOME: home,
+    OCR_HOME: join(home, ".opencodereview"),
+    OCR_NO_UPDATE: "1",
+    OCR_LLM_URL: route.baseUrl,
+    OCR_LLM_TOKEN: token,
+    OCR_LLM_MODEL: route.model,
+    OCR_LLM_PROTOCOL: "openai-responses",
+  };
+}
+
+interface OcrOutput {
+  status?: string;
+  message?: string;
+  summary?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_read_tokens?: number;
+    budget_exceeded?: boolean;
+  };
+  tool_calls?: { total?: number; by_tool?: Record<string, number> };
+  comments?: {
+    path?: string;
+    content?: string;
+    start_line?: number;
+    end_line?: number;
+    severity?: string;
+  }[];
+}
+
+/**
+ * `ocr:MODEL[#EFFORT][+spend=DOLLARS][+floor=SEV][+cap=N]`: Alibaba's
+ * OpenCodeReview CLI (rule-guided file selection, a sub-agent per file group,
+ * a reflection filter) on the case's commit, through the same Cloudflare route
+ * as Codex. EFFORT is OpenCodeReview's own (low, medium, high review rounds).
+ * Each case is held to `tokenBudget` total tokens, and with `spend` a case
+ * starts only while the dollars spent plus a worst case for every case in
+ * flight stay under it, so a run stops at the cap instead of past it.
+ */
+export function ocrReviewer(
+  bin: string,
+  route: CodexRoute,
+  priceModel: string,
+  effort: string | undefined,
+  token: string,
+  timeoutMs: number,
+  options: AgentOptions & { spend?: number },
+  tokenBudget = 400_000,
+): AgentReviewer {
+  const price = OCR_PRICES[priceModel];
+  if (options.spend !== undefined && !price) {
+    throw new Error(`+spend needs a price for ${priceModel}`);
+  }
+  const guard = price ? new SpendGuard(options.spend, ocrWorstCase(price, tokenBudget)) : undefined;
+  const failed = (message: string): AgentReview => ({
+    result: { success: false, error: new AppError(message, "OCR_FAILED") },
+    inputTokens: 0,
+    outputTokens: 0,
+    latencyMs: 0,
+  });
+  return async (testCase) => {
+    if (guard && !guard.tryStart()) {
+      return failed(
+        `not run: the $${options.spend} spend cap was reached ($${guard.spent.toFixed(4)} spent)`,
+      );
+    }
+    let dir: string | undefined;
+    try {
+      let repo: string;
+      try {
+        dir = caseWorkspace(testCase);
+        repo = ocrRepo(dir);
+      } catch (error) {
+        return failed(
+          `could not prepare the case's repository: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      const started = Date.now();
+      const out = join(dir, "ocr.json");
+      const run = await runProcess(
+        bin,
+        [
+          "review",
+          "--commit",
+          "HEAD",
+          "--format",
+          "json",
+          "--audience",
+          "agent",
+          "--output",
+          out,
+          "--background-file",
+          join(dir, "pr.md"),
+          "--max-tokens-budget",
+          String(tokenBudget),
+          ...(effort ? ["--effort", effort] : []),
+        ],
+        { cwd: repo, env: ocrEnv(dir, route, token), timeoutMs },
+      );
+      const latencyMs = Date.now() - started;
+      let parsed: OcrOutput | undefined;
+      try {
+        parsed = JSON.parse(readFileSync(out, "utf8")) as OcrOutput;
+      } catch {
+        parsed = undefined;
+      }
+      const inputTokens = parsed?.summary?.input_tokens ?? 0;
+      const cachedInputTokens = parsed?.summary?.cache_read_tokens ?? 0;
+      const outputTokens = parsed?.summary?.output_tokens ?? 0;
+      // Without a usage summary (a timeout or a crash) the case is charged its
+      // worst case, so the cap still holds.
+      const dollars =
+        price && guard
+          ? guard.charge(
+              parsed?.summary
+                ? ((inputTokens - cachedInputTokens) * price.input +
+                    cachedInputTokens * price.cached +
+                    outputTokens * price.output) /
+                    1_000_000
+                : undefined,
+            )
+          : undefined;
+      const byTool = parsed?.tool_calls?.by_tool ?? {};
+      const usage = {
+        inputTokens,
+        cachedInputTokens,
+        outputTokens,
+        latencyMs,
+        ...(dollars !== undefined ? { dollars } : {}),
+        work: [
+          {
+            turns: 0,
+            commands: parsed?.tool_calls?.total ?? 0,
+            filesOpened: byTool.file_read ?? 0,
+            reasoningItems: 0,
+          },
+        ],
+      };
+      if (!parsed?.comments) {
+        const why = run.timedOut
+          ? `timed out after ${timeoutMs} ms`
+          : `${parsed?.message ?? "no result"} (exit ${run.code}): ${run.stderr.slice(-300)}`;
+        return { ...usage, result: { success: false, error: new AppError(why, "OCR_FAILED") } };
+      }
+      const findings: AgentFinding[] = parsed.comments.map((c) => ({
+        ...(c.path ? { file: c.path } : {}),
+        ...(c.start_line ? { line: c.start_line } : {}),
+        ...(c.end_line ? { endLine: c.end_line } : {}),
+        severity: OCR_SEVERITY[c.severity ?? ""] ?? "minor",
+        summary: (c.content ?? "").replace(/\s+/g, " ").trim(),
+      }));
+      const kept = tighten(findings, options);
+      const note = `opencodereview ${OCR_VERSION} ${route.model}${parsed.summary?.budget_exceeded ? "; token budget reached" : ""}`;
+      return {
+        ...usage,
+        rawFindings: findings,
+        findings: kept,
+        result: { success: true, data: agentVerdict(kept, note) },
+      };
+    } finally {
+      guard?.finish();
+      if (dir) rmSync(dir, { recursive: true, force: true });
     }
   };
 }
