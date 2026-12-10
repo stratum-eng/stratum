@@ -1,2 +1,0 @@
-### Added
-- **The hosted AI review can run a third-party model.** An `llm` entry may name a model from Cloudflare's catalog such as `openai/gpt-5.6-luna`; it runs through the instance's Workers AI binding and AI Gateway (the operator's `REVIEW_AI_GATEWAY_ID`, or the account's default gateway) and is billed to the account's Cloudflare credits. The review budgets price GPT-5.6 Luna at its list rates.
