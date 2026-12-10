@@ -122,6 +122,91 @@ describe("the OpenCodeReview spend cap", () => {
   });
 });
 
+describe("the OpenCodeReview reviewer", () => {
+  // A stand-in for the CLI: it writes the given JSON to the --output path, so
+  // ocrReviewer runs end to end without a model call.
+  async function fakeOcr(json: string | undefined): Promise<string> {
+    const { execFileSync } = await import("node:child_process");
+    const { mkdtempSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const bin = join(mkdtempSync(join(tmpdir(), "fake-ocr-")), "ocr");
+    const write = json === undefined ? "" : `printf '%s' '${json}' > "$out"`;
+    writeFileSync(
+      bin,
+      `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --output ] && out="$2"; shift; done\n${write}\n`,
+    );
+    execFileSync("chmod", ["755", bin]);
+    return bin;
+  }
+
+  // A case whose diff adds tsconfig.json, at this checkout's HEAD.
+  async function headCase() {
+    const { execFileSync } = await import("node:child_process");
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const text = execFileSync("git", ["show", `${sha}:tsconfig.json`], { encoding: "utf8" });
+    const lines = text.replace(/\n$/, "").split("\n");
+    const diff = [
+      "diff --git a/tsconfig.json b/tsconfig.json",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/tsconfig.json",
+      `@@ -0,0 +1,${lines.length} @@`,
+      ...lines.map((l) => `+${l}`),
+      "",
+    ].join("\n");
+    return { name: "ocr-test", diff, shouldPass: true, source: { sha } };
+  }
+
+  const route = { baseUrl: "http://127.0.0.1:9", model: "openai/gpt-5.6-luna" };
+
+  it("refuses +spend for a model with no price", async () => {
+    const { ocrReviewer } = await import("./review-eval/agents");
+    expect(() =>
+      ocrReviewer("ocr", route, "unpriced-model", undefined, "t", 1000, { spend: 1 }),
+    ).toThrow("+spend needs a price for unpriced-model");
+  });
+
+  it("returns OCR_FAILED without running a case the spend cap declines", async () => {
+    const { ocrReviewer } = await import("./review-eval/agents");
+    const bin = await fakeOcr('{"comments":[]}');
+    // The worst case for a 400k budget is about $0.17, over a $0.10 cap.
+    const review = ocrReviewer(bin, route, "gpt-5.6-luna", undefined, "t", 30_000, { spend: 0.1 });
+    const out = await review(await headCase());
+    expect(out.result.success).toBe(false);
+    if (!out.result.success) {
+      expect(out.result.error.code).toBe("OCR_FAILED");
+      expect(out.result.error.message).toContain("spend cap was reached");
+    }
+  });
+
+  it("charges a run with no usage summary its worst case", async () => {
+    const { ocrReviewer, ocrWorstCase, OCR_PRICES } = await import("./review-eval/agents");
+    const bin = await fakeOcr(undefined);
+    const review = ocrReviewer(bin, route, "gpt-5.6-luna", undefined, "t", 30_000, { spend: 1 });
+    const out = await review(await headCase());
+    expect(out.result.success).toBe(false);
+    const price = OCR_PRICES["gpt-5.6-luna"];
+    if (!price) throw new Error("no Luna price");
+    expect(out.dollars).toBeCloseTo(ocrWorstCase(price, 400_000), 6);
+  });
+
+  it("maps comments to findings and prices the reported usage", async () => {
+    const { ocrReviewer } = await import("./review-eval/agents");
+    const bin = await fakeOcr(
+      '{"summary":{"input_tokens":1000000,"output_tokens":100000,"cache_read_tokens":0},"comments":[{"path":"tsconfig.json","start_line":2,"severity":"high","content":"a  real\\nproblem"}]}',
+    );
+    const review = ocrReviewer(bin, route, "gpt-5.6-luna", undefined, "t", 30_000, { spend: 1 });
+    const out = await review(await headCase());
+    expect(out.result.success).toBe(true);
+    expect(out.rawFindings).toEqual([
+      { file: "tsconfig.json", line: 2, severity: "major", summary: "a real problem" },
+    ]);
+    // 1M input at $0.20 plus 100k output at $1.20.
+    expect(out.dollars).toBeCloseTo(0.32, 6);
+  });
+});
+
 describe("the Codex process deadline", () => {
   it("ends at the deadline even when a grandchild holds the output open", async () => {
     const { runProcess } = await import("./review-eval/agents");
