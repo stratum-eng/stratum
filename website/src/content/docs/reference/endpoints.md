@@ -889,7 +889,9 @@ Otherwise, or when GitHub refuses their token, it is made with the instance
 credential that pushes a promoted branch, under the same rules, and GitHub shows
 the Stratum app. A token GitHub rejects as invalid (`401`) disconnects that
 account, as promotion does. Their token is never what decides whether the action
-succeeds. `markedAs` says which was used: `person` or `app`.
+succeeds. `markedAs` names the credential of the call that succeeded, `person` or
+`app`. It is not a promise about who GitHub shows: a pull request that was
+already ready gets no new event at all.
 
 ```json
 { "ready": true, "changeId": "chg_…", "alreadyReady": false, "markedAs": "person",

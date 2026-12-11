@@ -52,8 +52,9 @@ Promotion opens the pull request as a draft. While it is one, the page's button
 is **Mark ready for review**, which takes it out of draft on GitHub without
 leaving Stratum. Once the pull request is ready, whichever side that happened
 on, the button becomes **Open GitHub PR**. The text above it links to the pull
-request in both states. If you have connected your GitHub account, GitHub shows
-you as the one who marked it ready; otherwise it shows the Stratum app.
+request in both states. If you have connected your GitHub account, Stratum
+marks it ready with your account first, so GitHub shows you; if you have not, or
+GitHub refuses your account, it uses the Stratum app instead.
 
 Marking ready is a person's step, done here signed in or on GitHub: an agent, a
 scoped API token or an OAuth connection (an MCP client, the CLI) can only open a draft
@@ -258,7 +259,8 @@ GitHub then applies its own rules to you as the author. In particular you
 cannot approve your own pull request, including one your agent promoted.
 
 Connecting stores an authorization for your GitHub account, encrypted. Stratum
-uses it for one thing, opening the pull request at promotion, and through it
+uses it for two things, opening the pull request at promotion and marking a
+pull request ready when you press **Mark ready for review**, and through it
 can act as you only where the Stratum app is installed and you already have
 access. The branch is still pushed by the app. Disconnect at any time from the
 same settings card, or by revoking the app in your GitHub settings; pull

@@ -2699,7 +2699,8 @@ app.post("/changes/:id/github-pr/ready", async (c) => {
     ready: true,
     changeId: id,
     alreadyReady: marked.alreadyReady,
-    // Whose name GitHub shows for it: the person's, or the Stratum app's.
+    // The credential of the call that succeeded: normally whose name GitHub
+    // shows, though an already-ready pull request gets no new event at all.
     markedAs: author.kind === "user" ? "person" : "app",
     github: { owner, repo, prNumber, ...(change.githubPrUrl ? { url: change.githubPrUrl } : {}) },
   });
