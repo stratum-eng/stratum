@@ -825,6 +825,55 @@ describe("GitHub writes the agents ask for", () => {
   });
 });
 
+describe("the run's write limit", () => {
+  it("caps writes across all agents together, and redacts the soak ledger", async () => {
+    const dir = mkdtempSync("/tmp/workshop-usage-");
+    const reply = { type: "reply", pr: 612, comment_id: 900, body: "x" };
+    for (const issue of [67, 68]) {
+      mkdirSync(`${dir}/usage-builder-SI-${issue}`);
+      writeFileSync(
+        `${dir}/usage-builder-SI-${issue}/usage.json`,
+        JSON.stringify({
+          role: "builder",
+          issue: String(issue),
+          output: { github: Array(40).fill(reply) },
+          result: {},
+        }),
+      );
+    }
+    const key = ["sk", "ant", "oat01", "AbCdEfGhIjKlMnOp"].join("-");
+    mkdirSync(`${dir}/usage-foreman`);
+    writeFileSync(
+      `${dir}/usage-foreman/usage.json`,
+      JSON.stringify({ role: "foreman", issue: "", output: { soak_ledger: `day 3 ${key}` } }),
+    );
+    const get = vi.fn(async () => ({ data: null }));
+    const createComment = vi.fn(async () => ({ data: {} }));
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    summary.addRaw.mockReturnValue(summary);
+    vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv("STRATUM_API_TOKEN", "");
+    try {
+      await record({
+        github: { rest: { pulls: { get }, issues: { createComment } }, graphql: vi.fn() },
+        context: { repo: { owner: "stratum-eng", repo: "stratum" } },
+        core: { warning: vi.fn(), info: vi.fn(), summary },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    // 80 asked for, 50 looked at: the pull request is fetched once and cached,
+    // so count the refusals in the summary instead.
+    const written = String(summary.addRaw.mock.calls.map((c) => c[0]).join(""));
+    expect(written.match(/Refused a write/g)).toHaveLength(50);
+    expect(written).toContain("Dropped 30 write(s)");
+    expect(createComment).toHaveBeenCalledWith(
+      expect.objectContaining({ issue_number: 423, body: "day 3 [redacted]" }),
+    );
+  });
+});
+
 describe("the Stratum relay", () => {
   it("relays the MCP endpoint only, with the token added and nothing else passed", () => {
     expect(isAllowedRequest("POST", "/mcp")).toBe(true);
@@ -993,13 +1042,14 @@ describe("the Stratum client", () => {
 });
 
 describe("credentials in what agents write", () => {
+  // Built from parts so this file holds nothing a secret scanner reads as a key.
   const shapes = [
-    "sk-ant-oat01-AbCdEfGhIjKlMnOp",
-    "stratum_user_0123456789abcdef",
-    "stratum_agent_0123456789abcdef",
-    "ghs_0123456789abcdefghijABCDEFGHIJ",
-    "github_pat_0123456789abcdefghij_ABCDEF",
-    "Bearer abcdefghijklmnopqrstuvwxyz012345",
+    ["sk", "ant", "oat01", "AbCdEfGhIjKlMnOp"].join("-"),
+    ["stratum", "user", "0123456789abcdef"].join("_"),
+    ["stratum", "agent", "0123456789abcdef"].join("_"),
+    ["ghs", "0123456789abcdefghijABCDEFGHIJ"].join("_"),
+    ["github", "pat", "0123456789abcdefghij", "ABCDEF"].join("_"),
+    ["Bearer", "abcdefghijklmnopqrstuvwxyz012345"].join(" "),
   ];
 
   it("spots each credential shape, and not ordinary review text", () => {
@@ -1050,7 +1100,7 @@ describe("the gate's token checks", () => {
   }
 
   it("refuses an agent token before calling Stratum, without printing it", async () => {
-    const secret = "stratum_agent_supersecretvalue";
+    const secret = ["stratum", "agent", "supersecretvalue"].join("_");
     vi.stubEnv("STRATUM_API_TOKEN", secret);
     vi.stubEnv("WORKSHOP_SWITCH", "");
     const fetchImpl = vi.fn();
