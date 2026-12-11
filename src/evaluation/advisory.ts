@@ -105,7 +105,7 @@ export function outcomeToStore(
 }
 
 /** The reason without the advisory prefix, and whether it had one. */
-function splitAdvisory(reason: string): { advisory: boolean; rest: string } {
+export function splitAdvisory(reason: string): { advisory: boolean; rest: string } {
   for (const prefix of [ADVISORY_WOULD_FAIL, ADVISORY_WOULD_PASS]) {
     if (reason.startsWith(prefix))
       return { advisory: true, rest: reason.slice(prefix.length).trim() };

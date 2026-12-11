@@ -228,7 +228,7 @@ monthly AI review token allowance.
 
 #### The instance checks this itself (self-hosting)
 
-Once a day an instance checks its own evaluation in two ways:
+Once a day an instance checks its own evaluation in three ways:
 
 - **A trial run.** It runs its default `llm` model on two fixed diffs, one that
   should pass and one that should not. The two diffs are built into Stratum; no
@@ -241,6 +241,16 @@ Once a day an instance checks its own evaluation in two ways:
   usually means the evaluation worker is being stopped mid-run by a memory or
   time limit; look for `exceededMemory` or `exceededCpu` on the
   `stratum-evaluations` queue consumer in the Worker's logs.
+- **Advisory reviews that didn't finish**, over the same 24 hours. An advisory
+  review never fails a change, so one that times out or hits a provider error
+  leaves the change green with nothing reviewed, and the counts above never
+  see it. The check reports when at least three advisory reviews, and at least
+  a quarter of them (of the most recent 5,000 on a busier instance), ran out
+  of time or hit a provider error, and says how many of each. Reviews a usage
+  allowance refused, or that stopped for the project's own reasons (an
+  oversized policy), are named but not counted. For
+  timeouts, raise the `llm` entry's `timeoutMs` (a large change is reviewed in
+  parts, and each part gets the whole timeout).
 
 Set `OPS_ALERT_PROJECT` in the environment's `[vars]` to a project on the
 instance, as `"@namespace/slug"`, and a failed check opens an issue there
