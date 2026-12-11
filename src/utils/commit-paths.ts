@@ -22,9 +22,10 @@
  * - A path named twice: written and deleted, deleted twice, patched and
  *   written, deleted or renamed, renamed from or to a path that is also
  *   written or deleted, two renames to one target, or a rename whose target
- *   is another rename's source. Each of these has an order-dependent meaning, and a commit API that picks one silently is the
- *   drift SI-57 was about. Refusing costs the caller one retry with a clear
- *   message; guessing costs a wrong tree.
+ *   is another rename's source. Each of these has an order-dependent
+ *   meaning, and a commit API that picks one silently is the drift SI-57
+ *   was about. Refusing costs the caller one retry with a clear message;
+ *   guessing costs a wrong tree.
  *
  * Whether a delete or rename source exists, and whether a rename target is
  * free, needs the tree, so `applyCommitEdits` checks those after the clone.
