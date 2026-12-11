@@ -1,3 +1,4 @@
+import type { SQLInputValue } from "node:sqlite";
 /**
  * Per-org IP allowlist (#399), end to end.
  *
@@ -499,7 +500,7 @@ describe("org admin routes (/api/orgs/:slug/*)", () => {
         .prepare(
           `INSERT OR REPLACE INTO org_members (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
         )
-        .run(...cols.map((k) => snapshot[k]));
+        .run(...cols.map((k) => snapshot[k] as SQLInputValue));
     }
   });
 
