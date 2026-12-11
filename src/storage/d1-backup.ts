@@ -166,6 +166,9 @@ export const BACKUP_EXCLUDED_TABLES: readonly string[] = [
   // each refresh replaces the refresh token, so a backup holds a pair GitHub
   // has since retired. After a restore people connect again from Settings.
   "github_user_connections",
+  // The files each change's evaluated diff touches (migration 097, SI-59).
+  // Derived from the diff: the change's next evaluation writes it again.
+  "change_paths",
 ];
 
 const PAGE_SIZE = 500;

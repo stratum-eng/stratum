@@ -122,6 +122,9 @@ const ChangeRow: FC<{ row: ChangeRowView; now: Date }> = ({ row, now }) => (
           {row.blocker.text}
         </p>
       )}
+      {row.overlap !== undefined && (
+        <p class="change-row-blocker change-row-blocker-info">{row.overlap}</p>
+      )}
     </div>
     <div class="change-row-gates">
       <Gates gates={row.gates} />

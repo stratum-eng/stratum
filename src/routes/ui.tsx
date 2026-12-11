@@ -45,6 +45,7 @@ import {
   listChangePage,
   loadChangeListFacts,
 } from "../storage/change-list";
+import { findOverlappingChanges } from "../storage/change-overlap";
 import { listComments, listReviews } from "../storage/change-reviews";
 import { getChange, getChangesByIds } from "../storage/changes";
 import { latestChecksForRevision, toCheckRunView } from "../storage/checks";
@@ -1645,11 +1646,12 @@ async function renderChangesList(
   }
 
   const { rows, hasMore } = pageResult.data;
-  const facts = await loadChangeListFacts(
-    c.env.DB,
-    logger,
-    rows.map((row) => row.id),
-  );
+  const rowIds = rows.map((row) => row.id);
+  const [facts, overlaps] = await Promise.all([
+    loadChangeListFacts(c.env.DB, logger, rowIds),
+    findOverlappingChanges(c.env.DB, logger, rowIds),
+  ]);
+  facts.overlaps = overlaps;
   const now = new Date();
   const layerMode = githubRepoKey(project) !== null;
   const views = rows.map((row) => ({ row, view: toChangeRowView(row, facts, { now, layerMode }) }));
@@ -1866,7 +1868,7 @@ app.get("/changes/:id", async (c) => {
   // other and of the diff, so they run together.
   const comments = commentsResult.success ? commentsResult.data : [];
   const reviews = reviewsResult.success ? reviewsResult.data : [];
-  const [author, actorsResult, canReview, externalResult, usageNotice, loadedDiff] =
+  const [author, actorsResult, canReview, externalResult, usageNotice, loadedDiff, overlaps] =
     await Promise.all([
       change.createdByUserId !== undefined
         ? getUser(c.env.DB, change.createdByUserId, logger)
@@ -1890,6 +1892,8 @@ app.get("/changes/:id", async (c) => {
       getExternalPullRequestByChange(c.env.DB, logger, change.id),
       usageBannerFor(c, logger),
       diffPromise,
+      // Other open changes that edit the same files (SI-59).
+      findOverlappingChanges(c.env.DB, logger, [change.id]),
     ]);
   const diffFiles = loadedDiff?.files ?? null;
   const diffContext = loadedDiff?.context ?? null;
@@ -1965,6 +1969,7 @@ app.get("/changes/:id", async (c) => {
       actors={actorsResult.success ? actorsResult.data : NO_ACTOR_NAMES}
       costs={costsResult.success ? costsResult.data : []}
       diff={diffFiles}
+      overlaps={overlaps.get(change.id) ?? []}
       externalPullRequest={externalPullRequest}
       requireContributorAgreement={requireContributorAgreement}
       layerMode={githubRepoKey(projectResult.data) !== null}

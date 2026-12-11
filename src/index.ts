@@ -30,6 +30,7 @@ import { authRouter } from "./routes/auth";
 import { backfillRouter } from "./routes/backfill";
 import { backupRouter } from "./routes/backup";
 import { bulkImportRouter } from "./routes/bulk-import";
+import { changeOverlapsRouter } from "./routes/change-overlaps";
 import { changesRouter } from "./routes/changes";
 import { changeChecksRouter, checkCallbackRouter } from "./routes/checks";
 import { cspReportRouter } from "./routes/csp-report";
@@ -313,6 +314,8 @@ app.route("/api", changesRouter);
 // Check runs (#414): the authenticated list/re-run routes under /api/changes,
 // and the runner's signature-authenticated callback at /api/checks/:id.
 app.route("/api", changeChecksRouter);
+// Other open changes that edit the same files (SI-59).
+app.route("/api", changeOverlapsRouter);
 app.route("/api/checks", checkCallbackRouter);
 app.route("/api", reviewsRouter);
 app.route("/api/orgs", orgsRouter);

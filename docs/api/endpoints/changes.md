@@ -91,6 +91,38 @@ response also carries `externalPullRequest`:
 `title`, `author` and `commitAuthors` are text chosen by the pull request's
 author. Display them as text.
 
+## Changes that edit the same files
+`GET /api/changes/{id}/overlaps`
+
+The other open changes in the same project whose last evaluated diff touches
+some of the same files as this one, so their authors can agree which goes
+first before both merge. Needs read access to the project; anyone else gets
+`404`, as for a change that does not exist.
+
+```json
+{
+  "changeId": "chg_8f2b…",
+  "overlaps": [
+    {
+      "changeId": "chg_31c0…",
+      "title": "Rework sessions",
+      "workspace": "sessions",
+      "status": "accepted",
+      "paths": ["src/auth.ts"],
+      "sharedPathCount": 1
+    }
+  ]
+}
+```
+
+Each change's files are recorded when an evaluation's verdict lands, so a
+change appears here once it has been evaluated. Open means not merged,
+rejected or reverted, and for a promoted change, a pull request that is not
+merged or closed. `overlaps` is empty for a change that is not open itself. At
+most 20 changes are listed, oldest first, each with at most 10 shared paths;
+`sharedPathCount` counts them all. A change page shows the same list, and the
+Changes list names them on each row.
+
 ## Import a pull request
 `POST /api/changes/{id}/import`
 

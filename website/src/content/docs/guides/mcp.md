@@ -389,7 +389,7 @@ it into files, commits or messages.
 | `stratum_create_change` | Open a change and run every gate in `.stratum/policy.yaml`. With an evaluation queue (the hosted instance) the change comes back `evaluating` with no verdict yet — poll `stratum_get_change` until its status leaves `evaluating`. Without one, the verdicts are returned directly. Pass a `title` (one line) and a `description`: they head the change page and become the pull request's title and body on promotion. |
 | `stratum_update_change` | Set or replace a change's `title` and `description`. Text only: it does not re-run the gates. |
 | `stratum_list_changes` | List changes, optionally by status. |
-| `stratum_get_change` | One change with per-gate evidence and metered costs. |
+| `stratum_get_change` | One change with per-gate evidence and metered costs, and `overlaps`: the other open changes in the project whose last evaluated diff touches some of the same files, with the shared paths. Check it before editing, so two agents don't collide in the same file. |
 | `stratum_merge_change` | Merge a change that passed its gates and approvals. |
 | `stratum_reject_change` | Close a change without merging. |
 | `stratum_review_change` | Submit a `request_changes` verdict. `approve` is refused over MCP: approvals are made by a signed-in human in the browser. |

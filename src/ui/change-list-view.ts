@@ -108,6 +108,8 @@ export interface ChangeRowView {
   updatedAt: string;
   /** One line saying what needs attention, when something does. */
   blocker?: { text: string; level: "warn" | "info" };
+  /** "Also edited by …": other open changes that edit the same files (SI-59). */
+  overlap?: string;
 }
 
 export interface ChangeGroupView {
@@ -222,7 +224,25 @@ export function toChangeRowView(
   }
   const blocker = changeBlocker(row, gates, facts.reviews.get(row.id), opts.now, opts.layerMode);
   if (blocker !== undefined) view.blocker = blocker;
+  const overlap = overlapLine(facts.overlaps?.get(row.id));
+  if (overlap !== undefined) view.overlap = overlap;
   return view;
+}
+
+/** At most this many other changes are named on a row; the rest are counted. */
+const OVERLAP_NAMES_ON_ROW = 2;
+
+/**
+ * "Also edited by A", "… by A and B", or "… by A, B and 3 more": the open
+ * changes that edit some of the same files (SI-59). Undefined when there are none.
+ */
+export function overlapLine(
+  overlaps: ReadonlyArray<{ title: string }> | undefined,
+): string | undefined {
+  if (overlaps === undefined || overlaps.length === 0) return undefined;
+  const named = overlaps.slice(0, OVERLAP_NAMES_ON_ROW).map((overlap) => overlap.title);
+  const rest = overlaps.length - named.length;
+  return `Also edited by ${joinNames(rest > 0 ? [...named, `${rest} more`] : named)}`;
 }
 
 /** The Open tab's groups, in order, empty ones left out. */

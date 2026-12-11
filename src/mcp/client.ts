@@ -366,6 +366,14 @@ export class StratumClient {
     return this.request<unknown>("GET", `/api/changes/${encodeURIComponent(id)}`);
   }
 
+  /** Other open changes that edit the same files (SI-59). */
+  async getChangeOverlaps(id: string) {
+    return this.request<{ changeId: string; overlaps: unknown[] }>(
+      "GET",
+      `/api/changes/${encodeURIComponent(id)}/overlaps`,
+    );
+  }
+
   async mergeChange(id: string, opts?: { force?: boolean; strategy?: "merge" | "squash" }) {
     const params = new URLSearchParams();
     if (opts?.force) params.set("force", "true");

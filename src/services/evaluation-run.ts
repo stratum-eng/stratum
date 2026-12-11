@@ -11,6 +11,7 @@
  * so only the run the change is currently waiting on can ever record a verdict.
  */
 import { diffTouchesProtectedConfig } from "../evaluation";
+import { diffFilePaths } from "../evaluation/diff-lines";
 import type { EvalResult } from "../evaluation/types";
 import { reportStandingVerdict } from "../github/report-standing";
 import { buildEvaluationReport } from "../github/sync";
@@ -24,6 +25,7 @@ import {
   newEvaluationRunId,
   redispatchEvaluationRun,
 } from "../storage/change-evaluation";
+import { recordChangedPaths } from "../storage/change-overlap";
 import { getChange } from "../storage/changes";
 import { type CostSample, recordCosts } from "../storage/costs";
 import type { EvalRun } from "../storage/eval-runs";
@@ -252,6 +254,15 @@ export async function runEvaluationJob(
     });
     return ok({ status: "superseded" });
   }
+
+  // The files this revision touches, so open changes that edit the same files
+  // can see each other (SI-59). Only for a verdict that landed, like the
+  // checks below: a superseded run's diff is not the change's current one.
+  await recordChangedPaths(env.DB, log, {
+    changeId,
+    projectId: change.projectId ?? project.id,
+    paths: diffFilePaths(diff),
+  });
 
   // Only for a verdict that landed (#414): a superseded run's revision is not
   // the one the change is on, and the run that superseded it dispatches its
