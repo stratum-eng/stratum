@@ -14,7 +14,10 @@
  * One open issue per alert `title` at a time: while it is open a repeat finding
  * is not filed again, and when the check comes back healthy the issue is
  * closed, so the next failure opens a new one instead of hiding behind a stale
- * one.
+ * one. A repeat whose findings differ from the ones the issue last showed adds
+ * them as a comment, so a problem that starts while an older one is still open
+ * reaches the issue and not only the log (SI-124). That comment is not mailed:
+ * mail stays one message when an alert opens and one when it closes.
  */
 import { addIssueComment, listIssueComments } from "../storage/issue-comments";
 import {
@@ -39,7 +42,8 @@ export type OpsAlertOutcome =
   /** No project is configured, or it could not be resolved; the alert was logged only. */
   | { status: "logged-only"; why: string }
   | { status: "opened"; number: number }
-  | { status: "already-open"; number: number }
+  /** `updated` when the findings had changed and were added to the issue as a comment. */
+  | { status: "already-open"; number: number; updated?: true }
   | { status: "closed"; number: number }
   | { status: "nothing-open" }
   | { status: "failed"; why: string };
@@ -47,6 +51,10 @@ export type OpsAlertOutcome =
 /** How far back the open-issue lookup reads. An ops project with more open
  * issues than this could file a duplicate; that is the tolerable failure. */
 const OPEN_ISSUE_SCAN_LIMIT = 200;
+
+/** Opens the comment that carries changed findings on an alert that is still open. */
+export const ALERT_UPDATE_HEADING =
+  "**The findings changed.** The check is still failing and now reports:";
 
 /** Parse `@namespace/slug` or `namespace/slug`. */
 export function parseAlertProject(
@@ -99,7 +107,7 @@ async function findOpenAlert(
   logger: Logger,
   project: ProjectEntry,
   title: string,
-): Promise<{ number: number } | null | { why: string }> {
+): Promise<Issue | null | { why: string }> {
   const open = await listIssues(env.DB, logger, project.name, "open", {
     ...(project.id ? { projectId: project.id } : {}),
     limit: OPEN_ISSUE_SCAN_LIMIT,
@@ -110,7 +118,29 @@ async function findOpenAlert(
   const match = open.data.find(
     (issue) => issue.title === title && issue.authorId === SYSTEM_AUTHOR_ID,
   );
-  return match ? { number: match.number } : null;
+  return match ?? null;
+}
+
+/**
+ * The findings an open alert issue shows now: the newest update comment this
+ * module posted, or the issue's own body when there is none. Null when the
+ * comments could not be read, so the caller adds nothing rather than repeat.
+ */
+async function findingsOnIssue(
+  env: Pick<Env, "DB">,
+  logger: Logger,
+  issue: Issue,
+): Promise<string | null> {
+  const comments = await listIssueComments(env.DB, logger, issue.id);
+  if (!comments.success) return null;
+  const prefix = `${ALERT_UPDATE_HEADING}\n\n`;
+  for (let i = comments.data.length - 1; i >= 0; i--) {
+    const comment = comments.data[i];
+    if (comment && comment.authorId === SYSTEM_AUTHOR_ID && comment.body.startsWith(prefix)) {
+      return comment.body.slice(prefix.length);
+    }
+  }
+  return issue.body ?? "";
 }
 
 /**
@@ -162,7 +192,28 @@ async function fileAlertIssue(
 
   const existing = await findOpenAlert(env, logger, project, alert.title);
   if (existing && "why" in existing) return { status: "failed", why: existing.why };
-  if (existing) return { status: "already-open", number: existing.number };
+  if (existing) {
+    const shown = await findingsOnIssue(env, logger, existing);
+    if (shown === null || shown === alert.body) {
+      return { status: "already-open", number: existing.number };
+    }
+    const posted = await addIssueComment(env.DB, logger, {
+      issueId: existing.id,
+      authorType: "agent",
+      authorId: SYSTEM_AUTHOR_ID,
+      body: `${ALERT_UPDATE_HEADING}\n\n${alert.body}`,
+    });
+    if (!posted.success) {
+      // The finding is in the log already and the issue is still open: a
+      // comment that could not be added does not make the alert fail.
+      logger.warn("Could not add changed findings to an open alert", {
+        title: alert.title,
+        number: existing.number,
+      });
+      return { status: "already-open", number: existing.number };
+    }
+    return { status: "already-open", number: existing.number, updated: true };
+  }
 
   const created = await createIssue(env.DB, logger, {
     project: project.name,

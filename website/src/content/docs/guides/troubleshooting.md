@@ -259,7 +259,9 @@ Once a day an instance checks its own evaluation in three ways:
 Set `OPS_ALERT_PROJECT` in the environment's `[vars]` to a project on the
 instance, as `"@namespace/slug"`, and a failed check opens an issue there
 titled *Evaluation health check is failing*, authored by *Stratum (automated)*.
-It lists what failed. While it is open no second issue is filed, and it is
+It lists what failed. While it is open no second issue is filed: when a later
+check finds something different, such as a new problem starting while an older
+one is still open, the new findings are added to the issue as a comment. It is
 closed automatically when the check passes again. Left unset, which is the
 default, the result is written to the Worker's logs only.
 
