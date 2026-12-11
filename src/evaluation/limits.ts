@@ -80,10 +80,34 @@ export const MAX_LLM_TIMEOUT_MS = MAX_PHASE_TIMEOUT_MS;
  * non-finite or huge number there would be an unbounded hold on the evaluation
  * consumer.
  */
-export function llmTimeoutMs(config: { timeoutMs?: number } | undefined): number {
+export function llmTimeoutMs(
+  config: { timeoutMs?: number; jobBudgetMs?: number } | undefined,
+): number {
   const raw = config?.timeoutMs;
-  if (typeof raw !== "number" || !Number.isFinite(raw)) return DEFAULT_LLM_TIMEOUT_MS;
-  return Math.min(MAX_LLM_TIMEOUT_MS, Math.max(MIN_LLM_TIMEOUT_MS, Math.floor(raw)));
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return Math.min(MAX_LLM_TIMEOUT_MS, Math.max(MIN_LLM_TIMEOUT_MS, Math.floor(raw)));
+  }
+  // A reviewer job with its own budget (SI-33) and no policy timeout: one call
+  // may use the whole review, each part still bounded by what is left of it.
+  return llmJobBudgetMs(config) ?? DEFAULT_LLM_TIMEOUT_MS;
+}
+
+/**
+ * The longest time budget a reviewer job may have (SI-33): a Queues consumer
+ * invocation's wall-clock limit, 15 minutes. `ASYNC_REVIEW_TIMEOUT_MS` is
+ * clamped to it.
+ */
+export const MAX_ASYNC_REVIEW_TIMEOUT_MS = 900_000;
+
+/**
+ * A reviewer job's review budget, as `llmReviewer` sets it on the `llm` entry
+ * it runs (`jobBudgetMs`), clamped again here; undefined for every other
+ * review, whose timing the policy sets.
+ */
+export function llmJobBudgetMs(config: { jobBudgetMs?: number } | undefined): number | undefined {
+  const raw = config?.jobBudgetMs;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return undefined;
+  return Math.min(MAX_ASYNC_REVIEW_TIMEOUT_MS, Math.max(1, Math.floor(raw)));
 }
 
 /**
@@ -197,13 +221,23 @@ export const MAX_EXPLORING_REVIEW_MS = 600_000;
  * review in parts is never cut off by a deadline sized for one call. A review
  * that explores (SI-89) makes up to {@link LLM_EXPLORE_ROUNDS} more calls per
  * part, one after another, so each wave gets that many more timeouts, within
- * {@link MAX_EXPLORING_REVIEW_MS}.
+ * {@link MAX_EXPLORING_REVIEW_MS}. A reviewer job given a budget of its own
+ * (`ASYNC_REVIEW_TIMEOUT_MS`) gets that instead.
  */
 export function llmReviewDeadlineMs(
   config:
-    | { timeoutMs?: number; maxDiffChars?: number; maxReviewChars?: number; explore?: boolean }
+    | {
+        timeoutMs?: number;
+        maxDiffChars?: number;
+        maxReviewChars?: number;
+        explore?: boolean;
+        jobBudgetMs?: number;
+      }
     | undefined,
 ): number {
+  // A reviewer job with its own budget (SI-33) gets exactly that.
+  const job = llmJobBudgetMs(config);
+  if (job !== undefined) return job;
   const waves = Math.ceil(MAX_LLM_REVIEW_PARTS / LLM_REVIEW_CONCURRENCY);
   const plain = waves * llmTimeoutMs(config);
   if (config?.explore !== true) return plain;

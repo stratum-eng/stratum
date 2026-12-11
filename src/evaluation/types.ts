@@ -503,6 +503,15 @@ export interface LlmEvaluatorConfig {
    * how often a blocking review would have held a change. Off by default.
    */
   advisory?: boolean;
+  /**
+   * Internal, never read from a policy file (`sanitizeLlmConfig` builds each
+   * entry from the fields above): a reviewer job's whole review budget when
+   * the operator set `ASYNC_REVIEW_TIMEOUT_MS` (SI-33). Set in memory by
+   * `llmReviewer` only; `llmReviewDeadlineMs` then returns it, and
+   * `llmTimeoutMs` uses it as the per-call timeout when `timeoutMs` is unset.
+   * The model never sees it (`withoutIgnoreGlobs` drops it).
+   */
+  jobBudgetMs?: number;
 }
 
 export const LLM_REASONING_EFFORTS = ["none", "low", "medium", "high"] as const;

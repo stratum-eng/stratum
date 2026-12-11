@@ -23,6 +23,7 @@ import { handleEventQueue } from "./queue/event-consumer";
 import type { EventQueueMessage } from "./queue/events";
 import { handleImportQueue } from "./queue/import-queue";
 import { handleMirrorQueue } from "./queue/mirror-queue";
+import { handleReviewQueue } from "./queue/review-queue";
 import { agentSignupRouter } from "./routes/agent-signup";
 import { agentsRouter } from "./routes/agents";
 import { auditRouter, orgAuditRouter } from "./routes/audit";
@@ -415,6 +416,13 @@ export default {
       await handleMirrorQueue(batch, env);
     } else if (queueName.startsWith("stratum-evaluations")) {
       await handleEvaluationQueue(
+        batch,
+        env,
+        ctx ? (promise: Promise<unknown>) => ctx.waitUntil(promise) : undefined,
+      );
+    } else if (queueName.startsWith("stratum-reviews")) {
+      // Optional (SI-33): reviewer jobs, when REVIEW_QUEUE is bound.
+      await handleReviewQueue(
         batch,
         env,
         ctx ? (promise: Promise<unknown>) => ctx.waitUntil(promise) : undefined,

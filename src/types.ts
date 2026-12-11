@@ -321,6 +321,15 @@ export interface Env {
    */
   ASYNC_REVIEW?: string;
   /**
+   * A reviewer job's time budget in milliseconds (SI-33), in place of the
+   * inline review's. Sets the job's deadline and lease, and the AI review's
+   * own deadline; also its per-call timeout when the policy's `llm` entry sets
+   * no `timeoutMs`. Clamped to 900000 (15 minutes, a queue consumer's wall
+   * clock); unset, not a whole number or not positive, jobs keep the inline
+   * budget. Inline reviews never read it.
+   */
+  ASYNC_REVIEW_TIMEOUT_MS?: string;
+  /**
    * This instance's Cloudflare account id, for the daily review-spend
    * reconciliation's analytics query. Not a secret.
    */
@@ -585,6 +594,11 @@ export interface Env {
    * not stall webhook delivery on the shared events consumer. Optional: with
    * it unbound, evaluation runs inline on the request, as it did before. */
   EVALUATION_QUEUE?: Queue<EvaluationQueueMessage>;
+  /** Reviewer jobs (SI-33), when an operator gives them a queue of their own
+   * (`stratum-reviews`), so a review never holds one of the evaluation
+   * consumer's slots. Optional: unbound, `review.run` messages go to
+   * `EVALUATION_QUEUE`, whose consumer keeps handling them either way. */
+  REVIEW_QUEUE?: Queue<RunReviewMessage>;
   /** Push-mirror nudges (#417). Its own queue because a push clones the
    * repository into memory and can run for minutes — neither of which the
    * shared events consumer is sized for. Optional: with it unbound, the
@@ -610,7 +624,8 @@ export interface RunReviewMessage {
   reviewer: ReviewerKind;
 }
 
-/** What the `stratum-evaluations` queue carries. */
+/** What the `stratum-evaluations` queue carries. The optional `stratum-reviews`
+ * queue carries only {@link RunReviewMessage}. */
 export type EvaluationQueueMessage = EvaluateChangeMessage | RunReviewMessage;
 
 // Import queue message types
