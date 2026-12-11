@@ -665,6 +665,15 @@ crons = ["0 4 * * *", "0 6 * * *", "*/5 * * * *"]
 [[env.production.send_email]]
 name = "EMAIL"
 
+# First-party CI (SI-47, SI-10): Stratum reaches its CI executor through a
+# service binding, so the dispatch (it carries a one-hour repository token)
+# never crosses the public internet. The executor, stratum-ci-executor, is
+# deployed by .github/workflows/deploy-ci-executor.yml, which also sets the
+# shared CI_EXECUTOR_SECRET on both Workers. It must exist before this deploys.
+[[env.production.services]]
+binding = "CI_EXECUTOR"
+service = "stratum-ci-executor"
+
 [env.production.vars]
 # Browser analytics: PostHog's project token (`phc_…`), loaded in users' browsers.
 # A plain var, NOT a secret — it ships in every page of HTML, and calling it a
@@ -678,6 +687,11 @@ POSTHOG_HOST = "https://app.posthog.com"
 # because named envs don't inherit top-level vars — the same footgun as the
 # telemetry kill switch below.
 STRATUM_ENVIRONMENT = "production"
+# This instance's public URL. Check runs dispatched from the evaluation queue
+# have no request origin, so the CI executor's callbacks need it, and it must
+# equal the executor's STRATUM_ORIGIN (ci-executor/wrangler.toml [env.production]).
+# It also pins the passkey relying party and GitHub callback to this hostname.
+APP_URL = "https://app.usestratum.dev"
 # Telemetry kill switch. Must be declared here, not only at top level — named
 # envs don't inherit top-level vars, so a top-level-only setting never reaches
 # `wrangler deploy --env=production`.
