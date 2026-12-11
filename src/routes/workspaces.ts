@@ -7,6 +7,7 @@ import {
 } from "../services/org-second-factor";
 import { recordAudit } from "../storage/audit";
 import { applyCommitEdits, applyCommitModes, applyCommitPatches } from "../storage/commit-edits";
+import { commitLanded } from "../storage/commit-landed";
 import { isTargetDeleting } from "../storage/deletion";
 import {
   MAX_FILE_BYTES,
@@ -536,7 +537,7 @@ app.post("/:name/commit", async (c) => {
     ...deletes,
     ...Object.keys(renames),
     ...Object.values(renames),
-    ...Object.keys(modes),
+    ...Object.entries(modes).flat(),
   ]) {
     totalBytes += new TextEncoder().encode(path).byteLength;
     if (totalBytes > MAX_COMMIT_BYTES) {
@@ -725,13 +726,22 @@ app.post("/:name/commit", async (c) => {
     }
   }
 
+  // SI-110: answer with what the commit actually changed, read back from the
+  // commit, so a caller can check it against what it meant to send. The
+  // commit has landed either way, so a failed read-back only leaves it out.
+  const landed = await commitLanded(fs, dir, commitResult.data, logger, [
+    ...Object.keys(writes),
+    ...Object.values(renames),
+    ...Object.keys(modes),
+  ]);
+
   logger.info("Changes committed", {
     workspaceName,
     commit: commitResult.data,
     deleted: deletes.length,
     renamed: Object.keys(renames).length,
     patched: Object.keys(patches).length,
-    moded: Object.keys(modes).length,
+    modes: Object.keys(modes).length,
   });
   return ok({
     workspace: workspaceName,
@@ -741,6 +751,7 @@ app.post("/:name/commit", async (c) => {
     renamed: renames,
     patched: Object.keys(patches),
     modes,
+    ...(landed.success ? { landed: landed.data } : {}),
   });
 });
 
