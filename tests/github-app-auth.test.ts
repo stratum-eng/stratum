@@ -5,6 +5,7 @@ import {
   type GitHubAuthEnv,
   type GitHubCallTarget,
   createAppJwt,
+  getAppBotLogin,
   getInstallationId,
   invalidateInstallationCache,
   resolveGitHubToken,
@@ -221,6 +222,43 @@ describe("createAppJwt", () => {
   it("reports an unconfigured app", async () => {
     const result = await createAppJwt({ GITHUB_APP_ID: "1" });
     expect(!result.success && result.error.code).toBe("GITHUB_APP_NOT_CONFIGURED");
+  });
+});
+
+describe("getAppBotLogin", () => {
+  it("reads the App's slug with the app JWT and caches its login for a day", async () => {
+    const { kv, store, ttls } = makeKv();
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { slug: "stratum-eng" }));
+
+    expect(await getAppBotLogin(appEnv(kv), logger)).toBe("stratum-eng[bot]");
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe("https://api.github.com/app");
+    expect(init.headers.Authorization).toMatch(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+    expect(store.get("github-app:bot-login")).toBe("stratum-eng[bot]");
+    expect(ttls.get("github-app:bot-login")).toBe(86_400);
+
+    fetchMock.mockClear();
+    expect(await getAppBotLogin(appEnv(kv), logger)).toBe("stratum-eng[bot]");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["GitHub refuses", jsonResponse(401, { message: "Bad credentials" })],
+    ["the slug is missing", jsonResponse(200, {})],
+    ["the slug is not one", jsonResponse(200, { slug: "x y" })],
+  ])("knows no login, and caches none, when %s", async (_label, response) => {
+    const { kv, store } = makeKv();
+    fetchMock.mockResolvedValueOnce(response);
+
+    expect(await getAppBotLogin(appEnv(kv), logger)).toBeUndefined();
+    expect(store.has("github-app:bot-login")).toBe(false);
+  });
+
+  it("knows no login when the App isn't configured", async () => {
+    const { kv } = makeKv();
+    const env = { ...appEnv(kv), GITHUB_APP_ID: undefined };
+    expect(await getAppBotLogin(env, logger)).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

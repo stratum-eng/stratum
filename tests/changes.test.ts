@@ -3057,33 +3057,86 @@ describe("POST /api/changes/:id/github-pr", () => {
 
     it("reports the existing author, and claims nothing, for a pull request it reused", async () => {
       vi.mocked(resolvePrAuthor).mockResolvedValue(asPerson as never);
-      fetchMock.mockImplementation(async (_url: string, init?: RequestInit) =>
-        init?.method === "POST"
-          ? new Response(
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          return new Response(
+            JSON.stringify({
+              message: "Validation Failed",
+              errors: [{ message: "A pull request already exists for acme:stratum/chg_abc123." }],
+            }),
+            { status: 422, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        // Who the project's own credential is: it opened the pull request.
+        if (url.endsWith("/user")) {
+          return new Response(JSON.stringify({ id: 1, login: "acme-ci" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              number: 42,
+              html_url: "https://github.com/acme/widgets/pull/42",
+              state: "open",
+              user: { login: "acme-ci" },
+              base: { ref: "develop" },
+              head: { ref: "stratum/chg_abc123", repo: { full_name: "acme/widgets" } },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      });
+
+      const res = await promote();
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { github: Record<string, unknown> };
+      expect(body.github.pullRequestAuthor).toBe("acme-ci");
+      expect(body.github).not.toHaveProperty("openedAs");
+    });
+
+    it("adopts an open pull request the person promoting opened, and refuses one a stranger did", async () => {
+      vi.mocked(resolvePrAuthor).mockResolvedValue(asPerson as never);
+      const openBy = (login: string) =>
+        fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+          if (init?.method === "POST") {
+            return new Response(
               JSON.stringify({
                 message: "Validation Failed",
                 errors: [{ message: "A pull request already exists for acme:stratum/chg_abc123." }],
               }),
               { status: 422, headers: { "Content-Type": "application/json" } },
-            )
-          : new Response(
-              JSON.stringify([
-                {
-                  number: 42,
-                  html_url: "https://github.com/acme/widgets/pull/42",
-                  state: "open",
-                  user: { login: "stratum-eng[bot]" },
-                },
-              ]),
-              { status: 200, headers: { "Content-Type": "application/json" } },
-            ),
-      );
+            );
+          }
+          if (url.endsWith("/user")) {
+            return new Response(JSON.stringify({ id: 1, login: "acme-ci" }), { status: 200 });
+          }
+          return new Response(
+            JSON.stringify([
+              {
+                number: 42,
+                html_url: "https://github.com/acme/widgets/pull/42",
+                state: "open",
+                user: { login },
+                base: { ref: "develop" },
+                head: { ref: "stratum/chg_abc123", repo: { full_name: "acme/widgets" } },
+              },
+            ]),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        });
 
-      const res = await promote();
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { github: Record<string, unknown> };
-      expect(body.github.pullRequestAuthor).toBe("stratum-eng[bot]");
-      expect(body.github).not.toHaveProperty("openedAs");
+      openBy("Tess");
+      expect((await promote()).status).toBe(200);
+
+      fetchMock.mockReset();
+      openBy("a-stranger");
+      const refused = await promote();
+      expect(refused.status).toBe(409);
+      // The app would be refused the same pull request, so it isn't asked.
+      const creates = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+      expect(creates.map((call) => tokenOf(call))).toEqual(["Bearer ghu_tess"]);
     });
 
     it("leaves out an author login that is not one", async () => {
@@ -4495,6 +4548,118 @@ describe("POST /api/changes/:id/github-pr", () => {
     },
   );
 
+  /** An open pull request on the change's branch, opened by `login`. */
+  const stratumOpenedPr = (number: number, overrides: Record<string, unknown> = {}) => ({
+    number,
+    html_url: `https://github.com/acme/widgets/pull/${number}`,
+    state: "open",
+    user: { login: "acme-ci" },
+    base: { ref: "develop" },
+    head: { ref: "stratum/chg_abc123", repo: { full_name: "acme/widgets" } },
+    ...overrides,
+  });
+  const duplicateHead = () =>
+    new Response(
+      JSON.stringify({
+        message: "Validation Failed",
+        errors: [{ message: "A pull request already exists for acme:stratum/chg_abc123." }],
+      }),
+      { status: 422 },
+    );
+  const credentialIs = (login: string) =>
+    new Response(JSON.stringify({ id: 1, login }), { status: 200 });
+
+  describe("an open pull request already on the change's branch", () => {
+    it.each([
+      ["someone else opened it", { user: { login: "a-stranger" } }],
+      ["it names no author", { user: undefined }],
+      ["it targets another base", { base: { ref: "release" } }],
+      [
+        "its head is a fork's branch",
+        { head: { ref: "stratum/chg_abc123", repo: { full_name: "a-stranger/widgets" } } },
+      ],
+      ["its head repository is unknown", { head: { ref: "stratum/chg_abc123", repo: null } }],
+    ])("is not adopted when %s", async (_label, overrides) => {
+      fetchMock.mockResolvedValueOnce(duplicateHead());
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify([stratumOpenedPr(66, overrides)]), { status: 200 }),
+      );
+      fetchMock.mockResolvedValueOnce(credentialIs("acme-ci"));
+
+      const res = await promote();
+
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as { code: string; pullRequestNumbers: number[] };
+      expect(body.code).toBe("PR_BRANCH_IN_USE");
+      expect(body.pullRequestNumbers).toEqual([66]);
+      expect(updateChangeStatus).not.toHaveBeenCalled();
+    });
+
+    it("is not adopted when the credential can't say who it is", async () => {
+      fetchMock.mockResolvedValueOnce(duplicateHead());
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify([stratumOpenedPr(66)]), { status: 200 }),
+      );
+      fetchMock.mockResolvedValueOnce(new Response("{}", { status: 500 }));
+
+      const res = await promote();
+
+      expect(res.status).toBe(409);
+      expect(updateChangeStatus).not.toHaveBeenCalled();
+    });
+
+    it("adopts Stratum's own pull request beside someone else's", async () => {
+      fetchMock.mockResolvedValueOnce(duplicateHead());
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([
+            stratumOpenedPr(66, { user: { login: "a-stranger" } }),
+            stratumOpenedPr(67),
+          ]),
+          { status: 200 },
+        ),
+      );
+      fetchMock.mockResolvedValueOnce(credentialIs("acme-ci"));
+
+      const res = await promote();
+
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { github: Record<string, unknown> };
+      expect(body.github.pullRequestNumber).toBe(67);
+    });
+
+    it("adopts the change's own recorded pull request, whoever GitHub says opened it", async () => {
+      vi.mocked(getChange).mockResolvedValue({
+        success: true,
+        data: {
+          ...acceptedChange,
+          status: "promoted",
+          githubOwner: "acme",
+          githubRepo: "widgets",
+          githubBranch: "stratum/chg_abc123",
+          githubPrNumber: 66,
+          githubPrUrl: "https://github.com/acme/widgets/pull/66",
+          // Closed when last seen, reopened on GitHub since.
+          githubPrState: "closed",
+        },
+      });
+      fetchMock.mockResolvedValueOnce(duplicateHead());
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([stratumOpenedPr(66, { user: { login: "a-former-teammate" } })]),
+          { status: 200 },
+        ),
+      );
+
+      const res = await promote();
+
+      expect(res.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const body = (await res.json()) as { github: Record<string, unknown> };
+      expect(body.github.pullRequestNumber).toBe(66);
+    });
+  });
+
   it("reconciles a duplicate-head 422 by reusing the PR GitHub already has open", async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(
@@ -4512,17 +4677,16 @@ describe("POST /api/changes/:id/github-pr", () => {
       ),
     );
     fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify([
-          { number: 99, html_url: "https://github.com/acme/widgets/pull/99", state: "open" },
-        ]),
-        { status: 200 },
-      ),
+      new Response(JSON.stringify([stratumOpenedPr(99)]), { status: 200 }),
+    );
+    // Who the project's credential is, to tell its own pull request apart.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: 1, login: "acme-ci" }), { status: 200 }),
     );
 
     const res = await promote();
     expect(res.status).toBe(200);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
       "https://api.github.com/repos/acme/widgets/pulls?head=acme:stratum/chg_abc123&state=open",
@@ -6091,6 +6255,23 @@ describe("POST /api/changes/:id/evaluate — a request for changes during the ru
     expect(merge.status).toBe(400);
     expect(await merge.text()).toContain("must be approved, accepted, or promoted");
     expect(mergeWorkspaceIntoProject).not.toHaveBeenCalled();
+  });
+
+  it("records the files the evaluated diff touches, for overlap detection (SI-59)", async () => {
+    diffAfter();
+
+    const res = await app.fetch(
+      request("POST", `/api/changes/${changeId}/evaluate`, {}, USER_AUTH),
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    const rows = await env.DB.prepare(
+      "SELECT project_id, path FROM change_paths WHERE change_id = ?",
+    )
+      .bind(changeId)
+      .all<{ project_id: string; path: string }>();
+    expect(rows.results).toEqual([{ project_id: mockProject.id, path: "src/index.ts" }]);
   });
 
   it("clears a request made before the run started to `accepted`", async () => {

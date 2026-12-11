@@ -3660,6 +3660,10 @@ paths:
             changes merge in Stratum and are not promoted (no `github` field).
             Or `STALE_WORKSPACE` — the workspace has commits the evaluation did
             not see; re-evaluate the change, then promote (no `github` field).
+            Or `PR_BRANCH_IN_USE` — an open pull request on the change's branch
+            was not opened by Stratum, so it can't become the change's pull
+            request; `pullRequestNumbers` lists it. Close it on GitHub, then
+            promote again (no `github` field).
           content:
             application/json:
               schema:

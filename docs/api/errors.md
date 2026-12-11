@@ -121,6 +121,10 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   pushed while the import ran. On merge: newer than the ones that were
   imported, with or without `force`. Look at the pull request again and import
   the new commits
+- `PR_BRANCH_IN_USE` — `409`; promoting found an open pull request on the
+  change's `stratum/{changeId}` branch that Stratum did not open, so it can't
+  become the change's pull request. `pullRequestNumbers` lists it. Close it on
+  GitHub, then promote again
 - `EVALUATION_PENDING` — `409`; the change is still `evaluating`, so there is no
   verdict to merge on. Refused even with `force`: force bypasses a failing
   verdict, never a missing one. Poll the change and merge once it has one.

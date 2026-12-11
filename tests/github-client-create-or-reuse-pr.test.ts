@@ -209,8 +209,8 @@ describe("GitHubClient.createOrReusePR", () => {
     const result = await client.createOrReusePR(opts, belongsToWidgets);
 
     expect(result).toEqual({ success: true, reused: true, status: 200, pr: rightRepoPr });
-    expect(belongsToWidgets).toHaveBeenCalledWith(wrongRepoPr, 0, [wrongRepoPr, rightRepoPr]);
-    expect(belongsToWidgets).toHaveBeenCalledWith(rightRepoPr, 1, [wrongRepoPr, rightRepoPr]);
+    expect(belongsToWidgets).toHaveBeenCalledWith(wrongRepoPr);
+    expect(belongsToWidgets).toHaveBeenCalledWith(rightRepoPr);
   });
 
   it("falls back to the original create error when the predicate rejects every lookup entry", async () => {
@@ -244,6 +244,62 @@ describe("GitHubClient.createOrReusePR", () => {
       expect(result.status).toBe(422);
       expect(result.errors[0]?.message).toContain("pull request already exists");
     }
+  });
+
+  it("names the open pull requests the predicate refused, and only those", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            message: "Validation Failed",
+            errors: [{ message: "A pull request already exists for acme:stratum/chg_1." }],
+          },
+          422,
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          [
+            { number: 4, state: "open", html_url: "https://github.com/acme/widgets/pull/4" },
+            { number: 5, state: "closed", html_url: "https://github.com/acme/widgets/pull/5" },
+            { number: -1, state: "open" },
+          ],
+          200,
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new GitHubClient("tok", logger);
+    const result = await client.createOrReusePR(opts, async () => false);
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.status).toBe(422);
+      expect(result.headTakenBy).toEqual([4]);
+    }
+  });
+
+  it("waits for an asynchronous predicate before reusing", async () => {
+    const pr = { number: 9, state: "open", html_url: "https://github.com/acme/widgets/pull/9" };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            message: "Validation Failed",
+            errors: [{ message: "A pull request already exists for acme:stratum/chg_1." }],
+          },
+          422,
+        ),
+      )
+      .mockResolvedValueOnce(jsonResponse([pr], 200));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new GitHubClient("tok", logger);
+    const result = await client.createOrReusePR(opts, async () => true);
+
+    expect(result).toEqual({ success: true, reused: true, status: 200, pr });
   });
 
   it("does not look up a duplicate head when the 422 is not a duplicate-head failure", async () => {

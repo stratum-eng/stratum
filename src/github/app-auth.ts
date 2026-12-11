@@ -264,6 +264,46 @@ async function githubErrorMessage(response: Response): Promise<string> {
   return `HTTP ${response.status}`;
 }
 
+const APP_BOT_LOGIN_KEY = "github-app:bot-login";
+const APP_BOT_LOGIN_TTL_S = 24 * 60 * 60;
+
+/**
+ * The login GitHub shows as the author of what this GitHub App does with an
+ * installation token: its slug and `[bot]`. Read from `GET /app` and cached
+ * for a day. Undefined when the App isn't configured or GitHub doesn't
+ * answer, which callers must treat as "unknown", never as a match.
+ */
+export async function getAppBotLogin(
+  env: GitHubAppEnv,
+  logger: Logger,
+): Promise<string | undefined> {
+  const cached = await env.STATE.get(APP_BOT_LOGIN_KEY);
+  if (cached !== null && /^[A-Za-z0-9-]{1,100}\[bot\]$/.test(cached)) return cached;
+
+  const jwt = await createAppJwt(env);
+  if (!jwt.success) return undefined;
+  const response = await githubFetch("/app", {
+    method: "GET",
+    authorization: `Bearer ${jwt.data}`,
+  });
+  if (!response.success || !response.data.ok) {
+    logger.warn("Could not read the GitHub App's own login", {
+      status: response.success ? response.data.status : undefined,
+    });
+    return undefined;
+  }
+  let slug: unknown;
+  try {
+    slug = ((await response.data.json()) as { slug?: unknown }).slug;
+  } catch {
+    return undefined;
+  }
+  if (typeof slug !== "string" || !/^[A-Za-z0-9-]{1,100}$/.test(slug)) return undefined;
+  const login = `${slug}[bot]`;
+  await env.STATE.put(APP_BOT_LOGIN_KEY, login, { expirationTtl: APP_BOT_LOGIN_TTL_S });
+  return login;
+}
+
 /**
  * Finds the app installation covering `owner/repo`, via KV then
  * `GET /repos/{owner}/{repo}/installation`. A 404 is an answer, not a failure:
