@@ -349,7 +349,12 @@ decide the change as usual, and the review runs on its own afterwards:
   moves, or it runs out of time) is shown as "didn't finish", never left in
   progress.
 
-A blocking review still runs inside the evaluation and decides the change.
+A blocking review runs inside the evaluation and decides the change, unless the
+operator sets background reviews for every review. Then it runs on its own too,
+and the change stays "evaluating" until it finishes: the change page says the
+other gates have run and since when the AI review has been in progress. The
+change can't be merged, promoted or approved meanwhile, and the review's
+verdict decides it as it would have inline.
 
 ## Teaching the AI review your project's rules
 

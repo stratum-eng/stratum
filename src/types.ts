@@ -316,7 +316,8 @@ export interface Env {
    * Where the AI review runs (SI-33). Unset or "off", the default: inside the
    * evaluation, as it always has. "advisory": an advisory `llm` review of a
    * queued evaluation runs as its own job after the fast gates have decided,
-   * and fills in its row when it lands. "all" is treated as "advisory" for now.
+   * and fills in its row when it lands. "all": a blocking one too, with the
+   * change held in `evaluating` until it lands and records the verdict.
    */
   ASYNC_REVIEW?: string;
   /**

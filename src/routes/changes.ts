@@ -518,6 +518,15 @@ function respondToDispatch(
     // never recorded.
     return okOrFormRedirect(c, change.id, { change, evaluation: { status: "superseded" } }, 202);
   }
+  if (result.data.status === "deferred") {
+    // Only a queued run defers its review (SI-33); answered as one that is queued.
+    return okOrFormRedirect(
+      c,
+      change.id,
+      { change, evaluation: { status: "evaluating", runId: change.evalRunId } },
+      202,
+    );
+  }
   const { change: evaluated, evalResult, evalRuns } = result.data;
   const body = { change: evaluated, changeId: evaluated.id, eval: evalResult, evalRuns };
   return opts.inlineStatus === 201

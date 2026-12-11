@@ -81,6 +81,7 @@ import {
   releaseRepoViewRefresh,
   writeRepoViewCache,
 } from "../storage/repo-view-cache";
+import { findOpenReviewerJob } from "../storage/reviewer-jobs";
 import {
   getProject,
   getProjectByPath,
@@ -1934,6 +1935,18 @@ app.get("/changes/:id", async (c) => {
     }
     if (waiting.remindedAt !== undefined) promotionWaiting.remindedAt = waiting.remindedAt;
   }
+  // A blocking AI review running as a job (SI-33) is what an evaluating
+  // change waits on; the page says so. A failed read just leaves it unsaid.
+  let reviewInProgressSince: string | undefined;
+  if (change.status === "evaluating" && change.evalRunId !== undefined) {
+    const job = await findOpenReviewerJob(c.env.DB, logger, {
+      changeId: change.id,
+      runId: change.evalRunId,
+    });
+    if (job.success && job.data?.mode === "blocking") {
+      reviewInProgressSince = job.data.startedAt ?? job.data.createdAt;
+    }
+  }
   logger.debug("Rendering change detail page", { id });
   return c.html(
     <ChangeDetailPage
@@ -1987,6 +2000,7 @@ app.get("/changes/:id", async (c) => {
       projectRef={projectRef(projectResult.data)}
       user={userResult}
       usageNotice={usageNotice}
+      {...(reviewInProgressSince !== undefined ? { reviewInProgressSince } : {})}
       nonce={c.get("cspNonce") ?? ""}
     />,
   );
