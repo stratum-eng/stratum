@@ -149,8 +149,11 @@ export class Coordinator extends DurableObject<Env> {
     // dispatch (`createCheckRuns`, then delivery), so the jobs this displaces
     // are already written off whatever is decided about the new one, even if
     // it is refused. Superseding first lets their queue places count for it.
+    // A job submitted twice is refused below and must not displace itself.
     const superseded =
-      request.key === undefined ? { dropped: [], stopping: [] } : admission.supersede(request.key);
+      request.key === undefined || admission.holds(jobId)
+        ? { dropped: [], stopping: [] }
+        : admission.supersede(request.key);
     // A dispatch is also a chance to notice time passing, so a free slot is
     // never withheld because an alarm has yet to fire.
     const swept = admission.sweep(now);

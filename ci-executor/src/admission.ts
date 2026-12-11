@@ -145,8 +145,13 @@ export class Admission {
     return result;
   }
 
+  /** Whether this job already runs or waits. */
+  holds(jobId: string): boolean {
+    return jobId in this.state.running || this.state.queue.some((entry) => entry.jobId === jobId);
+  }
+
   submit(jobId: string, request: AdmissionRequest, now: number): AdmissionDecision {
-    if (jobId in this.state.running || this.state.queue.some((entry) => entry.jobId === jobId)) {
+    if (this.holds(jobId)) {
       return { decision: "refused", reason: "this job was already submitted" };
     }
     if (request.startBy <= now) {

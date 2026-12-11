@@ -155,6 +155,15 @@ describe("a newer job for the same change", () => {
     expect(cancelled).toEqual(["a1"]);
   });
 
+  it("does not displace a job when that same job is submitted again", async () => {
+    await coordinator.submit("a1", keyed("change:a"));
+    expect(await coordinator.submit("a1", keyed("change:a"))).toMatchObject({
+      decision: "refused",
+    });
+    await settle();
+    expect(cancelled).toEqual([]);
+  });
+
   it("leaves another change's jobs, and jobs without a key, alone", async () => {
     await coordinator.submit("deploy", request());
     await coordinator.submit("b1", keyed("change:b"));
