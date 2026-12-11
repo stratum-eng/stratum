@@ -7,6 +7,10 @@
 // node:-prefixed. These tests keep that list complete as Node adds modules and
 // prove the rule fires on a real file.
 //
+// Biome resolves the override's src/** against the directory it runs in, so it
+// also covers ci-executor/src (another Worker, rightly) and cli/src. The CLI
+// runs on Node, so cli/biome.json extends this config and turns the rule off.
+//
 // To use a Node module in src/, first confirm workerd provides it under the
 // compatibility date in wrangler.toml, then add it to ALLOWED below and drop
 // both of its entries from the biome.json override.
