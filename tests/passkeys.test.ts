@@ -838,6 +838,13 @@ describe("passkeys as a second factor", () => {
       });
       expect(page.status).toBe(403);
       expect(await page.text()).toContain("/settings/security");
+      // HTML marked unacceptable (q=0) gets the same refusal, as JSON.
+      const notHtml = await req("/test/project/org/org_1", {
+        cookie,
+        headers: { Accept: "text/html;q=0, application/json" },
+      });
+      expect(notHtml.status).toBe(403);
+      expect((await jsonOf(notHtml)).code).toBe("SECOND_FACTOR_REQUIRED");
       const orgRoute = await req("/api/orgs/acme", { cookie });
       expect(orgRoute.status).toBe(403);
       expect((await jsonOf(orgRoute)).code).toBe("SECOND_FACTOR_REQUIRED");

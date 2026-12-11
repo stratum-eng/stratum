@@ -9,6 +9,7 @@ import {
 import { getOrgAccess, getOrgBySlug } from "../storage/orgs";
 import type { Env } from "../types";
 import { Layout } from "../ui/layout";
+import { acceptsMediaType } from "../utils/accept";
 import { NotFoundError } from "../utils/errors";
 import { createLogger } from "../utils/logger";
 
@@ -103,7 +104,7 @@ export async function ipNotAllowedResponse(c: AppContext, denial: IpDenial): Pro
   const message = ipNotAllowedMessage(denial);
   const wantsHtml =
     (c.req.method === "GET" || c.req.method === "HEAD") &&
-    (c.req.header("Accept") ?? "").includes("text/html");
+    acceptsMediaType(c.req.header("Accept"), "text/html");
   if (!wantsHtml) {
     return c.json(
       {
