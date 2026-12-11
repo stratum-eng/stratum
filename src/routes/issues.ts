@@ -10,6 +10,7 @@ import {
   setIssueLabels,
 } from "../storage/issue-labels";
 import {
+  type Issue,
   type IssueStatus,
   createIssue,
   getIssueByNumber,
@@ -58,6 +59,43 @@ const MAX_SEARCH_LENGTH = 200;
 /** Default + hard cap for the paginated issues listing (bounds the response). */
 export const DEFAULT_ISSUES_PAGE = 100;
 const MAX_ISSUES_PAGE = 500;
+/** Characters of body text kept in a summary listing's `excerpt` (SI-91). */
+export const ISSUE_EXCERPT_LENGTH = 160;
+
+/**
+ * Shorten an issue body to a one-line excerpt for a summary listing: runs of
+ * whitespace collapse to one space, and text past `ISSUE_EXCERPT_LENGTH`
+ * characters is cut at the last word boundary and marked with an ellipsis.
+ *
+ * @returns The excerpt, or an empty string for an issue with no body
+ */
+export function issueExcerpt(body: string | undefined): string {
+  if (!body) return "";
+  const flat = body.replace(/\s+/g, " ").trim();
+  if (flat.length <= ISSUE_EXCERPT_LENGTH) return flat;
+  const cut = flat.slice(0, ISSUE_EXCERPT_LENGTH);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > ISSUE_EXCERPT_LENGTH / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/**
+ * The summary shape of a listed issue (`?fields=summary`): what an agent needs
+ * to pick an issue, without its body. Read one issue in full with the detail
+ * endpoint.
+ */
+function toIssueSummary(issue: Issue, labels: string[]) {
+  return {
+    number: issue.number,
+    title: issue.title,
+    status: issue.status,
+    labels,
+    ...(issue.assignee !== undefined ? { assignee: issue.assignee } : {}),
+    ...(issue.linkedChangeId !== undefined ? { linkedChangeId: issue.linkedChangeId } : {}),
+    createdAt: issue.createdAt,
+    updatedAt: issue.updatedAt,
+    excerpt: issueExcerpt(issue.body),
+  };
+}
 
 /** Default + hard cap for the paginated comment listing. */
 export const DEFAULT_COMMENTS_PAGE = 100;
@@ -315,15 +353,22 @@ app.get("/:namespace/:slug/issues", async (c) => {
       ? Math.min(requested, MAX_ISSUES_PAGE)
       : DEFAULT_ISSUES_PAGE;
   const offsetRaw = Number(c.req.query("offset"));
-  const offset = Number.isInteger(offsetRaw) && offsetRaw > 0 ? offsetRaw : undefined;
+  const offset = Number.isSafeInteger(offsetRaw) && offsetRaw > 0 ? offsetRaw : undefined;
 
   const labelParam = c.req.query("label");
   const assigneeParam = c.req.query("assignee");
   const qParam = c.req.query("q");
+  const fieldsParam = c.req.query("fields");
+  if (fieldsParam !== undefined && fieldsParam !== "summary" && fieldsParam !== "full") {
+    return badRequest("fields must be 'summary' or 'full'");
+  }
+  const summary = fieldsParam === "summary";
 
+  // One row past the page tells us whether there is another page, without a
+  // second COUNT query; the extra row is dropped before the response.
   const issuesResult = await listIssues(c.env.DB, logger, project.name, status, {
     projectId: project.id,
-    limit,
+    limit: limit + 1,
     ...(offset !== undefined ? { offset } : {}),
     ...(labelParam?.trim() ? { label: labelParam.trim() } : {}),
     ...(assigneeParam?.trim() ? { assignee: assigneeParam.trim() } : {}),
@@ -332,7 +377,8 @@ app.get("/:namespace/:slug/issues", async (c) => {
   if (!issuesResult.success) {
     return internalError(issuesResult.error.message);
   }
-  const issues = issuesResult.data;
+  const hasMore = issuesResult.data.length > limit;
+  const issues = hasMore ? issuesResult.data.slice(0, limit) : issuesResult.data;
 
   // One batched query attaches each issue's labels to the listing.
   const labelsResult = await getLabelsForIssues(
@@ -346,7 +392,13 @@ app.get("/:namespace/:slug/issues", async (c) => {
   const byIssue = labelsResult.data;
 
   return ok({
-    issues: issues.map((issue) => ({ ...issue, labels: byIssue[issue.id] ?? [] })),
+    issues: issues.map((issue) =>
+      summary
+        ? toIssueSummary(issue, byIssue[issue.id] ?? [])
+        : { ...issue, labels: byIssue[issue.id] ?? [] },
+    ),
+    hasMore,
+    nextOffset: hasMore ? (offset ?? 0) + limit : null,
   });
 });
 
@@ -708,7 +760,7 @@ app.get("/:namespace/:slug/issues/:number/comments", async (c) => {
       ? Math.min(requested, MAX_COMMENTS_PAGE)
       : DEFAULT_COMMENTS_PAGE;
   const offsetRaw = Number(c.req.query("offset"));
-  const offset = Number.isInteger(offsetRaw) && offsetRaw > 0 ? offsetRaw : undefined;
+  const offset = Number.isSafeInteger(offsetRaw) && offsetRaw > 0 ? offsetRaw : undefined;
 
   const commentsResult = await listIssueComments(c.env.DB, logger, issueResult.data.id, {
     limit,
