@@ -30,8 +30,12 @@ const BIOME = join(ROOT, "node_modules", "@biomejs", "biome", "bin", "biome");
 /** Node built-ins src/ may import. Empty: nothing in src/ needs one today. */
 const ALLOWED = new Set<string>([]);
 
-/** Built-ins that exist only with the node: prefix, which Node 22 leaves out of builtinModules. */
-const PREFIX_ONLY = ["sea", "sqlite", "test", "test/reporters"];
+/**
+ * Built-ins that exist only with the node: prefix. Node 22 leaves them out of
+ * builtinModules, and ffi and quic are newer than the Node CI runs, so they are
+ * listed here to keep the override covering them anyway.
+ */
+const PREFIX_ONLY = ["ffi", "quic", "sea", "sqlite", "test", "test/reporters"];
 
 interface BiomeConfig {
   overrides?: {
@@ -61,18 +65,18 @@ describe("Node built-ins are refused under src/ (SI-111)", () => {
     expect(rule?.level).toBe("error");
     const restricted = new Set(Object.keys(rule?.options?.paths ?? {}));
 
-    // Underscore-prefixed internals (_http_agent, _tls_wrap, ...) are importable too.
-    const names = new Set(builtinModules.map((m) => m.replace(/^node:/, "")));
-    const missing: string[] = [];
-    for (const name of names) {
-      if (ALLOWED.has(name)) continue;
-      for (const spec of [name, `node:${name}`]) {
-        if (!restricted.has(spec)) missing.push(spec);
-      }
+    // Every specifier that resolves to a built-in. Underscore-prefixed internals
+    // (_http_agent, _tls_wrap, ...) are importable too. A bare entry is reachable
+    // with or without node:; an entry builtinModules lists with node: already
+    // (prefix-only, Node 24 on) is reachable only that way.
+    const specs = new Set<string>(PREFIX_ONLY.map((name) => `node:${name}`));
+    for (const m of builtinModules) {
+      if (m.startsWith("node:")) specs.add(m);
+      else specs.add(m).add(`node:${m}`);
     }
-    for (const name of PREFIX_ONLY) {
-      if (!ALLOWED.has(name) && !restricted.has(`node:${name}`)) missing.push(`node:${name}`);
-    }
+    const missing = [...specs].filter(
+      (spec) => !ALLOWED.has(spec.replace(/^node:/, "")) && !restricted.has(spec),
+    );
     expect(missing, "add these to the src/** override in biome.json").toEqual([]);
 
     const allowedButRestricted = [...ALLOWED].filter(

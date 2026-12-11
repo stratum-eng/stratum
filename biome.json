@@ -164,6 +164,8 @@
                   "node:worker_threads": "src/ runs on workerd, not Node: use a Web API (see tests/no-node-imports-in-src.test.ts)",
                   "zlib": "src/ runs on workerd, not Node: use a Web API (see tests/no-node-imports-in-src.test.ts)",
                   "node:zlib": "src/ runs on workerd, not Node: use a Web API (see tests/no-node-imports-in-src.test.ts)",
+                  "node:ffi": "src/ runs on workerd, not Node: use a Web API (see tests/no-node-imports-in-src.test.ts)",
+                  "node:quic": "src/ runs on workerd, not Node: use a Web API (see tests/no-node-imports-in-src.test.ts)",
                   "node:sea": "src/ runs on workerd, not Node: use a Web API (see tests/no-node-imports-in-src.test.ts)",
                   "node:sqlite": "src/ runs on workerd, not Node: use a Web API (see tests/no-node-imports-in-src.test.ts)",
                   "node:test": "src/ runs on workerd, not Node: use a Web API (see tests/no-node-imports-in-src.test.ts)",
