@@ -1,0 +1,2 @@
+### Fixed
+- **A review in parts is no longer refused near an AI review budget it fits under.** When one part finished and recorded its cost while another part was checking the budget, the second part could count the first twice, once at its estimate and once at what it cost, and be refused with a failing verdict even though both fit under the cap. Each part is now counted exactly once. The troubleshooting entry for the AI review budget now explains how the check estimates a call.

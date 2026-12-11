@@ -304,6 +304,13 @@ its own provider key: review on a project's own key (BYOK) is never counted.
 If the budget could not be read at all, the reason says so instead; re-run the
 evaluation.
 
+The check runs before each model call, so it counts that call at an estimate:
+its prompt plus the evaluator's whole `maxOutputTokens`. A large change reviewed
+in parts also counts the other parts of the same review still running, at their
+estimates, until each records what it actually cost. So close to a cap, a review
+can be refused before the money is spent; what is recorded afterwards is only
+what the provider billed.
+
 For operators: `off` or a negative number switches a budget off, and
 `REVIEW_BUDGET_EXEMPT_NAMESPACES` (comma-separated, e.g. `@stratum`) exempts
 your own namespaces from the daily cap while still counting them toward the

@@ -581,6 +581,13 @@ export async function announceCrossings(
   }
 }
 
+/** One admitted call, and which in-flight totals still count its estimate. */
+interface InFlightCall {
+  estimate: number;
+  inReview: boolean;
+  inLedger: boolean;
+}
+
 /**
  * A call skipped because its caller had already given up on it (SI-83). The
  * evaluator has stopped waiting by then and reports its own timeout, so this
@@ -658,13 +665,47 @@ export class BudgetedLlmProvider implements LlmProvider {
   }
 
   /**
-   * The estimates of this provider's calls that were admitted and have not yet
-   * recorded their spend. A review in parts runs several calls at once (SI-34),
-   * and each reads the recorded spend before any of them records its own, so
-   * each admission also counts the others still in flight: two parts that each
-   * fit cannot both be admitted past a cap that only one fits under.
+   * The estimates of this provider's admitted calls that have not yet been
+   * charged to {@link spentUsd}. A review in parts runs several calls at once
+   * (SI-34), so the per-review cap counts the others still running at their
+   * estimate. A call leaves this total in the same step its cost joins
+   * `spentUsd`, so no admission counts a call both ways (SI-88).
    */
-  private inFlightUsd = 0;
+  private reviewInFlightUsd = 0;
+
+  /**
+   * The estimates of this provider's admitted calls that have not yet recorded
+   * their spend in D1. Each admission reads the recorded totals and adds these,
+   * so two parts that each fit cannot both be admitted past a cap that only
+   * one fits under.
+   */
+  private ledgerInFlightUsd = 0;
+
+  /**
+   * Serializes this provider's budget admissions with its spend recordings
+   * (SI-88). An admission reads D1 and the in-flight total; a recording writes
+   * D1 and leaves the in-flight total. If a recording landed during an
+   * admission's read, the admission would see the call's recorded spend AND
+   * its estimate and count it twice, refusing a call that fits. Under the lock
+   * each call is counted exactly once: as in flight before it records, as
+   * recorded after. Only the D1 steps take it; model calls still run in
+   * parallel.
+   */
+  private ledgerLock: Promise<void> = Promise.resolve();
+
+  private async underLedgerLock<T>(work: () => Promise<T>): Promise<T> {
+    const previous = this.ledgerLock;
+    let release = () => {};
+    this.ledgerLock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await work();
+    } finally {
+      release();
+    }
+  }
 
   async run(
     model: string,
@@ -682,10 +723,10 @@ export class BudgetedLlmProvider implements LlmProvider {
       config.prices,
     );
     if (this.pastDeadline(options)) return err(notStarted());
-    // Taken before the first await, so a call started alongside this one sees it.
-    const othersInFlight = this.inFlightUsd;
+    // Synchronous from the check to the increment, so a call started alongside
+    // this one sees it.
     const cap = this.reviewCapUsd;
-    if (cap !== undefined && this.spentUsd + othersInFlight + estimate > cap) {
+    if (cap !== undefined && this.spentUsd + this.reviewInFlightUsd + estimate > cap) {
       logger.info("AI review call refused: it could pass the policy's per-review budget", {
         projectId: subject.projectId,
         model,
@@ -699,16 +740,24 @@ export class BudgetedLlmProvider implements LlmProvider {
         ),
       );
     }
-    this.inFlightUsd += estimate;
+    const call: InFlightCall = { estimate, inReview: true, inLedger: false };
+    this.reviewInFlightUsd += estimate;
     try {
-      const decision = await checkReviewBudget(
-        env.DB,
-        logger,
-        config,
-        subject,
-        estimate + othersInFlight,
-        now(),
-      );
+      const decision = await this.underLedgerLock(async () => {
+        const admitted = await checkReviewBudget(
+          env.DB,
+          logger,
+          config,
+          subject,
+          estimate + this.ledgerInFlightUsd,
+          now(),
+        );
+        if (admitted.admitted) {
+          this.ledgerInFlightUsd += estimate;
+          call.inLedger = true;
+        }
+        return admitted;
+      });
       if (!decision.admitted) {
         return err(new LlmProviderResponseError(decision.reason));
       }
@@ -716,9 +765,13 @@ export class BudgetedLlmProvider implements LlmProvider {
       // behind it. A part that would start late is skipped, not sent: nobody
       // reads its answer, and it would still be billed and still count here.
       if (this.pastDeadline(options)) return err(notStarted());
-      return await this.callAndRecord(model, messages, options);
+      return await this.callAndRecord(model, messages, options, call);
     } finally {
-      this.inFlightUsd -= estimate;
+      // A call that never charged anything leaves both totals here. Taking
+      // it out of the ledger total outside the lock is safe: D1 did not change,
+      // so an admission that still counts it only counts more, never less.
+      if (call.inReview) this.reviewInFlightUsd -= estimate;
+      if (call.inLedger) this.ledgerInFlightUsd -= estimate;
     }
   }
 
@@ -734,6 +787,7 @@ export class BudgetedLlmProvider implements LlmProvider {
     model: string,
     messages: Message[],
     options: RunOptions | undefined,
+    call: InFlightCall,
   ): Promise<Result<LlmResponse, AppError>> {
     const { env, logger, config, subject } = this.opts;
     const now = this.opts.now ?? (() => new Date());
@@ -755,10 +809,22 @@ export class BudgetedLlmProvider implements LlmProvider {
     }
     if (usage) {
       const usd = usdForUsage(model, usage, config.prices);
+      // One step: the per-review check now counts this call by what it cost.
       this.spentUsd += usd;
+      this.reviewInFlightUsd -= call.estimate;
+      call.inReview = false;
       this.spentModels.add(model);
-      // Awaited: the next part's check must see this part's spend.
-      const found = await recordReviewSpend(env.DB, logger, config, subject, usd, now());
+      // Awaited: the next part's check must see this part's spend. Recorded and
+      // taken out of the in-flight total under the lock, so no admission reads
+      // it both ways (SI-88).
+      const found = await this.underLedgerLock(async () => {
+        const crossings = await recordReviewSpend(env.DB, logger, config, subject, usd, now());
+        if (call.inLedger) {
+          this.ledgerInFlightUsd -= call.estimate;
+          call.inLedger = false;
+        }
+        return crossings;
+      });
       if (found.length > 0) {
         // Off the review's clock where the runtime allows: filing an issue
         // and sending mail must not eat into the deadline the verdict has.

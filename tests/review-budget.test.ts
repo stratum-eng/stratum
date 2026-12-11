@@ -535,25 +535,29 @@ describe("production price configuration", () => {
 });
 
 /**
- * `db` with each budget read (the SELECT `checkReviewBudget` makes) held until
- * `hold` resolves for that read's 1-based number, so a test can order a read
- * against another call's model answer and spend.
+ * `db` with each query whose SQL starts with `prefix` held until `hold`
+ * resolves for that query's 1-based number, so a test can order a budget read
+ * or a spend record against another call.
  */
-function holdBudgetReads(inner: D1Database, hold: (read: number) => Promise<void>): D1Database {
-  let reads = 0;
+function holdQueries(
+  inner: D1Database,
+  prefix: string,
+  hold: (query: number) => Promise<void>,
+): D1Database {
+  let queries = 0;
   return new Proxy(inner, {
     get(target, prop, receiver) {
       if (prop !== "prepare") return Reflect.get(target, prop, receiver);
       return (sql: string) => {
         const stmt = target.prepare(sql);
-        if (!sql.startsWith("SELECT usd_micros FROM review_spend")) return stmt;
+        if (!sql.startsWith(prefix)) return stmt;
         return {
           bind: (...args: unknown[]) => {
             const bound = stmt.bind(...args);
             return {
               first: async <T>() => {
-                reads += 1;
-                await hold(reads);
+                queries += 1;
+                await hold(queries);
                 return bound.first<T>();
               },
             };
@@ -562,6 +566,11 @@ function holdBudgetReads(inner: D1Database, hold: (read: number) => Promise<void
       };
     },
   });
+}
+
+/** `db` with each budget read (the SELECT `checkReviewBudget` makes) held by `hold`. */
+function holdBudgetReads(inner: D1Database, hold: (read: number) => Promise<void>): D1Database {
+  return holdQueries(inner, "SELECT usd_micros FROM review_spend", hold);
 }
 
 describe("a call whose caller has given up (SI-83)", () => {
@@ -663,5 +672,102 @@ describe("a call whose caller has given up (SI-83)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("parallel parts near a cap (SI-88)", () => {
+  const options = { maxOutputTokens: 100_000 };
+  const inputTokens = Math.ceil(messages.reduce((n, m) => n + m.content.length, 0) / 4);
+  /** What one call is admitted at. */
+  const estimate = usdForUsage(SCOUT, { inputTokens, outputTokens: 100_000 }, config().prices);
+  /** A model that bills half its output budget, after `delayMs`. */
+  function halfBilling(delayMs: number) {
+    return {
+      run: vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return ok({ text: "{}", usage: { inputTokens, outputTokens: 50_000 } });
+      }),
+    } satisfies LlmProvider;
+  }
+
+  it("admits both when one records its spend during the other's budget read", async () => {
+    // The second budget read runs only after the first part has answered and
+    // tried to record. Counting that part both as recorded and as in flight
+    // would put the second at 2.5 estimates, past a cap of 2.02.
+    const slowDb = holdBudgetReads(db, async (read) => {
+      if (read === 2) await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    const inner = halfBilling(5);
+    const provider = new BudgetedLlmProvider(inner, {
+      env: { ...env, DB: slowDb },
+      logger,
+      config: config({ monthlyUsd: estimate * 2.02, projectDailyUsd: null }),
+      subject: ORG_PROJECT,
+      now: () => AT,
+    });
+
+    const [first, second] = await Promise.all([
+      provider.run(SCOUT, messages, options),
+      provider.run(SCOUT, messages, options),
+    ]);
+
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(true);
+    expect(inner.run).toHaveBeenCalledTimes(2);
+  });
+
+  it("admits a part under the per-review cap while its sibling is recording", async () => {
+    let recordStarted = () => {};
+    const started = new Promise<void>((resolve) => {
+      recordStarted = resolve;
+    });
+    let releaseRecord = () => {};
+    const released = new Promise<void>((resolve) => {
+      releaseRecord = resolve;
+    });
+    // Hold the first part's spend write, so the second starts while the first
+    // has been charged to the review but not yet written to the ledger.
+    const slowDb = holdQueries(db, "INSERT INTO review_spend", async (write) => {
+      if (write === 1) {
+        recordStarted();
+        await released;
+      }
+    });
+    const inner = halfBilling(0);
+    const provider = new BudgetedLlmProvider(inner, {
+      env: { ...env, DB: slowDb },
+      logger,
+      config: config({ monthlyUsd: null, projectDailyUsd: null }),
+      subject: ORG_PROJECT,
+      now: () => AT,
+    });
+    provider.startReview(estimate * 2.02);
+
+    const first = provider.run(SCOUT, messages, options);
+    await started;
+    const second = provider.run(SCOUT, messages, options);
+    releaseRecord();
+
+    expect((await first).success).toBe(true);
+    expect((await second).success).toBe(true);
+    expect(inner.run).toHaveBeenCalledTimes(2);
+  });
+
+  it("still refuses the second part when both together would pass the cap", async () => {
+    const inner = halfBilling(5);
+    const provider = new BudgetedLlmProvider(inner, {
+      env,
+      logger,
+      config: config({ monthlyUsd: estimate * 1.4, projectDailyUsd: null }),
+      subject: ORG_PROJECT,
+      now: () => AT,
+    });
+    const [first, second] = await Promise.all([
+      provider.run(SCOUT, messages, options),
+      provider.run(SCOUT, messages, options),
+    ]);
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(false);
+    expect(inner.run).toHaveBeenCalledTimes(1);
   });
 });
