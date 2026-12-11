@@ -553,8 +553,9 @@ describe("recordReevaluation and a request for changes made during the run", () 
       evaluatedSha: "sha-new",
       evalRunId: "erun_1",
     });
-    // Answered: the next run starts from a clean slate.
-    expect(flag(raw, change.id)).toBe(0);
+    // Left for a later run that may still be in progress; the next one to
+    // start resets it.
+    expect(flag(raw, change.id)).toBe(1);
   });
 
   it("keeps a GitHub changes-requested review that landed during the run", async () => {
@@ -647,7 +648,31 @@ describe("recordReevaluation and a request for changes made during the run", () 
 
     const read = await getChange(db, logger, change.id);
     expect(read.success && read.data).toMatchObject({ status: "needs_changes", evalPassed: false });
-    expect(flag(raw, change.id)).toBe(0);
+  });
+
+  it("keeps a GitHub request for a later run when an earlier one records first", async () => {
+    const { db } = makeSqliteD1();
+    const change = await acceptedChange(db);
+    const first = await startRun(db, change.id, "erun_1");
+    const second = await startRun(db, change.id, "erun_2");
+    // Lands after both started, so it holds back both passes.
+    const applied = await applyExternalChangesRequested(db, logger, change.id);
+    expect(applied.success && applied.data).toBe("needs_changes");
+
+    for (const run of [first, second]) {
+      await recordReevaluation(db, logger, {
+        changeId: change.id,
+        ...verdict,
+        dismissApprovals: false,
+        run,
+      });
+    }
+
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data).toMatchObject({
+      status: "needs_changes",
+      evalRunId: "erun_2",
+    });
   });
 
   it("still discards the verdict on a change merged meanwhile", async () => {

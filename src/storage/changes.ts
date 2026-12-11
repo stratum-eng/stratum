@@ -721,9 +721,10 @@ function buildUpdateChangeStatusStatement(
       ? `status = CASE WHEN ${heldBackBy.sql} THEN 'needs_changes' ELSE ? END`
       : "status = ?",
   ];
+  // The flag is left set: a later run still in progress may have seen the
+  // same request land after it started, and it is reset when the next run
+  // starts.
   const bindings: unknown[] = holdBack ? [...heldBackBy.bindings, status] : [status];
-  // The verdict has now answered any request made during its run.
-  if (heldBackBy !== undefined) assignments.push("changes_requested_during_eval = 0");
 
   const addOptional = (column: string, value: unknown) => {
     if (value === undefined) return;
