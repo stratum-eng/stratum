@@ -62,22 +62,43 @@ export function acceptQuality(accept: string, mediaType: string): { q: number; i
   let best = { q: 0, index: -1 };
   for (const [index, [type = "", ...params]] of mediaRanges(accept).entries()) {
     if (type.trim().toLowerCase() !== mediaType) continue;
-    let q = 1;
-    let valid = true;
-    for (const param of params) {
-      const eq = param.indexOf("=");
-      const name = (eq === -1 ? param : param.slice(0, eq)).trim().toLowerCase();
-      if (name !== "q") continue;
-      // The first `q` is the weight; a later one cannot override it. A bare
-      // `q` with no value is malformed like any other bad value.
-      const value = eq === -1 ? "" : param.slice(eq + 1).trim();
-      valid = QVALUE.test(value);
-      if (valid) q = Number(value);
-      break;
-    }
-    if (valid && q > best.q) best = { q, index };
+    const q = rangeQuality(params);
+    if (q !== null && q > best.q) best = { q, index };
   }
   return best;
+}
+
+/**
+ * A media range's quality from its parameters: 1 when it gives no `q`, the
+ * first `q` when it gives one (a later one cannot override it), and null when
+ * that `q` is malformed or bare, so the range is ignored.
+ */
+function rangeQuality(params: string[]): number | null {
+  for (const param of params) {
+    const eq = param.indexOf("=");
+    const name = (eq === -1 ? param : param.slice(0, eq)).trim().toLowerCase();
+    if (name !== "q") continue;
+    const value = eq === -1 ? "" : param.slice(eq + 1).trim();
+    return QVALUE.test(value) ? Number(value) : null;
+  }
+  return 1;
+}
+
+/**
+ * Whether `accept` explicitly refuses `mediaType`: it names it exactly with
+ * `q=0` and nowhere with q above 0. A wildcard elsewhere in the header does
+ * not undo this (RFC 9110: the most specific range wins).
+ */
+export function refusesMediaType(accept: string | undefined, mediaType: string): boolean {
+  let refused = false;
+  for (const [type = "", ...params] of mediaRanges(accept ?? "")) {
+    if (type.trim().toLowerCase() !== mediaType) continue;
+    const q = rangeQuality(params);
+    if (q === null) continue;
+    if (q > 0) return false;
+    refused = true;
+  }
+  return refused;
 }
 
 /**

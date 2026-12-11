@@ -3,13 +3,17 @@
  * (`acceptsHtml`) and `/auth/sessions` (`prefersHtml`).
  */
 import { describe, expect, it } from "vitest";
-import { acceptsHtml } from "../src/ui/pages/error";
-import { acceptQuality, acceptsMediaType } from "../src/utils/accept";
+import { acceptsHtml, wantsNotFoundPage } from "../src/ui/pages/error";
+import { acceptQuality, acceptsMediaType, refusesMediaType } from "../src/utils/accept";
 
 const BROWSER = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
-const withAccept = (accept?: string) =>
+const withAccept = (accept?: string, path = "/@alice/repo/missing") =>
   ({
-    req: { header: (name: string) => (name === "Accept" ? accept : undefined) },
+    req: {
+      path,
+      method: "GET",
+      header: (name: string) => (name === "Accept" ? accept : undefined),
+    },
   }) as unknown as Parameters<typeof acceptsHtml>[0];
 
 describe("acceptsMediaType", () => {
@@ -51,5 +55,25 @@ describe("acceptsHtml", () => {
     expect(acceptsHtml(withAccept("text/html;q=0, application/json"))).toBe(false);
     expect(acceptsHtml(withAccept("text/htmlx"))).toBe(false);
     expect(acceptsHtml(withAccept(undefined))).toBe(false);
+  });
+});
+
+describe("refusesMediaType", () => {
+  it("is true only when the type is named with q=0 and never accepted", () => {
+    expect(refusesMediaType("text/html;q=0", "text/html")).toBe(true);
+    expect(refusesMediaType("text/html;q=0, */*", "text/html")).toBe(true);
+    expect(refusesMediaType("text/html;q=0, text/html;q=0.3", "text/html")).toBe(false);
+    expect(refusesMediaType("*/*", "text/html")).toBe(false);
+    expect(refusesMediaType("text/html;q=abc", "text/html")).toBe(false);
+    expect(refusesMediaType(undefined, "text/html")).toBe(false);
+  });
+});
+
+describe("wantsNotFoundPage", () => {
+  it("keeps the page for a wildcard but not when HTML is refused", () => {
+    expect(wantsNotFoundPage(withAccept("*/*"))).toBe(true);
+    expect(wantsNotFoundPage(withAccept(BROWSER))).toBe(true);
+    expect(wantsNotFoundPage(withAccept("text/html;q=0, */*"))).toBe(false);
+    expect(wantsNotFoundPage(withAccept("*/*, application/json"))).toBe(false);
   });
 });

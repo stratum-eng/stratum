@@ -3,7 +3,7 @@ import type { FC } from "hono/jsx";
 import { isGitHttpPath } from "../../routes/git-http";
 import { getUser } from "../../storage/users";
 import type { Env } from "../../types";
-import { acceptsMediaType } from "../../utils/accept";
+import { acceptsMediaType, refusesMediaType } from "../../utils/accept";
 import { createLogger } from "../../utils/logger";
 import { Layout } from "../layout";
 
@@ -193,13 +193,15 @@ function isMachinePath(path: string): boolean {
  * {@link wantsHtml}: a page address opened by a client that accepts anything
  * (`Accept: *\/*`, as some in-app browsers and link openers send) is a person
  * following a link, so it gets the page too. Program paths, and clients that
- * ask for JSON or send no Accept at all, keep `{"error":"Not found"}`.
+ * ask for JSON, refuse HTML (`text/html;q=0`) or send no Accept at all, keep
+ * `{"error":"Not found"}`.
  */
 export function wantsNotFoundPage(c: Pick<ErrorContext, "req">): boolean {
   if (wantsHtml(c) || isFormSubmission(c)) return true;
   if (c.req.method !== "GET" && c.req.method !== "HEAD") return false;
   if (isMachinePath(c.req.path)) return false;
   const accept = c.req.header("Accept") ?? "";
+  if (refusesMediaType(accept, "text/html")) return false;
   return accept.includes("*/*") && !accept.includes("application/json");
 }
 
