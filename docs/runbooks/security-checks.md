@@ -50,20 +50,33 @@ Moderate and low advisories are listed in the summary and never fail the check.
 
 ## Secret scan failed
 
-The log names the rule, file, line and commit, never the value (`--redact`).
+The job log gives only the number of findings. To see where they are, scan
+locally with `--verbose`, which names the rule, file, line and commit; keep
+`--redact` so the value is never printed:
+
+```bash
+go install github.com/zricethezav/gitleaks/v8@v8.30.1
+gitleaks git --verbose --redact --config .gitleaks.toml --log-opts="origin/main..HEAD" .
+```
+
+Drop `--log-opts` to scan the whole history, as the Monday run does.
 
 1. **Treat it as real until shown otherwise.** If it is a live credential,
    rotate or revoke it first: removing it from the branch does not remove it
    from git history or from anyone who fetched it.
-2. Remove it from the change, and load it from a Wrangler secret or `.dev.vars`.
+2. Remove it from the commit that added it, not with a later commit: the scan
+   reads every commit in the range, so a deletion on top still fails. Rewrite
+   the workspace's commits (amend or interactive rebase), push the workspace
+   again and re-evaluate. Load the value from a Wrangler secret or `.dev.vars`.
+   Once the bad commit has reached `main`, history can't be rewritten: the
+   credential must be revoked, and the Monday run keeps reporting that commit
+   until it is added to a `.gitleaksignore` file with its fingerprint.
 3. **A false positive** in a test fixture or a doc placeholder: test files under
    `tests/`, `cli/tests/`, `agent/tests/` and `ci-executor/tests/` are already
    allowed. For docs, use a placeholder the config recognises (`$TOKEN`,
-   `<token>`, `YOUR_TOKEN`, `stratum_user_xxxxx`, an ALL_CAPS name ending in
+   `<token>`, `YOUR_TOKEN`, `stratum_user_xxxxx` (lowercase
+   words joined by `_`, then four or more `x`), an ALL_CAPS name ending in
    `_TOKEN`, `_KEY` or `_SECRET`) rather than widening `.gitleaks.toml`.
-
-To scan locally: `go install github.com/zricethezav/gitleaks/v8@v8.30.1`, then
-`gitleaks git --redact --config .gitleaks.toml .`
 
 ## CodeQL findings
 
@@ -78,9 +91,17 @@ on in its settings, turn that off: it and this workflow can't both upload.
 Dependabot opens its pull requests on GitHub directly. They are not promoted from
 Stratum, so they carry no `stratum/evaluation` status and can't merge under the
 `main` ruleset. To land one, bring the change in through Stratum: in a workspace
-from `main`, run the same update (`npm update <package>` or `npm audit fix` in that
-directory, or the action SHA bump), run the suite, open a change that names the
+from `main`, make the same update, run the suite, open a change that names the
 Dependabot PR, then close the Dependabot PR once the Stratum change merges.
+
+- **Within the declared range** (most minor and patch groups): `npm update
+  <package>` or `npm audit fix` in that directory gives the same lockfile.
+- **Outside the declared range**, such as a major bump or an exact pin:
+  install the version the PR proposes, `npm install <package>@<version>`
+  (add `-D` for a dev dependency), or apply the PR's `package.json` and
+  lockfile diff as it is.
+- **GitHub Actions**: copy the PR's new commit SHA and version comment into
+  each workflow. That edits `.github/`, so it needs a person's Promote.
 
 Security updates (PRs for open Dependabot alerts) are turned on in the
 repository's Security settings, not in `dependabot.yml`.

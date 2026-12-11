@@ -56,6 +56,8 @@ export interface AuditResult {
 }
 
 const GHSA = /GHSA(-[23456789cfghjmpqrvwx]{4}){3}/;
+/** A whole value that is a GHSA id, for allowlist entries; GHSA alone finds one inside a URL. */
+const GHSA_ID = new RegExp(`^${GHSA.source}$`);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 interface NpmVia {
@@ -130,14 +132,21 @@ function severityRank(severity: string): number {
 export function validateEntry(entry: unknown, today: string): string | null {
   if (!entry || typeof entry !== "object") return "not an object";
   const e = entry as Record<string, unknown>;
-  if (typeof e.id !== "string" || !GHSA.test(e.id)) return "id must be a GHSA id";
+  if (typeof e.id !== "string" || !GHSA_ID.test(e.id)) return "id must be a GHSA id";
   if (typeof e.package !== "string" || e.package === "") return "package is required";
   if (typeof e.reason !== "string" || e.reason.trim().length < 20)
     return "reason must say why the advisory does not affect us (20+ characters)";
   if (e.dirs !== undefined && (!Array.isArray(e.dirs) || e.dirs.some((d) => typeof d !== "string")))
     return "dirs must be a list of directory names";
-  if (typeof e.expires !== "string" || !DATE.test(e.expires) || Number.isNaN(Date.parse(e.expires)))
-    return "expires must be a YYYY-MM-DD date";
+  // Date.parse rolls an impossible day over (2027-02-30 becomes March 2), so
+  // the parsed date must print back as the same string.
+  if (
+    typeof e.expires !== "string" ||
+    !DATE.test(e.expires) ||
+    Number.isNaN(Date.parse(e.expires)) ||
+    new Date(e.expires).toISOString().slice(0, 10) !== e.expires
+  )
+    return "expires must be a real YYYY-MM-DD date";
   const days = (Date.parse(e.expires) - Date.parse(today)) / 86_400_000;
   if (days > MAX_ALLOW_DAYS) return `expires is more than ${MAX_ALLOW_DAYS} days away`;
   return null;
