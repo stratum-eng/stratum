@@ -6,6 +6,7 @@ import {
   orgBlockingCredentialMint,
 } from "../services/org-second-factor";
 import { recordAudit } from "../storage/audit";
+import { applyCommitEdits } from "../storage/commit-edits";
 import { isTargetDeleting } from "../storage/deletion";
 import {
   MAX_FILE_BYTES,
@@ -42,6 +43,7 @@ import {
   credentialBindingFrom,
   refuseProjectAccess,
 } from "../utils/authz";
+import { commitPathProblem, isStringArray } from "../utils/commit-paths";
 import { durableObjectNamespace } from "../utils/durable-objects";
 import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
@@ -54,7 +56,7 @@ import {
   ok,
   unauthorized,
 } from "../utils/response";
-import { isStringRecord, isTraversalPath, isValidSlug, isValidUuid } from "../utils/validation";
+import { isStringRecord, isValidSlug, isValidUuid } from "../utils/validation";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -439,22 +441,41 @@ app.post("/:name/commit", async (c) => {
 
   const body = await readJsonWithLimit<{
     files?: unknown;
+    delete?: unknown;
+    rename?: unknown;
     message?: unknown;
     projectId?: unknown;
   }>(c, MAX_COMMIT_BODY_BYTES, logger);
   if (body instanceof Response) return body;
+  // SI-110: `delete` (paths) and `rename` (old path → new path) sit beside
+  // `files` and land in the same commit. `files` stays required unless one of
+  // them is given, so an old client's request reads exactly as before.
+  if (body.delete !== undefined && !isStringArray(body.delete))
+    return badRequest("delete must be an array of string paths");
+  if (body.rename !== undefined && !isStringRecord(body.rename))
+    return badRequest("rename must be an object of old string paths to new string paths");
+  const deletes: string[] = body.delete ?? [];
+  const renames: Record<string, string> = body.rename ?? {};
+  const hasEdits = deletes.length > 0 || Object.keys(renames).length > 0;
+  if (body.files === undefined && hasEdits) body.files = {};
   if (!isStringRecord(body.files))
     return badRequest("files must be an object of string paths to string contents");
+  const files = body.files;
   if (typeof body.message !== "string" || !body.message.trim())
     return badRequest("message is required");
   if (!isValidUuid(body.projectId)) return badRequest("projectId must be a UUID");
 
   // Bound the payload: the commit clones the repo into a ~128MB isolate, so an
-  // unbounded file map is a memory/CPU DoS lever.
-  const fileCount = Object.keys(body.files).length;
+  // unbounded file map is a memory/CPU DoS lever. Deletes and renames count
+  // against the same cap: each is one more path the commit touches.
+  const fileCount = Object.keys(files).length + deletes.length + Object.keys(renames).length;
   if (fileCount > MAX_COMMIT_FILES) {
     return badRequest(`too many files in one commit (max ${MAX_COMMIT_FILES})`);
   }
+  // Every path rule (traversal, `.git`, a path named twice) before any git
+  // work, so a malformed request costs no token mint and no clone.
+  const pathProblem = commitPathProblem({ files, delete: deletes, rename: renames });
+  if (pathProblem) return badRequest(pathProblem);
   // The message and the path keys are part of the payload the isolate holds, so
   // they count against the budget too — 2000 keys of a megabyte each is 2 GB
   // that an aggregate over VALUES alone would not see.
@@ -466,13 +487,9 @@ app.post("/:name/commit", async (c) => {
   if (totalBytes > MAX_COMMIT_BYTES) {
     return badRequest(`commit payload too large (max ${MAX_COMMIT_BYTES} bytes)`);
   }
-  for (const [path, contents] of Object.entries(body.files)) {
-    // S7 (#130): refuse traversal-shaped paths before any git work — the same
-    // guard commitAndPush enforces (defense in depth), surfaced early here so
-    // a hostile map doesn't cost a clone first.
-    if (isTraversalPath(path)) {
-      return badRequest("file paths must be repo-relative (no '..' segment or leading '/')");
-    }
+  for (const [path, contents] of Object.entries(files)) {
+    // S7 (#130): traversal-shaped paths were refused above by
+    // commitPathProblem, before any git work.
     // UTF-8 bytes, not UTF-16 code units: the cap is advertised in bytes and
     // commitAndPush measures per-file size the same way. `.length` undercounts
     // every multibyte character — a CJK payload is 3 bytes per unit counted as
@@ -486,6 +503,12 @@ app.post("/:name/commit", async (c) => {
       return badRequest(`file ${path} exceeds the ${MAX_FILE_BYTES}-byte per-file limit`);
     }
     totalBytes += fileBytes + new TextEncoder().encode(path).byteLength;
+    if (totalBytes > MAX_COMMIT_BYTES) {
+      return badRequest(`commit payload too large (max ${MAX_COMMIT_BYTES} bytes)`);
+    }
+  }
+  for (const path of [...deletes, ...Object.keys(renames), ...Object.values(renames)]) {
+    totalBytes += new TextEncoder().encode(path).byteLength;
     if (totalBytes > MAX_COMMIT_BYTES) {
       return badRequest(`commit payload too large (max ${MAX_COMMIT_BYTES} bytes)`);
     }
@@ -566,12 +589,25 @@ app.post("/:name/commit", async (c) => {
   }
 
   const { fs, dir } = cloneResult.data;
+  // SI-110: stage the deletes and renames first; commitAndPush then commits
+  // them together with the writes.
+  const editResult = await applyCommitEdits(
+    fs,
+    dir,
+    files,
+    { delete: deletes, rename: renames },
+    logger,
+  );
+  if (!editResult.success) {
+    logger.warn("Commit edits refused", { workspaceName, reason: editResult.error.message });
+    return badRequest(editResult.error.message);
+  }
   const commitResult = await commitAndPush(
     fs,
     dir,
     workspace.remote,
     workspaceToken,
-    body.files,
+    files,
     body.message,
     logger,
     undefined,
@@ -633,11 +669,18 @@ app.post("/:name/commit", async (c) => {
     }
   }
 
-  logger.info("Changes committed", { workspaceName, commit: commitResult.data });
+  logger.info("Changes committed", {
+    workspaceName,
+    commit: commitResult.data,
+    deleted: deletes.length,
+    renamed: Object.keys(renames).length,
+  });
   return ok({
     workspace: workspaceName,
     commit: commitResult.data,
-    filesChanged: Object.keys(body.files),
+    filesChanged: Object.keys(files),
+    deleted: deletes,
+    renamed: renames,
   });
 });
 
