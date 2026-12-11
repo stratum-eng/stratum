@@ -75,5 +75,7 @@ describe("wantsNotFoundPage", () => {
     expect(wantsNotFoundPage(withAccept(BROWSER))).toBe(true);
     expect(wantsNotFoundPage(withAccept("text/html;q=0, */*"))).toBe(false);
     expect(wantsNotFoundPage(withAccept("*/*, application/json"))).toBe(false);
+    expect(wantsNotFoundPage(withAccept("*/*;q=0"))).toBe(false);
+    expect(wantsNotFoundPage(withAccept("*/*;q=0.5"))).toBe(true);
   });
 });

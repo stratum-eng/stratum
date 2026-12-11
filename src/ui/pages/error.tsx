@@ -202,7 +202,7 @@ export function wantsNotFoundPage(c: Pick<ErrorContext, "req">): boolean {
   if (isMachinePath(c.req.path)) return false;
   const accept = c.req.header("Accept") ?? "";
   if (refusesMediaType(accept, "text/html")) return false;
-  return accept.includes("*/*") && !accept.includes("application/json");
+  return acceptsMediaType(accept, "*/*") && !accept.includes("application/json");
 }
 
 /**
