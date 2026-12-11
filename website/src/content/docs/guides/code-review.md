@@ -349,6 +349,14 @@ decide the change as usual, and the review runs on its own afterwards:
   moves, or it runs out of time) is shown as "didn't finish", never left in
   progress.
 
+The operator chooses this with two settings: `ASYNC_REVIEW` (`advisory` for
+advisory reviews only, `all` for blocking reviews too, unset to review inline)
+and `ASYNC_REVIEW_TIMEOUT_MS`, how long a background review may take in all, up
+to 15 minutes. With a budget set, a policy whose `timeoutMs` is at the 120-second
+ceiling, or unset, lets each model call run as long as the budget allows, so a
+large diff that times out inline can finish in the background; a shorter
+`timeoutMs` still limits each call.
+
 A blocking review runs inside the evaluation and decides the change, unless the
 operator sets background reviews for every review. Then it runs on its own too,
 and the change stays "evaluating" until it finishes: the change page says the

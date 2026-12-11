@@ -85,7 +85,13 @@ export function llmTimeoutMs(
 ): number {
   const raw = config?.timeoutMs;
   if (typeof raw === "number" && Number.isFinite(raw)) {
-    return Math.min(MAX_LLM_TIMEOUT_MS, Math.max(MIN_LLM_TIMEOUT_MS, Math.floor(raw)));
+    const inline = Math.min(MAX_LLM_TIMEOUT_MS, Math.max(MIN_LLM_TIMEOUT_MS, Math.floor(raw)));
+    // A policy at the inline ceiling is asking for the longest call it can
+    // have; a reviewer job with its own budget (SI-33) can give it longer.
+    // A shorter policy timeout is a deliberate limit and stays as written.
+    const job = llmJobBudgetMs(config);
+    if (job !== undefined && raw >= MAX_LLM_TIMEOUT_MS) return Math.max(inline, job);
+    return inline;
   }
   // A reviewer job with its own budget (SI-33) and no policy timeout: one call
   // may use the whole review, each part still bounded by what is left of it.
