@@ -1255,7 +1255,7 @@ describe("async blocking AI review (SI-33 part 4)", () => {
   it("copies no webhook secret into the job's policy or gate", async () => {
     vi.mocked(loadPolicy).mockResolvedValue({
       evaluators: [
-        { type: "webhook", url: "https://hooks.example.com/x", secret: "s3cret" },
+        { type: "webhook", url: "https://hooks.example.com/x", secret: "fixture-not-a-secret" },
         { type: "llm" },
       ],
     });
@@ -1270,8 +1270,8 @@ describe("async blocking AI review (SI-33 part 4)", () => {
     }
     const [job] = (await jobs()) as Array<JobRow & { gate: string }>;
     expect(job?.mode).toBe("blocking");
-    expect(job?.policy).not.toContain("s3cret");
-    expect(job?.gate).not.toContain("s3cret");
+    expect(job?.policy).not.toContain("fixture-not-a-secret");
+    expect(job?.gate).not.toContain("fixture-not-a-secret");
   });
 
   it('keeps a blocking review inline under "advisory"', async () => {
