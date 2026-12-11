@@ -328,6 +328,7 @@ app.post("/:namespace/:slug/workspaces/:name/remote-credential", async (c) => {
   }
   const project = projectResult.data;
   const binding = credentialBindingFrom(c);
+
   // A 404, not the 403 `refuseProjectAccess` gives a reader: like the commit
   // route, every refusal here reads as "no such workspace", so the endpoint
   // never confirms that a private project exists.
