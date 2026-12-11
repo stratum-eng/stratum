@@ -377,6 +377,11 @@ evaluator reads only the commits since its last finished review, and re-checks
 the findings it left open; see
 [Follow-up pushes](code-review.md#follow-up-pushes-are-reviewed-as-their-new-commits).
 
+**Only the newest run counts.** Re-evaluating a change that is still
+`evaluating` replaces the run in progress: a run still waiting in the queue is
+dropped, and one already building its diff stops before any evaluator runs, so
+nothing is spent on a verdict that would be thrown away.
+
 A policy may declare **at most 16 `evaluators:` entries**; more than that is a
 policy error and blocks merges, the same as any other unusable entry. (The
 `deploys:` list has the same cap, for the same reason: one merge must not turn

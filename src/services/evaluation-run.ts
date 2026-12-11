@@ -107,6 +107,10 @@ export async function runEvaluationJob(
     return err(transient(changeResult.error));
   }
   const change = changeResult.data;
+  // How long the run waited between being requested and a consumer picking it
+  // up (SI-122): the number that says whether evaluation concurrency is enough.
+  const requestedAt = change.evalRequestedAt ? Date.parse(change.evalRequestedAt) : Number.NaN;
+  const queueWaitMs = Number.isNaN(requestedAt) ? undefined : Math.max(0, Date.now() - requestedAt);
   if (change.status !== "evaluating" || change.evalRunId !== runId) {
     log.info("Evaluation run superseded before it started", {
       status: change.status,
@@ -114,6 +118,7 @@ export async function runEvaluationJob(
     });
     return ok({ status: "superseded" });
   }
+  log.info("Evaluation run started", { ...(queueWaitMs !== undefined ? { queueWaitMs } : {}) });
 
   // A change from a pull request on the mirror is evaluated only at the head
   // that was imported. An import that died after starting its run, or whose
@@ -170,6 +175,14 @@ export async function runEvaluationJob(
   // How far the change was last reviewed, so a follow-up push is reviewed as
   // its new commits (SI-36).
   const priorReview = await loadPriorReview(env.DB, log, changeId);
+  // Read fresh from D1, never from the message: a run is current only while
+  // the change still names it (SI-122). A failed read counts as current, so a
+  // database blip costs a review rather than skipping a verdict.
+  const stillCurrent = async (): Promise<boolean> => {
+    const latest = await getChange(env.DB, log, changeId);
+    if (!latest.success) return latest.error.code !== "NOT_FOUND";
+    return latest.data.status === "evaluating" && latest.data.evalRunId === runId;
+  };
   const evaluation = await evaluateWorkspace(env, log, {
     project,
     workspaceRemote: workspaceResult.data.remote,
@@ -177,8 +190,26 @@ export async function runEvaluationJob(
     ...(waitUntil !== undefined ? { waitUntil } : {}),
     change: { title: change.title, description: change.description },
     ...(priorReview !== undefined ? { priorReview } : {}),
+    stillCurrent,
   });
   if (!evaluation.success) {
+    if (evaluation.error.code === "EVALUATION_SUPERSEDED") {
+      log.info("Evaluation run superseded before its evaluators ran; nothing spent on a review");
+      // The diff was built before the check, so that git work is still a cost.
+      // No billing subject: it is resolved only once evaluators are about to run.
+      await recordCosts(
+        env.DB,
+        log,
+        {
+          project: change.project,
+          projectId: change.projectId ?? project.id,
+          changeId,
+          workspace: change.workspace,
+        },
+        [{ kind: "git_ops", quantity: 2 }],
+      );
+      return ok({ status: "superseded" });
+    }
     const { message: why, code, statusCode } = evaluation.error;
     return err(new EvaluationJobError(why, code, statusCode, PERMANENT_DIFF_CODES.has(code)));
   }
