@@ -22,6 +22,19 @@ by an intercept handler, outside the container. A job never holds it, and
 Stratum's database never does. An executor with no `DEPLOY_TARGETS` holds none
 and refuses every deploy job.
 
+It also runs **agent reviews** (SI-105): an advisory review of a promoted
+change by Codex CLI reading the whole repository. Those run under a third
+profile, with their own Durable Object class (`ReviewRunner`), container
+application and image (`container/Dockerfile.review`). A review job's only
+network is the operator's AI Gateway route (`REVIEW_GATEWAY_URL`): the
+intercept for it attaches `REVIEW_GATEWAY_TOKEN` outside the container,
+refuses any other host, path or model, and counts every call's tokens, read
+from the provider's own answer, against the review's budget in the job's
+Durable Object. An executor without `REVIEW_GATEWAY_URL` refuses every review
+job.
+
+- **Agent reviews** (the policy block, the operator settings):
+  [docs/user-guide/code-review.md#the-agent-reviewer-advisory](../docs/user-guide/code-review.md#the-agent-reviewer-advisory)
 - **Using it** (the `.stratum/ci.yaml` format, what a job can and cannot do):
   [docs/user-guide/ci.md](../docs/user-guide/ci.md)
 - **Deploying it** (every command, secret and binding, in order):
@@ -41,10 +54,10 @@ Licensed AGPL-3.0-or-later, like the Stratum server it is part of (see
 | `src/config.ts` | The operator's limits, and `DEPLOY_TARGETS`: which projects and environments may deploy, with which secrets |
 | `src/dispatch.ts` | Validation of a CI or deploy dispatch against this deployment's limits and targets |
 | `src/admission.ts`, `src/coordinator.ts` | The concurrency cap and bounded queues (deploy jobs take a freed slot first): pure rules, and the one Durable Object that applies them |
-| `src/job.ts`, `src/job-object.ts` | One job's state machine for both profiles, and the two Durable Object classes (`JobRunner` for CI, `DeployRunner` for deploys) that own a container |
-| `src/egress.ts` | The three intercept handlers: everything a container can reach, and the one place a deploy credential is attached |
+| `src/job.ts`, `src/job-object.ts` | One job's state machine for every profile, and the Durable Object classes (`JobRunner` for CI, `DeployRunner` for deploys, `ReviewRunner` for agent reviews, which also holds a review's token meter) that own a container |
+| `src/egress.ts` | The intercept handlers: everything a container can reach, the one place a deploy credential is attached, and the review jobs' metered model route |
 | `src/logs.ts`, `src/report.ts` | Serving logs to Stratum; reporting steps and deployments to Stratum |
-| `container/` | The job images: `Dockerfile` (CI) and `Dockerfile.deploy`, the in-container supervisor (`agent.mjs`) and the checkout script (`prepare.sh`) |
+| `container/` | The job images: `Dockerfile` (CI), `Dockerfile.deploy` and `Dockerfile.review`, the in-container supervisor (`agent.mjs`), the checkout script (`prepare.sh`), and the reviewer (`review.sh`, `repo-notes.mjs`) |
 
 ## Working on it
 
@@ -84,4 +97,11 @@ logic, not the platform. Not covered by any automated test:
 - a deploy job end to end: Wrangler talking to the Cloudflare API through the
   credential intercept, `wrangler d1 migrations apply`, `wrangler rollback`,
   and which hosts besides `api.cloudflare.com` those need allowed;
-- R2 and Durable Object behaviour under load, eviction or deploy.
+- R2 and Durable Object behaviour under load, eviction or deploy;
+- a review job end to end: the real Codex binary (`tests/review-container.test.ts`
+  runs `review.sh` against a stand-in), its TLS through the interception CA
+  (it is pointed at the system store with `SSL_CERT_FILE` and
+  `CODEX_CA_CERTIFICATE`), Codex's `read-only` sandbox inside a Cloudflare
+  container (`REVIEW_CODEX_SANDBOX` relaxes it if the platform refuses it),
+  AI Gateway's streamed answers through the metering intercept, and the
+  review image build itself.

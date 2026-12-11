@@ -434,6 +434,11 @@ describe("POST /jobs with a deploy dispatch", () => {
     expect(await response.json()).toEqual({
       ok: true,
       deploy: { ok: false, reason: "DEPLOY_TARGETS is not valid JSON" },
+      review: {
+        ok: false,
+        disabled: true,
+        reason: "this executor runs no reviews (REVIEW_GATEWAY_URL is not set)",
+      },
     });
     // And CI jobs are still accepted.
     expect((await postJob(body())).status).toBe(202);
