@@ -577,7 +577,14 @@ jobs:
           # substitution: that skipped the echo below and left failed deploys
           # with nothing in the log but "exit code 1".
           STATUS=0
-          DEPLOY_OUTPUT=$(npx wrangler deploy --config wrangler.preview.toml 2>&1) || STATUS=$?
+          # --x-provision=false: every resource this Worker binds already
+          # exists by now (the steps above create the D1 database, KV
+          # namespace and queue, and the config names each one). Left on,
+          # wrangler looks the queue up by name and, when Cloudflare's queue
+          # list doesn't show one created seconds earlier, tries to create
+          # it again and fails with "already exists" (every preview since
+          # 2026-12-11 16:30 UTC).
+          DEPLOY_OUTPUT=$(npx wrangler deploy --config wrangler.preview.toml --x-provision=false 2>&1) || STATUS=$?
           echo "$DEPLOY_OUTPUT"
           if [ "$STATUS" -ne 0 ]; then
             echo "::error::wrangler deploy failed (exit $STATUS); its output is above"
