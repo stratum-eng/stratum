@@ -614,7 +614,44 @@ describe("pull request events for another PR on the change's branch", () => {
     expect(updateChangeStatus).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, "needs_changes");
   });
 
-  it("leaves the opened/synchronize link update as it was", async () => {
+  it.each(["opened", "synchronize"])(
+    "ignores %s from another PR number, so it can't take over the link (SI-98)",
+    async (action) => {
+      const { log, debug } = spyLogger();
+      await expect(
+        handlePullRequest(makeEnv(), prPayload(action, OTHER_PR), log),
+      ).resolves.toBeUndefined();
+
+      expectUntouched();
+      expect(createChange).not.toHaveBeenCalled();
+      expect(debug).toHaveBeenCalledWith(
+        expect.stringContaining("another pull request"),
+        expect.objectContaining({
+          changeId: CHANGE.id,
+          event: action,
+          eventPrNumber: OTHER_PR,
+          changePrNumber: 42,
+        }),
+      );
+    },
+  );
+
+  it("still records the head for opened and synchronize on the change's own PR", async () => {
+    const env = makeEnv();
+    for (const action of ["opened", "synchronize"]) {
+      vi.mocked(recordGithubPrLink).mockClear();
+      await handlePullRequest(env, prPayload(action, 42), logger);
+      expect(recordGithubPrLink).toHaveBeenCalledWith(
+        env.DB,
+        logger,
+        CHANGE.id,
+        expect.objectContaining({ githubPrNumber: 42, githubHeadSha: "abc1234" }),
+      );
+    }
+  });
+
+  it("a change with no stored PR number still takes the link from opened or synchronize", async () => {
+    vi.mocked(getChangeByGitHubBranch).mockResolvedValue(CHANGE);
     const env = makeEnv();
     await handlePullRequest(env, prPayload("synchronize", OTHER_PR), logger);
     expect(recordGithubPrLink).toHaveBeenCalledWith(

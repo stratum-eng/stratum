@@ -231,6 +231,15 @@ async function handlePush(
  * an event for any other number is not about it (SI-67). A change with no
  * stored number has nothing to compare, so it keeps taking the event.
  *
+ * That includes `opened` and `synchronize`, which write the link (SI-98).
+ * Anyone who can read the repository can open a pull request from a branch in
+ * it, so on a public repository any GitHub account could otherwise open one
+ * from the change's branch and re-point the change at it, after which this
+ * guard would follow THEIR pull request's close, draft and review events.
+ * Stratum's own promotion never needs the webhook to move the number: it
+ * records the pull request it opened or reused itself, and a re-promotion
+ * after the old one closed records the new number the same way.
+ *
  * A mismatch is a normal delivery, not a failure: it is logged at debug level
  * and the caller returns without recording an error.
  */
@@ -350,6 +359,8 @@ export async function handlePullRequest(
     );
 
     if (existing) {
+      // Only the change's own pull request may move its link (SI-98).
+      if (!eventIsForChangesPullRequest(existing, prNumber, logger, action)) return;
       // Idempotent update of head SHA. Link-only: re-writing the status read
       // above would be held back if a run began since, dropping the link.
       await recordGithubPrLink(env.DB, logger, existing.id, {

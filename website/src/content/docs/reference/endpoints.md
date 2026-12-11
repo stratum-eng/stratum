@@ -917,6 +917,12 @@ per change, and not in the first two minutes after promotion), so the page
 shows the result on its next view. Neither applies to a project that mirrors to
 GitHub, which merges in Stratum.
 
+A change follows only the pull request it was promoted to. Anyone who can read
+the repository can open another pull request from the change's
+`stratum/<change id>` branch, and Stratum ignores every event from it (opened,
+new commits, closed, merged, ready, draft, reviews): it cannot re-point the
+change's link, and closing it does not reject the change.
+
 Once a change has a linked PR, each evaluation posts the verdict to the PR as a
 comment (edited in place on re-evaluation), and as a `stratum/evaluation` commit
 status when the revision it evaluated is the PR's head. A verdict on commits the

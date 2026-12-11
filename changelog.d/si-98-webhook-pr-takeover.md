@@ -1,0 +1,2 @@
+### Security
+- **A pull request opened by hand can no longer take over a change's link.** Anyone who can read a repository can open a pull request from a branch in it, including a promoted change's `stratum/<change id>` branch. Its `opened` or `synchronize` event used to replace the change's stored pull request number, after which Stratum followed that pull request's close, draft and review events. Once a change has a pull request, events from any other pull request on its branch are now ignored.
