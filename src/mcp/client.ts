@@ -310,6 +310,7 @@ export class StratumClient {
       delete?: string[];
       rename?: Record<string, string>;
       patch?: Record<string, string>;
+      mode?: Record<string, string>;
     } = {},
   ) {
     return this.request<{
@@ -319,6 +320,7 @@ export class StratumClient {
       deleted?: string[];
       renamed?: Record<string, string>;
       patched?: string[];
+      modes?: Record<string, string>;
     }>("POST", `/api/workspaces/${encodeURIComponent(workspace)}/commit`, {
       files,
       ...edits,
