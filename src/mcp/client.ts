@@ -306,12 +306,20 @@ export class StratumClient {
     projectId: string,
     files: Record<string, string>,
     message: string,
+    edits: { delete?: string[]; rename?: Record<string, string> } = {},
   ) {
-    return this.request<{ workspace: string; commit: string; filesChanged: string[] }>(
-      "POST",
-      `/api/workspaces/${encodeURIComponent(workspace)}/commit`,
-      { files, message, projectId },
-    );
+    return this.request<{
+      workspace: string;
+      commit: string;
+      filesChanged: string[];
+      deleted?: string[];
+      renamed?: Record<string, string>;
+    }>("POST", `/api/workspaces/${encodeURIComponent(workspace)}/commit`, {
+      files,
+      ...edits,
+      message,
+      projectId,
+    });
   }
 
   // ── Changes ─────────────────────────────────────────────────────────────
