@@ -27,23 +27,39 @@ import {
   redispatchEvaluationRun,
 } from "../storage/change-evaluation";
 import { recordChangedPaths } from "../storage/change-overlap";
-import { getChange } from "../storage/changes";
+import { type UpdateChangeStatusOpts, getChange } from "../storage/changes";
 import { type BillingSubject, type CostSample, recordCosts } from "../storage/costs";
 import type { EvalRun } from "../storage/eval-runs";
 import {
   getExternalPullRequestByChange,
   supersedeImportedChange,
 } from "../storage/external-pull-requests";
-import { type ReviewerJob, insertReviewerJobStatement } from "../storage/reviewer-jobs";
+import {
+  type ReviewerJob,
+  findOpenReviewerJob,
+  finishReviewerJobStatement,
+  insertReviewerJobStatement,
+} from "../storage/reviewer-jobs";
 import { getProject, getWorkspace } from "../storage/state";
 import type { Change, Env, EvaluateChangeMessage, ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
-import { type EvaluationRun, PERMANENT_DIFF_CODES, evaluateWorkspace } from "./change-flow";
+import {
+  type EvaluationRun,
+  PERMANENT_DIFF_CODES,
+  combineVerdict,
+  evaluateWorkspace,
+} from "./change-flow";
 import { dispatchChecks, dispatchTextOf } from "./check-runs";
-import { loadPriorReview } from "./incremental-review";
-import { dispatchReviewJob, llmReviewer, reviewJobDeadline, storablePolicy } from "./review-job";
+import { loadPriorReview, stampReviews } from "./incremental-review";
+import {
+  dispatchReviewJob,
+  incompleteReview,
+  llmReviewer,
+  reviewJobDeadline,
+  storablePolicy,
+} from "./review-job";
 
 /**
  * A run that could not produce a verdict. `permanent` decides whether the
@@ -81,17 +97,22 @@ export interface EvaluationRunOptions {
 
 /**
  * The `ASYNC_REVIEW` switch (SI-33). Anything but "advisory" or "all" is off.
- * "all" is "advisory" until blocking reviews can run as jobs too.
+ * "advisory" defers advisory AI reviews; "all" defers blocking ones too.
  */
-export function asyncReviewMode(env: Pick<Env, "ASYNC_REVIEW">): "off" | "advisory" {
+export function asyncReviewMode(env: Pick<Env, "ASYNC_REVIEW">): "off" | "advisory" | "all" {
   const value = env.ASYNC_REVIEW?.trim().toLowerCase();
-  return value === "advisory" || value === "all" ? "advisory" : "off";
+  return value === "advisory" || value === "all" ? value : "off";
 }
 
 export type EvaluationJobOutcome =
   | { status: "applied"; change: Change; evalResult: EvalResult; evalRuns: EvalRun[] }
   /** The change no longer waits on this run; nothing was (or should be) written. */
-  | { status: "superseded" };
+  | { status: "superseded" }
+  /**
+   * The fast gates ran and the change stays `evaluating` until its blocking
+   * AI review's job lands (SI-33); that job records the verdict.
+   */
+  | { status: "deferred" };
 
 /**
  * Execute one evaluation run and record its verdict — if, when it finishes,
@@ -153,6 +174,17 @@ export async function runEvaluationJob(
     return ok({ status: "superseded" });
   }
 
+  // A redelivered message for a run whose fast gates already ran: the change
+  // waits on that run's blocking review job (SI-33), not on another pass.
+  if (options.allowAsyncReview === true) {
+    const open = await findOpenReviewerJob(env.DB, log, { changeId, runId });
+    if (!open.success) return err(transient(open.error));
+    if (open.data !== null) {
+      log.info("The run's AI review job is already open", { jobId: open.data.id });
+      return ok({ status: "deferred" });
+    }
+  }
+
   const projectResult = await getProject(env.STATE, change.project, log);
   if (!projectResult.success) {
     return err(
@@ -194,6 +226,7 @@ export async function runEvaluationJob(
     if (!latest.success) return latest.error.code !== "NOT_FOUND";
     return latest.data.status === "evaluating" && latest.data.evalRunId === runId;
   };
+  const reviewMode = options.allowAsyncReview === true ? asyncReviewMode(env) : "off";
   const evaluation = await evaluateWorkspace(env, log, {
     project,
     workspaceRemote: workspaceResult.data.remote,
@@ -202,7 +235,7 @@ export async function runEvaluationJob(
     change: { title: change.title, description: change.description },
     ...(priorReview !== undefined ? { priorReview } : {}),
     stillCurrent,
-    deferAdvisoryReview: options.allowAsyncReview === true && asyncReviewMode(env) === "advisory",
+    ...(reviewMode !== "off" ? { deferReview: reviewMode } : {}),
   });
   if (!evaluation.success) {
     if (evaluation.error.code === "EVALUATION_SUPERSEDED") {
@@ -237,6 +270,7 @@ export async function runEvaluationJob(
     billingSubject,
     policy,
     reviewDeferred,
+    reviewIndex,
   } = evaluation.data;
 
   // Stale-approval dismissal, exactly as the inline re-evaluate route decides
@@ -259,6 +293,48 @@ export async function runEvaluationJob(
     touchesProtectedConfig: diffTouchesProtectedConfig(diff),
   };
 
+  if (reviewDeferred === "blocking") {
+    // Everything the verdict needs once the review lands, as this run would
+    // have used it. Not the diff: the job reads it again, and checks it is
+    // still this run's.
+    const { evalScore: _s, evalPassed: _p, evalReason: _r, ...pins } = statusOpts;
+    const gate: BlockingReviewGate = { runs: evalRuns, reviewIndex, pins, tipChanged, baseChanged };
+    const { statement, job } = insertReviewerJobStatement(env.DB, {
+      changeId,
+      runId,
+      reviewer: llmReviewer.kind,
+      evaluatedSha,
+      mergeBaseSha: mergeBaseOid,
+      mode: "blocking",
+      policy: storablePolicy(policy),
+      gate: JSON.stringify(gate),
+      ...(actorUserId !== undefined ? { actorUserId } : {}),
+      deadlineAt: reviewJobDeadline(policy),
+    });
+    let created: boolean;
+    try {
+      created = ((await statement.run()).meta?.changes ?? 0) > 0;
+    } catch (error) {
+      return err(transient(error instanceof Error ? error : new Error(String(error))));
+    }
+    // The fast evaluators ran, whatever happens to the review.
+    await recordRunCosts(env, log, {
+      change,
+      project,
+      billingSubject,
+      actorUserId,
+      evalRuns,
+      waitUntil,
+    });
+    if (!created) {
+      log.info("Evaluation run superseded, or its review already queued; nothing to dispatch");
+      return ok({ status: "superseded" });
+    }
+    log.info("Fast gates done; the change waits on its AI review job", { jobId: job.id });
+    await dispatchReviewJob(env, log, job, options);
+    return ok({ status: "deferred" });
+  }
+
   // The deferred review's job lands with the verdict or not at all (SI-33).
   let reviewJob: ReviewerJob | undefined;
   const finalized = await finalizeEvaluationRun(env.DB, log, {
@@ -268,7 +344,7 @@ export async function runEvaluationJob(
     opts: statusOpts,
     evalRuns,
     dismissApprovals: tipChanged || baseChanged,
-    ...(reviewDeferred
+    ...(reviewDeferred === "advisory"
       ? {
           guardedStatements: (runs: EvalRun[]) => {
             const placeholder = runs.find((run) => run.outcome?.kind === "pending");
@@ -321,6 +397,164 @@ export async function runEvaluationJob(
   return ok(outcome);
 }
 
+/**
+ * What a blocking reviewer job keeps of its run's fast phase (SI-33), as
+ * `reviewer_jobs.gate`: everything `runEvaluationJob` would have finished the
+ * verdict with, but the AI review and the diff.
+ */
+export interface BlockingReviewGate {
+  /** The other evaluators' runs, as they will be stored. */
+  runs: EvaluationRun[];
+  /** Where the review's run goes among them: the order an inline pass has. */
+  reviewIndex: number;
+  /** The change's pins for the evaluated revision. */
+  pins: Omit<UpdateChangeStatusOpts, "evalScore" | "evalPassed" | "evalReason">;
+  /** Stale-approval dismissal, decided against the pins before this run. */
+  tipChanged: boolean;
+  baseChanged: boolean;
+}
+
+/** A stored gate, or null when it is not one this code wrote. */
+export function parseBlockingReviewGate(value: string | undefined): BlockingReviewGate | null {
+  if (value === undefined) return null;
+  try {
+    const parsed = JSON.parse(value) as Partial<BlockingReviewGate> | null;
+    if (
+      parsed === null ||
+      !Array.isArray(parsed.runs) ||
+      typeof parsed.reviewIndex !== "number" ||
+      typeof parsed.pins?.evaluatedSha !== "string" ||
+      typeof parsed.tipChanged !== "boolean" ||
+      typeof parsed.baseChanged !== "boolean" ||
+      !parsed.runs.every(
+        (run) =>
+          typeof run?.evaluatorType === "string" &&
+          typeof run.result?.passed === "boolean" &&
+          typeof run.result.score === "number" &&
+          typeof run.result.reason === "string",
+      )
+    ) {
+      return null;
+    }
+    return parsed as BlockingReviewGate;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finish a run whose blocking AI review ran as a reviewer job (SI-33), with
+ * the review's result: exactly the verdict {@link runEvaluationJob} would
+ * have recorded had the review run inline. The review's run joins the stored
+ * fast runs where an inline pass puts it, the verdict is combined and the
+ * review stamped as there, and the verdict, rows and the job's finish land in
+ * one batch, only while the change is still `evaluating` on this run. Then
+ * {@link recordRunVerdict} follows, as for any run (costs aside: the fast
+ * evaluators' were recorded when they ran, the review's by the job).
+ *
+ * A gate this code cannot read fails the change closed: the review is
+ * recorded as one that could not run, with no other runs. With `diff` null
+ * the run's diff could not be read again, so its paths and checks are left
+ * for the next run, which the change needs anyway.
+ */
+export async function finishBlockingReview(
+  env: Env,
+  log: Logger,
+  args: {
+    job: ReviewerJob;
+    change: Change;
+    project: ProjectEntry | undefined;
+    review: EvalResult;
+    jobStatus: "done" | "failed";
+    jobReason?: string;
+    diff: string | null;
+    now: string;
+    waitUntil?: (promise: Promise<unknown>) => void;
+  },
+): Promise<Result<{ applied: boolean }, AppError>> {
+  const { job, change, project } = args;
+  const stored = parseBlockingReviewGate(job.gate);
+  const gate: BlockingReviewGate = stored ?? {
+    runs: [],
+    reviewIndex: 0,
+    pins: { evaluatedSha: job.evaluatedSha, forkPointSha: job.mergeBaseSha },
+    tipChanged: true,
+    baseChanged: true,
+  };
+  const review =
+    stored === null ? incompleteReview("the other gates' results were lost") : args.review;
+  const runs: EvaluationRun[] = gate.runs.map(({ evaluatorType, result }) => ({
+    evaluatorType,
+    result: { ...result },
+  }));
+  runs.splice(Math.min(gate.reviewIndex, runs.length), 0, {
+    evaluatorType: llmReviewer.evaluatorType,
+    result: review,
+  });
+  const combined = combineVerdict(runs, job.policy, log);
+  const stamped = stampReviews(combined.evalRuns, {
+    tipSha: job.evaluatedSha,
+    prior: await loadPriorReview(env.DB, log, change.id),
+    incremental: null,
+  });
+  const evalRuns = stamped.runs;
+  const evalResult =
+    stamped.note === ""
+      ? combined.evalResult
+      : { ...combined.evalResult, reason: `${combined.evalResult.reason} ${stamped.note}` };
+  const newStatus = evalResult.passed ? "accepted" : "needs_changes";
+  const finalized = await finalizeEvaluationRun(env.DB, log, {
+    changeId: change.id,
+    runId: job.runId,
+    status: newStatus,
+    opts: {
+      evalScore: evalResult.score,
+      evalPassed: evalResult.passed,
+      evalReason: evalResult.reason,
+      ...gate.pins,
+    },
+    evalRuns,
+    dismissApprovals: gate.tipChanged || gate.baseChanged,
+    guardedStatements: () => [
+      finishReviewerJobStatement(env.DB, {
+        id: job.id,
+        status: args.jobStatus,
+        ...(args.jobReason !== undefined ? { reason: args.jobReason } : {}),
+        now: args.now,
+        whileEvaluating: { changeId: change.id, runId: job.runId },
+      }),
+    ],
+  });
+  if (!finalized.success) return finalized;
+  if (!finalized.data.applied || project === undefined) {
+    return ok({ applied: finalized.data.applied });
+  }
+  await recordRunVerdict(env, log, {
+    change,
+    project,
+    runId: job.runId,
+    finalized,
+    evalRuns,
+    evalResult,
+    newStatus,
+    diff: args.diff,
+    policy: job.policy,
+    evaluatedSha: job.evaluatedSha,
+    evaluatedTreeOid: gate.pins.evaluatedTreeOid ?? "",
+    workspaceHeadSha: gate.pins.workspaceHeadSha ?? "",
+    baseOid: gate.pins.baseSha ?? job.mergeBaseSha,
+    mergeBaseOid: job.mergeBaseSha,
+    billingSubject: null,
+    actorUserId: job.actorUserId,
+    requester: await getEvaluationRequester(env.DB, log, change.id),
+    tipChanged: gate.tipChanged,
+    baseChanged: gate.baseChanged,
+    options: args.waitUntil !== undefined ? { waitUntil: args.waitUntil } : {},
+    costsRecorded: true,
+  });
+  return ok({ applied: true });
+}
+
 /** What {@link recordRunVerdict} needs from the run whose verdict was just written. */
 interface RunVerdict {
   change: Change;
@@ -331,7 +565,8 @@ interface RunVerdict {
   evalRuns: EvaluationRun[];
   evalResult: EvalResult;
   newStatus: "accepted" | "needs_changes";
-  diff: string;
+  /** Null when it could not be read again (a blocking review's job, SI-33). */
+  diff: string | null;
   policy: EvalPolicy;
   evaluatedSha: string;
   evaluatedTreeOid: string;
@@ -344,6 +579,45 @@ interface RunVerdict {
   tipChanged: boolean;
   baseChanged: boolean;
   options: EvaluationRunOptions;
+  /** Already recorded when the evaluators ran (a blocking review's job, SI-33). */
+  costsRecorded?: boolean;
+}
+
+/** A run's costs: its git reads and whatever each evaluator reported. */
+async function recordRunCosts(
+  env: Env,
+  log: Logger,
+  args: {
+    change: Change;
+    project: ProjectEntry;
+    billingSubject: BillingSubject | null;
+    actorUserId: string | undefined;
+    evalRuns: EvaluationRun[];
+    waitUntil: ((promise: Promise<unknown>) => void) | undefined;
+  },
+): Promise<void> {
+  const { change, project, billingSubject, actorUserId, waitUntil } = args;
+  const costSamples: CostSample[] = [
+    { kind: "git_ops", quantity: 2 },
+    ...args.evalRuns.flatMap(({ result }) => result.costs ?? []),
+  ];
+  await recordCosts(
+    env.DB,
+    log,
+    {
+      project: change.project,
+      projectId: change.projectId ?? project.id,
+      changeId: change.id,
+      workspace: change.workspace,
+      ...(billingSubject ?? {}),
+      notify: {
+        env,
+        ...(actorUserId !== undefined ? { actorUserId } : {}),
+        ...(waitUntil !== undefined ? { waitUntil } : {}),
+      },
+    },
+    costSamples,
+  );
 }
 
 /**
@@ -385,27 +659,16 @@ async function recordRunVerdict(
 
   // Recorded whether or not the verdict landed: the evaluators ran and the
   // spend happened either way, and a superseded run is still a real cost.
-  const costSamples: CostSample[] = [
-    { kind: "git_ops", quantity: 2 },
-    ...evalRuns.flatMap(({ result }) => result.costs ?? []),
-  ];
-  await recordCosts(
-    env.DB,
-    log,
-    {
-      project: change.project,
-      projectId: change.projectId ?? project.id,
-      changeId,
-      workspace: change.workspace,
-      ...(billingSubject ?? {}),
-      notify: {
-        env,
-        ...(actorUserId !== undefined ? { actorUserId } : {}),
-        ...(waitUntil !== undefined ? { waitUntil } : {}),
-      },
-    },
-    costSamples,
-  );
+  if (verdict.costsRecorded !== true) {
+    await recordRunCosts(env, log, {
+      change,
+      project,
+      billingSubject,
+      actorUserId,
+      evalRuns,
+      waitUntil,
+    });
+  }
 
   if (!finalized.data.applied) {
     log.info("Evaluation run superseded while running; verdict discarded", {
@@ -417,29 +680,35 @@ async function recordRunVerdict(
   // The files this revision touches, so open changes that edit the same files
   // can see each other (SI-59). Only for a verdict that landed, like the
   // checks below: a superseded run's diff is not the change's current one.
-  await recordChangedPaths(env.DB, log, {
-    changeId,
-    projectId: change.projectId ?? project.id,
-    paths: diffFilePaths(diff),
-  });
+  if (diff === null) {
+    log.warn("The run's diff could not be read again; its paths and checks wait for the next run");
+  } else {
+    await recordChangedPaths(env.DB, log, {
+      changeId,
+      projectId: change.projectId ?? project.id,
+      paths: diffFilePaths(diff),
+    });
+  }
 
   // Only for a verdict that landed (#414): a superseded run's revision is not
   // the one the change is on, and the run that superseded it dispatches its
   // own. Before the event below, so a subscriber reacting to
   // `change.evaluated` finds the revision's checks already queued.
-  await dispatchChecks(env, log, {
-    changeId,
-    // A later run that begins while this one dispatches takes the change over.
-    forRun: runId,
-    ...dispatchTextOf(change),
-    project,
-    policy,
-    diff,
-    baseSha: mergeBaseOid,
-    headSha: evaluatedSha,
-    headTreeSha: evaluatedTreeOid,
-    ...(options.requestOrigin !== undefined ? { requestOrigin: options.requestOrigin } : {}),
-  });
+  if (diff !== null) {
+    await dispatchChecks(env, log, {
+      changeId,
+      // A later run that begins while this one dispatches takes the change over.
+      forRun: runId,
+      ...dispatchTextOf(change),
+      project,
+      policy,
+      diff,
+      baseSha: mergeBaseOid,
+      headSha: evaluatedSha,
+      headTreeSha: evaluatedTreeOid,
+      ...(options.requestOrigin !== undefined ? { requestOrigin: options.requestOrigin } : {}),
+    });
+  }
 
   const { dismissedReviewerIds } = finalized.data;
   if (dismissedReviewerIds.length > 0) {
