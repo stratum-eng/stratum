@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
 import { authMiddleware } from "../src/middleware/auth";
 import { autoCloseLinkedIssues } from "../src/queue/issue-autoclose";
-import { issuesRouter } from "../src/routes/issues";
+import { ISSUE_EXCERPT_LENGTH, issueExcerpt, issuesRouter } from "../src/routes/issues";
 import type { EventRecord } from "../src/storage/events";
 import { addIssueComment, listIssueComments } from "../src/storage/issue-comments";
 import {
@@ -331,6 +331,8 @@ interface ApiIssue {
   assignee?: string;
   linkedChangeId?: string;
   labels?: string[];
+  body?: string;
+  excerpt?: string;
 }
 interface ApiComment {
   id: string;
@@ -343,6 +345,8 @@ interface ApiBody {
   issues: ApiIssue[];
   comment: ApiComment;
   comments: ApiComment[];
+  hasMore?: boolean;
+  nextOffset?: number | null;
 }
 const jsonOf = (res: Response) => res.json() as Promise<ApiBody>;
 
@@ -862,6 +866,95 @@ describe("issue search + pagination API", () => {
     // Bogus offsets fall back to no offset.
     const bogus = await json("GET", `${API}?limit=1&offset=-3`, undefined, OWNER_AUTH);
     expect((await jsonOf(bogus)).issues.map((i: { number: number }) => i.number)).toEqual([4]);
+  });
+
+  it("says whether there is another page and where it starts (SI-91)", async () => {
+    const { json, openIssue } = await makeIssuesApp();
+    for (const title of ["a", "b", "c"]) await openIssue(title);
+
+    const first = await jsonOf(await json("GET", `${API}?limit=2`, undefined, OWNER_AUTH));
+    expect(first.issues.map((i: { number: number }) => i.number)).toEqual([3, 2]);
+    expect(first.hasMore).toBe(true);
+    expect(first.nextOffset).toBe(2);
+
+    const last = await jsonOf(
+      await json("GET", `${API}?limit=2&offset=${first.nextOffset}`, undefined, OWNER_AUTH),
+    );
+    expect(last.issues.map((i: { number: number }) => i.number)).toEqual([1]);
+    expect(last.hasMore).toBe(false);
+    expect(last.nextOffset).toBeNull();
+
+    // An exact fit is not reported as having more.
+    const exact = await jsonOf(await json("GET", `${API}?limit=3`, undefined, OWNER_AUTH));
+    expect(exact.issues).toHaveLength(3);
+    expect(exact.hasMore).toBe(false);
+  });
+
+  it("returns summaries without bodies for ?fields=summary, full issues by default (SI-91)", async () => {
+    const { json, openIssue } = await makeIssuesApp();
+    const long = `First   paragraph\n\n${"word ".repeat(80)}tail`;
+    await openIssue("Long one", { body: long });
+    await openIssue("Bare one");
+    await json("PATCH", `${API}/1`, { labels: ["p2"], assignee: "user-1" }, OWNER_AUTH);
+
+    const summary = await jsonOf(await json("GET", `${API}?fields=summary`, undefined, OWNER_AUTH));
+    const [bare, longOne] = summary.issues;
+    if (!bare || !longOne) throw new Error("expected two issues");
+    expect(Object.keys(longOne).sort()).toEqual(
+      [
+        "assignee",
+        "createdAt",
+        "excerpt",
+        "labels",
+        "number",
+        "status",
+        "title",
+        "updatedAt",
+      ].sort(),
+    );
+    expect(longOne.body).toBeUndefined();
+    expect(longOne.labels).toEqual(["p2"]);
+    expect(longOne.assignee).toBe("user-1");
+    const excerpt = longOne.excerpt ?? "";
+    expect(excerpt.startsWith("First paragraph word")).toBe(true);
+    expect(excerpt.endsWith("…")).toBe(true);
+    expect(excerpt.length).toBeLessThanOrEqual(ISSUE_EXCERPT_LENGTH + 1);
+    expect(longOne.excerpt).not.toContain("tail");
+    expect(bare.excerpt).toBe("");
+    expect(bare.assignee).toBeUndefined();
+
+    // The default stays the full issue, so existing API clients see no change.
+    const full = await jsonOf(await json("GET", API, undefined, OWNER_AUTH));
+    expect(full.issues[1]?.body).toBe(long);
+    expect(full.issues[1]?.id).toBeDefined();
+    const explicit = await jsonOf(await json("GET", `${API}?fields=full`, undefined, OWNER_AUTH));
+    expect(explicit.issues[1]?.body).toBe(long);
+  });
+
+  it("refuses an unknown ?fields= value", async () => {
+    const { json } = await makeIssuesApp();
+    const res = await json("GET", `${API}?fields=everything`, undefined, OWNER_AUTH);
+    expect(res.status).toBe(400);
+  });
+
+  it("still hides a private project's summary listing from non-members", async () => {
+    const { json, openIssue } = await makeIssuesApp();
+    await openIssue("Secret", { body: "private detail" });
+    const res = await json("GET", `${API}?fields=summary&q=private`, undefined, READER_AUTH);
+    expect(res.status).toBe(404);
+  });
+});
+
+describe("issueExcerpt", () => {
+  it("collapses whitespace and cuts long bodies at a word boundary", () => {
+    expect(issueExcerpt(undefined)).toBe("");
+    expect(issueExcerpt("  short\n\nbody  ")).toBe("short body");
+    const cut = issueExcerpt(`${"abcd ".repeat(50)}`);
+    expect(cut.endsWith("abcd…")).toBe(true);
+    expect(cut.length).toBeLessThanOrEqual(ISSUE_EXCERPT_LENGTH + 1);
+    // One unbroken word longer than the limit is cut mid-word rather than dropped.
+    const word = issueExcerpt("x".repeat(400));
+    expect(word).toBe(`${"x".repeat(ISSUE_EXCERPT_LENGTH)}…`);
   });
 });
 
