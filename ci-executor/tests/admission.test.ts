@@ -218,3 +218,47 @@ describe("deploy jobs", () => {
     expect(a.submit("deploy-1", DEPLOY, T0).decision).toBe("refused");
   });
 });
+
+describe("a newer job for the same change", () => {
+  const keyed = (key: string) => ({ ...REQUEST, key });
+
+  it("drops the change's waiting jobs and returns its running ones, which keep their slots", () => {
+    const a = admission(1, 5);
+    a.submit("a1", keyed("change:a"), T0);
+    a.submit("b1", keyed("change:b"), T0);
+    a.submit("a2", keyed("change:a"), T0);
+
+    expect(a.supersede("change:a")).toEqual({ dropped: ["a2"], stopping: ["a1"] });
+    expect(a.state.queue.map((entry) => entry.jobId)).toEqual(["b1"]);
+    // The running job still holds its slot until it stops and releases.
+    expect(Object.keys(a.state.running)).toEqual(["a1"]);
+    expect(a.sweep(T0).start).toEqual([]);
+  });
+
+  it("supersedes each job once", () => {
+    const a = admission(1, 5);
+    a.submit("a1", keyed("change:a"), T0);
+    a.supersede("change:a");
+    expect(a.supersede("change:a")).toEqual({ dropped: [], stopping: [] });
+  });
+
+  it("forgets a job's key once it is released or its time runs out", () => {
+    const a = admission(2, 5);
+    a.submit("a1", keyed("change:a"), T0);
+    a.submit("b1", keyed("change:b"), T0);
+    a.release("a1", T0);
+    a.sweep(T0 + 10 * MINUTE + RELEASE_GRACE_MS);
+    expect(a.state.keys).toEqual({});
+  });
+
+  it("leaves jobs without a key, and state saved before keys existed, alone", () => {
+    const a = new Admission(
+      { running: { old: T0 + 30 * MINUTE }, queue: [{ jobId: "waiting", ...REQUEST }] },
+      { maxConcurrent: 1, maxQueued: 5 },
+    );
+    expect(a.supersede("change:a")).toEqual({ dropped: [], stopping: [] });
+    a.submit("deploy", { ...REQUEST, priority: true }, T0);
+    expect(a.supersede("change:a")).toEqual({ dropped: [], stopping: [] });
+    expect(a.state.queue.map((entry) => entry.jobId)).toEqual(["waiting"]);
+  });
+});

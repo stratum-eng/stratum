@@ -339,8 +339,11 @@ way.
   status, a summary and a log. (Deploying a merged commit, with credentials,
   is the [`deploy:` section](/guides/deployments/#deploy-pipelines) of this file.)
 - **No matrix.** One job per revision; steps run one after another.
-- **No cancel button.** A job whose change is re-evaluated, or whose checks are
-  re-run, stops when it next reports a step and learns it was replaced.
+- **No cancel button.** When a change is re-evaluated or its checks are re-run,
+  the executor drops that change's earlier job if it is still waiting, and stops
+  it if it is running. A stopping job keeps its slot until its container is
+  gone, so the newer job can wait briefly behind it; if the container can't be
+  torn down, the slot is held until the job's own time limit runs out.
 - **Changes from outside the project's trust boundary** (forks) are not
   handled differently from a member's change.
 - **Per-project limits.** The executor's capacity is shared by every project on

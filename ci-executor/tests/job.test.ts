@@ -561,6 +561,34 @@ describe("reports", () => {
   });
 });
 
+describe("a job a newer one superseded", () => {
+  it("destroys a running job's container, reports nothing more and releases once it is gone", async () => {
+    const h = harness();
+    h.container.script("s0", { output: "working\n" });
+    await h.begin();
+    await h.run(() => h.statuses().includes("chk_lint:running"));
+    const reported = h.sent.length;
+
+    expect(await h.machine.cancel()).toBeNull();
+    expect(h.container.destroys).toContain("superseded");
+    expect(h.container.running).toBe(false);
+    expect(h.sent.length).toBe(reported);
+    expect(h.container.startedScript("s1")).toBeUndefined();
+    expect(h.control.released).toBe(1);
+    expect(h.storage.data.size).toBe(0);
+  });
+
+  it("deletes a waiting job, with its repository token, and gives back any slot it holds", async () => {
+    const h = harness();
+    expect(await h.machine.accept(h.job)).toBe(true);
+
+    expect(await h.machine.cancel()).toBeNull();
+    expect(h.control.released).toBe(1);
+    expect(h.storage.data.size).toBe(0);
+    expect(h.container.starts).toEqual([]);
+  });
+});
+
 describe("logs", () => {
   it("keeps the start and the end of output over the cap, and says what was dropped", async () => {
     const h = harness({ logMaxBytes: 1000 });

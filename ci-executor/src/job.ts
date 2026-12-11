@@ -408,6 +408,36 @@ export class JobMachine {
     return 0;
   }
 
+  /**
+   * A newer job for the same change superseded this one, and Stratum has
+   * already written its check runs off, so nothing more is reported. A job
+   * still waiting gives back whatever slot or queue place it may hold and
+   * deletes itself, with its repository token. A started one destroys its
+   * container and finishes the normal way, releasing its slot only once the
+   * container is gone. Deploy jobs are never superseded.
+   */
+  async cancel(): Promise<number | null> {
+    const state = await this.load();
+    if (state === undefined || isDeploy(state.job) || state.phase === "finishing") return null;
+    if (state.phase === "queued") {
+      try {
+        // Harmless when it holds neither: it may have been promoted to a slot
+        // and not yet told to start.
+        await this.deps.release();
+      } catch (error) {
+        console.error("job: could not release a superseded job's slot", String(error));
+        // The coordinator reclaims a running slot on its own clock.
+      }
+      await this.deps.storage.deleteAll();
+      return null;
+    }
+    state.outbox = [];
+    state.results = state.results.map(() => "errored");
+    await this.destroyContainer("superseded");
+    state.phase = "finishing";
+    return this.finish(state);
+  }
+
   /** Advance the job. Returns the delay before the next tick, or null when done. */
   async tick(): Promise<number | null> {
     const state = await this.load();

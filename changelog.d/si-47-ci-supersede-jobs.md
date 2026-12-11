@@ -1,0 +1,2 @@
+### Fixed
+- **A newer CI job for a change replaces the earlier one.** Re-evaluating a change, or re-running its checks, used to leave the earlier job holding its place on the CI executor until it next reported a step, so a few busy changes could fill the executor and every new dispatch was refused as at capacity. The executor now drops a change's earlier job if it is still waiting, and stops it if it is running, as soon as the newer one arrives.

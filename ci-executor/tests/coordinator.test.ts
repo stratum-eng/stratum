@@ -14,6 +14,7 @@ let store: Map<string, unknown>;
 let alarmAt: number | null;
 let background: Promise<unknown>[];
 let begun: string[];
+let cancelled: string[];
 let failBegin: Set<string>;
 let coordinator: Coordinator;
 
@@ -33,6 +34,7 @@ beforeEach(() => {
   alarmAt = null;
   background = [];
   begun = [];
+  cancelled = [];
   failBegin = new Set();
   const ctx = {
     storage: {
@@ -55,6 +57,7 @@ beforeEach(() => {
     CI_EXECUTOR_SECRET: "s".repeat(64),
     STRATUM_ORIGIN: "https://stratum.example",
     CI_MAX_CONCURRENT_JOBS: "1",
+    CI_MAX_QUEUED_JOBS: "1",
     JOB: {
       idFromName: (name: string) => name,
       get: (jobId: string) => ({
@@ -64,6 +67,9 @@ beforeEach(() => {
         },
         expire: async () => undefined,
         abandon: async () => undefined,
+        cancel: async () => {
+          cancelled.push(jobId);
+        },
       }),
     },
   } as unknown as Env;
@@ -119,5 +125,51 @@ describe("a promoted job that cannot be told to start", () => {
     await coordinator.alarm();
     await settle();
     expect(begun).toEqual([]);
+  });
+});
+
+describe("a newer job for the same change", () => {
+  const keyed = (key: string) => ({ ...request(), key });
+
+  it("stops the running job and takes the place of the waiting one", async () => {
+    expect(await coordinator.submit("a1", keyed("change:a"))).toEqual({ decision: "start" });
+    expect(await coordinator.submit("a2", keyed("change:a"))).toMatchObject({
+      decision: "queued",
+    });
+    // The queue holds one, and a2's place is freed for a3 rather than refused.
+    expect(await coordinator.submit("a3", keyed("change:a"))).toMatchObject({
+      decision: "queued",
+    });
+    await settle();
+    expect(cancelled).toEqual(["a1", "a2"]);
+  });
+
+  it("still stops the jobs it displaced when it is itself refused", async () => {
+    // Stratum ended a1's check runs before it sent a2, so a1 is stopped either way.
+    await coordinator.submit("a1", keyed("change:a"));
+    await coordinator.submit("b1", keyed("change:b"));
+    expect(await coordinator.submit("a2", keyed("change:a"))).toMatchObject({
+      decision: "refused",
+    });
+    await settle();
+    expect(cancelled).toEqual(["a1"]);
+  });
+
+  it("does not displace a job when that same job is submitted again", async () => {
+    await coordinator.submit("a1", keyed("change:a"));
+    expect(await coordinator.submit("a1", keyed("change:a"))).toMatchObject({
+      decision: "refused",
+    });
+    await settle();
+    expect(cancelled).toEqual([]);
+  });
+
+  it("leaves another change's jobs, and jobs without a key, alone", async () => {
+    await coordinator.submit("deploy", request());
+    await coordinator.submit("b1", keyed("change:b"));
+    await coordinator.release("deploy");
+    await coordinator.submit("a1", keyed("change:a"));
+    await settle();
+    expect(cancelled).toEqual([]);
   });
 });
