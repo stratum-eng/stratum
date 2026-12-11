@@ -535,7 +535,10 @@ describe("reviewer job queue and budget (SI-33 part 5)", () => {
       expect(Date.now() - started).toBeLessThan(8_000);
       const [row] = await llmRows(id);
       expect(row?.outcome?.kind).toBe("incomplete");
-      expect(row?.reason).toContain("1000ms");
+      // About 1 s: the time already spent before the call comes off the budget.
+      const cutAt = Number(/no verdict within (\d+)ms/.exec(row?.reason ?? "")?.[1]);
+      expect(cutAt).toBeGreaterThan(500);
+      expect(cutAt).toBeLessThanOrEqual(1_000);
       expect((await jobs())[0]?.status).toBe("done");
     });
 
