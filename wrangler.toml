@@ -261,14 +261,20 @@ dead_letter_queue = "stratum-deploys-dlq"
 # last delivery rather than leaving the change `evaluating`, so the DLQ only
 # ever holds a message whose consumer crashed outright. The five-minute
 # evaluation-sweep recovers those runs from D1 whatever the queue did.
-# max_concurrency = 1: an evaluation clones the workspace and the project into
-# the isolate's memory to build its diff (about 45 MB live for a large change),
-# and two at once in one 128 MB isolate were killed outright, leaving their
-# changes `evaluating` until the sweep re-sent them into the same collision.
+# max_concurrency = 2: evaluations used to clone the workspace and the project
+# into the isolate's memory to build their diff (about 45 MB live for a large
+# change), and two at once in one 128 MB isolate were killed outright, so this
+# was 1. The diff and the policy files are now read natively, with no clone
+# (SI-41, SI-40). What can still clone is a fallback: the diff's two clones,
+# which `withDiffBuildSlot` (src/storage/git-ops.ts) runs one build at a time
+# per isolate, and a depth-1 policy or ci.yaml read (about 17 MB). Two runs at
+# their worst are one diff build plus two config reads, about 80 MB. Most of a
+# run is the AI review waiting on the model, so one at a time left a handful of
+# active changes queuing 6 to 10 minutes each. Raise it only with that math.
 [[queues.consumers]]
 queue = "stratum-evaluations"
 max_batch_size = 1
-max_concurrency = 1
+max_concurrency = 2
 max_retries = 2
 retry_delay = 30
 dead_letter_queue = "stratum-evaluations-dlq"
@@ -651,7 +657,7 @@ dead_letter_queue = "stratum-deploys-dlq"
 [[env.production.queues.consumers]]
 queue = "stratum-evaluations"
 max_batch_size = 1
-max_concurrency = 1
+max_concurrency = 2
 max_retries = 2
 retry_delay = 30
 dead_letter_queue = "stratum-evaluations-dlq"
@@ -919,7 +925,7 @@ dead_letter_queue = "stratum-deploys-dlq-staging"
 [[env.staging.queues.consumers]]
 queue = "stratum-evaluations-staging"
 max_batch_size = 1
-max_concurrency = 1
+max_concurrency = 2
 max_retries = 2
 retry_delay = 30
 dead_letter_queue = "stratum-evaluations-dlq-staging"
