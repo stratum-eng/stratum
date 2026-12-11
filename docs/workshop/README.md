@@ -90,8 +90,9 @@ The workshop never edits `.github/`, `.stratum/`, `wrangler.toml`,
 (`src/middleware/auth.ts`, `csrf.ts`, `org-second-factor.tsx`,
 `org-ip-allowlist.tsx`). Nor its own machinery or what steers the next agent:
 `scripts/`, `docs/workshop/`, `.claude/`, `AGENTS.md`, and any `CLAUDE.md`,
-`.mcp.json`, `package.json` or `package-lock.json` in any folder (a dependency
-change runs install scripts in CI). Issues that need them go to the engineering
+`.mcp.json`, `package.json`, `package-lock.json`, `.npmrc`, `.yarnrc`,
+`.yarnrc.yml` or `bunfig.toml` in any folder (a dependency or package manager
+change runs code during installs in CI). Issues that need them go to the engineering
 manager, who runs them as ordinary tasks outside the workshop. The merge pass
 leaves any pull request that touches them for a person.
 
