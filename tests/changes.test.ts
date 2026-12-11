@@ -5840,6 +5840,120 @@ describe("POST /api/changes/:id/github-pr/ready", () => {
     expect(res.status).toBe(403);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  // Marked ready as the person when they have connected GitHub, so GitHub
+  // shows them as the one asking for review; as the app otherwise (SI-51).
+  describe("whose name GitHub shows for it", () => {
+    const asPerson = {
+      kind: "user",
+      userId: "user_test",
+      githubLogin: "tess",
+      token: "ghu_person",
+    };
+    /** The token each GitHub call was made with, in order. */
+    const tokensUsed = () =>
+      fetchMock.mock.calls.map(
+        (call) => ((call[1] as RequestInit).headers as Record<string, string>).Authorization,
+      );
+    const failing = (status: number) =>
+      json({ message: status === 401 ? "Bad credentials" : "Forbidden" }, status);
+
+    beforeEach(() => {
+      vi.mocked(resolvePrAuthor).mockResolvedValue({ kind: "app", reason: "not_configured" });
+    });
+
+    it("is the person's when they have connected GitHub", async () => {
+      vi.mocked(resolvePrAuthor).mockResolvedValue(asPerson as never);
+
+      const res = await post(USER_AUTH);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ ready: true, markedAs: "person" });
+      expect(resolvePrAuthor).toHaveBeenCalledWith(env, "user_test", expect.anything());
+      expect(tokensUsed()).toEqual(["Bearer ghu_person", "Bearer ghu_person"]);
+    });
+
+    it.each(["not_connected", "connection_expired"] as const)(
+      "is the app's when the person's connection is %s",
+      async (reason) => {
+        vi.mocked(resolvePrAuthor).mockResolvedValue({ kind: "app", reason });
+
+        const res = await post(USER_AUTH);
+
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ ready: true, markedAs: "app" });
+        expect(tokensUsed()).toEqual(["Bearer ghp_secret_token", "Bearer ghp_secret_token"]);
+      },
+    );
+
+    it("retries as the app, and drops the connection, when GitHub rejects the person's token", async () => {
+      vi.mocked(resolvePrAuthor).mockResolvedValue(asPerson as never);
+      fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+        const auth = (init.headers as Record<string, string>).Authorization;
+        if (auth === "Bearer ghu_person") return failing(401);
+        return url.endsWith("/graphql") ? json(readied) : json(draftPr);
+      });
+
+      const res = await post(USER_AUTH);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ ready: true, markedAs: "app" });
+      expect(dropRejectedConnection).toHaveBeenCalledWith(env, "user_test", expect.anything());
+      expect(tokensUsed().filter((t) => t === "Bearer ghp_secret_token")).toHaveLength(2);
+    });
+
+    it("retries as the app, keeping the connection, when GitHub forbids the person", async () => {
+      vi.mocked(resolvePrAuthor).mockResolvedValue(asPerson as never);
+      fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+        const auth = (init.headers as Record<string, string>).Authorization;
+        if (auth === "Bearer ghu_person") return failing(403);
+        return url.endsWith("/graphql") ? json(readied) : json(draftPr);
+      });
+
+      const res = await post(USER_AUTH);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ markedAs: "app" });
+      expect(dropRejectedConnection).not.toHaveBeenCalled();
+    });
+
+    it("retries as the app when GraphQL refuses the person's mutation", async () => {
+      vi.mocked(resolvePrAuthor).mockResolvedValue(asPerson as never);
+      fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+        const auth = (init.headers as Record<string, string>).Authorization;
+        if (!url.endsWith("/graphql")) return json(draftPr);
+        return auth === "Bearer ghu_person"
+          ? json({ errors: [{ message: "Resource not accessible by personal access token" }] })
+          : json(readied);
+      });
+
+      const res = await post(USER_AUTH);
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ markedAs: "app" });
+      expect(tokensUsed()).toEqual([
+        "Bearer ghu_person",
+        "Bearer ghu_person",
+        "Bearer ghp_secret_token",
+        "Bearer ghp_secret_token",
+      ]);
+      expect(dropRejectedConnection).not.toHaveBeenCalled();
+    });
+
+    it("records a pull request the person's call finds closed, without retrying as the app", async () => {
+      vi.mocked(resolvePrAuthor).mockResolvedValue(asPerson as never);
+      fetchMock.mockImplementation(async () => json({ ...draftPr, state: "closed" }));
+
+      const res = await post(USER_AUTH);
+
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { code: string }).code).toBe("PULL_REQUEST_CLOSED");
+      expect(tokensUsed()).toEqual(["Bearer ghu_person"]);
+      expect(recordGithubPrLink).toHaveBeenCalledWith(env.DB, expect.anything(), "chg_abc123", {
+        githubPrState: "closed",
+      });
+    });
+  });
 });
 
 // Inline re-evaluation does not hold the change in `evaluating`, so a request
