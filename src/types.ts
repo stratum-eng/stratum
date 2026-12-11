@@ -549,6 +549,15 @@ export interface Env {
    * saying first-party CI is not enabled for it, and nothing is dispatched.
    */
   CI_EXECUTOR_PROJECTS?: string;
+  /**
+   * Projects whose first-party CI checks are switched off, in the same format
+   * as `CI_EXECUTOR_PROJECTS`. Their `.stratum/ci.yaml` creates no check runs
+   * and sends nothing to the executor, so nothing is posted to or left pending
+   * on their pull requests. For a project that already runs the same steps
+   * elsewhere. Deploy pipelines are unaffected; Stratum's merge gate still
+   * requires the steps. Unset or empty: no project is paused.
+   */
+  CI_CHECKS_PAUSED_PROJECTS?: string;
   /** Master key for the per-project deploy secret store: provider credentials
    * are AES-GCM encrypted under a key derived from it. Optional because a
    * self-hoster who never deploys never needs one — but a project that HAS

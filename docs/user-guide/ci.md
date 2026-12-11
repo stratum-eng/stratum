@@ -461,6 +461,21 @@ executor. The executor has one queue for the whole instance and no
 per-project concurrency or usage limits yet, so an instance where anyone can
 sign up should list only its own projects until those limits exist.
 
+To switch a project's CI checks off without refusing it, list it in
+`CI_CHECKS_PAUSED_PROJECTS`, in the same format:
+
+```toml
+CI_CHECKS_PAUSED_PROJECTS = "@acme/api"
+```
+
+Its `.stratum/ci.yaml` then creates no check runs at all: nothing is sent to
+the executor, no `stratum/check/*` status is posted to its pull requests, and a
+re-run of an older step is refused. This is for a project that already runs the
+same steps somewhere else, such as GitHub Actions, and should not pay for them
+twice. Deploy pipelines are not affected. Stratum's own merge gate still
+requires the steps, so the project merges where its CI does run. Delete the
+setting to switch the checks back on.
+
 `APP_URL` must also be set on Stratum, as for [check runs](checks.md#self-hosting-notes):
 it is the callback origin, and it must equal the executor's `STRATUM_ORIGIN`.
 Deploy pipelines need it too: the executor reports a deployment's outcome to

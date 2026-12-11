@@ -376,6 +376,10 @@ REPO_DO_ENABLED = "false"
 # executor has no per-project limits yet (ADR 012), so an instance with open
 # signups should list only its own projects:
 #      CI_EXECUTOR_PROJECTS = "@acme/api"
+# To switch first-party CI checks off for a project without refusing it (no
+# check runs, nothing posted to its pull requests; for a project that runs the
+# same steps elsewhere), list it the same way:
+#      CI_CHECKS_PAUSED_PROJECTS = "@acme/api"
 # Set these to your own host when self-hosting (and register the callback URLs
 # in your GitHub/Google OAuth apps):
 OAUTH_REDIRECT_URI = "http://localhost:8787/auth/github/callback"
@@ -720,6 +724,12 @@ APP_URL = "https://app.usestratum.dev"
 # per-project concurrency and usage limits exist (SI-47). Signups are open, so
 # without this any project with a .stratum/ci.yaml would spend our containers.
 CI_EXECUTOR_PROJECTS = "@stratum/stratum"
+# Stratum's own CI steps already run, free, in GitHub Actions, which is what
+# gates its merges, so running them again on the executor only cost money
+# (Dec 11). This switches them off for our project: no executor jobs and no
+# stratum/check/* statuses. The executor stays deployed for other projects.
+# Delete this line to switch them back on.
+CI_CHECKS_PAUSED_PROJECTS = "@stratum/stratum"
 # Telemetry kill switch. Must be declared here, not only at top level — named
 # envs don't inherit top-level vars, so a top-level-only setting never reaches
 # `wrangler deploy --env=production`.
@@ -989,6 +999,12 @@ APP_URL = "https://staging.app.usestratum.dev"
 # per-project concurrency and usage limits exist (SI-47). Signups are open, so
 # without this any project with a .stratum/ci.yaml would spend our containers.
 CI_EXECUTOR_PROJECTS = "@stratum/stratum"
+# Stratum's own CI steps already run, free, in GitHub Actions, which is what
+# gates its merges, so running them again on the executor only cost money
+# (Dec 11). This switches them off for our project: no executor jobs and no
+# stratum/check/* statuses. The executor stays deployed for other projects.
+# Delete this line to switch them back on.
+CI_CHECKS_PAUSED_PROJECTS = "@stratum/stratum"
 # Telemetry kill switch; must be declared per-env (see env.production.vars).
 # STRATUM_TELEMETRY_DISABLED = "true"
 # Opt-in telemetry for new accounts, as in production (#257).

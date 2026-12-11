@@ -490,6 +490,26 @@ describe("dispatching a job", () => {
     expect((await listChecks(id)).map((c) => c.status)).toEqual(["queued", "queued", "queued"]);
   });
 
+  it("creates no runs and sends nothing for a project whose CI is paused", async () => {
+    env.CI_EXECUTOR_PROJECTS = "@stratum/stratum, owner/app";
+    env.CI_CHECKS_PAUSED_PROJECTS = "owner/app";
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(0);
+    expect(await listChecks(id)).toEqual([]);
+    // The merge gate still requires the steps: pausing them does not wave
+    // anything through.
+    expect((await mergeChange(id)).status).toBe(403);
+  });
+
+  it("dispatches as before when a different project is paused", async () => {
+    env.CI_CHECKS_PAUSED_PROJECTS = "@stratum/stratum";
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(1);
+    expect((await listChecks(id)).map((c) => c.status)).toEqual(["queued", "queued", "queued"]);
+  });
+
   it("refuses to send a job under a secret too short to be one", async () => {
     env.CI_EXECUTOR_SECRET = "short";
     const { id } = await createChange();
@@ -873,6 +893,20 @@ describe("re-running a step", () => {
 
     await passAll(second);
     expect((await mergeChange(id)).status).toBe(200);
+  });
+
+  it("refuses to re-run a step once the project's CI is paused", async () => {
+    const { id, job } = await createChange();
+    if (!job) throw new Error("no job was dispatched");
+    env.CI_CHECKS_PAUSED_PROJECTS = "owner/app";
+
+    const rerun = await api<{ code?: string }>(
+      "POST",
+      `/api/changes/${id}/checks/${job.body.checkRunIds.test}/rerun`,
+    );
+    expect(rerun.status).toBe(409);
+    expect(rerun.body.code).toBe("CI_PAUSED");
+    expect(jobs).toHaveLength(1);
   });
 
   it("refuses a step the base no longer declares", async () => {

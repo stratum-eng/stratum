@@ -3,7 +3,7 @@
  * CI executor while ADR 012's per-project limits do not exist.
  */
 import { describe, expect, it } from "vitest";
-import { ciExecutorProjectRefusal } from "../src/services/ci-executor";
+import { ciChecksPaused, ciExecutorProjectRefusal } from "../src/services/ci-executor";
 
 const PROJECT = {
   id: "ce7d6103-11d0-4590-87cf-d900fd68ac1e",
@@ -51,5 +51,28 @@ describe("ciExecutorProjectRefusal", () => {
     expect(
       ciExecutorProjectRefusal({ CI_EXECUTOR_PROJECTS: "@stratum/other" }, PROJECT),
     ).not.toBeNull();
+  });
+});
+
+describe("ciChecksPaused", () => {
+  it("pauses no project when the setting is unset or blank", () => {
+    expect(ciChecksPaused({}, PROJECT)).toBe(false);
+    expect(ciChecksPaused({ CI_CHECKS_PAUSED_PROJECTS: " , \n" }, PROJECT)).toBe(false);
+  });
+
+  it("pauses a listed project by namespace/slug or id, in any case", () => {
+    for (const value of ["@stratum/stratum", "Stratum/Stratum", `a/b ${PROJECT.id}`]) {
+      expect(ciChecksPaused({ CI_CHECKS_PAUSED_PROJECTS: value }, PROJECT)).toBe(true);
+    }
+  });
+
+  it("leaves other projects alone, and does not match on the slug alone", () => {
+    expect(
+      ciChecksPaused(
+        { CI_CHECKS_PAUSED_PROJECTS: "@stratum/stratum" },
+        { id: "prj_other", namespace: "@someone", slug: "stratum" },
+      ),
+    ).toBe(false);
+    expect(ciChecksPaused({ CI_CHECKS_PAUSED_PROJECTS: "stratum" }, PROJECT)).toBe(false);
   });
 });
