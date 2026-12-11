@@ -1,0 +1,33 @@
+# Secret scan configuration for gitleaks (.github/workflows/security.yml).
+#
+# Starts from gitleaks' default rules and allows two kinds of known false
+# positive. Everything else that matches is a real finding: rotate the
+# credential first, then remove it, then add nothing here.
+#
+# Stratum's own secret scan (src/evaluation/secret-scanner.ts) still runs on
+# every Stratum change, including test files, so allowing tests/ here leaves
+# them covered by one scanner, not none.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixtures: fake tokens, keys and JWTs the test suites assert on"
+paths = [
+  '''^tests/''',
+  '''^ci-executor/tests/''',
+  '''^cli/tests/''',
+  '''^agent/tests/''',
+]
+
+[[allowlists]]
+description = "Documentation placeholders such as $TOKEN, <token>, YOUR_TOKEN, OTHER_USER_TOKEN or stratum_user_xxxxx"
+regexTarget = "secret"
+regexes = [
+  '''^\$''',
+  '''^<[^>]*>$''',
+  '''(?i)^your[_-]''',
+  '''(?i)x{4,}''',
+  '''\.\.\.''',
+  '''^[A-Z][A-Z0-9_]*_(TOKEN|KEY|SECRET)$''',
+]

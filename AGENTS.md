@@ -277,6 +277,23 @@ style preference: a UI change that breaks it is a bug, the same as a failing tes
   when touching the Durable-Object hot-index / merge paths.
 - Secrets live in `.dev.vars` (gitignored) and Wrangler secrets — never commit credentials.
 
+## Security (every change, every reviewer)
+
+Stratum is a public, multi-tenant forge, so every change gets a security pass, written or
+reviewed. The checklist is [`.stratum/review.md`](.stratum/review.md) (the same text Stratum
+Review follows): authorization on every route and MCP tool, authentication and session handling,
+injection (SQL, git arguments, paths), HTML and Markdown escaping, SSRF on user-supplied URLs,
+secrets, workflow triggers and token scopes. Reviewers (human or agent) flag a breach with the
+line, how it is reached and a severity.
+
+- **The Security workflow must pass**: `npm run security:audit` (high or critical npm advisories
+  in any lockfile) and the gitleaks secret scan (`.gitleaks.toml`). CodeQL (`codeql.yml`) reports
+  code flaws to the Security tab. Runbook: `docs/runbooks/security-checks.md`.
+- **Fix a vulnerable dependency; don't allow it.** An entry in `.github/audit-allowlist.json` is
+  for an advisory that does not reach us, with the reason and a date at most 120 days out.
+- **A suspected vulnerability in Stratum itself is never a public issue, PR description or
+  commit message.** Follow `SECURITY.md`, and keep the fix's description to what it changes.
+
 ## Releasing
 
 Releases cut themselves: Release Autopilot runs daily and needs only the changelog fragment

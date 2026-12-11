@@ -1,0 +1,49 @@
+# Weekly dependency updates, grouped so each package directory gets at most one
+# pull request for production dependencies and one for development tooling.
+# Security updates (Dependabot alerts) are turned on in the repository's
+# settings, not here, and use the same groups.
+#
+# These pull requests are opened on GitHub directly, not promoted from Stratum,
+# so they carry no stratum/evaluation status and can't merge as they are. Land
+# one by bringing its lockfile change in as a Stratum change, then close it:
+# docs/runbooks/security-checks.md#dependabot-pull-requests.
+#
+# Keep the directory list in step with scripts/security-audit-check.ts.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/", "/cli", "/agent", "/ci-executor", "/website"]
+    schedule:
+      interval: weekly
+      day: monday
+      time: "08:00"
+      timezone: America/Chicago
+    open-pull-requests-limit: 5
+    labels: [dependencies]
+    commit-message:
+      prefix: "deps"
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+      production:
+        dependency-type: production
+        update-types: [minor, patch]
+      development:
+        dependency-type: development
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "08:00"
+      timezone: America/Chicago
+    open-pull-requests-limit: 2
+    labels: [dependencies]
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns: ["*"]
