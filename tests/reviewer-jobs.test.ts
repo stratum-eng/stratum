@@ -14,10 +14,12 @@ import {
   createReviewerJob,
   findOpenReviewerJob,
   finishReviewerJob,
+  finishReviewerJobStatement,
   getReviewerJob,
   insertReviewerJobStatement,
   listOverdueReviewerJobs,
   markReviewerJobRunning,
+  releaseReviewerJob,
   supersedeReviewerJobsStatement,
 } from "../src/storage/reviewer-jobs";
 import type { Logger } from "../src/utils/logger";
@@ -177,6 +179,64 @@ describe("moving a reviewer job", () => {
       attempts: 2,
       startedAt: EARLY,
     });
+  });
+
+  it("with a lease, refuses a second start while the first is fresh, and lets a stale one go", async () => {
+    const { db, id } = await queued();
+    const leaseMs = 30 * 60_000;
+    const first = await markReviewerJobRunning(db, logger, { id, now: EARLY, leaseMs });
+    const fresh = await markReviewerJobRunning(db, logger, {
+      id,
+      now: "2026-12-11T10:10:00.000Z",
+      leaseMs,
+    });
+    expect(first.success && first.data.applied).toBe(true);
+    expect(fresh.success && fresh.data.applied).toBe(false);
+
+    const stale = await markReviewerJobRunning(db, logger, { id, now: LATER, leaseMs });
+    expect(stale.success && stale.data.applied).toBe(true);
+    const read = await getReviewerJob(db, logger, id);
+    expect(read.success && read.data).toMatchObject({ attempts: 2, startedAt: LATER });
+  });
+
+  it("releases only the start it was given, back to queued", async () => {
+    const { db, id } = await queued();
+    await markReviewerJobRunning(db, logger, { id, now: EARLY, leaseMs: 60_000 });
+    await releaseReviewerJob(db, logger, { id, startedAt: LATER });
+    let read = await getReviewerJob(db, logger, id);
+    expect(read.success && read.data?.status).toBe("running");
+
+    await releaseReviewerJob(db, logger, { id, startedAt: EARLY });
+    read = await getReviewerJob(db, logger, id);
+    expect(read.success && read.data?.status).toBe("queued");
+  });
+
+  it("with a claim's start, finishes the job only under that claim", async () => {
+    const { db, id } = await queued();
+    const leaseMs = 60_000;
+    await markReviewerJobRunning(db, logger, { id, now: EARLY, leaseMs });
+    // The first claim overran its lease and another delivery took the job.
+    await markReviewerJobRunning(db, logger, { id, now: LATER, leaseMs });
+
+    const late = await finishReviewerJobStatement(db, {
+      id,
+      status: "done",
+      now: LATER,
+      startedAt: EARLY,
+    }).run();
+    expect(late.meta?.changes ?? 0).toBe(0);
+    let read = await getReviewerJob(db, logger, id);
+    expect(read.success && read.data?.status).toBe("running");
+
+    const current = await finishReviewerJobStatement(db, {
+      id,
+      status: "done",
+      now: LATER,
+      startedAt: LATER,
+    }).run();
+    expect(current.meta?.changes ?? 0).toBe(1);
+    read = await getReviewerJob(db, logger, id);
+    expect(read.success && read.data?.status).toBe("done");
   });
 
   it("finishes an open job once, and refuses to move it again", async () => {

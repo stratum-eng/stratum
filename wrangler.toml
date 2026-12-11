@@ -519,6 +519,18 @@ ENTITLEMENTS_ENFORCE = "0"
 # token with Account Analytics Read, set as a secret:
 # CLOUDFLARE_ACCOUNT_ID = "<account id>"
 #   wrangler secret put REVIEW_RECONCILE_API_TOKEN
+#
+# Run an advisory AI review after the fast gates instead of inside them (SI-33).
+# "advisory": when a queued evaluation's policy has an `llm` entry with
+# `advisory: true`, the change gets its verdict from the other evaluators
+# straight away, its review row shows the review as in progress, and the
+# review runs as its own message on the evaluation queue, filling in the row,
+# the change's score and the pull request comment when it lands. A blocking
+# review, and an evaluation run inside a request (a gated git push, or when the
+# queue is unbound), still review inline. "all" means "advisory" for now.
+# Unset or "off", the default, every review runs inline. Per-env, like every
+# var here.
+# ASYNC_REVIEW = "advisory"
 
 # Secrets — set via: wrangler secret put <NAME>
 # POSTHOG_API_KEY =  # telemetry sends route patterns only, never concrete paths

@@ -331,6 +331,26 @@ The whole change is reviewed again instead:
   questions about the whole change;
 - when the new commits net to no change, or are no smaller than the change.
 
+## When the AI review finishes after the other gates
+
+On an instance whose operator turns on background reviews (the `ASYNC_REVIEW`
+setting in [deployment guide](https://github.com/stratum-eng/stratum/blob/main/docs/developer/deployment.md), off by default), an
+advisory AI review no longer holds up the evaluation. The other gates run and
+decide the change as usual, and the review runs on its own afterwards:
+
+- While it runs, the change page and the pull request's evaluation comment show
+  the review as "In progress" with no score. It counts as passing, as an
+  advisory review always does, so the change is accepted or not on the other
+  gates alone.
+- When it finishes, its findings, the change's score and its reason are filled
+  in and the pull request's comment, status and inline comments are updated.
+  Whether the change passed never changes.
+- A review that can't finish (the change is evaluated again, the workspace
+  moves, or it runs out of time) is shown as "didn't finish", never left in
+  progress.
+
+A blocking review still runs inside the evaluation and decides the change.
+
 ## Teaching the AI review your project's rules
 
 The `llm` evaluator, Stratum's AI review, reads two optional pieces of guidance

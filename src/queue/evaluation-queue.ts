@@ -12,31 +12,86 @@
  *   {@link MAX_EVALUATION_DELIVERIES} names as the last, which fails the run
  *   closed instead of leaving the change in `evaluating` for the sweep.
  *
+ * A `review.run` message (SI-33) is one reviewer job, retried the same way;
+ * its last delivery, or a permanent error, completes the job as incomplete so
+ * the pending review row it fills never stays pending.
+ *
  * A malformed body is acked with a logged error: nothing about redelivering it
  * changes its shape.
  */
+import { REVIEWER_KINDS } from "../evaluation/reviewer";
 import {
   MAX_EVALUATION_DELIVERIES,
   evaluationFailureReason,
   failEvaluationJob,
   runEvaluationJob,
 } from "../services/evaluation-run";
-import type { Env, EvaluationQueueMessage, Message, MessageBatch } from "../types";
+import { completeReviewerJob, runReviewJob } from "../services/review-job";
+import type { Env, EvaluateChangeMessage, Message, MessageBatch, RunReviewMessage } from "../types";
 import { type Logger, createLogger } from "../utils/logger";
 
 /** Seconds before a transient failure is redelivered. */
 const RETRY_DELAY_SECONDS = 30;
 
-function isEvaluationMessage(body: unknown): body is EvaluationQueueMessage {
+const nonEmpty = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+
+function isEvaluationMessage(body: unknown): body is EvaluateChangeMessage {
   if (typeof body !== "object" || body === null) return false;
   const candidate = body as Record<string, unknown>;
   return (
     candidate.type === "change.evaluate" &&
-    typeof candidate.changeId === "string" &&
-    candidate.changeId.length > 0 &&
-    typeof candidate.runId === "string" &&
-    candidate.runId.length > 0
+    nonEmpty(candidate.changeId) &&
+    nonEmpty(candidate.runId)
   );
+}
+
+function isReviewMessage(body: unknown): body is RunReviewMessage {
+  if (typeof body !== "object" || body === null) return false;
+  const candidate = body as Record<string, unknown>;
+  return (
+    candidate.type === "review.run" &&
+    nonEmpty(candidate.jobId) &&
+    nonEmpty(candidate.changeId) &&
+    nonEmpty(candidate.runId) &&
+    REVIEWER_KINDS.includes(candidate.reviewer as RunReviewMessage["reviewer"])
+  );
+}
+
+async function consumeReview(
+  env: Env,
+  msg: Message<unknown>,
+  body: RunReviewMessage,
+  logger: Logger,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<void> {
+  const { jobId } = body;
+  const attempt = msg.attempts ?? 1;
+  let failure: { message: string; permanent: boolean };
+  try {
+    const result = await runReviewJob(env, logger, { jobId }, waitUntil ? { waitUntil } : {});
+    if (result.success) {
+      msg.ack();
+      return;
+    }
+    failure = { message: result.error.message, permanent: result.error.permanent };
+  } catch (error) {
+    failure = { message: error instanceof Error ? error.message : String(error), permanent: false };
+  }
+
+  if (!failure.permanent && attempt < MAX_EVALUATION_DELIVERIES) {
+    logger.warn("Review job failed; retrying", { jobId, attempt, error: failure.message });
+    msg.retry({ delaySeconds: RETRY_DELAY_SECONDS });
+    return;
+  }
+  const completed = await completeReviewerJob(env, logger, {
+    jobId,
+    failure: `the AI review job failed: ${failure.message}`,
+  });
+  if (!completed.success) {
+    // Left open: the sweep completes it once it is overdue.
+    logger.error("Failed to complete a failed review job", completed.error, { jobId });
+  }
+  msg.ack();
 }
 
 async function consumeOne(
@@ -45,6 +100,10 @@ async function consumeOne(
   logger: Logger,
   waitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<void> {
+  if (isReviewMessage(msg.body)) {
+    await consumeReview(env, msg, msg.body, logger, waitUntil);
+    return;
+  }
   if (!isEvaluationMessage(msg.body)) {
     logger.error("Malformed evaluation queue message; acking", undefined, { messageId: msg.id });
     msg.ack();
@@ -55,7 +114,13 @@ async function consumeOne(
 
   let failure: { message: string; permanent: boolean };
   try {
-    const result = await runEvaluationJob(env, logger, { changeId, runId }, { waitUntil });
+    // Only here may an advisory review be left to a reviewer job (SI-33).
+    const result = await runEvaluationJob(
+      env,
+      logger,
+      { changeId, runId },
+      { ...(waitUntil ? { waitUntil } : {}), allowAsyncReview: true },
+    );
     if (result.success) {
       msg.ack();
       return;

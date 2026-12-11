@@ -558,7 +558,11 @@ export function combineVerdict(
   const llmEntry = policy.evaluators.find((entry) => entry.type === "llm");
   if (llmEntry?.type === "llm" && llmEntry.advisory === true) {
     for (const run of evalRuns) {
-      if (run.evaluatorType === "llm") run.result = advisoryResult(run.result);
+      // Once only: a verdict recombined from stored runs (SI-33) carries runs
+      // that are already advisory.
+      if (run.evaluatorType === "llm" && run.result.advisory === undefined) {
+        run.result = advisoryResult(run.result);
+      }
     }
   }
 
@@ -627,6 +631,104 @@ export interface WorkspaceEvaluation {
    * than a second read that could see a different file — or the change's own.
    */
   policy: EvalPolicy;
+  /**
+   * True when the advisory AI review was left out of this pass to run as a
+   * reviewer job (SI-33): `evalRuns` then carries a pending `llm` placeholder
+   * in its place.
+   */
+  reviewDeferred: boolean;
+}
+
+/**
+ * The `llm` run that stands in for an AI review still to run as a reviewer job
+ * (SI-33). It passes, as an advisory review always does, so the verdict it is
+ * combined into already says what the final one will; its 0 is left out of the
+ * composite score (`CompositeEvaluator.aggregate`).
+ */
+export function pendingReviewPlaceholder(): EvalResult {
+  return { score: 0, passed: true, reason: "AI review in progress.", pending: true };
+}
+
+/** The policy's `llm` entry when it is advisory, the only kind that can be deferred for now. */
+export function advisoryLlmEntry(
+  policy: EvalPolicy,
+): Extract<EvaluatorConfig, { type: "llm" }> | undefined {
+  const entry = policy.evaluators.find((cfg) => cfg.type === "llm");
+  return entry?.type === "llm" && entry.advisory === true ? entry : undefined;
+}
+
+/**
+ * Diff codes that no retry can change. Everything else a diff can fail with is
+ * a clone or network failure, which redelivery can fix.
+ */
+export const PERMANENT_DIFF_CODES: ReadonlySet<string> = new Set([
+  "SUBMODULES_UNSUPPORTED",
+  "FORK_POINT_NOT_FOUND",
+]);
+
+/** Read tokens for a project and one of its workspaces. */
+async function readTokens(
+  env: Env,
+  project: ProjectEntry,
+  workspaceRemote: string,
+  logger: Logger,
+): Promise<Result<{ project: string; workspace: string }, AppError>> {
+  const [projectReadToken, workspaceReadToken] = await Promise.all([
+    freshRepoToken(env.ARTIFACTS, project.remote, "read", logger),
+    freshRepoToken(env.ARTIFACTS, workspaceRemote, "read", logger),
+  ]);
+  if (!projectReadToken.success) {
+    return err(new AppError(projectReadToken.error.message, projectReadToken.error.code, 500));
+  }
+  if (!workspaceReadToken.success) {
+    return err(new AppError(workspaceReadToken.error.message, workspaceReadToken.error.code, 500));
+  }
+  return ok({ project: projectReadToken.data, workspace: workspaceReadToken.data });
+}
+
+/** The workspace's diff against its project, from the current tips, with the commits it is between. */
+async function readWorkspaceDiff(
+  env: Env,
+  project: ProjectEntry,
+  workspaceRemote: string,
+  tokens: { project: string; workspace: string },
+  logger: Logger,
+) {
+  const diffResult = await getDiffBetweenReposPreferNative(
+    env.ARTIFACTS,
+    project.remote,
+    tokens.project,
+    workspaceRemote,
+    tokens.workspace,
+    logger,
+    projectDefaultBranch(project),
+  );
+  if (!diffResult.success) {
+    logger.error("Failed to get diff between repos", diffResult.error);
+    return err(
+      new AppError(
+        diffResult.error.message,
+        diffResult.error.code,
+        diffFailureStatus(diffResult.error),
+      ),
+    );
+  }
+  return ok(diffResult.data);
+}
+
+/**
+ * The diff a reviewer job reviews (SI-33): the same read `evaluateWorkspace`
+ * makes, from the current tips. The job compares the commits it names with the
+ * ones its run evaluated.
+ */
+export async function workspaceDiff(
+  env: Env,
+  logger: Logger,
+  args: { project: ProjectEntry; workspaceRemote: string },
+) {
+  const tokens = await readTokens(env, args.project, args.workspaceRemote, logger);
+  if (!tokens.success) return tokens;
+  return readWorkspaceDiff(env, args.project, args.workspaceRemote, tokens.data, logger);
 }
 
 /**
@@ -634,7 +736,7 @@ export interface WorkspaceEvaluation {
  * undefined when it has neither. Empty strings count as absent, so a change
  * with no description adds no empty fence to the prompt.
  */
-function changeIntent(change: ChangeIntent | undefined): ChangeIntent | undefined {
+export function changeIntent(change: ChangeIntent | undefined): ChangeIntent | undefined {
   const title = change?.title?.trim() ? change.title : undefined;
   const description = change?.description?.trim() ? change.description : undefined;
   if (title === undefined && description === undefined) return undefined;
@@ -680,50 +782,30 @@ export async function evaluateWorkspace(
      * would be discarded. Absent for inline runs, which nothing can replace.
      */
     stillCurrent?: () => Promise<boolean>;
+    /**
+     * Leave an advisory AI review out of this pass, to run as a reviewer job
+     * (SI-33), when its provider resolves. A blocking review, or one whose
+     * provider is unavailable, still runs here.
+     */
+    deferAdvisoryReview?: boolean;
   },
 ): Promise<Result<WorkspaceEvaluation, AppError>> {
-  const { project, workspaceRemote, actorUserId, waitUntil, priorReview, stillCurrent } = args;
+  const { project, workspaceRemote, actorUserId, waitUntil, stillCurrent } = args;
   const intent = changeIntent(args.change);
-  const [projectReadToken, workspaceReadToken] = await Promise.all([
-    freshRepoToken(env.ARTIFACTS, project.remote, "read", logger),
-    freshRepoToken(env.ARTIFACTS, workspaceRemote, "read", logger),
-  ]);
-  if (!projectReadToken.success) {
-    return err(new AppError(projectReadToken.error.message, projectReadToken.error.code, 500));
-  }
-  if (!workspaceReadToken.success) {
-    return err(new AppError(workspaceReadToken.error.message, workspaceReadToken.error.code, 500));
-  }
+  const tokens = await readTokens(env, project, workspaceRemote, logger);
+  if (!tokens.success) return tokens;
 
-  const branch = projectDefaultBranch(project);
   const policy = await loadPolicy(
     project.remote,
-    projectReadToken.data,
+    tokens.data.project,
     logger,
-    branch,
+    projectDefaultBranch(project),
     llmProviderCatalog(env, logger),
     { artifacts: env.ARTIFACTS },
   );
 
-  const diffResult = await getDiffBetweenReposPreferNative(
-    env.ARTIFACTS,
-    project.remote,
-    projectReadToken.data,
-    workspaceRemote,
-    workspaceReadToken.data,
-    logger,
-    branch,
-  );
-  if (!diffResult.success) {
-    logger.error("Failed to get diff between repos", diffResult.error);
-    return err(
-      new AppError(
-        diffResult.error.message,
-        diffResult.error.code,
-        diffFailureStatus(diffResult.error),
-      ),
-    );
-  }
+  const diffResult = await readWorkspaceDiff(env, project, workspaceRemote, tokens.data, logger);
+  if (!diffResult.success) return diffResult;
   // The change page shows this same diff: storing it here makes the first view
   // of this revision a cache hit instead of two clones (Stratum issue #19).
   // Awaited, not deferred: one KV put is small beside an evaluation, and the
@@ -751,18 +833,29 @@ export async function evaluateWorkspace(
     );
   }
 
-  const evaluators = await buildEvaluators(
+  const built = await buildEvaluators(
     env,
     policy,
     project,
     logger,
     {
       remote: workspaceRemote,
-      token: workspaceReadToken.data,
+      token: tokens.data.workspace,
       ref: evaluatedSha,
     },
     waitUntil,
   );
+  // Deferred only when it would really run: a review that cannot run fails
+  // here, inline, as it always has.
+  const reviewDeferred =
+    args.deferAdvisoryReview === true &&
+    advisoryLlmEntry(policy) !== undefined &&
+    built.some(
+      ({ type, evaluator }) => type === "llm" && !(evaluator instanceof UnavailableEvaluator),
+    );
+  const evaluators = reviewDeferred ? built.filter(({ type }) => type !== "llm") : built;
+  // A deferred review is read in full by its job, so no prior review is planned.
+  const priorReview = reviewDeferred ? undefined : args.priorReview;
   // Once per pass, and before the evaluation rather than after it: the same
   // subject gates the meters and is recorded in the ledger, so resolving it
   // twice would pay for two agent walks and could name two different payers.
@@ -788,7 +881,7 @@ export async function evaluateWorkspace(
       : null;
   // The commit the diff was built against, from the diff's own clones: a base
   // resolved separately could name a tree these hunks do not apply to (#274).
-  const evaluated = await runEvaluation(evaluators, diff, policy, logger, {
+  const ran = await runEvaluators(evaluators, diff, policy, logger, {
     baseSha: mergeBaseOid,
     billing: billingContextFor(billingSubject, project.id, actorUserId),
     ...(intent ? { change: intent } : {}),
@@ -799,6 +892,8 @@ export async function evaluateWorkspace(
       ? { files: nativeReviewFiles(env.ARTIFACTS, workspaceRemote, evaluatedSha, logger) }
       : {}),
   });
+  if (reviewDeferred) ran.push({ evaluatorType: "llm", result: pendingReviewPlaceholder() });
+  const evaluated = combineVerdict(ran, policy, logger);
   const stamped = stampReviews(evaluated.evalRuns, {
     tipSha: evaluatedSha,
     prior: priorReview,
@@ -824,6 +919,7 @@ export async function evaluateWorkspace(
     evalResult,
     billingSubject,
     policy,
+    reviewDeferred,
   });
 }
 
