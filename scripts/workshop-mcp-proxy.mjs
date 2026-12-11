@@ -31,9 +31,18 @@ import { Readable } from "node:stream";
 export const RELAY_CREDENTIAL_PATTERN =
   /(sk-ant-[A-Za-z0-9_-]{8,}|stratum_(?:user|agent|scim)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{20,})/;
 
-/** Does this request body carry something shaped like a credential? */
+/**
+ * Does this request body carry something shaped like a credential? Checked as
+ * sent and, when it is JSON, as decoded, since `sk-ant-...` reaches Stratum
+ * as the token itself.
+ */
 export function carriesCredential(text) {
-  return RELAY_CREDENTIAL_PATTERN.test(text);
+  if (RELAY_CREDENTIAL_PATTERN.test(text)) return true;
+  try {
+    return RELAY_CREDENTIAL_PATTERN.test(JSON.stringify(JSON.parse(text)));
+  } catch {
+    return false;
+  }
 }
 
 export const UPSTREAM_DEFAULT = "https://app.usestratum.dev/mcp";

@@ -1117,6 +1117,10 @@ describe("the Stratum relay", () => {
     const key = ["sk", "ant", "oat01", "AbCdEfGhIjKlMnOp"].join("-");
     expect(carriesCredential(`{"body":"see ${key}"}`)).toBe(true);
     expect(carriesCredential('{"body":"Use a Bearer token here."}')).toBe(false);
+    // JSON escapes reach Stratum decoded, so they're checked decoded.
+    const escaped = `{"body":"see \\u0073${key.slice(1)}"}`;
+    expect(escaped).not.toContain(key);
+    expect(carriesCredential(escaped)).toBe(true);
     const seen: string[] = [];
     const server = await startRelay({
       token: "t0k",
