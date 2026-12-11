@@ -19,10 +19,10 @@
  *   names no file.
  * - A file written where another written file needs a directory (`d` and
  *   `d/x` in one commit).
- * - A path named twice: written and deleted, deleted twice, renamed from or to
- *   a path that is also written or deleted, two renames to one target, or a
- *   rename whose target is another rename's source. Each of these has an
- *   order-dependent meaning, and a commit API that picks one silently is the
+ * - A path named twice: written and deleted, deleted twice, patched and
+ *   written, deleted or renamed, renamed from or to a path that is also
+ *   written or deleted, two renames to one target, or a rename whose target
+ *   is another rename's source. Each of these has an order-dependent meaning, and a commit API that picks one silently is the
  *   drift SI-57 was about. Refusing costs the caller one retry with a clear
  *   message; guessing costs a wrong tree.
  *
@@ -36,6 +36,8 @@ export interface CommitPathInput {
   delete: readonly string[];
   /** Old path → new path. */
   rename: Record<string, string>;
+  /** Path → unified diff to apply to that tracked file. */
+  patch?: Record<string, string>;
 }
 
 /** Whether a value is an array whose every entry is a string. */
@@ -105,6 +107,20 @@ export function commitPathProblem(input: CommitPathInput): string | null {
       return `rename target ${JSON.stringify(to)} is also renamed away in the same commit; chained and swapped renames are not supported, split them across commits`;
     }
     targets.add(to);
+  }
+
+  for (const path of Object.keys(input.patch ?? {})) {
+    const problem = pathProblem(path, "patch");
+    if (problem) return problem;
+    if (written.has(path)) {
+      return `${JSON.stringify(path)} is both written in files and patched; send one`;
+    }
+    if (deleted.has(path)) {
+      return `${JSON.stringify(path)} is both patched and listed in delete; send one`;
+    }
+    if (sources.has(path) || targets.has(path)) {
+      return `${JSON.stringify(path)} is both patched and renamed; rename it, then patch the new path in a second commit`;
+    }
   }
 
   // A path the commit creates cannot also be a directory of another path it
