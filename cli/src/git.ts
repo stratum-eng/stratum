@@ -15,6 +15,8 @@ export interface StagedChanges {
   rename: Record<string, string>;
   /** Path → "100644" or "100755", for a file whose staged mode the commit must set. */
   mode: Record<string, string>;
+  /** Path → staged blob id, for every path the commit should leave holding a file. */
+  oid: Record<string, string>;
 }
 
 const REGULAR_MODES = new Set(["100644", "100755"]);
@@ -32,7 +34,7 @@ function modeToSet(src: string, dst: string): string | null {
 }
 
 /**
- * Read `git diff --cached --raw -z -M` output into the kinds of change the
+ * Read `git diff --cached --raw --no-abbrev -z -M` output into the kinds of change the
  * commit API takes (SI-110).
  *
  * Each entry is `:<src mode> <dst mode> <src oid> <dst oid> <status>`, then
@@ -42,19 +44,21 @@ function modeToSet(src: string, dst: string): string | null {
  * of the new one: the commit API refuses a path that is both renamed and
  * written, and a write already carries the new bytes. A copy writes the new
  * path. A mode change, on its own or with a rename or an edit, is sent as
- * `mode` so the executable bit lands too. An unmerged path is an error, since
- * there is no single staged version to send.
+ * `mode` so the executable bit lands too. Each path that should hold a file
+ * afterwards keeps its staged blob id in `oid`, to check against what landed.
+ * An unmerged path is an error, since there is no single staged version to
+ * send.
  */
 export function parseStagedRaw(output: string): StagedChanges {
   const fields = output.split("\0");
-  const changes: StagedChanges = { write: [], delete: [], rename: {}, mode: {} };
+  const changes: StagedChanges = { write: [], delete: [], rename: {}, mode: {}, oid: {} };
   let i = 0;
   while (i < fields.length) {
     const header = fields[i++];
     if (!header) continue;
     const parts = header.replace(/^:/, "").split(" ");
-    const [src, dst, , , status] = parts;
-    if (parts.length !== 5 || !src || !dst || !status) {
+    const [src, dst, , dstOid, status] = parts;
+    if (parts.length !== 5 || !src || !dst || !dstOid || !status) {
       throw new Error(`unexpected git diff output '${header}'`);
     }
     const kind = status[0];
@@ -64,6 +68,7 @@ export function parseStagedRaw(output: string): StagedChanges {
       if (from === undefined || to === undefined) {
         throw new Error(`unexpected git diff output after '${status}'`);
       }
+      changes.oid[to] = dstOid;
       if (kind === "C") {
         changes.write.push(to);
         const mode = modeToSet("000000", dst);
@@ -86,6 +91,7 @@ export function parseStagedRaw(output: string): StagedChanges {
       changes.delete.push(path);
     } else if (kind === "A" || kind === "M" || kind === "T") {
       changes.write.push(path);
+      changes.oid[path] = dstOid;
       const mode = modeToSet(src, dst);
       if (mode) changes.mode[path] = mode;
     } else if (kind === "U") {
@@ -99,8 +105,37 @@ export function parseStagedRaw(output: string): StagedChanges {
 
 /** The staged changes in the local git repository, by kind. */
 export function getStagedChanges(): StagedChanges {
-  const output = execFileSync("git", ["diff", "--cached", "--raw", "-z", "-M"], {
+  const output = execFileSync("git", ["diff", "--cached", "--raw", "--no-abbrev", "-z", "-M"], {
     encoding: "utf-8",
   });
   return parseStagedRaw(output);
+}
+
+/** What a commit reported back as landed (SI-110). */
+export interface LandedPath {
+  path: string;
+  change: "added" | "modified" | "deleted" | "unchanged";
+  oid?: string;
+}
+
+/**
+ * The paths where what landed differs from what was staged: a file whose blob
+ * id is not the staged one, or that did not land at all, and a deletion or
+ * rename source that is still there. An empty list means the commit holds
+ * exactly the staged contents.
+ */
+export function landedMismatches(staged: StagedChanges, landed: LandedPath[]): string[] {
+  const byPath = new Map(landed.map((entry) => [entry.path, entry]));
+  const problems: string[] = [];
+  for (const [path, oid] of Object.entries(staged.oid)) {
+    const entry = byPath.get(path);
+    // The server lists every path it was asked to write, as "unchanged" when
+    // the workspace already held those bytes, so a missing one went missing.
+    if (!entry || entry.change === "deleted") problems.push(`${path} did not land`);
+    else if (entry.oid !== oid) problems.push(`${path} landed with different contents`);
+  }
+  for (const path of [...staged.delete, ...Object.keys(staged.rename)]) {
+    if (byPath.get(path)?.change !== "deleted") problems.push(`${path} was not removed`);
+  }
+  return problems;
 }

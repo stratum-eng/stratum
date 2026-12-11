@@ -295,6 +295,14 @@ export class StratumClient {
       deleted?: string[];
       renamed?: Record<string, string>;
       modes?: Record<string, string>;
+      landed?: {
+        tree: string;
+        paths: Array<{
+          path: string;
+          change: "added" | "modified" | "deleted" | "unchanged";
+          oid?: string;
+        }>;
+      };
     }>("POST", `/api/workspaces/${encodeURIComponent(workspace)}/commit`, {
       files,
       ...edits,
