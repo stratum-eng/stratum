@@ -376,16 +376,17 @@ export function sectionPieces(section: DiffFileSection, window: number): string[
     hunk.forEach((line, index) => {
       if (line.length > groupRoom) {
         flush();
-        if (start && index > 0) {
-          // One line too long for a part (minified or generated code): every
-          // slice opens with a continuation header naming that line, and each
-          // slice after the first repeats its +/-/space marker, so a slice
-          // read on its own still carries the line's coordinates (SI-85).
-          const header = `@@ -${oldLine} +${newLine} @@ (continued)`;
-          const marker = line[0] ?? "";
-          const first = room - header.length - 1;
+        // One line too long for a part (minified or generated code): every
+        // slice opens with a continuation header naming that line, and each
+        // slice after the first repeats its +/-/space marker, so a slice read
+        // on its own still carries the line's coordinates (SI-85). `room` is at
+        // least 200 here, but the loop only runs with a positive slice size.
+        const header = `@@ -${oldLine} +${newLine} @@ (continued)`;
+        const marker = line[0] ?? "";
+        const first = room - header.length - 1;
+        const size = first - marker.length;
+        if (start && index > 0 && size > 0) {
           units.push(`${header}\n${line.slice(0, first)}`);
-          const size = first - marker.length;
           for (let at = first; at < line.length; at += size) {
             units.push(`${header}\n${marker}${line.slice(at, at + size)}`);
           }
