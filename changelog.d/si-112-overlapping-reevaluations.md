@@ -1,0 +1,2 @@
+### Fixed
+- **A GitHub changes-requested review is kept even when two re-evaluations of a change overlap.** On instances without an evaluation queue, a review that arrived between the starts of two overlapping inline re-evaluations could be cleared by the second run's start, so the first run's pass could still land `accepted`. Each request for changes now records when it was made (a new nullable `changes_requested_at` column on changes), and each run compares that time with its own start. (SI-112)

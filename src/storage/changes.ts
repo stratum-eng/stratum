@@ -627,54 +627,27 @@ function recordableUnder(
  * does not hold the change in `evaluating`, so the request moved it to
  * `needs_changes` and the verdict would otherwise write `accepted` over it.
  *
- * Two signals, read inside the verdict's write. `changes_requested_during_eval`
- * is set by every request for changes, a GitHub "changes requested" review
- * included, and cleared when the run starts (`startInlineReevaluation`). And a
- * Stratum reviewer's `request_changes` verdict recorded at or after the run's
- * start counts on its own, so an overlapping run that started later and
- * cleared the flag does not hide it. A request made before the run started
- * meets neither, so a re-evaluation after fixes still clears it.
+ * Read inside the verdict's write, from `changes_requested_at`, which every
+ * request for changes sets, a GitHub "changes requested" review included
+ * (SI-112). A request at or after this run's start holds it back; one made
+ * before it started is what the run was asked to settle. Each run compares
+ * against its own start, so overlapping runs cannot hide a request from each
+ * other. A tie counts as during the run: holding a pass back is the safe way
+ * to be wrong.
  */
 function requestedDuringRun(run: InlineRun | undefined): Guard {
+  // No caller records a verdict without its run; without one, only the queued
+  // path's flag can say anything.
   if (run === undefined) return { sql: "changes_requested_during_eval = 1", bindings: [] };
   return {
-    sql: "(changes_requested_during_eval = 1 OR EXISTS (SELECT 1 FROM change_reviews WHERE change_reviews.change_id = changes.id AND change_reviews.verdict = 'request_changes' AND change_reviews.created_at >= ?))",
+    // A flagged change with no time got its request from code older than the
+    // column (an isolate still serving during an upgrade). Its time is unknown,
+    // so it holds this run back, and the verdict records its own time as the
+    // request's (`stampUnstampedAt`): every run already in progress started
+    // before that, so it holds them back too, and no run started later.
+    sql: "((changes_requested_at IS NOT NULL AND changes_requested_at >= ?) OR (changes_requested_at IS NULL AND changes_requested_during_eval = 1))",
     bindings: [run.startedAt],
   };
-}
-
-/**
- * Mark the start of an inline re-evaluation (SI-6): forget any request for
- * changes made before it, so only one made while it runs holds back its
- * passing verdict (`requestedDuringRun`). A change still `evaluating` keeps
- * the flag, which belongs to its queued run.
- */
-export async function startInlineReevaluation(
-  db: D1Database,
-  logger: Logger,
-  changeId: string,
-): Promise<Result<void, AppError>> {
-  try {
-    await db
-      .prepare(
-        "UPDATE changes SET changes_requested_during_eval = 0 WHERE id = ? AND status != 'evaluating'",
-      )
-      .bind(changeId)
-      .run();
-    return ok(undefined);
-  } catch (error) {
-    const appError =
-      error instanceof AppError
-        ? error
-        : new AppError(
-            error instanceof Error ? error.message : "Failed to start the re-evaluation",
-            "DATABASE_ERROR",
-            500,
-            { operation: "startInlineReevaluation", changeId },
-          );
-    logger.error("Failed to start an inline re-evaluation", appError, { changeId });
-    return err(appError);
-  }
 }
 
 /** An inline evaluation's identity: recorded with its verdict. */
@@ -716,6 +689,13 @@ function buildUpdateChangeStatusStatement(
    * while its run was in progress (SI-6); see `requestedDuringRun`.
    */
   heldBackBy?: Guard,
+  /**
+   * With `heldBackBy`: the verdict's own time, recorded as the request's time
+   * on a change flagged with none (SI-112). The request may have come in during
+   * any run in progress, and all of them started before now, so it holds them
+   * back too; a run started afterwards is not held.
+   */
+  stampUnstampedAt?: string,
 ): D1PreparedStatement {
   const holdBack = heldBackBy !== undefined && status === "accepted";
   const assignments = [
@@ -723,10 +703,13 @@ function buildUpdateChangeStatusStatement(
       ? `status = CASE WHEN ${heldBackBy.sql} THEN 'needs_changes' ELSE ? END`
       : "status = ?",
   ];
-  // The flag is left set: a later run still in progress may have seen the
-  // same request land after it started, and it is reset when the next run
-  // starts.
   const bindings: unknown[] = holdBack ? [...heldBackBy.bindings, status] : [status];
+  if (stampUnstampedAt !== undefined) {
+    assignments.push(
+      "changes_requested_at = CASE WHEN changes_requested_at IS NULL AND changes_requested_during_eval = 1 THEN ? ELSE changes_requested_at END",
+    );
+    bindings.push(stampUnstampedAt);
+  }
 
   const addOptional = (column: string, value: unknown) => {
     if (value === undefined) return;
@@ -1082,6 +1065,7 @@ export async function recordReevaluation(
         },
         recordable,
         requestedDuringRun(args.run),
+        args.run ? new Date().toISOString() : undefined,
       ),
     );
 

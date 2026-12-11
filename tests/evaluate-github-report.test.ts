@@ -34,7 +34,6 @@ vi.mock("../src/storage/changes", () => ({
     success: true,
     data: { applied: true, runs: [], dismissedReviewerIds: [] },
   })),
-  startInlineReevaluation: vi.fn(async () => ({ success: true, data: undefined })),
   markChangeMerged: vi.fn(async () => ({ success: true, data: { transitioned: true } })),
   mergeTransitionOpts: vi.fn(() => ({})),
 }));

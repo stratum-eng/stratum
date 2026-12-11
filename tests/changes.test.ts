@@ -33,7 +33,6 @@ vi.mock("../src/storage/changes", () => ({
     success: true,
     data: { applied: true, runs: [], dismissedReviewerIds: [] },
   })),
-  startInlineReevaluation: vi.fn(async () => ({ success: true, data: undefined })),
   // Default: this request won the transition, so the merge path emits + records.
   markChangeMerged: vi.fn(async () => ({ success: true, data: { transitioned: true } })),
   mergeTransitionOpts: (
@@ -268,7 +267,6 @@ import {
   markChangeMerged,
   recordGithubPrLink,
   recordReevaluation,
-  startInlineReevaluation,
   updateChangeStatus,
   updateChangeText,
 } from "../src/storage/changes";
@@ -6019,7 +6017,6 @@ describe("POST /api/changes/:id/evaluate — a request for changes during the ru
     });
     vi.mocked(getChange).mockImplementation(actual.getChange);
     vi.mocked(recordReevaluation).mockImplementation(actual.recordReevaluation);
-    vi.mocked(startInlineReevaluation).mockImplementation(actual.startInlineReevaluation);
     vi.mocked(updateChangeStatus).mockImplementation(actual.updateChangeStatus);
     vi.mocked(getProject).mockResolvedValue({ success: true, data: mockProject });
     vi.mocked(getWorkspace).mockResolvedValue({ success: true, data: mockWorkspace });

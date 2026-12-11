@@ -99,6 +99,29 @@ describe("migrations", () => {
     }).not.toThrow();
   });
 
+  it("stamps a change already flagged for a request when it adds changes_requested_at (SI-112)", () => {
+    const db = new DatabaseSync(":memory:");
+    const target = "096_changes_requested_at.sql";
+    for (const [name, sql] of migrations) if (name < target) db.exec(sql);
+    const insert = db.prepare(
+      "INSERT INTO changes (id, project, workspace, status, created_at, changes_requested_during_eval) VALUES (?, 'p', 'ws', 'needs_changes', '2026-01-01T00:00:00.000Z', ?)",
+    );
+    insert.run("chg_flagged", 1);
+    insert.run("chg_clear", 0);
+
+    db.exec(migrations.find(([name]) => name === target)?.[1] ?? "");
+
+    const stamp = (id: string) =>
+      (
+        db.prepare("SELECT changes_requested_at AS at FROM changes WHERE id = ?").get(id) as {
+          at: string | null;
+        }
+      ).at;
+    expect(stamp("chg_flagged")).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(stamp("chg_clear")).toBeNull();
+    db.close();
+  });
+
   it("produces the load-bearing schema", () => {
     const db = applyAllMigrations();
     const tables = tableNames(db);
