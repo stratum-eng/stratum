@@ -549,7 +549,13 @@ export function buildEvaluationComment(evaluation: EvaluationReport): string {
   for (const result of evaluation.results) {
     const outcome = reviewOutcome(result);
     const evaluatorStatus =
-      outcome !== null ? REVIEW_OUTCOME_STATUS[outcome.kind] : result.passed ? "✅" : "❌";
+      outcome === null
+        ? result.passed
+          ? "✅"
+          : "❌"
+        : outcome.kind === "incomplete" && !outcome.advisory
+          ? "❌ didn't finish"
+          : REVIEW_OUTCOME_STATUS[outcome.kind];
     const score = outcome?.kind === "incomplete" ? "—" : `${(result.score * 100).toFixed(1)}%`;
     lines.push(
       `| ${tableCell(result.evaluatorType)} | ${score} | ${evaluatorStatus} | ${tableCell(outcome?.detail ?? result.reason)} |`,

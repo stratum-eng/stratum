@@ -149,6 +149,24 @@ describe("the GitHub comment and status (SI-103)", () => {
     expect(reviewStatusNote(report(TIMED_OUT, 0).results)).toBe("; AI review didn't finish");
   });
 
+  it("marks a blocking review's missing verdict as a failure in the comment", () => {
+    const body = buildEvaluationComment({
+      score: 0.5,
+      passed: false,
+      results: [
+        {
+          evaluatorType: "llm",
+          score: 0,
+          passed: false,
+          reason: "LLM evaluator failed closed: no verdict within 120000ms",
+        },
+      ],
+    });
+    expect(body).toContain(
+      "| — | ❌ didn't finish | The AI review didn't finish within 2 minutes. |",
+    );
+  });
+
   it("marks an advisory would-block as a warning", () => {
     const body = buildEvaluationComment(report(WOULD_BLOCK, 0.4));
     expect(body).toContain("| 40.0% | ⚠️ advisory · would block |");
