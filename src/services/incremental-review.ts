@@ -43,11 +43,16 @@ export interface PriorReview {
 const SHORT_SHA = 7;
 export const shortSha = (sha: string): string => sha.slice(0, SHORT_SHA);
 
-/** The newest `llm` row that records a finished review, as a {@link PriorReview}. */
+/**
+ * The newest `llm` row that records a finished review, as a {@link PriorReview}.
+ * A row standing in for a review still running (SI-33) is not one, even if it
+ * were to carry coverage: nothing on it has been read yet.
+ */
 export function latestReview(runs: readonly EvalRun[]): PriorReview | null {
   let latest: { key: string; run: EvalRun } | null = null;
   for (const run of runs) {
     if (run.evaluatorType !== "llm" || run.review?.toSha === undefined) continue;
+    if (run.outcome?.kind === "pending") continue;
     const key = run.roundId ?? run.ranAt;
     if (latest === null || key.localeCompare(latest.key) > 0) latest = { key, run };
   }

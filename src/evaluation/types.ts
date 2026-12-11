@@ -31,6 +31,12 @@ export interface EvalResult {
    */
   advisory?: { verdictPassed: boolean };
   /**
+   * Set on the row that stands in for an AI review still running as a reviewer
+   * job (SI-33). It has no verdict yet: its score and pass are placeholders,
+   * and it is shown as in progress until the job fills it in.
+   */
+  pending?: true;
+  /**
    * Resource usage the evaluator incurred, recorded for cost tracking.
    *
    * Structurally a subset of `CostSample` (src/storage/costs.ts) rather than an

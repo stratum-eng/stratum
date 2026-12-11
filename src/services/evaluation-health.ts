@@ -64,6 +64,15 @@ export const LLM_UNAVAILABLE_REASON_PREFIXES = [
 /** Prefix of `changes.eval_reason` for a run that never produced a verdict. */
 export const RUN_INCOMPLETE_REASON_PREFIX = "Evaluation did not complete:";
 
+/**
+ * Matches the `outcome` of a row standing in for an AI review still running
+ * as a reviewer job (SI-33). Such a row has no verdict yet, so it is neither a
+ * failure nor a finished review to count failures against. The stored JSON is
+ * written only by `serializeOutcome`, and a quote inside a file name is
+ * escaped there, so this cannot match a listed file.
+ */
+const PENDING_OUTCOME_PATTERN = '%"kind":"pending"%';
+
 /** How far back the failure counts look. */
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -256,7 +265,10 @@ export interface CountResult {
   unknown?: true;
 }
 
-/** Count real runs in the last day that ended without a verdict. */
+/**
+ * Count real runs in the last day that ended without a verdict. An AI review
+ * still running (SI-33) has not ended, so it is not counted at all.
+ */
 export async function countEvaluationFailures(
   env: Pick<Env, "DB">,
   logger: Logger,
@@ -270,9 +282,13 @@ export async function countEvaluationFailures(
       `SELECT COUNT(*) AS total,
               COALESCE(SUM(CASE WHEN ${unavailable} THEN 1 ELSE 0 END), 0) AS unavailable
          FROM eval_runs
-        WHERE evaluator_type = 'llm' AND ran_at >= ?`,
+        WHERE evaluator_type = 'llm' AND ran_at >= ? AND (outcome IS NULL OR outcome NOT LIKE ?)`,
     )
-      .bind(...LLM_UNAVAILABLE_REASON_PREFIXES.map((prefix) => `${prefix}%`), since)
+      .bind(
+        ...LLM_UNAVAILABLE_REASON_PREFIXES.map((prefix) => `${prefix}%`),
+        since,
+        PENDING_OUTCOME_PATTERN,
+      )
       .first<{ total: number; unavailable: number }>();
     const total = llm?.total ?? 0;
     const failed = llm?.unavailable ?? 0;
@@ -309,7 +325,8 @@ export async function countEvaluationFailures(
 /**
  * Count advisory AI reviews in the last day that didn't finish (SI-104). Reads
  * each run's stored outcome (SI-114) where there is one and its reason where
- * there isn't, the way the change page does.
+ * there isn't, the way the change page does. A review still running (SI-33)
+ * is left out of both the count and the share.
  */
 export async function countUnfinishedAdvisoryReviews(
   env: Pick<Env, "DB">,
@@ -322,10 +339,11 @@ export async function countUnfinishedAdvisoryReviews(
       `SELECT passed, reason, outcome
          FROM eval_runs
         WHERE evaluator_type = 'llm' AND ran_at >= ? AND (reason LIKE ? OR reason LIKE ?)
+          AND (outcome IS NULL OR outcome NOT LIKE ?)
         ORDER BY ran_at DESC
         LIMIT ${ADVISORY_ROWS_READ}`,
     )
-      .bind(since, `${ADVISORY_WOULD_FAIL}%`, `${ADVISORY_WOULD_PASS}%`)
+      .bind(since, `${ADVISORY_WOULD_FAIL}%`, `${ADVISORY_WOULD_PASS}%`, PENDING_OUTCOME_PATTERN)
       .all<{ passed: number; reason: string; outcome: string | null }>();
     const runs = rows.results ?? [];
     const causes: Record<UnfinishedReviewCause, number> = {

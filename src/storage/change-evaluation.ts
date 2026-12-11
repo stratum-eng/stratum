@@ -26,6 +26,7 @@ import {
   withEvalRunCost,
   withEvalRunOutcome,
 } from "./eval-runs";
+import { supersedeReviewerJobsStatement } from "./reviewer-jobs";
 
 /**
  * Statuses a change can no longer be (re-)evaluated from.
@@ -68,6 +69,11 @@ const SAME_RUN = "id = ? AND eval_run_id = ? AND status = 'evaluating'";
  * Move an existing change into `evaluating` under a new run, superseding any
  * run it was already waiting on. Refused for a terminal change.
  *
+ * An AI review still open for an earlier run (SI-33) is superseded in the same
+ * batch: its result would describe a revision the change is no longer being
+ * judged on. The supersede runs after the UPDATE and is guarded on the change
+ * now naming the new run, so a refused start leaves the jobs alone.
+ *
  * @returns `started: false` when the change is terminal or gone — nothing was
  *   written, and no message should be sent.
  */
@@ -79,19 +85,25 @@ export async function beginEvaluationRun(
   const requestedAt = args.now ?? new Date().toISOString();
   try {
     const placeholders = TERMINAL_CHANGE_STATUSES.map(() => "?").join(", ");
-    const result = await db
-      .prepare(
-        `UPDATE changes SET status = 'evaluating', eval_run_id = ?, eval_requested_at = ?, eval_requested_by = ?, eval_attempts = 0, changes_requested_during_eval = 0 WHERE id = ? AND status NOT IN (${placeholders})`,
-      )
-      .bind(
-        args.runId,
-        requestedAt,
-        args.requestedBy ?? null,
-        args.changeId,
-        ...TERMINAL_CHANGE_STATUSES,
-      )
-      .run();
-    const started = (result.meta?.changes ?? 0) > 0;
+    const [result] = await db.batch([
+      db
+        .prepare(
+          `UPDATE changes SET status = 'evaluating', eval_run_id = ?, eval_requested_at = ?, eval_requested_by = ?, eval_attempts = 0, changes_requested_during_eval = 0 WHERE id = ? AND status NOT IN (${placeholders})`,
+        )
+        .bind(
+          args.runId,
+          requestedAt,
+          args.requestedBy ?? null,
+          args.changeId,
+          ...TERMINAL_CHANGE_STATUSES,
+        ),
+      supersedeReviewerJobsStatement(db, {
+        changeId: args.changeId,
+        currentRunId: args.runId,
+        now: requestedAt,
+      }),
+    ]);
+    const started = (result?.meta?.changes ?? 0) > 0;
     logger.debug("Evaluation run begun", { changeId: args.changeId, runId: args.runId, started });
     return ok({ started, requestedAt });
   } catch (error) {
@@ -332,7 +344,14 @@ export interface StuckEvaluation {
   attempts: number;
 }
 
-/** Changes still `evaluating` whose run was dispatched before `cutoff`. */
+/**
+ * Changes still `evaluating` whose run was dispatched before `cutoff`.
+ *
+ * A run whose AI review is still open as a reviewer job (SI-33) is not stuck:
+ * its fast gates have finished and it waits on the review, which has its own
+ * deadline and its own sweep. Re-dispatching it would start the whole run, and
+ * pay for the review, again.
+ */
 export async function listStuckEvaluations(
   db: D1Database,
   logger: Logger,
@@ -341,7 +360,9 @@ export async function listStuckEvaluations(
   try {
     const rows = await db
       .prepare(
-        "SELECT id, eval_run_id, eval_attempts FROM changes WHERE status = 'evaluating' AND (eval_requested_at IS NULL OR eval_requested_at < ?) ORDER BY eval_requested_at ASC LIMIT ?",
+        `SELECT id, eval_run_id, eval_attempts FROM changes WHERE status = 'evaluating' AND (eval_requested_at IS NULL OR eval_requested_at < ?)
+           AND NOT EXISTS (SELECT 1 FROM reviewer_jobs WHERE reviewer_jobs.change_id = changes.id AND reviewer_jobs.run_id = changes.eval_run_id AND reviewer_jobs.status IN ('queued', 'running'))
+         ORDER BY eval_requested_at ASC LIMIT ?`,
       )
       .bind(args.cutoff, args.limit)
       .all<{ id: string; eval_run_id: string | null; eval_attempts: number | null }>();

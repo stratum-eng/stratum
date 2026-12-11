@@ -54,6 +54,11 @@ export const BACKUP_TABLES: readonly string[] = [
   // a missing required check blocks — but would lose every change's CI record
   // and force a re-run of each. `secret_ref` is a secret's NAME, not a key.
   "checks",
+  // AI reviews running after the fast gates (migration 098, SI-33). Backed up
+  // with `eval_runs` because an advisory job is what fills in its pending row:
+  // without it a restored placeholder would read as in progress forever. A
+  // restored open job is past its deadline by then, and the sweep fails it.
+  "reviewer_jobs",
   "provenance",
   "change_comments",
   "change_reviews",

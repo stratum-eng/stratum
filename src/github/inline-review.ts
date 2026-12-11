@@ -364,6 +364,12 @@ export async function postInlineReview(
   if (runs.some((run) => run.inlineReview === false)) {
     return { ...outcome, skipped: "turned off by policy" };
   }
+  // A review still running as a reviewer job (SI-33) has no findings yet. Its
+  // placeholder passes with none, which would read as a complete review that
+  // fixed every open thread, so nothing is posted or resolved until it lands.
+  if (runs.some((run) => run.outcome?.kind === "pending")) {
+    return { ...outcome, skipped: "review in progress" };
+  }
   const perRun = runs.map((run) =>
     (run.issues ?? []).map(parseFindingLine).filter((f): f is InlineFinding => f !== null),
   );

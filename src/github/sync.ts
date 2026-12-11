@@ -82,6 +82,7 @@ export function buildEvaluationReport(
       inlineReview?: false;
       incomplete?: EvalResult["incomplete"];
       advisory?: EvalResult["advisory"];
+      pending?: EvalResult["pending"];
     };
   }>,
 ): EvaluationReport {
@@ -523,8 +524,9 @@ function tableCell(text: string, maxLength = 200): string {
 
 /**
  * The Status cell for an AI review row (SI-103): an advisory review says what
- * it would have decided, and one with no verdict says it didn't finish rather
- * than showing a pass with a placeholder 0% score.
+ * it would have decided, one with no verdict says it didn't finish, and one
+ * still running as a reviewer job (SI-33) says so, rather than showing a pass
+ * with a placeholder 0% score.
  */
 const REVIEW_OUTCOME_STATUS: Record<ReviewOutcomeKind, string> = {
   passed: "✅",
@@ -532,16 +534,19 @@ const REVIEW_OUTCOME_STATUS: Record<ReviewOutcomeKind, string> = {
   would_pass: "✅ advisory · would pass",
   would_block: "⚠️ advisory · would block",
   incomplete: "⏸️ didn't finish",
+  pending: "⏳ in progress",
 };
 
 /**
  * What the `stratum/evaluation` status adds after the score when an AI review
- * needs a word: it didn't finish, or (advisory) it would have blocked. Empty
- * otherwise, so the usual description is unchanged.
+ * needs a word: it didn't finish, it is still running (SI-33), or (advisory)
+ * it would have blocked. Empty otherwise, so the usual description is
+ * unchanged.
  */
 export function reviewStatusNote(results: EvaluatorRunReport[]): string {
   const outcomes = results.map(reviewOutcome).filter((o): o is ReviewOutcome => o !== null);
   if (outcomes.some((o) => o.kind === "incomplete")) return "; AI review didn't finish";
+  if (outcomes.some((o) => o.kind === "pending")) return "; AI review in progress";
   if (outcomes.some((o) => o.kind === "would_block")) return "; AI review would block (advisory)";
   return "";
 }
@@ -587,7 +592,11 @@ export function buildEvaluationComment(evaluation: EvaluationReport): string {
         : outcome.kind === "incomplete" && !outcome.advisory
           ? "❌ didn't finish"
           : REVIEW_OUTCOME_STATUS[outcome.kind];
-    const score = outcome?.kind === "incomplete" ? "—" : `${(result.score * 100).toFixed(1)}%`;
+    // Neither a review with no verdict nor one still running has a score yet.
+    const score =
+      outcome?.kind === "incomplete" || outcome?.kind === "pending"
+        ? "—"
+        : `${(result.score * 100).toFixed(1)}%`;
     const detail =
       outcome === null
         ? result.reason
