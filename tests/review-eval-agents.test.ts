@@ -86,7 +86,8 @@ describe("agentic reviewers in the review eval suite", () => {
     const sol = CODEX_PRICES["gpt-6.2-sol"];
     if (!sol) throw new Error("missing price");
     const one = codexWorstCase(sol);
-    expect(codexReservation(sol, {}, 240_000)).toBeCloseTo(one, 6);
+    expect(codexReservation(sol, {}, 300_000)).toBeCloseTo(one, 6);
+    expect(codexReservation(sol, {}, 240_000)).toBeCloseTo(0.8 * one, 6);
     expect(codexReservation(sol, { verify: true }, 300_000)).toBeCloseTo(2 * one, 6);
     expect(codexReservation(sol, {}, 600_000)).toBeCloseTo(2 * one, 6);
   });
@@ -150,6 +151,27 @@ describe("the OpenCodeReview spend cap", () => {
     guard.finish();
     // $0.02 spent plus two worst cases is $0.22, under the cap.
     expect(guard.tryStart()).toBe(true);
+  });
+
+  it("makes a case wait for room while others are in flight, and refuses only when none could fit", async () => {
+    const { SpendGuard } = await import("./review-eval/agents");
+    const guard = new SpendGuard(0.25, 0.1);
+    expect(await guard.acquire()).toBe(true);
+    expect(await guard.acquire()).toBe(true);
+    let third: boolean | undefined;
+    const waiting = guard.acquire().then((started) => {
+      third = started;
+    });
+    await Promise.resolve();
+    expect(third).toBeUndefined();
+    guard.charge(0.02);
+    guard.finish();
+    await waiting;
+    expect(third).toBe(true);
+    // Spent so much that one case alone no longer fits: refused, not left waiting.
+    const spent = new SpendGuard(0.25, 0.1);
+    spent.charge(0.2);
+    expect(await spent.acquire()).toBe(false);
   });
 
   it("charges a case that ends without usage its worst case", async () => {

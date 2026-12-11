@@ -156,15 +156,15 @@ export function codexWorstCase(price: { input: number; cached: number; output: n
 
 /**
  * What the spend guard holds back for one case: the worst case for every pass
- * it can run (two with `+verify`), scaled up when its deadline is longer than
- * the five minutes {@link codexWorstCase} is sized for.
+ * it can run (two with `+verify`), scaled to its deadline, since
+ * {@link codexWorstCase} is what five minutes can cost.
  */
 export function codexReservation(
   price: { input: number; cached: number; output: number },
   options: AgentOptions,
   timeoutMs: number,
 ): number {
-  return codexWorstCase(price) * (options.verify ? 2 : 1) * Math.max(1, timeoutMs / 300_000);
+  return codexWorstCase(price) * (options.verify ? 2 : 1) * (timeoutMs / 300_000);
 }
 
 /** The task each agent is given: the same brief as the Claude Code run. */
@@ -647,7 +647,7 @@ export function codexReviewer(
     : undefined;
   const brief = agentBrief(options);
   return async (testCase) => {
-    if (guard && !guard.tryStart()) {
+    if (guard && !(await guard.acquire())) {
       return {
         result: {
           success: false,
@@ -661,14 +661,22 @@ export function codexReviewer(
         latencyMs: 0,
       };
     }
+    const ticket = { charged: false };
     try {
-      return await reviewWithCodex(testCase);
+      return await reviewWithCodex(testCase, ticket);
+    } catch (error) {
+      // A throw after model calls may have spent money: count the worst case.
+      if (guard && !ticket.charged) guard.charge(undefined);
+      throw error;
     } finally {
       guard?.finish();
     }
   };
 
-  async function reviewWithCodex(testCase: ReviewCase): Promise<AgentReview> {
+  async function reviewWithCodex(
+    testCase: ReviewCase,
+    ticket: { charged: boolean },
+  ): Promise<AgentReview> {
     let dir: string;
     try {
       dir = caseWorkspace(testCase);
@@ -746,6 +754,7 @@ export function codexReviewer(
         : undefined;
       if (guard) {
         const charged = guard.charge(reported ? metered : undefined);
+        ticket.charged = true;
         if (!reported) {
           console.log(
             `${testCase.name}: no usage reported, charged the worst case $${charged.toFixed(4)} to the spend cap`,
@@ -823,10 +832,24 @@ export function ocrWorstCase(
 export class SpendGuard {
   spent = 0;
   private inFlight = 0;
+  private waiting: (() => void)[] = [];
   constructor(
     private readonly cap: number | undefined,
     private readonly worstCase: number,
   ) {}
+  /**
+   * Start a case, waiting while other cases in flight hold the room it needs.
+   * False only when it would not fit even with nothing else in flight, so a
+   * run ends at the cap instead of turning away every case queued behind a
+   * full set of reservations.
+   */
+  async acquire(): Promise<boolean> {
+    for (;;) {
+      if (this.tryStart()) return true;
+      if (this.inFlight === 0) return false;
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+    }
+  }
   tryStart(): boolean {
     if (this.cap !== undefined && this.spent + (this.inFlight + 1) * this.worstCase > this.cap) {
       return false;
@@ -841,6 +864,7 @@ export class SpendGuard {
   }
   finish(): void {
     this.inFlight--;
+    for (const wake of this.waiting.splice(0)) wake();
   }
 }
 
@@ -976,7 +1000,7 @@ export function ocrReviewer(
     latencyMs: 0,
   });
   return async (testCase) => {
-    if (guard && !guard.tryStart()) {
+    if (guard && !(await guard.acquire())) {
       return failed(
         `not run: the $${options.spend} spend cap was reached ($${guard.spent.toFixed(4)} spent)`,
       );
