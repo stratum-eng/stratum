@@ -123,6 +123,11 @@ curl -X POST https://app.usestratum.dev/api/projects/@acme/billing/issues/42/com
 Comments are capped at 20,000 characters and listed with the same
 `limit`/`offset` pagination as issues. Read access is enough to comment.
 
+On the issue page, the body and every comment render as Markdown. Each heading
+gets a link target, so a `#heading` link jumps to that heading in the same body
+or comment. The body and each comment keep their own targets, so two comments
+with the same heading never point at each other's.
+
 These are issue comments, and separate from the review threads on a change —
 for line-anchored comments on a diff, see [Code Review](/guides/code-review/).
 

@@ -211,6 +211,12 @@ describe("renderMarkdown: heading anchors", () => {
     expect(html).toContain('<h2 id="md-abcd-a">A</h2>');
   });
 
+  it("keeps anchors on when a scope sanitizes to nothing", () => {
+    const html = renderMarkdown("## A\n\n[a](#a)", { anchorScope: "!!!" });
+    expect(html).toContain('<h2 id="md-a">A</h2>');
+    expect(html).toContain('<a href="#md-a">a</a>');
+  });
+
   it("slugs like GitHub", () => {
     expect(headingSlug("Hello, World! `x`")).toBe("hello-world-x");
     expect(headingSlug("Why Stratum?")).toBe("why-stratum");

@@ -249,7 +249,8 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
   const offset = options.headingOffset ?? 0;
   const links = options.links;
   const scope = (options.anchorScope ?? "").replace(/[^A-Za-z0-9_-]/g, "");
-  const anchors = options.anchors === true || scope !== "";
+  // A scope that sanitizes to nothing still turns anchors on, unscoped.
+  const anchors = options.anchors === true || options.anchorScope !== undefined;
   // Where this text's heading ids start. Scoped text accepts only ids under
   // its own scope, so one comment can't take an id another one uses.
   const anchorPrefix = scope === "" ? ANCHOR_PREFIX : `${ANCHOR_PREFIX}${scope}-`;
