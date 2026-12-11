@@ -273,6 +273,28 @@ describe("sectionPieces", () => {
     expect(tail).toContain("@@ -11 +22 @@ (continued)\n after\n-gone");
   });
 
+  it("anchors a long first line of a new file too", () => {
+    const long = `+${"m".repeat(2_500)}`;
+    const diff = [
+      "diff --git a/dist/app.min.js b/dist/app.min.js",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/dist/app.min.js",
+      "@@ -0,0 +1 @@",
+      long,
+    ].join("\n");
+    const [section] = splitDiffByFile(diff);
+    if (!section) throw new Error("no section");
+    const slices = sectionPieces(section, 1_000).filter((piece) => piece.includes("mmm"));
+    expect(slices.length).toBeGreaterThan(2);
+    for (const piece of slices) {
+      const lines = piece.split("\n");
+      const at = lines.findIndex((line) => line.includes("mmm"));
+      expect(lines[at - 1]).toBe("@@ -0 +1 @@ (continued)");
+      expect(lines[at]?.startsWith("+")).toBe(true);
+    }
+  });
+
   it("cuts a single line longer than the window", () => {
     const pieces = sectionPieces(
       { path: undefined, header: ["z".repeat(2_500)], hunks: [], chars: 2_500 },

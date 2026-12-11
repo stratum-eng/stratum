@@ -385,6 +385,7 @@ export function sectionPieces(section: DiffFileSection, window: number): string[
         const marker = line[0] ?? "";
         const first = room - header.length - 1;
         const size = first - marker.length;
+        // Index 0 is the hunk's own `@@` line; a hunk's first body line is 1.
         if (start && index > 0 && size > 0) {
           units.push(`${header}\n${line.slice(0, first)}`);
           for (let at = first; at < line.length; at += size) {
