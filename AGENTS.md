@@ -90,15 +90,15 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    - **Stratum Review is the one that must have run.** Its review and the `stratum/evaluation`
      status must be on the current head SHA. Jordan's standing rule: "As long as stratum review
      ran you can ignore coderabbit."
-   - **PR-Agent and CodeRabbit: wait only while a run is in progress.** PR-Agent is running if
-     `gh api "repos/stratum-eng/stratum/actions/workflows/pr-agent.yml/runs?status=in_progress"`
-     or the same with `status=queued` lists any run (read `workflow_runs`; the `total_count`
-     beside it can be stale; leave the branch filter off, since a `/review` comment runs on the
-     default branch). CodeRabbit is running while its summary comment says the review is in
-     progress. If either is capped, rate-limited or out of runs, or finished green without
-     posting a review (PR-Agent's daily cap and its 20-minute timeout both do this), say so in
-     one comment on the pull request and go ahead. Don't hold the merge for a bot that will not
-     run.
+   - **Claude Code review and CodeRabbit: wait only while a run is in progress.** Claude Code
+     review is running if
+     `gh api "repos/stratum-eng/stratum/actions/workflows/claude-review.yml/runs?status=in_progress"`
+     or the same with `status=queued` lists a run for the pull request's branch (read
+     `workflow_runs`; the `total_count` beside it can be stale). CodeRabbit is running while its
+     summary comment says the review is in progress. If either is capped, rate-limited or out of
+     runs, or finished green without posting a review (Claude Code review's daily cap, its
+     20-minute timeout and an expired token all do this), say so in one comment on the pull
+     request and go ahead. Don't hold the merge for a bot that will not run.
 
    Then read every finding any bot posted (review threads, review bodies and summary comments),
    and fix or answer each real one before you merge. A finding on an older commit still counts
@@ -318,11 +318,10 @@ A release is finished when `gh release view vX.Y.Z` succeeds, not when a workflo
   workspace: see "How changes reach `main`" above.
 - Keep PRs focused; describe what changed and how it was verified (which gates ran). The
   description is the change's `description` in Stratum.
-- Every PR receives an automated AI review (PR-Agent via Cloudflare AI Gateway — see
-  `docs/runbooks/ai-review.md`). Its findings are advisory, never a merge gate; collaborators
-  can run `/review`, `/improve`, or `/ask <question>` in PR comments.
-- During the Claude Code review trial (Stratum issue SI-63) PRs also get a review from
-  `claude[bot]` (`.github/workflows/claude-review.yml`). Same status: advisory, never a gate.
+- Every ready PR gets an automated review from `claude[bot]` (Claude Code review,
+  `.github/workflows/claude-review.yml`) beside Stratum Review; see `docs/runbooks/ai-review.md`.
+  Its findings are advisory, never a merge gate. PR-Agent and its `/review` comment commands were
+  retired in December 2026.
 
 ## Licensing
 

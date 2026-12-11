@@ -79,9 +79,12 @@ most three rounds of six requests, twelve and 30,000 characters per part of the 
 `src/evaluation/review-explore.ts`). Each round is another call, so tokens and dollars per review count
 every call. Commits the checkout lacks are fetched as for repository context. `+repeat=N` in the model input sets the rounds from the workflow (`--repeat`), for a one-round smoke test before a full run.
 
-**In CI.** `.github/workflows/review-eval.yml` runs the suite on every ready pull request that
-touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, and on demand from the
-Actions tab (`workflow_dispatch`, optionally with another model). The numbers are in the job summary
+**In CI.** `.github/workflows/review-eval.yml` runs the suite once per pull request that
+touches `src/evaluation/`, `src/github/sync.ts` or `tests/review-eval/`, when it is marked ready
+(or opened as ready), for one round; and on demand from the Actions tab (`workflow_dispatch`,
+optionally with another model, and `+repeat=N` for more rounds). It no longer runs on every push:
+three rounds on each push cost about $65 a month, and rounds of the default model come out the
+same. To re-measure a pull request after more pushes, dispatch the workflow on its branch. The numbers are in the job summary
 and the per-case JSON is the `review-eval-results` artifact. It is informational: it never blocks a
 merge. Like the preview deploy, it skips drafts and forks, because it runs the pull request's code
 with a Cloudflare token.
