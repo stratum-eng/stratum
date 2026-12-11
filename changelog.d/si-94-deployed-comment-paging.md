@@ -1,2 +1,2 @@
 ### Fixed
-- **The "Deployed to production" pull request comment is posted once, however long the thread.** The production deploy now reads every page of a pull request's comments when checking for its earlier notice, instead of only the first 100, so re-running a deploy no longer posts a second comment on a busy pull request.
+- **The "Deployed to production" pull request comment is no longer posted twice on a busy pull request.** The production deploy now reads every page of a pull request's comments (up to 5,000) when checking for its earlier notice, instead of only the first 100, so re-running a deploy does not post a second comment. A pull request with more than 5,000 comments is skipped rather than risk a duplicate.
