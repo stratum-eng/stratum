@@ -1,0 +1,2 @@
+### Added
+- **A commit answers with what landed.** The workspace commit API and `stratum_commit` now return `landed`: the new commit's tree id and every path the commit changed, each marked added, modified or deleted, plus each path it was asked to write that already held those exact bytes, marked unchanged. Every file entry carries its blob id, size in bytes and mode, read back from the commit itself. A caller can compare a blob id with `git hash-object` and the tree id with `git rev-parse HEAD^{tree}` instead of fetching the workspace to check.
