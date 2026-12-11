@@ -16,13 +16,19 @@
  *   user meets any of them.
  * - **Failure counts over the last day**, from real runs. Catches what the
  *   canary cannot see, such as runs that never report back.
+ * - **Advisory reviews that didn't finish** (SI-104). An advisory review never
+ *   fails a change, so one that times out or errors on every run leaves every
+ *   change green with nothing reviewed. Its reason starts with the advisory
+ *   prefix, so the failure counts above never see it; this counts it apart.
  *
  * Findings go to {@link raiseOpsAlert}; a clean run closes the alert.
  */
+import { ADVISORY_WOULD_FAIL, ADVISORY_WOULD_PASS, reviewOutcome } from "../evaluation/advisory";
 import { LLMEvaluator } from "../evaluation/llm-evaluator";
 import { WorkersAiProvider } from "../evaluation/llm-provider";
 import { type ReviewCase, reviewCase } from "../evaluation/review-eval";
 import type { EvalPolicy } from "../evaluation/types";
+import { parseOutcome } from "../storage/eval-runs";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
 import {
@@ -69,6 +75,52 @@ export const LLM_UNAVAILABLE_MIN_SHARE = 0.5;
 /** Runs that never reported back that it takes to alert. One can be a deploy
  * landing mid-run; several are a pattern. */
 export const RUN_INCOMPLETE_MIN_COUNT = 3;
+
+/**
+ * Advisory AI reviews that didn't finish for a reason that says the reviewer
+ * is in trouble (a timeout or a provider error) that it takes to alert: at
+ * least this many, and at least {@link ADVISORY_UNFINISHED_MIN_SHARE} of the
+ * advisory reviews in the window. Lower than the blocking count, because a
+ * blocking review that fails at least marks the change; an advisory one that
+ * fails is silent. A quarter, because a reviewer that times out on every large
+ * change reviews nothing where review matters most.
+ */
+export const ADVISORY_UNFINISHED_MIN_COUNT = 3;
+export const ADVISORY_UNFINISHED_MIN_SHARE = 0.25;
+
+/**
+ * Advisory runs read per check, newest first. The share above is of the runs
+ * read, so on an instance with more advisory reviews than this in a day it is
+ * the share among the most recent ones, which is the part that says whether
+ * the reviewer works now. Bounded so the check stays one small query.
+ */
+const ADVISORY_ROWS_READ = 5000;
+
+/**
+ * Why an AI review produced no verdict, from its reason without the advisory
+ * prefix: it ran out of time, the provider failed, a usage allowance refused
+ * it before it ran, or something else (an oversized policy, one unreadable
+ * answer) that is the project's own doing or a one-off.
+ */
+export type UnfinishedReviewCause = "timeout" | "error" | "allowance" | "other";
+
+export function unfinishedReviewCause(reason: string): UnfinishedReviewCause {
+  if (
+    /^LLM evaluator failed closed(?: on part \d+ of \d+)?: no verdict within/.test(reason) ||
+    reason.startsWith("llm evaluator did not finish within")
+  ) {
+    return "timeout";
+  }
+  if (
+    reason.startsWith("LLM error:") ||
+    /^LLM evaluator error\b/.test(reason) ||
+    reason.startsWith("llm evaluator failed:")
+  ) {
+    return "error";
+  }
+  if (/^[^:]* could not run:/.test(reason)) return "allowance";
+  return "other";
+}
 
 const CANARY_POLICY: EvalPolicy = { evaluators: [{ type: "llm" }] };
 
@@ -190,12 +242,21 @@ export async function runEvaluationCanary(
   return { skipped: false, findings };
 }
 
+/**
+ * What a count found. `unknown` when it could not read the runs: no finding,
+ * but no clean result either, so an open alert is left as it is.
+ */
+export interface CountResult {
+  findings: string[];
+  unknown?: true;
+}
+
 /** Count real runs in the last day that ended without a verdict. */
 export async function countEvaluationFailures(
   env: Pick<Env, "DB">,
   logger: Logger,
   now: Date,
-): Promise<{ findings: string[] }> {
+): Promise<CountResult> {
   const since = new Date(now.getTime() - WINDOW_MS).toISOString();
   const findings: string[] = [];
   try {
@@ -229,26 +290,116 @@ export async function countEvaluationFailures(
     }
   } catch (error) {
     // Not a finding: failing to count is a database problem, and reporting it
-    // as "evaluation is failing" would send someone to the wrong place.
+    // as "evaluation is failing" would send someone to the wrong place. Nor is
+    // it a clean result: the health check leaves an open alert as it is.
     logger.error(
       "Evaluation health: could not count failures",
       error instanceof Error ? error : undefined,
     );
+    return { findings, unknown: true };
   }
   return { findings };
 }
 
-function alertBody(findings: string[], model: string): string {
+/**
+ * Count advisory AI reviews in the last day that didn't finish (SI-104). Reads
+ * each run's stored outcome (SI-114) where there is one and its reason where
+ * there isn't, the way the change page does.
+ */
+export async function countUnfinishedAdvisoryReviews(
+  env: Pick<Env, "DB">,
+  logger: Logger,
+  now: Date,
+): Promise<CountResult> {
+  const since = new Date(now.getTime() - WINDOW_MS).toISOString();
+  try {
+    const rows = await env.DB.prepare(
+      `SELECT passed, reason, outcome
+         FROM eval_runs
+        WHERE evaluator_type = 'llm' AND ran_at >= ? AND (reason LIKE ? OR reason LIKE ?)
+        ORDER BY ran_at DESC
+        LIMIT ${ADVISORY_ROWS_READ}`,
+    )
+      .bind(since, `${ADVISORY_WOULD_FAIL}%`, `${ADVISORY_WOULD_PASS}%`)
+      .all<{ passed: number; reason: string; outcome: string | null }>();
+    const runs = rows.results ?? [];
+    const causes: Record<UnfinishedReviewCause, number> = {
+      timeout: 0,
+      error: 0,
+      allowance: 0,
+      other: 0,
+    };
+    for (const run of runs) {
+      const outcome = reviewOutcome({
+        evaluatorType: "llm",
+        passed: Boolean(run.passed),
+        reason: run.reason,
+        outcome: parseOutcome(run.outcome),
+      });
+      if (outcome?.kind !== "incomplete") continue;
+      const rest = run.reason.replace(/^Advisory, would have (?:failed|passed):\s*/, "");
+      causes[unfinishedReviewCause(rest)]++;
+    }
+    const troubled = causes.timeout + causes.error;
+    if (
+      troubled < ADVISORY_UNFINISHED_MIN_COUNT ||
+      troubled < runs.length * ADVISORY_UNFINISHED_MIN_SHARE
+    ) {
+      return { findings: [] };
+    }
+    const why = [
+      causes.timeout > 0 ? `${causes.timeout} ran out of time` : "",
+      causes.error > 0 ? `${causes.error} hit a provider error` : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
+    // Named but not counted: neither says the reviewer itself is broken.
+    const refused =
+      causes.allowance > 0
+        ? ` Another ${causes.allowance} ${causes.allowance === 1 ? "was" : "were"} refused by a usage allowance before ${causes.allowance === 1 ? "it" : "they"} ran.`
+        : "";
+    const ownReasons =
+      causes.other > 0
+        ? ` ${causes.other} more stopped for the project's own reasons, such as a policy too large to send, or gave an answer that couldn't be read.`
+        : "";
+    return {
+      findings: [
+        `${troubled} of ${runs.length} advisory AI reviews in the last 24 hours ran out of time or hit a provider error (${why}). An advisory review never fails a change, so those changes stayed green with nothing reviewed.${refused}${ownReasons}`,
+      ],
+    };
+  } catch (error) {
+    logger.error(
+      "Evaluation health: could not count advisory reviews",
+      error instanceof Error ? error : undefined,
+    );
+    return { findings: [], unknown: true };
+  }
+}
+
+function alertBody(
+  findings: string[],
+  model: string,
+  found: { blocking: boolean; advisory: boolean },
+): string {
   return [
     "Stratum's daily evaluation health check found a problem.",
     "",
     ...findings.map((finding) => `- ${finding}`),
     "",
-    "Evaluation fails closed, so while this lasts, affected changes are marked as needing changes whatever their content.",
-    "",
+    ...(found.blocking
+      ? [
+          "Evaluation fails closed, so while this lasts, affected changes are marked as needing changes whatever their content.",
+          "",
+        ]
+      : []),
     "Where to look:",
     `- The default \`llm\` model is \`${model}\`. Workers AI retires models; check its deprecation notices at https://developers.cloudflare.com/changelog/product/workers-ai/`,
     "- The `stratum-evaluations` queue consumer in the Worker's logs, for runs ending in `exceededMemory` or `exceededCpu`.",
+    ...(found.advisory
+      ? [
+          "- For advisory reviews that ran out of time: the `llm` entry's `timeoutMs` and `maxOutputTokens` in the project's policy. A large change is reviewed in parts, and each part has the whole timeout. For provider errors: the project's provider key, or the instance's AI binding.",
+        ]
+      : []),
     "",
     "This issue was opened automatically and closes itself when the check passes again.",
   ].join("\n");
@@ -262,18 +413,31 @@ export async function runEvaluationHealthCheck(
   env: Pick<Env, "AI"> & OpsAlertEnv,
   logger: Logger,
   now: Date = new Date(),
-): Promise<{ findings: string[]; canarySkipped: boolean; alert: OpsAlertOutcome }> {
+): Promise<{
+  findings: string[];
+  canarySkipped: boolean;
+  alert: OpsAlertOutcome | { status: "unchanged"; why: string };
+}> {
   const canary = await runEvaluationCanary(env, logger);
   const counted = await countEvaluationFailures(env, logger, now);
-  const findings = [...(canary.skipped ? [] : canary.findings), ...counted.findings];
+  const advisory = await countUnfinishedAdvisoryReviews(env, logger, now);
+  const blocking = [...(canary.skipped ? [] : canary.findings), ...counted.findings];
+  const findings = [...blocking, ...advisory.findings];
 
+  // With nothing found but a count that couldn't read its runs, the check
+  // can't say evaluation is healthy, so an open alert stays open.
   const alert =
     findings.length > 0
       ? await raiseOpsAlert(env, logger, {
           title: EVALUATION_HEALTH_ALERT_TITLE,
-          body: alertBody(findings, LLMEvaluator.DEFAULT_MODEL),
+          body: alertBody(findings, LLMEvaluator.DEFAULT_MODEL, {
+            blocking: blocking.length > 0,
+            advisory: advisory.findings.length > 0,
+          }),
         })
-      : await resolveOpsAlert(env, logger, EVALUATION_HEALTH_ALERT_TITLE);
+      : counted.unknown || advisory.unknown
+        ? { status: "unchanged" as const, why: "a count could not read its runs" }
+        : await resolveOpsAlert(env, logger, EVALUATION_HEALTH_ALERT_TITLE);
 
   logger.info("Evaluation health check finished", {
     findings: findings.length,

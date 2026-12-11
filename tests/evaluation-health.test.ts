@@ -514,7 +514,10 @@ describe("countEvaluationFailures", () => {
 
   it("treats a database failure as no finding, and logs it", async () => {
     const { env } = makeEnv({ DB: makeThrowingD1() } as Partial<Env>);
-    expect(await countEvaluationFailures(env, logger, NOW)).toEqual({ findings: [] });
+    expect(await countEvaluationFailures(env, logger, NOW)).toEqual({
+      findings: [],
+      unknown: true,
+    });
     expect(logger.error).toHaveBeenCalledWith(
       "Evaluation health: could not count failures",
       expect.anything(),
