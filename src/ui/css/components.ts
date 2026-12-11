@@ -92,6 +92,11 @@ export const COMPONENTS_CSS = `/* Sentence case, xs/500 (DESIGN.md "Badges"). */
 .action-row { display: flex; gap: 0.75rem; margin-top: 1rem; }
 
 .issue-list { margin-top: 0.35rem; padding-left: 1rem; color: var(--error-text-soft); }
+/* Files a review that didn't finish left unreviewed (SI-114): a fact, not a finding. */
+.unreviewed-files { margin-top: 0.35rem; color: var(--text-muted); }
+.unreviewed-files p { margin: 0; }
+.unreviewed-list { margin-top: 0.2rem; padding-left: 1rem; }
+.unreviewed-files summary { cursor: pointer; }
 
 .mono { font-family: 'JetBrains Mono', monospace; }
 .text-muted { color: var(--text-muted); }

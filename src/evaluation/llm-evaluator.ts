@@ -316,6 +316,7 @@ export class LLMEvaluator implements Evaluator {
           score: 0,
           passed: false,
           reason: `LLM evaluator failed closed: policy context is ${policyContext.length} chars (limit ${MAX_POLICY_CONTEXT_CHARS})`,
+          incomplete: { unreviewed: [] },
         });
       }
 
@@ -498,6 +499,7 @@ export class LLMEvaluator implements Evaluator {
               score: 0,
               passed: false,
               reason: rate.reason ?? `${GATE_LABEL} could not run: evaluation rate limit reached`,
+              incomplete: { unreviewed: [] },
             });
           }
 
@@ -525,6 +527,7 @@ export class LLMEvaluator implements Evaluator {
                 score: 0,
                 passed: false,
                 reason: tokens.reason ?? `${GATE_LABEL} could not run: token allowance is used up`,
+                incomplete: { unreviewed: [] },
               });
             }
           }
@@ -609,6 +612,13 @@ export class LLMEvaluator implements Evaluator {
           (outcome): outcome is Extract<PartOutcome, { kind: "verdict" }> =>
             outcome.kind === "verdict",
         );
+        // What went unreviewed, stored with the run (SI-114): the files of
+        // every part that got no verdict.
+        const incomplete = {
+          unreviewed: plan.parts.flatMap((part, index) =>
+            outcomes[index]?.kind === "verdict" ? [] : part.files,
+          ),
+        };
         const siblingIssues = [
           ...sortFindings(answered.flatMap((v) => v.findings)).map(formatFinding),
           ...neutralizeCheckLines([...new Set(answered.flatMap((v) => v.issues))]),
@@ -629,6 +639,7 @@ export class LLMEvaluator implements Evaluator {
             score: 0,
             passed: false,
             reason: `LLM evaluator error on part ${failedAt + 1} of ${partCount}: ${failed.error.message}`,
+            incomplete,
             ...(issues.length > 0 ? { issues } : {}),
             ...(costs.length > 0 ? { costs } : {}),
           });
@@ -648,6 +659,7 @@ export class LLMEvaluator implements Evaluator {
           score: 0,
           passed: false,
           reason: `${lead}${where}: ${failed.why}`,
+          incomplete,
           ...(issues.length > 0 ? { issues } : {}),
           ...(costs.length > 0 ? { costs } : {}),
         });

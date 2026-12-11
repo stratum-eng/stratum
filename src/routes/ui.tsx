@@ -1857,6 +1857,7 @@ app.get("/changes/:id", async (c) => {
         ...(run.issues !== undefined ? { issues: run.issues } : {}),
         ranAt: run.ranAt,
         ...(run.roundId !== undefined ? { roundId: run.roundId } : {}),
+        ...(run.outcome !== undefined ? { outcome: run.outcome } : {}),
       }))
     : [];
 

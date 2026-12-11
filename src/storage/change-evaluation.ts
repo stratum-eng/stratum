@@ -21,8 +21,10 @@ import {
   type EvalRun,
   evalRunCostColumns,
   evalRunInlineReviewColumn,
+  serializeOutcome,
   serializeReview,
   withEvalRunCost,
+  withEvalRunOutcome,
 } from "./eval-runs";
 
 /**
@@ -166,7 +168,7 @@ export async function finalizeEvaluationRun(
     // the run's id, which ties the round to the verdict it carried.
     const roundId = `${ranAt}#${runId}`;
     const insert = db.prepare(
-      `INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros, llm_model, review, inline_review) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE ${SAME_RUN})`,
+      `INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros, llm_model, review, inline_review, outcome) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM changes WHERE ${SAME_RUN})`,
     );
     const runs: EvalRun[] = [];
     const statements: D1PreparedStatement[] = [];
@@ -186,6 +188,7 @@ export async function finalizeEvaluationRun(
       withEvalRunCost(run, result);
       if (result.review !== undefined) run.review = result.review;
       if (result.inlineReview === false) run.inlineReview = false;
+      withEvalRunOutcome(run, evaluatorType, result);
       runs.push(run);
       statements.push(
         insert.bind(
@@ -201,6 +204,7 @@ export async function finalizeEvaluationRun(
           ...evalRunCostColumns(result),
           serializeReview(result),
           evalRunInlineReviewColumn(result),
+          serializeOutcome(evaluatorType, result),
           changeId,
           runId,
         ),
