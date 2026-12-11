@@ -32,7 +32,9 @@ Note, but keep going:
 
 Read, newest first:
 
-- Open Stratum issues: `stratum_list_issues` with `status: open`.
+- Open Stratum issues: `stratum_list_issues` with `status: open`, calling again
+  with `offset: nextOffset` while `hasMore` is true. It returns summaries; read
+  an issue you pick in full with `stratum_get_issue`.
 - Open GitHub issues on `stratum-eng/stratum` updated since your last run:
   `gh api 'repos/stratum-eng/stratum/issues?state=open&sort=updated&since=<T>&per_page=100&page=<N>'`,
   where `<T>` is the ISO time of your previous run (from the orchestrating

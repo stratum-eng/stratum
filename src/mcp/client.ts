@@ -454,12 +454,31 @@ export class StratumClient {
     });
   }
 
-  async listIssues(ref: ProjectRef, filters: { status?: "open" | "closed"; label?: string } = {}) {
+  async listIssues(
+    ref: ProjectRef,
+    filters: {
+      status?: "open" | "closed";
+      label?: string;
+      assignee?: string;
+      q?: string;
+      limit?: number;
+      offset?: number;
+      fields?: "summary" | "full";
+    } = {},
+  ) {
     const params = new URLSearchParams();
     if (filters.status) params.set("status", filters.status);
     if (filters.label) params.set("label", filters.label);
+    if (filters.assignee) params.set("assignee", filters.assignee);
+    if (filters.q) params.set("q", filters.q);
+    if (filters.limit !== undefined) params.set("limit", String(filters.limit));
+    if (filters.offset !== undefined) params.set("offset", String(filters.offset));
+    if (filters.fields) params.set("fields", filters.fields);
     const query = params.size > 0 ? `?${params.toString()}` : "";
-    return this.request<{ issues: unknown[] }>("GET", `${issuesPath(ref)}${query}`);
+    return this.request<{ issues: unknown[]; hasMore?: boolean; nextOffset?: number | null }>(
+      "GET",
+      `${issuesPath(ref)}${query}`,
+    );
   }
 
   async getIssue(ref: ProjectRef, number: number) {

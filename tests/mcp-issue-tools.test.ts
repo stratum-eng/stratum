@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
+import { MCP_ISSUES_PAGE, MCP_MAX_ISSUES_PAGE, clampIssuesPage } from "../src/mcp/tools";
 /**
  * Stratum issue SI-64: issue labels and comments over MCP. Driven through the
  * whole Worker against real SQLite, in the style of
@@ -454,5 +455,78 @@ describe("a read-only grant (mcp:read) on the issue tools", () => {
       await call("stratum_comment_issue", { project: "@acme/web", number, body: "hi" }, reader),
       "read-only",
     );
+  });
+});
+
+describe("stratum_list_issues summaries, paging and search (SI-91)", () => {
+  type Listed = {
+    issues: Array<Record<string, unknown> & { number: number }>;
+    hasMore: boolean;
+    nextOffset: number | null;
+  };
+
+  it("lists summaries without bodies by default, and full issues with include_body", async () => {
+    await openIssue("Kill switch");
+    const summary = ok<Listed>(
+      await call("stratum_list_issues", { project: "@acme/web" }, TOKENS.reed),
+    );
+    expect(summary.issues).toHaveLength(1);
+    expect(summary.issues[0]?.body).toBeUndefined();
+    expect(summary.issues[0]?.id).toBeUndefined();
+    expect(summary.issues[0]?.excerpt).toBe("First line.");
+    expect(summary.issues[0]?.title).toBe("Kill switch");
+    expect(summary.hasMore).toBe(false);
+
+    const full = ok<Listed>(
+      await call("stratum_list_issues", { project: "@acme/web", include_body: true }, TOKENS.reed),
+    );
+    expect(full.issues[0]?.body).toBe("First line.");
+  });
+
+  it("pages with limit and offset, and finds issues by text", async () => {
+    for (const title of ["alpha bug", "beta", "gamma bug"]) await openIssue(title);
+
+    const first = ok<Listed>(
+      await call("stratum_list_issues", { project: "@acme/web", limit: 2 }, TOKENS.reed),
+    );
+    expect(first.issues.map((i) => i.number)).toEqual([3, 2]);
+    expect(first.hasMore).toBe(true);
+    const second = ok<Listed>(
+      await call(
+        "stratum_list_issues",
+        { project: "@acme/web", limit: 2, offset: first.nextOffset },
+        TOKENS.reed,
+      ),
+    );
+    expect(second.issues.map((i) => i.number)).toEqual([1]);
+    expect(second.hasMore).toBe(false);
+
+    const found = ok<Listed>(
+      await call("stratum_list_issues", { project: "@acme/web", query: "BUG" }, TOKENS.reed),
+    );
+    expect(found.issues.map((i) => i.number)).toEqual([3, 1]);
+  });
+
+  it("holds limit to the tool's page cap", async () => {
+    for (const title of ["one", "two"]) await openIssue(title);
+    const tooSmall = ok<Listed>(
+      await call("stratum_list_issues", { project: "@acme/web", limit: 0 }, TOKENS.reed),
+    );
+    expect(tooSmall.issues).toHaveLength(1);
+    expect(tooSmall.hasMore).toBe(true);
+    expect(clampIssuesPage(undefined)).toBe(MCP_ISSUES_PAGE);
+    expect(clampIssuesPage(10_000)).toBe(MCP_MAX_ISSUES_PAGE);
+    expect(clampIssuesPage(-5)).toBe(1);
+  });
+
+  it("keeps a private project's issues from someone outside it", async () => {
+    await openIssue("Secret");
+    const reply = await call(
+      "stratum_list_issues",
+      { project: "@acme/web", query: "Secret" },
+      TOKENS.otto,
+    );
+    refused(reply, "not found");
+    expect(text(reply)).not.toContain("First line.");
   });
 });

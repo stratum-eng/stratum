@@ -138,6 +138,16 @@ const changeIdArg = { type: "string", description: "Change id, e.g. chg_abc123" 
 
 const issueNumberArg = { type: "integer", description: "Issue number" } as const;
 
+/** Default and largest page for stratum_list_issues, sized to fit one tool answer (SI-91). */
+export const MCP_ISSUES_PAGE = 50;
+export const MCP_MAX_ISSUES_PAGE = 100;
+
+/** A stratum_list_issues `limit`, defaulted and held to 1..MCP_MAX_ISSUES_PAGE. */
+export function clampIssuesPage(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) return MCP_ISSUES_PAGE;
+  return Math.min(Math.max(Math.trunc(limit), 1), MCP_MAX_ISSUES_PAGE);
+}
+
 const visibilityArg = {
   type: "enum",
   values: ["private", "public"],
@@ -673,7 +683,7 @@ export function buildTools(
     ),
     tool(
       "stratum_list_issues",
-      "List issues for a Stratum project, newest first, each with its labels. Filter by status, by one label, or both. Needs read access to the project.",
+      `List issues for a Stratum project, newest first. Each issue comes as a summary: number, title, status, labels, assignee, linked change, createdAt, updatedAt and a short excerpt of the body; read a whole issue with stratum_get_issue, or pass include_body to get full bodies. Filter by status, one label, assignee and a text query over title and body; all combine. Returns at most \`limit\` issues (default ${MCP_ISSUES_PAGE}, max ${MCP_MAX_ISSUES_PAGE}); when \`hasMore\` is true, call again with \`offset\` set to \`nextOffset\` for the next page. Needs read access to the project.`,
       {
         project: projectArg,
         status: {
@@ -687,11 +697,43 @@ export function buildTools(
           description: "Optional: only issues carrying this exact label",
           optional: true,
         },
+        assignee: {
+          type: "string",
+          description: "Optional: only issues assigned to this user id",
+          optional: true,
+        },
+        query: {
+          type: "string",
+          description:
+            "Optional: case-insensitive text to find in the title or body (up to 200 characters; % and _ match literally)",
+          optional: true,
+        },
+        limit: {
+          type: "integer",
+          description: `Issues per page, 1-${MCP_MAX_ISSUES_PAGE} (default ${MCP_ISSUES_PAGE})`,
+          optional: true,
+        },
+        offset: {
+          type: "integer",
+          description: "Issues to skip: pass the previous page's nextOffset (default 0)",
+          optional: true,
+        },
+        include_body: {
+          type: "boolean",
+          description:
+            "Return each issue's full body and every field instead of the summary (default false). Bodies can be long, so pair it with a small limit or a filter.",
+          optional: true,
+        },
       },
       (a) =>
         client.listIssues(parseProjectRef(a.project), {
           ...(a.status !== undefined ? { status: a.status } : {}),
           ...(a.label !== undefined ? { label: a.label } : {}),
+          ...(a.assignee !== undefined ? { assignee: a.assignee } : {}),
+          ...(a.query !== undefined ? { q: a.query } : {}),
+          limit: clampIssuesPage(a.limit),
+          ...(a.offset !== undefined && a.offset > 0 ? { offset: a.offset } : {}),
+          fields: a.include_body === true ? "full" : "summary",
         }),
     ),
     tool(

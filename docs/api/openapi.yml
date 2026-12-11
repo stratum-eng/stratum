@@ -2359,8 +2359,14 @@ paths:
           schema: { type: integer, default: 100, maximum: 500 }
         - name: offset
           in: query
-          description: Rows to skip (LIMIT/OFFSET pagination)
+          description: Rows to skip (LIMIT/OFFSET pagination); pass the previous page's nextOffset
           schema: { type: integer, default: 0, minimum: 0 }
+        - name: fields
+          in: query
+          description: |
+            `full` returns every field of each issue, body included. `summary`
+            returns IssueSummary items: no body, a one-line excerpt instead.
+          schema: { type: string, enum: [full, summary], default: full }
       responses:
         "200":
           description: Issues
@@ -2368,10 +2374,22 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [issues, hasMore, nextOffset]
                 properties:
                   issues:
                     type: array
-                    items: { $ref: "#/components/schemas/Issue" }
+                    description: Issue items, or IssueSummary items with fields=summary
+                    items:
+                      oneOf:
+                        - $ref: "#/components/schemas/Issue"
+                        - $ref: "#/components/schemas/IssueSummary"
+                  hasMore:
+                    type: boolean
+                    description: More issues match past this page
+                  nextOffset:
+                    type: integer
+                    nullable: true
+                    description: The offset of the next page, or null when hasMore is false
         "404":
           $ref: "#/components/responses/NotFound"
         "500":
@@ -8115,6 +8133,29 @@ components:
           description: Link to the original GitHub issue; present only on imported issues
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+
+    IssueSummary:
+      type: object
+      description: An issue as the listing returns it with fields=summary.
+      required: [number, title, status, labels, createdAt, updatedAt, excerpt]
+      properties:
+        number: { type: integer }
+        title: { type: string }
+        status:
+          type: string
+          enum: [open, closed]
+        labels:
+          type: array
+          items: { type: string }
+        assignee:
+          type: string
+          description: Single assignee (user id); absent when unassigned
+        linkedChangeId: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        excerpt:
+          type: string
+          description: The body's first 160 characters on one line, ending in … when cut; empty when there is no body
 
     ResyncSource:
       type: object
