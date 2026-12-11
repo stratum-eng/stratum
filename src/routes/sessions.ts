@@ -75,9 +75,11 @@ function acceptQuality(accept: string, mediaType: string): { q: number; index: n
     let valid = true;
     for (const param of params) {
       const eq = param.indexOf("=");
-      if (eq === -1 || param.slice(0, eq).trim().toLowerCase() !== "q") continue;
-      // The first `q` is the weight; a later one cannot override it.
-      const value = param.slice(eq + 1).trim();
+      const name = (eq === -1 ? param : param.slice(0, eq)).trim().toLowerCase();
+      if (name !== "q") continue;
+      // The first `q` is the weight; a later one cannot override it. A bare
+      // `q` with no value is malformed like any other bad value.
+      const value = eq === -1 ? "" : param.slice(eq + 1).trim();
       valid = QVALUE.test(value);
       if (valid) q = Number(value);
       break;
