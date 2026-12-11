@@ -473,8 +473,9 @@ CI_CHECKS_PAUSED_PROJECTS = "@acme/api"
 ```
 
 Its `.stratum/ci.yaml` then creates no check runs at all: nothing is sent to
-the executor, no `stratum/check/*` status is posted to its pull requests, and a
-re-run of an older step is refused. This is for a project that already runs the
+the executor, no `stratum/check/*` status is posted for its CI steps (a
+`checks` evaluator still posts its own), and a re-run of an older step is
+refused with `CI_PAUSED`. This is for a project that already runs the
 same steps somewhere else, such as GitHub Actions, and should not pay for them
 twice. Deploy pipelines are not affected. Stratum's own merge gate still
 requires the steps, so the project merges where its CI does run. Jobs sent

@@ -344,6 +344,7 @@ re-evaluating a change, it is refused to agent tokens. It is also refused when:
 | `STALE_REVISION` | The workspace has new commits, or the change has moved to another revision. Re-evaluate the change — that dispatches checks for the new revision. |
 | `CHECK_SUPERSEDED` | A newer run of this check already exists. Re-run that one. |
 | `CHECK_NOT_DECLARED` | The policy on the default branch no longer declares this check. |
+| `CI_PAUSED` | The operator has switched first-party CI off for this project, so a CI step is not re-run. |
 | `CHECK_DISPATCH_FAILED` (`502`) | The new run was created but the runner could not be reached; it is `errored`. |
 
 A re-run does not pick up new commits and cannot be used to carry a result to
