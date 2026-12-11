@@ -396,7 +396,7 @@ export function buildTools(
     ),
     tool(
       "stratum_commit",
-      "Commit to a workspace: write, patch, delete and rename files, all in one commit. `files` maps repo-relative paths to full new contents (text). `patch` maps the path of an existing text file to a unified diff for it (one file's section of `git diff`; the hunks are required, `---`/`+++` headers optional), applied to the file as the workspace has it now: use it to change a large file without sending all of it. A patch whose context does not match the file is refused; re-read the file and diff again. `delete` lists tracked files to remove. `rename` maps a tracked file's old path to its new path; the file keeps its exact bytes and mode, so a rename works for binary files too. The commit must change something: give at least one entry across the four (pass `files: {}` when you send none). A path may appear only once across them: to rename and edit a file, rename it here and write or patch the new path in a second commit. A delete, rename or patch source that is not a file in the workspace, a rename target that already exists, a path inside .git, and a path with a '..' segment or leading '/' are all refused, and nothing is committed. Deleting or renaming protected config (.stratum/, .github/) is handled exactly like editing it: the change needs the same approval or signed-in promotion. Over MCP the whole request is capped at 8 MB (the REST API allows 25 MB), and at 2,000 paths counting all four together. Needs write access to the workspace (its creator or a project admin).",
+      "Commit to a workspace: write, patch, delete and rename files, all in one commit. `files` maps repo-relative paths to full new contents (text). `patch` maps the path of an existing text file to a unified diff for it (one file's section of `git diff`; the hunks are required, `---`/`+++` headers optional), applied to the file as the workspace has it now: use it to change a large file without sending all of it. A patch whose context does not match the file is refused; re-read the file and diff again. `delete` lists tracked files to remove. `rename` maps a tracked file's old path to its new path; the file keeps its exact bytes and mode, so a rename works for binary files too. `mode` maps a path to `100755` (executable) or `100644` (not): a path written, patched or renamed here, or a file already in the workspace. Without it a new file is not executable and an existing one keeps its mode. The commit must change something: give at least one entry across the five (pass `files: {}` when you send none). A path may appear only once across them: to rename and edit a file, rename it here and write or patch the new path in a second commit. A delete, rename or patch source that is not a file in the workspace, a rename target that already exists, a path inside .git, and a path with a '..' segment or leading '/' are all refused, and nothing is committed. Deleting or renaming protected config (.stratum/, .github/) is handled exactly like editing it: the change needs the same approval or signed-in promotion. Over MCP the whole request is capped at 8 MB (the REST API allows 25 MB), and at 2,000 paths counting all five together. Needs write access to the workspace (its creator or a project admin).",
       {
         workspace: {
           type: "string",
@@ -407,7 +407,7 @@ export function buildTools(
         files: {
           type: "stringMap",
           description:
-            "Map of repo-relative path to complete new file content; pass {} when the commit only patches, deletes or renames",
+            "Map of repo-relative path to complete new file content; pass {} when the commit only patches, deletes, renames or sets modes",
         },
         delete: {
           type: "stringList",
@@ -425,26 +425,35 @@ export function buildTools(
             "Map of an existing text file's repo-relative path to a unified diff to apply to it",
           optional: true,
         },
+        mode: {
+          type: "stringMap",
+          description:
+            'Map of repo-relative path to the file mode it ends up with: "100755" (executable) or "100644"',
+          optional: true,
+        },
       },
       (a) => {
         const files = a.files;
         const deletes = a.delete ?? [];
         const renames = a.rename ?? {};
         const patches = a.patch ?? {};
+        const modes = a.mode ?? {};
         if (
           Object.keys(files).length === 0 &&
           deletes.length === 0 &&
           Object.keys(renames).length === 0 &&
-          Object.keys(patches).length === 0
+          Object.keys(patches).length === 0 &&
+          Object.keys(modes).length === 0
         ) {
           throw new InvalidArgumentError(
-            "give at least one of 'files', 'patch', 'delete' or 'rename' with something in it",
+            "give at least one of 'files', 'patch', 'delete', 'rename' or 'mode' with something in it",
           );
         }
         return client.commitToWorkspace(a.workspace, a.project_id, files, a.message, {
           ...(deletes.length > 0 ? { delete: deletes } : {}),
           ...(Object.keys(renames).length > 0 ? { rename: renames } : {}),
           ...(Object.keys(patches).length > 0 ? { patch: patches } : {}),
+          ...(Object.keys(modes).length > 0 ? { mode: modes } : {}),
         });
       },
     ),

@@ -185,6 +185,76 @@ export async function applyCommitEdits(
 }
 
 /**
+ * Set the file modes a commit asks for (SI-110), after its deletes and
+ * renames are staged and before `commitAndPush` writes and commits.
+ *
+ * A path the commit writes or patches is written into the working tree here
+ * with the asked-for mode; `commitAndPush` then writes the same contents over
+ * it, which keeps the mode, and stages it. Any other path must be a file in
+ * the index (an untouched tracked file, or a rename target the edits just
+ * staged), and its index entry is re-pointed at the same blob with the new
+ * mode, so its bytes never pass through a string. Refused with nothing
+ * changed: a mode for a path that is neither written nor a tracked file.
+ */
+export async function applyCommitModes(
+  fs: NodeFS,
+  dir: string,
+  writes: Record<string, string>,
+  modes: Record<string, string>,
+  logger: Logger,
+): Promise<Result<void, AppError>> {
+  const paths = Object.keys(modes);
+  if (paths.length === 0) return ok(undefined);
+
+  const indexPaths = paths.filter((path) => !Object.hasOwn(writes, path));
+  const lookup = await fromPromise(lookUpIndex(fs, dir, indexPaths));
+  if (!lookup.success) {
+    logger.error("Failed to read the index for file modes", lookup.error);
+    return err(new ExternalServiceError("Git", "Failed to read the index", lookup.error));
+  }
+  for (const path of indexPaths) {
+    if (!lookup.data.files.has(path)) {
+      return invalid(
+        `${path} is not a file in the workspace or in this commit, so it cannot be given a mode`,
+      );
+    }
+  }
+
+  const base = dir.endsWith("/") ? dir : `${dir}/`;
+  for (const path of paths) {
+    const mode = Number.parseInt(modes[path] as string, 8);
+    const contents = writes[path];
+    if (contents !== undefined) {
+      try {
+        await fs.promises.writeFile(`${base}${path}`, contents, { mode: mode & 0o777 });
+      } catch (error) {
+        logger.error(
+          "Failed to set a file mode in the working tree",
+          error instanceof Error ? error : undefined,
+          {
+            path,
+          },
+        );
+        return err(new AppError(`Failed to set the mode of ${path}`, "FS_ERROR", 500));
+      }
+      continue;
+    }
+    const entry = lookup.data.files.get(path) as IndexEntry;
+    if (entry.mode === mode) continue;
+    const staged = await fromPromise(
+      git.updateIndex({ fs, dir, filepath: path, oid: entry.oid, mode }),
+    );
+    if (!staged.success) {
+      logger.error("Failed to stage a file mode", staged.error, { path });
+      return err(
+        new ExternalServiceError("Git", `Failed to set the mode of ${path}`, staged.error),
+      );
+    }
+  }
+  return ok(undefined);
+}
+
+/**
  * The file name a patch header gives, without git's `a/` or `b/` prefix, or
  * null when the header names none (a bare hunk) or names `/dev/null`.
  */

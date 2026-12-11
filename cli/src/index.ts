@@ -352,6 +352,7 @@ program
     withClient(async (client) => {
       const staged = getStagedChanges();
       const renameCount = Object.keys(staged.rename).length;
+      const modeCount = Object.keys(staged.mode).length;
       const total = staged.write.length + staged.delete.length + renameCount;
       if (total === 0) {
         throw new Error("no staged files. Stage files with 'git add' first.");
@@ -370,6 +371,7 @@ program
         {
           ...(staged.delete.length > 0 ? { delete: staged.delete } : {}),
           ...(renameCount > 0 ? { rename: staged.rename } : {}),
+          ...(modeCount > 0 ? { mode: staged.mode } : {}),
         },
       );
       // A server from before SI-110 ignores `delete` and `rename` and commits
@@ -381,9 +383,17 @@ program
           `the server committed ${result.commit} without the staged deletions and renames, because it does not support them yet. Push them over the workspace's git remote instead.`,
         );
       }
+      // The same goes for modes, which a server from before modes ignores and
+      // leaves out of its answer: the files landed, but not executable.
+      if (modeCount > 0 && result.modes === undefined) {
+        throw new Error(
+          `the server committed ${result.commit} without the staged file modes (the executable bit), because it does not support them yet. Push the mode change over the workspace's git remote instead.`,
+        );
+      }
       const parts = [`${staged.write.length} written`];
       if (staged.delete.length > 0) parts.push(`${staged.delete.length} deleted`);
       if (renameCount > 0) parts.push(`${renameCount} renamed`);
+      if (modeCount > 0) parts.push(`${modeCount} with a mode change`);
       print(`Committed ${parts.join(", ")} to '${opts.workspace}' → ${result.commit}`);
     }),
   );

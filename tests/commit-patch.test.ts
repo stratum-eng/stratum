@@ -134,6 +134,42 @@ describe("patch entries", () => {
     expect(await readAt(fs, result.data, "f.txt")).toBe("one\nTWO\nthree\n");
   });
 
+  it("applies one file's section of real git diff output", async () => {
+    // Exactly what `git diff` printed for this edit, extended headers and the
+    // no-final-newline marker included.
+    const fs = await seed({ "f.txt": "one\ntwo\nthree" });
+    const gitDiff = [
+      "diff --git a/f.txt b/f.txt",
+      "index 54d55bf..a9beb14 100644",
+      "--- a/f.txt",
+      "+++ b/f.txt",
+      "@@ -1,3 +1,3 @@",
+      " one",
+      "-two",
+      "+TWO",
+      " three",
+      "\\ No newline at end of file",
+      "",
+    ].join("\n");
+    const result = await commit(fs, {}, { "f.txt": gitDiff });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(await readAt(fs, result.data, "f.txt")).toBe("one\nTWO\nthree");
+  });
+
+  it("keeps an executable file executable", async () => {
+    const fs = new MemoryFS().toNodeFS();
+    await git.init({ fs, dir: "/", defaultBranch: "main" });
+    await fs.promises.writeFile("/run.sh", "echo a\n", { mode: 0o755 } as never);
+    await git.add({ fs, dir: "/", filepath: "run.sh" });
+    await git.commit({ fs, dir: "/", message: "seed", author, committer: author });
+    const result = await commit(fs, {}, { "run.sh": "@@ -1 +1 @@\n-echo a\n+echo b\n" });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const { tree } = await git.readTree({ fs, dir: "/", oid: result.data });
+    expect(tree.find((e) => e.path === "run.sh")?.mode).toBe("100755");
+  });
+
   it("keeps a byte-order mark and a missing final newline", async () => {
     const bom = String.fromCharCode(0xfeff);
     const base = `${bom}first\nsecond`;
@@ -262,6 +298,8 @@ describe("commit route patch validation", () => {
     ["patch not a map", { patch: ["x"] }, "patch must be an object"],
     ["patch inside .git", { patch: { ".git/config": "x" } }, ".git"],
     ["patched and written", { files: { "a.txt": "x" }, patch: { "a.txt": "y" } }, "patched"],
+    ["mode not a map", { mode: ["100755"] }, "mode must be an object"],
+    ["a mode that is not a file mode", { mode: { "a.sh": "777" } }, "100755"],
     [
       "a patch over the per-file cap",
       { patch: { "a.txt": "x".repeat(10 * 1024 * 1024 + 1) } },
