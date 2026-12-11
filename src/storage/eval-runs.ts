@@ -85,9 +85,11 @@ export function parseOutcome(value: string | null | undefined): StoredReviewOutc
     if (!OUTCOME_KINDS.includes(kind as ReviewOutcomeKind)) return undefined;
     if (typeof advisory !== "boolean") return undefined;
     const outcome: StoredReviewOutcome = { kind: kind as ReviewOutcomeKind, advisory };
-    if (Array.isArray(unreviewed) && unreviewed.every((f) => typeof f === "string")) {
-      outcome.unreviewed = unreviewed as string[];
+    if (unreviewed === undefined) return outcome;
+    if (!Array.isArray(unreviewed) || !unreviewed.every((f) => typeof f === "string")) {
+      return undefined;
     }
+    outcome.unreviewed = unreviewed as string[];
     return outcome;
   } catch {
     return undefined;

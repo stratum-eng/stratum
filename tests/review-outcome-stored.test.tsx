@@ -92,6 +92,10 @@ describe("reviewOutcome reads the stored outcome first", () => {
     });
     expect(parseOutcome('{"kind":"nope","advisory":true}')).toBeUndefined();
     expect(parseOutcome('{"kind":"passed"}')).toBeUndefined();
+    expect(
+      parseOutcome('{"kind":"incomplete","advisory":true,"unreviewed":"a.ts"}'),
+    ).toBeUndefined();
+    expect(parseOutcome('{"kind":"incomplete","advisory":true,"unreviewed":[1]}')).toBeUndefined();
     expect(parseOutcome("not json")).toBeUndefined();
     expect(parseOutcome(null)).toBeUndefined();
   });
