@@ -1,0 +1,107 @@
+// src/ runs on workerd. `nodejs_compat` provides only part of Node (no
+// node:child_process, node:worker_threads or node:sqlite, and most of node:fs
+// is a stub), and since PR #624 @types/node is in the program, so an import of
+// one of those under src/ now typechecks and would only fail at deploy or at
+// runtime (SI-111). biome.json closes that gap with a src/** override of
+// nursery/noRestrictedImports that refuses every Node built-in, bare or
+// node:-prefixed. These tests keep that list complete as Node adds modules and
+// prove the rule fires on a real file.
+//
+// To use a Node module in src/, first confirm workerd provides it under the
+// compatibility date in wrangler.toml, then add it to ALLOWED below and drop
+// both of its entries from the biome.json override.
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { builtinModules } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+// The URL pathname, not fileURLToPath: workers-types and @types/node disagree on URL.
+const ROOT = decodeURIComponent(new URL("..", import.meta.url).pathname);
+const BIOME = join(ROOT, "node_modules", ".bin", "biome");
+
+/** Node built-ins src/ may import. Empty: nothing in src/ needs one today. */
+const ALLOWED = new Set<string>([]);
+
+/** Built-ins that exist only with the node: prefix, which Node 22 leaves out of builtinModules. */
+const PREFIX_ONLY = ["sea", "sqlite", "test", "test/reporters"];
+
+interface BiomeConfig {
+  overrides?: {
+    include?: string[];
+    linter?: {
+      rules?: {
+        nursery?: {
+          noRestrictedImports?: { level: string; options?: { paths?: Record<string, string> } };
+        };
+      };
+    };
+  }[];
+}
+
+function readConfig(): BiomeConfig {
+  return JSON.parse(readFileSync(join(ROOT, "biome.json"), "utf8")) as BiomeConfig;
+}
+
+function srcRule(config: BiomeConfig) {
+  const override = config.overrides?.find((o) => o.include?.includes("src/**"));
+  return override?.linter?.rules?.nursery?.noRestrictedImports;
+}
+
+describe("Node built-ins are refused under src/ (SI-111)", () => {
+  it("restricts every Node built-in, bare and node:-prefixed, except the allow list", () => {
+    const rule = srcRule(readConfig());
+    expect(rule?.level).toBe("error");
+    const restricted = new Set(Object.keys(rule?.options?.paths ?? {}));
+
+    const names = new Set(
+      builtinModules.filter((m) => !m.startsWith("_")).map((m) => m.replace(/^node:/, "")),
+    );
+    const missing: string[] = [];
+    for (const name of names) {
+      if (ALLOWED.has(name)) continue;
+      for (const spec of [name, `node:${name}`]) {
+        if (!restricted.has(spec)) missing.push(spec);
+      }
+    }
+    for (const name of PREFIX_ONLY) {
+      if (!ALLOWED.has(name) && !restricted.has(`node:${name}`)) missing.push(`node:${name}`);
+    }
+    expect(missing, "add these to the src/** override in biome.json").toEqual([]);
+
+    const allowedButRestricted = [...ALLOWED].filter(
+      (name) => restricted.has(name) || restricted.has(`node:${name}`),
+    );
+    expect(allowedButRestricted).toEqual([]);
+  });
+
+  it("rejects a node:child_process import in src/ and leaves tests/ alone", () => {
+    const dir = mkdtempSync(join(tmpdir(), "stratum-si111-"));
+    try {
+      // The repo's config, minus VCS integration: the temp dir is not a git checkout.
+      const config = { ...readConfig(), vcs: { enabled: false } };
+      writeFileSync(join(dir, "biome.json"), JSON.stringify(config));
+      const fixture =
+        'import { execFileSync } from "node:child_process";\n\nexport const run = execFileSync;\n';
+      mkdirSync(join(dir, "src"));
+      mkdirSync(join(dir, "tests"));
+      writeFileSync(join(dir, "src", "fixture.ts"), fixture);
+      writeFileSync(join(dir, "tests", "fixture.ts"), fixture);
+
+      const result = spawnSync(BIOME, ["lint", "--colors=off", "src", "tests"], {
+        cwd: dir,
+        encoding: "utf8",
+      });
+      const output = `${result.stdout}${result.stderr}`;
+
+      expect(result.status, output).not.toBe(0);
+      expect(output).toMatch(/src[\\/]fixture\.ts:1:\d+ lint\/nursery\/noRestrictedImports/);
+      expect(output).not.toMatch(
+        /tests[\\/]fixture\.ts:\d+:\d+ lint\/nursery\/noRestrictedImports/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
