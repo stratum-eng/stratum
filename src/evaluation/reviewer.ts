@@ -11,8 +11,7 @@
  * Either way the job is finished in one place, so a result for a run that has
  * since been superseded is dropped there rather than in each reviewer.
  *
- * Types only for now. Nothing creates a reviewer job yet; the `llm`
- * reviewer is the next step of SI-33.
+ * The `llm` reviewer is `llmReviewer` in `src/services/review-job.ts`.
  */
 import type { Env, ProjectEntry } from "../types";
 import type { Logger } from "../utils/logger";

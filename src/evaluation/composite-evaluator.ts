@@ -64,9 +64,16 @@ export class CompositeEvaluator {
 
     const passed = requireAll ? results.every((r) => r.passed) : results.some((r) => r.passed);
 
+    // A review still running as a reviewer job (SI-33) has no score yet; its
+    // placeholder 0 is left out rather than averaged in. It still counts
+    // towards `passed`, which it passes, as the advisory review it stands in
+    // for will.
+    const scored = results.some((r) => r.pending !== true)
+      ? results.filter((r) => r.pending !== true)
+      : results;
     const score = requireAll
-      ? results.reduce((sum, r) => sum + r.score, 0) / (results.length || 1)
-      : Math.max(...results.map((r) => r.score));
+      ? scored.reduce((sum, r) => sum + r.score, 0) / (scored.length || 1)
+      : Math.max(...scored.map((r) => r.score));
 
     const failingReasons = results.filter((r) => !r.passed).map((r) => r.reason);
     const reason =

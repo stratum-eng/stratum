@@ -140,6 +140,13 @@ export interface FinalizeEvaluationRunArgs {
   evalRuns: Array<{ evaluatorType: string; result: EvalResult }>;
   /** Delete standing approvals in the same transaction (#193, #238). */
   dismissApprovals: boolean;
+  /**
+   * More statements for the same batch, given the rows it is about to write
+   * (their ids included), such as the reviewer job an advisory review leaves
+   * (SI-33). They run before the change's UPDATE, so a guard on the change
+   * still being `evaluating` on this run sees the same answer as the rest.
+   */
+  guardedStatements?: (runs: EvalRun[]) => D1PreparedStatement[];
 }
 
 export interface FinalizeEvaluationRunResult {
@@ -222,6 +229,8 @@ export async function finalizeEvaluationRun(
         ),
       );
     }
+
+    if (args.guardedStatements) statements.push(...args.guardedStatements(runs));
 
     const dismissIndex = args.dismissApprovals ? statements.length : -1;
     if (args.dismissApprovals) {

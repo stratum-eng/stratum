@@ -177,6 +177,8 @@ export function stampReviews<T extends { evaluatorType: string; result: EvalResu
   const stamped = runs.map((run) => {
     if (run.evaluatorType !== "llm") return run;
     const { result } = run;
+    // A review still running as a reviewer job (SI-33) is stamped when it lands.
+    if (result.pending === true) return run;
     if (result.review === undefined) {
       if (prior === undefined) return run;
       // The review did not finish, so the last one that did still marks how

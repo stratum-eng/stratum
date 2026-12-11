@@ -34,14 +34,16 @@ import {
   getExternalPullRequestByChange,
   supersedeImportedChange,
 } from "../storage/external-pull-requests";
+import { type ReviewerJob, insertReviewerJobStatement } from "../storage/reviewer-jobs";
 import { getProject, getWorkspace } from "../storage/state";
-import type { Change, Env, EvaluationQueueMessage, ProjectEntry } from "../types";
+import type { Change, Env, EvaluateChangeMessage, ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
-import { type EvaluationRun, evaluateWorkspace } from "./change-flow";
+import { type EvaluationRun, PERMANENT_DIFF_CODES, evaluateWorkspace } from "./change-flow";
 import { dispatchChecks, dispatchTextOf } from "./check-runs";
 import { loadPriorReview } from "./incremental-review";
+import { dispatchReviewJob, llmReviewer, reviewJobDeadline, storablePolicy } from "./review-job";
 
 /**
  * A run that could not produce a verdict. `permanent` decides whether the
@@ -69,18 +71,27 @@ export interface EvaluationRunOptions {
    * (#414); a run executing on the queue has no request and relies on it.
    */
   requestOrigin?: string;
+  /**
+   * The queue consumer's run may leave an advisory AI review to a reviewer job
+   * when `ASYNC_REVIEW` allows it (SI-33). Every other caller runs the review
+   * inline, as before.
+   */
+  allowAsyncReview?: boolean;
+}
+
+/**
+ * The `ASYNC_REVIEW` switch (SI-33). Anything but "advisory" or "all" is off.
+ * "all" is "advisory" until blocking reviews can run as jobs too.
+ */
+export function asyncReviewMode(env: Pick<Env, "ASYNC_REVIEW">): "off" | "advisory" {
+  const value = env.ASYNC_REVIEW?.trim().toLowerCase();
+  return value === "advisory" || value === "all" ? "advisory" : "off";
 }
 
 export type EvaluationJobOutcome =
   | { status: "applied"; change: Change; evalResult: EvalResult; evalRuns: EvalRun[] }
   /** The change no longer waits on this run; nothing was (or should be) written. */
   | { status: "superseded" };
-
-/**
- * Diff codes that no retry can change. Everything else a diff can fail with is
- * a clone or network failure, which redelivery can fix.
- */
-const PERMANENT_DIFF_CODES = new Set(["SUBMODULES_UNSUPPORTED", "FORK_POINT_NOT_FOUND"]);
 
 /**
  * Execute one evaluation run and record its verdict — if, when it finishes,
@@ -94,7 +105,7 @@ const PERMANENT_DIFF_CODES = new Set(["SUBMODULES_UNSUPPORTED", "FORK_POINT_NOT_
 export async function runEvaluationJob(
   env: Env,
   logger: Logger,
-  message: Pick<EvaluationQueueMessage, "changeId" | "runId">,
+  message: Pick<EvaluateChangeMessage, "changeId" | "runId">,
   options: EvaluationRunOptions = {},
 ): Promise<Result<EvaluationJobOutcome, EvaluationJobError>> {
   const { changeId, runId } = message;
@@ -191,6 +202,7 @@ export async function runEvaluationJob(
     change: { title: change.title, description: change.description },
     ...(priorReview !== undefined ? { priorReview } : {}),
     stillCurrent,
+    deferAdvisoryReview: options.allowAsyncReview === true && asyncReviewMode(env) === "advisory",
   });
   if (!evaluation.success) {
     if (evaluation.error.code === "EVALUATION_SUPERSEDED") {
@@ -224,6 +236,7 @@ export async function runEvaluationJob(
     evalResult,
     billingSubject,
     policy,
+    reviewDeferred,
   } = evaluation.data;
 
   // Stale-approval dismissal, exactly as the inline re-evaluate route decides
@@ -246,6 +259,8 @@ export async function runEvaluationJob(
     touchesProtectedConfig: diffTouchesProtectedConfig(diff),
   };
 
+  // The deferred review's job lands with the verdict or not at all (SI-33).
+  let reviewJob: ReviewerJob | undefined;
   const finalized = await finalizeEvaluationRun(env.DB, log, {
     changeId,
     runId,
@@ -253,33 +268,57 @@ export async function runEvaluationJob(
     opts: statusOpts,
     evalRuns,
     dismissApprovals: tipChanged || baseChanged,
+    ...(reviewDeferred
+      ? {
+          guardedStatements: (runs: EvalRun[]) => {
+            const placeholder = runs.find((run) => run.outcome?.kind === "pending");
+            if (placeholder === undefined) return [];
+            const { statement, job } = insertReviewerJobStatement(env.DB, {
+              changeId,
+              runId,
+              reviewer: llmReviewer.kind,
+              evaluatedSha,
+              mergeBaseSha: mergeBaseOid,
+              mode: "advisory",
+              policy: storablePolicy(policy),
+              placeholderEvalRunId: placeholder.id,
+              ...(actorUserId !== undefined ? { actorUserId } : {}),
+              deadlineAt: reviewJobDeadline(policy),
+            });
+            reviewJob = job;
+            return [statement];
+          },
+        }
+      : {}),
   });
   if (!finalized.success) return err(transient(finalized.error));
 
-  return ok(
-    await recordRunVerdict(env, log, {
-      change,
-      project,
-      runId,
-      finalized,
-      evalRuns,
-      evalResult,
-      newStatus,
-      diff,
-      policy,
-      evaluatedSha,
-      evaluatedTreeOid,
-      workspaceHeadSha,
-      baseOid,
-      mergeBaseOid,
-      billingSubject,
-      actorUserId,
-      requester,
-      tipChanged,
-      baseChanged,
-      options,
-    }),
-  );
+  const outcome = await recordRunVerdict(env, log, {
+    change,
+    project,
+    runId,
+    finalized,
+    evalRuns,
+    evalResult,
+    newStatus,
+    diff,
+    policy,
+    evaluatedSha,
+    evaluatedTreeOid,
+    workspaceHeadSha,
+    baseOid,
+    mergeBaseOid,
+    billingSubject,
+    actorUserId,
+    requester,
+    tipChanged,
+    baseChanged,
+    options,
+  });
+  if (reviewJob !== undefined && finalized.data.applied) {
+    await dispatchReviewJob(env, log, reviewJob, options);
+  }
+  return ok(outcome);
 }
 
 /** What {@link recordRunVerdict} needs from the run whose verdict was just written. */

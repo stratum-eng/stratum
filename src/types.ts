@@ -1,6 +1,7 @@
 // Type-only: erased at compile time, so parameterizing DEPLOY_QUEUE with the
 // runner's message union cannot create a runtime import cycle.
 import type { DeployQueueMessage } from "./deploy/runner";
+import type { ReviewerKind } from "./evaluation/reviewer";
 import type { MirrorQueueMessage } from "./github/mirror";
 import type { MagicLinkRateLimiter } from "./queue/magic-link-limiter";
 import type { UsageMeter } from "./queue/usage-meter";
@@ -312,6 +313,13 @@ export interface Env {
    */
   REVIEW_AI_GATEWAY_ID?: string;
   /**
+   * Where the AI review runs (SI-33). Unset or "off", the default: inside the
+   * evaluation, as it always has. "advisory": an advisory `llm` review of a
+   * queued evaluation runs as its own job after the fast gates have decided,
+   * and fills in its row when it lands. "all" is treated as "advisory" for now.
+   */
+  ASYNC_REVIEW?: string;
+  /**
    * This instance's Cloudflare account id, for the daily review-spend
    * reconciliation's analytics query. Not a secret.
    */
@@ -577,11 +585,23 @@ export interface Env {
 /** One evaluation run. Keyed to the change AND the run, never the change
  * alone: the consumer drops a message whose run is no longer the one the
  * change is waiting on. */
-export interface EvaluationQueueMessage {
+export interface EvaluateChangeMessage {
   type: "change.evaluate";
   changeId: string;
   runId: string;
 }
+
+/** One reviewer job (SI-33): an AI review that runs after its run's fast gates. */
+export interface RunReviewMessage {
+  type: "review.run";
+  jobId: string;
+  changeId: string;
+  runId: string;
+  reviewer: ReviewerKind;
+}
+
+/** What the `stratum-evaluations` queue carries. */
+export type EvaluationQueueMessage = EvaluateChangeMessage | RunReviewMessage;
 
 // Import queue message types
 export interface ImportJobMessage {

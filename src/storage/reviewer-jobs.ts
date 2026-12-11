@@ -9,8 +9,9 @@
  * run. Every move is one conditional UPDATE that only an open job matches, so a
  * redelivered message or a late result can never reopen a finished job.
  *
- * Nothing creates a job yet; while the table is empty every reader here finds
- * nothing and evaluation behaves as before.
+ * Jobs are created only when the operator turns on `ASYNC_REVIEW`; while the
+ * table is empty every reader here finds nothing and evaluation behaves as
+ * before.
  */
 import { REVIEWER_KINDS, type ReviewerKind } from "../evaluation/reviewer";
 import type { EvalPolicy } from "../evaluation/types";
@@ -318,20 +319,35 @@ export async function getReviewerJob(
  * Count a consumer's start of a job. Refused (`applied: false`) once the job
  * has finished or been superseded. `started_at` keeps the first start, which
  * is when the review has been in progress since.
+ *
+ * With `leaseMs`, a job another invocation started less than that long ago is
+ * refused too: a redelivered or re-sent message must not start a second review
+ * of the same job while the first is still running, and pay for it twice. A
+ * start older than the lease is one whose worker is gone, and may be taken
+ * over. `started_at` then records the latest start, which the lease is
+ * measured from.
  */
 export async function markReviewerJobRunning(
   db: D1Database,
   logger: Logger,
-  args: { id: string; now?: string },
+  args: { id: string; now?: string; leaseMs?: number },
 ): Promise<Result<{ applied: boolean }, AppError>> {
   const now = args.now ?? new Date().toISOString();
   try {
-    const result = await db
-      .prepare(
-        `UPDATE reviewer_jobs SET status = 'running', attempts = attempts + 1, started_at = COALESCE(started_at, ?) WHERE id = ? AND ${OPEN}`,
-      )
-      .bind(now, args.id)
-      .run();
+    const statement =
+      args.leaseMs === undefined
+        ? db
+            .prepare(
+              `UPDATE reviewer_jobs SET status = 'running', attempts = attempts + 1, started_at = COALESCE(started_at, ?) WHERE id = ? AND ${OPEN}`,
+            )
+            .bind(now, args.id)
+        : db
+            .prepare(
+              `UPDATE reviewer_jobs SET status = 'running', attempts = attempts + 1, started_at = ?
+               WHERE id = ? AND (status = 'queued' OR (status = 'running' AND (started_at IS NULL OR started_at < ?)))`,
+            )
+            .bind(now, args.id, new Date(Date.parse(now) - args.leaseMs).toISOString());
+    const result = await statement.run();
     return ok({ applied: (result.meta?.changes ?? 0) > 0 });
   } catch (error) {
     const appError = dbError(error, "markReviewerJobRunning");
@@ -340,20 +356,57 @@ export async function markReviewerJobRunning(
   }
 }
 
+/**
+ * Let go of a start that ended without completing the job: back to `queued`,
+ * but only if the start is still the one made at `startedAt`, so a delivery
+ * that has since taken the job over keeps it. Best-effort: a release that
+ * fails leaves the job to its lease and, past its deadline, the sweep.
+ */
+export async function releaseReviewerJob(
+  db: D1Database,
+  logger: Logger,
+  args: { id: string; startedAt: string },
+): Promise<void> {
+  try {
+    await db
+      .prepare(
+        "UPDATE reviewer_jobs SET status = 'queued' WHERE id = ? AND status = 'running' AND started_at = ?",
+      )
+      .bind(args.id, args.startedAt)
+      .run();
+  } catch (error) {
+    logger.warn("Could not release a reviewer job for its retry", {
+      id: args.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * The UPDATE that finishes an open job, for a caller that batches it with the
+ * writes the finish stands for (`completeReviewerJob`). A job already finished
+ * or superseded is left alone.
+ */
+export function finishReviewerJobStatement(
+  db: D1Database,
+  args: { id: string; status: "done" | "failed" | "superseded"; reason?: string; now: string },
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE reviewer_jobs SET status = ?, finished_at = ?, reason = ? WHERE id = ? AND ${OPEN}`,
+    )
+    .bind(args.status, args.now, args.reason ?? null, args.id);
+}
+
 /** Finish an open job. Refused (`applied: false`) for one already finished or superseded. */
 export async function finishReviewerJob(
   db: D1Database,
   logger: Logger,
-  args: { id: string; status: "done" | "failed"; reason?: string; now?: string },
+  args: { id: string; status: "done" | "failed" | "superseded"; reason?: string; now?: string },
 ): Promise<Result<{ applied: boolean }, AppError>> {
   const now = args.now ?? new Date().toISOString();
   try {
-    const result = await db
-      .prepare(
-        `UPDATE reviewer_jobs SET status = ?, finished_at = ?, reason = ? WHERE id = ? AND ${OPEN}`,
-      )
-      .bind(args.status, now, args.reason ?? null, args.id)
-      .run();
+    const result = await finishReviewerJobStatement(db, { ...args, now }).run();
     const applied = (result.meta?.changes ?? 0) > 0;
     logger.debug("Reviewer job finished", { id: args.id, status: args.status, applied });
     return ok({ applied });
@@ -420,6 +473,33 @@ export async function listOverdueReviewerJobs(
   } catch (error) {
     const appError = dbError(error, "listOverdueReviewerJobs");
     logger.error("Failed to list overdue reviewer jobs", appError);
+    return err(appError);
+  }
+}
+
+/**
+ * Give an open job that never reported back another go: count the attempt and
+ * move its deadline, so the message the sweep sends again is not refused as
+ * overdue, and back to `queued`, so the re-sent message may start it (the
+ * worker that last started it is long gone by its deadline). Conditional on
+ * the attempts the sweep read, so two sweeps that overlap send it once.
+ */
+export async function rescheduleReviewerJob(
+  db: D1Database,
+  logger: Logger,
+  args: { id: string; attempts: number; deadlineAt: string },
+): Promise<Result<{ applied: boolean }, AppError>> {
+  try {
+    const result = await db
+      .prepare(
+        `UPDATE reviewer_jobs SET status = 'queued', attempts = attempts + 1, deadline_at = ? WHERE id = ? AND attempts = ? AND ${OPEN}`,
+      )
+      .bind(args.deadlineAt, args.id, args.attempts)
+      .run();
+    return ok({ applied: (result.meta?.changes ?? 0) > 0 });
+  } catch (error) {
+    const appError = dbError(error, "rescheduleReviewerJob");
+    logger.error("Failed to reschedule reviewer job", appError, { id: args.id });
     return err(appError);
   }
 }

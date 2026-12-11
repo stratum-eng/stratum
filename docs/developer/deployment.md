@@ -796,6 +796,25 @@ instance sets it to `@stratum/stratum` in `[env.production.vars]`; staging
 leaves it unset. To see which commit is live by hand, `npm run is-live` and the
 `deployed.commit` field of `GET /api/health/simple` answer it.
 
+`ASYNC_REVIEW` moves an advisory AI review out of the evaluation and into a
+job of its own (`src/services/review-job.ts`). Unset or `"off"`, the default,
+every review runs inside the evaluation, as before. With `"advisory"`, an
+evaluation that runs on `EVALUATION_QUEUE` and whose policy has an `llm` entry
+with `advisory: true` records its verdict from the other evaluators straight
+away. Its `llm` row shows the review as in progress, and the change can be
+approved and merged under the usual rules: an advisory review never decides
+whether a change passes. The review then runs as a `review.run` message on the
+same queue, with the same time budget as an inline review. When it lands it
+fills in that row, updates the change's score and reason, and reports to the
+pull request again, inline comments included. A job whose change has been
+re-evaluated, whose workspace has moved, or that ran out of retries or past its
+deadline is recorded as a review that didn't finish. The five-minute
+evaluation sweep sends a job whose message was lost once more, then records it
+the same way. A blocking review, a gated `git push`, and an evaluation that
+runs inside its request (no queue bound, or a failed send) still review inline.
+`"all"` is read as `"advisory"` for now. No environment in `wrangler.toml` sets
+it.
+
 `TELEMETRY_CONSENT_AT_SIGNUP` makes telemetry opt-in for **new** accounts. Only
 the literal `"true"` turns it on. With it on, every signup form (magic link, the
 username step after GitHub or Google, and the approval page of an

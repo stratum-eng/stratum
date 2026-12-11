@@ -13,6 +13,7 @@ import { sweepOverdueDeployments } from "./services/deploy-reports";
 import { runEvaluationHealthCheck } from "./services/evaluation-health";
 import { sweepStuckEvaluations } from "./services/evaluation-run";
 import { sweepPromotionReminders } from "./services/promotion-waiting";
+import { sweepOverdueReviewerJobs } from "./services/review-job";
 import { purgeExpiredAgentSignups } from "./storage/agent-signups";
 import { purgeExpiredLinkStates } from "./storage/github-app-link-states";
 import { cleanupOldImports } from "./storage/imports";
@@ -146,7 +147,12 @@ const JOB_RUNNERS: JobRunners = {
   "github-link-state-purge": (env, logger) => purgeExpiredLinkStates(env.DB, logger),
   "import-cleanup": (env, logger) => cleanupOldImports(env.DB, IMPORT_RETENTION_DAYS, logger),
   "oauth-code-sweep": (env, logger) => sweepExpiredAuthorizationCodes(env.DB, logger),
-  "evaluation-sweep": (env, logger) => sweepStuckEvaluations(env, logger),
+  // Reviewer jobs (SI-33) that never reported back ride the same sweep.
+  "evaluation-sweep": async (env, logger) => {
+    const stuck = await sweepStuckEvaluations(env, logger);
+    const reviews = await sweepOverdueReviewerJobs(env, logger);
+    return { ...stuck, reviews };
+  },
   "check-deadline-sweep": (env, logger) => sweepOverdueChecks(env, logger),
   "mirror-sweep": (env, logger) => sweepPushMirrors(env, logger),
   "deploy-report-sweep": (env, logger) => sweepOverdueDeployments(env, logger),
