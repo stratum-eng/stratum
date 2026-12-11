@@ -9,6 +9,12 @@
 # Every step is a required check unless marked `optional`. They run in order in
 # one fresh container, in one checkout, and a failing step does not stop the
 # ones after it. Reference: docs/user-guide/ci.md.
+#
+# The cli, agent and ci-executor steps pass at once when the change leaves
+# their package, the lint config and this file as the base has them: each is
+# its own package with its own lockfile. This file is read from the base, so a
+# change cannot widen what counts as untouched. In a job, refs/stratum/base is
+# the base commit and HEAD is the base plus the change.
 version: 1
 timeoutMinutes: 60
 instance: standard-2
@@ -36,6 +42,12 @@ steps:
 
   - name: cli
     run: |
+      # Passes at once when nothing it tests changed: cli/ is its own package
+      # with its own lockfile, and biome.json is the lint config it extends.
+      if git diff --quiet refs/stratum/base HEAD -- cli/ biome.json .stratum/ci.yaml; then
+        echo "cli/ is unchanged from the base commit; nothing to test."
+        exit 0
+      fi
       cd cli
       npm ci
       npm run typecheck
@@ -45,6 +57,12 @@ steps:
 
   - name: agent
     run: |
+      # Passes at once when nothing it tests changed: agent/ is its own package
+      # with its own lockfile, and biome.json is the lint config it extends.
+      if git diff --quiet refs/stratum/base HEAD -- agent/ biome.json .stratum/ci.yaml; then
+        echo "agent/ is unchanged from the base commit; nothing to test."
+        exit 0
+      fi
       cd agent
       npm ci
       npm run typecheck
@@ -53,6 +71,12 @@ steps:
 
   - name: ci-executor
     run: |
+      # Passes at once when nothing it tests changed: ci-executor/ is its own package
+      # with its own lockfile, and biome.json is the lint config it extends.
+      if git diff --quiet refs/stratum/base HEAD -- ci-executor/ biome.json .stratum/ci.yaml; then
+        echo "ci-executor/ is unchanged from the base commit; nothing to test."
+        exit 0
+      fi
       cd ci-executor
       npm ci
       npm run typecheck
