@@ -6,7 +6,7 @@ import {
   orgBlockingCredentialMint,
 } from "../services/org-second-factor";
 import { recordAudit } from "../storage/audit";
-import { applyCommitEdits, applyCommitPatches } from "../storage/commit-edits";
+import { applyCommitEdits, applyCommitModes, applyCommitPatches } from "../storage/commit-edits";
 import { isTargetDeleting } from "../storage/deletion";
 import {
   MAX_FILE_BYTES,
@@ -444,12 +444,14 @@ app.post("/:name/commit", async (c) => {
     delete?: unknown;
     rename?: unknown;
     patch?: unknown;
+    mode?: unknown;
     message?: unknown;
     projectId?: unknown;
   }>(c, MAX_COMMIT_BODY_BYTES, logger);
   if (body instanceof Response) return body;
-  // SI-110: `delete` (paths), `rename` (old path → new path) and `patch`
-  // (path → unified diff) sit beside `files` and land in the same commit.
+  // SI-110: `delete` (paths), `rename` (old path → new path), `patch`
+  // (path → unified diff) and `mode` (path → "100644" or "100755") sit beside
+  // `files` and land in the same commit.
   // `files` stays required unless one of them is given, so an old client's
   // request reads exactly as before.
   if (body.delete !== undefined && !isStringArray(body.delete))
@@ -458,11 +460,17 @@ app.post("/:name/commit", async (c) => {
     return badRequest("rename must be an object of old string paths to new string paths");
   if (body.patch !== undefined && !isStringRecord(body.patch))
     return badRequest("patch must be an object of string paths to unified diffs");
+  if (body.mode !== undefined && !isStringRecord(body.mode))
+    return badRequest('mode must be an object of string paths to "100644" or "100755"');
   const deletes: string[] = body.delete ?? [];
   const renames: Record<string, string> = body.rename ?? {};
   const patches: Record<string, string> = body.patch ?? {};
+  const modes: Record<string, string> = body.mode ?? {};
   const hasEdits =
-    deletes.length > 0 || Object.keys(renames).length > 0 || Object.keys(patches).length > 0;
+    deletes.length > 0 ||
+    Object.keys(renames).length > 0 ||
+    Object.keys(patches).length > 0 ||
+    Object.keys(modes).length > 0;
   if (body.files === undefined && hasEdits) body.files = {};
   if (!isStringRecord(body.files))
     return badRequest("files must be an object of string paths to string contents");
@@ -472,13 +480,14 @@ app.post("/:name/commit", async (c) => {
   if (!isValidUuid(body.projectId)) return badRequest("projectId must be a UUID");
 
   // Bound the payload: the commit clones the repo into a ~128MB isolate, so an
-  // unbounded file map is a memory/CPU DoS lever. Deletes and renames count
-  // against the same cap: each is one more path the commit touches.
+  // unbounded file map is a memory/CPU DoS lever. Deletes, renames, patches
+  // and modes count against the same cap: each is one more path to touch.
   const fileCount =
     Object.keys(files).length +
     deletes.length +
     Object.keys(renames).length +
-    Object.keys(patches).length;
+    Object.keys(patches).length +
+    Object.keys(modes).length;
   if (fileCount > MAX_COMMIT_FILES) {
     return badRequest(`too many files in one commit (max ${MAX_COMMIT_FILES})`);
   }
@@ -489,6 +498,7 @@ app.post("/:name/commit", async (c) => {
     delete: deletes,
     rename: renames,
     patch: patches,
+    mode: modes,
   });
   if (pathProblem) return badRequest(pathProblem);
   // The message and the path keys are part of the payload the isolate holds, so
@@ -522,7 +532,12 @@ app.post("/:name/commit", async (c) => {
       return badRequest(`commit payload too large (max ${MAX_COMMIT_BYTES} bytes)`);
     }
   }
-  for (const path of [...deletes, ...Object.keys(renames), ...Object.values(renames)]) {
+  for (const path of [
+    ...deletes,
+    ...Object.keys(renames),
+    ...Object.values(renames),
+    ...Object.keys(modes),
+  ]) {
     totalBytes += new TextEncoder().encode(path).byteLength;
     if (totalBytes > MAX_COMMIT_BYTES) {
       return badRequest(`commit payload too large (max ${MAX_COMMIT_BYTES} bytes)`);
@@ -637,6 +652,12 @@ app.post("/:name/commit", async (c) => {
     logger.warn("Commit edits refused", { workspaceName, reason: editResult.error.message });
     return badRequest(editResult.error.message);
   }
+  // Modes last: a rename target exists in the index only once the edits ran.
+  const modeResult = await applyCommitModes(fs, dir, writes, modes, logger);
+  if (!modeResult.success) {
+    logger.warn("Commit modes refused", { workspaceName, reason: modeResult.error.message });
+    return badRequest(modeResult.error.message);
+  }
   const commitResult = await commitAndPush(
     fs,
     dir,
@@ -710,6 +731,7 @@ app.post("/:name/commit", async (c) => {
     deleted: deletes.length,
     renamed: Object.keys(renames).length,
     patched: Object.keys(patches).length,
+    moded: Object.keys(modes).length,
   });
   return ok({
     workspace: workspaceName,
@@ -718,6 +740,7 @@ app.post("/:name/commit", async (c) => {
     deleted: deletes,
     renamed: renames,
     patched: Object.keys(patches),
+    modes,
   });
 });
 
