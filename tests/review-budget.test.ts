@@ -730,6 +730,24 @@ describe("the call ticket (SI-115)", () => {
     expect(await spentMicros("platform", "2026-12")).toBe(0);
   });
 
+  it("never sends a call its caller marked skipped before handing it over", async () => {
+    const ticket: CallTicket = { state: "skipped" };
+    const inner = fakeProvider();
+    const provider = new BudgetedLlmProvider(inner, {
+      env,
+      logger,
+      config: config(),
+      subject: ORG_PROJECT,
+      now: () => AT,
+    });
+
+    const result = await provider.run(SCOUT, messages, { ticket });
+
+    expect(result.success).toBe(false);
+    expect(inner.run).not.toHaveBeenCalled();
+    expect(ticket.state).toBe("skipped");
+  });
+
   it("marks a call it skips for a passed deadline as skipped", async () => {
     const ticket: CallTicket = { state: "unknown" };
     const inner = fakeProvider();

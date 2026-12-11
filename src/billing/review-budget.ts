@@ -722,8 +722,10 @@ export class BudgetedLlmProvider implements LlmProvider {
       },
       config.prices,
     );
+    // A ticket the caller already marked skipped stays skipped, so the check
+    // below refuses it.
     const ticket = options?.ticket;
-    if (ticket) ticket.state = "waiting";
+    if (ticket && ticket.state !== "skipped") ticket.state = "waiting";
     if (this.givenUp(options)) return err(notStarted());
     // Synchronous from the check to the increment, so a call started alongside
     // this one sees it.
