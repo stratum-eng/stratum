@@ -99,8 +99,10 @@ jobs:
           # github-actions ones from before SI-93. Anything held or opened by
           # hand (`npm run release:pr` uses a `release/` branch) is a person's
           # to finish.
-          OPEN="$(gh pr list --state open --json number,title,headRefName,author,labels \
-            --jq '[.[] | select((.headRefName | startswith("release/")) or
+          # Only branches in this repository count: a fork can name its branch
+          # anything, but pushing a branch here takes write access.
+          OPEN="$(gh pr list --state open --json number,title,headRefName,isCrossRepository,author,labels \
+            --jq '[.[] | select(.isCrossRepository == false) | select((.headRefName | startswith("release/")) or
               ((.headRefName | startswith("stratum/chg_")) and (.title | startswith("chore(release): v"))))]')"
           if [ "$(jq length <<< "$OPEN")" -gt 0 ]; then
             if [ "$(jq '[.[] | select(
@@ -254,6 +256,8 @@ jobs:
           if [ -z "$URL" ]; then exit 0; fi
 
           gh pr ready "$URL"
+          # The commit the checks must pass on, and the only one Merge will take.
+          echo "head=$(gh pr view "$URL" --json headRefOid --jq .headRefOid)" >> "$GITHUB_OUTPUT"
           if [ -n "$HOLD" ]; then
             gh label create release-hold --force --color D93F0B \
               --description "A release that waits for a person to merge it"
@@ -269,6 +273,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           URL: ${{ steps.pr.outputs.url }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
@@ -281,17 +286,29 @@ jobs:
             echo "::error::A required check failed on $URL, so v$VERSION was not merged"
             exit 1
           }
+          # The checks watched are the current head's: if the branch moved while
+          # they ran, they are not the release commit's, so stop.
+          if [ "$(gh pr view "$URL" --json headRefOid --jq .headRefOid)" != "$HEAD_SHA" ]; then
+            echo "::error::$URL moved off $HEAD_SHA while its checks ran, so v$VERSION was not merged"
+            exit 1
+          fi
 
       - name: Merge
         if: needs.plan.outputs.hold == '' && steps.pr.outputs.url != ''
         env:
           GH_TOKEN: ${{ github.token }}
           URL: ${{ steps.pr.outputs.url }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
-          # Merge exactly the commit the checks ran on.
-          HEAD_SHA="$(gh pr view "$URL" --json headRefOid --jq .headRefOid)"
+          # Merge exactly the commit recorded when the PR was cut, the one the
+          # checks passed on: --match-head-commit refuses the merge if the
+          # branch has moved since.
+          if [ -z "$HEAD_SHA" ]; then
+            echo "::error::No head commit was recorded for $URL, so v$VERSION was not merged"
+            exit 1
+          fi
           # GitHub computes mergeability after the PR opens, so an immediate
           # merge can be refused on a PR that is fine a few seconds later.
           for attempt in 1 2 3 4 5 6; do
