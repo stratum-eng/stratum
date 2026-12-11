@@ -9,6 +9,60 @@
 ## Commit Changes
 `POST /api/workspaces/{name}/commit`
 
+Writes, patches, deletes and renames files, and sets file modes, on the
+workspace as one commit, and answers with what the commit holds.
+Backs the MCP tool `stratum_commit` and the CLI's `stratum commit`.
+
+```bash
+curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "projectId": "0f1e2d3c-…",
+    "message": "Bump retry limit and move backoff",
+    "files": { "src/retry.ts": "…full new contents…" },
+    "patch": { "package-lock.json": "@@ -12,7 +12,7 @@\n …" },
+    "delete": ["src/old-retry.ts"],
+    "rename": { "src/backoff.ts": "src/retry/backoff.ts" },
+    "mode": { "src/retry/backoff.ts": "100755" }
+  }'
+# → 200 {"workspace":"fix-retries","commit":"…","filesChanged":["src/retry.ts"],
+#        "patched":["package-lock.json"],"deleted":["src/old-retry.ts"],
+#        "renamed":{"src/backoff.ts":"src/retry/backoff.ts"},
+#        "modes":{"src/retry/backoff.ts":"100755"},
+#        "landed":{"tree":"…","paths":[{"path":"package-lock.json","change":"modified",
+#          "oid":"…","size":198912,"mode":"100644"},…]}}
+```
+
+- **`files`:** path to complete new contents (text). Required unless one of the
+  other three has an entry.
+- **`patch`:** path of a tracked UTF-8 text file to a unified diff for it, such
+  as one file's section of `git diff` (hunks required, `---`/`+++` headers
+  optional and, when present, naming the same path). It is applied to the file
+  as the workspace has it now, with no fuzz, so only the changed lines travel.
+- **`delete`:** paths of tracked files to remove.
+- **`rename`:** a tracked file's current path to its new path. The file keeps
+  its exact bytes and mode.
+- **`mode`:** a path to `100755` (executable) or `100644`, for a path the
+  commit writes, patches or renames to, or a file already in the workspace.
+  Without it a new file is `100644` and an existing one keeps its mode.
+- **`landed` (answer):** the new tree id and every path the commit changed
+  relative to its parent, each with `change` (`added`, `modified`, `deleted`)
+  and, for a file, its blob `oid`, `size` in bytes and `mode`, read back from
+  the commit. A path the request wrote, renamed to or gave a mode that already
+  held exactly those bytes is listed as `unchanged`. Left out only if the read-back fails; the commit stands either
+  way.
+- **Refused with nothing committed:** a path named twice across the five, a
+  path inside `.git` (any case) or outside the repository, a delete, rename or
+  patch of a path that is not a file in the workspace, a rename onto an
+  existing path, a patch whose context does not match or that names another
+  file, a patch of a binary file, a mode other than `100644` or `100755`, and a
+  mode for a path that is neither written nor in the workspace.
+- **Limits:** 2,000 paths per commit, all five kinds counted together; 25 MiB
+  in all; 10 MiB per file or patch, and per patched result.
+- **Who may commit:** project write access and workspace write access (its
+  creator or a project admin). Every other refusal is a `404`.
+
 ## Mint a Workspace Remote Credential
 `POST /api/workspaces/{namespace}/{slug}/workspaces/{name}/remote-credential`
 
