@@ -340,9 +340,11 @@ const CHANGES_REQUESTABLE_STATUSES: readonly Change["status"][] = [
 /**
  * Apply a changes-requested signal that carries no Stratum reviewer row — a
  * GitHub "changes requested" review (#412). Same status rule as
- * {@link submitChangesRequested}: a change still `evaluating` keeps its status
- * and is flagged, so the run's verdict lands on `needs_changes` rather than
- * erasing the signal; any other requestable status moves to `needs_changes`.
+ * {@link submitChangesRequested}: a change still `evaluating` keeps its status,
+ * so the run's verdict lands on `needs_changes` rather than erasing the signal;
+ * any other requestable status moves to `needs_changes`. Either way the change
+ * is flagged, which an inline re-evaluation in progress reads the same way
+ * when it records its verdict (SI-6).
  * Returns the resulting status, or undefined when the change was in no
  * requestable status.
  */
@@ -353,12 +355,12 @@ export async function applyExternalChangesRequested(
 ): Promise<Result<Change["status"] | undefined, AppError>> {
   const placeholders = CHANGES_REQUESTABLE_STATUSES.map(() => "?").join(", ");
   try {
-    // SET expressions all read the pre-update row, so both CASEs see the
-    // same status.
+    // The flag is set whatever the status: a queued run clears it when it
+    // starts, an inline one in `startInlineReevaluation` (SI-6).
     const row = await db
       .prepare(
         `UPDATE changes SET
-           changes_requested_during_eval = CASE WHEN status = 'evaluating' THEN 1 ELSE changes_requested_during_eval END,
+           changes_requested_during_eval = 1,
            status = CASE WHEN status = 'evaluating' THEN status ELSE 'needs_changes' END
          WHERE id = ? AND status IN (${placeholders}) RETURNING status`,
       )
@@ -451,11 +453,14 @@ export async function submitApproval(
 /**
  * Record a request for changes and its effect on the change as ONE D1 batch.
  *
- * Outside a run the change moves to `needs_changes`, as it always has. While a
- * run is pending the status is the run's to set (#412), so the change is
- * flagged instead and the run, when it finalizes, lands on `needs_changes`
+ * Outside a queued run the change moves to `needs_changes`, as it always has.
+ * While a queued run is pending the status is the run's to set (#412), so the
+ * change keeps it and the run, when it finalizes, lands on `needs_changes`
  * rather than `accepted` — a passing verdict must not silently erase a request
- * made while it was being computed. Which of the two applies is decided by the
+ * made while it was being computed. Either way the change is flagged: a queued
+ * run reads the flag when it finalizes, and an inline re-evaluation, which does
+ * not hold the change in `evaluating`, when it records its verdict (SI-6).
+ * Which status rule applies is decided by the
  * row inside the batch, not by the status the route read, so a run starting
  * or finishing meanwhile cannot slip between them.
  *
@@ -487,12 +492,12 @@ export async function submitChangesRequested(
           createdAt,
           ...guardBinds,
         ),
-      // SET expressions all read the pre-update row, so both CASEs see the
-      // same status.
+      // The flag is set whatever the status: a queued run clears it when it
+      // starts, an inline one in `startInlineReevaluation` (SI-6).
       db
         .prepare(
           `UPDATE changes SET
-             changes_requested_during_eval = CASE WHEN status = 'evaluating' THEN 1 ELSE changes_requested_during_eval END,
+             changes_requested_during_eval = 1,
              status = CASE WHEN status = 'evaluating' THEN status ELSE 'needs_changes' END
            WHERE ${guard} RETURNING status`,
         )
