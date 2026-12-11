@@ -20,6 +20,47 @@ const MAX_ACCEPT_RANGES = 64;
 const QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
 
 /**
+ * An `Accept` header's media ranges, each as its `;`-separated parts, split
+ * only outside quoted strings: a parameter value may quote a `,` or `;`, and
+ * splitting inside it would invent a range. At most {@link MAX_ACCEPT_RANGES}.
+ */
+function mediaRanges(accept: string): string[][] {
+  const ranges: string[][] = [];
+  let parts: string[] = [];
+  let part = "";
+  let quoted = false;
+  for (let i = 0; i < accept.length; i++) {
+    const ch = accept.charAt(i);
+    if (quoted) {
+      if (ch === "\\") {
+        part += ch + accept.charAt(i + 1);
+        i++;
+        continue;
+      }
+      if (ch === '"') quoted = false;
+      part += ch;
+    } else if (ch === '"') {
+      quoted = true;
+      part += ch;
+    } else if (ch === ";") {
+      parts.push(part);
+      part = "";
+    } else if (ch === ",") {
+      parts.push(part);
+      ranges.push(parts);
+      if (ranges.length >= MAX_ACCEPT_RANGES) return ranges;
+      parts = [];
+      part = "";
+    } else {
+      part += ch;
+    }
+  }
+  parts.push(part);
+  ranges.push(parts);
+  return ranges;
+}
+
+/**
  * The quality an `Accept` header gives `mediaType`, and where it first names
  * it at that quality. Only an exact `type/subtype` match counts, as before
  * (a wildcard does not ask for a page). `q` defaults to 1 and `q=0` means not
@@ -27,9 +68,7 @@ const QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
  */
 function acceptQuality(accept: string, mediaType: string): { q: number; index: number } {
   let best = { q: 0, index: -1 };
-  const ranges = accept.split(",", MAX_ACCEPT_RANGES);
-  for (const [index, range] of ranges.entries()) {
-    const [type = "", ...params] = range.split(";");
+  for (const [index, [type = "", ...params]] of mediaRanges(accept).entries()) {
     if (type.trim().toLowerCase() !== mediaType) continue;
     let q = 1;
     let valid = true;

@@ -144,6 +144,10 @@ describe("/auth/sessions in a browser", () => {
     expect(prefersHtml("text/html;q=abc, application/json;q=0.1")).toBe(false);
     // A prefix of text/html is not text/html.
     expect(prefersHtml("text/htmlx")).toBe(false);
+    // A quoted parameter value may hold "," or ";" without starting a range.
+    expect(prefersHtml('text/html;foo="a,b";q=0, application/json')).toBe(false);
+    expect(prefersHtml('text/html;foo="x;q=0", application/json;q=0.5')).toBe(true);
+    expect(prefersHtml('text/html;foo="a\\",b";q=0, application/json')).toBe(false);
   });
 });
 
