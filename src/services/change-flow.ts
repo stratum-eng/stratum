@@ -985,14 +985,6 @@ export async function createChangeWithEvaluation(
     createCostSamples,
   );
 
-  // The files this revision touches, for the open changes that edit the same
-  // files (SI-59). The queued path records them in evaluation-run.ts.
-  await recordChangedPaths(env.DB, logger, {
-    changeId: change.id,
-    projectId: project.id,
-    paths: diffFilePaths(diff),
-  });
-
   const updateResult = await updateChangeStatus(env.DB, logger, change.id, newStatus, {
     evalScore: evalResult.score,
     evalPassed: evalResult.passed,
@@ -1023,6 +1015,16 @@ export async function createChangeWithEvaluation(
       ),
     );
   }
+
+  // The files this revision touches, for the open changes that edit the same
+  // files (SI-59). Only once the verdict is recorded, so a failed write never
+  // leaves paths for a revision the change is not on. The queued path records
+  // them in evaluation-run.ts.
+  await recordChangedPaths(env.DB, logger, {
+    changeId: change.id,
+    projectId: project.id,
+    paths: diffFilePaths(diff),
+  });
 
   // After the revision is pinned, so a runner that reports immediately finds
   // the change already on the revision its checks were dispatched for (#414).

@@ -116,7 +116,9 @@ first before both merge. Needs read access to the project; anyone else gets
 ```
 
 Each change's files are recorded when an evaluation's verdict lands, so a
-change appears here once it has been evaluated. Open means not merged,
+change appears here once it has been evaluated. On an instance with no
+evaluation queue, a re-evaluation does not record them yet: there the list
+reflects the change's first evaluation. Open means not merged,
 rejected or reverted, and for a promoted change, a pull request that is not
 merged or closed. `overlaps` is empty for a change that is not open itself. At
 most 20 changes are listed, oldest first, each with at most 10 shared paths;
