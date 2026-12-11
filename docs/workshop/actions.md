@@ -104,7 +104,8 @@ So:
   taken as clean. The dispatched review posts its findings
   as github-actions[bot], not the Claude app, because the action only starts its
   inline-comment tool on a `pull_request` event;
-- PR-Agent and the pull request preview don't run on these pull requests.
+- PR-Agent and the pull request preview don't run on these pull requests (the
+  preview's guard also skips later pushes; see Guardrails).
   CodeRabbit (a GitHub App, not a workflow) and Stratum Review still do.
 
 GitHub's auto-merge isn't used for the same reason: a merge it makes for
@@ -135,16 +136,34 @@ report adds them up.
   checking it: only on the open workshop pull request for that agent's own
   issue, a reply or thread only on that pull request, a review only on its
   current head and only as a comment, a dismissal only of CodeRabbit's request
-  for changes, at most 50 writes per run.
-- **Nothing shaped like a credential leaves an agent's machine.** The "After the
-  agents" job refuses any GitHub write whose text carries a Claude, Stratum,
-  GitHub or bearer token, and the foreman's report and soak ledger have such
-  text replaced with `[redacted]` before they are posted. GitHub masks secrets in
-  logs, not in what its API posts.
+  for changes, a resolved thread only if a review bot started it (a person's
+  thread, anyone's on this public repository, holds the merge until a person
+  resolves it), at most 50 writes per run with the soak ledger counted. Whose
+  writes they are comes from the artifact's name, which the workflow sets, not
+  from the agent's file.
+- **Nothing shaped like a credential leaves an agent's machine through the
+  workshop's own channels.** The "After the agents" job refuses any GitHub write
+  with a field that carries a Claude, Stratum, GitHub or bearer token; the
+  foreman's report and soak ledger have such text replaced with `[redacted]`;
+  the usage artifact is redacted before upload (anyone signed in to GitHub can
+  download this repository's artifacts) and only `.png` screenshots are
+  uploaded; and the Stratum relay refuses a request that carries one. GitHub
+  masks secrets in logs, not in what its API posts. These filter known shapes:
+  an agent with a shell can still read the Claude token from its own
+  environment and send it out encoded or over the network, which only an
+  egress allowlist closes.
 - **The dispatched Claude Code review splits reading from writing.** Its
   `review_dispatched` job runs the model over the pull request's code with a
-  read-only token; `post_dispatched_review`, plain code from `main` on a fresh
-  machine, posts the findings.
+  read-only token (no `id-token`, so the action can't get the Claude app's
+  token) after replacing the pull request's `.claude/`, `.mcp.json`, `CLAUDE.md`
+  and `AGENTS.md` with `main`'s; `post_dispatched_review`, plain code from `main`
+  on a fresh machine, posts the findings. A finding that can't be an inline
+  thread fails the run, so it can't slip past the merge. Only dispatched review
+  runs count toward a merge.
+- **No preview for code no person approved.** The PR preview runs a PR's own
+  code with the Cloudflare token once the PR is out of draft. When the workshop
+  marked it ready, `pr-preview.yml`'s guard skips the preview, also on later
+  pushes.
 - **Only `main`'s copy runs.** The gate refuses a dispatch on any other branch,
   so a Stratum change's branch can't run its own version of this workflow.
 - Issue text, pull request text and comments are data to every role (README,

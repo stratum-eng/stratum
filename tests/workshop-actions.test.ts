@@ -9,9 +9,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import claudeReviewWorkflow from "../.github/workflows/claude-review.yml?raw";
+import prPreviewWorkflow from "../.github/workflows/pr-preview.yml?raw";
 import workshopWorkflow from "../.github/workflows/workshop.yml?raw";
 import {
+  RELAY_CREDENTIAL_PATTERN,
   RELAY_PROFILES,
+  carriesCredential,
   isAllowedRequest,
   refusedTools,
   startRelay,
@@ -19,10 +22,12 @@ import {
   // @ts-expect-error - plain .mjs script the workflow runs with node; no types.
 } from "../scripts/workshop-mcp-proxy.mjs";
 import {
+  CREDENTIAL_PATTERN,
   MAX_REVIEW_ATTEMPTS,
   MERGED_MARKER,
   STARTED_MARKER,
   USAGE_MARKER,
+  artifactOwner,
   assignmentFitsIssue,
   capAssignments,
   centralTime,
@@ -31,6 +36,7 @@ import {
   inWorkingHours,
   isOutOfBounds,
   isPauseIssue,
+  isReviewBot,
   looksLikeCredential,
   mergeDecision,
   mergePass,
@@ -182,11 +188,26 @@ describe("contracts and pull requests", () => {
       "src/merge/queue.ts",
       "src/middleware/auth.ts",
       "src/middleware/org-ip-allowlist.tsx",
+      // The workshop's own machinery and what steers the next agent.
+      "scripts/workshop.mjs",
+      "scripts/release.ts",
+      "docs/workshop/README.md",
+      "docs/workshop/roles/builder.md",
+      "AGENTS.md",
+      "CLAUDE.md",
+      "website/CLAUDE.md",
+      ".claude/settings.json",
+      ".mcp.json",
+      // Dependency manifests, in any folder: an install script runs in CI.
+      "package.json",
+      "package-lock.json",
+      "website/package.json",
     ]) {
       expect(isOutOfBounds(path), path).toBe(true);
     }
     expect(isOutOfBounds("src/middleware/logging.ts")).toBe(false);
-    expect(isOutOfBounds("docs/workshop/README.md")).toBe(false);
+    expect(isOutOfBounds("docs/user-guide/issues.md")).toBe(false);
+    expect(isOutOfBounds("src/routes/package-json.ts")).toBe(false);
   });
 
   it("pauses on an open issue labelled or titled workshop-pause", () => {
@@ -641,6 +662,31 @@ describe("the dispatched Claude Code review", () => {
     expect(github.rest.issues.createComment).not.toHaveBeenCalled();
   });
 
+  it("fails the run when a finding can't be an inline thread, after posting it", async () => {
+    vi.stubEnv(
+      "REVIEW",
+      JSON.stringify({ findings: [{ path: "", line: 0, body: "Something is off somewhere." }] }),
+    );
+    vi.stubEnv("PR_NUMBER", "612");
+    vi.stubEnv("HEAD_SHA", SHA);
+    const github = {
+      rest: { issues: { createComment: vi.fn() }, pulls: { createReview: vi.fn() } },
+    };
+    try {
+      await expect(
+        postDispatchedReview({
+          github,
+          context: { repo: { owner: "o", repo: "r" } },
+          core: { warning: vi.fn() },
+        }),
+      ).rejects.toThrow(/couldn't be placed on a line/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    // Still posted, so nobody loses the finding.
+    expect(github.rest.pulls.createReview).toHaveBeenCalled();
+  });
+
   it("fails the dispatched run when no review was posted", () => {
     const review = parse(claudeReviewWorkflow) as Workflow;
     const last = job(review, "post_dispatched_review").steps.at(-1);
@@ -825,6 +871,114 @@ describe("GitHub writes the agents ask for", () => {
   });
 });
 
+describe("who may resolve a thread", () => {
+  it("knows the review bots, with or without the [bot] suffix", () => {
+    expect(isReviewBot("coderabbitai")).toBe(true);
+    expect(isReviewBot("coderabbitai[bot]")).toBe(true);
+    expect(isReviewBot("claude")).toBe(true);
+    expect(isReviewBot("github-actions[bot]")).toBe(true);
+    expect(isReviewBot("jnacious88")).toBe(false);
+    expect(isReviewBot("coderabbitai-impostor")).toBe(false);
+    expect(isReviewBot(undefined)).toBe(false);
+  });
+
+  it("resolves a bot's thread for an agent, and leaves a person's thread to a person", async () => {
+    const dir = mkdtempSync("/tmp/workshop-usage-");
+    mkdirSync(`${dir}/usage-builder-SI-67`);
+    writeFileSync(
+      `${dir}/usage-builder-SI-67/usage.json`,
+      JSON.stringify({
+        role: "builder",
+        issue: "67",
+        output: {
+          github: [
+            { type: "resolve", pr: 612, thread_id: "PRRT_person" },
+            { type: "resolve", pr: 612, thread_id: "PRRT_rabbit" },
+          ],
+        },
+        result: {},
+      }),
+    );
+    const get = vi.fn(async () => ({
+      data: {
+        number: 612,
+        state: "open",
+        body: "Workshop: SI-67",
+        head: { ref: "stratum/chg_x", sha: SHA, repo: { full_name: "stratum-eng/stratum" } },
+      },
+    }));
+    const graphql = vi.fn(async (query: string, vars: { id: string }) => {
+      if (query.startsWith("mutation")) return { thread: { isResolved: true } };
+      const login = vars.id === "PRRT_person" ? "someone-on-the-internet" : "coderabbitai";
+      return {
+        node: { pullRequest: { number: 612 }, comments: { nodes: [{ author: { login } }] } },
+      };
+    });
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    summary.addRaw.mockReturnValue(summary);
+    vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv("STRATUM_API_TOKEN", "");
+    try {
+      await record({
+        github: { rest: { pulls: { get }, issues: { createComment: vi.fn() } }, graphql },
+        context: { repo: { owner: "stratum-eng", repo: "stratum" } },
+        core: { warning: vi.fn(), info: vi.fn(), summary },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const mutations = graphql.mock.calls.filter(([query]) => String(query).startsWith("mutation"));
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]?.[1]).toEqual({ id: "PRRT_rabbit" });
+    const written = String(summary.addRaw.mock.calls.map((c) => c[0]).join(""));
+    expect(written).toContain("a person started it, so a person resolves it");
+  });
+
+  it("takes whose writes these are from the artifact's name, not the agent's file", async () => {
+    expect(artifactOwner("usage-foreman")).toEqual({ role: "foreman", issue: "" });
+    expect(artifactOwner("usage-builder-SI-67")).toEqual({ role: "builder", issue: "67" });
+    expect(artifactOwner("usage-admin-SI-1")).toBeNull();
+    expect(artifactOwner("screenshots-SI-67")).toBeNull();
+    // A builder on SI-67 claiming to be SI-68 still writes as SI-67.
+    const dir = mkdtempSync("/tmp/workshop-usage-");
+    mkdirSync(`${dir}/usage-builder-SI-67`);
+    writeFileSync(
+      `${dir}/usage-builder-SI-67/usage.json`,
+      JSON.stringify({
+        role: "foreman",
+        issue: "68",
+        output: { github: [{ type: "reply", pr: 700, comment_id: 1, body: "x" }] },
+        result: {},
+      }),
+    );
+    const get = vi.fn(async () => ({
+      data: {
+        number: 700,
+        state: "open",
+        body: "Workshop: SI-68",
+        head: { ref: "stratum/chg_y", sha: SHA, repo: { full_name: "stratum-eng/stratum" } },
+      },
+    }));
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    summary.addRaw.mockReturnValue(summary);
+    vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv("STRATUM_API_TOKEN", "");
+    try {
+      await record({
+        github: { rest: { pulls: { get }, issues: { createComment: vi.fn() } }, graphql: vi.fn() },
+        context: { repo: { owner: "stratum-eng", repo: "stratum" } },
+        core: { warning: vi.fn(), info: vi.fn(), summary },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const written = String(summary.addRaw.mock.calls.map((c) => c[0]).join(""));
+    expect(written).toContain("Refused a write from builder on SI-67");
+  });
+});
+
 describe("the run's write limit", () => {
   async function runWith(secondBuilderWrites: number) {
     const dir = mkdtempSync("/tmp/workshop-usage-");
@@ -953,6 +1107,41 @@ describe("the Stratum relay", () => {
       });
       expect(merge.status).toBe(403);
       expect(seen).toHaveLength(1);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("refuses a request that carries a credential, before it reaches Stratum", async () => {
+    expect(RELAY_CREDENTIAL_PATTERN.source).toBe(CREDENTIAL_PATTERN.source);
+    const key = ["sk", "ant", "oat01", "AbCdEfGhIjKlMnOp"].join("-");
+    expect(carriesCredential(`{"body":"see ${key}"}`)).toBe(true);
+    expect(carriesCredential('{"body":"Use a Bearer token here."}')).toBe(false);
+    const seen: string[] = [];
+    const server = await startRelay({
+      token: "t0k",
+      profile: "builder",
+      upstream: "https://stratum.test/mcp",
+      fetchImpl: async (url: string) => {
+        seen.push(url);
+        return new Response("{}", { status: 200 });
+      },
+    });
+    try {
+      const address = server.address() as { port: number };
+      const leak = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "stratum_comment_issue", arguments: { body: `found ${key}` } },
+        }),
+      });
+      expect(leak.status).toBe(403);
+      expect(await leak.text()).not.toContain(key);
+      expect(seen).toHaveLength(0);
     } finally {
       server.close();
     }
@@ -1381,8 +1570,35 @@ function job(workflow: Workflow, name: string): Job {
   return found;
 }
 
+describe("the PR preview", () => {
+  it("won't deploy a PR the workshop marked ready, since no person approved its code", () => {
+    const preview = parse(prPreviewWorkflow) as Workflow;
+    const guard = job(preview, "preview_guard");
+    expect(guard.permissions).toEqual({ "pull-requests": "read" });
+    expect(guard.steps[0]?.run).toContain('select(.event == "ready_for_review")');
+    expect(guard.steps[0]?.run).toContain('"github-actions[bot]"');
+    const deploy = job(preview, "deploy");
+    expect(deploy.needs).toBe("preview_guard");
+    expect(deploy.if).toContain("needs.preview_guard.outputs.allowed == 'true'");
+  });
+});
+
 describe("the workflow", () => {
   const workflow = parse(workshopWorkflow) as Workflow;
+
+  it("redacts credentials from what the agent jobs upload, and uploads only pictures", () => {
+    for (const name of ["foreman", "work"]) {
+      const save = job(workflow, name).steps.find((s) => s.name === "Save usage");
+      expect(save?.env?.CREDENTIAL_PATTERN, name).toBe(CREDENTIAL_PATTERN.source);
+      expect(save?.run, name).toContain('gsub($credential; "[redacted]")');
+    }
+    const shots = job(workflow, "work").steps.find((s) => s.name === "Upload screenshots");
+    expect(shots?.with?.path).toMatch(/\*\.png$/);
+    // No npm cache in a job an agent runs in: it could poison later restores.
+    for (const step of job(workflow, "work").steps) {
+      expect(step.with?.cache, step.name ?? step.uses).toBeUndefined();
+    }
+  });
   const usesClaude = (job: Job) =>
     job.steps.some((step) => step.uses?.startsWith("anthropics/claude-code-action@"));
 
@@ -1487,9 +1703,23 @@ describe("the workflow", () => {
     const review = parse(claudeReviewWorkflow) as Workflow;
     const reading = job(review, "review_dispatched");
     const writing = job(review, "post_dispatched_review");
+    // Every scope read-only, and no id-token, which the action would trade for
+    // the Claude app's token (one that can write).
     for (const [scope, level] of Object.entries(reading.permissions ?? {})) {
-      if (scope !== "id-token") expect(level, scope).toBe("read");
+      expect(level, scope).toBe("read");
     }
+    expect(reading.permissions).not.toHaveProperty("id-token");
+    const claude = reading.steps.find((s) => s.uses?.startsWith("anthropics/claude-code-action"));
+    expect(claude?.with?.github_token).toBe("${{ github.token }}");
+    expect(reading.if).toContain("github.ref == 'refs/heads/main'");
+    // The PR's own agent settings are replaced with main's before the model runs.
+    const names = reading.steps.map((s) => s.name);
+    const settings = reading.steps.find((s) => s.name === "Use main's agent settings");
+    expect(settings?.run).toContain("rm -rf .claude .mcp.json CLAUDE.md");
+    expect(settings?.run).toContain("AGENTS.md?ref=main");
+    expect(names.indexOf("Use main's agent settings")).toBeLessThan(
+      names.indexOf("Claude Code review"),
+    );
     expect(usesClaude(writing)).toBe(false);
     for (const step of writing.steps) {
       if (step.uses?.startsWith("actions/checkout")) expect(step.with?.ref).toBe("main");
