@@ -74,10 +74,13 @@ note() {
 # ran: "missed" (NOTE_STEP ran, so the review didn't happen), "capped" (the step
 # named CAP_STEP ran, so the daily cap skipped it), "reviewed" (neither), or
 # "unknown" when GitHub didn't answer, which is never read as a review.
+# A note step that ran but failed (its script missing, a comment that didn't
+# post) still ran, and it runs only when the review didn't, so only a skipped
+# or cancelled step counts as not run.
 run_state() {
   local steps
   if ! steps=$(gh api "repos/${repo}/actions/runs/$1/jobs" \
-    --jq "[.jobs[].steps[] | select(.conclusion == \"success\") | .name] | join(\"\\n\")"); then
+    --jq "[.jobs[].steps[] | select(.conclusion == \"success\" or .conclusion == \"failure\") | .name] | join(\"\\n\")"); then
     echo unknown
     return 0
   fi
