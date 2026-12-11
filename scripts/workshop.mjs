@@ -48,6 +48,11 @@ export const REQUIRED_STATUS = "stratum/evaluation";
 /** docs/workshop/README.md, "Out of bounds". A workshop pull request never touches these. */
 export const OUT_OF_BOUNDS_PREFIXES = [
   ".github/",
+  // The workshop's own machinery and the instructions agents read: a merged
+  // change here would run, or steer, the next run.
+  ".claude/",
+  "scripts/",
+  "docs/workshop/",
   ".stratum/",
   "migrations/",
   "src/billing/",
@@ -56,6 +61,7 @@ export const OUT_OF_BOUNDS_PREFIXES = [
 ];
 export const OUT_OF_BOUNDS_FILES = [
   "wrangler.toml",
+  "AGENTS.md",
   "src/middleware/auth.ts",
   "src/middleware/csrf.ts",
   "src/middleware/org-second-factor.tsx",
@@ -107,10 +113,18 @@ export function toCount(value) {
   return Number.isInteger(number) && number >= 0 ? number : 0;
 }
 
+/**
+ * Files out of bounds in any folder: dependency manifests (an install script runs
+ * in CI), and agent instructions and tool settings, which steer the next agent.
+ */
+export const OUT_OF_BOUNDS_NAMES = ["package.json", "package-lock.json", "CLAUDE.md", ".mcp.json"];
+
 /** A path the workshop must never change. */
 export function isOutOfBounds(path) {
+  const name = path.split("/").pop() ?? "";
   return (
     OUT_OF_BOUNDS_FILES.includes(path) ||
+    OUT_OF_BOUNDS_NAMES.includes(name) ||
     OUT_OF_BOUNDS_PREFIXES.some((prefix) => path.startsWith(prefix))
   );
 }
@@ -508,7 +522,7 @@ export function reviewPayload(findings, headSha) {
     "",
     "Dispatched by the workshop after it marked this pull request ready; posted by the workflow, not the Claude app.",
   ];
-  return { count, comments: inline, body: lines.join("\n") };
+  return { count, loose: loose.length, comments: inline, body: lines.join("\n") };
 }
 
 /**
@@ -578,7 +592,19 @@ export async function postDispatchedReview({ github, context, core }) {
         ? `${payload.body}\n\nGitHub couldn't place these on a line of the diff:\n${unplaced.join("\n")}`
         : payload.body,
     });
+    if (unplaced.length > 0) failUnplaced(unplaced.length);
   }
+  if (payload.loose > 0) failUnplaced(payload.loose);
+}
+
+/**
+ * A finding that isn't an inline thread can't hold the merge, so the run fails:
+ * the merge pass then retries the review once and leaves the PR for a person.
+ */
+function failUnplaced(count) {
+  throw new Error(
+    `${count} finding(s) couldn't be placed on a line of the diff, so they can't hold the merge; failing the run.`,
+  );
 }
 
 /** A small client for the Stratum issues API (docs/user-guide/issues.md). */
@@ -668,6 +694,17 @@ async function scoreboardIssue(stratum, today) {
   let current = ours.find((issue) => issue.title === title);
   for (const issue of ours) {
     if (issue.title !== title) await stratum.update(issue.number, { status: "closed" });
+  }
+  if (!current) {
+    // Today's board closed early (an agent can close issues): reopen it rather
+    // than start a new one, so the day's count doesn't go back to 0.
+    const closed = (await stratum.list({ status: "closed", q: title })).find(
+      (issue) => issue.authorId === me.id && issue.title === title,
+    );
+    if (closed) {
+      await stratum.update(closed.number, { status: "open" });
+      current = { ...closed, status: "open" };
+    }
   }
   if (!current) {
     current = await stratum.create(
@@ -964,8 +1001,10 @@ export async function mergePass({ github, context, core }) {
         stratum.get(issueNumber).catch(() => null),
       ]);
 
-      // The Claude Code review on this head: a pull_request run on the commit, or
-      // a run this pass dispatched, which carries the commit in its name.
+      // The Claude Code review on this head: only a run this pass dispatched,
+      // which carries the commit in its name. A pull_request run can succeed
+      // without reviewing (over the daily cap, or the model failed), so it
+      // doesn't count.
       const { data: reviewRunsData } = await github.rest.actions.listWorkflowRuns({
         owner,
         repo,
@@ -974,9 +1013,7 @@ export async function mergePass({ github, context, core }) {
       });
       const claudeReviewRuns = reviewRunsData.workflow_runs.filter(
         (run) =>
-          (run.event === "pull_request" && run.head_sha === sha && run.conclusion !== "skipped") ||
-          (run.event === "workflow_dispatch" &&
-            run.display_title === reviewRunName(pr.number, sha)),
+          run.event === "workflow_dispatch" && run.display_title === reviewRunName(pr.number, sha),
       );
       let prAgentRunning = false;
       for (const status of ["queued", "in_progress"]) {
@@ -1189,7 +1226,15 @@ export async function record({ github, context, core }) {
   try {
     for (const name of await readdir(dir)) {
       try {
-        files.push(JSON.parse(await readFile(join(dir, name, "usage.json"), "utf8")));
+        // The folder's name comes from the workflow (the artifact name), the
+        // file from the agent's machine: the name says whose writes these are.
+        const who = artifactOwner(name);
+        if (!who) {
+          core.warning(`Skipped ${name}: not a workshop usage artifact.`);
+          continue;
+        }
+        const file = JSON.parse(await readFile(join(dir, name, "usage.json"), "utf8"));
+        files.push({ ...(file && typeof file === "object" ? file : {}), ...who });
       } catch (error) {
         core.warning(`Could not read ${name}: ${error.message}`);
       }
@@ -1219,6 +1264,21 @@ export async function record({ github, context, core }) {
     }
   }
   await core.summary.write();
+}
+
+/** Review bots whose threads an agent may resolve once it has fixed or answered them. */
+export const REVIEW_BOTS = ["claude", "coderabbitai", "github-actions", "stratum-review"];
+
+/** A login (GraphQL drops the `[bot]` suffix; REST keeps it) that is one of REVIEW_BOTS. */
+export function isReviewBot(login) {
+  return typeof login === "string" && REVIEW_BOTS.includes(login.replace(/\[bot\]$/, ""));
+}
+
+/** The role and issue an artifact folder belongs to, from its name, or null. */
+export function artifactOwner(name) {
+  if (name === "usage-foreman") return { role: "foreman", issue: "" };
+  const match = String(name).match(/^usage-(builder|designer|tester|reviewer)-SI-(\d+)$/);
+  return match ? { role: match[1], issue: match[2] } : null;
 }
 
 /** GitHub issue that carries the soak ledger (docs/workshop/foreman.md, step 8). */
@@ -1413,11 +1473,21 @@ async function applyWrites({ github, owner, repo, core, entries }) {
           lines.push(`Replied for ${who} on PR #${pr.number}.`);
         } else if (write.type === "resolve") {
           const found = await github.graphql(
-            "query($id: ID!) { node(id: $id) { ... on PullRequestReviewThread { pullRequest { number } } } }",
+            "query($id: ID!) { node(id: $id) { ... on PullRequestReviewThread { pullRequest { number } comments(first: 1) { nodes { author { login } } } } } }",
             { id: write.threadId },
           );
           if (found?.node?.pullRequest?.number !== pr.number) {
             lines.push(`Refused to resolve a thread for ${who}: it isn't on PR #${pr.number}.`);
+            continue;
+          }
+          // An agent resolves only a review bot's thread. A person's thread,
+          // anyone's on a public repository, holds the merge until a person
+          // resolves it, so planted instructions can't clear it.
+          const starter = found?.node?.comments?.nodes?.[0]?.author?.login;
+          if (!isReviewBot(starter)) {
+            lines.push(
+              `Refused to resolve a thread for ${who} on PR #${pr.number}: a person started it, so a person resolves it.`,
+            );
             continue;
           }
           await github.graphql(

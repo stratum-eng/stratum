@@ -21,6 +21,21 @@
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
 
+/**
+ * Credential shapes no agent request may carry to Stratum: an agent that read a
+ * secret from its machine (the Claude token is in its environment) could
+ * otherwise post it in an issue comment or a commit. Kept equal to
+ * CREDENTIAL_PATTERN in scripts/workshop.mjs (a test checks); this file is
+ * copied alone to the relay's folder, so it can't import it.
+ */
+export const RELAY_CREDENTIAL_PATTERN =
+  /(sk-ant-[A-Za-z0-9_-]{8,}|stratum_(?:user|agent|scim)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{20,})/;
+
+/** Does this request body carry something shaped like a credential? */
+export function carriesCredential(text) {
+  return RELAY_CREDENTIAL_PATTERN.test(text);
+}
+
 export const UPSTREAM_DEFAULT = "https://app.usestratum.dev/mcp";
 
 /** Request headers passed upstream. Everything else (cookies, auth) is dropped. */
@@ -146,16 +161,31 @@ export async function startRelay({
       return;
     }
     try {
-      const body =
-        req.method === "POST" ? Buffer.concat(await Array.fromAsync(req)) : undefined;
+      const body = req.method === "POST" ? Buffer.concat(await Array.fromAsync(req)) : undefined;
       if (body) {
+        if (carriesCredential(body.toString("utf8"))) {
+          res.writeHead(403, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: null,
+              error: {
+                code: -32002,
+                message: "Refused: the request contains something shaped like a credential.",
+              },
+            }),
+          );
+          return;
+        }
         const refused = refusedTools(body.toString("utf8"), allowed);
         if (refused.length > 0) {
           res.writeHead(403, { "content-type": "application/json" }).end(
             JSON.stringify({
               jsonrpc: "2.0",
               id: null,
-              error: { code: -32001, message: `Not allowed for this workshop role: ${refused.join(", ")}` },
+              error: {
+                code: -32001,
+                message: `Not allowed for this workshop role: ${refused.join(", ")}`,
+              },
             }),
           );
           return;
