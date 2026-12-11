@@ -8,6 +8,7 @@ import { runImportSweep } from "./queue/import-sweep";
 import { runTtlSweep } from "./queue/ttl-sweep";
 import { syncAllProjects } from "./routes/sync";
 import { sweepOverdueChecks } from "./services/check-runs";
+import { checkDeployLag } from "./services/deploy-lag";
 import { sweepOverdueDeployments } from "./services/deploy-reports";
 import { runEvaluationHealthCheck } from "./services/evaluation-health";
 import { sweepStuckEvaluations } from "./services/evaluation-run";
@@ -39,7 +40,8 @@ export type ScheduledJob =
   | "evaluation-health"
   | "review-spend-reconcile"
   | "review-cost-report"
-  | "promotion-reminder-sweep";
+  | "promotion-reminder-sweep"
+  | "deploy-lag-check";
 
 /** How long a finished import job is kept before `import-cleanup` prunes it. */
 const IMPORT_RETENTION_DAYS = 30;
@@ -91,6 +93,10 @@ const IMPORT_RETENTION_DAYS = 30;
  * `deploy-report-sweep` (#416) is one indexed query and a conditional write per
  * row it finds: a pipeline deployment the CI executor never reported on is
  * failed, so it stops holding its environment.
+ *
+ * `deploy-lag-check` (SI-81) is one GitHub compare call, two run-list reads
+ * only when production has trailed main past its threshold, and an ops alert
+ * when nothing is on its way. Off unless `DEPLOY_LAG_PROJECT` is set.
  */
 export function jobsForCron(cron: string): ScheduledJob[] {
   switch (cron) {
@@ -105,6 +111,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "mirror-sweep",
         "deploy-report-sweep",
         "promotion-reminder-sweep",
+        "deploy-lag-check",
       ];
     case "0 4 * * *":
       return ["backup"];
@@ -147,6 +154,7 @@ const JOB_RUNNERS: JobRunners = {
   "review-spend-reconcile": (env, logger) => reconcileReviewSpend(env, logger),
   "review-cost-report": (env, logger) => reportReviewCost(env, logger),
   "promotion-reminder-sweep": (env, logger) => sweepPromotionReminders(env, logger),
+  "deploy-lag-check": (env, logger) => checkDeployLag(env, logger),
 };
 
 /**
