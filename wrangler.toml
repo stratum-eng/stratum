@@ -211,6 +211,18 @@ queue = "stratum-deploys"
 binding = "EVALUATION_QUEUE"
 queue = "stratum-evaluations"
 
+# Optional: AI review jobs on a queue of their own (SI-33), so a review never
+# holds one of the evaluation consumer's two slots. Off: commented out because
+# a bound queue that does not exist fails the deploy. To enable, create the
+# queue and its dead-letter queue first:
+#   wrangler queues create stratum-reviews
+#   wrangler queues create stratum-reviews-dlq
+# then uncomment this block and the stratum-reviews consumer below. Unbound,
+# review jobs go to the evaluation queue, which keeps handling them either way.
+# [[queues.producers]]
+# binding = "REVIEW_QUEUE"
+# queue = "stratum-reviews"
+
 # Push mirror to GitHub (#417). Create before the first deploy:
 #   wrangler queues create stratum-mirrors
 # Unbound, mirrors are pushed by the five-minute sweep instead, so they lag a
@@ -278,6 +290,23 @@ max_concurrency = 2
 max_retries = 2
 retry_delay = 30
 dead_letter_queue = "stratum-evaluations-dlq"
+
+# Optional reviews consumer (SI-33): uncomment with the REVIEW_QUEUE producer
+# above, once both queues exist. One job per invocation, four at a time: a
+# review is mostly waiting on the model, holds no clone, and has no slot of the
+# evaluation consumer to share. max_retries = 3 is one more than the consumer
+# itself uses (it completes the job as incomplete on its third delivery), so a
+# delivery killed outright still gets a delivery that settles the job.
+# visibility_timeout_ms is the 15-minute consumer wall clock, the ceiling of
+# ASYNC_REVIEW_TIMEOUT_MS.
+# [[queues.consumers]]
+# queue = "stratum-reviews"
+# max_batch_size = 1
+# max_concurrency = 4
+# max_retries = 3
+# retry_delay = 30
+# visibility_timeout_ms = 900000
+# dead_letter_queue = "stratum-reviews-dlq"
 
 # One push per invocation, and one invocation at a time: a push clones the
 # repository into the isolate's memory (full history on a first push), and
@@ -533,6 +562,14 @@ ENTITLEMENTS_ENFORCE = "0"
 # the change closed. Unset or "off", the default, every review runs inline.
 # Per-env, like every var here.
 # ASYNC_REVIEW = "advisory"
+#
+# A review job's time budget in milliseconds, in place of the inline review's
+# (SI-33): its deadline and lease, the AI review's own deadline, and its
+# per-call timeout when the policy's `llm` entry sets no `timeoutMs`. At most
+# 900000 (the 15-minute queue consumer wall clock); keep it a minute or so
+# under that, so a review that uses all of it can still record its result.
+# Unset, jobs take the inline budget. Inline reviews never read it.
+# ASYNC_REVIEW_TIMEOUT_MS = "600000"
 
 # Secrets — set via: wrangler secret put <NAME>
 # POSTHOG_API_KEY =  # telemetry sends route patterns only, never concrete paths
@@ -659,6 +696,13 @@ queue = "stratum-deploys"
 binding = "EVALUATION_QUEUE"
 queue = "stratum-evaluations"
 
+# Optional reviews queue (SI-33); see the top-level REVIEW_QUEUE comment. The
+# deploy job creates the queues it reads from this file, so for this
+# environment enabling it is uncommenting this block and the consumer below.
+# [[env.production.queues.producers]]
+# binding = "REVIEW_QUEUE"
+# queue = "stratum-reviews"
+
 [[env.production.queues.producers]]
 binding = "MIRROR_QUEUE"
 queue = "stratum-mirrors"
@@ -692,6 +736,16 @@ max_concurrency = 2
 max_retries = 2
 retry_delay = 30
 dead_letter_queue = "stratum-evaluations-dlq"
+
+# Optional; see the top-level stratum-reviews consumer for the knobs.
+# [[env.production.queues.consumers]]
+# queue = "stratum-reviews"
+# max_batch_size = 1
+# max_concurrency = 4
+# max_retries = 3
+# retry_delay = 30
+# visibility_timeout_ms = 900000
+# dead_letter_queue = "stratum-reviews-dlq"
 
 # See the top-level stratum-mirrors consumer for the knobs.
 [[env.production.queues.consumers]]
@@ -932,6 +986,13 @@ queue = "stratum-deploys-staging"
 binding = "EVALUATION_QUEUE"
 queue = "stratum-evaluations-staging"
 
+# Optional reviews queue (SI-33), suffixed like the others; see the top-level
+# REVIEW_QUEUE comment. Enabling it is uncommenting this block and the
+# consumer below (the staging deploy creates the queues it reads here).
+# [[env.staging.queues.producers]]
+# binding = "REVIEW_QUEUE"
+# queue = "stratum-reviews-staging"
+
 [[env.staging.queues.producers]]
 binding = "MIRROR_QUEUE"
 queue = "stratum-mirrors-staging"
@@ -969,6 +1030,16 @@ max_concurrency = 2
 max_retries = 2
 retry_delay = 30
 dead_letter_queue = "stratum-evaluations-dlq-staging"
+
+# Optional; see the top-level stratum-reviews consumer for the knobs.
+# [[env.staging.queues.consumers]]
+# queue = "stratum-reviews-staging"
+# max_batch_size = 1
+# max_concurrency = 4
+# max_retries = 3
+# retry_delay = 30
+# visibility_timeout_ms = 900000
+# dead_letter_queue = "stratum-reviews-dlq-staging"
 
 # Suffixed for the same reason as every staging queue above. See the top-level
 # stratum-mirrors consumer for the knobs.

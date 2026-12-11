@@ -20,6 +20,7 @@
  * cannot run, or never reports back, fails the change closed, as an inline
  * review that timed out does. So a blocking change never stays `evaluating`.
  */
+import { MAX_ASYNC_REVIEW_TIMEOUT_MS } from "../evaluation/limits";
 import type { Reviewer, ReviewerKind } from "../evaluation/reviewer";
 import type { EvalPolicy, EvalResult } from "../evaluation/types";
 import { reportStandingVerdict } from "../github/report-standing";
@@ -55,6 +56,7 @@ import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import {
   DEFAULT_EVALUATOR_DEADLINE_MS,
+  EVALUATOR_DEADLINE_GRACE_MS,
   type EvaluationRun,
   PERMANENT_DIFF_CODES,
   billingContextFor,
@@ -120,17 +122,15 @@ export const REVIEW_JOB_DETAIL = {
 export const llmReviewer: Reviewer = {
   kind: "llm",
   evaluatorType: "llm",
-  // The inline budget for now; a longer one for jobs is a later step of SI-33.
-  budgetMs(policy) {
+  // The operator's job budget when one is set, else the inline budget.
+  budgetMs(policy, env) {
+    const configured = asyncReviewTimeoutMs(env);
+    if (configured !== undefined) return configured;
     const entry = policy.evaluators.find((cfg) => cfg.type === "llm");
     return entry !== undefined ? evaluatorDeadlineMs(entry) : DEFAULT_EVALUATOR_DEADLINE_MS;
   },
   async run(input) {
-    const { env, logger, project, policy, diff } = input;
-    const reviewOnly: EvalPolicy = {
-      ...policy,
-      evaluators: policy.evaluators.filter((cfg) => cfg.type === "llm"),
-    };
+    const { env, logger, project, diff } = input;
     // The job's deadline is absolute: a review that starts late gets only what
     // is left of it, so it has stopped before the overdue sweep can act on the
     // job (the sweep waits a grace period past the deadline).
@@ -138,6 +138,11 @@ export const llmReviewer: Reviewer = {
     if (remainingMs <= 0) {
       return { status: "finished", result: incompleteReview(REVIEW_JOB_DETAIL.deadline) };
     }
+    const policy = withJobBudget(input.policy, env, remainingMs);
+    const reviewOnly: EvalPolicy = {
+      ...policy,
+      evaluators: policy.evaluators.filter((cfg) => cfg.type === "llm"),
+    };
     // `buildEvaluators` always adds the secret scan, which already ran.
     const built = (await buildEvaluators(env, reviewOnly, project, logger))
       .filter(({ type }) => type === "llm")
@@ -158,13 +163,58 @@ export const llmReviewer: Reviewer = {
   },
 };
 
+/**
+ * `ASYNC_REVIEW_TIMEOUT_MS` as a budget: a positive whole number of
+ * milliseconds, at most {@link MAX_ASYNC_REVIEW_TIMEOUT_MS}; undefined when
+ * unset or unusable, so jobs keep the inline budget.
+ */
+export function asyncReviewTimeoutMs(
+  env: Pick<Env, "ASYNC_REVIEW_TIMEOUT_MS">,
+): number | undefined {
+  // String() as well: a var written unquoted in wrangler.toml arrives as a number.
+  const raw = String(env.ASYNC_REVIEW_TIMEOUT_MS ?? "").trim();
+  if (!/^\d+$/.test(raw)) return undefined;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) return undefined;
+  return Math.min(MAX_ASYNC_REVIEW_TIMEOUT_MS, value);
+}
+
+/**
+ * The policy a job's review runs under: with an operator budget, each `llm`
+ * entry carries what is left of it (`jobBudgetMs`), less the grace the outer
+ * deadline adds, so the review's own deadline, its per-call timeout when the
+ * policy sets none, and the provider's transport timeout all follow the job's
+ * budget rather than the inline one. Without one, the policy as stored.
+ */
+function withJobBudget(
+  policy: EvalPolicy,
+  env: Pick<Env, "ASYNC_REVIEW_TIMEOUT_MS">,
+  remainingMs: number,
+): EvalPolicy {
+  const budget = asyncReviewTimeoutMs(env);
+  if (budget === undefined) return policy;
+  const jobBudgetMs = Math.max(1, Math.min(budget, remainingMs) - EVALUATOR_DEADLINE_GRACE_MS);
+  return {
+    ...policy,
+    evaluators: policy.evaluators.map((cfg) =>
+      cfg.type === "llm" ? { ...cfg, jobBudgetMs } : cfg,
+    ),
+  };
+}
+
 function reviewerFor(kind: ReviewerKind): Reviewer | undefined {
   return kind === "llm" ? llmReviewer : undefined;
 }
 
 /** When a job made now must have answered by. */
-export function reviewJobDeadline(policy: EvalPolicy, now: number = Date.now()): string {
-  return new Date(now + llmReviewer.budgetMs(policy) + REVIEW_JOB_START_ALLOWANCE_MS).toISOString();
+export function reviewJobDeadline(
+  env: Pick<Env, "ASYNC_REVIEW_TIMEOUT_MS">,
+  policy: EvalPolicy,
+  now: number = Date.now(),
+): string {
+  return new Date(
+    now + llmReviewer.budgetMs(policy, env) + REVIEW_JOB_START_ALLOWANCE_MS,
+  ).toISOString();
 }
 
 /**
@@ -599,7 +649,7 @@ export async function runReviewJob(
   if (reviewer === undefined) {
     return complete({ failure: `no ${job.reviewer} reviewer is available` });
   }
-  const leaseMs = reviewer.budgetMs(job.policy);
+  const leaseMs = reviewer.budgetMs(job.policy, env);
   if (Date.parse(job.deadlineAt) <= Date.now()) {
     // A delivery still inside its lease stops at the deadline and finishes
     // the job itself; the sweep settles it if that delivery never reports.
@@ -739,6 +789,18 @@ export async function runReviewJob(
 }
 
 /**
+ * Where a `review.run` message goes: the reviews queue when an operator has
+ * bound one (`stratum-reviews`), so reviews stop sharing the evaluation
+ * consumer's slots; otherwise the evaluation queue, as before. Both consumers
+ * run the same job, so a message already on either is handled after a switch.
+ */
+export function reviewQueue(
+  env: Pick<Env, "REVIEW_QUEUE" | "EVALUATION_QUEUE">,
+): Pick<Queue<RunReviewMessage>, "send"> | undefined {
+  return env.REVIEW_QUEUE ?? env.EVALUATION_QUEUE;
+}
+
+/**
  * Send a new job its message, or run it here if it cannot be sent: the run
  * that made it has nothing else to wait for. A job that fails here is left
  * open for {@link sweepOverdueReviewerJobs}.
@@ -756,9 +818,10 @@ export async function dispatchReviewJob(
     runId: job.runId,
     reviewer: job.reviewer,
   };
-  if (env.EVALUATION_QUEUE) {
+  const queue = reviewQueue(env);
+  if (queue) {
     try {
-      await env.EVALUATION_QUEUE.send(message);
+      await queue.send(message);
       return;
     } catch (error) {
       logger.error(
@@ -812,7 +875,7 @@ export async function sweepOverdueReviewerJobs(
   let resent = 0;
   let failed = 0;
   for (const job of overdue.data) {
-    const queue = env.EVALUATION_QUEUE;
+    const queue = reviewQueue(env);
     if (!queue || job.attempts >= MAX_REVIEW_JOB_ATTEMPTS) {
       const done = await completeReviewerJob(env, logger, {
         jobId: job.id,
@@ -824,7 +887,7 @@ export async function sweepOverdueReviewerJobs(
     const moved = await rescheduleReviewerJob(env.DB, logger, {
       id: job.id,
       attempts: job.attempts,
-      deadlineAt: reviewJobDeadline(job.policy, now.getTime()),
+      deadlineAt: reviewJobDeadline(env, job.policy, now.getTime()),
     });
     if (!moved.success || !moved.data.applied) continue;
     try {
