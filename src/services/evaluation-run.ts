@@ -194,6 +194,19 @@ export async function runEvaluationJob(
   if (!evaluation.success) {
     if (evaluation.error.code === "EVALUATION_SUPERSEDED") {
       log.info("Evaluation run superseded before its evaluators ran; nothing spent on a review");
+      // The diff was built before the check, so that git work is still a cost.
+      // No billing subject: it is resolved only once evaluators are about to run.
+      await recordCosts(
+        env.DB,
+        log,
+        {
+          project: change.project,
+          projectId: change.projectId ?? project.id,
+          changeId,
+          workspace: change.workspace,
+        },
+        [{ kind: "git_ops", quantity: 2 }],
+      );
       return ok({ status: "superseded" });
     }
     const { message: why, code, statusCode } = evaluation.error;

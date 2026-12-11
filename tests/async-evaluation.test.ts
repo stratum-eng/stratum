@@ -310,6 +310,12 @@ describe("asynchronous evaluation (#412)", () => {
     const stored = await getChange(db, logger, first.id);
     expect(stored.success && stored.data.status).toBe("evaluating");
     expect(stored.success && stored.data.evalRunId).toBe(newerRunId);
+    // The diff was built, so its git work is still recorded.
+    const costs = await db
+      .prepare("SELECT kind, quantity FROM cost_records WHERE change_id = ?")
+      .bind(first.id)
+      .all<{ kind: string; quantity: number }>();
+    expect(costs.results).toEqual([{ kind: "git_ops", quantity: 2 }]);
   });
 
   it("records the consumer's verdict, after which merge protection applies as before", async () => {
