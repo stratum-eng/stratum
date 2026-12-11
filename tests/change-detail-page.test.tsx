@@ -999,3 +999,26 @@ describe("the in-place script", () => {
     expect(INLINE_ACTIONS_SCRIPT).not.toContain("${");
   });
 });
+
+describe("ChangeDetailPage while a blocking AI review runs as a job (SI-33)", () => {
+  it("says the AI review is in progress, and since when", () => {
+    const html = renderToString(
+      <ChangeDetailPage
+        change={{ ...baseChange, status: "evaluating" }}
+        evalRuns={[]}
+        provenance={null}
+        user={null}
+        reviewInProgressSince="2026-01-03T10:00:00.000Z"
+      />,
+    );
+    expect(html).toContain("The other gates have run; the AI review has been in progress since");
+    expect(html).toContain('<time datetime="2026-01-03T10:00:00.000Z"');
+    expect(html).toContain("the change cannot be merged until the result is recorded");
+  });
+
+  it("says only that evaluation is in progress otherwise", () => {
+    const html = render("evaluating");
+    expect(html).toContain("Evaluation in progress.");
+    expect(html).not.toContain("AI review has been in progress");
+  });
+});

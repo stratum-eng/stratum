@@ -385,7 +385,10 @@ export async function releaseReviewerJob(
 /**
  * The UPDATE that finishes an open job, for a caller that batches it with the
  * writes the finish stands for (`completeReviewerJob`). A job already finished
- * or superseded is left alone.
+ * or superseded is left alone. With `whileEvaluating`, only while the change is
+ * still `evaluating` on that run, so a blocking job finishes with the verdict
+ * it completes or not at all; it must then come before the batch's UPDATE that
+ * moves the change on.
  */
 export function finishReviewerJobStatement(
   db: D1Database,
@@ -396,21 +399,28 @@ export function finishReviewerJobStatement(
     now: string;
     /** Only while the job is running under the claim that started at this time. */
     startedAt?: string;
+    whileEvaluating?: { changeId: string; runId: string };
   },
 ): D1PreparedStatement {
-  if (args.startedAt !== undefined) {
-    return db
-      .prepare(
-        `UPDATE reviewer_jobs SET status = ?, finished_at = ?, reason = ?
-         WHERE id = ? AND status = 'running' AND started_at = ?`,
-      )
-      .bind(args.status, args.now, args.reason ?? null, args.id, args.startedAt);
-  }
+  const guard = args.whileEvaluating;
   return db
     .prepare(
-      `UPDATE reviewer_jobs SET status = ?, finished_at = ?, reason = ? WHERE id = ? AND ${OPEN}`,
+      `UPDATE reviewer_jobs SET status = ?, finished_at = ?, reason = ? WHERE id = ? AND ${
+        args.startedAt !== undefined ? "status = 'running' AND started_at = ?" : OPEN
+      }${
+        guard !== undefined
+          ? " AND EXISTS (SELECT 1 FROM changes WHERE id = ? AND eval_run_id = ? AND status = 'evaluating')"
+          : ""
+      }`,
     )
-    .bind(args.status, args.now, args.reason ?? null, args.id);
+    .bind(
+      args.status,
+      args.now,
+      args.reason ?? null,
+      args.id,
+      ...(args.startedAt !== undefined ? [args.startedAt] : []),
+      ...(guard !== undefined ? [guard.changeId, guard.runId] : []),
+    );
 }
 
 /** Finish an open job. Refused (`applied: false`) for one already finished or superseded. */

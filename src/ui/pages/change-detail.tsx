@@ -147,6 +147,11 @@ interface ChangeDetailProps {
   user?: { id: string; email: string; username: string } | null;
   /** The 80% warning, when this account has one. See `Layout`. */
   usageNotice?: UsageBannerNotice | null;
+  /**
+   * While the change is evaluating with its blocking AI review running as a
+   * job (SI-33): when that review began, or was queued.
+   */
+  reviewInProgressSince?: string;
 }
 
 interface EvalRunView {
@@ -540,6 +545,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   user,
   usageNotice,
   nonce,
+  reviewInProgressSince,
 }) => {
   // Line-anchored comments (and their replies) render as threads beneath the
   // diff; anchorless comments stay in the change-level discussion below.
@@ -925,8 +931,16 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           <h2>Eval result</h2>
           {change.status === "evaluating" && (
             <p class="text-muted">
-              Evaluation in progress. This page refreshes every 10 seconds; the change cannot be
-              merged until the result is recorded.
+              {reviewInProgressSince !== undefined ? (
+                <>
+                  The other gates have run; the AI review has been in progress since{" "}
+                  <Timestamp iso={reviewInProgressSince} />.
+                </>
+              ) : (
+                "Evaluation in progress."
+              )}{" "}
+              This page refreshes every 10 seconds; the change cannot be merged until the result is
+              recorded.
             </p>
           )}
           <dl class="detail-list">
