@@ -15,6 +15,7 @@ export function advisoryResult(result: EvalResult): EvalResult {
   return {
     ...result,
     passed: true,
+    advisory: { verdictPassed: result.passed },
     reason: `${result.passed ? ADVISORY_WOULD_PASS : ADVISORY_WOULD_FAIL} ${result.reason}`,
   };
 }
@@ -36,6 +37,8 @@ export const INCOMPLETE_REVIEW_REASON_PREFIXES = [
   "LLM evaluator error",
   "LLM error:",
   "AI review could not run:",
+  "llm evaluator did not finish within",
+  "llm evaluator failed:",
 ] as const;
 
 /**
@@ -55,6 +58,50 @@ export interface ReviewOutcome {
   advisory: boolean;
   /** The reason in plain words, without the advisory prefix. */
   detail: string;
+  /**
+   * For a review that didn't finish, the files in the parts that got no
+   * verdict, when that was recorded (SI-114). Empty when the review stopped
+   * before it planned any parts; absent on runs from before it was recorded.
+   */
+  unreviewed?: string[];
+}
+
+/**
+ * An AI review run's outcome as `eval_runs.outcome` keeps it (SI-114), decided
+ * from what the evaluator and `advisoryResult` set on the result, so the page
+ * and the pull request comment never have to read it back out of the reason.
+ */
+export interface StoredReviewOutcome {
+  kind: ReviewOutcomeKind;
+  advisory: boolean;
+  unreviewed?: string[];
+}
+
+/** Most unreviewed file names one run stores, so a huge change cannot bloat the row. */
+export const MAX_STORED_UNREVIEWED = 200;
+
+/**
+ * The outcome to store for a run, or null for any evaluator but `llm`. Reads
+ * only structured fields: `incomplete` from the evaluator (or `runEvaluation`
+ * for one that errored), `advisory` from `advisoryResult`, and `passed`.
+ */
+export function outcomeToStore(
+  evaluatorType: string,
+  result: Pick<EvalResult, "passed" | "incomplete" | "advisory">,
+): StoredReviewOutcome | null {
+  if (evaluatorType !== "llm") return null;
+  const advisory = result.advisory !== undefined;
+  if (result.incomplete !== undefined) {
+    return {
+      kind: "incomplete",
+      advisory,
+      unreviewed: result.incomplete.unreviewed.slice(0, MAX_STORED_UNREVIEWED),
+    };
+  }
+  if (result.advisory !== undefined) {
+    return { kind: result.advisory.verdictPassed ? "would_pass" : "would_block", advisory };
+  }
+  return { kind: result.passed ? "passed" : "failed", advisory };
 }
 
 /** The reason without the advisory prefix, and whether it had one. */
@@ -103,6 +150,15 @@ export function plainIncompleteReason(reason: string): string {
   if (reason.startsWith("LLM error:")) {
     return `The AI review hit an error: ${reason.slice("LLM error:".length).trim()}`;
   }
+  // `runEvaluation`'s own words for an evaluator past its deadline or one that threw.
+  const deadline = /^llm evaluator did not finish within (\d+)ms\.?/.exec(reason);
+  if (deadline) {
+    const rest = reason.slice(deadline[0].length).trim();
+    return `The AI review didn't finish within ${plainDuration(Number(deadline[1]))}.${rest ? ` ${rest}` : ""}`;
+  }
+  if (reason.startsWith("llm evaluator failed:")) {
+    return `The AI review hit an error: ${reason.slice("llm evaluator failed:".length).trim()}`;
+  }
   return reason;
 }
 
@@ -114,9 +170,21 @@ export function reviewOutcome(run: {
   evaluatorType: string;
   passed: boolean;
   reason: string;
+  /** The stored outcome (SI-114); decides the kind when present. */
+  outcome?: StoredReviewOutcome;
 }): ReviewOutcome | null {
   if (run.evaluatorType !== "llm") return null;
   const { advisory, rest } = splitAdvisory(run.reason);
+  if (run.outcome !== undefined) {
+    const { kind, unreviewed } = run.outcome;
+    return {
+      kind,
+      advisory: run.outcome.advisory,
+      detail: kind === "incomplete" ? plainIncompleteReason(rest) : rest,
+      ...(kind === "incomplete" && unreviewed !== undefined ? { unreviewed } : {}),
+    };
+  }
+  // Rows from before the outcome was stored: read it from the reason.
   if (INCOMPLETE_REVIEW_REASON_PREFIXES.some((prefix) => rest.startsWith(prefix))) {
     return { kind: "incomplete", advisory, detail: plainIncompleteReason(rest) };
   }

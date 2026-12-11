@@ -1,3 +1,8 @@
+import {
+  type ReviewOutcomeKind,
+  type StoredReviewOutcome,
+  outcomeToStore,
+} from "../evaluation/advisory";
 import type { EvalResult, ReviewCoverage } from "../evaluation/types";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
@@ -35,6 +40,58 @@ export interface EvalRun {
    * comments off (`review.inlineComments: false`, SI-62). Absent means on.
    */
   inlineReview?: false;
+  /** What an AI review came to (SI-114); `llm` rows written since migration 095. */
+  outcome?: StoredReviewOutcome;
+}
+
+/** The `outcome` column's value for a run: JSON for an `llm` run, null for any other. */
+export function serializeOutcome(
+  evaluatorType: string,
+  result: Pick<EvalResult, "passed" | "incomplete" | "advisory">,
+): string | null {
+  const outcome = outcomeToStore(evaluatorType, result);
+  return outcome === null ? null : JSON.stringify(outcome);
+}
+
+/** Copy the stored outcome onto a run, as `rowToEvalRun` reads it back. */
+export function withEvalRunOutcome(
+  run: EvalRun,
+  evaluatorType: string,
+  result: Pick<EvalResult, "passed" | "incomplete" | "advisory">,
+): EvalRun {
+  const outcome = outcomeToStore(evaluatorType, result);
+  if (outcome !== null) run.outcome = outcome;
+  return run;
+}
+
+const OUTCOME_KINDS: readonly ReviewOutcomeKind[] = [
+  "passed",
+  "failed",
+  "would_pass",
+  "would_block",
+  "incomplete",
+];
+
+/**
+ * The `outcome` column read back, or undefined when absent or malformed, in
+ * which case readers fall back to the reason text as they do for older rows.
+ */
+export function parseOutcome(value: string | null | undefined): StoredReviewOutcome | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const { kind, advisory, unreviewed } = parsed as Record<string, unknown>;
+    if (!OUTCOME_KINDS.includes(kind as ReviewOutcomeKind)) return undefined;
+    if (typeof advisory !== "boolean") return undefined;
+    const outcome: StoredReviewOutcome = { kind: kind as ReviewOutcomeKind, advisory };
+    if (Array.isArray(unreviewed) && unreviewed.every((f) => typeof f === "string")) {
+      outcome.unreviewed = unreviewed as string[];
+    }
+    return outcome;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -101,6 +158,8 @@ interface EvalRunRow {
   /** Absent on a database that has not run migration 093. */
   inline_review?: number | null;
   review?: string | null;
+  /** Absent on a database that has not run migration 095. */
+  outcome?: string | null;
 }
 
 /** The `review` column's value for a result: JSON, or null when it has none. */
@@ -152,6 +211,8 @@ function rowToEvalRun(row: EvalRunRow): EvalRun {
   const review = parseReview(row.review);
   if (review !== undefined) run.review = review;
   if (row.inline_review === 0) run.inlineReview = false;
+  const outcome = parseOutcome(row.outcome);
+  if (outcome !== undefined) run.outcome = outcome;
   if (row.issues !== null) {
     try {
       const parsed = JSON.parse(row.issues);
@@ -175,7 +236,7 @@ export async function recordEvalRuns(
 
   try {
     const stmt = db.prepare(
-      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros, llm_model, review, inline_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, issues, ran_at, round_id, llm_tokens, llm_tokens_estimated, usd_micros, llm_model, review, inline_review, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
 
     const runs: EvalRun[] = [];
@@ -223,6 +284,7 @@ export async function recordEvalRuns(
       withEvalRunCost(run, result);
       if (result.review !== undefined) run.review = result.review;
       if (result.inlineReview === false) run.inlineReview = false;
+      withEvalRunOutcome(run, evaluatorType, result);
       runs.push(run);
 
       statements.push(
@@ -239,6 +301,7 @@ export async function recordEvalRuns(
           ...evalRunCostColumns(result),
           serializeReview(result),
           evalRunInlineReviewColumn(result),
+          serializeOutcome(evaluatorType, result),
         ),
       );
     }
