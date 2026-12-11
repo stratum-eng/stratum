@@ -28,9 +28,11 @@ name: Claude Code review
 # Stratum promotes pull requests as drafts, so ready_for_review is the event that
 # matters. One review per PR, not per push: a fresh look after more pushes comes from
 # re-running the job from the PR's checks, or marking the PR draft and ready again.
+# Reopening a closed PR does not start another review (it was reviewed when it was
+# opened or marked ready); re-run the job if a reopened PR needs a fresh look.
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review]
+    types: [opened, ready_for_review]
 
 concurrency:
   group: claude-review-${{ github.event.pull_request.number }}

@@ -15,8 +15,9 @@ PR-Agent ran here until December 2026; see [PR-Agent (retired)](#pr-agent-retire
 
 `.github/workflows/claude-review.yml` runs the official Claude Code GitHub Action
 (`anthropics/claude-code-action`, pinned by commit) once per non-draft, non-fork PR, on opened /
-reopened / ready_for_review. A PR marked ready by Stratum's "Mark ready" button (sent as
-`stratum-eng[bot]`) is reviewed too. Pushes do not start another review.
+ready_for_review. A PR marked ready by Stratum's "Mark ready" button (sent as
+`stratum-eng[bot]`) is reviewed too. Pushes and reopening a closed PR do not start another
+review; re-run the job from the PR's checks for a fresh look.
 
 **What it does.** A step writes the PR's title and description (from the event) and its diff
 (computed locally from the merge commit) into `.claude-review/` in the checkout. Claude reads
