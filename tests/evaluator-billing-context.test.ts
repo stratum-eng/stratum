@@ -89,6 +89,8 @@ vi.mock("../src/storage/changes", async (importActual) => ({
   createChange: vi.fn(),
   getChange: vi.fn(),
   updateChangeStatus: vi.fn(async () => ({ success: true, data: undefined })),
+  // The stub database has no tables; the flag it clears is tested elsewhere.
+  startInlineReevaluation: vi.fn(async () => ({ success: true, data: undefined })),
   recordReevaluation: vi.fn(async () => ({
     success: true,
     data: { applied: true, runs: [], dismissedReviewerIds: [] },
