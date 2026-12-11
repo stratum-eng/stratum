@@ -77,14 +77,22 @@ describe("Node built-ins are refused under src/ (SI-111)", () => {
     expect(allowedButRestricted).toEqual([]);
   });
 
-  it("rejects a node:child_process import in src/ and leaves tests/ alone", () => {
+  it("rejects every import form of a Node built-in in src/ and leaves tests/ alone", () => {
     const dir = mkdtempSync(join(tmpdir(), "stratum-si111-"));
     try {
       // The repo's config, minus VCS integration: the temp dir is not a git checkout.
       const config = { ...readConfig(), vcs: { enabled: false } };
       writeFileSync(join(dir, "biome.json"), JSON.stringify(config));
-      const fixture =
-        'import { execFileSync } from "node:child_process";\n\nexport const run = execFileSync;\n';
+      // One Node built-in per line, each in a different import form.
+      const fixture = [
+        'import { execFileSync } from "node:child_process";',
+        'import { readFileSync } from "fs";',
+        'export { createHash } from "node:crypto";',
+        "export const run = [execFileSync, readFileSync];",
+        'export const load = () => import("node:worker_threads");',
+        'export const vm = require("node:vm");',
+        "",
+      ].join("\n");
       mkdirSync(join(dir, "src"));
       mkdirSync(join(dir, "tests"));
       writeFileSync(join(dir, "src", "fixture.ts"), fixture);
@@ -95,12 +103,22 @@ describe("Node built-ins are refused under src/ (SI-111)", () => {
         encoding: "utf8",
       });
       const output = `${result.stdout}${result.stderr}`;
+      const flaggedLines = (file: string) =>
+        [
+          ...output.matchAll(
+            new RegExp(
+              `${file}[\\\\/]fixture\\.ts:(\\d+):\\d+ lint/nursery/noRestrictedImports`,
+              "g",
+            ),
+          ),
+        ]
+          .map((m) => Number(m[1]))
+          .sort((a, b) => a - b);
 
       expect(result.status, output).not.toBe(0);
-      expect(output).toMatch(/src[\\/]fixture\.ts:1:\d+ lint\/nursery\/noRestrictedImports/);
-      expect(output).not.toMatch(
-        /tests[\\/]fixture\.ts:\d+:\d+ lint\/nursery\/noRestrictedImports/,
-      );
+      // Static import, bare specifier, re-export, dynamic import() and require().
+      expect(flaggedLines("src"), output).toEqual([1, 2, 3, 5, 6]);
+      expect(flaggedLines("tests"), output).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
