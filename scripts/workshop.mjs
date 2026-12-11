@@ -1254,13 +1254,15 @@ export function redactCredentials(value) {
  * make, or a reason it's refused. `checkWriteTarget` checks the target after.
  */
 export function shapeWrite(raw) {
-  if (
-    [
-      raw?.body,
-      raw?.message,
-      ...(Array.isArray(raw?.comments) ? raw.comments.map((c) => c?.body) : []),
-    ].some(looksLikeCredential)
-  ) {
+  // Every field the agent wrote, not only the text: a path, a thread id or the
+  // write's type could carry a credential into a request or a log line too.
+  let whole;
+  try {
+    whole = JSON.stringify(raw ?? null);
+  } catch {
+    return { refused: "it can't be read" };
+  }
+  if (looksLikeCredential(whole)) {
     return { refused: "it contains something shaped like a credential" };
   }
   const pr = Number(raw?.pr);
@@ -1314,7 +1316,7 @@ export function shapeWrite(raw) {
       return { write: { type: "dismiss", pr, reviewId, message } };
     }
     default:
-      return { refused: `"${String(raw?.type).slice(0, 20)}" isn't a write an agent may ask for` };
+      return { refused: "its type isn't a write an agent may ask for" };
   }
 }
 
