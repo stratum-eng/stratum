@@ -526,13 +526,20 @@ included) is refused with `403 READY_NEEDS_PERSON`, and an agent token with
 `401`: those act for a user
 but are what an agent is handed, and on a repository whose workflows deploy or
 test pull requests, marking one ready can be what lets its code run with
-secrets. Use the change page, signed in, or GitHub. It acts on the pull request the change was promoted to, with
-the instance credential that pushes a promoted branch, under the same rules. It
-never uses a person's connected GitHub account, whoever the pull request was
-opened as.
+secrets. Use the change page, signed in, or GitHub. It acts on the pull request the change was promoted to.
+
+When the person marking it ready has connected their GitHub account, the call is
+made with their token, so GitHub shows them as the one who asked for review.
+Otherwise, or when GitHub refuses their token, it is made with the instance
+credential that pushes a promoted branch, under the same rules, and GitHub shows
+the Stratum app. A token GitHub rejects as invalid (`401`) disconnects that
+account, as promotion does. Their token is never what decides whether the action
+succeeds. `markedAs` names the credential of the call that succeeded, `person` or
+`app`. It is not a promise about who GitHub shows: a pull request that was
+already ready gets no new event at all.
 
 ```json
-{ "ready": true, "changeId": "chg_…", "alreadyReady": false,
+{ "ready": true, "changeId": "chg_…", "alreadyReady": false, "markedAs": "person",
   "github": { "owner": "acme", "repo": "api", "prNumber": 42 } }
 ```
 

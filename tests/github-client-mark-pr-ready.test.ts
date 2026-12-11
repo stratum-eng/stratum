@@ -85,7 +85,7 @@ describe("GitHubClient.markPRReady", () => {
 
     const result = await new GitHubClient("tok", logger).markPRReady("acme", "api", 7);
 
-    expect(result).toEqual({ success: false, error: "Resource not accessible" });
+    expect(result).toEqual({ success: false, error: "Resource not accessible", status: 200 });
   });
 
   it("does not report success when GitHub does not confirm the new state", async () => {
@@ -108,5 +108,20 @@ describe("GitHubClient.markPRReady", () => {
     const result = await new GitHubClient("tok", logger).markPRReady("acme", "api", 7);
 
     expect(result.success).toBe(false);
+  });
+
+  it("says GitHub's status, so a caller can tell a rejected token (SI-51)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(json({ message: "Bad credentials" }, 401)),
+    );
+
+    const result = await new GitHubClient("tok", logger, { personal: true }).markPRReady(
+      "acme",
+      "api",
+      7,
+    );
+
+    expect(result).toMatchObject({ success: false, status: 401 });
   });
 });
