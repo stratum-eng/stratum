@@ -12,12 +12,13 @@
  * string. The working tree follows only so that a write in the same commit
  * can reuse a path a delete or rename just freed.
  */
+import { applyPatch, parsePatch } from "diff";
 import git from "isomorphic-git";
 import { commitPathProblem } from "../utils/commit-paths";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, fromPromise, ok } from "../utils/result";
-import type { NodeFS } from "./git-ops";
+import { MAX_FILE_BYTES, type NodeFS } from "./git-ops";
 
 export interface CommitEdits {
   /** Repo-relative paths of tracked files to remove. */
@@ -181,4 +182,97 @@ export async function applyCommitEdits(
     await removeFromWorkingTree(fs, base, path);
   }
   return ok(undefined);
+}
+
+/**
+ * The file name a patch header gives, without git's `a/` or `b/` prefix, or
+ * null when the header names none (a bare hunk) or names `/dev/null`.
+ */
+function headerName(name: string | undefined): string | null {
+  if (name === undefined || name === "" || name === "/dev/null") return null;
+  const bare = name.split("\t")[0] ?? name;
+  return bare.startsWith("a/") || bare.startsWith("b/") ? bare.slice(2) : bare;
+}
+
+/**
+ * Apply a commit's patch entries to the tracked files they name, and return
+ * each file's new full contents for `commitAndPush` to write (SI-110).
+ *
+ * Each entry is a unified diff for one existing text file, like one file's
+ * section of `git diff`: its hunks are required, its `---`/`+++` headers are
+ * optional and, when present, must name the same path. The base is the file
+ * as the workspace has it now, read from the index. Refused, with nothing
+ * changed: a path that is not a tracked file, a file that is not text, a
+ * patch that is not one well-formed file diff, a patch whose context does not
+ * match the file (no fuzz: a hunk may move to where its context is, as with
+ * `git apply`, but never applies against lines it does not quote), and a
+ * result over the per-file size cap.
+ */
+export async function applyCommitPatches(
+  fs: NodeFS,
+  dir: string,
+  patches: Record<string, string>,
+  logger: Logger,
+): Promise<Result<Record<string, string>, AppError>> {
+  const paths = Object.keys(patches);
+  if (paths.length === 0) return ok({});
+
+  const lookup = await fromPromise(lookUpIndex(fs, dir, paths));
+  if (!lookup.success) {
+    logger.error("Failed to read the index for patches", lookup.error);
+    return err(new ExternalServiceError("Git", "Failed to read the index", lookup.error));
+  }
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const results: Record<string, string> = {};
+  for (const path of paths) {
+    const entry = lookup.data.files.get(path);
+    if (!entry) {
+      return invalid(
+        `${path} is not a file in the workspace, so it cannot be patched; send new files in files`,
+      );
+    }
+    const blob = await fromPromise(git.readBlob({ fs, dir, oid: entry.oid }));
+    if (!blob.success) {
+      logger.error("Failed to read a file to patch", blob.error, { path });
+      return err(new ExternalServiceError("Git", `Failed to read ${path}`, blob.error));
+    }
+    let base: string;
+    try {
+      if (blob.data.blob.includes(0)) throw new Error("NUL byte");
+      base = decoder.decode(blob.data.blob);
+    } catch {
+      return invalid(`${path} is not a UTF-8 text file, so it cannot be patched`);
+    }
+
+    const patchText = patches[path] as string;
+    let parsed: ReturnType<typeof parsePatch>;
+    try {
+      parsed = parsePatch(patchText);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return invalid(`the patch for ${path} is not a valid unified diff: ${reason}`);
+    }
+    const [only] = parsed;
+    if (parsed.length !== 1 || !only || only.hunks.length === 0) {
+      return invalid(
+        `the patch for ${path} must hold hunks for exactly one file; send one entry per file`,
+      );
+    }
+    for (const name of [headerName(only.oldFileName), headerName(only.newFileName)]) {
+      if (name !== null && name !== path) {
+        return invalid(`the patch for ${path} names another file (${name}) in its header`);
+      }
+    }
+    const patched = applyPatch(base, only);
+    if (patched === false) {
+      return invalid(
+        `the patch for ${path} does not apply: its context does not match the file in the workspace. Re-read the file and diff against what is there now`,
+      );
+    }
+    if (new TextEncoder().encode(patched).byteLength > MAX_FILE_BYTES) {
+      return invalid(`patching ${path} would make it larger than the ${MAX_FILE_BYTES}-byte limit`);
+    }
+    results[path] = patched;
+  }
+  return ok(results);
 }
