@@ -210,7 +210,11 @@ does not mean this suite passes.
 
 1. **Typecheck and tests must pass.** Never comment out, skip, or `.skip` a test to get green.
 2. **Run lint last.** Biome autofixes formatting — running it before you finish editing just
-   creates churn. Fix all lint errors; zero warnings tolerated in CI.
+   creates churn. Fix all lint errors; zero warnings tolerated in CI. Write with
+   `npm run lint:fix` or Biome on the files you changed, never `biome check --write` on the repo
+   root or `docs/`: it reformats files that other tools own. `docs/design/` is excluded in
+   `biome.json` for that reason, because the token files are laid out for the design-tokens test
+   (Stratum issue #107).
 3. **No `any`.** `noExplicitAny` is an error. Use `Result`/typed unions (`src/utils/result.ts`).
 4. **Coverage is a ratchet.** Thresholds in `vitest.config.ts` are a floor — raise them as
    coverage improves, never lower them to make a build pass.

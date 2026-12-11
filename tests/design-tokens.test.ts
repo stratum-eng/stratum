@@ -71,4 +71,11 @@ describe("design tokens", () => {
     const badge = CSS.slice(CSS.indexOf("\n.badge {"), CSS.indexOf("}", CSS.indexOf("\n.badge {")));
     expect(badge).not.toContain("text-transform");
   });
+
+  it("keeps Biome away from the token files, so a broad --write cannot reformat them (SI-107)", () => {
+    const biome = JSON.parse(readFileSync(new URL("../biome.json", import.meta.url), "utf8")) as {
+      files?: { ignore?: string[] };
+    };
+    expect(biome.files?.ignore).toContain("docs/design/**");
+  });
 });
