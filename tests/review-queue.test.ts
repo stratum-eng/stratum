@@ -454,8 +454,8 @@ describe("reviewer job queue and budget (SI-33 part 5)", () => {
       expect(llmReviewDeadlineMs({ jobBudgetMs: 590_000 })).toBe(590_000);
       expect(llmReviewDeadlineMs({ jobBudgetMs: 590_000, explore: true })).toBe(590_000);
       expect(llmTimeoutMs({ jobBudgetMs: 590_000 })).toBe(590_000);
-      // The policy's own per-call timeout still bounds each call.
-      expect(llmTimeoutMs({ jobBudgetMs: 590_000, timeoutMs: 120_000 })).toBe(120_000);
+      // A shorter policy per-call timeout still bounds each call.
+      expect(llmTimeoutMs({ jobBudgetMs: 590_000, timeoutMs: 60_000 })).toBe(60_000);
       // Clamped again at the point of use.
       expect(llmReviewDeadlineMs({ jobBudgetMs: 5_000_000 })).toBe(900_000);
       expect(evaluatorDeadlineMs({ type: "llm", jobBudgetMs: 590_000 })).toBe(600_000);
@@ -623,5 +623,27 @@ describe("reviewer job queue and budget (SI-33 part 5)", () => {
       );
       expect(JSON.parse(String(llm?.outcome))).toEqual({ kind: "would_pass", advisory: true });
     });
+  });
+});
+
+describe("a policy timeout under a reviewer job's budget (SI-33)", () => {
+  it("lifts a policy at the inline ceiling to the job's budget", () => {
+    expect(llmTimeoutMs({ timeoutMs: 120_000, jobBudgetMs: 590_000 })).toBe(590_000);
+    expect(llmTimeoutMs({ timeoutMs: 500_000, jobBudgetMs: 590_000 })).toBe(590_000);
+  });
+
+  it("keeps a shorter policy timeout as written", () => {
+    expect(llmTimeoutMs({ timeoutMs: 60_000, jobBudgetMs: 590_000 })).toBe(60_000);
+  });
+
+  it("keeps the inline ceiling outside a job", () => {
+    expect(llmTimeoutMs({ timeoutMs: 120_000 })).toBe(120_000);
+    expect(llmTimeoutMs({ timeoutMs: 500_000 })).toBe(120_000);
+  });
+
+  it("never goes past the longest job budget", () => {
+    expect(llmTimeoutMs({ timeoutMs: 120_000, jobBudgetMs: 5_000_000 })).toBe(
+      MAX_ASYNC_REVIEW_TIMEOUT_MS,
+    );
   });
 });

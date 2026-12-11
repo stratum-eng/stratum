@@ -854,13 +854,14 @@ evaluation queue any job whose message was left behind.
 `ASYNC_REVIEW_TIMEOUT_MS` gives review jobs a time budget of their own, in
 milliseconds, in place of the inline review's. It sets the job's deadline and
 lease and the AI review's own deadline, and, when the policy's `llm` entry
-sets no `timeoutMs`, the per-call timeout too (so one large part may use the
-whole budget). A policy's own `timeoutMs` still bounds each call. It must be a
+sets no `timeoutMs` or sets the inline ceiling (`120000`), the per-call timeout
+too (so one large part may use the whole budget). A shorter policy `timeoutMs`
+still bounds each call. It must be a
 positive whole number; anything else is ignored, and values above `900000`
 (15 minutes, a queue consumer's wall-clock limit) are clamped to it. Keep it a
 minute or so under that limit, so a review that uses all of it still has time
 to record its result. Unset, jobs keep the inline budget, and inline reviews
-never read it. No environment in `wrangler.toml` sets it.
+never read it. Staging sets `ASYNC_REVIEW = "all"` and a 600000 budget.
 
 `TELEMETRY_CONSENT_AT_SIGNUP` makes telemetry opt-in for **new** accounts. Only
 the literal `"true"` turns it on. With it on, every signup form (magic link, the

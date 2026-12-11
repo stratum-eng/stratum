@@ -1075,6 +1075,11 @@ POSTHOG_HOST = "https://app.posthog.com"
 # because named envs don't inherit top-level vars — the same footgun as the
 # telemetry kill switch below.
 STRATUM_ENVIRONMENT = "staging"
+# AI reviews run as their own reviewer jobs, blocking ones included, with a
+# 10-minute budget (SI-33; see the commented examples under [vars]). Staging
+# first; production follows once a real review has finished this way.
+ASYNC_REVIEW = "all"
+ASYNC_REVIEW_TIMEOUT_MS = "600000"
 # This instance's public URL. Check runs dispatched from the evaluation queue
 # have no request origin, so the CI executor's callbacks need it, and it must
 # equal the executor's STRATUM_ORIGIN (ci-executor/wrangler.toml [env.staging]).
