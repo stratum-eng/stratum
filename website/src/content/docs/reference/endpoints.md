@@ -965,6 +965,16 @@ If a re-evaluation begins while the branch is being pushed, the response is
 the body), but the change is not marked `promoted`. Promote again once the
 evaluation finishes; that re-pushes to the same PR.
 
+When GitHub already has an open pull request on the change's branch (a retry
+after a promotion whose answer was lost, or a pull request reopened on GitHub),
+Stratum takes it as the change's pull request only if Stratum opened it: by the
+instance's credential, by the person promoting, or as the change's own recorded
+pull request. It must also come from the repository's own `stratum/{changeId}`
+branch and target the default branch. Otherwise the answer is
+`409 PR_BRANCH_IN_USE` with its number in `pullRequestNumbers`, and nothing is
+recorded. GitHub allows one open pull request per branch and base, so close
+that pull request and promote again.
+
 #### Mark the PR ready for review
 `POST /api/changes/{id}/github-pr/ready`
 

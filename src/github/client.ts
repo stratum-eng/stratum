@@ -72,6 +72,12 @@ export type CreateOrReusePRResult =
       status: number;
       githubMessage?: string;
       errors: GithubErrorDetail[];
+      /**
+       * The head already has an open pull request, but the caller's predicate
+       * would not take any of them as its own. Creation can't succeed until
+       * they close: GitHub allows one open pull request per head and base.
+       */
+      headTakenBy?: number[];
     };
 
 /** One entry of GitHub's `errors` array, as far as this client relies on it. */
@@ -690,7 +696,7 @@ export class GitHubClient {
    */
   async createOrReusePR(
     opts: CreatePROpts,
-    isReusablePr: (pr: unknown) => boolean,
+    isReusablePr: (pr: unknown) => boolean | Promise<boolean>,
   ): Promise<CreateOrReusePRResult> {
     const result = await this.request<unknown>(
       `/repos/${opts.owner}/${opts.repo}/pulls`,
@@ -731,13 +737,38 @@ export class GitHubClient {
       // the case the predicate exists for. Order is GitHub's; no preference is
       // expressed here beyond "the first one the caller accepts".
       const candidates: unknown[] = lookup.success && Array.isArray(lookup.data) ? lookup.data : [];
-      const candidate = candidates.find(isReusablePr);
-      if (candidate !== undefined) {
-        return { success: true, pr: candidate, reused: true, status: lookup.status };
+      const rejected: number[] = [];
+      for (const candidate of candidates) {
+        if (await isReusablePr(candidate)) {
+          return { success: true, pr: candidate, reused: true, status: lookup.status };
+        }
+        // Only an open pull request holds the head; anything else in the list
+        // is noise the original error describes better.
+        const { number, state } = (candidate ?? {}) as { number?: unknown; state?: unknown };
+        if (
+          state === "open" &&
+          typeof number === "number" &&
+          Number.isSafeInteger(number) &&
+          number > 0
+        ) {
+          rejected.push(number);
+        }
       }
       // Lookup failed, found nothing open, or found something the caller
       // won't accept — fall through to the original create error below;
-      // that's still the most useful thing to report.
+      // that's still the most useful thing to report. When it found open
+      // pull requests the caller refused, say which, so the caller can tell
+      // that case apart.
+      if (rejected.length > 0) {
+        return {
+          success: false,
+          networkError: false,
+          status: result.status,
+          githubMessage: result.githubMessage,
+          errors: result.errors ?? [],
+          headTakenBy: rejected,
+        };
+      }
     }
 
     return {

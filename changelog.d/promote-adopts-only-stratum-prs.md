@@ -1,0 +1,3 @@
+### Changed
+- **Promoting takes over an existing pull request only when Stratum opened it.** When the change's branch already has an open pull request, promotion uses it only if Stratum's GitHub credential, the person promoting, or the change's own recorded pull request opened it, from the repository's own branch against the default branch. Otherwise it answers `409 PR_BRANCH_IN_USE`, naming the pull request to close.
+- **Inline re-evaluations record the files a change touches.** On instances without an evaluation queue, a re-evaluation now updates the list of files used to show which open changes edit the same files (SI-59), as queued evaluations already did.
