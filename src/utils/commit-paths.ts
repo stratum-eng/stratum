@@ -26,6 +26,8 @@
  *   meaning, and a commit API that picks one silently is the drift SI-57
  *   was about. Refusing costs the caller one retry with a clear message;
  *   guessing costs a wrong tree.
+ * - A mode that is not a regular or executable file mode, or one for a path
+ *   the commit deletes or renames away.
  *
  * Whether a delete or rename source exists, and whether a rename target is
  * free, needs the tree, so `applyCommitEdits` checks those after the clone.
@@ -39,7 +41,12 @@ export interface CommitPathInput {
   rename: Record<string, string>;
   /** Path → unified diff to apply to that tracked file. */
   patch?: Record<string, string>;
+  /** Path → file mode the commit leaves it with ("100644" or "100755"). */
+  mode?: Record<string, string>;
 }
+
+/** The two file modes a commit can set: a regular file and an executable one. */
+export const COMMIT_FILE_MODES = ["100644", "100755"] as const;
 
 /** Whether a value is an array whose every entry is a string. */
 export function isStringArray(value: unknown): value is string[] {
@@ -121,6 +128,23 @@ export function commitPathProblem(input: CommitPathInput): string | null {
     }
     if (sources.has(path) || targets.has(path)) {
       return `${JSON.stringify(path)} is both patched and renamed; rename it, then patch the new path in a second commit`;
+    }
+  }
+
+  // A mode applies to a file the commit leaves in the tree: written, patched,
+  // a rename target or an untouched tracked file. A path the commit removes
+  // has no mode to set.
+  for (const [path, mode] of Object.entries(input.mode ?? {})) {
+    const problem = pathProblem(path, "mode");
+    if (problem) return problem;
+    if (!(COMMIT_FILE_MODES as readonly string[]).includes(mode)) {
+      return `mode for ${JSON.stringify(path)} must be "100644" or "100755"`;
+    }
+    if (deleted.has(path)) {
+      return `${JSON.stringify(path)} is both listed in delete and given a mode; send one`;
+    }
+    if (sources.has(path)) {
+      return `${JSON.stringify(path)} is renamed away and given a mode; give the mode to its new path`;
     }
   }
 
