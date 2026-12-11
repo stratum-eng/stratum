@@ -751,39 +751,45 @@ describe("recordReevaluation and a request for changes made during the run", () 
     expect(String(stampOf()) > String(first)).toBe(true);
   });
 
-  it("holds back one run for a request flagged with no time, then records that run's start", async () => {
+  it("holds back the runs in progress for a request flagged with no time, and no later run", async () => {
     const { db, raw } = makeSqliteD1();
     const change = await acceptedChange(db);
-    // Flagged by code older than the time column, during an upgrade.
+    const first = await startRun("erun_1");
+    const second = await startRun("erun_2");
+    // Flagged by code older than the time column, during an upgrade, while
+    // both runs are in progress.
     raw
       .prepare(
         "UPDATE changes SET changes_requested_during_eval = 1, changes_requested_at = NULL, status = 'needs_changes' WHERE id = ?",
       )
       .run(change.id);
-    const first = await startRun("erun_1");
+    const stampOf = () =>
+      (
+        raw
+          .prepare("SELECT changes_requested_at AS at FROM changes WHERE id = ?")
+          .get(change.id) as { at: string | null }
+      ).at;
+    const record = (run: { id: string; startedAt: string }) =>
+      recordReevaluation(db, logger, {
+        changeId: change.id,
+        ...verdict,
+        dismissApprovals: false,
+        run,
+      });
 
-    await recordReevaluation(db, logger, {
-      changeId: change.id,
-      ...verdict,
-      dismissApprovals: false,
-      run: first,
-    });
-
+    await record(first);
     let read = await getChange(db, logger, change.id);
     expect(read.success && read.data.status).toBe("needs_changes");
-    const row = raw
-      .prepare("SELECT changes_requested_at AS at FROM changes WHERE id = ?")
-      .get(change.id) as { at: string | null };
-    expect(row.at).toBe(first.startedAt);
+    // Stamped with the verdict's time, after both runs started.
+    expect(String(stampOf()) > second.startedAt).toBe(true);
 
-    const second = await startRun("erun_2");
-    await recordReevaluation(db, logger, {
-      changeId: change.id,
-      ...verdict,
-      dismissApprovals: false,
-      run: second,
-    });
+    // The other run in progress may have seen the request arrive too.
+    await record(second);
+    read = await getChange(db, logger, change.id);
+    expect(read.success && read.data.status).toBe("needs_changes");
 
+    const third = await startRun("erun_3");
+    await record(third);
     read = await getChange(db, logger, change.id);
     expect(read.success && read.data.status).toBe("accepted");
   });

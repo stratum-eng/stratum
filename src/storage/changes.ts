@@ -642,8 +642,9 @@ function requestedDuringRun(run: InlineRun | undefined): Guard {
   return {
     // A flagged change with no time got its request from code older than the
     // column (an isolate still serving during an upgrade). Its time is unknown,
-    // so it holds this run back, and the verdict records this run's start as
-    // its time (`stampUnstampedAt`), so it holds back no later run.
+    // so it holds this run back, and the verdict records its own time as the
+    // request's (`stampUnstampedAt`): every run already in progress started
+    // before that, so it holds them back too, and no run started later.
     sql: "((changes_requested_at IS NOT NULL AND changes_requested_at >= ?) OR (changes_requested_at IS NULL AND changes_requested_during_eval = 1))",
     bindings: [run.startedAt],
   };
@@ -689,9 +690,10 @@ function buildUpdateChangeStatusStatement(
    */
   heldBackBy?: Guard,
   /**
-   * With `heldBackBy`: the run's start, recorded as the request's time on a
-   * change flagged with none (SI-112), so that request holds back this run
-   * and no later one.
+   * With `heldBackBy`: the verdict's own time, recorded as the request's time
+   * on a change flagged with none (SI-112). The request may have come in during
+   * any run in progress, and all of them started before now, so it holds them
+   * back too; a run started afterwards is not held.
    */
   stampUnstampedAt?: string,
 ): D1PreparedStatement {
@@ -1063,7 +1065,7 @@ export async function recordReevaluation(
         },
         recordable,
         requestedDuringRun(args.run),
-        args.run?.startedAt,
+        args.run ? new Date().toISOString() : undefined,
       ),
     );
 
