@@ -21,12 +21,19 @@
  */
 
 import type { D1Database } from "@cloudflare/workers-types";
-import { type ReviewOutcome, type ReviewOutcomeKind, reviewOutcome } from "../evaluation/advisory";
+import {
+  type ReviewOutcome,
+  type ReviewOutcomeKind,
+  type StoredReviewOutcome,
+  outcomeToStore,
+  reviewOutcome,
+} from "../evaluation/advisory";
 import {
   REVIEW_CHECK_STATUS_PREFIX,
   type ReviewCheckResult,
   parseCheckIssue,
 } from "../evaluation/review-checks";
+import type { EvalResult } from "../evaluation/types";
 import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
 import type { Change, Env, ProjectEntry } from "../types";
@@ -49,6 +56,8 @@ export interface EvaluatorRunReport {
   issues?: string[];
   /** False when the policy turned inline review comments off (SI-62). */
   inlineReview?: false;
+  /** What an AI review came to (SI-114), when known; read before the reason. */
+  outcome?: StoredReviewOutcome;
 }
 
 export interface EvaluationReport {
@@ -71,20 +80,26 @@ export function buildEvaluationReport(
       reason: string;
       issues?: string[];
       inlineReview?: false;
+      incomplete?: EvalResult["incomplete"];
+      advisory?: EvalResult["advisory"];
     };
   }>,
 ): EvaluationReport {
   return {
     score: evalResult.score,
     passed: evalResult.passed,
-    results: evalRuns.map(({ evaluatorType, result }) => ({
-      evaluatorType,
-      score: result.score,
-      passed: result.passed,
-      reason: result.reason,
-      ...(result.issues && result.issues.length > 0 ? { issues: result.issues } : {}),
-      ...(result.inlineReview === false ? { inlineReview: false as const } : {}),
-    })),
+    results: evalRuns.map(({ evaluatorType, result }) => {
+      const outcome = outcomeToStore(evaluatorType, result);
+      return {
+        evaluatorType,
+        score: result.score,
+        passed: result.passed,
+        reason: result.reason,
+        ...(result.issues && result.issues.length > 0 ? { issues: result.issues } : {}),
+        ...(result.inlineReview === false ? { inlineReview: false as const } : {}),
+        ...(outcome !== null ? { outcome } : {}),
+      };
+    }),
   };
 }
 
@@ -115,6 +130,7 @@ export function latestEvaluationReport(
     reason: string;
     issues?: string[];
     inlineReview?: false;
+    outcome?: StoredReviewOutcome;
     ranAt: string;
     roundId?: string;
   }>,
@@ -133,13 +149,14 @@ export function latestEvaluationReport(
     passed: change.evalPassed,
     results: runs
       .filter((run) => (run.roundId ?? run.ranAt) === latestKey)
-      .map(({ evaluatorType, score, passed, reason, issues, inlineReview }) => ({
+      .map(({ evaluatorType, score, passed, reason, issues, inlineReview, outcome }) => ({
         evaluatorType,
         score,
         passed,
         reason,
         ...(issues && issues.length > 0 ? { issues } : {}),
         ...(inlineReview === false ? { inlineReview: false as const } : {}),
+        ...(outcome !== undefined ? { outcome } : {}),
       })),
   };
 }
@@ -529,6 +546,20 @@ export function reviewStatusNote(results: EvaluatorRunReport[]): string {
   return "";
 }
 
+/**
+ * One sentence naming the files a review that didn't finish left unreviewed
+ * (SI-114): those of the parts with no verdict. Empty when none are recorded,
+ * as for a review that stopped before it planned any parts, whose reason
+ * already says it read nothing.
+ */
+export function unreviewedSentence(outcome: ReviewOutcome, shown = 3): string {
+  if (outcome.kind !== "incomplete" || !outcome.unreviewed?.length) return "";
+  const files = outcome.unreviewed;
+  const named = files.slice(0, shown).join(", ");
+  const rest = files.length - shown;
+  return `Not reviewed: ${named}${rest > 0 ? ` and ${rest} more` : ""}.`;
+}
+
 /** Build the evaluation verdict comment body. */
 export function buildEvaluationComment(evaluation: EvaluationReport): string {
   const status = evaluation.passed ? "✅" : "❌";
@@ -557,8 +588,12 @@ export function buildEvaluationComment(evaluation: EvaluationReport): string {
           ? "❌ didn't finish"
           : REVIEW_OUTCOME_STATUS[outcome.kind];
     const score = outcome?.kind === "incomplete" ? "—" : `${(result.score * 100).toFixed(1)}%`;
+    const detail =
+      outcome === null
+        ? result.reason
+        : [outcome.detail, unreviewedSentence(outcome)].filter(Boolean).join(" ");
     lines.push(
-      `| ${tableCell(result.evaluatorType)} | ${score} | ${evaluatorStatus} | ${tableCell(outcome?.detail ?? result.reason)} |`,
+      `| ${tableCell(result.evaluatorType)} | ${score} | ${evaluatorStatus} | ${tableCell(detail)} |`,
     );
     // Each named review check (SI-61) is a row of its own under the review
     // that answered it, not a finding.

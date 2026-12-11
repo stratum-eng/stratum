@@ -1,7 +1,11 @@
 import type { FC } from "hono/jsx";
 import type { UsageBannerNotice } from "../../billing/usage-banner";
 import { promotionWaitReasonText } from "../../email/templates";
-import { type ReviewOutcome, reviewOutcome } from "../../evaluation/advisory";
+import {
+  type ReviewOutcome,
+  type StoredReviewOutcome,
+  reviewOutcome,
+} from "../../evaluation/advisory";
 import type { ExternalPullRequestView } from "../../github/mirror-pulls";
 import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
 import type { ChangeComment, ChangeReview } from "../../storage/change-reviews";
@@ -152,6 +156,8 @@ interface EvalRunView {
   llmTokens?: number;
   llmTokensEstimated?: boolean;
   usdMicros?: number;
+  /** What an AI review came to (SI-114), when stored. */
+  outcome?: StoredReviewOutcome;
 }
 
 /**
@@ -265,9 +271,10 @@ const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
               </td>
               <td class="cell-block">
                 {outcome !== null ? outcome.detail : run.reason}
-                {run.issues !== undefined && run.issues.length > 0 && (
+                <UnreviewedFiles outcome={outcome} />
+                {issuesToShow(run, outcome).length > 0 && (
                   <ul class="issue-list">
-                    {run.issues.map((issue) => (
+                    {issuesToShow(run, outcome).map((issue) => (
                       <li key={issue}>{issue}</li>
                     ))}
                   </ul>
@@ -281,6 +288,55 @@ const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
     </table>
   </div>
 );
+
+/** Files listed under a review that didn't finish before the rest fold away. */
+const UNREVIEWED_SHOWN = 8;
+
+/**
+ * The files a review that didn't finish left unreviewed (SI-114), from the
+ * stored outcome: the first few, the rest behind a disclosure. Nothing when
+ * none are recorded.
+ */
+const UnreviewedFiles: FC<{ outcome: ReviewOutcome | null }> = ({ outcome }) => {
+  const files = outcome?.kind === "incomplete" ? (outcome.unreviewed ?? []) : [];
+  if (files.length === 0) return null;
+  const shown = files.slice(0, UNREVIEWED_SHOWN);
+  const rest = files.slice(UNREVIEWED_SHOWN);
+  return (
+    <div class="unreviewed-files">
+      <p>Not reviewed ({plural(files.length, "file")}):</p>
+      <ul class="unreviewed-list">
+        {shown.map((file) => (
+          <li key={file} class="mono">
+            {file}
+          </li>
+        ))}
+      </ul>
+      {rest.length > 0 && (
+        <details>
+          <summary>{rest.length} more</summary>
+          <ul class="unreviewed-list">
+            {rest.map((file) => (
+              <li key={file} class="mono">
+                {file}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+};
+
+/**
+ * A run's issue lines, less the evaluator's own "Not reviewed (no verdict …)"
+ * groups when the stored outcome already lists those files above them.
+ */
+function issuesToShow(run: EvalRunView, outcome: ReviewOutcome | null): string[] {
+  const issues = run.issues ?? [];
+  if (outcome?.kind !== "incomplete" || !outcome.unreviewed?.length) return issues;
+  return issues.filter((issue) => !issue.startsWith("Not reviewed (no verdict"));
+}
 
 /**
  * The badge for an AI review's outcome (SI-103). An advisory review never
