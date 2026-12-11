@@ -173,6 +173,18 @@ describe("landedMismatches (SI-110)", () => {
     ]);
   });
 
+  it("names a path that changed though nothing staged it", () => {
+    expect(
+      landedMismatches(staged, [
+        { path: "a.txt", change: "modified", oid: "aaa" },
+        { path: "gone.txt", change: "deleted" },
+        { path: "new.sh", change: "added", oid: "bbb" },
+        { path: "old.sh", change: "deleted" },
+        { path: "stray.txt", change: "added", oid: "ddd" },
+      ]),
+    ).toEqual(["stray.txt changed but was not staged"]);
+  });
+
   it("names a chmod that landed with the wrong mode, though the blob id matches", () => {
     const chmod = {
       write: ["run.sh"],
