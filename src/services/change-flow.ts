@@ -474,6 +474,7 @@ export async function runEvaluation(
               score: 0,
               passed: false,
               reason: `${type} evaluator did not finish within ${limitMs}ms`,
+              ...(type === "llm" ? { incomplete: { unreviewed: [] } } : {}),
             },
           };
         }
@@ -481,7 +482,13 @@ export async function runEvaluation(
           evaluatorType: type,
           result: result.success
             ? result.data
-            : { score: 0, passed: false, reason: result.error.message },
+            : {
+                score: 0,
+                passed: false,
+                reason: result.error.message,
+                // An AI review that errored reviewed nothing (SI-114).
+                ...(type === "llm" ? { incomplete: { unreviewed: [] } } : {}),
+              },
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -492,7 +499,12 @@ export async function runEvaluation(
         );
         return {
           evaluatorType: type,
-          result: { score: 0, passed: false, reason: `${type} evaluator failed: ${message}` },
+          result: {
+            score: 0,
+            passed: false,
+            reason: `${type} evaluator failed: ${message}`,
+            ...(type === "llm" ? { incomplete: { unreviewed: [] } } : {}),
+          },
         };
       }
     }),

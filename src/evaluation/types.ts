@@ -17,6 +17,20 @@ export interface EvalResult {
    */
   inlineReview?: false;
   /**
+   * Set when an AI review produced no verdict at all (SI-114): it timed out,
+   * failed closed, hit a provider error, or a usage meter refused it. Its score
+   * is a placeholder, not a verdict. `unreviewed` names the files in the parts
+   * that got no verdict, when the evaluator had planned the review; empty when
+   * it stopped before planning, so nothing at all was reviewed.
+   */
+  incomplete?: { unreviewed: string[] };
+  /**
+   * Set by `advisoryResult` (SI-114): the review ran as advisory, so `passed`
+   * is always true and `verdictPassed` is what a blocking review would have
+   * decided.
+   */
+  advisory?: { verdictPassed: boolean };
+  /**
    * Resource usage the evaluator incurred, recorded for cost tracking.
    *
    * Structurally a subset of `CostSample` (src/storage/costs.ts) rather than an
