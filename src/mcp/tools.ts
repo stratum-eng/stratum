@@ -369,7 +369,7 @@ export function buildTools(
     ),
     tool(
       "stratum_workspace_remote",
-      "Get a git remote for a workspace, to work in a local checkout instead of sending file contents through stratum_commit (and to push deletions and renames, which stratum_commit cannot). Returns the smart-HTTP `remote` URL, a `username`, a short-lived `token`, its `expiresAt`, and the `branches` a push may update (the project default branch or the workspace branch; tags are also allowed). The token lasts 60 minutes by default (5 to 60), never longer than the credential you are calling with, and dies at once if that credential is revoked. It works ONLY for git fetch and git push on this one workspace: it is refused on the project URL, on every other workspace, on the REST API and on this MCP server. Give it to git as the HTTP password, through a credential helper or in the URL (`https://stratum:<token>@host/...`), then e.g. `git push <remote> HEAD:main`. Treat it as a secret: never write it into files, commits or messages. When it expires, call this tool again. A push lands on the workspace only; open a change with stratum_create_change to propose merging it. Needs write access (an `mcp:read` grant is refused) and push rights on the workspace (its creator or a project admin).",
+      "Get a git remote for a workspace, to work in a local checkout instead of sending file contents through stratum_commit (useful for many files or real commit history). Returns the smart-HTTP `remote` URL, a `username`, a short-lived `token`, its `expiresAt`, and the `branches` a push may update (the project default branch or the workspace branch; tags are also allowed). The token lasts 60 minutes by default (5 to 60), never longer than the credential you are calling with, and dies at once if that credential is revoked. It works ONLY for git fetch and git push on this one workspace: it is refused on the project URL, on every other workspace, on the REST API and on this MCP server. Give it to git as the HTTP password, through a credential helper or in the URL (`https://stratum:<token>@host/...`), then e.g. `git push <remote> HEAD:main`. Treat it as a secret: never write it into files, commits or messages. When it expires, call this tool again. A push lands on the workspace only; open a change with stratum_create_change to propose merging it. Needs write access (an `mcp:read` grant is refused) and push rights on the workspace (its creator or a project admin).",
       {
         project: projectArg,
         workspace: {
@@ -386,7 +386,7 @@ export function buildTools(
     ),
     tool(
       "stratum_commit",
-      "Commit files to a workspace. Takes a map of repo-relative file paths to full new file contents. Over MCP the whole request is capped at 8 MB (the REST API allows 25 MB); it is also capped at 2,000 files, and it cannot express a deletion or a rename — push over the workspace's git remote for those.",
+      "Commit to a workspace: write files, delete files and rename files, all in one commit. `files` maps repo-relative paths to full new contents (text). `delete` lists tracked files to remove. `rename` maps a tracked file's old path to its new path; the file keeps its exact bytes and mode, so a rename works for binary files too. The commit must change something: give at least one entry across the three (pass `files: {}` for a commit that only deletes or renames). A path may appear only once across them: to rename and edit a file, rename it here and write the new path in a second commit. A delete or rename source that is not a file in the workspace, a rename target that already exists, a path inside .git, and a path with a '..' segment or leading '/' are all refused, and nothing is committed. Deleting or renaming protected config (.stratum/, .github/) is handled exactly like editing it: the change needs the same approval or signed-in promotion. Over MCP the whole request is capped at 8 MB (the REST API allows 25 MB), and at 2,000 paths counting writes, deletes and renames together. Needs write access to the workspace (its creator or a project admin).",
       {
         workspace: {
           type: "string",
@@ -396,10 +396,38 @@ export function buildTools(
         message: { type: "string", description: "Commit message" },
         files: {
           type: "stringMap",
-          description: "Map of repo-relative path to complete new file content",
+          description:
+            "Map of repo-relative path to complete new file content; pass {} when the commit only deletes or renames",
+        },
+        delete: {
+          type: "stringList",
+          description: "Repo-relative paths of tracked files to delete",
+          optional: true,
+        },
+        rename: {
+          type: "stringMap",
+          description: "Map of a tracked file's current repo-relative path to its new path",
+          optional: true,
         },
       },
-      (a) => client.commitToWorkspace(a.workspace, a.project_id, a.files, a.message),
+      (a) => {
+        const files = a.files;
+        const deletes = a.delete ?? [];
+        const renames = a.rename ?? {};
+        if (
+          Object.keys(files).length === 0 &&
+          deletes.length === 0 &&
+          Object.keys(renames).length === 0
+        ) {
+          throw new InvalidArgumentError(
+            "give at least one of 'files', 'delete' or 'rename' with something in it",
+          );
+        }
+        return client.commitToWorkspace(a.workspace, a.project_id, files, a.message, {
+          ...(deletes.length > 0 ? { delete: deletes } : {}),
+          ...(Object.keys(renames).length > 0 ? { rename: renames } : {}),
+        });
+      },
     ),
 
     // ── Changes (eval-gated merge proposals) ──────────────────────────────
