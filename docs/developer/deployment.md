@@ -861,7 +861,8 @@ positive whole number; anything else is ignored, and values above `900000`
 (15 minutes, a queue consumer's wall-clock limit) are clamped to it. Keep it a
 minute or so under that limit, so a review that uses all of it still has time
 to record its result. Unset, jobs keep the inline budget, and inline reviews
-never read it. Staging sets `ASYNC_REVIEW = "all"` and a 600000 budget.
+never read it. Staging and production set `ASYNC_REVIEW = "all"` and a 600000
+budget.
 
 `TELEMETRY_CONSENT_AT_SIGNUP` makes telemetry opt-in for **new** accounts. Only
 the literal `"true"` turns it on. With it on, every signup form (magic link, the
