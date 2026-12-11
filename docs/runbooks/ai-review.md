@@ -18,10 +18,13 @@ PR-Agent ran here until December 2026; see [PR-Agent (retired)](#pr-agent-retire
 reopened / ready_for_review. A PR marked ready by Stratum's "Mark ready" button (sent as
 `stratum-eng[bot]`) is reviewed too. Pushes do not start another review.
 
-**What it does.** Claude reads the PR's description and diff with `gh pr view` / `gh pr diff`,
-explores the checked-out repository to confirm each problem (callers, other code paths, tests,
-docs, the OpenAPI spec), and posts one inline comment per confirmed problem plus one summary
-comment. Comments come from `claude[bot]`.
+**What it does.** A step writes the PR's title and description (from the event) and its diff
+(computed locally from the merge commit) into `.claude-review/` in the checkout. Claude reads
+those, explores the repository to confirm each problem (callers, other code paths, tests, docs,
+the OpenAPI spec), and posts one inline comment per confirmed problem as `claude[bot]`. Its
+final answer is a short summary (findings by severity, or "No problems found."), which a
+separate `summary` job posts as one comment headed "Claude Code review" from
+`github-actions[bot]`.
 
 **Its instructions** are the "thorough brief" from the Dec 9 reviewer eval: the same task as
 `AGENT_REVIEW_PROMPT` in `tests/review-eval/agents.ts`, with the eval's JSON answer replaced by PR
@@ -47,12 +50,19 @@ and the review step is `continue-on-error`: an expired token or a hit usage limi
 green.
 
 **Security posture.**
-- The tools are a strict list (`--permission-mode default`): read files in the checkout, read
-  this PR, post comments. Edits, commits, other shell commands and web access are denied.
+- The reviewer has no shell, no edits and no web access (`--permission-mode default` with a
+  strict list). It may read only the checkout: `Read(./**)` is allowed, and deny rules, which
+  win over any allow and also bind Glob and Grep, block `/proc`, `/sys`, `/tmp`, the runner's
+  temp dir and Claude's own config. Symlinks are removed from the checkout before it starts.
+  So a crafted PR cannot get it to read or post the subscription token (`CLAUDE_CODE_OAUTH_TOKEN`)
+  or the app token, both of which live only in process environments.
+- The only token that can write to the PR outside the action is the `summary` job's
+  `pull-requests: write` workflow token, in a job that never runs the model. It reads the
+  review's JSON answer through `env` (never interpolated into the script), redacts anything
+  token-shaped, and posts it with `--body-file`. The review job's own token is read-only.
 - Fork PRs are skipped (no secrets, and the action refuses forks by default); bot senders are
-  skipped except the Stratum app's ready_for_review.
-- The workflow token has read permissions only; the action is pinned by commit SHA; the trigger
-  is `pull_request`, never `pull_request_target`.
+  skipped except the Stratum app's ready_for_review. The action is pinned by commit SHA; the
+  trigger is `pull_request`, never `pull_request_target`.
 - Prompt injection is an accepted residual risk: the diff and description are author-controlled
   input. The blast radius is a misleading comment, which is why reviews are advisory.
 

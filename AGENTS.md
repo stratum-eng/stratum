@@ -97,8 +97,10 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
      `workflow_runs`; the `total_count` beside it can be stale). CodeRabbit is running while its
      summary comment says the review is in progress. If either is capped, rate-limited or out of
      runs, or finished green without posting a review (Claude Code review's daily cap, its
-     20-minute timeout and an expired token all do this), say so in one comment on the pull
-     request and go ahead. Don't hold the merge for a bot that will not run.
+     20-minute timeout and an expired token all do this; a finished review always leaves a
+     "Claude Code review" summary comment, "No problems found." when it raised nothing), say so
+     in one comment on the pull request and go ahead. Don't hold the merge for a bot that will
+     not run.
 
    Then read every finding any bot posted (review threads, review bodies and summary comments),
    and fix or answer each real one before you merge. A finding on an older commit still counts
