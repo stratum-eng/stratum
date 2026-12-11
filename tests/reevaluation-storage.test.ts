@@ -632,7 +632,7 @@ describe("recordReevaluation and a request for changes made during the run", () 
   });
 
   it("lands a failing run on `needs_changes` whether or not a request came in", async () => {
-    const { db, raw } = makeSqliteD1();
+    const { db } = makeSqliteD1();
     const change = await acceptedChange(db);
     const run = await startRun(db, change.id, "erun_1");
     await requestChanges(db, change.id);
