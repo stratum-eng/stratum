@@ -355,14 +355,15 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
 - **`mode`:** a path to `100755` (executable) or `100644`, for a path the
   commit writes, patches or renames to, or a file already in the workspace.
   Without it a new file is `100644` and an existing one keeps its mode.
-- **`landed` (answer):** the new tree id and every path the commit changed
-  relative to its parent, each with `change` (`added`, `modified`, `deleted`,
-  `unchanged`)
-  and, for a file, its blob `oid`, `size` in bytes and `mode`, read back from
-  the commit. A path the request wrote, renamed to or gave a mode that already
-  held exactly those bytes is listed as `unchanged`. Left out only if the read-back fails; the commit stands either
-  way.
-- **Refused with nothing committed:** a path named twice across `files`,
+- **`landed` (answer):** the new tree id, every path whose blob or mode the
+  commit changed relative to its parent, and each path the request wrote,
+  patched, renamed to or gave a mode that it left as it was. Each comes with
+  `change` (`added`, `modified`, `deleted` or `unchanged`) and, for a file,
+  its blob `oid`, `size` in bytes and `mode`, read back from the commit.
+  `unchanged` means the path already held exactly that blob and that mode.
+  Left out only if the read-back fails; the commit stands either way.
+- **Refused with nothing committed:** a request with no entry in any of the
+  five, a path named twice across `files`,
   `patch`, `delete` and `rename` (`mode` may also name a path the commit
   writes, patches or renames to), a
   path inside `.git` (any case) or outside the repository, a delete, rename or

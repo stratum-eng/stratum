@@ -103,6 +103,8 @@ function commitReq(
     files?: Record<string, string> | null;
     delete?: unknown;
     rename?: unknown;
+    patch?: unknown;
+    mode?: unknown;
     message?: string;
   } = {},
 ): Request {
@@ -116,6 +118,8 @@ function commitReq(
       ...(overrides.files === null ? {} : { files: overrides.files ?? { "a.txt": "hi" } }),
       ...("delete" in overrides ? { delete: overrides.delete } : {}),
       ...("rename" in overrides ? { rename: overrides.rename } : {}),
+      ...("patch" in overrides ? { patch: overrides.patch } : {}),
+      ...("mode" in overrides ? { mode: overrides.mode } : {}),
     }),
   });
 }
@@ -383,6 +387,18 @@ describe("SI-110 — commit route deletes and renames", () => {
     const res = await app.fetch(commitReq({ files: null, delete: [] }), env);
     expect(res.status).toBe(400);
     expect(await res.text()).toContain("files must be an object");
+    expect(vi.mocked(cloneRepo)).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["only an empty files map", { files: {} }],
+    ["empty edit containers", { files: {}, patch: {}, delete: [], rename: {}, mode: {} }],
+    ["empty edits and no files", { files: null, delete: [], rename: {} }],
+  ])("refuses a commit with %s before cloning (SI-117)", async (_label, body) => {
+    const env = await makeSeededEnv();
+    const res = await app.fetch(commitReq(body), env);
+    expect(res.status).toBe(400);
+    expect(await res.text()).toMatch(/at least one|files must be an object/);
     expect(vi.mocked(cloneRepo)).not.toHaveBeenCalled();
   });
 
