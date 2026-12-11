@@ -722,7 +722,11 @@ export class BudgetedLlmProvider implements LlmProvider {
       },
       config.prices,
     );
-    if (this.pastDeadline(options)) return err(notStarted());
+    // A ticket the caller already marked skipped stays skipped, so the check
+    // below refuses it.
+    const ticket = options?.ticket;
+    if (ticket && ticket.state !== "skipped") ticket.state = "waiting";
+    if (this.givenUp(options)) return err(notStarted());
     // Synchronous from the check to the increment, so a call started alongside
     // this one sees it.
     const cap = this.reviewCapUsd;
@@ -764,7 +768,10 @@ export class BudgetedLlmProvider implements LlmProvider {
       // The budget read can outlast the review's deadline when parts queue
       // behind it. A part that would start late is skipped, not sent: nobody
       // reads its answer, and it would still be billed and still count here.
-      if (this.pastDeadline(options)) return err(notStarted());
+      if (this.givenUp(options)) return err(notStarted());
+      // Marked in the same step as the check above, so a caller that gives up
+      // from here on knows the call went out and charges for it.
+      if (ticket) ticket.state = "sent";
       return await this.callAndRecord(model, messages, options, call);
     } finally {
       // A call that never charged anything leaves both totals here. Taking
@@ -773,6 +780,20 @@ export class BudgetedLlmProvider implements LlmProvider {
       if (call.inReview) this.reviewInFlightUsd -= estimate;
       if (call.inLedger) this.ledgerInFlightUsd -= estimate;
     }
+  }
+
+  /**
+   * Whether the caller has given up on this call: it marked the call skipped
+   * (SI-115), or its deadline has passed (SI-83). Either way the call is not
+   * sent, and the ticket says so.
+   */
+  private givenUp(options: RunOptions | undefined): boolean {
+    const ticket = options?.ticket;
+    if (ticket?.state === "skipped" || this.pastDeadline(options)) {
+      if (ticket) ticket.state = "skipped";
+      return true;
+    }
+    return false;
   }
 
   /** Whether the caller's deadline for this call has already passed (SI-83). */

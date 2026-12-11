@@ -25,10 +25,12 @@ import {
 } from "../src/billing/review-budget";
 import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import {
+  type CallTicket,
   type LlmProvider,
   LlmProviderResponseError,
   type LlmResponse,
   type Message,
+  type RunOptions,
 } from "../src/evaluation/llm-provider";
 import type { EvalPolicy } from "../src/evaluation/types";
 import type { OpsAlertEnv } from "../src/services/ops-alerts";
@@ -669,9 +671,128 @@ describe("a call whose caller has given up (SI-83)", () => {
       await vi.advanceTimersByTimeAsync(20_000);
       expect(inner.run).not.toHaveBeenCalled();
       expect(await spentMicros("platform", "2026-12")).toBe(0);
+      // Nor is it charged as tokens (SI-115): it was known not to be sent.
+      expect(result.data.costs ?? []).toEqual([]);
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("the call ticket (SI-115)", () => {
+  it("marks a call sent just before the model is called", async () => {
+    const ticket: CallTicket = { state: "unknown" };
+    let seen: CallTicket["state"] | undefined;
+    const inner = {
+      run: vi.fn(async () => {
+        seen = ticket.state;
+        return ok({ text: "{}", usage: { inputTokens: 10, outputTokens: 10 } });
+      }),
+    } satisfies LlmProvider;
+    const provider = new BudgetedLlmProvider(inner, {
+      env,
+      logger,
+      config: config(),
+      subject: ORG_PROJECT,
+      now: () => AT,
+    });
+
+    const result = await provider.run(SCOUT, messages, { ticket });
+
+    expect(result.success).toBe(true);
+    expect(seen).toBe("sent");
+    expect(ticket.state).toBe("sent");
+  });
+
+  it("never sends a call its caller marked skipped while it waited", async () => {
+    const ticket: CallTicket = { state: "unknown" };
+    const slowDb = holdBudgetReads(db, async (read) => {
+      // The caller gives up during the first budget read. The clock never
+      // moves, so only the ticket can stop the call.
+      if (read === 1) {
+        expect(ticket.state).toBe("waiting");
+        ticket.state = "skipped";
+      }
+    });
+    const inner = fakeProvider();
+    const provider = new BudgetedLlmProvider(inner, {
+      env: { ...env, DB: slowDb },
+      logger,
+      config: config(),
+      subject: ORG_PROJECT,
+      now: () => AT,
+    });
+
+    const result = await provider.run(SCOUT, messages, { ticket });
+
+    expect(result.success).toBe(false);
+    expect(inner.run).not.toHaveBeenCalled();
+    expect(ticket.state).toBe("skipped");
+    expect(await spentMicros("platform", "2026-12")).toBe(0);
+  });
+
+  it("never sends a call its caller marked skipped before handing it over", async () => {
+    const ticket: CallTicket = { state: "skipped" };
+    const inner = fakeProvider();
+    const provider = new BudgetedLlmProvider(inner, {
+      env,
+      logger,
+      config: config(),
+      subject: ORG_PROJECT,
+      now: () => AT,
+    });
+
+    const result = await provider.run(SCOUT, messages, { ticket });
+
+    expect(result.success).toBe(false);
+    expect(inner.run).not.toHaveBeenCalled();
+    expect(ticket.state).toBe("skipped");
+  });
+
+  it("charges nothing for a part its wrapper dropped before the evaluator gave up", async () => {
+    vi.useFakeTimers({ now: AT });
+    try {
+      // A wrapper that drops the call at once but answers only after the
+      // evaluator's 5s limit: the evaluator sees a timeout with the ticket
+      // already skipped, and must not charge the estimate.
+      const lateWrapper = {
+        run: vi.fn(async (_model: string, _messages: Message[], options?: RunOptions) => {
+          if (options?.ticket) options.ticket.state = "skipped";
+          await new Promise((resolve) => setTimeout(resolve, 6_000));
+          return err(new LlmProviderResponseError("not sent"));
+        }),
+      } satisfies LlmProvider;
+      const pending = new LLMEvaluator(lateWrapper, "platform").evaluate(
+        "+ const x = 1;\n",
+        { evaluators: [{ type: "llm", model: SCOUT, timeoutMs: 5_000 }] } as EvalPolicy,
+        logger,
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+      if (!result.success) throw result.error;
+      expect(result.data.reason).toContain("no verdict within 5000ms");
+      expect(result.data.costs ?? []).toEqual([]);
+      await vi.advanceTimersByTimeAsync(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("marks a call it skips for a passed deadline as skipped", async () => {
+    const ticket: CallTicket = { state: "unknown" };
+    const inner = fakeProvider();
+    const provider = new BudgetedLlmProvider(inner, {
+      env,
+      logger,
+      config: config(),
+      subject: ORG_PROJECT,
+      now: () => AT,
+    });
+
+    await provider.run(SCOUT, messages, { deadlineAt: AT.getTime(), ticket });
+
+    expect(inner.run).not.toHaveBeenCalled();
+    expect(ticket.state).toBe("skipped");
   });
 });
 
