@@ -364,10 +364,10 @@ another name is never used, and the deploy either fails or binds an
 existing resource that has no jurisdiction.
 
 1. **Create the storage with an EU jurisdiction.** The `--jurisdiction` flag on
-   `kv namespace create` and `queues create` needs a recent Wrangler (present in
-   4.159.0; absent from 4.86.0, which this repository's lockfile currently
-   resolves to), so use `wrangler@latest` for these commands or the REST calls
-   on the linked pages.
+   `kv namespace create` and `queues create` needs Wrangler 4.159.0 or later
+   (absent from 4.86.0). This repository's lockfile now resolves a version that
+   has it; `wrangler@latest`, as below, works too, as do the REST calls on the
+   linked pages.
 
    ```bash
    npx wrangler@latest d1 create stratum --jurisdiction=eu
