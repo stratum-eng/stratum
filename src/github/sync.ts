@@ -21,6 +21,7 @@
  */
 
 import type { D1Database } from "@cloudflare/workers-types";
+import { type ReviewOutcome, type ReviewOutcomeKind, reviewOutcome } from "../evaluation/advisory";
 import {
   REVIEW_CHECK_STATUS_PREFIX,
   type ReviewCheckResult,
@@ -339,7 +340,7 @@ export async function syncChangeStatusToGitHub(
     repo,
     sha,
     state: evaluation.passed ? "success" : "failure",
-    description: `Stratum evaluation ${evaluation.passed ? "passed" : "failed"}: score ${(evaluation.score * 100).toFixed(1)}%`,
+    description: `Stratum evaluation ${evaluation.passed ? "passed" : "failed"}: score ${(evaluation.score * 100).toFixed(1)}%${reviewStatusNote(evaluation.results ?? [])}`,
     context: EVALUATION_STATUS_CONTEXT,
     ...(targetUrl !== undefined ? { target_url: targetUrl } : {}),
   });
@@ -503,6 +504,31 @@ function tableCell(text: string, maxLength = 200): string {
   return oneLine.length > maxLength ? `${oneLine.slice(0, maxLength - 1)}…` : oneLine;
 }
 
+/**
+ * The Status cell for an AI review row (SI-103): an advisory review says what
+ * it would have decided, and one with no verdict says it didn't finish rather
+ * than showing a pass with a placeholder 0% score.
+ */
+const REVIEW_OUTCOME_STATUS: Record<ReviewOutcomeKind, string> = {
+  passed: "✅",
+  failed: "❌",
+  would_pass: "✅ advisory · would pass",
+  would_block: "⚠️ advisory · would block",
+  incomplete: "⏸️ didn't finish",
+};
+
+/**
+ * What the `stratum/evaluation` status adds after the score when an AI review
+ * needs a word: it didn't finish, or (advisory) it would have blocked. Empty
+ * otherwise, so the usual description is unchanged.
+ */
+export function reviewStatusNote(results: EvaluatorRunReport[]): string {
+  const outcomes = results.map(reviewOutcome).filter((o): o is ReviewOutcome => o !== null);
+  if (outcomes.some((o) => o.kind === "incomplete")) return "; AI review didn't finish";
+  if (outcomes.some((o) => o.kind === "would_block")) return "; AI review would block (advisory)";
+  return "";
+}
+
 /** Build the evaluation verdict comment body. */
 export function buildEvaluationComment(evaluation: EvaluationReport): string {
   const status = evaluation.passed ? "✅" : "❌";
@@ -521,9 +547,18 @@ export function buildEvaluationComment(evaluation: EvaluationReport): string {
   ];
 
   for (const result of evaluation.results) {
-    const evaluatorStatus = result.passed ? "✅" : "❌";
+    const outcome = reviewOutcome(result);
+    const evaluatorStatus =
+      outcome === null
+        ? result.passed
+          ? "✅"
+          : "❌"
+        : outcome.kind === "incomplete" && !outcome.advisory
+          ? "❌ didn't finish"
+          : REVIEW_OUTCOME_STATUS[outcome.kind];
+    const score = outcome?.kind === "incomplete" ? "—" : `${(result.score * 100).toFixed(1)}%`;
     lines.push(
-      `| ${tableCell(result.evaluatorType)} | ${(result.score * 100).toFixed(1)}% | ${evaluatorStatus} | ${tableCell(result.reason)} |`,
+      `| ${tableCell(result.evaluatorType)} | ${score} | ${evaluatorStatus} | ${tableCell(outcome?.detail ?? result.reason)} |`,
     );
     // Each named review check (SI-61) is a row of its own under the review
     // that answered it, not a finding.

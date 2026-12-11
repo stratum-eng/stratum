@@ -24,6 +24,8 @@ export const COMPONENTS_CSS = `/* Sentence case, xs/500 (DESIGN.md "Badges"). */
 .badge-info     { background: var(--info-surface); color: var(--info-text); }
 .badge-success  { background: var(--success-surface); color: var(--success-text); }
 .badge-warning  { background: var(--warning-surface); color: var(--warning-text); }
+/* An AI review that produced no verdict (SI-103): neutral, neither passed nor failed. */
+.badge-incomplete { background: var(--bg-raised); color: var(--text-muted); }
 .badge-error    { background: var(--danger-surface); color: var(--error-text); }
 .badge-resolved { background: var(--success-surface); color: var(--success-text); }
 .badge-conflict { background: var(--warning-surface); color: var(--warning-text); }

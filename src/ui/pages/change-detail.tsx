@@ -1,6 +1,7 @@
 import type { FC } from "hono/jsx";
 import type { UsageBannerNotice } from "../../billing/usage-banner";
 import { promotionWaitReasonText } from "../../email/templates";
+import { type ReviewOutcome, reviewOutcome } from "../../evaluation/advisory";
 import type { ExternalPullRequestView } from "../../github/mirror-pulls";
 import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
 import type { ChangeComment, ChangeReview } from "../../storage/change-reviews";
@@ -240,36 +241,69 @@ const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
         </tr>
       </thead>
       <tbody>
-        {runs.map((run) => (
-          <tr key={run.id}>
-            <td class="cell-primary">{evaluatorLabel(run.evaluatorType)}</td>
-            <td>
-              {run.passed ? (
-                <span class="badge badge-approved">passed</span>
-              ) : (
-                <span class="badge badge-rejected">failed</span>
-              )}
-            </td>
-            <td class="cell-num" data-label="Score">
-              {Math.round(run.score * 100)}%
-            </td>
-            <td class="cell-block">
-              {run.reason}
-              {run.issues !== undefined && run.issues.length > 0 && (
-                <ul class="issue-list">
-                  {run.issues.map((issue) => (
-                    <li key={issue}>{issue}</li>
-                  ))}
-                </ul>
-              )}
-              <ReviewCostLine run={run} />
-            </td>
-          </tr>
-        ))}
+        {runs.map((run) => {
+          const outcome = reviewOutcome(run);
+          const badge = outcome !== null ? reviewBadge(outcome) : null;
+          return (
+            <tr key={run.id}>
+              <td class="cell-primary">{evaluatorLabel(run.evaluatorType)}</td>
+              <td>
+                {badge !== null ? (
+                  <span class={`badge ${badge.className}`}>{badge.label}</span>
+                ) : run.passed ? (
+                  <span class="badge badge-approved">passed</span>
+                ) : (
+                  <span class="badge badge-rejected">failed</span>
+                )}
+              </td>
+              <td class="cell-num" data-label="Score">
+                {outcome?.kind === "incomplete" ? (
+                  <span title="No score: the review did not finish">—</span>
+                ) : (
+                  `${Math.round(run.score * 100)}%`
+                )}
+              </td>
+              <td class="cell-block">
+                {outcome !== null ? outcome.detail : run.reason}
+                {run.issues !== undefined && run.issues.length > 0 && (
+                  <ul class="issue-list">
+                    {run.issues.map((issue) => (
+                      <li key={issue}>{issue}</li>
+                    ))}
+                  </ul>
+                )}
+                <ReviewCostLine run={run} />
+              </td>
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   </div>
 );
+
+/**
+ * The badge for an AI review's outcome (SI-103). An advisory review never
+ * reads as a plain "passed": it says what it would have decided, and one that
+ * produced no verdict says so in grey, or in red when a blocking review's
+ * missing verdict is what fails the change.
+ */
+export function reviewBadge(outcome: ReviewOutcome): { className: string; label: string } {
+  switch (outcome.kind) {
+    case "passed":
+      return { className: "badge-approved", label: "passed" };
+    case "failed":
+      return { className: "badge-rejected", label: "failed" };
+    case "would_pass":
+      return { className: "badge-approved", label: "advisory · would pass" };
+    case "would_block":
+      return { className: "badge-warning", label: "advisory · would block" };
+    default:
+      return outcome.advisory
+        ? { className: "badge-incomplete", label: "didn't finish" }
+        : { className: "badge-rejected", label: "didn't finish" };
+  }
+}
 
 /** The badge class for a check's status, so each state reads at a glance. */
 function checkBadgeClass(status: CheckStatus): string {
