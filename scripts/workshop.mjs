@@ -1,0 +1,1460 @@
+/**
+ * The workshop's deterministic steps, run by `.github/workflows/workshop.yml`
+ * through actions/github-script:
+ *
+ *   const w = await import(`${process.env.GITHUB_WORKSPACE}/scripts/workshop.mjs`);
+ *   await w.gate({ github, context, core });
+ *
+ * Nothing here calls a model. The agent steps (foreman and the role workers) run
+ * Claude Code; everything that decides whether the workshop runs, how much it
+ * may start, and whether a pull request may merge is plain code, so an agent
+ * can't talk its way past it. See docs/workshop/actions.md.
+ *
+ * Four entry points, one per workflow step:
+ *
+ *   - `gate`: working hours, the off switches (the `WORKSHOP` repository
+ *     variable and an open `workshop-pause` Stratum issue), the release block,
+ *     today's scoreboard issue and how many tasks today has started.
+ *   - `mergePass`: for each workshop pull request, mark it ready once every
+ *     check is green (and start the Claude Code review, which a ready-for-review
+ *     event from this token can't), then squash-merge it once the reviews have
+ *     finished with nothing unresolved, and start the deploy.
+ *   - `checkPlan`: cap the foreman's assignments to the free slots and the
+ *     day's task cap, and check each one against its Stratum issue.
+ *   - `record`: write one run's token use to the scoreboard.
+ *
+ * Events raised with the workflow's own GITHUB_TOKEN start no workflows (GitHub
+ * docs, "Triggering a workflow"), with workflow_dispatch the exception. So a
+ * merge made here doesn't trigger `ci.yml`'s push, and marking a pull request
+ * ready doesn't trigger the review workflows: this script dispatches both, the
+ * same way Release Autopilot starts `ci.yml`.
+ */
+
+export const STRATUM_URL_DEFAULT = "https://app.usestratum.dev";
+export const STRATUM_PROJECT_DEFAULT = "@stratum/stratum";
+
+/** First and last hour (America/Chicago, inclusive) a scheduled run works. */
+export const WORK_START_HOUR = 8;
+export const WORK_END_HOUR = 20;
+
+export const ROLES = ["builder", "designer", "tester", "reviewer"];
+/** Roles that write code. A new task in one of these counts toward the daily cap. */
+export const BUILDING_ROLES = ["builder", "designer", "tester"];
+
+/** The checks the `Protect Main` ruleset requires. */
+export const REQUIRED_CHECK_RUNS = ["Lint", "Type Check", "Unit Tests", "Integration Tests"];
+export const REQUIRED_STATUS = "stratum/evaluation";
+
+/** docs/workshop/README.md, "Out of bounds". A workshop pull request never touches these. */
+export const OUT_OF_BOUNDS_PREFIXES = [
+  ".github/",
+  ".stratum/",
+  "migrations/",
+  "src/billing/",
+  "src/beta/",
+  "src/merge/",
+];
+export const OUT_OF_BOUNDS_FILES = [
+  "wrangler.toml",
+  "src/middleware/auth.ts",
+  "src/middleware/csrf.ts",
+  "src/middleware/org-second-factor.tsx",
+  "src/middleware/org-ip-allowlist.tsx",
+];
+
+export const SCOREBOARD_PREFIX = "Workshop scoreboard";
+/** Dispatched reviews that may fail on one commit before the merge pass stops retrying. */
+export const MAX_REVIEW_ATTEMPTS = 2;
+/** The most assignments a plan is read for; anything past this is dropped unread. */
+export const MAX_PLAN_LENGTH = 10;
+/** Marks the plan step's line for a task it starts; `startedToday` counts these. */
+export const STARTED_MARKER = "workshop-started:";
+export const MERGED_MARKER = "workshop-merged:";
+export const USAGE_MARKER = "workshop-usage:";
+
+/** Hour (0-23) and date (YYYY-MM-DD) in America/Chicago. */
+export function centralTime(date) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (type) => parts.find((part) => part.type === type)?.value ?? "";
+  return {
+    hour: Number(get("hour")),
+    minute: Number(get("minute")),
+    date: `${get("year")}-${get("month")}-${get("day")}`,
+  };
+}
+
+/** Scheduled runs work 8 AM to 8 PM Central; the cron covers both CST and CDT. */
+export function inWorkingHours(date) {
+  const { hour } = centralTime(date);
+  return hour >= WORK_START_HOUR && hour <= WORK_END_HOUR;
+}
+
+/**
+ * A configured count (slots, the daily cap): a whole number 0 or more. Anything
+ * else counts as 0, so a typo in a repository variable starts nothing rather
+ * than lifting the cap.
+ */
+export function toCount(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 0 ? number : 0;
+}
+
+/** A path the workshop must never change. */
+export function isOutOfBounds(path) {
+  return (
+    OUT_OF_BOUNDS_FILES.includes(path) ||
+    OUT_OF_BOUNDS_PREFIXES.some((prefix) => path.startsWith(prefix))
+  );
+}
+
+/**
+ * The `## Workshop` section of an issue body, as `foreman.md` writes it, or
+ * null. `status` is the text after `Status:`.
+ */
+export function parseWorkshopSection(body) {
+  if (typeof body !== "string") return null;
+  const match = body.match(/^## Workshop[ \t]*$/m);
+  if (!match || match.index === undefined) return null;
+  const section = body.slice(match.index);
+  const status = section.match(/^Status:[ \t]*(.+)$/m)?.[1]?.trim() ?? "";
+  return { status };
+}
+
+/** The Stratum issue a pull request body names on its `Workshop: SI-<n>` line. */
+export function workshopIssueNumber(prBody) {
+  if (typeof prBody !== "string") return null;
+  const match = prBody.match(/^Workshop:[ \t]*SI-(\d+)[ \t]*$/m);
+  return match ? Number(match[1]) : null;
+}
+
+/** Replace the issue's `Status:` line inside its `## Workshop` section. */
+export function withWorkshopStatus(body, status) {
+  const match = body.match(/^## Workshop[ \t]*$/m);
+  if (!match || match.index === undefined) return body;
+  const head = body.slice(0, match.index);
+  const section = body.slice(match.index).replace(/^Status:[ \t]*.+$/m, `Status: ${status}`);
+  return head + section;
+}
+
+/** An open issue that pauses the workshop: labelled or titled `workshop-pause`. */
+export function isPauseIssue(issue) {
+  if (!issue || issue.status !== "open") return false;
+  const labels = (issue.labels ?? []).map((label) =>
+    typeof label === "string" ? label : label?.name,
+  );
+  return labels.includes("workshop-pause") || /^workshop-pause/i.test(issue.title ?? "");
+}
+
+/** How many tasks the plan step has started today, from the day's scoreboard comments. */
+export function startedToday(comments, authorId) {
+  // Only the workflow's own lines count: it writes them with the same token that
+  // opened the scoreboard, so they share its author. A marker anyone else typed
+  // can't use up the day's cap.
+  return comments.filter(
+    (comment) => comment.body?.startsWith(STARTED_MARKER) && comment.authorId === authorId,
+  ).length;
+}
+
+/** Token use from the action's execution file (the SDK's messages; the last `result`). */
+export function usageFromExecution(messages) {
+  const empty = {
+    turns: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0,
+    found: false,
+  };
+  if (!Array.isArray(messages)) return empty;
+  const result = [...messages].reverse().find((message) => message?.type === "result");
+  if (!result) return empty;
+  const usage = result.usage ?? {};
+  return {
+    turns: Number(result.num_turns ?? 0),
+    inputTokens: Number(usage.input_tokens ?? 0),
+    outputTokens: Number(usage.output_tokens ?? 0),
+    cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
+    cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
+    costUsd: Number(result.total_cost_usd ?? 0),
+    found: true,
+  };
+}
+
+/** One scoreboard line for one agent run. */
+export function usageLine({ role, issue, kind, outcome, usage, runUrl, when }) {
+  const total =
+    usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens;
+  const subject = issue ? `SI-${issue}` : "planning";
+  const parts = [
+    `${USAGE_MARKER} ${role} on ${subject}${kind ? ` (${kind})` : ""}, ${outcome}`,
+    usage.found
+      ? `${total.toLocaleString("en-US")} tokens (in ${usage.inputTokens.toLocaleString("en-US")}, out ${usage.outputTokens.toLocaleString("en-US")}, cache read ${usage.cacheReadTokens.toLocaleString("en-US")}, cache write ${usage.cacheWriteTokens.toLocaleString("en-US")}), ${usage.turns} turns, estimated $${usage.costUsd.toFixed(2)}`
+      : "no usage recorded (the run ended before Claude Code reported it)",
+    `${when} CT`,
+    runUrl,
+  ];
+  return parts.join(" · ");
+}
+
+/**
+ * Keep the foreman's assignments that fit: valid roles, one per issue, at most
+ * `slots`, and new building tasks only up to what is left of the daily cap.
+ * Issue checks against Stratum happen in `checkPlan`; this is the arithmetic.
+ */
+export function capAssignments(assignments, { slots, remainingNew }) {
+  const kept = [];
+  const dropped = [];
+  const seen = new Set();
+  const slotCount = toCount(slots);
+  let newLeft = toCount(remainingNew);
+  for (const raw of Array.isArray(assignments) ? assignments : []) {
+    const issue = Number(raw?.issue);
+    const role = String(raw?.role ?? "");
+    const kind = String(raw?.kind ?? "");
+    const pr = raw?.pr === null || raw?.pr === undefined ? null : Number(raw.pr);
+    const label = `SI-${raw?.issue} as ${role}`;
+    if (!Number.isInteger(issue) || issue <= 0) {
+      dropped.push({ label, reason: "no valid issue number" });
+      continue;
+    }
+    if (!ROLES.includes(role)) {
+      dropped.push({ label, reason: "unknown role" });
+      continue;
+    }
+    if (!["new", "resume", "review"].includes(kind)) {
+      dropped.push({ label, reason: "unknown kind" });
+      continue;
+    }
+    if ((role === "reviewer") !== (kind === "review")) {
+      dropped.push({ label, reason: "a reviewer reviews, and only a reviewer does" });
+      continue;
+    }
+    if (kind === "review" && !(Number.isInteger(pr) && pr > 0)) {
+      dropped.push({ label, reason: "a review needs its pull request" });
+      continue;
+    }
+    if (seen.has(issue)) {
+      dropped.push({ label, reason: "issue already assigned this run" });
+      continue;
+    }
+    if (kept.length >= slotCount) {
+      dropped.push({ label, reason: "no free slot" });
+      continue;
+    }
+    if (kind === "new") {
+      if (newLeft <= 0) {
+        dropped.push({ label, reason: "daily task cap reached" });
+        continue;
+      }
+      newLeft -= 1;
+    }
+    seen.add(issue);
+    kept.push({ issue, role, kind, pr: Number.isInteger(pr) && pr > 0 ? pr : null });
+  }
+  return { kept, dropped };
+}
+
+/** Whether a Stratum issue's state allows this assignment. */
+export function assignmentFitsIssue(assignment, issue) {
+  if (!issue || issue.status !== "open") return "the issue is not open";
+  const section = parseWorkshopSection(issue.body);
+  if (!section) return "the issue has no Workshop contract";
+  const status = section.status.toLowerCase();
+  if (assignment.kind === "new" && !status.startsWith("contracted")) {
+    return `a new task needs a contracted issue, and it is "${section.status}"`;
+  }
+  if (assignment.kind !== "new" && !status.startsWith("claimed")) {
+    return `resuming or reviewing needs a claimed issue, and it is "${section.status}"`;
+  }
+  return null;
+}
+
+/**
+ * The newest check run per name. GitHub's check-runs listing already filters to
+ * the latest by default; this keeps it true if a page returns more than one.
+ */
+function latestCheckRuns(checkRuns) {
+  const byName = new Map();
+  for (const run of checkRuns) {
+    const previous = byName.get(run.name);
+    if (!previous || String(run.started_at ?? "") > String(previous.started_at ?? "")) {
+      byName.set(run.name, run);
+    }
+  }
+  return [...byName.values()];
+}
+
+/** The newest status per context. GitHub's combined status already does this; keep it true. */
+function latestStatuses(statuses) {
+  const byContext = new Map();
+  for (const status of statuses) {
+    const previous = byContext.get(status.context);
+    const when = String(status.updated_at ?? status.created_at ?? "");
+    if (!previous || when > String(previous.updated_at ?? previous.created_at ?? "")) {
+      byContext.set(status.context, status);
+    }
+  }
+  return [...byContext.values()];
+}
+
+/**
+ * Where a workshop pull request stands, from what GitHub reports about its head.
+ *
+ * Returns `{ action, reasons }`, where action is one of:
+ *   - `skip`: not something this pass acts on (out of bounds, closed, draft
+ *     with checks still running...). Reasons say why.
+ *   - `blocked`: needs a builder (a failing check, a conflict, an unresolved
+ *     review thread, changes requested). The foreman assigns one.
+ *   - `wait`: something is still running.
+ *   - `ready`: a draft whose checks are all green: mark it ready.
+ *   - `review`: ready, green, and the Claude Code review hasn't run on this head.
+ *   - `merge`: everything holds.
+ */
+export function mergeDecision({
+  pr,
+  files,
+  checkRuns,
+  statuses,
+  reviews,
+  unresolvedThreads,
+  claudeReviewRuns,
+  prAgentRunning,
+  issue,
+}) {
+  const reasons = [];
+  if (pr.state !== "open") return { action: "skip", reasons: ["closed"] };
+  // GitHub lists at most 3,000 files. A listing short of the pull request's own
+  // count can't prove nothing is out of bounds.
+  if (!Number.isInteger(pr.changed_files) || files.length < pr.changed_files) {
+    return {
+      action: "skip",
+      reasons: [
+        `GitHub listed ${files.length} of its ${pr.changed_files} changed files; a person handles it`,
+      ],
+    };
+  }
+
+  // A rename lists the old path as previous_filename: moving a protected file
+  // out of bounds changes it as much as editing it does.
+  const outside = [
+    ...new Set(
+      files
+        .flatMap((file) => [file.filename, file.previous_filename])
+        .filter((path) => typeof path === "string" && isOutOfBounds(path)),
+    ),
+  ];
+  if (outside.length > 0) {
+    return {
+      action: "skip",
+      reasons: [`touches out-of-bounds paths (${outside.join(", ")}); a person handles it`],
+    };
+  }
+
+  const section = parseWorkshopSection(issue?.body);
+  if (!issue || issue.status !== "open" || !section?.status.toLowerCase().startsWith("claimed")) {
+    return { action: "skip", reasons: ["its Stratum issue is not an open, claimed workshop task"] };
+  }
+
+  const runs = latestCheckRuns(checkRuns);
+  const byName = new Map(runs.map((run) => [run.name, run]));
+  let pending = false;
+  let failing = false;
+  for (const name of REQUIRED_CHECK_RUNS) {
+    const run = byName.get(name);
+    if (!run || run.status !== "completed") {
+      pending = true;
+      reasons.push(`${name} has not finished`);
+    } else if (run.conclusion !== "success") {
+      failing = true;
+      reasons.push(`${name} is ${run.conclusion}`);
+    }
+  }
+  for (const run of runs) {
+    if (REQUIRED_CHECK_RUNS.includes(run.name)) continue;
+    if (run.status !== "completed") {
+      pending = true;
+      reasons.push(`${run.name} is still running`);
+    } else if (!["success", "neutral", "skipped"].includes(run.conclusion)) {
+      failing = true;
+      reasons.push(`${run.name} is ${run.conclusion}`);
+    }
+  }
+  statuses = latestStatuses(statuses);
+  const evaluation = statuses.find((status) => status.context === REQUIRED_STATUS);
+  if (!evaluation || evaluation.state === "pending") {
+    pending = true;
+    reasons.push(`${REQUIRED_STATUS} has not reported on this commit`);
+  } else if (evaluation.state !== "success") {
+    failing = true;
+    reasons.push(`${REQUIRED_STATUS} is ${evaluation.state}`);
+  }
+  for (const status of statuses) {
+    if (status.context === REQUIRED_STATUS) continue;
+    if (status.state === "pending") {
+      pending = true;
+      reasons.push(`${status.context} is pending`);
+    } else if (status.state !== "success") {
+      failing = true;
+      reasons.push(`${status.context} is ${status.state}`);
+    }
+  }
+
+  if (pr.mergeable_state === "dirty") {
+    return { action: "blocked", reasons: [...reasons, "conflicts with main"] };
+  }
+  if (failing) return { action: "blocked", reasons };
+  if (pending) return { action: pr.draft ? "skip" : "wait", reasons };
+
+  if (pr.draft) return { action: "ready", reasons: ["every check is green"] };
+
+  // Latest review per reviewer: a later approval or comment replaces a request
+  // for changes from the same reviewer, as GitHub counts it.
+  const latest = new Map();
+  for (const review of reviews) {
+    if (!review.user?.login || review.state === "PENDING") continue;
+    if (review.state === "COMMENTED" && latest.has(review.user.login)) continue;
+    latest.set(review.user.login, review.state);
+  }
+  const requesting = [...latest.entries()]
+    .filter(([, state]) => state === "CHANGES_REQUESTED")
+    .map(([login]) => login);
+  if (requesting.length > 0) {
+    return { action: "blocked", reasons: [`changes requested by ${requesting.join(", ")}`] };
+  }
+  if (unresolvedThreads > 0) {
+    return { action: "blocked", reasons: [`${unresolvedThreads} unresolved review thread(s)`] };
+  }
+
+  const reviewRuns = claudeReviewRuns ?? [];
+  if (reviewRuns.some((run) => run.status !== "completed")) {
+    return { action: "wait", reasons: ["the Claude Code review is still running"] };
+  }
+  if (!reviewRuns.some((run) => run.conclusion === "success")) {
+    const failed = reviewRuns.length;
+    if (failed >= MAX_REVIEW_ATTEMPTS) {
+      return {
+        action: "blocked",
+        reasons: [
+          `the Claude Code review failed ${failed} times on this commit; a person looks at it`,
+        ],
+      };
+    }
+    return {
+      action: "review",
+      reasons: [
+        failed === 0
+          ? "the Claude Code review has not run on this commit"
+          : "the Claude Code review failed on this commit; starting it again",
+      ],
+    };
+  }
+  if (prAgentRunning) return { action: "wait", reasons: ["PR-Agent is still running"] };
+
+  if (!["clean", "has_hooks"].includes(pr.mergeable_state)) {
+    return { action: "wait", reasons: [`GitHub reports the merge state as ${pr.mergeable_state}`] };
+  }
+  return { action: "merge", reasons: ["every check green, reviews finished, nothing unresolved"] };
+}
+
+/** The dispatched Claude Code review's run name, so a later pass can find it. */
+export function reviewRunName(prNumber, headSha) {
+  return `Claude Code review PR #${prNumber} @ ${headSha}`;
+}
+
+export const REVIEW_HEADER = "Claude Code review (trial)";
+
+/**
+ * The GitHub review for a dispatched Claude Code review's findings: one inline
+ * comment each, as the plugin would have posted them. Findings without a usable
+ * path or line are dropped from the inline set and listed in the body instead.
+ */
+export function reviewPayload(findings, headSha) {
+  const inline = [];
+  const loose = [];
+  for (const finding of Array.isArray(findings) ? findings : []) {
+    const body = String(finding?.body ?? "").trim();
+    if (!body) continue;
+    const path = typeof finding.path === "string" ? finding.path.trim() : "";
+    const line = Number(finding.line);
+    if (!path || !Number.isInteger(line) || line <= 0) {
+      loose.push(body);
+      continue;
+    }
+    const comment = { path, line, side: "RIGHT", body };
+    const start = Number(finding.start_line);
+    if (Number.isInteger(start) && start > 0 && start < line) {
+      comment.start_line = start;
+      comment.start_side = "RIGHT";
+    }
+    inline.push(comment);
+  }
+  const count = inline.length + loose.length;
+  const lines = [
+    `### ${REVIEW_HEADER}`,
+    "",
+    count === 0
+      ? "No issues found. Checked for bugs and AGENTS.md compliance."
+      : `Found ${count} issue(s) on ${headSha.slice(0, 7)}.`,
+    ...(loose.length > 0 ? ["", ...loose.map((body) => `- ${body}`)] : []),
+    "",
+    "Dispatched by the workshop after it marked this pull request ready; posted by the workflow, not the Claude app.",
+  ];
+  return { count, comments: inline, body: lines.join("\n") };
+}
+
+/**
+ * @param {{ github: any, context: any, core: any }} args The github-script globals.
+ */
+export async function postDispatchedReview({ github, context, core }) {
+  const { owner, repo } = context.repo;
+  const pull_number = Number(process.env.PR_NUMBER);
+  const sha = process.env.HEAD_SHA ?? "";
+  // No readable findings is a failed review, never an empty one: the run fails,
+  // and the merge pass starts the review again or leaves the PR for a person.
+  let findings;
+  try {
+    findings = JSON.parse(process.env.REVIEW ?? "").findings;
+  } catch {
+    findings = undefined;
+  }
+  if (!Array.isArray(findings)) {
+    throw new Error("The review returned no readable findings; failing the run.");
+  }
+  const payload = reviewPayload(findings, sha);
+  if (payload.count === 0) {
+    await github.rest.issues.createComment({
+      owner,
+      repo,
+      issue_number: pull_number,
+      body: payload.body,
+    });
+    return;
+  }
+  try {
+    await github.rest.pulls.createReview({
+      owner,
+      repo,
+      pull_number,
+      commit_id: sha,
+      event: "COMMENT",
+      body: payload.body,
+      comments: payload.comments,
+    });
+  } catch (error) {
+    // A line outside the diff makes GitHub refuse the whole review. Post each
+    // finding as its own review instead, so every one GitHub can place is still
+    // an inline thread (which holds the merge until it is resolved), and list the
+    // rest in one comment so none is lost.
+    core.warning(`Inline review refused (${error.message}); posting the findings one by one.`);
+    const unplaced = [];
+    for (const comment of payload.comments) {
+      try {
+        await github.rest.pulls.createReview({
+          owner,
+          repo,
+          pull_number,
+          commit_id: sha,
+          event: "COMMENT",
+          comments: [comment],
+        });
+      } catch {
+        unplaced.push(`- \`${comment.path}:${comment.line}\` ${comment.body}`);
+      }
+    }
+    await github.rest.issues.createComment({
+      owner,
+      repo,
+      issue_number: pull_number,
+      body: unplaced.length
+        ? `${payload.body}\n\nGitHub couldn't place these on a line of the diff:\n${unplaced.join("\n")}`
+        : payload.body,
+    });
+  }
+}
+
+/** A small client for the Stratum issues API (docs/user-guide/issues.md). */
+export function stratumClient({ token, baseUrl, project, fetchImpl = fetch }) {
+  const base = baseUrl.replace(/\/$/, "");
+  const root = `${base}/api/projects/${project}/issues`;
+  const call = async (method, path, body, url = `${root}${path}`) => {
+    const response = await fetchImpl(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(
+        `Stratum ${method} issues${path} answered ${response.status}: ${text.slice(0, 200)}`,
+      );
+    }
+    return response.json();
+  };
+  return {
+    /** The user the token acts as. */
+    me: async () => call("GET", "", undefined, `${base}/api/users/me`),
+    /**
+     * Every issue matching `query`, a page of 500 at a time (the API's cap),
+     * following `nextOffset` while `hasMore` (SI-91). Pass `fields: "summary"`
+     * when the body and author aren't needed.
+     */
+    list: async (query) => {
+      const all = [];
+      for (let offset = 0, pages = 0; pages < 20; pages++) {
+        const params = new URLSearchParams({ limit: "500", ...query });
+        if (offset > 0) params.set("offset", String(offset));
+        const page = await call("GET", `?${params}`);
+        all.push(...(page.issues ?? []));
+        if (!page.hasMore || typeof page.nextOffset !== "number" || page.nextOffset <= offset) {
+          return all;
+        }
+        offset = page.nextOffset;
+      }
+      return all;
+    },
+    get: async (number) => (await call("GET", `/${number}`)).issue,
+    create: async (title, body) => (await call("POST", "", { title, body })).issue,
+    update: async (number, patch) => call("PATCH", `/${number}`, patch),
+    comments: async (number) => {
+      const all = [];
+      for (let offset = 0; ; offset += 500) {
+        const page = (await call("GET", `/${number}/comments?limit=500&offset=${offset}`)).comments;
+        all.push(...(page ?? []));
+        if (!page || page.length < 500) return all;
+      }
+    },
+    comment: async (number, body) => call("POST", `/${number}/comments`, { body }),
+  };
+}
+
+/** Stratum agent tokens start with this; the workshop can't run on one (see gate). */
+export const AGENT_TOKEN_PREFIX = "stratum_agent_";
+
+function stratumFromEnv() {
+  const token = process.env.STRATUM_API_TOKEN;
+  if (!token) return null;
+  return stratumClient({
+    token,
+    baseUrl: process.env.STRATUM_URL || STRATUM_URL_DEFAULT,
+    project: process.env.STRATUM_PROJECT || STRATUM_PROJECT_DEFAULT,
+  });
+}
+
+/**
+ * Today's scoreboard issue: found by title among the issues the workflow's own
+ * token opened, opened if missing; earlier days' are closed. An issue with the
+ * same title that someone else opened is ignored, so nobody can hand the
+ * workflow a scoreboard whose count it doesn't control.
+ */
+async function scoreboardIssue(stratum, today) {
+  const title = `${SCOREBOARD_PREFIX} ${today}`;
+  const me = await stratum.me();
+  const ours = (await stratum.list({ status: "open", q: SCOREBOARD_PREFIX })).filter(
+    (issue) => issue.authorId === me.id && issue.title?.startsWith(SCOREBOARD_PREFIX),
+  );
+  let current = ours.find((issue) => issue.title === title);
+  for (const issue of ours) {
+    if (issue.title !== title) await stratum.update(issue.number, { status: "closed" });
+  }
+  if (!current) {
+    current = await stratum.create(
+      title,
+      [
+        `The workshop's log for ${today} (Central time), written by the Workshop workflow in GitHub Actions.`,
+        "",
+        `- \`${STARTED_MARKER}\` a task the workshop started today. The daily cap counts these.`,
+        `- \`${USAGE_MARKER}\` one agent run's token use (Claude Code's own estimate).`,
+        `- \`${MERGED_MARKER}\` a pull request the workshop merged.`,
+        "",
+        "Closed automatically the next day. How the workshop runs: docs/workshop/actions.md.",
+      ].join("\n"),
+    );
+  }
+  return current;
+}
+
+function setOutputs(core, outputs) {
+  for (const [key, value] of Object.entries(outputs)) core.setOutput(key, String(value));
+}
+
+/**
+ * @param {{ github: any, context: any, core: any }} args The github-script globals.
+ */
+export async function gate({ github, context, core }) {
+  const now = new Date();
+  const { date, hour, minute } = centralTime(now);
+  const stop = (reason) => {
+    core.notice(`Workshop not running: ${reason}`);
+    core.summary.addRaw(`Workshop not running: ${reason}\n`);
+    setOutputs(core, { run: false, merge: false, reason });
+    return core.summary.write();
+  };
+
+  if (process.env.WORKSHOP_SWITCH === "off") return stop("the WORKSHOP repository variable is off");
+  if (context.eventName === "schedule" && !inWorkingHours(now)) {
+    return stop(`outside working hours (${hour}:${String(minute).padStart(2, "0")} Central)`);
+  }
+  const stratum = stratumFromEnv();
+  if (!stratum) return stop("the STRATUM_API_TOKEN secret is not set");
+
+  if (process.env.STRATUM_API_TOKEN.startsWith(AGENT_TOKEN_PREFIX)) {
+    // An agent token proposes only: Stratum refuses it issue edits, closing
+    // issues and re-running gates, which the merge pass, the foreman and the
+    // builders all need (docs/user-guide/mcp.md, "What an agent token can do").
+    setOutputs(core, { run: false, merge: false, reason: "agent token" });
+    return core.setFailed(
+      "STRATUM_API_TOKEN is an agent token. The workshop needs a project API token instead " +
+        "(Stratum Settings > API tokens: read-write, limited to @stratum/stratum, with an expiry); " +
+        'see docs/workshop/actions.md, "Needs, once".',
+    );
+  }
+
+  let open;
+  try {
+    open = await stratum.list({ status: "open", q: "workshop-pause", fields: "summary" });
+  } catch (error) {
+    setOutputs(core, { run: false, merge: false, reason: "Stratum refused the token" });
+    return core.setFailed(
+      `Stratum refused STRATUM_API_TOKEN or couldn't be reached: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+  const labelled = await stratum.list({
+    status: "open",
+    label: "workshop-pause",
+    fields: "summary",
+  });
+  const pause = [...open, ...labelled].find(isPauseIssue);
+  if (pause) return stop(`paused by "${pause.title}" (SI-${pause.number})`);
+
+  const { owner, repo } = context.repo;
+  const { data: blocked } = await github.rest.issues.listForRepo({
+    owner,
+    repo,
+    state: "open",
+    labels: "release-blocked",
+    per_page: 10,
+  });
+  const releaseBlocked = blocked.filter((issue) => !issue.pull_request);
+
+  const board = await scoreboardIssue(stratum, date);
+  const started = startedToday(await stratum.comments(board.number), board.authorId);
+  const slots = toCount(process.env.WORKSHOP_SLOTS ?? 2);
+  const dailyCap = toCount(process.env.WORKSHOP_DAILY_TASKS ?? 2);
+  const remaining = Math.max(0, dailyCap - started);
+  const dryRun = process.env.WORKSHOP_DRY_RUN === "true";
+
+  setOutputs(core, {
+    run: true,
+    merge: releaseBlocked.length === 0 && !dryRun,
+    slots: dryRun ? 0 : slots,
+    remaining_new: dryRun ? 0 : remaining,
+    scoreboard: board.number,
+    today: date,
+    dry_run: dryRun,
+    reason: "",
+  });
+  core.summary.addRaw(
+    [
+      `Workshop run, ${date} ${hour}:${String(minute).padStart(2, "0")} Central${dryRun ? " (dry run)" : ""}.`,
+      `Slots ${slots}. Tasks started today ${started} of ${dailyCap}.`,
+      releaseBlocked.length > 0
+        ? `No merges: GitHub issue #${releaseBlocked[0].number} (${releaseBlocked[0].title}) is labelled release-blocked.`
+        : "",
+      `Scoreboard: Stratum issue SI-${board.number}.`,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+  );
+  await core.summary.write();
+}
+
+async function paginate(github, method, params, pick = (data) => data) {
+  const all = [];
+  for (let page = 1; page <= 30; page++) {
+    const { data } = await method({ ...params, per_page: 100, page });
+    const items = pick(data);
+    all.push(...items);
+    if (items.length < 100) break;
+  }
+  return all;
+}
+
+async function unresolvedThreadCount(github, owner, repo, number) {
+  let count = 0;
+  let cursor = null;
+  for (let i = 0; i < 10; i++) {
+    const result = await github.graphql(
+      `query($owner: String!, $repo: String!, $number: Int!, $cursor: String) {
+        repository(owner: $owner, name: $repo) {
+          pullRequest(number: $number) {
+            reviewThreads(first: 100, after: $cursor) {
+              nodes { isResolved }
+              pageInfo { hasNextPage endCursor }
+            }
+          }
+        }
+      }`,
+      { owner, repo, number, cursor },
+    );
+    const threads = result.repository.pullRequest.reviewThreads;
+    count += threads.nodes.filter((thread) => !thread.isResolved).length;
+    if (!threads.pageInfo.hasNextPage) return count;
+    cursor = threads.pageInfo.endCursor;
+  }
+  return count;
+}
+
+/** Mark a merged workshop task merged and close it. Safe to repeat. */
+async function finishIssue(stratum, issueNumber, prNumber, mergeSha) {
+  const fresh = await stratum.get(issueNumber);
+  if (fresh.status !== "open") return false;
+  // Each step is skipped when an earlier pass already did it, so a pass that
+  // failed half way is finished by the next one without doubling anything.
+  const merged = `merged in PR #${prNumber}`;
+  if (parseWorkshopSection(fresh.body)?.status !== merged) {
+    await stratum.update(issueNumber, { body: withWorkshopStatus(fresh.body ?? "", merged) });
+  }
+  const note = `Merged by the workshop in GitHub PR #${prNumber}`;
+  const comments = await stratum.comments(issueNumber);
+  if (!comments.some((comment) => comment.body?.startsWith(note))) {
+    await stratum.comment(
+      issueNumber,
+      `${note} (commit ${mergeSha.slice(0, 7)}). CI - Main Branch deploys it, and posts "Deployed to production" on the pull request when production has it.`,
+    );
+  }
+  await stratum.update(issueNumber, { status: "closed" });
+  return true;
+}
+
+async function dispatchCi(github, owner, repo) {
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await github.rest.actions.createWorkflowDispatch({
+        owner,
+        repo,
+        workflow_id: "ci.yml",
+        ref: "main",
+      });
+      return;
+    } catch (error) {
+      lastError = error;
+      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+
+/**
+ * Recently merged workshop pull requests whose issue an earlier pass couldn't
+ * close (Stratum was down for a moment): close it now.
+ */
+async function reconcileMerged({ github, owner, repo, stratum, core }) {
+  const lines = [];
+  try {
+    const { data: closed } = await github.rest.pulls.list({
+      owner,
+      repo,
+      state: "closed",
+      base: "main",
+      sort: "updated",
+      direction: "desc",
+      per_page: 30,
+    });
+    for (const pr of closed) {
+      if (!pr.merged_at || !pr.head?.ref?.startsWith("stratum/chg_")) continue;
+      const issueNumber = workshopIssueNumber(pr.body);
+      if (issueNumber === null) continue;
+      const issue = await stratum.get(issueNumber).catch(() => null);
+      const status = parseWorkshopSection(issue?.body)?.status.toLowerCase() ?? "";
+      // Claimed (nothing done yet) or merged in this PR (an earlier pass got part way).
+      const ours = status.startsWith("claimed") || status === `merged in pr #${pr.number}`;
+      if (!issue || issue.status !== "open" || !ours) continue;
+      if (await finishIssue(stratum, issueNumber, pr.number, String(pr.merge_commit_sha ?? ""))) {
+        lines.push(`Closed SI-${issueNumber}, merged earlier in PR #${pr.number}.`);
+      }
+    }
+  } catch (error) {
+    core.warning(`Could not reconcile merged pull requests: ${error.message}`);
+  }
+  return lines;
+}
+
+/**
+ * Start CI - Main Branch on main's head if nothing has: a merge this script
+ * made whose dispatch failed would otherwise never deploy.
+ */
+async function ensureMainBuilt({ github, owner, repo, core }) {
+  try {
+    const { data: branch } = await github.rest.repos.getBranch({ owner, repo, branch: "main" });
+    const { data } = await github.rest.actions.listWorkflowRuns({
+      owner,
+      repo,
+      workflow_id: "ci.yml",
+      head_sha: branch.commit.sha,
+      per_page: 5,
+    });
+    if (data.workflow_runs.length > 0) return [];
+    await dispatchCi(github, owner, repo);
+    return [
+      `Started CI - Main Branch for main's head ${branch.commit.sha.slice(0, 7)}, which had no run.`,
+    ];
+  } catch (error) {
+    core.warning(`Could not check main's CI: ${error.message}`);
+    return [];
+  }
+}
+
+/**
+ * @param {{ github: any, context: any, core: any }} args The github-script globals.
+ */
+export async function mergePass({ github, context, core }) {
+  const stratum = stratumFromEnv();
+  if (!stratum) throw new Error("STRATUM_API_TOKEN is not set");
+  const { owner, repo } = context.repo;
+  const scoreboard = Number(process.env.WORKSHOP_SCOREBOARD);
+  const lines = [];
+  let merged = 0;
+
+  // Catch up on what an earlier pass couldn't finish: a merged workshop pull
+  // request whose issue is still open, and a main whose head CI never started.
+  lines.push(...(await reconcileMerged({ github, owner, repo, stratum, core })));
+  lines.push(...(await ensureMainBuilt({ github, owner, repo, core })));
+
+  const pulls = await paginate(github, github.rest.pulls.list, {
+    owner,
+    repo,
+    state: "open",
+    base: "main",
+  });
+  for (const listed of pulls) {
+    if (!listed.head?.ref?.startsWith("stratum/chg_")) continue;
+    if (listed.head?.repo?.full_name !== `${owner}/${repo}`) continue;
+    const issueNumber = workshopIssueNumber(listed.body);
+    if (issueNumber === null) continue;
+
+    const label = `PR #${listed.number} (${listed.title}, SI-${issueNumber})`;
+    try {
+      const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: listed.number });
+      const sha = pr.head.sha;
+      const [files, checkRuns, combined, reviews, unresolvedThreads, issue] = await Promise.all([
+        paginate(github, github.rest.pulls.listFiles, { owner, repo, pull_number: pr.number }),
+        paginate(
+          github,
+          github.rest.checks.listForRef,
+          { owner, repo, ref: sha },
+          (data) => data.check_runs,
+        ),
+        github.rest.repos.getCombinedStatusForRef({ owner, repo, ref: sha, per_page: 100 }),
+        paginate(github, github.rest.pulls.listReviews, { owner, repo, pull_number: pr.number }),
+        unresolvedThreadCount(github, owner, repo, pr.number),
+        stratum.get(issueNumber).catch(() => null),
+      ]);
+
+      // The Claude Code review on this head: a pull_request run on the commit, or
+      // a run this pass dispatched, which carries the commit in its name.
+      const { data: reviewRunsData } = await github.rest.actions.listWorkflowRuns({
+        owner,
+        repo,
+        workflow_id: "claude-review.yml",
+        per_page: 50,
+      });
+      const claudeReviewRuns = reviewRunsData.workflow_runs.filter(
+        (run) =>
+          (run.event === "pull_request" && run.head_sha === sha && run.conclusion !== "skipped") ||
+          (run.event === "workflow_dispatch" &&
+            run.display_title === reviewRunName(pr.number, sha)),
+      );
+      let prAgentRunning = false;
+      for (const status of ["queued", "in_progress"]) {
+        const { data } = await github.rest.actions.listWorkflowRuns({
+          owner,
+          repo,
+          workflow_id: "pr-agent.yml",
+          status,
+          per_page: 20,
+        });
+        // Only PR-Agent on this pull request's head holds its merge.
+        if (data.workflow_runs.some((run) => run.head_sha === sha)) prAgentRunning = true;
+      }
+
+      const decision = mergeDecision({
+        pr,
+        files,
+        checkRuns,
+        statuses: combined.data.statuses ?? [],
+        reviews,
+        unresolvedThreads,
+        claudeReviewRuns,
+        prAgentRunning,
+        issue,
+      });
+      const why = decision.reasons.join("; ");
+
+      if (decision.action === "ready" || decision.action === "review") {
+        if (decision.action === "ready") {
+          await github.graphql(
+            "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }",
+            { id: pr.node_id },
+          );
+        }
+        await github.rest.actions.createWorkflowDispatch({
+          owner,
+          repo,
+          workflow_id: "claude-review.yml",
+          ref: "main",
+          inputs: { pr_number: String(pr.number), head_sha: sha },
+        });
+        lines.push(
+          `${label}: ${decision.action === "ready" ? "marked ready, and " : ""}started the Claude Code review (${why}).`,
+        );
+      } else if (decision.action === "merge") {
+        const { data: result } = await github.rest.pulls.merge({
+          owner,
+          repo,
+          pull_number: pr.number,
+          merge_method: "squash",
+          sha,
+          commit_title: `${pr.title} (#${pr.number})`,
+        });
+        merged += 1;
+        const mergedLine = `${MERGED_MARKER} SI-${issueNumber} in PR #${pr.number} (${pr.title}), commit ${String(result.sha).slice(0, 7)}`;
+        lines.push(`${label}: merged as ${String(result.sha).slice(0, 7)}.`);
+        try {
+          await finishIssue(stratum, issueNumber, pr.number, String(result.sha));
+          if (scoreboard) await stratum.comment(scoreboard, mergedLine);
+        } catch (error) {
+          // The next pass's reconcile step finishes it.
+          core.warning(`Merged ${label}, but could not update SI-${issueNumber}: ${error.message}`);
+        }
+      } else {
+        lines.push(`${label}: ${decision.action} (${why}).`);
+      }
+    } catch (error) {
+      core.warning(`${label}: ${error instanceof Error ? error.message : error}`);
+      lines.push(`${label}: error (${error instanceof Error ? error.message : error}).`);
+    }
+  }
+
+  if (merged > 0) {
+    // A merge made with GITHUB_TOKEN triggers no push workflows, so start the
+    // deploy the way Release Autopilot does. ci.yml's own guards deploy only main.
+    // If this fails, the next pass's ensureMainBuilt starts it.
+    try {
+      await dispatchCi(github, owner, repo);
+      lines.push(`Started CI - Main Branch for ${merged} merge(s).`);
+    } catch (error) {
+      core.warning(`Could not start CI - Main Branch: ${error.message}; the next run retries.`);
+      lines.push("Could not start CI - Main Branch; the next run retries.");
+    }
+  }
+
+  core.setOutput("merged", String(merged));
+  core.summary.addRaw(
+    `### Merge pass\n\n${lines.length ? lines.map((line) => `- ${line}`).join("\n") : "No workshop pull requests open."}\n`,
+  );
+  await core.summary.write();
+}
+
+/**
+ * @param {{ github: any, context: any, core: any }} args The github-script globals.
+ */
+export async function checkPlan({ core }) {
+  const stratum = stratumFromEnv();
+  if (!stratum) throw new Error("STRATUM_API_TOKEN is not set");
+  let plan;
+  try {
+    plan = JSON.parse(process.env.FOREMAN_PLAN || "{}");
+  } catch {
+    plan = {};
+  }
+  const slots = toCount(process.env.WORKSHOP_SLOTS);
+  const remainingNew = toCount(process.env.WORKSHOP_REMAINING_NEW);
+  const scoreboard = Number(process.env.WORKSHOP_SCOREBOARD);
+  const runUrl = process.env.RUN_URL ?? "";
+
+  // Check every assignment against its issue first, then cap: an assignment that
+  // doesn't fit its issue must not use up a slot or the day's cap.
+  const shaped = capAssignments(plan.assignments, {
+    slots: MAX_PLAN_LENGTH,
+    remainingNew: MAX_PLAN_LENGTH,
+  });
+  const dropped = [...shaped.dropped];
+  const fitting = [];
+  const titles = new Map();
+  for (const assignment of shaped.kept) {
+    const issue = await stratum.get(assignment.issue).catch(() => null);
+    const problem = assignmentFitsIssue(assignment, issue);
+    if (problem) {
+      dropped.push({ label: `SI-${assignment.issue} as ${assignment.role}`, reason: problem });
+      continue;
+    }
+    titles.set(assignment.issue, String(issue.title ?? "").slice(0, 120));
+    fitting.push(assignment);
+  }
+  const capped = capAssignments(fitting, { slots, remainingNew });
+  dropped.push(...capped.dropped);
+  const accepted = capped.kept.map((assignment) => ({
+    ...assignment,
+    title: titles.get(assignment.issue) ?? "",
+  }));
+
+  // Count a new task before it runs, so a worker that dies still counts.
+  for (const assignment of accepted) {
+    if (assignment.kind === "new" && scoreboard) {
+      await stratum.comment(
+        scoreboard,
+        `${STARTED_MARKER} SI-${assignment.issue} (${assignment.title}) as ${assignment.role} · ${runUrl}`,
+      );
+    }
+  }
+
+  core.setOutput("matrix", JSON.stringify({ include: accepted }));
+  core.setOutput("count", String(accepted.length));
+  const report = typeof plan.report === "string" ? redactCredentials(plan.report) : "";
+  core.summary.addRaw(
+    [
+      "### Foreman's plan",
+      accepted.length
+        ? accepted.map((a) => `- SI-${a.issue} (${a.title}) as ${a.role}, ${a.kind}`).join("\n")
+        : "Nothing to start this run.",
+      dropped.length
+        ? `Not started:\n${dropped.map((d) => `- ${d.label}: ${d.reason}`).join("\n")}`
+        : "",
+      report ? `Foreman's report:\n\n${report}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+  );
+  await core.summary.write();
+  if (report && scoreboard) {
+    await stratum.comment(scoreboard, `Foreman's report · ${runUrl}\n\n${report.slice(0, 6000)}`);
+  }
+}
+
+/**
+ * The usage files the agent jobs saved, one `usage.json` per artifact folder:
+ * `{ role, issue, kind, outcome, result }`, where `result` holds the Claude Code
+ * result message's `num_turns`, `total_cost_usd` and `usage`.
+ */
+export function usageEntries(files) {
+  return files.map((entry) => {
+    const issue = Number(entry?.issue);
+    const output = entry?.output && typeof entry.output === "object" ? entry.output : {};
+    return {
+      role: String(entry?.role || "unknown"),
+      issue: Number.isInteger(issue) && issue > 0 ? issue : null,
+      kind: String(entry?.kind || ""),
+      outcome: String(entry?.outcome || "unknown"),
+      github: Array.isArray(output.github) ? output.github : [],
+      soakLedger:
+        typeof output.soak_ledger === "string" ? redactCredentials(output.soak_ledger) : "",
+      usage: usageFromExecution(
+        entry?.result && typeof entry.result === "object" && Object.keys(entry.result).length > 0
+          ? [{ type: "result", ...entry.result }]
+          : null,
+      ),
+    };
+  });
+}
+
+/**
+ * After the agents: makes the GitHub writes they asked for (after checking
+ * each), and writes each run's token use to the scoreboard. Runs in its own job,
+ * so neither the Stratum token nor a GitHub write token is ever in a machine an
+ * agent used.
+ *
+ * @param {{ github: any, context: any, core: any }} args The github-script globals.
+ */
+export async function record({ github, context, core }) {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const stratum = stratumFromEnv();
+  const scoreboard = Number(process.env.WORKSHOP_SCOREBOARD);
+  const dir = process.env.USAGE_DIR ?? "";
+  const files = [];
+  try {
+    for (const name of await readdir(dir)) {
+      try {
+        files.push(JSON.parse(await readFile(join(dir, name, "usage.json"), "utf8")));
+      } catch (error) {
+        core.warning(`Could not read ${name}: ${error.message}`);
+      }
+    }
+  } catch {
+    core.info("No usage files: no agent ran.");
+  }
+  const entries = usageEntries(files);
+  if (github && context?.repo) {
+    const { owner, repo } = context.repo;
+    const writes = await applyWrites({ github, owner, repo, core, entries });
+    if (writes.length)
+      core.summary.addRaw(`### GitHub writes\n\n${writes.map((l) => `- ${l}`).join("\n")}\n\n`);
+  }
+  const { date, hour, minute } = centralTime(new Date());
+  const when = `${date} ${hour}:${String(minute).padStart(2, "0")}`;
+  for (const entry of entries) {
+    const line = usageLine({ ...entry, runUrl: process.env.RUN_URL ?? "", when });
+    core.info(line);
+    core.summary.addRaw(`${line}\n\n`);
+    if (stratum && scoreboard) {
+      try {
+        await stratum.comment(scoreboard, line);
+      } catch (error) {
+        core.warning(`Could not write to the scoreboard: ${error.message}`);
+      }
+    }
+  }
+  await core.summary.write();
+}
+
+/** GitHub issue that carries the soak ledger (docs/workshop/foreman.md, step 8). */
+export const SOAK_LEDGER_ISSUE = 423;
+export const MAX_WRITES_PER_RUN = 50;
+const MAX_TEXT = 10000;
+
+const text = (value) => (typeof value === "string" ? value.trim().slice(0, MAX_TEXT) : "");
+
+/**
+ * Credential shapes an agent's words must never carry out of its machine: Claude
+ * (the subscription's OAuth token included), Stratum, GitHub and bearer tokens.
+ * An agent reads text anyone can write, so a prompt injection could have it put
+ * a secret from its environment into a review or a report; GitHub masks secrets
+ * in logs, not in what the API posts.
+ */
+export const CREDENTIAL_PATTERN =
+  /(sk-ant-[A-Za-z0-9_-]{8,}|stratum_(?:user|agent|scim)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{20,})/g;
+
+/** Does this text carry something shaped like a credential? */
+export function looksLikeCredential(value) {
+  return typeof value === "string" && new RegExp(CREDENTIAL_PATTERN.source).test(value);
+}
+
+/** The text with every credential-shaped run replaced by `[redacted]`. */
+export function redactCredentials(value) {
+  return typeof value === "string" ? value.replace(CREDENTIAL_PATTERN, "[redacted]") : value;
+}
+
+/**
+ * Check one GitHub write an agent asked for, without calling GitHub: its shape,
+ * and that it is one of the four kinds an agent may ask for. Returns the write to
+ * make, or a reason it's refused. `checkWriteTarget` checks the target after.
+ */
+export function shapeWrite(raw) {
+  if (
+    [
+      raw?.body,
+      raw?.message,
+      ...(Array.isArray(raw?.comments) ? raw.comments.map((c) => c?.body) : []),
+    ].some(looksLikeCredential)
+  ) {
+    return { refused: "it contains something shaped like a credential" };
+  }
+  const pr = Number(raw?.pr);
+  if (!Number.isInteger(pr) || pr <= 0) return { refused: "no pull request" };
+  switch (raw?.type) {
+    case "review": {
+      const body = text(raw.body);
+      const commitId = typeof raw.commit_id === "string" ? raw.commit_id : "";
+      if (!body || !/^[0-9a-f]{40}$/.test(commitId))
+        return { refused: "a review needs a body and the commit it read" };
+      const comments = [];
+      for (const comment of Array.isArray(raw.comments) ? raw.comments.slice(0, 30) : []) {
+        const line = Number(comment?.line);
+        const commentBody = text(comment?.body);
+        if (
+          typeof comment?.path !== "string" ||
+          !Number.isInteger(line) ||
+          line <= 0 ||
+          !commentBody
+        )
+          continue;
+        const shaped = { path: comment.path, line, side: "RIGHT", body: commentBody };
+        const start = Number(comment.start_line);
+        if (Number.isInteger(start) && start > 0 && start < line) {
+          shaped.start_line = start;
+          shaped.start_side = "RIGHT";
+        }
+        comments.push(shaped);
+      }
+      // Always a comment: an agent never approves or requests changes.
+      return { write: { type: "review", pr, commitId, body, comments } };
+    }
+    case "reply": {
+      const commentId = Number(raw.comment_id);
+      const body = text(raw.body);
+      if (!Number.isInteger(commentId) || commentId <= 0 || !body)
+        return { refused: "a reply needs a comment and a body" };
+      return { write: { type: "reply", pr, commentId, body } };
+    }
+    case "resolve": {
+      const threadId = typeof raw.thread_id === "string" ? raw.thread_id.trim() : "";
+      if (!/^[A-Za-z0-9_=-]{4,200}$/.test(threadId))
+        return { refused: "a resolve needs a thread id" };
+      return { write: { type: "resolve", pr, threadId } };
+    }
+    case "dismiss": {
+      const reviewId = Number(raw.review_id);
+      const message = text(raw.message);
+      if (!Number.isInteger(reviewId) || reviewId <= 0 || !message)
+        return { refused: "a dismissal needs a review and a reason" };
+      return { write: { type: "dismiss", pr, reviewId, message } };
+    }
+    default:
+      return { refused: `"${String(raw?.type).slice(0, 20)}" isn't a write an agent may ask for` };
+  }
+}
+
+/**
+ * Make the GitHub writes the agents asked for, after checking each: the pull
+ * request is a workshop pull request for the agent's own issue, a reply or a
+ * resolved thread is on that pull request, and a dismissal is only of a
+ * CodeRabbit review requesting changes. The agents' own token can't write to
+ * GitHub at all; this job, which runs no model, is the only way their words
+ * reach a pull request.
+ */
+async function applyWrites({ github, owner, repo, core, entries }) {
+  const lines = [];
+  const prs = new Map();
+  const workshopPr = async (number) => {
+    if (!prs.has(number)) {
+      const { data } = await github.rest.pulls
+        .get({ owner, repo, pull_number: number })
+        .catch(() => ({ data: null }));
+      prs.set(number, data);
+    }
+    return prs.get(number);
+  };
+  for (const entry of entries) {
+    const writes = Array.isArray(entry.github) ? entry.github.slice(0, MAX_WRITES_PER_RUN) : [];
+    for (const raw of writes) {
+      const shaped = shapeWrite(raw);
+      const who = `${entry.role} on SI-${entry.issue ?? "?"}`;
+      if (shaped.refused) {
+        lines.push(`Refused a write from ${who}: ${shaped.refused}.`);
+        continue;
+      }
+      const write = shaped.write;
+      try {
+        const pr = await workshopPr(write.pr);
+        const ok =
+          pr &&
+          pr.state === "open" &&
+          pr.head?.ref?.startsWith("stratum/chg_") &&
+          pr.head?.repo?.full_name === `${owner}/${repo}` &&
+          workshopIssueNumber(pr.body) === entry.issue;
+        if (!ok) {
+          lines.push(
+            `Refused a write from ${who}: PR #${write.pr} isn't an open workshop pull request for its issue.`,
+          );
+          continue;
+        }
+        if (write.type === "review") {
+          if (write.commitId !== pr.head.sha) {
+            lines.push(
+              `Skipped a review from ${who} on PR #${pr.number}: it read an older commit.`,
+            );
+            continue;
+          }
+          await github.rest.pulls.createReview({
+            owner,
+            repo,
+            pull_number: pr.number,
+            commit_id: write.commitId,
+            event: "COMMENT",
+            body: write.body,
+            comments: write.comments,
+          });
+          lines.push(
+            `Posted a review from ${who} on PR #${pr.number} (${write.comments.length} comment(s)).`,
+          );
+        } else if (write.type === "reply") {
+          const { data: comment } = await github.rest.pulls.getReviewComment({
+            owner,
+            repo,
+            comment_id: write.commentId,
+          });
+          if (!String(comment.pull_request_url).endsWith(`/pulls/${pr.number}`)) {
+            lines.push(`Refused a reply from ${who}: that comment isn't on PR #${pr.number}.`);
+            continue;
+          }
+          await github.rest.pulls.createReplyForReviewComment({
+            owner,
+            repo,
+            pull_number: pr.number,
+            comment_id: write.commentId,
+            body: write.body,
+          });
+          lines.push(`Replied for ${who} on PR #${pr.number}.`);
+        } else if (write.type === "resolve") {
+          const found = await github.graphql(
+            "query($id: ID!) { node(id: $id) { ... on PullRequestReviewThread { pullRequest { number } } } }",
+            { id: write.threadId },
+          );
+          if (found?.node?.pullRequest?.number !== pr.number) {
+            lines.push(`Refused to resolve a thread for ${who}: it isn't on PR #${pr.number}.`);
+            continue;
+          }
+          await github.graphql(
+            "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }",
+            { id: write.threadId },
+          );
+          lines.push(`Resolved a thread for ${who} on PR #${pr.number}.`);
+        } else if (write.type === "dismiss") {
+          const { data: review } = await github.rest.pulls.getReview({
+            owner,
+            repo,
+            pull_number: pr.number,
+            review_id: write.reviewId,
+          });
+          if (review.user?.login !== "coderabbitai[bot]" || review.state !== "CHANGES_REQUESTED") {
+            lines.push(
+              `Refused a dismissal from ${who}: only a CodeRabbit request for changes can be dismissed.`,
+            );
+            continue;
+          }
+          await github.rest.pulls.dismissReview({
+            owner,
+            repo,
+            pull_number: pr.number,
+            review_id: write.reviewId,
+            message: write.message,
+          });
+          lines.push(
+            `Dismissed CodeRabbit's stale request for changes on PR #${pr.number} for ${who}.`,
+          );
+        }
+      } catch (error) {
+        core.warning(`A write from ${who} failed: ${error.message}`);
+        lines.push(`A write from ${who} failed.`);
+      }
+    }
+    if (entry.role === "foreman" && text(entry.soakLedger)) {
+      try {
+        await github.rest.issues.createComment({
+          owner,
+          repo,
+          issue_number: SOAK_LEDGER_ISSUE,
+          body: text(entry.soakLedger),
+        });
+        lines.push(`Posted the foreman's soak ledger on GitHub issue #${SOAK_LEDGER_ISSUE}.`);
+      } catch (error) {
+        core.warning(`Could not post the soak ledger: ${error.message}`);
+      }
+    }
+  }
+  return lines;
+}
