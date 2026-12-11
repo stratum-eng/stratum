@@ -2,6 +2,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import { secondFactorRequiredMessage, unmetOrgBySlug } from "../services/org-second-factor";
 import type { Env } from "../types";
 import { Layout } from "../ui/layout";
+import { acceptsMediaType } from "../utils/accept";
 
 type AppContext = Context<{ Bindings: Env }>;
 
@@ -73,7 +74,7 @@ export async function secondFactorRequired(c: AppContext, org: string): Promise<
   const wantsHtml =
     viaSession &&
     (c.req.method === "GET" || c.req.method === "HEAD") &&
-    (c.req.header("Accept") ?? "").includes("text/html");
+    acceptsMediaType(c.req.header("Accept"), "text/html");
   if (!wantsHtml) {
     return c.json(
       { error: message, code: "SECOND_FACTOR_REQUIRED", org, enroll: ENROLL_PATH },

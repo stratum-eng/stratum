@@ -14,7 +14,8 @@ posted from a page gets the branded HTML error page, with the same status, in
 place of a JSON error body, whether that body is `application/json` or any
 `application/*+json` type such as `application/problem+json`. Send
 `Accept: application/json`, `text/html;q=0`, or no `Accept` header, to keep
-JSON. `GET /auth/sessions` likewise sends a browser to the
+JSON. The org refusals `SECOND_FACTOR_REQUIRED` and `IP_NOT_ALLOWED` choose
+between their page and JSON by the same `Accept` rule. `GET /auth/sessions` likewise sends a browser to the
 Security page, and answers JSON otherwise: it picks the page only when `Accept`
 gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 `q=0` means not acceptable, and a tie goes to whichever is named first).

@@ -305,6 +305,19 @@ describe("what the refusal reveals", () => {
     expect(html).toContain("Network not allowed");
     expect(html).toContain(OUTSIDE);
   });
+
+  it("keeps the refusal JSON when the browser marks HTML unacceptable", async () => {
+    for (const accept of ["text/html;q=0, application/json", "text/htmlx"]) {
+      const res = await call("/@acme/app", {
+        as: "session",
+        ip: OUTSIDE,
+        headers: { Accept: accept },
+      });
+      expect(res.status).toBe(403);
+      expect(res.headers.get("content-type")).toContain("application/json");
+      expect(await res.json()).toMatchObject({ code: "IP_NOT_ALLOWED", org: "acme" });
+    }
+  });
 });
 
 describe("org list and lookup failures", () => {
