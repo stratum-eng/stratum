@@ -19,8 +19,6 @@ export const MAX_RECORDED_PATHS = 1000;
 const MAX_OVERLAPPING_CHANGES = 20;
 /** At most this many shared paths are listed per overlapping change. */
 const MAX_SHARED_PATHS_LISTED = 10;
-/** Upper bound on the (change, path) rows one overlap read returns. */
-const MAX_OVERLAP_ROWS = 2000;
 /** Rows per INSERT: three bound parameters each, under D1's 100 per statement. */
 const ROWS_PER_INSERT = 30;
 
@@ -79,12 +77,19 @@ interface OverlapRow {
   workspace: string;
   status: string;
   path: string;
+  shared: number;
 }
 
 /**
  * For each change in `changeIds` that is open, the other open changes in the
  * same project whose recorded paths share at least one file with it. A change
  * that is not open, or has no recorded paths, maps to nothing.
+ *
+ * The limits are applied per pair and per change in SQL, after counting, so a
+ * large diff can neither cut another pair's count short nor push a later
+ * overlapping change off the list: each change gets its oldest
+ * {@link MAX_OVERLAPPING_CHANGES} overlaps, each with its exact count and its
+ * first {@link MAX_SHARED_PATHS_LISTED} paths.
  */
 export async function findOverlappingChanges(
   db: D1Database,
@@ -98,20 +103,34 @@ export async function findOverlappingChanges(
   try {
     const result = await db
       .prepare(
-        `SELECT DISTINCT mine.change_id AS change_id, other.change_id AS other_id,
-                oc.title AS title, oc.workspace AS workspace, oc.status AS status,
-                other.path AS path
-         FROM change_paths mine
-         JOIN changes mc ON mc.id = mine.change_id
-         JOIN change_paths other
-           ON other.project_id = mine.project_id
-          AND other.path = mine.path
-          AND other.change_id != mine.change_id
-         JOIN changes oc ON oc.id = other.change_id
-         WHERE mine.change_id IN (${placeholders})
-           AND ${openChangeSql("mc")} AND ${openChangeSql("oc")}
-         ORDER BY mine.change_id, oc.created_at, oc.id, other.path
-         LIMIT ${MAX_OVERLAP_ROWS}`,
+        `SELECT change_id, other_id, title, workspace, status, path, shared
+         FROM (
+           SELECT p.change_id, p.other_id, oc.title, oc.workspace, oc.status, p.path, p.shared,
+                  DENSE_RANK() OVER (
+                    PARTITION BY p.change_id ORDER BY oc.created_at, oc.id
+                  ) AS other_rank
+           FROM (
+             SELECT mine.change_id AS change_id, other.change_id AS other_id,
+                    other.path AS path,
+                    COUNT(*) OVER (PARTITION BY mine.change_id, other.change_id) AS shared,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY mine.change_id, other.change_id ORDER BY other.path
+                    ) AS path_rank
+             FROM change_paths mine
+             JOIN changes mc ON mc.id = mine.change_id
+             JOIN change_paths other
+               ON other.project_id = mine.project_id
+              AND other.path = mine.path
+              AND other.change_id != mine.change_id
+             JOIN changes theirs ON theirs.id = other.change_id
+             WHERE mine.change_id IN (${placeholders})
+               AND ${openChangeSql("mc")} AND ${openChangeSql("theirs")}
+           ) p
+           JOIN changes oc ON oc.id = p.other_id
+           WHERE p.path_rank <= ${MAX_SHARED_PATHS_LISTED}
+         )
+         WHERE other_rank <= ${MAX_OVERLAPPING_CHANGES}
+         ORDER BY change_id, other_rank, path`,
       )
       .bind(...changeIds)
       .all<OverlapRow>();
@@ -128,20 +147,18 @@ export async function findOverlappingChanges(
     const list = out.get(row.change_id) ?? [];
     let entry = list.find((overlap) => overlap.changeId === row.other_id);
     if (entry === undefined) {
-      if (list.length >= MAX_OVERLAPPING_CHANGES) continue;
       entry = {
         changeId: row.other_id,
         title: row.title ?? row.workspace,
         workspace: row.workspace,
         status: row.status,
         paths: [],
-        sharedPathCount: 0,
+        sharedPathCount: Number(row.shared),
       };
       list.push(entry);
       out.set(row.change_id, list);
     }
-    entry.sharedPathCount++;
-    if (entry.paths.length < MAX_SHARED_PATHS_LISTED) entry.paths.push(row.path);
+    entry.paths.push(row.path);
   }
   return out;
 }

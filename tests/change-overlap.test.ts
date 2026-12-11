@@ -154,6 +154,35 @@ describe("findOverlappingChanges", () => {
     expect(overlap?.sharedPathCount).toBe(14);
   });
 
+  it("counts every shared path exactly, however large the other diffs are", async () => {
+    const many = Array.from({ length: MAX_RECORDED_PATHS }, (_, i) => `f/${i}.ts`);
+    for (const id of ["a", "b", "c", "d"]) {
+      addChange({ id, createdAt: `2026-12-11T1${["a", "b", "c", "d"].indexOf(id)}:00:00.000Z` });
+      await touch(id, many);
+    }
+    const overlaps = (await findOverlappingChanges(db, logger, ["a", "b"])).get("a") ?? [];
+    expect(overlaps.map((overlap) => [overlap.changeId, overlap.sharedPathCount])).toEqual([
+      ["b", MAX_RECORDED_PATHS],
+      ["c", MAX_RECORDED_PATHS],
+      ["d", MAX_RECORDED_PATHS],
+    ]);
+    for (const overlap of overlaps) expect(overlap.paths).toHaveLength(10);
+  });
+
+  it("lists the oldest twenty overlapping changes", async () => {
+    addChange({ id: "me", createdAt: "2026-12-01T00:00:00.000Z" });
+    await touch("me", ["shared.ts"]);
+    for (let i = 0; i < 25; i++) {
+      const id = `o${String(i).padStart(2, "0")}`;
+      addChange({ id, createdAt: `2026-12-11T10:${String(i).padStart(2, "0")}:00.000Z` });
+      await touch(id, ["shared.ts"]);
+    }
+    const overlaps = (await findOverlappingChanges(db, logger, ["me"])).get("me") ?? [];
+    expect(overlaps.map((overlap) => overlap.changeId)).toEqual(
+      Array.from({ length: 20 }, (_, i) => `o${String(i).padStart(2, "0")}`),
+    );
+  });
+
   it("falls back to the workspace name for an untitled change", async () => {
     addChange({ id: "a" });
     addChange({ id: "b" });
