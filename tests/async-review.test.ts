@@ -479,6 +479,22 @@ describe("async advisory AI review (SI-33 part 3)", () => {
     expect(after.evalPassed).toBe(true);
   });
 
+  it("leaves a job past its deadline to the delivery still holding it", async () => {
+    const { id, review } = await evaluated();
+    await db
+      .prepare(
+        "UPDATE reviewer_jobs SET deadline_at = ?, status = 'running', started_at = ?, attempts = 1",
+      )
+      .bind("2000-01-01T00:00:00.000Z", new Date().toISOString())
+      .run();
+
+    await deliverReview(review as RunReviewMessage);
+
+    expect(aiRun).not.toHaveBeenCalled();
+    expect((await jobs())[0]?.status).toBe("running");
+    expect((await llmRows(id))[0]?.outcome?.kind).toBe("pending");
+  });
+
   it("records a job whose workspace moved as incomplete without running it", async () => {
     const { id, review } = await evaluated();
     vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt("tip-2"));

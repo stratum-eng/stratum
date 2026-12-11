@@ -475,19 +475,27 @@ export async function runReviewJob(
   // A job superseded before it ran still has a pending row to settle.
   if (job.status === "superseded") return complete({ failure: REVIEW_JOB_DETAIL.superseded });
   if (!OPEN_REVIEWER_JOB_STATUSES.includes(job.status)) return ok(undefined);
-  if (Date.parse(job.deadlineAt) <= Date.now()) {
-    return complete({ failure: REVIEW_JOB_DETAIL.deadline });
-  }
   const reviewer = reviewerFor(job.reviewer);
   if (reviewer === undefined) {
     return complete({ failure: `no ${job.reviewer} reviewer is available` });
+  }
+  const leaseMs = reviewer.budgetMs(job.policy);
+  if (Date.parse(job.deadlineAt) <= Date.now()) {
+    // A delivery still inside its lease stops at the deadline and finishes
+    // the job itself; the sweep settles it if that delivery never reports.
+    const startedAt = job.startedAt !== undefined ? Date.parse(job.startedAt) : Number.NaN;
+    if (job.status === "running" && startedAt + leaseMs > Date.now()) {
+      log.info("Reviewer job past its deadline but still held; leaving it to its holder");
+      return ok(undefined);
+    }
+    return complete({ failure: REVIEW_JOB_DETAIL.deadline });
   }
 
   const claimedAt = new Date().toISOString();
   const started = await markReviewerJobRunning(env.DB, log, {
     id: jobId,
     now: claimedAt,
-    leaseMs: reviewer.budgetMs(job.policy),
+    leaseMs,
   });
   if (!started.success) return err(transient(started.error));
   if (!started.data.applied) {
@@ -498,6 +506,13 @@ export async function runReviewJob(
     if (again.data?.status === "running") {
       log.info("Reviewer job already running elsewhere; not starting it again");
       return ok(undefined);
+    }
+    // Let go by a delivery that failed between the two reads: still open, so
+    // retry it rather than settle it.
+    if (again.data?.status === "queued") {
+      return err(
+        transient(new AppError("The reviewer job was released while starting it", "CONFLICT", 409)),
+      );
     }
     // Finished or superseded since it was read: settle whichever it is.
     return complete({ failure: REVIEW_JOB_DETAIL.superseded });
