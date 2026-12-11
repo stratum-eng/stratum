@@ -276,6 +276,9 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 - `DEPLOYMENT_NOT_RUNNING` — `409`, on the CI executor's report
   (`POST /api/deploy-reports/{id}`); there is no running pipeline deployment
   with that id for that commit, so the report changes nothing
+- `REVIEW_NOT_WAITING` — `409`, on the CI executor's report on an agent review
+  (`POST /api/agent-reviews/{id}`); no review with that id is waiting for a
+  report, so the report changes nothing
 - `LOG_NOT_AVAILABLE` / `LOG_NOT_FOUND` — `404`, on
   `GET /api/deployments/{id}/log`; the deployment is not a pipeline deployment,
   or no step log has been stored for it yet
