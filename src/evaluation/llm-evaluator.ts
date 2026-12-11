@@ -21,7 +21,7 @@ import {
   llmReviewDeadlineMs,
   llmTimeoutMs,
 } from "./limits";
-import type { LlmProvider, LlmResponse, Message } from "./llm-provider";
+import type { CallTicket, LlmProvider, LlmResponse, Message } from "./llm-provider";
 import { LlmProviderResponseError } from "./llm-provider";
 import {
   CHECKS_SYSTEM_RULE,
@@ -993,17 +993,31 @@ export class LLMEvaluator implements Evaluator {
       // still queued behind the budget check when it passes is never sent
       // (SI-83): nobody would read its answer, and it would still be billed.
       const deadlineAt = Date.now() + timeoutMs;
+      const ticket: CallTicket = { state: "unknown" };
       const raced = await withDeadline<Result<LlmResponse, AppError>>(
-        () => this.provider.run(model, messages, { ...options, deadlineAt }),
+        () => this.provider.run(model, messages, { ...options, deadlineAt, ticket }),
         timeoutMs,
       );
 
+      if (raced === TIMED_OUT && ticket.state === "waiting") {
+        // Still held before the model when the deadline passed (SI-115): the
+        // wrapper holding it will not send it now, so nothing was or will be
+        // billed, and the part costs nothing. The token reservation for it is
+        // given back by the settle.
+        ticket.state = "skipped";
+        logger.warn("LLM evaluation timed out before its call was sent, failing closed", {
+          timeoutMs: reportMs,
+          model,
+        });
+        return { kind: "failed", how: "closed", why: `no verdict within ${reportMs}ms` };
+      }
       if (raced === TIMED_OUT) {
-        // Fail closed (#412). The request is out the door and may still be
-        // billed, so the token reservation is NOT refunded: settling it at the
-        // estimate charges what the call could have cost, which is the honest
-        // upper bound when the provider never said. The ledger records the
-        // same number, marked estimated, so the counter and the ledger agree.
+        // Fail closed (#412). The request is out the door, or may be (a
+        // provider that does not say), and may still be billed, so the token
+        // reservation is NOT refunded: settling it at the estimate charges
+        // what the call could have cost, which is the honest upper bound when
+        // the provider never said. The ledger records the same number, marked
+        // estimated, so the counter and the ledger agree.
         logger.warn("LLM evaluation timed out, failing closed", { timeoutMs: reportMs, model });
         return {
           kind: "failed",
