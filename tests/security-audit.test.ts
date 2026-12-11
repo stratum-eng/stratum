@@ -151,6 +151,13 @@ describe("validateEntry", () => {
     expect(validateEntry(entry({ dirs: "website" }), TODAY)).toMatch(/dirs/);
   });
 
+  it("rejects an id with anything around the GHSA id, and impossible dates", () => {
+    expect(validateEntry(entry({ id: "typo-GHSA-cfgh-jmpq-rvwx" }), TODAY)).toMatch(/GHSA/);
+    expect(validateEntry(entry({ id: "GHSA-cfgh-jmpq-rvwx-extra" }), TODAY)).toMatch(/GHSA/);
+    expect(validateEntry(entry({ expires: "2027-02-30" }), TODAY)).toMatch(/real YYYY-MM-DD/);
+    expect(validateEntry(entry({ expires: "2027-02-28" }), TODAY)).toBeNull();
+  });
+
   it(`caps how far out an entry may run at ${MAX_ALLOW_DAYS} days`, () => {
     expect(validateEntry(entry({ expires: "2027-06-30" }), TODAY)).toMatch(/days away/);
     expect(validateEntry(entry({ expires: "2027-02-28" }), TODAY)).toBeNull();
@@ -159,10 +166,11 @@ describe("validateEntry", () => {
 
 describe(".github/audit-allowlist.json", () => {
   it("has only well-formed entries, each accepted in named directories", () => {
-    // Validated against the day the entries were written, so this test does not
-    // start failing on its own; the CI check is what enforces expiry.
+    // Checks shape only, so a renewed entry never fails here because of the
+    // day this test was written. How far out and whether it has expired is the
+    // Dependency audit check's job, against today's date.
     for (const raw of ALLOWLIST.advisories) {
-      expect(validateEntry(raw, "2026-12-11"), JSON.stringify(raw)).toBeNull();
+      expect(validateEntry(raw, raw.expires), JSON.stringify(raw)).toBeNull();
       expect(raw.dirs?.length, raw.id).toBeGreaterThan(0);
     }
   });
