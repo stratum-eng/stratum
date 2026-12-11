@@ -285,9 +285,48 @@ jobs:
   # =======================================================================
   # Deploy Preview Environment
   # =======================================================================
+  # Who marked the PR ready. The workshop marks its own PRs ready with the
+  # workflow's token (github-actions[bot]), which triggers nothing; but a later
+  # push to that PR (a builder re-promoting) is a `synchronize` on a PR that is
+  # no longer a draft. That isn't a person's approval, so no preview: the deploy
+  # below would run agent-written code with the Cloudflare token.
+  preview_guard:
+    name: Check who marked the PR ready
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >
+      github.event_name == 'pull_request' &&
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    permissions:
+      pull-requests: read
+    outputs:
+      allowed: ${{ steps.check.outputs.allowed }}
+    steps:
+      - name: Check
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Fails closed: if the timeline can't be read, no preview.
+          if ! readers=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/timeline?per_page=100" \
+                --jq '.[] | select(.event == "ready_for_review") | .actor.login'); then
+            echo "::warning::Couldn't read who marked PR #${PR_NUMBER} ready; skipping the preview."
+            echo "allowed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          last=$(printf '%s\n' "$readers" | sed '/^$/d' | tail -n 1)
+          if [ "$last" = "github-actions[bot]" ]; then
+            echo "::notice::PR #${PR_NUMBER} was marked ready by the workshop, not a person; no preview."
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          fi
+
   deploy:
     name: Deploy Preview Environment
     runs-on: ubuntu-latest
+    needs: preview_guard
     # Fork PRs are excluded: pull_request withholds secrets from forks, so the
     # deploy can only fail there — and unreviewed fork code shouldn't get a live
     # preview environment anyway. Never convert this workflow to pull_request_target.
@@ -297,12 +336,14 @@ jobs:
     # and an agent can open a draft PR from a branch of this repository by
     # promoting a Stratum change. Marking a PR ready is a person's step, so it
     # is the approval for that code to run with the token; `ready_for_review`
-    # above deploys the preview at that moment.
+    # above deploys the preview at that moment. preview_guard checks that a
+    # person, not the workshop, did it.
     if: >
       github.event_name == 'pull_request' &&
       github.event.action != 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      !github.event.pull_request.draft
+      !github.event.pull_request.draft &&
+      needs.preview_guard.outputs.allowed == 'true'
     permissions:
       contents: read
       pull-requests: write

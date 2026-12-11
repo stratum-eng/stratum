@@ -160,14 +160,17 @@ jobs:
   # can only read; the write token lives in post_dispatched_review, which runs no
   # model and checks out nothing from the pull request.
   review_dispatched:
-    if: github.repository == 'stratum-eng/stratum' && github.event_name == 'workflow_dispatch'
+    # Only main's copy of this job runs: the workshop dispatches it on main, and a
+    # dispatch on another branch would run that branch's copy with the secret.
+    if: github.repository == 'stratum-eng/stratum' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read
       issues: read
-      id-token: write # the action exchanges this for a Claude GitHub App token to read the PR
+      # No id-token: with it, the action would trade it for the Claude app's
+      # token, which can write. It gets this job's read-only token instead.
       actions: read # the cap step lists this workflow's runs
     outputs:
       review: ${{ steps.pr.outputs.review }}
@@ -220,6 +223,17 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # The pull request's own agent settings would steer the reviewer: Claude
+      # Code settings can run shell commands (hooks), an MCP file adds tools, and
+      # AGENTS.md is the rulebook the review checks against. Take them from main.
+      - name: Use main's agent settings
+        if: steps.cap.outputs.under_cap == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          rm -rf .claude .mcp.json CLAUDE.md
+          gh api "repos/${GITHUB_REPOSITORY}/contents/AGENTS.md?ref=main" -H 'Accept: application/vnd.github.raw' > AGENTS.md
+
       - name: Claude Code review
         id: review
         if: steps.cap.outputs.under_cap == 'true'
@@ -227,6 +241,8 @@ jobs:
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # This job's read-only token, so the action needs no id-token.
+          github_token: ${{ github.token }}
           # The workshop's dispatch runs as github-actions[bot].
           allowed_bots: "github-actions,stratum-eng"
           plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
