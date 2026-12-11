@@ -148,6 +148,9 @@ describe("/auth/sessions in a browser", () => {
     expect(prefersHtml('text/html;foo="a,b";q=0, application/json')).toBe(false);
     expect(prefersHtml('text/html;foo="x;q=0", application/json;q=0.5')).toBe(true);
     expect(prefersHtml('text/html;foo="a\\",b";q=0, application/json')).toBe(false);
+    // Only the first q is the weight: a later one cannot revive q=0.
+    expect(prefersHtml("text/html;q=0;q=1")).toBe(false);
+    expect(prefersHtml("text/html;q=0.9;q=0, application/json;q=0.5")).toBe(true);
   });
 });
 

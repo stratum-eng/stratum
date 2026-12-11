@@ -64,7 +64,8 @@ function mediaRanges(accept: string): string[][] {
  * The quality an `Accept` header gives `mediaType`, and where it first names
  * it at that quality. Only an exact `type/subtype` match counts, as before
  * (a wildcard does not ask for a page). `q` defaults to 1 and `q=0` means not
- * acceptable; a range whose `q` is malformed is ignored rather than guessed at.
+ * acceptable; only a range's first `q` counts, and a range whose `q` is
+ * malformed is ignored rather than guessed at.
  */
 function acceptQuality(accept: string, mediaType: string): { q: number; index: number } {
   let best = { q: 0, index: -1 };
@@ -75,12 +76,11 @@ function acceptQuality(accept: string, mediaType: string): { q: number; index: n
     for (const param of params) {
       const eq = param.indexOf("=");
       if (eq === -1 || param.slice(0, eq).trim().toLowerCase() !== "q") continue;
+      // The first `q` is the weight; a later one cannot override it.
       const value = param.slice(eq + 1).trim();
-      if (!QVALUE.test(value)) {
-        valid = false;
-        break;
-      }
-      q = Number(value);
+      valid = QVALUE.test(value);
+      if (valid) q = Number(value);
+      break;
     }
     if (valid && q > best.q) best = { q, index };
   }
