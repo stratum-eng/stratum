@@ -512,8 +512,8 @@ function tableCell(text: string, maxLength = 200): string {
 const REVIEW_OUTCOME_STATUS: Record<ReviewOutcomeKind, string> = {
   passed: "✅",
   failed: "❌",
-  would_pass: "✅ advisory",
-  would_block: "⚠️ would block (advisory)",
+  would_pass: "✅ advisory · would pass",
+  would_block: "⚠️ advisory · would block",
   incomplete: "⏸️ didn't finish",
 };
 

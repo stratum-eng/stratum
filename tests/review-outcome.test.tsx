@@ -151,7 +151,10 @@ describe("the GitHub comment and status (SI-103)", () => {
 
   it("marks an advisory would-block as a warning", () => {
     const body = buildEvaluationComment(report(WOULD_BLOCK, 0.4));
-    expect(body).toContain("| 40.0% | ⚠️ would block (advisory) |");
+    expect(body).toContain("| 40.0% | ⚠️ advisory · would block |");
+    expect(buildEvaluationComment(report(WOULD_PASS, 0.9))).toContain(
+      "| 90.0% | ✅ advisory · would pass |",
+    );
     expect(reviewStatusNote(report(WOULD_BLOCK, 0.4).results)).toBe(
       "; AI review would block (advisory)",
     );
