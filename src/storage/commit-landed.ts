@@ -107,9 +107,14 @@ export async function commitLanded(
         const slash = path.lastIndexOf("/");
         const parentDir = slash === -1 ? "" : path.slice(0, slash);
         const name = path.slice(slash + 1);
+        // A missing directory means the path is missing, which the caller
+        // should see; any other read failure fails the whole read-back.
         const tree = await git
           .readTree({ fs, dir, oid: commit, ...(parentDir ? { filepath: parentDir } : {}) })
-          .catch(() => null);
+          .catch((error: unknown) => {
+            if (error instanceof git.Errors.NotFoundError) return null;
+            throw error;
+          });
         const found = tree?.tree.find((item) => item.path === name && item.type === "blob");
         if (!found) continue;
         const entry: LandedPath = { path, change: "unchanged", oid: found.oid, mode: found.mode };

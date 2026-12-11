@@ -214,6 +214,17 @@ describe("what a commit landed", () => {
     expect(landedRemove.data.paths).toEqual([{ path: "vendor/lib", change: "deleted" }]);
   });
 
+  it("leaves out a requested path the commit does not hold, and fails on any other read error", async () => {
+    const { fs, head } = await seed({ "top.txt": "t\n" });
+    const missing = await commitLanded(fs, "/", head, logger, ["no/such/dir/file.txt"]);
+    if (!missing.success) throw missing.error;
+    expect(missing.data.paths.map((entry) => entry.path)).toEqual(["top.txt"]);
+
+    // top.txt is a file, so reading it as a directory is not a missing path.
+    const broken = await commitLanded(fs, "/", head, logger, ["top.txt/inner"]);
+    expect(broken.success).toBe(false);
+  });
+
   it("counts every path of a root commit as added", async () => {
     const { fs, head } = await seed({ "a.txt": "a\n", "b/c.txt": "c\n" });
     const landed = await commitLanded(fs, "/", head, logger);
