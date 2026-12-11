@@ -376,7 +376,24 @@ export function sectionPieces(section: DiffFileSection, window: number): string[
     hunk.forEach((line, index) => {
       if (line.length > groupRoom) {
         flush();
-        units.push(...hardCut(line, room));
+        // One line too long for a part (minified or generated code): every
+        // slice opens with a continuation header naming that line, and each
+        // slice after the first repeats its +/-/space marker, so a slice read
+        // on its own still carries the line's coordinates (SI-85). `room` is at
+        // least 200 here, but the loop only runs with a positive slice size.
+        const header = `@@ -${oldLine} +${newLine} @@ (continued)`;
+        const marker = line[0] ?? "";
+        const first = room - header.length - 1;
+        const size = first - marker.length;
+        // Index 0 is the hunk's own `@@` line; a hunk's first body line is 1.
+        if (start && index > 0 && size > 0) {
+          units.push(`${header}\n${line.slice(0, first)}`);
+          for (let at = first; at < line.length; at += size) {
+            units.push(`${header}\n${marker}${line.slice(at, at + size)}`);
+          }
+        } else {
+          units.push(...hardCut(line, room));
+        }
       } else {
         const add = group.length === 0 ? line.length : line.length + 1;
         if (group.length > 0 && groupLen + add > groupRoom) {

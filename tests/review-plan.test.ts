@@ -240,6 +240,61 @@ describe("sectionPieces", () => {
     }
   });
 
+  it("gives every slice of a line longer than the window that line's start lines", () => {
+    const long = `+${"y".repeat(2_500)}`;
+    const lines = [
+      "diff --git a/src/min.js b/src/min.js",
+      "--- a/src/min.js",
+      "+++ b/src/min.js",
+      "@@ -10,3 +20,4 @@",
+      " before",
+      long,
+      " after",
+      "-gone",
+    ];
+    const [section] = splitDiffByFile(lines.join("\n"));
+    if (!section) throw new Error("no section");
+    const pieces = sectionPieces(section, 1_000);
+    for (const piece of pieces) expect(piece.length).toBeLessThanOrEqual(1_000);
+    const slices = pieces.filter((piece) => piece.includes("yyy"));
+    expect(slices.length).toBeGreaterThan(2);
+    let text = "";
+    slices.forEach((piece, i) => {
+      const body = piece.split("\n").slice(3);
+      const at = body.findIndex((line) => line.includes("yyy"));
+      // The long line is the second line of the hunk: old 11, new 21.
+      expect(body[at - 1]).toBe("@@ -11 +21 @@ (continued)");
+      expect(body[at]?.startsWith("+")).toBe(true);
+      text += i === 0 ? (body[at] ?? "") : (body[at] ?? "").slice(1);
+    });
+    expect(text).toBe(long);
+    // The lines after it still open with their own coordinates.
+    const tail = pieces.find((piece) => piece.includes(" after"));
+    expect(tail).toContain("@@ -11 +22 @@ (continued)\n after\n-gone");
+  });
+
+  it("anchors a long first line of a new file too", () => {
+    const long = `+${"m".repeat(2_500)}`;
+    const diff = [
+      "diff --git a/dist/app.min.js b/dist/app.min.js",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/dist/app.min.js",
+      "@@ -0,0 +1 @@",
+      long,
+    ].join("\n");
+    const [section] = splitDiffByFile(diff);
+    if (!section) throw new Error("no section");
+    const slices = sectionPieces(section, 1_000).filter((piece) => piece.includes("mmm"));
+    expect(slices.length).toBeGreaterThan(2);
+    for (const piece of slices) {
+      const lines = piece.split("\n");
+      const at = lines.findIndex((line) => line.includes("mmm"));
+      expect(lines[at - 1]).toBe("@@ -0 +1 @@ (continued)");
+      expect(lines[at]?.startsWith("+")).toBe(true);
+    }
+  });
+
   it("cuts a single line longer than the window", () => {
     const pieces = sectionPieces(
       { path: undefined, header: ["z".repeat(2_500)], hunks: [], chars: 2_500 },
