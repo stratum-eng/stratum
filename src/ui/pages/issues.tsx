@@ -270,14 +270,16 @@ export const IssuesPage: FC<IssuesPageProps> = ({
 /**
  * An issue body or comment as formatted text (SI-13): most are written in
  * Markdown, by people and by agents, and read as noise when shown raw.
- * Relative links open the project's files on its default branch.
+ * Relative links open the project's files on its default branch. Headings get
+ * ids under `scope`, one per text on the page, so a `#section` link lands
+ * without two comments sharing an id (SI-126).
  */
-const IssueText: FC<{ text: string; repo: string }> = ({ text, repo }) => (
+const IssueText: FC<{ text: string; repo: string; scope: string }> = ({ text, repo, scope }) => (
   // renderMarkdown() runs marked then sanitize-html — safe to inject
   <div
     class="markdown-body"
     dangerouslySetInnerHTML={{
-      __html: renderMarkdown(text, { headingOffset: 2, links: { repo } }),
+      __html: renderMarkdown(text, { headingOffset: 2, links: { repo }, anchorScope: scope }),
     }}
   />
 );
@@ -366,7 +368,11 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
 
       <div class="card issue-body">
         {issue.body ? (
-          <IssueText text={issue.body} repo={`/${project.namespace}/${project.slug}`} />
+          <IssueText
+            text={issue.body}
+            repo={`/${project.namespace}/${project.slug}`}
+            scope="issue"
+          />
         ) : (
           <p>No description.</p>
         )}
@@ -389,7 +395,11 @@ export const IssueDetailPage: FC<IssueDetailPageProps> = ({
                 </>
               )}
             </div>
-            <IssueText text={comment.body} repo={`/${project.namespace}/${project.slug}`} />
+            <IssueText
+              text={comment.body}
+              repo={`/${project.namespace}/${project.slug}`}
+              scope={comment.id}
+            />
           </div>
         ))}
         <PageNav

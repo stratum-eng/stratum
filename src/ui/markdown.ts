@@ -61,7 +61,6 @@ const ALERT_MARKER = /^<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\n|<
  * rewritten to the same prefix so they still land.
  */
 const ANCHOR_PREFIX = "md-";
-const ANCHOR_ID = /^md-[\p{L}\p{N}_-]+$/u;
 
 /**
  * Where a relative link in the text points. With it, `[guide](docs/guide.md)`
@@ -96,9 +95,18 @@ export interface MarkdownOptions {
   links?: MarkdownLinkContext;
   /**
    * Give headings ids so `#section` links work. Only for a page that shows one
-   * document: two comments with the same heading would repeat an id.
+   * document: two comments with the same heading would repeat an id. For a
+   * page that shows several texts, give each its own `anchorScope` instead.
    */
   anchors?: boolean;
+  /**
+   * Give headings ids under this scope (`md-<scope>-<slug>`) and point the
+   * text's own `#section` links at them, so several texts on one page (an
+   * issue's body and its comments) each keep their anchors without repeating
+   * an id (SI-126). Implies `anchors`. Letters, digits, `_` and `-` only; any
+   * other character is dropped.
+   */
+  anchorScope?: string;
 }
 
 /** GitHub's heading slug: lowercase, punctuation dropped, spaces to hyphens. */
@@ -240,7 +248,12 @@ function isExternal(href: string): boolean {
 export function renderMarkdown(raw: string, options: MarkdownOptions = {}): string {
   const offset = options.headingOffset ?? 0;
   const links = options.links;
-  const anchors = options.anchors === true;
+  const scope = (options.anchorScope ?? "").replace(/[^A-Za-z0-9_-]/g, "");
+  const anchors = options.anchors === true || scope !== "";
+  // Where this text's heading ids start. Scoped text accepts only ids under
+  // its own scope, so one comment can't take an id another one uses.
+  const anchorPrefix = scope === "" ? ANCHOR_PREFIX : `${ANCHOR_PREFIX}${scope}-`;
+  const anchorId = new RegExp(`^${anchorPrefix}[\\p{L}\\p{N}_-]+$`, "u");
   const shiftHeadings: Record<string, string> = {};
   if (offset > 0) {
     HEADINGS.forEach((tag, level) => {
@@ -281,7 +294,7 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
         }
         slugCounts.set(base, seen + 1);
         usedSlugs.add(slug);
-        return `<h${token.depth} id="${ANCHOR_PREFIX}${slug}">${inner}</h${token.depth}>\n`;
+        return `<h${token.depth} id="${anchorPrefix}${slug}">${inner}</h${token.depth}>\n`;
       },
       link(this: Renderer, token) {
         linkDepth++;
@@ -310,7 +323,7 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
     const id = attribs.id;
     return {
       tagName: shiftHeadings[tagName] ?? tagName,
-      attribs: id !== undefined && ANCHOR_ID.test(id) ? { id } : {},
+      attribs: id !== undefined && anchorId.test(id) ? { id } : {},
     };
   };
   const headingTransforms = Object.fromEntries(HEADINGS.map((tag) => [tag, headingTransform]));
@@ -364,12 +377,12 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
           const target = resolveRepoUrl(href, links);
           if (target?.kind === "anchor") {
             resolved =
-              anchors && target.hash !== ""
-                ? `#${ANCHOR_PREFIX}${target.hash.toLowerCase()}`
-                : href;
+              anchors && target.hash !== "" ? `#${anchorPrefix}${target.hash.toLowerCase()}` : href;
           } else if (target?.kind === "repo") {
             resolved = repoHref(target, links);
           }
+        } else if (anchors && href.trim().length > 1 && href.trim().startsWith("#")) {
+          resolved = `#${anchorPrefix}${href.trim().slice(1).toLowerCase()}`;
         }
         // Links into this site open in place; only links that leave it get a
         // new tab, and those never hand the opener over.

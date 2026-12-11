@@ -187,6 +187,30 @@ describe("renderMarkdown: heading anchors", () => {
     expect(html).toContain('<h3 id="md-ok">y</h3>');
   });
 
+  it("scopes ids and #links to one text, so several texts on a page keep theirs (SI-126)", () => {
+    const body = renderMarkdown("## Setup\n\n[see](#setup)", { anchorScope: "issue" });
+    const comment = renderMarkdown("## Setup\n\n[see](#setup)", { anchorScope: "icm_1" });
+    expect(body).toContain('<h2 id="md-issue-setup">Setup</h2>');
+    expect(body).toContain('<a href="#md-issue-setup">see</a>');
+    expect(comment).toContain('<h2 id="md-icm_1-setup">Setup</h2>');
+    expect(comment).toContain('<a href="#md-icm_1-setup">see</a>');
+  });
+
+  it("lets scoped text keep only ids under its own scope", () => {
+    const html = renderMarkdown(
+      '<h2 id="md-issue-setup">x</h2><h3 id="md-other-y">y</h3><h4 id="nav-menu">z</h4>',
+      { anchorScope: "icm_2" },
+    );
+    expect(html).toContain("<h2>x</h2>");
+    expect(html).toContain("<h3>y</h3>");
+    expect(html).toContain("<h4>z</h4>");
+  });
+
+  it("drops anything but letters, digits, _ and - from a scope", () => {
+    const html = renderMarkdown("## A", { anchorScope: 'a"b c<d>' });
+    expect(html).toContain('<h2 id="md-abcd-a">A</h2>');
+  });
+
   it("slugs like GitHub", () => {
     expect(headingSlug("Hello, World! `x`")).toBe("hello-world-x");
     expect(headingSlug("Why Stratum?")).toBe("why-stratum");
@@ -249,14 +273,64 @@ describe("IssueDetailPage renders Markdown (SI-13)", () => {
     expect(html).not.toContain("**Fix:**");
   });
 
+  it("gives the body and each comment their own heading anchors (SI-126)", () => {
+    const page = renderToString(
+      <IssueDetailPage
+        project={project}
+        issue={{
+          id: "iss_2",
+          project: "app",
+          number: 5,
+          title: "Anchors",
+          body: "## Plan\n\nSee [the plan](#plan).",
+          status: "open",
+          authorType: "user",
+          authorId: "u1",
+          createdAt: "2026-11-12T10:00:00.000Z",
+          updatedAt: "2026-11-12T10:00:00.000Z",
+        }}
+        labels={[]}
+        comments={[
+          {
+            id: "icm_a",
+            issueId: "iss_2",
+            authorType: "user",
+            authorId: "u1",
+            body: "# Plan\n\n[mine](#plan)",
+            createdAt: "2026-11-13T10:00:00.000Z",
+          },
+          {
+            id: "icm_b",
+            issueId: "iss_2",
+            authorType: "user",
+            authorId: "u1",
+            body: "# Plan",
+            createdAt: "2026-11-13T11:00:00.000Z",
+          },
+        ]}
+        commentPage={0}
+        commentsHasNext={false}
+        authors={{ u1: "@jordan" }}
+        canWrite={false}
+      />,
+    );
+    expect(page).toContain('id="md-issue-plan"');
+    expect(page).toContain('<a href="#md-issue-plan">the plan</a>');
+    expect(page).toContain('id="md-icm_a-plan"');
+    expect(page).toContain('<a href="#md-icm_a-plan">mine</a>');
+    expect(page).toContain('id="md-icm_b-plan"');
+    const ids = [...page.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
   it("opens relative links in the project's files", () => {
     expect(html).toContain('<a href="/@acme/app/blob/docs/deploy.md">deploy</a>');
   });
 
   it("renders comments the same way, under the page's own headings", () => {
     expect(html).toContain('<input type="checkbox" disabled checked /> reproduced');
-    expect(html).toContain("<h3>Heading</h3>");
-    expect(html).not.toContain("<h1>Heading</h1>");
+    expect(html).toContain('<h3 id="md-c1-heading">Heading</h3>');
+    expect(html).not.toMatch(/<h1[^>]*>Heading/);
   });
 
   it("dates the issue and its comments with the shared formatter", () => {
