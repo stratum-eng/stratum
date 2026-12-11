@@ -750,4 +750,21 @@ describe("recordReevaluation and a request for changes made during the run", () 
     await applyExternalChangesRequested(db, logger, change.id);
     expect(String(stampOf()) > String(first)).toBe(true);
   });
+
+  it("keeps the later request time when two requests commit out of order", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await acceptedChange(db);
+    // A request stamped later committed first.
+    const later = "2999-01-01T00:00:00.000Z";
+    raw.prepare("UPDATE changes SET changes_requested_at = ? WHERE id = ?").run(later, change.id);
+
+    await applyExternalChangesRequested(db, logger, change.id);
+    await updateChangeStatus(db, logger, change.id, "accepted");
+    await requestChanges(db, change.id);
+
+    const row = raw
+      .prepare("SELECT changes_requested_at AS at FROM changes WHERE id = ?")
+      .get(change.id) as { at: string };
+    expect(row.at).toBe(later);
+  });
 });

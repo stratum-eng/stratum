@@ -357,11 +357,13 @@ export async function applyExternalChangesRequested(
   try {
     // The flag is for a queued run, which clears it when it starts; the time
     // is for an inline run, which compares it with its own start (SI-112).
+    // The later time is kept, so two requests committing out of order cannot
+    // move it back.
     const row = await db
       .prepare(
         `UPDATE changes SET
            changes_requested_during_eval = 1,
-           changes_requested_at = ?,
+           changes_requested_at = max(COALESCE(changes_requested_at, ''), ?),
            status = CASE WHEN status = 'evaluating' THEN status ELSE 'needs_changes' END
          WHERE id = ? AND status IN (${placeholders}) RETURNING status`,
       )
@@ -497,12 +499,13 @@ export async function submitChangesRequested(
         ),
       // The flag is for a queued run, which clears it when it starts; the
       // time is for an inline run, which compares it with its own start
-      // (SI-112). The review row carries the same time.
+      // (SI-112). The review row carries the same time. The later time is
+      // kept, so two requests committing out of order cannot move it back.
       db
         .prepare(
           `UPDATE changes SET
              changes_requested_during_eval = 1,
-             changes_requested_at = ?,
+             changes_requested_at = max(COALESCE(changes_requested_at, ''), ?),
              status = CASE WHEN status = 'evaluating' THEN status ELSE 'needs_changes' END
            WHERE ${guard} RETURNING status`,
         )
