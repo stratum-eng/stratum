@@ -581,6 +581,17 @@ export async function announceCrossings(
   }
 }
 
+/**
+ * A call skipped because its caller had already given up on it (SI-83). The
+ * evaluator has stopped waiting by then and reports its own timeout, so this
+ * message is read only by a caller that ignored its own deadline.
+ */
+function notStarted(): LlmProviderResponseError {
+  return new LlmProviderResponseError(
+    "AI review call was not sent: the review's deadline passed before it could start.",
+  );
+}
+
 /** Rough tokens for a prompt, at the conservative ~4 chars per token. */
 function estimateInputTokens(messages: readonly Message[]): number {
   return Math.ceil(messages.reduce((sum, m) => sum + m.content.length, 0) / 4);
@@ -670,6 +681,7 @@ export class BudgetedLlmProvider implements LlmProvider {
       },
       config.prices,
     );
+    if (this.pastDeadline(options)) return err(notStarted());
     // Taken before the first await, so a call started alongside this one sees it.
     const othersInFlight = this.inFlightUsd;
     const cap = this.reviewCapUsd;
@@ -700,10 +712,22 @@ export class BudgetedLlmProvider implements LlmProvider {
       if (!decision.admitted) {
         return err(new LlmProviderResponseError(decision.reason));
       }
+      // The budget read can outlast the review's deadline when parts queue
+      // behind it. A part that would start late is skipped, not sent: nobody
+      // reads its answer, and it would still be billed and still count here.
+      if (this.pastDeadline(options)) return err(notStarted());
       return await this.callAndRecord(model, messages, options);
     } finally {
       this.inFlightUsd -= estimate;
     }
+  }
+
+  /** Whether the caller's deadline for this call has already passed (SI-83). */
+  private pastDeadline(options: RunOptions | undefined): boolean {
+    const deadlineAt = options?.deadlineAt;
+    if (deadlineAt === undefined) return false;
+    const now = this.opts.now ?? (() => new Date());
+    return now().getTime() >= deadlineAt;
   }
 
   private async callAndRecord(

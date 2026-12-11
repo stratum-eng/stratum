@@ -1,0 +1,2 @@
+### Fixed
+- **A review that runs out of time no longer sends the parts still waiting to start.** When a large change is reviewed in parts and the AI gate's time limit passes while a part is still waiting on the AI review budget check, that part is now skipped instead of sent. Nobody would read its answer, and it was still billed and still counted against the instance's and the project's AI review budgets.

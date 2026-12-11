@@ -83,6 +83,15 @@ export interface RunOptions {
    * off). Absent, the model's own default applies.
    */
   reasoningEffort?: "none" | "low" | "medium" | "high";
+  /**
+   * When the caller stops waiting for this call, as epoch milliseconds. A
+   * wrapper that would only start the call after this skips it instead of
+   * sending it (SI-83): the review has already given up on the answer, and a
+   * late call would still be billed and still count against the AI review
+   * budgets. Providers that talk to a model ignore it; their own transport
+   * timeout bounds a call that did start.
+   */
+  deadlineAt?: number;
 }
 
 /**

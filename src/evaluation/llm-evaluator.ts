@@ -977,8 +977,12 @@ export class LLMEvaluator implements Evaluator {
     lenientJson = false,
   ): Promise<PartOutcome | ExploreStep> {
     try {
+      // The moment this race gives up, handed to the provider too, so a call
+      // still queued behind the budget check when it passes is never sent
+      // (SI-83): nobody would read its answer, and it would still be billed.
+      const deadlineAt = Date.now() + timeoutMs;
       const raced = await withDeadline<Result<LlmResponse, AppError>>(
-        () => this.provider.run(model, messages, options),
+        () => this.provider.run(model, messages, { ...options, deadlineAt }),
         timeoutMs,
       );
 
