@@ -49,6 +49,15 @@ export function formatAbsoluteUtc(iso: string): string {
 }
 
 /**
+ * The label `map` holds for `key`, or undefined. `Object.hasOwn`, not a bare
+ * index: a stored value such as `toString` or `constructor` would otherwise
+ * read an `Object.prototype` member and render a function's source (SI-65).
+ */
+function ownLabel(map: Record<string, string>, key: string): string | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
+/**
  * What each evaluator is called on a page. The keys are the `type`s a policy
  * names (`src/services/change-flow.ts` builds one evaluator per type); the
  * stored `evaluator_type` is the same string.
@@ -67,7 +76,7 @@ const EVALUATOR_LABELS: Record<string, string> = {
  * read by an older page) is still shown in words, never as snake_case.
  */
 export function evaluatorLabel(type: string): string {
-  const known = EVALUATOR_LABELS[type];
+  const known = ownLabel(EVALUATOR_LABELS, type);
   if (known !== undefined) return known;
   const words = type.replace(/[_-]+/g, " ").trim();
   return words === "" ? "Evaluator" : words.charAt(0).toUpperCase() + words.slice(1);
@@ -87,7 +96,7 @@ const CHECK_STATUS_LABELS: Record<string, string> = {
 
 /** "Errored" for `errored`; an unknown state is still shown in words. */
 export function checkStatusLabel(status: string): string {
-  const known = CHECK_STATUS_LABELS[status];
+  const known = ownLabel(CHECK_STATUS_LABELS, status);
   if (known !== undefined) return known;
   const words = status.replace(/[_-]+/g, " ").trim();
   return words === "" ? "Unknown" : words.charAt(0).toUpperCase() + words.slice(1);
