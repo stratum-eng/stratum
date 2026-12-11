@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { listReviews } from "../src/storage/change-reviews";
+import {
+  applyExternalChangesRequested,
+  listReviews,
+  submitChangesRequested,
+} from "../src/storage/change-reviews";
 import {
   createChange,
   getChange,
   recordGithubPrLink,
   recordReevaluation,
+  startInlineReevaluation,
   updateChangeStatus,
 } from "../src/storage/changes";
 import { type Change, isBehindProject } from "../src/types";
@@ -493,5 +498,215 @@ describe("recordReevaluation", () => {
     });
     // Not behind: promotion and the merge paths take it as it stands.
     expect(isBehindProject(read.data)).toBe(false);
+  });
+});
+
+// A request for changes that lands while an inline run is in progress survives
+// its passing verdict, as on the queued path (SI-6).
+describe("recordReevaluation and a request for changes made during the run", () => {
+  /** A run that starts now, after anything the test did before. */
+  async function startRun(db: D1Database, changeId: string, id: string) {
+    const started = await startInlineReevaluation(db, logger, changeId);
+    if (!started.success) throw started.error;
+    return { id, startedAt: new Date().toISOString() };
+  }
+
+  async function requestChanges(db: D1Database, changeId: string, reviewerId = "usr_rev") {
+    const requested = await submitChangesRequested(db, logger, { changeId, reviewerId });
+    if (!requested.success) throw requested.error;
+    expect(requested.data.status).toBe("needs_changes");
+  }
+
+  async function acceptedChange(db: D1Database): Promise<Change> {
+    const change = await settledChange(db);
+    const accepted = await updateChangeStatus(db, logger, change.id, "accepted");
+    if (!accepted.success) throw accepted.error;
+    return change;
+  }
+
+  function flag(raw: ReturnType<typeof makeSqliteD1>["raw"], changeId: string): number {
+    const row = raw
+      .prepare("SELECT changes_requested_during_eval AS f FROM changes WHERE id = ?")
+      .get(changeId) as { f: number };
+    return Number(row.f);
+  }
+
+  it("records a passing run's results but leaves the change `needs_changes`", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await acceptedChange(db);
+    const run = await startRun(db, change.id, "erun_1");
+    await requestChanges(db, change.id);
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: false,
+      run,
+    });
+
+    expect(result.success && result.data.applied).toBe(true);
+    expect(evalRunCount(raw, change.id)).toBe(2);
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data).toMatchObject({
+      status: "needs_changes",
+      evalPassed: true,
+      evaluatedSha: "sha-new",
+      evalRunId: "erun_1",
+    });
+    // Left for a later run that may still be in progress; the next one to
+    // start resets it.
+    expect(flag(raw, change.id)).toBe(1);
+  });
+
+  it("keeps a GitHub changes-requested review that landed during the run", async () => {
+    const { db } = makeSqliteD1();
+    const change = await acceptedChange(db);
+    const run = await startRun(db, change.id, "erun_1");
+    const applied = await applyExternalChangesRequested(db, logger, change.id);
+    expect(applied.success && applied.data).toBe("needs_changes");
+
+    await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: false,
+      run,
+    });
+
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data.status).toBe("needs_changes");
+  });
+
+  it("keeps the request when an overlapping run started after it", async () => {
+    const { db } = makeSqliteD1();
+    const change = await acceptedChange(db);
+    const first = await startRun(db, change.id, "erun_1");
+    await requestChanges(db, change.id);
+    // A second run starts and clears the flag before the first one records.
+    await startRun(db, change.id, "erun_2");
+
+    await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: false,
+      run: first,
+    });
+
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data.status).toBe("needs_changes");
+  });
+
+  it("lets a run started after the request clear it to `accepted`", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await acceptedChange(db);
+    await requestChanges(db, change.id);
+    // The fixes are in; the run starts strictly after the request.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const run = await startRun(db, change.id, "erun_1");
+    expect(flag(raw, change.id)).toBe(0);
+
+    await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: false,
+      run,
+    });
+
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data.status).toBe("accepted");
+  });
+
+  it("lands a passing run with no request during it on `accepted`", async () => {
+    const { db } = makeSqliteD1();
+    const change = await settledChange(db);
+    const run = await startRun(db, change.id, "erun_1");
+
+    await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: false,
+      run,
+    });
+
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data.status).toBe("accepted");
+  });
+
+  it("lands a failing run on `needs_changes` whether or not a request came in", async () => {
+    const { db } = makeSqliteD1();
+    const change = await acceptedChange(db);
+    const run = await startRun(db, change.id, "erun_1");
+    await requestChanges(db, change.id);
+
+    await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      status: "needs_changes",
+      opts: { ...verdict.opts, evalPassed: false, evalScore: 0.1 },
+      dismissApprovals: false,
+      run,
+    });
+
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data).toMatchObject({ status: "needs_changes", evalPassed: false });
+  });
+
+  it("keeps a GitHub request for a later run when an earlier one records first", async () => {
+    const { db } = makeSqliteD1();
+    const change = await acceptedChange(db);
+    const first = await startRun(db, change.id, "erun_1");
+    const second = await startRun(db, change.id, "erun_2");
+    // Lands after both started, so it holds back both passes.
+    const applied = await applyExternalChangesRequested(db, logger, change.id);
+    expect(applied.success && applied.data).toBe("needs_changes");
+
+    for (const run of [first, second]) {
+      await recordReevaluation(db, logger, {
+        changeId: change.id,
+        ...verdict,
+        dismissApprovals: false,
+        run,
+      });
+    }
+
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data).toMatchObject({
+      status: "needs_changes",
+      evalRunId: "erun_2",
+    });
+  });
+
+  it("still discards the verdict on a change merged meanwhile", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await acceptedChange(db);
+    const run = await startRun(db, change.id, "erun_1");
+    await requestChanges(db, change.id);
+    await updateChangeStatus(db, logger, change.id, "merged");
+
+    const result = await recordReevaluation(db, logger, {
+      changeId: change.id,
+      ...verdict,
+      dismissApprovals: false,
+      run,
+    });
+
+    expect(result.success && result.data.applied).toBe(false);
+    expect(evalRunCount(raw, change.id)).toBe(0);
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data.status).toBe("merged");
+  });
+
+  it("leaves the flag of a change still `evaluating` to its queued run", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await settledChange(db);
+    raw
+      .prepare(
+        "UPDATE changes SET status = 'evaluating', changes_requested_during_eval = 1 WHERE id = ?",
+      )
+      .run(change.id);
+
+    const started = await startInlineReevaluation(db, logger, change.id);
+
+    expect(started.success).toBe(true);
+    expect(flag(raw, change.id)).toBe(1);
   });
 });

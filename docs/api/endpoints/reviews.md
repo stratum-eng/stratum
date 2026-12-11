@@ -50,6 +50,13 @@ and `comment` are accepted but do not change the status; the evaluation's
 verdict sets it — except that a `request_changes` made while it was pending
 outranks a pass: the change lands on `needs_changes`, not `accepted`.
 
+On an instance without an evaluation queue, `POST /changes/:id/evaluate` runs
+the evaluation inline and the change keeps its status while it runs, so a
+`request_changes` made meanwhile moves it to `needs_changes` at once. The same
+rule holds there: when the evaluation then passes, its results are recorded and
+the change stays `needs_changes`. A `request_changes` made before the
+evaluation started does not hold a pass back.
+
 An approval is recorded only if the change is still exactly as it was loaded —
 same status, evaluation run, evaluated revision and base. If it moved in
 between, nothing is recorded and the response is `409 EVALUATION_PENDING` (an

@@ -619,6 +619,62 @@ function recordableUnder(
   return { sql: sql.join(" AND "), bindings };
 }
 
+/**
+ * A request for changes reached the change while this inline run was in
+ * progress (SI-6), so its passing verdict must not erase it. Inline evaluation
+ * does not hold the change in `evaluating`, so the request moved it to
+ * `needs_changes` and the verdict would otherwise write `accepted` over it.
+ *
+ * Two signals, read inside the verdict's write. `changes_requested_during_eval`
+ * is set by every request for changes, a GitHub "changes requested" review
+ * included, and cleared when the run starts (`startInlineReevaluation`). And a
+ * Stratum reviewer's `request_changes` verdict recorded at or after the run's
+ * start counts on its own, so an overlapping run that started later and
+ * cleared the flag does not hide it. A request made before the run started
+ * meets neither, so a re-evaluation after fixes still clears it.
+ */
+function requestedDuringRun(run: InlineRun | undefined): Guard {
+  if (run === undefined) return { sql: "changes_requested_during_eval = 1", bindings: [] };
+  return {
+    sql: "(changes_requested_during_eval = 1 OR EXISTS (SELECT 1 FROM change_reviews WHERE change_reviews.change_id = changes.id AND change_reviews.verdict = 'request_changes' AND change_reviews.created_at >= ?))",
+    bindings: [run.startedAt],
+  };
+}
+
+/**
+ * Mark the start of an inline re-evaluation (SI-6): forget any request for
+ * changes made before it, so only one made while it runs holds back its
+ * passing verdict (`requestedDuringRun`). A change still `evaluating` keeps
+ * the flag, which belongs to its queued run.
+ */
+export async function startInlineReevaluation(
+  db: D1Database,
+  logger: Logger,
+  changeId: string,
+): Promise<Result<void, AppError>> {
+  try {
+    await db
+      .prepare(
+        "UPDATE changes SET changes_requested_during_eval = 0 WHERE id = ? AND status != 'evaluating'",
+      )
+      .bind(changeId)
+      .run();
+    return ok(undefined);
+  } catch (error) {
+    const appError =
+      error instanceof AppError
+        ? error
+        : new AppError(
+            error instanceof Error ? error.message : "Failed to start the re-evaluation",
+            "DATABASE_ERROR",
+            500,
+            { operation: "startInlineReevaluation", changeId },
+          );
+    logger.error("Failed to start an inline re-evaluation", appError, { changeId });
+    return err(appError);
+  }
+}
+
 /** An inline evaluation's identity: recorded with its verdict. */
 export interface InlineRun {
   id: string;
@@ -652,9 +708,23 @@ function buildUpdateChangeStatusStatement(
    * `updateChangeStatus` would misreport as an evaluation pending.
    */
   onlyWhere?: Guard,
+  /**
+   * Only `recordReevaluation` sets it. A passing verdict then lands as
+   * `needs_changes` instead when a request for changes reached the change
+   * while its run was in progress (SI-6); see `requestedDuringRun`.
+   */
+  heldBackBy?: Guard,
 ): D1PreparedStatement {
-  const assignments = ["status = ?"];
-  const bindings: unknown[] = [status];
+  const holdBack = heldBackBy !== undefined && status === "accepted";
+  const assignments = [
+    holdBack
+      ? `status = CASE WHEN ${heldBackBy.sql} THEN 'needs_changes' ELSE ? END`
+      : "status = ?",
+  ];
+  // The flag is left set: a later run still in progress may have seen the
+  // same request land after it started, and it is reset when the next run
+  // starts.
+  const bindings: unknown[] = holdBack ? [...heldBackBy.bindings, status] : [status];
 
   const addOptional = (column: string, value: unknown) => {
     if (value === undefined) return;
@@ -895,6 +965,11 @@ export interface RecordReevaluationResult {
  * The guard sits on the INSERTs and the DELETE as well as the UPDATE, as in
  * `finalizeEvaluationRun`: the batch runs in order inside one transaction, so
  * every statement sees the same answer and a refused verdict leaves no rows.
+ *
+ * And, as `finalizeEvaluationRun` does for a queued run, a passing verdict
+ * lands as `needs_changes` when a request for changes reached the change while
+ * this run was in progress (SI-6, `requestedDuringRun`). Its runs and score
+ * are recorded as they came out.
  */
 export async function recordReevaluation(
   db: D1Database,
@@ -1002,6 +1077,7 @@ export async function recordReevaluation(
           allowFromEvaluating: true,
         },
         recordable,
+        requestedDuringRun(args.run),
       ),
     );
 

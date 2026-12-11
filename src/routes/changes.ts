@@ -46,6 +46,7 @@ import {
   mergeTransitionOpts,
   recordGithubPrLink,
   recordReevaluation,
+  startInlineReevaluation,
   updateChangeStatus,
   updateChangeText,
 } from "../storage/changes";
@@ -2196,6 +2197,11 @@ app.post("/changes/:id/evaluate", async (c) => {
       { inlineStatus: 200 },
     );
   }
+
+  // Only a request for changes made from here on holds back a passing verdict
+  // (SI-6): one made before is what this run was asked to settle.
+  const started = await startInlineReevaluation(c.env.DB, logger, id);
+  if (!started.success) return internalError(started.error.message);
 
   // The base this re-evaluation's diff is built against — not `change.baseSha`,
   // which records the base at creation and is exactly the value that has gone

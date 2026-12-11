@@ -33,6 +33,7 @@ vi.mock("../src/storage/changes", () => ({
     success: true,
     data: { applied: true, runs: [], dismissedReviewerIds: [] },
   })),
+  startInlineReevaluation: vi.fn(async () => ({ success: true, data: undefined })),
   // Default: this request won the transition, so the merge path emits + records.
   markChangeMerged: vi.fn(async () => ({ success: true, data: { transitioned: true } })),
   mergeTransitionOpts: (
@@ -170,7 +171,10 @@ vi.mock("../src/evaluation", () => ({
   })),
 }));
 
-vi.mock("../src/storage/eval-runs", () => ({
+// The real helpers ride along for the SI-6 suite, which records a verdict for
+// real; every route here still reads and writes runs through the mocks.
+vi.mock("../src/storage/eval-runs", async (importActual) => ({
+  ...(await importActual<typeof import("../src/storage/eval-runs")>()),
   listEvalRuns: vi.fn().mockResolvedValue([]),
   recordEvalRuns: vi.fn().mockResolvedValue([]),
 }));
@@ -264,6 +268,7 @@ import {
   markChangeMerged,
   recordGithubPrLink,
   recordReevaluation,
+  startInlineReevaluation,
   updateChangeStatus,
   updateChangeText,
 } from "../src/storage/changes";
@@ -288,6 +293,7 @@ import { packObjects } from "../src/storage/object-loader";
 import { recordProvenance } from "../src/storage/provenance";
 import { getProject, getWorkspace } from "../src/storage/state";
 import { getUserByToken } from "../src/storage/users";
+import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const USER_AUTH = { Authorization: "Bearer stratum_user_testtoken00000000000000000" };
 const OTHER_USER_AUTH = { Authorization: "Bearer stratum_user_othertoken000000000000000" };
@@ -5833,5 +5839,161 @@ describe("POST /api/changes/:id/github-pr/ready", () => {
     const res = await post(OTHER_USER_AUTH);
     expect(res.status).toBe(403);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+// Inline re-evaluation does not hold the change in `evaluating`, so a request
+// for changes can land while it runs. Its passing verdict must not erase that
+// request, and the change must not be mergeable on it (SI-6). Against a real
+// database: the race is between two writes the storage layer orders.
+describe("POST /api/changes/:id/evaluate — a request for changes during the run (SI-6)", () => {
+  let app: ReturnType<typeof makeApp>;
+  let env: Env;
+  let changeId: string;
+  let actual: typeof import("../src/storage/changes");
+  let reviews: typeof import("../src/storage/change-reviews");
+  const quiet = {
+    trace: vi.fn(),
+    fatal: vi.fn(),
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    child: () => quiet,
+  };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    actual =
+      await vi.importActual<typeof import("../src/storage/changes")>("../src/storage/changes");
+    reviews = await vi.importActual<typeof import("../src/storage/change-reviews")>(
+      "../src/storage/change-reviews",
+    );
+    const { db } = makeSqliteD1();
+    app = makeApp();
+    env = { ...makeEnv(), DB: db };
+    const created = await actual.createChange(db, quiet, {
+      project: mockProject.name,
+      projectId: mockProject.id,
+      workspace: mockWorkspace.name,
+      createdByUserId: "user_test",
+    });
+    if (!created.success) throw created.error;
+    changeId = created.data.id;
+    const accepted = await actual.updateChangeStatus(db, quiet, changeId, "accepted", {
+      evalScore: 1,
+      evalPassed: true,
+      evaluatedSha: "old_sha",
+      evaluatedTreeOid: "old_tree",
+    });
+    if (!accepted.success) throw accepted.error;
+
+    vi.mocked(getUserByToken).mockImplementation(async (_db, token) => {
+      if (token === "stratum_user_testtoken00000000000000000") {
+        return {
+          success: true,
+          data: {
+            id: "user_test",
+            email: "test@example.com",
+            username: "test",
+            tokenHash: "hash",
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        };
+      }
+      return { success: false, error: new NotFoundError("User", token) };
+    });
+    vi.mocked(getChange).mockImplementation(actual.getChange);
+    vi.mocked(recordReevaluation).mockImplementation(actual.recordReevaluation);
+    vi.mocked(startInlineReevaluation).mockImplementation(actual.startInlineReevaluation);
+    vi.mocked(updateChangeStatus).mockImplementation(actual.updateChangeStatus);
+    vi.mocked(getProject).mockResolvedValue({ success: true, data: mockProject });
+    vi.mocked(getWorkspace).mockResolvedValue({ success: true, data: mockWorkspace });
+    vi.mocked(freshRepoToken).mockImplementation(async () => ({
+      success: true,
+      data: "test-token",
+    }));
+    vi.mocked(loadPolicy).mockResolvedValue(mockPolicy);
+    vi.mocked(listEvalRuns).mockResolvedValue({ success: true, data: [] });
+    vi.mocked(recordAudit).mockResolvedValue({ success: true, data: undefined });
+    vi.mocked(CompositeEvaluator).mockImplementation(
+      () =>
+        ({
+          aggregate: vi.fn().mockReturnValue(passingEvalResult),
+        }) as unknown as CompositeEvaluator,
+    );
+  });
+
+  /** The diff the run evaluates; `during` happens while it is being built. */
+  function diffAfter(during?: () => Promise<void>) {
+    vi.mocked(getDiffBetweenRepos).mockImplementation(async () => {
+      await during?.();
+      return {
+        success: true,
+        data: {
+          diff: "diff --git a/src/index.ts b/src/index.ts\n+new line",
+          workspaceOid: "new_sha",
+          workspaceTreeOid: "new_tree",
+          workspaceSha: "new_sha",
+          baseOid: "base_sha",
+          mergeBaseOid: "base_sha",
+          behindBy: 0,
+          commits: [],
+        },
+      };
+    });
+  }
+
+  async function requestChanges(): Promise<void> {
+    const requested = await reviews.submitChangesRequested(env.DB, quiet, {
+      changeId,
+      reviewerId: "user_reviewer",
+    });
+    if (!requested.success) throw requested.error;
+  }
+
+  async function statusNow(): Promise<string | undefined> {
+    const read = await actual.getChange(env.DB, quiet, changeId);
+    return read.success ? read.data.status : undefined;
+  }
+
+  it("leaves the change `needs_changes` and refuses to merge it", async () => {
+    diffAfter(requestChanges);
+
+    const res = await app.fetch(
+      request("POST", `/api/changes/${changeId}/evaluate`, {}, USER_AUTH),
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    const read = await actual.getChange(env.DB, quiet, changeId);
+    expect(read.success && read.data).toMatchObject({
+      status: "needs_changes",
+      evalPassed: true,
+      evaluatedSha: "new_sha",
+    });
+
+    const merge = await app.fetch(
+      request("POST", `/api/changes/${changeId}/merge`, undefined, USER_AUTH),
+      env,
+    );
+    expect(merge.status).toBe(400);
+    expect(await merge.text()).toContain("must be approved, accepted, or promoted");
+    expect(mergeWorkspaceIntoProject).not.toHaveBeenCalled();
+  });
+
+  it("clears a request made before the run started to `accepted`", async () => {
+    await requestChanges();
+    expect(await statusNow()).toBe("needs_changes");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    diffAfter();
+
+    const res = await app.fetch(
+      request("POST", `/api/changes/${changeId}/evaluate`, {}, USER_AUTH),
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    expect(await statusNow()).toBe("accepted");
   });
 });
