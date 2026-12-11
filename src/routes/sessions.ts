@@ -13,17 +13,54 @@ import { createLogger } from "../utils/logger";
 
 const app = new Hono<{ Bindings: Env }>();
 
+/** At most this many media ranges of an `Accept` header are read. */
+const MAX_ACCEPT_RANGES = 64;
+
+/** A quality value as RFC 9110 writes it: 0 to 1, at most three decimals. */
+const QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
+
 /**
- * Whether an `Accept` header asks for a page rather than JSON: it names
- * `text/html`, and names it ahead of `application/json` if it names both.
- * Browsers send `text/html` first on a navigation; `fetch` sends a wildcard.
+ * The quality an `Accept` header gives `mediaType`, and where it first names
+ * it at that quality. Only an exact `type/subtype` match counts, as before
+ * (a wildcard does not ask for a page). `q` defaults to 1 and `q=0` means not
+ * acceptable; a range whose `q` is malformed is ignored rather than guessed at.
+ */
+function acceptQuality(accept: string, mediaType: string): { q: number; index: number } {
+  let best = { q: 0, index: -1 };
+  const ranges = accept.split(",", MAX_ACCEPT_RANGES);
+  for (const [index, range] of ranges.entries()) {
+    const [type = "", ...params] = range.split(";");
+    if (type.trim().toLowerCase() !== mediaType) continue;
+    let q = 1;
+    let valid = true;
+    for (const param of params) {
+      const eq = param.indexOf("=");
+      if (eq === -1 || param.slice(0, eq).trim().toLowerCase() !== "q") continue;
+      const value = param.slice(eq + 1).trim();
+      if (!QVALUE.test(value)) {
+        valid = false;
+        break;
+      }
+      q = Number(value);
+    }
+    if (valid && q > best.q) best = { q, index };
+  }
+  return best;
+}
+
+/**
+ * Whether an `Accept` header asks for a page rather than JSON: it accepts
+ * `text/html` (q above 0), at a higher quality than `application/json`, or at
+ * the same quality and named first. Browsers send `text/html` first on a
+ * navigation; `fetch` sends a wildcard.
  */
 export function prefersHtml(accept: string | undefined): boolean {
-  const value = (accept ?? "").toLowerCase();
-  const html = value.indexOf("text/html");
-  if (html === -1) return false;
-  const json = value.indexOf("application/json");
-  return json === -1 || html < json;
+  const value = accept ?? "";
+  const html = acceptQuality(value, "text/html");
+  if (html.q === 0) return false;
+  const json = acceptQuality(value, "application/json");
+  if (html.q !== json.q) return html.q > json.q;
+  return html.index < json.index;
 }
 
 // Apply auth middleware to all routes
