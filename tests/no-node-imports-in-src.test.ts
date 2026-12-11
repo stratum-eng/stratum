@@ -15,11 +15,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// The URL pathname, not fileURLToPath: workers-types and @types/node disagree on URL.
-const ROOT = decodeURIComponent(new URL("..", import.meta.url).pathname);
-const BIOME = join(ROOT, "node_modules", ".bin", "biome");
+// The href string, not the URL object: workers-types and @types/node disagree on URL.
+const ROOT = fileURLToPath(new URL("..", import.meta.url).href);
+// Biome's JS launcher, run with this Node, works on every platform (.bin/biome is a shell shim).
+const BIOME = join(ROOT, "node_modules", "@biomejs", "biome", "bin", "biome");
 
 /** Node built-ins src/ may import. Empty: nothing in src/ needs one today. */
 const ALLOWED = new Set<string>([]);
@@ -88,7 +90,7 @@ describe("Node built-ins are refused under src/ (SI-111)", () => {
       writeFileSync(join(dir, "src", "fixture.ts"), fixture);
       writeFileSync(join(dir, "tests", "fixture.ts"), fixture);
 
-      const result = spawnSync(BIOME, ["lint", "--colors=off", "src", "tests"], {
+      const result = spawnSync(process.execPath, [BIOME, "lint", "--colors=off", "src", "tests"], {
         cwd: dir,
         encoding: "utf8",
       });
