@@ -25,6 +25,7 @@
 import {
   type Env,
   MAX_DISPATCH_BYTES,
+  type ReviewConfigResult,
   readConfig,
   readDeploySecret,
   readDeployTargets,
@@ -47,6 +48,18 @@ const REPORT_MARGIN_MS = 60_000;
 
 function refuse(status: number, error: string, code: string): Response {
   return Response.json({ error, code }, { status });
+}
+
+/** Whether this executor runs reviews: the gateway settings, and the class that runs the jobs. */
+function reviewSettings(env: Env): ReviewConfigResult {
+  if (env.REVIEW_JOB === undefined) {
+    return {
+      ok: false,
+      disabled: true,
+      reason: "this executor runs no reviews (no REVIEW_JOB binding)",
+    };
+  }
+  return readReviewConfig(env);
 }
 
 /** Read at most `limit` bytes of a body; null when it is larger. */
@@ -101,15 +114,7 @@ async function submitJob(request: Request, env: Env): Promise<Response> {
     targets: readDeployTargets(env),
     // Presence only. The value is read by the intercept handler, per request.
     hasSecret: (name) => readDeploySecret(env, name) !== undefined,
-    // A review job also needs this Worker to hold the class that runs it.
-    review:
-      env.REVIEW_JOB === undefined
-        ? {
-            ok: false,
-            disabled: true,
-            reason: "this executor runs no reviews (no REVIEW_JOB binding)",
-          }
-        : readReviewConfig(env),
+    review: reviewSettings(env),
   });
   if (!parsed.ok) return refuse(400, parsed.reason, "INVALID_DISPATCH");
   const { job } = parsed;
@@ -223,8 +228,9 @@ export default {
       // A broken DEPLOY_TARGETS refuses deploy jobs and leaves CI running, so
       // it is reported without failing the health check.
       const targets = readDeployTargets(env);
-      // Likewise a review setting: off or broken, CI runs on.
-      const review = readReviewConfig(env);
+      // Likewise a review setting: off or broken, CI runs on. The same reading
+      // as a dispatch's, so health never says reviews run when jobs are refused.
+      const review = reviewSettings(env);
       return Response.json({
         ok: true,
         deploy: targets.ok

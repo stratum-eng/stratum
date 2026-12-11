@@ -71,6 +71,12 @@ export interface MeterState {
   inputTokens: number;
   cachedInputTokens: number;
   outputTokens: number;
+  /**
+   * Input held for calls still in flight: each call's estimate, from its
+   * request's size, until its real usage is recorded. Counted against the
+   * budget so parallel calls cannot pass it before any of them reports.
+   */
+  pendingInputTokens?: number;
   /** Set once a call was refused for the budget: the review stopped at its cap. */
   capped?: string;
 }
@@ -203,7 +209,9 @@ export class DeployRunner extends ProfileRunner {
  * container cannot reach, so the budget holds whatever the job does.
  *
  * The meter calls do not wait behind the job's own queue: a model call must
- * not stall on a tick, and each touches only the meter's key.
+ * not stall on a tick, and each touches only the meter's key. They are
+ * serialized among themselves, and each call holds its estimated input until
+ * its real usage arrives, so calls in parallel cannot pass the budget.
  */
 export class ReviewRunner extends ProfileRunner {
   protected readonly profile = "review" as const;
@@ -211,35 +219,50 @@ export class ReviewRunner extends ProfileRunner {
   async meterReserve(
     maxInputTokens: number,
     maxRequests: number,
+    estimatedInputTokens = 0,
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
-    if ((await this.ctx.storage.get<string>("jobId")) === undefined) {
-      return { ok: false, reason: "this review job is over" };
-    }
-    const meter = (await this.ctx.storage.get<MeterState>(METER_KEY)) ?? emptyMeter();
-    let reason: string | undefined;
-    if (meter.inputTokens >= maxInputTokens) {
-      reason = `this review has used its budget of ${maxInputTokens} input tokens, so it was stopped`;
-    } else if (meter.requests >= maxRequests) {
-      reason = `this review has made its limit of ${maxRequests} model calls, so it was stopped`;
-    }
-    if (reason !== undefined) {
-      if (meter.capped === undefined) {
-        meter.capped = reason;
-        await this.ctx.storage.put(METER_KEY, meter);
+    // One meter update at a time, whatever the calls' timing: a read and its
+    // write never interleave with another call's.
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if ((await this.ctx.storage.get<string>("jobId")) === undefined) {
+        return { ok: false, reason: "this review job is over" };
       }
-      return { ok: false, reason };
-    }
-    meter.requests += 1;
-    await this.ctx.storage.put(METER_KEY, meter);
-    return { ok: true };
+      const meter = (await this.ctx.storage.get<MeterState>(METER_KEY)) ?? emptyMeter();
+      const held = meter.inputTokens + (meter.pendingInputTokens ?? 0);
+      let reason: string | undefined;
+      if (held + Math.max(0, estimatedInputTokens) > maxInputTokens) {
+        reason = `this review has used its budget of ${maxInputTokens} input tokens, so it was stopped`;
+      } else if (meter.requests >= maxRequests) {
+        reason = `this review has made its limit of ${maxRequests} model calls, so it was stopped`;
+      }
+      if (reason !== undefined) {
+        if (meter.capped === undefined) {
+          meter.capped = reason;
+          await this.ctx.storage.put(METER_KEY, meter);
+        }
+        return { ok: false as const, reason };
+      }
+      meter.requests += 1;
+      meter.pendingInputTokens =
+        (meter.pendingInputTokens ?? 0) + Math.max(0, estimatedInputTokens);
+      await this.ctx.storage.put(METER_KEY, meter);
+      return { ok: true as const };
+    });
   }
 
-  async meterRecord(usage: ReviewUsage): Promise<void> {
-    if ((await this.ctx.storage.get<string>("jobId")) === undefined) return;
-    const meter = (await this.ctx.storage.get<MeterState>(METER_KEY)) ?? emptyMeter();
-    meter.inputTokens += usage.inputTokens;
-    meter.cachedInputTokens += usage.cachedInputTokens;
-    meter.outputTokens += usage.outputTokens;
-    await this.ctx.storage.put(METER_KEY, meter);
+  /** A call's real usage, releasing what {@link meterReserve} held for it. */
+  async meterRecord(usage: ReviewUsage, reservedInputTokens = 0): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      if ((await this.ctx.storage.get<string>("jobId")) === undefined) return;
+      const meter = (await this.ctx.storage.get<MeterState>(METER_KEY)) ?? emptyMeter();
+      meter.pendingInputTokens = Math.max(
+        0,
+        (meter.pendingInputTokens ?? 0) - Math.max(0, reservedInputTokens),
+      );
+      meter.inputTokens += usage.inputTokens;
+      meter.cachedInputTokens += usage.cachedInputTokens;
+      meter.outputTokens += usage.outputTokens;
+      await this.ctx.storage.put(METER_KEY, meter);
+    });
   }
 }

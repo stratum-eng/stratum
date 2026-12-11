@@ -214,17 +214,31 @@ const PROPS: ReviewGatewayProps = {
 };
 const RESPONSES = `https://gateway.ai.cloudflare.com${PREFIX}responses`;
 
+/** The rules ReviewRunner's meter applies, in memory. */
 function fakeMeter(limit = { tokens: 1_000, requests: 3 }) {
-  const state = { requests: 0, input: 0, cached: 0, output: 0, recorded: [] as ReviewUsage[] };
+  const state = {
+    requests: 0,
+    input: 0,
+    cached: 0,
+    output: 0,
+    pending: 0,
+    recorded: [] as ReviewUsage[],
+    reservations: [] as number[],
+  };
   const meter: ReviewMeter = {
-    reserve: async () => {
-      if (state.input >= limit.tokens) return { ok: false, reason: "token budget used" };
+    reserve: async (estimated) => {
+      state.reservations.push(estimated);
+      if (state.input + state.pending + estimated > limit.tokens) {
+        return { ok: false, reason: "token budget used" };
+      }
       if (state.requests >= limit.requests) return { ok: false, reason: "call limit reached" };
       state.requests++;
+      state.pending += estimated;
       return { ok: true };
     },
-    record: async (usage) => {
+    record: async (usage, reserved) => {
       state.recorded.push(usage);
+      state.pending = Math.max(0, state.pending - reserved);
       state.input += usage.inputTokens;
       state.cached += usage.cachedInputTokens;
       state.output += usage.outputTokens;
@@ -372,6 +386,38 @@ describe("the review gateway intercept", () => {
     expect(second.status).toBe(400);
     expect(await second.text()).toContain("call limit reached");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds each call's estimated input until its usage arrives, so parallel calls cannot pass the budget", async () => {
+    const { meter, state } = fakeMeter({ tokens: 1_000, requests: 10 });
+    // A call of about 400 tokens (1,600 bytes), answered only after the others ask.
+    const big = modelCall({ model: "gpt-6.1-terra", input: "x".repeat(1_560), stream: true });
+    let answer: (response: Response) => void = () => {};
+    const slow = vi.fn(
+      (_input: string, _init: RequestInit) =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const pending: Promise<unknown>[] = [];
+    const calls = [0, 1, 2].map(() =>
+      handleGatewayEgress(big.clone(), PROPS, GATEWAY_TOKEN, meter, (p) => pending.push(p), slow),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Two fit in the 1,000-token budget while in flight; the third is refused.
+    expect(slow).toHaveBeenCalledTimes(2);
+    expect(state.reservations.every((estimate) => estimate >= 400)).toBe(true);
+    answer(sse([COMPLETED]));
+    const third = await calls[2];
+    expect(third?.status).toBe(400);
+    expect(await third?.text()).toContain("token budget used");
+  });
+
+  it("releases what a call held when it never reached the model", async () => {
+    const failed = await call(modelCall(), new Response("upstream down", { status: 502 }));
+    expect(failed.answer.status).toBe(502);
+    expect(failed.state.pending).toBe(0);
+    expect(failed.state.input).toBe(0);
   });
 
   it("refuses without a token and never follows a redirect", async () => {

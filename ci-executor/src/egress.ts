@@ -307,9 +307,13 @@ export interface ReviewUsage {
 
 /** A review job's running total, held by the job's own Durable Object. */
 export interface ReviewMeter {
-  /** Count one call against the job's limits, or say which limit it would pass. */
-  reserve(): Promise<{ ok: true } | { ok: false; reason: string }>;
-  record(usage: ReviewUsage): Promise<void>;
+  /**
+   * Count one call against the job's limits, holding its estimated input
+   * tokens until its usage is recorded, or say which limit it would pass.
+   */
+  reserve(estimatedInputTokens: number): Promise<{ ok: true } | { ok: false; reason: string }>;
+  /** Record a call's usage and release what was held for it (0 usage when it failed). */
+  record(usage: ReviewUsage, reservedInputTokens: number): Promise<void>;
 }
 
 /** A model call carries the conversation so far; Codex's largest are a few MB. */
@@ -488,8 +492,24 @@ export async function handleGatewayEgress(
     return modelRefusal(403, `this review may call model '${props.model}' only`);
   }
 
+  // What the call is held at until its usage arrives, and counted as if the
+  // answer reports none: its whole request as fresh input, about four bytes a
+  // token. An over-count, the safe side.
+  const estimate: ReviewUsage = {
+    inputTokens: Math.ceil(raw.length / 4),
+    cachedInputTokens: 0,
+    outputTokens: 0,
+  };
+  const noUsage: ReviewUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+  const recordOr = (usage: ReviewUsage | null) =>
+    meter.record(usage ?? estimate, estimate.inputTokens).catch((error: unknown) => {
+      console.error("review: could not record a model call's usage", String(error));
+    });
+  // A call that never reached the model used nothing: release what it held.
+  const release = () => waitUntil(recordOr(noUsage));
+
   // A 400, not a 429: Codex retries a 429, and a spent budget does not refill.
-  const reserved = await meter.reserve();
+  const reserved = await meter.reserve(estimate.inputTokens);
   if (!reserved.ok) return modelRefusal(400, reserved.reason);
 
   const headers = new Headers(request.headers);
@@ -512,29 +532,20 @@ export async function handleGatewayEgress(
       redirect: "manual",
     });
   } catch {
+    release();
     return modelRefusal(502, `'${props.host}' could not be reached`);
   }
   if (response.status >= 300 && response.status < 400) {
+    release();
     return modelRefusal(502, `'${props.host}' answered with a redirect, which is not followed`);
   }
 
   const out = new Headers(response.headers);
   for (const name of [...HOP_BY_HOP, "set-cookie"]) out.delete(name);
   if (!response.ok || response.body === null) {
+    release();
     return new Response(response.body, { status: response.status, headers: out });
   }
-
-  // What a call that reports no usage is counted as: its whole request as
-  // fresh input, about four bytes a token. An over-count, the safe side.
-  const estimate: ReviewUsage = {
-    inputTokens: Math.ceil(raw.length / 4),
-    cachedInputTokens: 0,
-    outputTokens: 0,
-  };
-  const recordOr = (usage: ReviewUsage | null) =>
-    meter.record(usage ?? estimate).catch((error: unknown) => {
-      console.error("review: could not record a model call's usage", String(error));
-    });
 
   const streaming = (response.headers.get("content-type") ?? "").includes("text/event-stream");
   if (streaming) {
@@ -580,8 +591,8 @@ export class ReviewGatewayProxy extends WorkerEntrypoint<Env, ReviewGatewayProps
     }
     const job = namespace.get(namespace.idFromName(props.jobId));
     const meter: ReviewMeter = {
-      reserve: () => job.meterReserve(props.maxInputTokens, props.maxRequests),
-      record: (usage) => job.meterRecord(usage),
+      reserve: (estimated) => job.meterReserve(props.maxInputTokens, props.maxRequests, estimated),
+      record: (usage, reserved) => job.meterRecord(usage, reserved),
     };
     return handleGatewayEgress(request, props, readReviewToken(this.env), meter, (work) =>
       this.ctx.waitUntil(work),

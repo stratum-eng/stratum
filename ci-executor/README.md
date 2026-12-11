@@ -33,8 +33,8 @@ from the provider's own answer, against the review's budget in the job's
 Durable Object. An executor without `REVIEW_GATEWAY_URL` refuses every review
 job.
 
-- **Agent reviews** (the policy block, the operator settings):
-  [docs/user-guide/code-review.md#the-agent-reviewer-advisory](../docs/user-guide/code-review.md#the-agent-reviewer-advisory)
+- **Review jobs** (the operator settings): step 11 of the deployment steps in
+  [docs/user-guide/ci.md](../docs/user-guide/ci.md)
 - **Using it** (the `.stratum/ci.yaml` format, what a job can and cannot do):
   [docs/user-guide/ci.md](../docs/user-guide/ci.md)
 - **Deploying it** (every command, secret and binding, in order):
