@@ -207,18 +207,51 @@ export function ciExecutorProjectRefusal(
   env: Pick<Env, "CI_EXECUTOR_PROJECTS">,
   project: { id: string; namespace?: string; slug?: string },
 ): string | null {
-  const entries = (env.CI_EXECUTOR_PROJECTS ?? "")
-    .split(/[\s,]+/)
-    .map((entry) => entry.trim().toLowerCase())
-    .filter((entry) => entry !== "");
-  if (entries.length === 0) return null;
-  const allowed = new Set(entries.map(stripAt));
-  if (allowed.has(project.id.toLowerCase())) return null;
-  if (project.namespace && project.slug) {
-    const reference = stripAt(`${project.namespace}/${project.slug}`.toLowerCase());
-    if (allowed.has(reference)) return null;
-  }
+  const entries = projectList(env.CI_EXECUTOR_PROJECTS);
+  if (entries.size === 0) return null;
+  if (listsProject(entries, project)) return null;
   return "first-party CI is not enabled for this project on this instance; the operator lists the projects that may use it in CI_EXECUTOR_PROJECTS";
+}
+
+/**
+ * Whether the operator has switched first-party CI checks off for `project`
+ * with `CI_CHECKS_PAUSED_PROJECTS` (same format as `CI_EXECUTOR_PROJECTS`).
+ *
+ * Unlike a project outside `CI_EXECUTOR_PROJECTS`, whose checks are `errored`
+ * so its owner learns why nothing ran, a paused project's `.stratum/ci.yaml`
+ * creates no check runs at all: no job, no status on its pull requests, nothing
+ * left pending. It is for an operator whose own project already runs the same
+ * steps elsewhere and does not want to pay for them twice. Deploy pipelines
+ * are not affected. Stratum's own merge gate still treats the steps as
+ * required, so a paused project merges where its CI does run (on GitHub, for a
+ * mirrored project), never past steps nobody ran.
+ */
+export function ciChecksPaused(
+  env: Pick<Env, "CI_CHECKS_PAUSED_PROJECTS">,
+  project: { id: string; namespace?: string; slug?: string },
+): boolean {
+  return listsProject(projectList(env.CI_CHECKS_PAUSED_PROJECTS), project);
+}
+
+/** A comma- or space-separated list of projects, lowercased, `@` stripped. */
+function projectList(raw: string | undefined): Set<string> {
+  return new Set(
+    (raw ?? "")
+      .split(/[\s,]+/)
+      .map((entry) => stripAt(entry.trim().toLowerCase()))
+      .filter((entry) => entry !== ""),
+  );
+}
+
+function listsProject(
+  entries: Set<string>,
+  project: { id: string; namespace?: string; slug?: string },
+): boolean {
+  if (entries.has(project.id.toLowerCase())) return true;
+  if (project.namespace && project.slug) {
+    return entries.has(stripAt(`${project.namespace}/${project.slug}`.toLowerCase()));
+  }
+  return false;
 }
 
 function stripAt(reference: string): string {

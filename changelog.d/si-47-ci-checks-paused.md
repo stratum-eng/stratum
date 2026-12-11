@@ -1,0 +1,2 @@
+### Added
+- **Switch first-party CI off for a project.** A new `CI_CHECKS_PAUSED_PROJECTS` setting lists projects whose `.stratum/ci.yaml` should create no check runs: nothing is sent to the CI executor and no `stratum/check/*` status is posted for a CI step (a `checks` evaluator still posts its own). Jobs already sent finish as usual. Re-running a CI step is refused with `CI_PAUSED`. For a project that already runs the same steps elsewhere. Stratum's own project is listed on the hosted instance, since its steps already run in GitHub Actions.

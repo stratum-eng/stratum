@@ -3417,8 +3417,9 @@ paths:
             (EVALUATION_PENDING); the workspace or the change has moved to
             another revision (STALE_REVISION); a newer run of this check exists
             (CHECK_SUPERSEDED); the policy no longer declares the check
-            (CHECK_NOT_DECLARED) or is invalid (POLICY_INVALID); or the change
-            is merged, rejected or reverted (CONFLICT).
+            (CHECK_NOT_DECLARED) or is invalid (POLICY_INVALID); the project's
+            first-party CI is switched off on this instance (CI_PAUSED); or the
+            change is merged, rejected or reverted (CONFLICT).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

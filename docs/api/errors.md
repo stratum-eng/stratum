@@ -215,6 +215,8 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   deadline, and the run is `errored`
 - `CHECK_NOT_DECLARED` — `409`; a re-run was asked for a check the project's
   policy no longer declares
+- `CI_PAUSED` — `409`; a re-run was asked for a CI step of a project whose
+  first-party CI the operator has switched off (`CI_CHECKS_PAUSED_PROJECTS`)
 - `CHECK_DISPATCH_FAILED` — `502`; a re-run was created but the runner could
   not be reached. The response carries the new run, already `errored`
 - `CHECK_HAS_NO_LOG` — `404`; a log was asked for a check run reported by a

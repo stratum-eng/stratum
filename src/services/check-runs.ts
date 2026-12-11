@@ -72,6 +72,7 @@ import {
   CI_EXECUTOR_SECRET_REF,
   buildCiJobSpec,
   ciCheckDeadline,
+  ciChecksPaused,
   ciExecutorConfig,
   ciExecutorProjectRefusal,
   submitCiJob,
@@ -485,7 +486,16 @@ export async function dispatchChecks(
   target: CheckDispatchTarget,
 ): Promise<CheckRun[]> {
   const entries = checksEntries(target.policy);
-  const ci = target.policy.ci;
+  // The operator switched this project's first-party CI off: no runs, so
+  // nothing reaches the executor or sits pending on the pull request.
+  const paused = target.policy.ci !== undefined && ciChecksPaused(env, target.project);
+  if (paused) {
+    logger.info("First-party CI is paused for this project; no CI job dispatched", {
+      changeId: target.changeId,
+      projectId: target.project.id,
+    });
+  }
+  const ci = paused ? undefined : target.policy.ci;
   if (entries.length === 0 && ci === undefined) return [];
 
   const dispatched: CheckRun[] = [];
@@ -615,6 +625,17 @@ export async function rerunCheck(
       new AppError(
         `The project's policy no longer declares a check named '${check.name}'`,
         "CHECK_NOT_DECLARED",
+        409,
+      ),
+    );
+  }
+  // `entry` is a `checks` evaluator's entry, never a CI step: the policy
+  // parser refuses a name both declare. So a CI step always lands here.
+  if (entry === undefined && ci !== undefined && ciChecksPaused(env, project)) {
+    return err(
+      new AppError(
+        "First-party CI is switched off for this project on this instance",
+        "CI_PAUSED",
         409,
       ),
     );

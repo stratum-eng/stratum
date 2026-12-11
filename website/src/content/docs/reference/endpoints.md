@@ -763,6 +763,7 @@ run, `queued`.
 | `409` | `STALE_REVISION` | The workspace has new commits, or the change is on another revision. Re-evaluate the change instead |
 | `409` | `CHECK_SUPERSEDED` | A newer run of this check exists; re-run that one |
 | `409` | `CHECK_NOT_DECLARED` | The policy on the default branch no longer declares this check |
+| `409` | `CI_PAUSED` | First-party CI is switched off for this project on this instance (`CI_CHECKS_PAUSED_PROJECTS`), so a CI step is not re-run |
 | `409` | `POLICY_INVALID` | The project's policy file is invalid |
 | `409` | `CONFLICT` | The change is merged, rejected or reverted |
 | `502` | `CHECK_DISPATCH_FAILED` | The new run was created but the runner could not be reached. The body carries it as `check`, already `errored` |
