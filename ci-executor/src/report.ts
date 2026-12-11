@@ -109,3 +109,52 @@ export async function sendDeployReport(
   console.error("report: Stratum refused a deploy report", response.status);
   return "drop";
 }
+
+/**
+ * Report a review job's outcome to Stratum (SI-105): one signed request per
+ * review, to `<callbackUrl>/<reviewId>`. The body names the review and the
+ * revision, so a report signed for one cannot be replayed at another's URL.
+ *
+ * Like a deploy report there is nothing to abort: the job is over. A `409`
+ * means Stratum no longer waits for this review (it gave it up, or a newer
+ * revision replaced it), and retrying cannot change that.
+ */
+export async function sendReviewReport(
+  secret: string,
+  job: Pick<JobRecord, "callbackUrl" | "headSha" | "changeId">,
+  report: OutgoingReport,
+  fetchImpl: FetchLike = fetch,
+): Promise<SendOutcome> {
+  const review = report.review;
+  const body = JSON.stringify({
+    reviewId: report.checkRunId,
+    changeId: job.changeId,
+    headSha: job.headSha,
+    status: report.status,
+    sequence: report.sequence,
+    ...(report.summary !== undefined ? { summary: report.summary } : {}),
+    ...(review?.findings !== undefined ? { findings: review.findings } : {}),
+    usage: review?.usage ?? { requests: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 },
+    ...(review?.capped !== undefined ? { capped: review.capped } : {}),
+    ...(review?.logTail !== undefined ? { logTail: review.logTail } : {}),
+  });
+  let response: Response;
+  try {
+    response = await fetchImpl(`${job.callbackUrl}/${report.checkRunId}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Stratum-Signature": await sign(secret, body),
+      },
+      body,
+      redirect: "manual",
+      signal: AbortSignal.timeout(REPORT_TIMEOUT_MS),
+    });
+  } catch {
+    return "retry";
+  }
+  if (response.ok) return "delivered";
+  if (response.status === 429 || response.status >= 500) return "retry";
+  console.error("report: Stratum refused a review report", response.status);
+  return "drop";
+}
