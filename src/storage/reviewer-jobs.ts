@@ -389,8 +389,23 @@ export async function releaseReviewerJob(
  */
 export function finishReviewerJobStatement(
   db: D1Database,
-  args: { id: string; status: "done" | "failed" | "superseded"; reason?: string; now: string },
+  args: {
+    id: string;
+    status: "done" | "failed" | "superseded";
+    reason?: string;
+    now: string;
+    /** Only while the job is running under the claim that started at this time. */
+    startedAt?: string;
+  },
 ): D1PreparedStatement {
+  if (args.startedAt !== undefined) {
+    return db
+      .prepare(
+        `UPDATE reviewer_jobs SET status = ?, finished_at = ?, reason = ?
+         WHERE id = ? AND status = 'running' AND started_at = ?`,
+      )
+      .bind(args.status, args.now, args.reason ?? null, args.id, args.startedAt);
+  }
   return db
     .prepare(
       `UPDATE reviewer_jobs SET status = ?, finished_at = ?, reason = ? WHERE id = ? AND ${OPEN}`,

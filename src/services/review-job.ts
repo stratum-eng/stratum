@@ -212,6 +212,7 @@ function fillPlaceholderStatement(
   job: ReviewerJob,
   result: EvalResult,
   jobGuard: string,
+  guardBinds: string[] = [],
 ): D1PreparedStatement {
   return db
     .prepare(
@@ -231,6 +232,7 @@ function fillPlaceholderStatement(
       job.placeholderEvalRunId ?? null,
       job.changeId,
       job.id,
+      ...guardBinds,
     );
 }
 
@@ -253,6 +255,13 @@ export async function completeReviewerJob(
     jobId: string;
     result?: EvalResult;
     failure?: string;
+    /**
+     * When the invocation completing the job holds its claim: the claim's
+     * start. The finish then applies only while the job is still running under
+     * that claim, so an invocation that overran its lease and was taken over
+     * cannot finish the job over the one that took it.
+     */
+    claimedAt?: string;
     waitUntil?: (promise: Promise<unknown>) => void;
   },
 ): Promise<Result<{ applied: boolean }, AppError>> {
@@ -381,11 +390,16 @@ export async function completeReviewerJob(
   let applied: boolean;
   try {
     const results = await env.DB.batch([
-      fillPlaceholderStatement(env.DB, job, filled, "status IN ('queued', 'running')"),
+      args.claimedAt !== undefined
+        ? fillPlaceholderStatement(env.DB, job, filled, "status = 'running' AND started_at = ?", [
+            args.claimedAt,
+          ])
+        : fillPlaceholderStatement(env.DB, job, filled, "status IN ('queued', 'running')"),
       finishReviewerJobStatement(env.DB, {
         id: jobId,
         status: jobStatus,
         ...(args.failure !== undefined ? { reason: args.failure } : {}),
+        ...(args.claimedAt !== undefined ? { startedAt: args.claimedAt } : {}),
         now,
       }),
       // Only the score and reason, only while the change is still on this
@@ -445,7 +459,11 @@ export async function runReviewJob(
 ): Promise<Result<void, ReviewJobError>> {
   const { jobId } = args;
   const log = logger.child ? logger.child({ reviewerJobId: jobId }) : logger;
-  const complete = async (fields: { result?: EvalResult; failure?: string }) => {
+  const complete = async (fields: {
+    result?: EvalResult;
+    failure?: string;
+    claimedAt?: string;
+  }) => {
     const done = await completeReviewerJob(env, log, { jobId, ...fields, ...options });
     return done.success ? ok(undefined) : err(transient(done.error));
   };
@@ -491,14 +509,16 @@ export async function runReviewJob(
   const reviewClaimed = async (): Promise<Result<void, ReviewJobError>> => {
     const changeRead = await getChange(env.DB, log, job.changeId);
     if (!changeRead.success) {
-      if (changeRead.error.code === "NOT_FOUND") return complete({ failure: "the change is gone" });
+      if (changeRead.error.code === "NOT_FOUND")
+        return complete({ claimedAt, failure: "the change is gone" });
       return err(transient(changeRead.error));
     }
     const change = changeRead.data;
     // Before any spend: a run the change has moved past is not reviewed.
-    if (change.evalRunId !== job.runId) return complete({ failure: REVIEW_JOB_DETAIL.superseded });
+    if (change.evalRunId !== job.runId)
+      return complete({ claimedAt, failure: REVIEW_JOB_DETAIL.superseded });
     if (TERMINAL_CHANGE_STATUSES.includes(change.status)) {
-      return complete({ failure: REVIEW_JOB_DETAIL.closed });
+      return complete({ claimedAt, failure: REVIEW_JOB_DETAIL.closed });
     }
 
     const projectRead = await getProject(env.STATE, change.project, log);
@@ -539,7 +559,7 @@ export async function runReviewJob(
         evaluatedSha: job.evaluatedSha,
         tip: diff.data.workspaceOid,
       });
-      return complete({ failure: REVIEW_JOB_DETAIL.moved });
+      return complete({ claimedAt, failure: REVIEW_JOB_DETAIL.moved });
     }
 
     const billingSubject = await resolveBillingSubject(env.DB, log, project);
@@ -565,7 +585,7 @@ export async function runReviewJob(
       });
       return ok(undefined);
     }
-    return complete({ result: outcome.result });
+    return complete({ claimedAt, result: outcome.result });
   };
   try {
     const result = await reviewClaimed();

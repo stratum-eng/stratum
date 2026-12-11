@@ -540,6 +540,25 @@ describe("async advisory AI review (SI-33 part 3)", () => {
     expect((await llmRows(id))[0]?.outcome?.kind).toBe("would_pass");
   });
 
+  it("does not let a delivery that was taken over finish the job", async () => {
+    const { id, review } = await evaluated();
+    const answer = aiRun.getMockImplementation();
+    // While this delivery reviews, its lease runs out and another takes the job.
+    aiRun.mockImplementation(async (...args: unknown[]) => {
+      await db
+        .prepare("UPDATE reviewer_jobs SET started_at = ?, attempts = attempts + 1")
+        .bind(new Date(Date.now() + 60_000).toISOString())
+        .run();
+      return answer?.(...args);
+    });
+
+    await deliverReview(review as RunReviewMessage);
+
+    expect(aiRun).toHaveBeenCalled();
+    expect((await jobs())[0]?.status).toBe("running");
+    expect((await llmRows(id))[0]?.outcome?.kind).toBe("pending");
+  });
+
   it("leaves the job open when the project can't be read as the review completes", async () => {
     const { id, review } = await evaluated();
     // Readable while the review runs, then a transient failure when it lands.
@@ -564,8 +583,8 @@ describe("async advisory AI review (SI-33 part 3)", () => {
   it("sends a lost job again from the sweep, then records it as incomplete", async () => {
     const { id } = await evaluated();
     send.mockClear();
-    const overdue = () => new Date(Date.parse(String(jobRow?.deadline_at)) + 6 * 60_000);
     let jobRow = (await jobs())[0];
+    const overdue = () => new Date(Date.parse(String(jobRow?.deadline_at)) + 6 * 60_000);
 
     expect(await sweepOverdueReviewerJobs(env, logger, new Date())).toEqual({
       resent: 0,

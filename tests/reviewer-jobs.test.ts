@@ -14,6 +14,7 @@ import {
   createReviewerJob,
   findOpenReviewerJob,
   finishReviewerJob,
+  finishReviewerJobStatement,
   getReviewerJob,
   insertReviewerJobStatement,
   listOverdueReviewerJobs,
@@ -208,6 +209,34 @@ describe("moving a reviewer job", () => {
     await releaseReviewerJob(db, logger, { id, startedAt: EARLY });
     read = await getReviewerJob(db, logger, id);
     expect(read.success && read.data?.status).toBe("queued");
+  });
+
+  it("with a claim's start, finishes the job only under that claim", async () => {
+    const { db, id } = await queued();
+    const leaseMs = 60_000;
+    await markReviewerJobRunning(db, logger, { id, now: EARLY, leaseMs });
+    // The first claim overran its lease and another delivery took the job.
+    await markReviewerJobRunning(db, logger, { id, now: LATER, leaseMs });
+
+    const late = await finishReviewerJobStatement(db, {
+      id,
+      status: "done",
+      now: LATER,
+      startedAt: EARLY,
+    }).run();
+    expect(late.meta?.changes ?? 0).toBe(0);
+    let read = await getReviewerJob(db, logger, id);
+    expect(read.success && read.data?.status).toBe("running");
+
+    const current = await finishReviewerJobStatement(db, {
+      id,
+      status: "done",
+      now: LATER,
+      startedAt: LATER,
+    }).run();
+    expect(current.meta?.changes ?? 0).toBe(1);
+    read = await getReviewerJob(db, logger, id);
+    expect(read.success && read.data?.status).toBe("done");
   });
 
   it("finishes an open job once, and refuses to move it again", async () => {
