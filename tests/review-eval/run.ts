@@ -98,6 +98,7 @@ import type { Logger } from "../../src/utils/logger";
 import {
   type AgentOptions,
   type AgentReviewer,
+  CODEX_PRICES,
   OCR_EFFORTS,
   OCR_PRICES,
   OCR_VERSION,
@@ -547,11 +548,19 @@ async function main(): Promise<void> {
   if (agentOptions.length > 0 && !args.model?.startsWith("codex:") && !ocr) {
     throw new Error(`+${agentOptions.join(", +")} applies only to a codex: or ocr: model`);
   }
-  if (ocr && (args.agent?.strict || args.agent?.verify)) {
-    throw new Error("+strict and +verify apply only to a codex: model");
+  if (
+    ocr &&
+    (args.agent?.strict ||
+      args.agent?.verify ||
+      args.agent?.rubric ||
+      args.agent?.notes ||
+      args.agent?.outputLimit !== undefined)
+  ) {
+    throw new Error("+strict, +verify, +rubric, +notes and +outlimit apply only to a codex: model");
   }
-  if (args.agent?.spend !== undefined && !ocr) {
-    throw new Error("+spend applies only to an ocr: model");
+  const codexModel = args.model?.startsWith("codex:") ? args.model.slice("codex:".length) : "";
+  if (codexModel && args.agent?.spend !== undefined && !CODEX_PRICES[codexModel]) {
+    throw new Error(`+spend needs a price for ${codexModel}`);
   }
   if (
     ocr &&
@@ -749,7 +758,9 @@ async function runAgentic(args: Args): Promise<void> {
       model,
       args.reasoningEffort,
       token,
-      args.timeoutMs ?? 480_000,
+      options.timeoutSeconds !== undefined
+        ? options.timeoutSeconds * 1000
+        : (args.timeoutMs ?? 480_000),
       options,
     );
     concurrency = args.concurrency ?? 4;
@@ -766,18 +777,28 @@ async function runAgentic(args: Args): Promise<void> {
     const route = await probeCodexRoute(accountId, token, model);
     installCodex();
     // Ten minutes a case: a full-repository review takes several, and the
-    // workflow's 30 minutes hold three waves of eight.
+    // workflow's 30 minutes hold three waves of eight. With a spend cap, five
+    // minutes and four at a time, so a runaway review's cost stays bounded and
+    // the guard's worst-case reservations don't starve the queue.
     const options = args.agent ?? {};
+    const capped = options.spend !== undefined;
     reviewer = codexReviewer(
       route,
       model,
       args.reasoningEffort,
       token,
-      args.timeoutMs ?? 600_000,
+      options.timeoutSeconds !== undefined
+        ? options.timeoutSeconds * 1000
+        : (args.timeoutMs ?? (capped ? 300_000 : 600_000)),
       options,
     );
+    if (capped) concurrency = args.concurrency ?? 4;
     const tightening = [
       options.strict ? "strict brief" : "",
+      options.rubric ? "severity rubric" : "",
+      options.notes ? "repo notes" : "",
+      options.outputLimit !== undefined ? `tool output ${options.outputLimit} tokens` : "",
+      capped ? `spend cap $${options.spend}` : "",
       options.verify ? "verifier pass" : "",
       options.floor ? `floor ${options.floor}` : "",
       options.cap !== undefined ? `cap ${options.cap}` : "",

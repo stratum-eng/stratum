@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { locateInText } from "../src/evaluation/review-eval";
 import {
+  AGENT_REVIEW_PROMPT,
+  AGENT_RUBRIC,
+  AGENT_STRICT_PROMPT,
   type AgentFinding,
   type AgentOptions,
+  CODEX_PRICES,
+  agentBrief,
   agentVerdict,
+  codexReservation,
+  codexWorstCase,
   parseAgentOption,
+  repoNotes,
   tighten,
 } from "./review-eval/agents";
 
@@ -37,6 +45,50 @@ describe("agentic reviewers in the review eval suite", () => {
     expect(parseAgentOption("spend=0.5", options)).toBe(true);
     expect(parseAgentOption("context", options)).toBe(false);
     expect(options).toEqual({ verify: true, floor: "minor", cap: 4, strict: true, spend: 0.5 });
+  });
+
+  it("parses the cost suffixes (SI-105)", () => {
+    const options: AgentOptions = {};
+    expect(parseAgentOption("rubric", options)).toBe(true);
+    expect(parseAgentOption("notes", options)).toBe(true);
+    expect(parseAgentOption("outlimit=2500", options)).toBe(true);
+    expect(parseAgentOption("timeout=240", options)).toBe(true);
+    expect(parseAgentOption("outlimit=lots", options)).toBe(false);
+    expect(options).toEqual({ rubric: true, notes: true, outputLimit: 2500, timeoutSeconds: 240 });
+  });
+
+  it("builds the brief from the base, then the rubric, then the repository map", () => {
+    expect(agentBrief({}, "MAP")).toBe(AGENT_REVIEW_PROMPT);
+    expect(agentBrief({ strict: true }, "MAP")).toBe(AGENT_STRICT_PROMPT);
+    const all = agentBrief({ strict: true, rubric: true, notes: true }, "MAP");
+    expect(all.startsWith(AGENT_STRICT_PROMPT)).toBe(true);
+    expect(all.indexOf(AGENT_RUBRIC)).toBeGreaterThan(0);
+    expect(all.indexOf("MAP")).toBeGreaterThan(all.indexOf(AGENT_RUBRIC));
+    expect(agentBrief({ notes: true }, "MAP")).not.toContain(AGENT_RUBRIC);
+  });
+
+  it("ships a repository map that names no eval case", () => {
+    const notes = repoNotes();
+    expect(notes).toContain("docs/api/openapi.yml");
+    expect(notes).not.toMatch(/#49\d|#50\d|pr-\d{3}/);
+  });
+
+  it("prices a Codex review's worst case above any review measured so far", () => {
+    // Dec 9: the costliest Codex review was $0.75 at high effort.
+    const sol = CODEX_PRICES["gpt-6.2-sol"];
+    const terra = CODEX_PRICES["gpt-6.1-terra"];
+    if (!sol || !terra) throw new Error("missing prices");
+    expect(codexWorstCase(sol)).toBeGreaterThan(0.75);
+    expect(codexWorstCase(terra)).toBeCloseTo(codexWorstCase(sol) / 2, 6);
+  });
+
+  it("reserves every pass a case can run, for as long as its deadline", () => {
+    const sol = CODEX_PRICES["gpt-6.2-sol"];
+    if (!sol) throw new Error("missing price");
+    const one = codexWorstCase(sol);
+    expect(codexReservation(sol, {}, 240_000)).toBeCloseTo(one, 6);
+    expect(codexReservation(sol, { verify: true }, 300_000)).toBeCloseTo(2 * one, 6);
+    expect(codexReservation(sol, {}, 600_000)).toBeCloseTo(2 * one, 6);
   });
 
   it("drops findings below the floor, then keeps the most serious up to the cap", () => {
