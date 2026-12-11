@@ -252,14 +252,47 @@ equivalent.
 |---|---|
 | `stratum_create_workspace` | Fork an isolated workspace; returns its name and git remote. |
 | `stratum_list_workspaces` | List a project's workspaces — all of them; there is no status filter, so workspaces whose changes already merged still appear. |
-| `stratum_commit` | Commit a map of repo-relative paths to **complete file contents**. |
+| `stratum_commit` | Commit to a workspace in one commit: write files (a map of repo-relative paths to **complete file contents**), delete files and rename files. |
 | `stratum_workspace_remote` | The workspace's git remote URL plus a **short-lived push credential** for it, for working in a local checkout. See [Pushing from a local checkout](#pushing-from-a-local-checkout). |
 
 `stratum_commit` takes the `project_id` from `stratum_get_project`, not the
-`namespace/slug` reference. The file map is capped at 2,000 files, and it cannot
-express a deletion or rename — only full contents of added or modified files.
-Larger or destructive edits go over the workspace's git remote instead, with a
-credential from `stratum_workspace_remote`.
+`namespace/slug` reference. Beside `files` it takes `delete`, a list of tracked
+files to remove, and `rename`, a map of a tracked file's current path to its new
+one, all landing in the same commit. `files` is always required; pass `{}` for a
+commit that only deletes or renames. A commit with nothing in any of the three
+is refused:
+
+```json
+{
+  "workspace": "fix-retries",
+  "project_id": "0f1e2d3c-…",
+  "message": "Move backoff under retry/ and drop the old shim",
+  "files": { "src/retry.ts": "…full new contents…" },
+  "delete": ["src/old-retry.ts"],
+  "rename": { "src/backoff.ts": "src/retry/backoff.ts" }
+}
+```
+
+The rules, each refused with nothing committed:
+
+- A path appears once across `files`, `delete` and `rename`. To rename a file
+  and edit it, rename it, then write the new path in a second commit. Chained
+  or swapped renames (`a→b` with `b→c`) are split across commits too.
+- A delete or rename source must be a file in the workspace (not a directory),
+  and a rename target must not exist yet.
+- No path may sit inside `.git` (in any case) or escape the repository (a `..`
+  segment or a leading `/`).
+
+A rename moves the file's exact bytes and mode, so it works for binary and
+executable files, which `files` (text contents) cannot carry. Deleting or
+renaming protected configuration is handled exactly like editing it: a change
+that removes `.stratum/policy.yaml` needs the same approval, and one that
+touches `.github/` the same signed-in promotion. The answer lists `filesChanged`,
+`deleted` and `renamed`.
+
+The commit is capped at 2,000 paths, counting writes, deletions and renames
+together. Real commit history, or many binary files, go over the workspace's git
+remote instead, with a credential from `stratum_workspace_remote`.
 
 **The whole MCP request is capped at 8 MB**, below the REST API's 25 MB commit
 limit. A tool call is buffered, parsed, re-serialized into an internal request

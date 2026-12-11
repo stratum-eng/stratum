@@ -100,7 +100,9 @@ function commitReq(
   overrides: {
     name?: string;
     projectId?: unknown;
-    files?: Record<string, string>;
+    files?: Record<string, string> | null;
+    delete?: unknown;
+    rename?: unknown;
     message?: string;
   } = {},
 ): Request {
@@ -110,7 +112,10 @@ function commitReq(
     body: JSON.stringify({
       projectId: "projectId" in overrides ? overrides.projectId : PROJECT_ID,
       message: overrides.message ?? "m",
-      files: overrides.files ?? { "a.txt": "hi" },
+      // `files: null` leaves the key out, for a delete- or rename-only commit.
+      ...(overrides.files === null ? {} : { files: overrides.files ?? { "a.txt": "hi" } }),
+      ...("delete" in overrides ? { delete: overrides.delete } : {}),
+      ...("rename" in overrides ? { rename: overrides.rename } : {}),
     }),
   });
 }
@@ -180,7 +185,7 @@ describe("S7 — commit route identifier validation", () => {
     // this aggregate check. Sitting between the two caps keeps each one tested
     // by the band it actually governs.
     const cjk: Record<string, string> = {};
-    for (let i = 0; i < 3; i++) cjk[`cjk${i}.txt`] = "\u4e00".repeat(3 * 1024 * 1024);
+    for (let i = 0; i < 3; i++) cjk[`cjk${i}.txt`] = "一".repeat(3 * 1024 * 1024);
     const res = await app.fetch(commitReq({ files: cjk }), env);
     expect(res.status).toBe(400);
     expect(await res.text()).toContain("too large");
@@ -334,5 +339,72 @@ describe("S7 — commitAndPush guards (every caller, not just the route)", () =>
     if (!result.success) {
       expect(result.error.code).not.toBe("INVALID_INPUT");
     }
+  });
+});
+
+describe("SI-110 — commit route deletes and renames", () => {
+  it.each([
+    ["delete traversal", { delete: ["../x"] }, "repo-relative"],
+    ["rename source traversal", { rename: { "../x": "y" } }, "repo-relative"],
+    ["rename target traversal", { rename: { "a.txt": "/etc/passwd" } }, "repo-relative"],
+    ["delete inside .git", { delete: [".git/HEAD"] }, ".git"],
+    ["delete .git in another case", { delete: ["sub/.GIT/config"] }, ".git"],
+    ["write inside .git", { files: { ".git/config": "x" } }, ".git"],
+    ["rename into .git", { rename: { "a.txt": ".git/hooks/pre-push" } }, ".git"],
+    ["written and deleted", { files: { "a.txt": "x" }, delete: ["a.txt"] }, "both written"],
+    ["deleted twice", { delete: ["a.txt", "a.txt"] }, "twice"],
+    ["renamed and deleted", { delete: ["a.txt"], rename: { "a.txt": "b.txt" } }, "both renamed"],
+    [
+      "renamed onto a written path",
+      { files: { "b.txt": "x" }, rename: { "a.txt": "b.txt" } },
+      "both renamed",
+    ],
+    [
+      "two renames to one target",
+      { rename: { "a.txt": "c.txt", "b.txt": "c.txt" } },
+      "same target",
+    ],
+    ["chained rename", { rename: { "a.txt": "b.txt", "b.txt": "c.txt" } }, "chained"],
+    ["rename onto itself", { rename: { "a.txt": "a.txt" } }, "same path"],
+    ["empty segment", { delete: ["a//b.txt"] }, "empty"],
+    ["delete not an array", { delete: "a.txt" }, "delete must be an array"],
+    ["delete with a non-string", { delete: ["a.txt", 3] }, "delete must be an array"],
+    ["rename not a map", { rename: ["a.txt", "b.txt"] }, "rename must be an object"],
+  ])("refuses %s before cloning", async (_label, body, message) => {
+    const env = await makeSeededEnv();
+    const res = await app.fetch(commitReq({ files: null, ...body }), env);
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain(message);
+    expect(vi.mocked(cloneRepo)).not.toHaveBeenCalled();
+  });
+
+  it("still requires files when there is nothing to delete or rename", async () => {
+    const env = await makeSeededEnv();
+    const res = await app.fetch(commitReq({ files: null, delete: [] }), env);
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("files must be an object");
+    expect(vi.mocked(cloneRepo)).not.toHaveBeenCalled();
+  });
+
+  it("counts deletes and renames against the 2,000-path cap", async () => {
+    const env = await makeSeededEnv();
+    const files: Record<string, string> = {};
+    for (let i = 0; i < 1000; i++) files[`f${i}.txt`] = "x";
+    const deletes = Array.from({ length: 999 }, (_, i) => `d${i}.txt`);
+    const res = await app.fetch(
+      commitReq({ files, delete: deletes, rename: { "r.txt": "s.txt", "t.txt": "u.txt" } }),
+      env,
+    );
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("too many files");
+    expect(vi.mocked(cloneRepo)).not.toHaveBeenCalled();
+  });
+
+  it("lets a delete-only commit past validation to the clone", async () => {
+    const env = await makeSeededEnv();
+    // The stub clone hands back an empty fs, so the commit then fails; what
+    // matters is that a body with no `files` reached the git work at all.
+    await app.fetch(commitReq({ files: null, delete: ["old.txt"] }), env);
+    expect(vi.mocked(cloneRepo)).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { Command } from "commander";
 import { parseProjectRef } from "./client.js";
 import { clearConfig, readConfig, writeConfig } from "./config.js";
-import { getStagedContent, getStagedFiles } from "./git.js";
+import { getStagedChanges, getStagedContent } from "./git.js";
 import { assertSecureHost, browserLogin, normalizeHost, revokeToken } from "./oauth.js";
 import { print, withClient } from "./run.js";
 import { runSignup } from "./signup.js";
@@ -25,7 +25,7 @@ function prompt(question: string): Promise<string> {
   });
 }
 
-// ── login ─────────────────────────────────────────────────────────────────
+// ── login ────────────────────────────────────────────────────────────────
 
 const DEFAULT_HOST = "https://app.usestratum.dev";
 
@@ -344,18 +344,20 @@ workspace
 
 program
   .command("commit")
-  .description("Commit staged git files to a workspace")
+  .description("Commit staged git changes (writes, deletions and renames) to a workspace")
   .requiredOption("-m, --message <message>", "Commit message")
   .requiredOption("--project <project>", "Project (namespace/slug)")
   .requiredOption("--workspace <name>", "Target workspace name")
   .action(async (opts: { message: string; project: string; workspace: string }) =>
     withClient(async (client) => {
-      const staged = getStagedFiles();
-      if (staged.length === 0) {
+      const staged = getStagedChanges();
+      const renameCount = Object.keys(staged.rename).length;
+      const total = staged.write.length + staged.delete.length + renameCount;
+      if (total === 0) {
         throw new Error("no staged files. Stage files with 'git add' first.");
       }
       const files: Record<string, string> = {};
-      for (const file of staged) {
+      for (const file of staged.write) {
         files[file] = getStagedContent(file);
       }
       const ref = parseProjectRef(opts.project);
@@ -365,8 +367,24 @@ program
         project.id,
         files,
         opts.message,
+        {
+          ...(staged.delete.length > 0 ? { delete: staged.delete } : {}),
+          ...(renameCount > 0 ? { rename: staged.rename } : {}),
+        },
       );
-      print(`Committed ${staged.length} file(s) to '${opts.workspace}' → ${result.commit}`);
+      // A server from before SI-110 ignores `delete` and `rename` and commits
+      // the writes alone. It also leaves `deleted` out of its answer, which is
+      // how that shows here: say so rather than report a commit that dropped
+      // part of what was staged.
+      if ((staged.delete.length > 0 || renameCount > 0) && result.deleted === undefined) {
+        throw new Error(
+          `the server committed ${result.commit} without the staged deletions and renames, because it does not support them yet. Push them over the workspace's git remote instead.`,
+        );
+      }
+      const parts = [`${staged.write.length} written`];
+      if (staged.delete.length > 0) parts.push(`${staged.delete.length} deleted`);
+      if (renameCount > 0) parts.push(`${renameCount} renamed`);
+      print(`Committed ${parts.join(", ")} to '${opts.workspace}' → ${result.commit}`);
     }),
   );
 

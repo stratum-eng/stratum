@@ -211,20 +211,29 @@ stratum workspace delete acme/billing fix-retries
 ```
 
 `stratum commit` bridges a **local git checkout** to a workspace: it reads the
-files currently *staged* in your local repository (the index version, not the
-working tree) and commits their full contents to the workspace:
+changes currently *staged* in your local repository (the index version, not the
+working tree) and commits them to the workspace in one commit. Added and
+modified files are sent with their full contents; staged deletions and renames
+go through too:
 
 ```bash
 git add src/retry.ts
+git rm src/old-retry.ts
+git mv src/backoff.ts src/retry/backoff.ts
 stratum commit --project acme/billing --workspace fix-retries -m "Honour Retry-After"
 ```
 
-Limits worth knowing, since the underlying commit API takes a map of complete
-file contents: at most **2,000 files** and **25 MB** of content per commit, and
-**staged deletions and renames cannot be expressed** — the command errors on a
-staged deletion rather than silently dropping it. For anything the file map
-cannot say, push to the workspace's git remote instead; the same change gate
-applies either way.
+A rename whose contents are unchanged moves the file as is, keeping its exact
+bytes and mode. A rename you also edited (git shows it as `R` with a similarity
+under 100%) is sent as a deletion of the old path and the new path's full
+contents. A file with an unresolved merge conflict stops the command.
+
+Limits worth knowing: at most **2,000 paths** per commit, counting writes,
+deletions and renames together, and **25 MB** of content. Written files are sent
+as text, so for binary files or real commit history, push to the workspace's git
+remote instead; the same change gate applies either way. Against a server that
+predates deletions and renames, the command stops with an error rather than
+report a commit that left them out.
 
 ### Pushing to a workspace's git remote
 
