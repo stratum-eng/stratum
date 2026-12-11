@@ -1230,13 +1230,14 @@ const text = (value) => (typeof value === "string" ? value.trim().slice(0, MAX_T
 
 /**
  * Credential shapes an agent's words must never carry out of its machine: Claude
- * (the subscription's OAuth token included), Stratum, GitHub and bearer tokens.
+ * (the subscription's OAuth token included), Stratum, GitHub and bearer tokens (the
+ * scheme name in any case, as HTTP allows).
  * An agent reads text anyone can write, so a prompt injection could have it put
  * a secret from its environment into a review or a report; GitHub masks secrets
  * in logs, not in what the API posts.
  */
 export const CREDENTIAL_PATTERN =
-  /(sk-ant-[A-Za-z0-9_-]{8,}|stratum_(?:user|agent|scim)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{20,})/g;
+  /(sk-ant-[A-Za-z0-9_-]{8,}|stratum_(?:user|agent|scim)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{20,})/g;
 
 /** Does this text carry something shaped like a credential? */
 export function looksLikeCredential(value) {
@@ -1454,6 +1455,14 @@ async function applyWrites({ github, owner, repo, core, entries }) {
       }
     }
     if (entry.role === "foreman" && text(entry.soakLedger)) {
+      // The ledger is a GitHub write too, so it counts against the run's limit.
+      if (budget <= 0) {
+        lines.push(
+          `Didn't post the foreman's soak ledger: the run's limit of ${MAX_WRITES_PER_RUN} writes was used up.`,
+        );
+        continue;
+      }
+      budget -= 1;
       try {
         // usageEntries already redacted it; redact again here so this post is
         // safe whoever builds the entry.

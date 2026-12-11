@@ -826,17 +826,20 @@ describe("GitHub writes the agents ask for", () => {
 });
 
 describe("the run's write limit", () => {
-  it("caps writes across all agents together, and redacts the soak ledger", async () => {
+  async function runWith(secondBuilderWrites: number) {
     const dir = mkdtempSync("/tmp/workshop-usage-");
     const reply = { type: "reply", pr: 612, comment_id: 900, body: "x" };
-    for (const issue of [67, 68]) {
+    for (const [issue, count] of [
+      [67, 40],
+      [68, secondBuilderWrites],
+    ]) {
       mkdirSync(`${dir}/usage-builder-SI-${issue}`);
       writeFileSync(
         `${dir}/usage-builder-SI-${issue}/usage.json`,
         JSON.stringify({
           role: "builder",
           issue: String(issue),
-          output: { github: Array(40).fill(reply) },
+          output: { github: Array(count).fill(reply) },
           result: {},
         }),
       );
@@ -863,11 +866,24 @@ describe("the run's write limit", () => {
       vi.unstubAllEnvs();
       rmSync(dir, { recursive: true, force: true });
     }
-    // 80 asked for, 50 looked at: the pull request is fetched once and cached,
-    // so count the refusals in the summary instead.
+    // The pull request is fetched once and cached, so count the refusals in the
+    // summary rather than the calls.
     const written = String(summary.addRaw.mock.calls.map((c) => c[0]).join(""));
+    return { written, createComment };
+  }
+
+  it("caps writes across all agents together, the soak ledger included", async () => {
+    const { written, createComment } = await runWith(40);
     expect(written.match(/Refused a write/g)).toHaveLength(50);
     expect(written).toContain("Dropped 30 write(s)");
+    expect(written).toContain("Didn't post the foreman's soak ledger");
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it("posts the soak ledger, redacted, when it fits in the limit", async () => {
+    const { written, createComment } = await runWith(9);
+    expect(written.match(/Refused a write/g)).toHaveLength(49);
+    expect(written).not.toContain("Dropped");
     expect(createComment).toHaveBeenCalledWith(
       expect.objectContaining({ issue_number: 423, body: "day 3 [redacted]" }),
     );
@@ -1050,6 +1066,8 @@ describe("credentials in what agents write", () => {
     ["ghs", "0123456789abcdefghijABCDEFGHIJ"].join("_"),
     ["github", "pat", "0123456789abcdefghij", "ABCDEF"].join("_"),
     ["Bearer", "abcdefghijklmnopqrstuvwxyz012345"].join(" "),
+    ["bearer", "abcdefghijklmnopqrstuvwxyz012345"].join(" "),
+    ["BEARER", "abcdefghijklmnopqrstuvwxyz012345"].join(" "),
   ];
 
   it("spots each credential shape, and not ordinary review text", () => {
