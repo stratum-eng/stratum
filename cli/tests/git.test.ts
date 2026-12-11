@@ -185,6 +185,21 @@ describe("landedMismatches (SI-110)", () => {
     ).toEqual(["stray.txt changed but was not staged"]);
   });
 
+  it("reads no mode for a path named like an Object property", () => {
+    const proto = {
+      write: ["constructor"],
+      delete: [],
+      rename: {},
+      mode: {},
+      oid: { constructor: "eee" },
+    };
+    expect(
+      landedMismatches(proto, [
+        { path: "constructor", change: "added", oid: "eee", mode: "100644" },
+      ]),
+    ).toEqual([]);
+  });
+
   it("names a chmod that landed with the wrong mode, though the blob id matches", () => {
     const chmod = {
       write: ["run.sh"],

@@ -4176,12 +4176,18 @@ paths:
           application/json:
             schema:
               type: object
-              required: [files, message, projectId]
+              required: [message, projectId]
+              anyOf:
+                - required: [files]
+                - required: [patch]
+                - required: [delete]
+                - required: [rename]
+                - required: [mode]
               properties:
                 files:
                   type: object
                   additionalProperties: { type: string }
-                  description: Path -> complete contents map. Pass {} for a commit that only patches, deletes, renames or sets modes.
+                  description: Path -> complete contents map. Required unless patch, delete, rename or mode is given.
                 patch:
                   type: object
                   additionalProperties: { type: string }

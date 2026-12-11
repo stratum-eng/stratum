@@ -137,7 +137,7 @@ export function landedMismatches(staged: StagedChanges, landed: LandedPath[]): s
     if (!entry || entry.change === "deleted") problems.push(`${path} did not land`);
     else if (entry.oid !== oid) problems.push(`${path} landed with different contents`);
     else {
-      const mode = staged.mode[path];
+      const mode = Object.hasOwn(staged.mode, path) ? staged.mode[path] : undefined;
       if (mode !== undefined && entry.mode !== mode) {
         problems.push(`${path} landed with mode ${entry.mode ?? "unknown"}, not ${mode}`);
       }

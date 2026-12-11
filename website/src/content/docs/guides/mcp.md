@@ -313,7 +313,8 @@ is the new tree id, and `landed.paths` lists every path that changed, each with
 bytes is listed as `unchanged`, so a missing path means it did not land. Compare an `oid` with `git hash-object <file>`, or
 the tree with `git rev-parse HEAD^{tree}` in a checkout that should match, to
 confirm the commit is exactly what you meant to send without reading the files
-back.
+back. If the read-back fails, the answer has no `landed`: the commit still stands,
+it just isn't verified, so don't resend it; read the files back instead.
 
 ### Changing a large file with a patch
 
