@@ -798,6 +798,11 @@ CI_EXECUTOR_PROJECTS = "@stratum/stratum"
 # stratum/check/* statuses. The executor stays deployed for other projects.
 # Delete this line to switch them back on.
 CI_CHECKS_PAUSED_PROJECTS = "@stratum/stratum"
+# AI reviews run as their own reviewer jobs, blocking ones included, with a
+# 10-minute budget (SI-33; see the commented examples under [vars]). Remove
+# both lines to go back to inline reviews.
+ASYNC_REVIEW = "all"
+ASYNC_REVIEW_TIMEOUT_MS = "600000"
 # Telemetry kill switch. Must be declared here, not only at top level — named
 # envs don't inherit top-level vars, so a top-level-only setting never reaches
 # `wrangler deploy --env=production`.
@@ -1077,7 +1082,7 @@ POSTHOG_HOST = "https://app.posthog.com"
 STRATUM_ENVIRONMENT = "staging"
 # AI reviews run as their own reviewer jobs, blocking ones included, with a
 # 10-minute budget (SI-33; see the commented examples under [vars]). Staging
-# first; production follows once a real review has finished this way.
+# first, then production.
 ASYNC_REVIEW = "all"
 ASYNC_REVIEW_TIMEOUT_MS = "600000"
 # This instance's public URL. Check runs dispatched from the evaluation queue
