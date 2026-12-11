@@ -88,8 +88,12 @@ label and any `workshop-pause` title prefix. Setting the repository variable
 The workshop never edits `.github/`, `.stratum/`, `wrangler.toml`,
 `migrations/`, `src/billing/`, `src/beta/`, `src/merge/` or the auth middleware
 (`src/middleware/auth.ts`, `csrf.ts`, `org-second-factor.tsx`,
-`org-ip-allowlist.tsx`). Issues that need them go to the engineering
-manager, who runs them as ordinary tasks outside the workshop.
+`org-ip-allowlist.tsx`). Nor its own machinery or what steers the next agent:
+`scripts/`, `docs/workshop/`, `.claude/`, `AGENTS.md`, and any `CLAUDE.md`,
+`.mcp.json`, `package.json` or `package-lock.json` in any folder (a dependency
+change runs install scripts in CI). Issues that need them go to the engineering
+manager, who runs them as ordinary tasks outside the workshop. The merge pass
+leaves any pull request that touches them for a person.
 
 ## The rules every role follows
 

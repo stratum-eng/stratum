@@ -61,9 +61,12 @@ if it was promoted, the pull request. Then do the first that applies:
    one (`gh api repos/stratum-eng/stratum/pulls/<n>/comments` and `.../reviews`).
    Fix the real findings through the workspace, re-evaluate and re-promote (one
    fix round for all of them). Then, in your answer's `github` list: a `reply`
-   on each thread you don't fix, saying why, and a `resolve` for each thread you
-   fixed or answered (list thread ids with the `reviewThreads` GraphQL query on
-   the pull request). A CodeRabbit "changes requested" review whose findings are
+   on each thread you don't fix, saying why, and a `resolve` for each review
+   bot's thread (Claude, CodeRabbit, Stratum Review, github-actions) you fixed or
+   answered (list thread ids with the `reviewThreads` GraphQL query on the pull
+   request). A thread a person started is theirs to resolve: reply to it, and
+   the workflow refuses a `resolve` on it. If one still holds the merge, say so
+   in your report. A CodeRabbit "changes requested" review whose findings are
    all fixed or answered is stale: Jordan's rule is that CodeRabbit is advisory
    once Stratum Review ran, so ask for a `dismiss` with a one-line reason. The
    workflow dismisses only CodeRabbit's requests for changes; a person's review

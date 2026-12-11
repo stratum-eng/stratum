@@ -216,6 +216,10 @@ jobs:
           ISSUE: ''
           KIND: ''
           OUTCOME: ${{ steps.claude.outcome }}
+          # Anyone signed in to GitHub can download this repository's artifacts,
+          # so credential shapes are redacted here, before upload (the same
+          # shapes as CREDENTIAL_PATTERN in scripts/workshop.mjs; a test checks).
+          CREDENTIAL_PATTERN: '(sk-ant-[A-Za-z0-9_-]{8,}|stratum_(?:user|agent|scim)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{20,})'
         run: |
           mkdir -p "$RUNNER_TEMP/usage"
           result='{}'
@@ -225,7 +229,9 @@ jobs:
           jq -n --arg role "$ROLE" --arg issue "$ISSUE" --arg kind "$KIND" --arg outcome "$OUTCOME" \
             --argjson result "$result" --arg output "$STRUCTURED_OUTPUT" \
             '{role: $role, issue: $issue, kind: $kind, outcome: $outcome, result: $result,
-              output: ($output | try fromjson catch null)}' \
+              output: ($output | try fromjson catch null)}
+             | walk(if type == "string" then gsub($credential; "[redacted]") else . end)' \
+            --arg credential "$CREDENTIAL_PATTERN" \
             > "$RUNNER_TEMP/usage/usage.json"
 
       - name: Upload usage
@@ -305,7 +311,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-          cache: npm
+          # No npm cache: an agent in this job could poison what later runs restore.
 
       - name: Install
         if: matrix.role != 'reviewer'
@@ -387,7 +393,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: screenshots-SI-${{ matrix.issue }}
-          path: ${{ runner.temp }}/workshop-screenshots/
+          # Pictures only: anyone signed in to GitHub can download artifacts.
+          path: ${{ runner.temp }}/workshop-screenshots/**/*.png
           if-no-files-found: ignore
           retention-days: 30
 
@@ -404,6 +411,10 @@ jobs:
           ISSUE: ${{ matrix.issue }}
           KIND: ${{ matrix.kind }}
           OUTCOME: ${{ steps.claude.outcome }}
+          # Anyone signed in to GitHub can download this repository's artifacts,
+          # so credential shapes are redacted here, before upload (the same
+          # shapes as CREDENTIAL_PATTERN in scripts/workshop.mjs; a test checks).
+          CREDENTIAL_PATTERN: '(sk-ant-[A-Za-z0-9_-]{8,}|stratum_(?:user|agent|scim)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{20,})'
         run: |
           mkdir -p "$RUNNER_TEMP/usage"
           result='{}'
@@ -413,7 +424,9 @@ jobs:
           jq -n --arg role "$ROLE" --arg issue "$ISSUE" --arg kind "$KIND" --arg outcome "$OUTCOME" \
             --argjson result "$result" --arg output "$STRUCTURED_OUTPUT" \
             '{role: $role, issue: $issue, kind: $kind, outcome: $outcome, result: $result,
-              output: ($output | try fromjson catch null)}' \
+              output: ($output | try fromjson catch null)}
+             | walk(if type == "string" then gsub($credential; "[redacted]") else . end)' \
+            --arg credential "$CREDENTIAL_PATTERN" \
             > "$RUNNER_TEMP/usage/usage.json"
 
       - name: Upload usage
