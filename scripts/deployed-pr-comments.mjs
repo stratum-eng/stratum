@@ -56,6 +56,36 @@ export function mergedPrNumbers(perCommit) {
   return [...seen].slice(0, MAX_PRS);
 }
 
+/** Comments read per page when looking for the marker (GitHub's maximum). */
+export const COMMENTS_PER_PAGE = 100;
+
+/** Pages read before giving up on a pull request: 5,000 comments. */
+export const MAX_COMMENT_PAGES = 50;
+
+/**
+ * Whether a pull request already carries the marker comment, paging through
+ * all of its comments and stopping at the first page that has it (SI-94). A
+ * pull request with more comments than {@link MAX_COMMENT_PAGES} pages is
+ * treated as marked: skipping one notice is better than posting it twice.
+ *
+ * @param {{ github: any, owner: string, repo: string, issueNumber: number }} args
+ * @returns {Promise<boolean>}
+ */
+export async function hasDeployedMarker({ github, owner, repo, issueNumber }) {
+  for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
+    const { data: comments } = await github.rest.issues.listComments({
+      owner,
+      repo,
+      issue_number: issueNumber,
+      per_page: COMMENTS_PER_PAGE,
+      page,
+    });
+    if (comments.some((comment) => comment.body?.includes(MARKER))) return true;
+    if (comments.length < COMMENTS_PER_PAGE) return false;
+  }
+  return true;
+}
+
 /**
  * @param {{ runNumber: number, runUrl: string, sha: string }} args
  * @returns {string}
@@ -115,18 +145,14 @@ export async function commentOnDeployedPrs({ github, context, core }) {
     const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
     const body = commentBody({ runNumber: context.runNumber, runUrl, sha });
 
+    let posted = 0;
     for (const number of numbers) {
-      const { data: comments } = await github.rest.issues.listComments({
-        owner,
-        repo,
-        issue_number: number,
-        per_page: 100,
-      });
-      if (comments.some((comment) => comment.body?.includes(MARKER))) continue;
+      if (await hasDeployedMarker({ github, owner, repo, issueNumber: number })) continue;
       await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+      posted++;
     }
     core.info(
-      `Commented on ${numbers.length} pull request(s) deployed since ${previous.slice(0, 7)}.`,
+      `Commented on ${posted} of ${numbers.length} pull request(s) deployed since ${previous.slice(0, 7)}.`,
     );
   } catch (error) {
     core.warning(

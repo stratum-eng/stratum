@@ -7,10 +7,13 @@ import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import ciWorkflow from "../.github/workflows/ci.yml?raw";
 import {
+  COMMENTS_PER_PAGE,
   MARKER,
+  MAX_COMMENT_PAGES,
   MAX_PRS,
   commentBody,
   commentOnDeployedPrs,
+  hasDeployedMarker,
   mergedPrNumbers,
   previousDeploySha,
   // @ts-expect-error - plain .mjs script run by actions/github-script; no types,
@@ -94,9 +97,17 @@ function fakeGithub(existing: Record<number, string[]> = {}) {
         ),
       },
       issues: {
-        listComments: vi.fn(async ({ issue_number }: { issue_number: number }) => ({
-          data: (existing[issue_number] ?? []).map((body) => ({ body })),
-        })),
+        listComments: vi.fn(
+          async ({
+            issue_number,
+            per_page,
+            page = 1,
+          }: { issue_number: number; per_page: number; page?: number }) => ({
+            data: (existing[issue_number] ?? [])
+              .slice((page - 1) * per_page, page * per_page)
+              .map((body) => ({ body })),
+          }),
+        ),
         createComment: vi.fn(async (args: { issue_number: number; body: string }) => {
           created.push(args);
           return { data: {} };
@@ -133,12 +144,65 @@ describe("commentOnDeployedPrs", () => {
     expect(created.map((c) => c.issue_number)).toEqual([571]);
   });
 
+  it("finds the marker on a later page of a long thread", async () => {
+    const chatter = Array.from({ length: COMMENTS_PER_PAGE + 20 }, (_, i) => `comment ${i}`);
+    const { github, created } = fakeGithub({
+      570: [...chatter, `${MARKER}\nDeployed…`],
+      571: chatter,
+    });
+    const log = core();
+    await commentOnDeployedPrs({ github, context, core: log });
+    expect(created.map((c) => c.issue_number)).toEqual([571]);
+    // 571 has two pages without the marker; both are read before commenting.
+    const pages571 = github.rest.issues.listComments.mock.calls
+      .map(([args]) => args)
+      .filter((args) => args.issue_number === 571)
+      .map((args) => args.page);
+    expect(pages571).toEqual([1, 2]);
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining("Commented on 1 of 2"));
+  });
+
   it("warns instead of failing the deploy when GitHub refuses", async () => {
     const { github } = fakeGithub();
     github.rest.repos.listDeployments.mockRejectedValueOnce(new Error("Resource not accessible"));
     const log = core();
     await expect(commentOnDeployedPrs({ github, context, core: log })).resolves.toBeUndefined();
     expect(log.warning).toHaveBeenCalledWith(expect.stringContaining("Resource not accessible"));
+  });
+});
+
+describe("hasDeployedMarker", () => {
+  const listing = (pages: string[][]) => {
+    const listComments = vi.fn(async ({ page = 1 }: { page?: number }) => ({
+      data: (pages[page - 1] ?? []).map((body) => ({ body })),
+    }));
+    return { github: { rest: { issues: { listComments } } }, listComments };
+  };
+  const full = (word: string) => Array.from({ length: COMMENTS_PER_PAGE }, () => word);
+  const args = { owner: "stratum-eng", repo: "stratum", issueNumber: 7 };
+
+  it("stops at the page that has the marker", async () => {
+    const { github, listComments } = listing([
+      full("hi"),
+      [...full("hi").slice(1), MARKER],
+      full("hi"),
+    ]);
+    await expect(hasDeployedMarker({ github, ...args })).resolves.toBe(true);
+    expect(listComments).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops at a short page without it", async () => {
+    const { github, listComments } = listing([full("hi"), ["last"]]);
+    await expect(hasDeployedMarker({ github, ...args })).resolves.toBe(false);
+    expect(listComments).toHaveBeenCalledTimes(2);
+  });
+
+  it("treats a thread past the page cap as marked rather than risk a second comment", async () => {
+    const { github, listComments } = listing(
+      Array.from({ length: MAX_COMMENT_PAGES + 1 }, () => full("hi")),
+    );
+    await expect(hasDeployedMarker({ github, ...args })).resolves.toBe(true);
+    expect(listComments).toHaveBeenCalledTimes(MAX_COMMENT_PAGES);
   });
 });
 
