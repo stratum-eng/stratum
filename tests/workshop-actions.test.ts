@@ -12,10 +12,13 @@ import claudeReviewWorkflow from "../.github/workflows/claude-review.yml?raw";
 import prPreviewWorkflow from "../.github/workflows/pr-preview.yml?raw";
 import workshopWorkflow from "../.github/workflows/workshop.yml?raw";
 import {
+  ISSUE_TOOLS,
   RELAY_CREDENTIAL_PATTERN,
   RELAY_PROFILES,
+  TEXT_TOOLS,
   carriesCredential,
   isAllowedRequest,
+  parseIssueList,
   refusedTools,
   startRelay,
   upstreamHeaders,
@@ -32,11 +35,15 @@ import {
   capAssignments,
   centralTime,
   checkPlan,
+  expectedArtifacts,
   gate,
   inWorkingHours,
+  intake,
   isOutOfBounds,
   isPauseIssue,
   isReviewBot,
+  isTrustedGithubIssue,
+  isTrustedStratumAuthor,
   looksLikeCredential,
   mergeDecision,
   mergePass,
@@ -50,6 +57,7 @@ import {
   startedToday,
   stratumClient,
   toCount,
+  trustedFeedback,
   usageEntries,
   usageFromExecution,
   usageLine,
@@ -202,6 +210,11 @@ describe("contracts and pull requests", () => {
       "package.json",
       "package-lock.json",
       "website/package.json",
+      // Package manager settings can run code during install.
+      ".npmrc",
+      "website/.npmrc",
+      ".yarnrc.yml",
+      "bunfig.toml",
     ]) {
       expect(isOutOfBounds(path), path).toBe(true);
     }
@@ -317,13 +330,23 @@ describe("the daily cap and the plan", () => {
         status: "open",
         title: "Already claimed",
         body: contract("claimed 2026-12-09 by builder"),
+        authorType: "user",
+        authorId: "usr_owner",
       },
-      2: { status: "open", title: "Ready to build", body: contract("contracted") },
+      2: {
+        status: "open",
+        title: "Ready to build",
+        body: contract("contracted"),
+        authorType: "user",
+        authorId: "usr_owner",
+      },
     };
     const posted: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init: RequestInit) => {
+        if (url.endsWith("/api/users/me")) return Response.json({ id: "usr_owner" });
+        if (url.endsWith("/api/agents")) return Response.json({ agents: [] });
         const number = Number(url.match(/\/issues\/(\d+)$/)?.[1]);
         if ((init.method ?? "GET") === "GET" && number)
           return Response.json({ issue: issues[number] });
@@ -361,6 +384,121 @@ describe("the daily cap and the plan", () => {
     );
     expect(posted).toHaveLength(1);
     expect(posted[0]).toContain(`${STARTED_MARKER} SI-2`);
+  });
+
+  it("keeps a pull request only when it is the issue's own workshop pull request", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/api/users/me")) return Response.json({ id: "usr_owner" });
+        if (url.endsWith("/api/agents")) return Response.json({ agents: [] });
+        return Response.json({
+          issue: {
+            status: "open",
+            title: "Claimed",
+            body: contract("claimed"),
+            authorType: "user",
+            authorId: "usr_owner",
+          },
+        });
+      }),
+    );
+    vi.stubEnv("STRATUM_API_TOKEN", "t0k");
+    vi.stubEnv("WORKSHOP_SLOTS", "3");
+    vi.stubEnv("WORKSHOP_REMAINING_NEW", "0");
+    vi.stubEnv(
+      "FOREMAN_PLAN",
+      JSON.stringify({
+        assignments: [
+          { issue: 5, role: "builder", kind: "resume", pr: 700 },
+          { issue: 6, role: "reviewer", kind: "review", pr: 701 },
+          { issue: 7, role: "builder", kind: "resume", pr: 702 },
+        ],
+        report: "",
+      }),
+    );
+    const pulls: Record<number, unknown> = {
+      700: {
+        state: "open",
+        body: "Workshop: SI-5",
+        head: { ref: "stratum/chg_a", repo: { full_name: "stratum-eng/stratum" } },
+      },
+      // A fork's pull request that names the issue.
+      701: {
+        state: "open",
+        body: "Workshop: SI-6",
+        head: { ref: "stratum/chg_b", repo: { full_name: "someone/stratum" } },
+      },
+      // Another issue's pull request.
+      702: {
+        state: "open",
+        body: "Workshop: SI-99",
+        head: { ref: "stratum/chg_c", repo: { full_name: "stratum-eng/stratum" } },
+      },
+    };
+    const github = {
+      rest: {
+        pulls: {
+          get: vi.fn(async ({ pull_number }: { pull_number: number }) => ({
+            data: pulls[pull_number],
+          })),
+        },
+      },
+    };
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    const core = { setOutput: vi.fn(), summary };
+    try {
+      await checkPlan({
+        github,
+        context: { repo: { owner: "stratum-eng", repo: "stratum" } },
+        core,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+    expect(core.setOutput).toHaveBeenCalledWith("count", "1");
+    const text = String(summary.addRaw.mock.calls[0]?.[0]);
+    expect(text).toContain("PR #701 isn't the issue's open workshop pull request");
+    expect(text).toContain("PR #702 isn't the issue's open workshop pull request");
+  });
+
+  it("drops an assignment whose issue someone else opened", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/api/users/me")) return Response.json({ id: "usr_owner" });
+        if (url.endsWith("/api/agents")) return Response.json({ agents: [] });
+        return Response.json({
+          issue: {
+            status: "open",
+            title: "Looks ready",
+            body: contract("contracted"),
+            authorType: "user",
+            authorId: "usr_stranger",
+          },
+        });
+      }),
+    );
+    vi.stubEnv("STRATUM_API_TOKEN", "t0k");
+    vi.stubEnv("WORKSHOP_SLOTS", "1");
+    vi.stubEnv("WORKSHOP_REMAINING_NEW", "1");
+    vi.stubEnv(
+      "FOREMAN_PLAN",
+      JSON.stringify({ assignments: [{ issue: 9, role: "builder", kind: "new" }], report: "" }),
+    );
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    const core = { setOutput: vi.fn(), summary };
+    try {
+      await checkPlan({ core });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+    expect(core.setOutput).toHaveBeenCalledWith("count", "0");
+    expect(String(summary.addRaw.mock.calls[0]?.[0])).toContain(
+      "wasn't opened by the project's owner",
+    );
   });
 
   it("checks each assignment against its issue", () => {
@@ -662,10 +800,34 @@ describe("the dispatched Claude Code review", () => {
     expect(github.rest.issues.createComment).not.toHaveBeenCalled();
   });
 
+  it("fails the run, posting nothing, when the review says it didn't review", async () => {
+    vi.stubEnv(
+      "REVIEW",
+      JSON.stringify({ reviewed: false, skip_reason: "already reviewed", findings: [] }),
+    );
+    vi.stubEnv("PR_NUMBER", "612");
+    vi.stubEnv("HEAD_SHA", SHA);
+    const github = {
+      rest: { issues: { createComment: vi.fn() }, pulls: { createReview: vi.fn() } },
+    };
+    try {
+      await expect(
+        postDispatchedReview({ github, context: { repo: { owner: "o", repo: "r" } }, core: {} }),
+      ).rejects.toThrow(/didn't review/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(github.rest.issues.createComment).not.toHaveBeenCalled();
+    expect(github.rest.pulls.createReview).not.toHaveBeenCalled();
+  });
+
   it("fails the run when a finding can't be an inline thread, after posting it", async () => {
     vi.stubEnv(
       "REVIEW",
-      JSON.stringify({ findings: [{ path: "", line: 0, body: "Something is off somewhere." }] }),
+      JSON.stringify({
+        reviewed: true,
+        findings: [{ path: "", line: 0, body: "Something is off somewhere." }],
+      }),
     );
     vi.stubEnv("PR_NUMBER", "612");
     vi.stubEnv("HEAD_SHA", SHA);
@@ -844,6 +1006,7 @@ describe("GitHub writes the agents ask for", () => {
     const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
     summary.addRaw.mockReturnValue(summary);
     vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv("PLAN_MATRIX", JSON.stringify({ include: [{ role: "builder", issue: 67 }] }));
     vi.stubEnv("STRATUM_API_TOKEN", "");
     try {
       await record({
@@ -893,6 +1056,7 @@ describe("who may resolve a thread", () => {
         output: {
           github: [
             { type: "resolve", pr: 612, thread_id: "PRRT_person" },
+            { type: "resolve", pr: 612, thread_id: "PRRT_namesake" },
             { type: "resolve", pr: 612, thread_id: "PRRT_rabbit" },
           ],
         },
@@ -909,14 +1073,20 @@ describe("who may resolve a thread", () => {
     }));
     const graphql = vi.fn(async (query: string, vars: { id: string }) => {
       if (query.startsWith("mutation")) return { thread: { isResolved: true } };
-      const login = vars.id === "PRRT_person" ? "someone-on-the-internet" : "coderabbitai";
+      const author =
+        vars.id === "PRRT_person"
+          ? { login: "someone-on-the-internet", __typename: "User" }
+          : vars.id === "PRRT_namesake"
+            ? { login: "coderabbitai", __typename: "User" }
+            : { login: "coderabbitai", __typename: "Bot" };
       return {
-        node: { pullRequest: { number: 612 }, comments: { nodes: [{ author: { login } }] } },
+        node: { pullRequest: { number: 612 }, comments: { nodes: [{ author }] } },
       };
     });
     const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
     summary.addRaw.mockReturnValue(summary);
     vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv("PLAN_MATRIX", JSON.stringify({ include: [{ role: "builder", issue: 67 }] }));
     vi.stubEnv("STRATUM_API_TOKEN", "");
     try {
       await record({
@@ -933,6 +1103,113 @@ describe("who may resolve a thread", () => {
     expect(mutations[0]?.[1]).toEqual({ id: "PRRT_rabbit" });
     const written = String(summary.addRaw.mock.calls.map((c) => c[0]).join(""));
     expect(written).toContain("a person started it, so a person resolves it");
+  });
+
+  it("resolves a Claude Code review finding only once the code under it changed", async () => {
+    const dir = mkdtempSync("/tmp/workshop-usage-");
+    mkdirSync(`${dir}/usage-builder-SI-67`);
+    writeFileSync(
+      `${dir}/usage-builder-SI-67/usage.json`,
+      JSON.stringify({
+        role: "builder",
+        issue: "67",
+        output: {
+          github: [
+            { type: "resolve", pr: 612, thread_id: "PRRT_waved" },
+            { type: "resolve", pr: 612, thread_id: "PRRT_fixed" },
+          ],
+        },
+        result: {},
+      }),
+    );
+    const get = vi.fn(async () => ({
+      data: {
+        number: 612,
+        state: "open",
+        body: "Workshop: SI-67",
+        head: { ref: "stratum/chg_x", sha: SHA, repo: { full_name: "stratum-eng/stratum" } },
+      },
+    }));
+    const graphql = vi.fn(async (query: string, vars: { id: string }) => {
+      if (query.startsWith("mutation")) return { thread: { isResolved: true } };
+      return {
+        node: {
+          isOutdated: vars.id === "PRRT_fixed",
+          pullRequest: { number: 612 },
+          comments: { nodes: [{ author: { login: "github-actions", __typename: "Bot" } }] },
+        },
+      };
+    });
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    summary.addRaw.mockReturnValue(summary);
+    vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv("PLAN_MATRIX", JSON.stringify({ include: [{ role: "builder", issue: 67 }] }));
+    vi.stubEnv("STRATUM_API_TOKEN", "");
+    try {
+      await record({
+        github: { rest: { pulls: { get }, issues: { createComment: vi.fn() } }, graphql },
+        context: { repo: { owner: "stratum-eng", repo: "stratum" } },
+        core: { warning: vi.fn(), info: vi.fn(), summary },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const mutations = graphql.mock.calls.filter(([query]) => String(query).startsWith("mutation"));
+    expect(mutations.map((call) => call[1])).toEqual([{ id: "PRRT_fixed" }]);
+    const written = String(summary.addRaw.mock.calls.map((c) => c[0]).join(""));
+    expect(written).toContain("resolves only once the code under it changed");
+  });
+
+  it("knows which usage artifacts a run produces, and refuses GitHub writes from the foreman", async () => {
+    expect([
+      ...expectedArtifacts(
+        JSON.stringify({
+          include: [
+            { role: "builder", issue: 5 },
+            { role: "admin", issue: 6 },
+          ],
+        }),
+      ),
+    ]).toEqual(["usage-foreman", "usage-builder-SI-5"]);
+    expect([...expectedArtifacts("not json")]).toEqual(["usage-foreman"]);
+    const dir = mkdtempSync("/tmp/workshop-usage-");
+    mkdirSync(`${dir}/usage-foreman`);
+    writeFileSync(
+      `${dir}/usage-foreman/usage.json`,
+      JSON.stringify({
+        output: { github: [{ type: "reply", pr: 612, comment_id: 1, body: "x" }] },
+      }),
+    );
+    // Not in the plan: ignored, whatever it holds.
+    mkdirSync(`${dir}/usage-builder-SI-99`);
+    writeFileSync(
+      `${dir}/usage-builder-SI-99/usage.json`,
+      JSON.stringify({
+        output: { github: [{ type: "reply", pr: 612, comment_id: 1, body: "x" }] },
+      }),
+    );
+    const get = vi.fn(async () => ({ data: null }));
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    summary.addRaw.mockReturnValue(summary);
+    const warning = vi.fn();
+    vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv("PLAN_MATRIX", JSON.stringify({ include: [] }));
+    vi.stubEnv("STRATUM_API_TOKEN", "");
+    try {
+      await record({
+        github: { rest: { pulls: { get }, issues: { createComment: vi.fn() } }, graphql: vi.fn() },
+        context: { repo: { owner: "stratum-eng", repo: "stratum" } },
+        core: { warning, info: vi.fn(), summary },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(get).not.toHaveBeenCalled();
+    const written = String(summary.addRaw.mock.calls.map((c) => c[0]).join(""));
+    expect(written).toContain("Refused a write from foreman on SI-?: it has no issue of its own");
+    expect(String(warning.mock.calls.map((c) => c[0]).join(" "))).toContain("usage-builder-SI-99");
   });
 
   it("takes whose writes these are from the artifact's name, not the agent's file", async () => {
@@ -963,6 +1240,7 @@ describe("who may resolve a thread", () => {
     const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
     summary.addRaw.mockReturnValue(summary);
     vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv("PLAN_MATRIX", JSON.stringify({ include: [{ role: "builder", issue: 67 }] }));
     vi.stubEnv("STRATUM_API_TOKEN", "");
     try {
       await record({
@@ -1009,6 +1287,15 @@ describe("the run's write limit", () => {
     const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
     summary.addRaw.mockReturnValue(summary);
     vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv(
+      "PLAN_MATRIX",
+      JSON.stringify({
+        include: [
+          { role: "builder", issue: 67 },
+          { role: "builder", issue: 68 },
+        ],
+      }),
+    );
     vi.stubEnv("STRATUM_API_TOKEN", "");
     try {
       await record({
@@ -1065,6 +1352,39 @@ describe("the Stratum relay", () => {
       "mcp-session-id": "s1",
       authorization: "Bearer t0k",
     });
+  });
+
+  it("passes the MCP headers only in their own shapes, never carrying a credential", () => {
+    const key = ["sk", "ant", "oat01", "AbCdEfGhIjKlMnOp"].join("-");
+    expect(
+      upstreamHeaders(
+        {
+          accept: "application/json, text/event-stream",
+          "mcp-session-id": "3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f",
+          "mcp-protocol-version": "2025-06-18",
+          "last-event-id": "evt_42",
+        },
+        "t0k",
+      ),
+    ).toEqual({
+      accept: "application/json, text/event-stream",
+      "mcp-session-id": "3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f",
+      "mcp-protocol-version": "2025-06-18",
+      "last-event-id": "evt_42",
+      authorization: "Bearer t0k",
+    });
+    expect(
+      upstreamHeaders(
+        {
+          accept: "text/html\r\nx-evil: 1",
+          "mcp-session-id": key,
+          "mcp-protocol-version": "latest please",
+          "last-event-id": "a".repeat(500),
+          "content-type": "application/json; note=hello world!",
+        },
+        "t0k",
+      ),
+    ).toEqual({ authorization: "Bearer t0k" });
   });
 
   it("forwards a request and its answer, and refuses anything else", async () => {
@@ -1169,8 +1489,13 @@ describe("the Stratum relay", () => {
     expect(refusedTools(call("stratum_update_issue"), RELAY_PROFILES.reviewer)).toEqual([
       "stratum_update_issue",
     ]);
+    // Issue listing and comments hold anyone's words: no role reads them.
+    for (const tools of Object.values(RELAY_PROFILES) as string[][]) {
+      expect(tools).not.toContain("stratum_list_issues");
+      expect(tools).not.toContain("stratum_list_issue_comments");
+    }
     // A batch is checked message by message, and other methods pass.
-    const batch = `[${call("stratum_get_issue")},{"jsonrpc":"2.0","id":3,"method":"tools/list"},${call("stratum_merge_change")}]`;
+    const batch = `[${call("stratum_get_change")},{"jsonrpc":"2.0","id":3,"method":"tools/list"},${call("stratum_merge_change")}]`;
     expect(refusedTools(batch, RELAY_PROFILES.builder)).toEqual(["stratum_merge_change"]);
     expect(refusedTools("not json", RELAY_PROFILES.builder)).toEqual(["(unreadable request)"]);
     for (const tools of Object.values(RELAY_PROFILES) as string[][]) {
