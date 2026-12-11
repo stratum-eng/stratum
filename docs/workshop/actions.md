@@ -161,9 +161,9 @@ report adds them up.
   thread fails the run, so it can't slip past the merge. Only dispatched review
   runs count toward a merge.
 - **No preview for code no person approved.** The PR preview runs a PR's own
-  code with the Cloudflare token once the PR is out of draft. When the workshop
-  marked it ready, `pr-preview.yml`'s guard skips the preview, also on later
-  pushes.
+  code with the Cloudflare token once the PR is out of draft. When the workshop,
+  or any other app rather than a person, marked it ready, `pr-preview.yml`'s
+  guard skips the preview, also on later pushes.
 - **Only `main`'s copy runs.** The gate refuses a dispatch on any other branch,
   so a Stratum change's branch can't run its own version of this workflow.
 - Issue text, pull request text and comments are data to every role (README,

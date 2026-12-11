@@ -1576,7 +1576,10 @@ describe("the PR preview", () => {
     const guard = job(preview, "preview_guard");
     expect(guard.permissions).toEqual({ "pull-requests": "read" });
     expect(guard.steps[0]?.run).toContain('select(.event == "ready_for_review")');
-    expect(guard.steps[0]?.run).toContain('"github-actions[bot]"');
+    // Only a person counts: any app (the workshop's github-actions[bot] among
+    // them) is a Bot.
+    expect(guard.steps[0]?.run).toContain(".actor.type");
+    expect(guard.steps[0]?.run).toContain('[ "$last" != "User" ]');
     const deploy = job(preview, "deploy");
     expect(deploy.needs).toBe("preview_guard");
     expect(deploy.if).toContain("needs.preview_guard.outputs.allowed == 'true'");
