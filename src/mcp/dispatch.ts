@@ -25,6 +25,7 @@ import { contextStorage } from "hono/context-storage";
 import { authMiddleware } from "../middleware/auth";
 import { orgIpAllowlistMiddleware } from "../middleware/org-ip-allowlist";
 import { orgSecondFactorMiddleware } from "../middleware/org-second-factor";
+import { changeOverlapsRouter } from "../routes/change-overlaps";
 import { changesRouter } from "../routes/changes";
 import { changeChecksRouter } from "../routes/checks";
 import { healthRouter } from "../routes/health";
@@ -89,6 +90,7 @@ api.route("/api", changesRouter);
 // authenticates by signature, not by a caller's credential, and has no tool —
 // so it is not mounted here and no tool call can reach it.
 api.route("/api", changeChecksRouter);
+api.route("/api", changeOverlapsRouter);
 api.route("/api", reviewsRouter);
 // Only the org/member/team router. SSO, security policy and audit export stay
 // off the MCP surface: they are administrative settings with no tool, and a

@@ -15,6 +15,7 @@ import {
   loadPolicy,
 } from "../evaluation";
 import { ADVISORY_WOULD_FAIL, advisoryResult } from "../evaluation/advisory";
+import { diffFilePaths } from "../evaluation/diff-lines";
 import { DEFAULT_TOTAL_BUDGET_MS, llmReviewDeadlineMs, llmTimeoutMs } from "../evaluation/limits";
 import { resolveLlmProvider } from "../evaluation/llm-byok";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
@@ -32,6 +33,7 @@ import { buildEvaluationReport, reportEvaluationToGitHub } from "../github/sync"
 import { type EventActor, emitEvent } from "../queue/events";
 import { getAgent } from "../storage/agents";
 import { getCommitLogPreferNative } from "../storage/artifacts-reads";
+import { recordChangedPaths } from "../storage/change-overlap";
 import { createChange, updateChangeStatus } from "../storage/changes";
 import {
   type BillingSubject,
@@ -1025,6 +1027,16 @@ export async function createChangeWithEvaluation(
       ),
     );
   }
+
+  // The files this revision touches, for the open changes that edit the same
+  // files (SI-59). Only once the verdict is recorded, so a failed write never
+  // leaves paths for a revision the change is not on. The queued path records
+  // them in evaluation-run.ts.
+  await recordChangedPaths(env.DB, logger, {
+    changeId: change.id,
+    projectId: project.id,
+    paths: diffFilePaths(diff),
+  });
 
   // After the revision is pinned, so a runner that reports immediately finds
   // the change already on the revision its checks were dispatched for (#414).

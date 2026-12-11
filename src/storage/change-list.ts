@@ -11,6 +11,7 @@ import type { Change, PromotionWaitReason } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
+import type { ChangeOverlap } from "./change-overlap";
 
 export type ChangeListState = "open" | "merged" | "closed" | "all";
 
@@ -75,6 +76,8 @@ export interface ChangeReviewSummary {
 export interface ChangeListFacts {
   gates: Map<string, ChangeGates>;
   reviews: Map<string, ChangeReviewSummary>;
+  /** Other open changes that edit the same files (SI-59); read by the route. */
+  overlaps?: Map<string, ChangeOverlap[]>;
 }
 
 /*
@@ -82,11 +85,16 @@ export interface ChangeListFacts {
  * `changeState` in src/ui/change-status.ts: a promoted change whose pull
  * request was merged or closed on GitHub is finished, not live.
  */
-const MERGED_SQL =
-  "(c.status = 'merged' OR (c.status = 'promoted' AND c.github_pr_state = 'merged'))";
-const CLOSED_SQL =
-  "(c.status IN ('rejected', 'reverted') OR (c.status = 'promoted' AND c.github_pr_state = 'closed'))";
-const OPEN_SQL = `(NOT ${MERGED_SQL} AND NOT ${CLOSED_SQL})`;
+const mergedSql = (c: string) =>
+  `(${c}.status = 'merged' OR (${c}.status = 'promoted' AND ${c}.github_pr_state = 'merged'))`;
+const closedSql = (c: string) =>
+  `(${c}.status IN ('rejected', 'reverted') OR (${c}.status = 'promoted' AND ${c}.github_pr_state = 'closed'))`;
+/** The Open tab's rule, for `changes` aliased `alias`. */
+export const openChangeSql = (alias: string) =>
+  `(NOT ${mergedSql(alias)} AND NOT ${closedSql(alias)})`;
+const MERGED_SQL = mergedSql("c");
+const CLOSED_SQL = closedSql("c");
+const OPEN_SQL = openChangeSql("c");
 
 /** The order of the Open tab's groups; matches CHANGE_GROUP_ORDER. */
 const GROUP_RANK_SQL = `CASE

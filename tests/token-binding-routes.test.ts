@@ -826,6 +826,9 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   // the change that was authorized.
   "GET /api/changes/:id/checks/:checkId/log",
   "GET /api/changes/:id/comments",
+  // SI-59: other open changes that edit the same files. canReadProject with
+  // the request's binding, then only changes in the same project are read.
+  "GET /api/changes/:id/overlaps",
   "GET /api/changes/:id/reviews",
   "GET /api/deployments/:id",
   // #416: a pipeline deployment's step log. Loads the deployment, resolves its

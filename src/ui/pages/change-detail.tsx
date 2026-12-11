@@ -8,6 +8,7 @@ import {
 } from "../../evaluation/advisory";
 import type { ExternalPullRequestView } from "../../github/mirror-pulls";
 import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
+import type { ChangeOverlap } from "../../storage/change-overlap";
 import type { ChangeComment, ChangeReview } from "../../storage/change-reviews";
 import type { CheckRunView, CheckStatus } from "../../storage/checks";
 import type { CostSummaryEntry } from "../../storage/costs";
@@ -108,6 +109,12 @@ interface ChangeDetailProps {
   costs?: CostSummaryEntry[];
   /** Parsed diff between workspace and project; null when unavailable. */
   diff?: DiffFile[] | null;
+  /**
+   * Other open changes in the project whose last evaluated diff touches some
+   * of the same files (SI-59). Empty when none do, or for a change that is not
+   * open.
+   */
+  overlaps?: ChangeOverlap[];
   /**
    * The pull request this change came from, when it came from the project's
    * GitHub mirror (#420). Its title and author are a stranger's text: rendered
@@ -516,6 +523,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   actors = NO_ACTOR_NAMES,
   costs = [],
   diff = null,
+  overlaps = [],
   externalPullRequest = null,
   requireContributorAgreement = false,
   importNotice,
@@ -666,6 +674,8 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           </a>
         )}
       </div>
+
+      {overlaps.length > 0 && <OverlapCallout overlaps={overlaps} />}
 
       {change.description !== undefined && (
         <div class="card">
@@ -1324,6 +1334,34 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     </Layout>
   );
 };
+
+/**
+ * The open changes that edit some of the same files (SI-59). Whichever merges
+ * second may conflict, so the authors can coordinate before either does.
+ * Titles are other people's text: rendered as text, never as markup.
+ */
+const OverlapCallout: FC<{ overlaps: ChangeOverlap[] }> = ({ overlaps }) => (
+  <section class="callout callout-warning" aria-labelledby="overlap-title">
+    <h3 class="callout-title" id="overlap-title">
+      Also edited by{" "}
+      {overlaps.length === 1 ? "another open change" : `${overlaps.length} other open changes`}
+    </h3>
+    <p>
+      They touch some of the same files as this change. Whichever merges second may conflict, so it
+      is worth agreeing which goes first.
+    </p>
+    <ul class="callout-list">
+      {overlaps.map((overlap) => (
+        <li key={overlap.changeId}>
+          <a href={`/changes/${encodeURIComponent(overlap.changeId)}`}>{overlap.title}</a>:{" "}
+          <span class="mono">{overlap.paths.join(", ")}</span>
+          {overlap.sharedPathCount > overlap.paths.length &&
+            ` and ${overlap.sharedPathCount - overlap.paths.length} more`}
+        </li>
+      ))}
+    </ul>
+  </section>
+);
 
 /**
  * "Waiting on a person to promote" (SI-54): an agent asked and was refused,
