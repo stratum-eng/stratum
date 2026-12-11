@@ -14,6 +14,19 @@ import { setHtmlSecurityHeaders } from "./security-headers";
 
 const PAGE_STATUSES = new Set<number>([400, 403, 404, 409, 500, 501]);
 
+/** `application/*+json`: a JSON type with a structured-syntax suffix (RFC 6839). */
+const JSON_SUFFIX_TYPE = /^application\/[a-z0-9][a-z0-9!#$&^_.+-]*\+json$/;
+
+/**
+ * Whether a `Content-Type` is JSON: `application/json`, or any
+ * `application/*+json` such as `application/problem+json`. Only the media
+ * type is read, parameters such as `charset` ignored.
+ */
+export function isJsonContentType(contentType: string | null): boolean {
+  const type = (contentType ?? "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return type === "application/json" || JSON_SUFFIX_TYPE.test(type);
+}
+
 /** The page copy for a status the error page has no copy of its own for. */
 function pageStatus(status: number): ErrorPageStatus {
   if (PAGE_STATUSES.has(status)) return status as ErrorPageStatus;
@@ -73,7 +86,7 @@ export const htmlErrorPagesMiddleware: MiddlewareHandler<{ Bindings: Env }> = as
   if (!form && !wantsHtml(c)) return;
   const res = c.res;
   if (res.status < 400) return;
-  if (!(res.headers.get("Content-Type") ?? "").includes("application/json")) return;
+  if (!isJsonContentType(res.headers.get("Content-Type"))) return;
 
   const status = pageStatus(res.status);
   const message = await messageFor(res, form);

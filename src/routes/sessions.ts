@@ -13,17 +13,95 @@ import { createLogger } from "../utils/logger";
 
 const app = new Hono<{ Bindings: Env }>();
 
+/** At most this many media ranges of an `Accept` header are read. */
+const MAX_ACCEPT_RANGES = 64;
+
+/** A quality value as RFC 9110 writes it: 0 to 1, at most three decimals. */
+const QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
+
 /**
- * Whether an `Accept` header asks for a page rather than JSON: it names
- * `text/html`, and names it ahead of `application/json` if it names both.
- * Browsers send `text/html` first on a navigation; `fetch` sends a wildcard.
+ * An `Accept` header's media ranges, each as its `;`-separated parts, split
+ * only outside quoted strings: a parameter value may quote a `,` or `;`, and
+ * splitting inside it would invent a range. At most {@link MAX_ACCEPT_RANGES}.
+ */
+function mediaRanges(accept: string): string[][] {
+  const ranges: string[][] = [];
+  let parts: string[] = [];
+  let part = "";
+  let quoted = false;
+  for (let i = 0; i < accept.length; i++) {
+    const ch = accept.charAt(i);
+    if (quoted) {
+      if (ch === "\\") {
+        part += ch + accept.charAt(i + 1);
+        i++;
+        continue;
+      }
+      if (ch === '"') quoted = false;
+      part += ch;
+    } else if (ch === '"') {
+      quoted = true;
+      part += ch;
+    } else if (ch === ";") {
+      parts.push(part);
+      part = "";
+    } else if (ch === ",") {
+      parts.push(part);
+      ranges.push(parts);
+      if (ranges.length >= MAX_ACCEPT_RANGES) return ranges;
+      parts = [];
+      part = "";
+    } else {
+      part += ch;
+    }
+  }
+  parts.push(part);
+  ranges.push(parts);
+  return ranges;
+}
+
+/**
+ * The quality an `Accept` header gives `mediaType`, and where it first names
+ * it at that quality. Only an exact `type/subtype` match counts, as before
+ * (a wildcard does not ask for a page). `q` defaults to 1 and `q=0` means not
+ * acceptable; only a range's first `q` counts, and a range whose `q` is
+ * malformed is ignored rather than guessed at.
+ */
+function acceptQuality(accept: string, mediaType: string): { q: number; index: number } {
+  let best = { q: 0, index: -1 };
+  for (const [index, [type = "", ...params]] of mediaRanges(accept).entries()) {
+    if (type.trim().toLowerCase() !== mediaType) continue;
+    let q = 1;
+    let valid = true;
+    for (const param of params) {
+      const eq = param.indexOf("=");
+      const name = (eq === -1 ? param : param.slice(0, eq)).trim().toLowerCase();
+      if (name !== "q") continue;
+      // The first `q` is the weight; a later one cannot override it. A bare
+      // `q` with no value is malformed like any other bad value.
+      const value = eq === -1 ? "" : param.slice(eq + 1).trim();
+      valid = QVALUE.test(value);
+      if (valid) q = Number(value);
+      break;
+    }
+    if (valid && q > best.q) best = { q, index };
+  }
+  return best;
+}
+
+/**
+ * Whether an `Accept` header asks for a page rather than JSON: it accepts
+ * `text/html` (q above 0), at a higher quality than `application/json`, or at
+ * the same quality and named first. Browsers send `text/html` first on a
+ * navigation; `fetch` sends a wildcard.
  */
 export function prefersHtml(accept: string | undefined): boolean {
-  const value = (accept ?? "").toLowerCase();
-  const html = value.indexOf("text/html");
-  if (html === -1) return false;
-  const json = value.indexOf("application/json");
-  return json === -1 || html < json;
+  const value = accept ?? "";
+  const html = acceptQuality(value, "text/html");
+  if (html.q === 0) return false;
+  const json = acceptQuality(value, "application/json");
+  if (html.q !== json.q) return html.q > json.q;
+  return html.index < json.index;
 }
 
 // Apply auth middleware to all routes

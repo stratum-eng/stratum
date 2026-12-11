@@ -130,6 +130,29 @@ describe("/auth/sessions in a browser", () => {
     expect(prefersHtml("*/*")).toBe(false);
     expect(prefersHtml(undefined)).toBe(false);
   });
+
+  it("weighs text/html and application/json by their q-values", () => {
+    expect(prefersHtml("text/html;q=0.1, application/json")).toBe(false);
+    expect(prefersHtml("application/json;q=0.5, text/html")).toBe(true);
+    expect(prefersHtml("text/html;q=0")).toBe(false);
+    expect(prefersHtml("text/html;q=0, application/json")).toBe(false);
+    // Equal q: the first named wins, as before.
+    expect(prefersHtml("application/json;q=0.8, text/html;q=0.8")).toBe(false);
+    expect(prefersHtml("TEXT/HTML ; Q=0.9, application/json;q=0.5")).toBe(true);
+    // A malformed q is not guessed at: that range is ignored.
+    expect(prefersHtml("text/html;q=2")).toBe(false);
+    expect(prefersHtml("text/html;q=abc, application/json;q=0.1")).toBe(false);
+    // A prefix of text/html is not text/html.
+    expect(prefersHtml("text/htmlx")).toBe(false);
+    // A quoted parameter value may hold "," or ";" without starting a range.
+    expect(prefersHtml('text/html;foo="a,b";q=0, application/json')).toBe(false);
+    expect(prefersHtml('text/html;foo="x;q=0", application/json;q=0.5')).toBe(true);
+    expect(prefersHtml('text/html;foo="a\\",b";q=0, application/json')).toBe(false);
+    // Only the first q is the weight: a later one cannot revive q=0.
+    expect(prefersHtml("text/html;q=0;q=1")).toBe(false);
+    expect(prefersHtml("text/html;q=0.9;q=0, application/json;q=0.5")).toBe(true);
+    expect(prefersHtml("text/html;q, application/json;q=0.5")).toBe(false);
+  });
 });
 
 describe("Security page Sessions card", () => {
@@ -471,6 +494,19 @@ describe("htmlErrorPagesMiddleware", () => {
   app.get("/auth/anon", (c) => c.json({ error: "Unauthorized" }, 401));
   app.get("/api/thing", (c) => c.json({ error: "Thing is not configured" }, 501));
   app.get("/ok", (c) => c.json({ ok: true }));
+  app.get("/auth/problem", (c) =>
+    c.body(JSON.stringify({ error: "Missing state parameter" }), 400, {
+      "Content-Type": "application/problem+json",
+    }),
+  );
+  app.get("/auth/charset", (c) =>
+    c.body(JSON.stringify({ error: "Missing state parameter" }), 400, {
+      "Content-Type": "application/json; charset=utf-8",
+    }),
+  );
+  app.get("/auth/plain", (c) =>
+    c.body("application/json+json", 400, { "Content-Type": "text/plain; x=application/json" }),
+  );
   const env = { DB: {} as D1Database } as Env;
   const get = (path: string, accept?: string) =>
     app.fetch(new Request(`${BASE}${path}`, accept ? { headers: { Accept: accept } } : {}), env);
@@ -503,6 +539,26 @@ describe("htmlErrorPagesMiddleware", () => {
     const html = await res.text();
     expect(html).toContain("Sign in to see this page.");
     expect(html).toContain('href="/auth/login"');
+  });
+
+  it("treats application/problem+json and a charset parameter as JSON errors", async () => {
+    for (const path of ["/auth/problem", "/auth/charset"]) {
+      const res = await get(path, HTML_ACCEPT);
+      expect(res.status, path).toBe(400);
+      expectPage(res);
+      const html = await res.text();
+      expect(html, path).toContain('class="error-page"');
+      expect(html, path).toContain("Missing state parameter");
+    }
+    const cli = await get("/auth/problem", "application/json");
+    expect(cli.headers.get("Content-Type")).toBe("application/problem+json");
+    expect(await cli.json()).toEqual({ error: "Missing state parameter" });
+  });
+
+  it("reads only the media type, not a parameter that mentions JSON", async () => {
+    const res = await get("/auth/plain", HTML_ACCEPT);
+    expect(res.headers.get("Content-Type")).toContain("text/plain");
+    expect(await res.text()).toBe("application/json+json");
   });
 
   it("leaves API paths, non-HTML clients and successes alone", async () => {

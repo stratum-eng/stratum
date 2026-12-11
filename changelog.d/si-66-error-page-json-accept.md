@@ -1,0 +1,2 @@
+### Fixed
+- **Error pages catch every JSON error and read `Accept` by its q-values.** A browser navigation whose error comes back as `application/problem+json` or any other `application/*+json` type now gets the branded error page instead of raw JSON. Choosing between a page and JSON (as `/auth/sessions` does) now goes by the `Accept` header's q-values: `text/html;q=0` is not acceptable, the higher q wins, and the first-named type only breaks a tie.

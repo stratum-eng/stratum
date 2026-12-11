@@ -8,6 +8,16 @@ Errors are returned as JSON: `{ "error": "<human-readable message>" }`, with a
 machine-readable `code` field present on some errors. The per-endpoint status
 codes are in the [OpenAPI specification](/reference/openapi/).
 
+A browser is the one exception. A page navigation (a `GET` or `HEAD` outside
+`/api/` whose `Accept` names `text/html`) or a form posted from a page gets the
+branded HTML error page, with the same status, in place of a JSON error body,
+whether that body is `application/json` or any `application/*+json` type such
+as `application/problem+json`. Send `Accept: application/json`, or no `Accept`
+header, to keep JSON. `GET /auth/sessions` likewise sends a browser to the
+Security page, and answers JSON otherwise: it picks the page only when `Accept`
+gives `text/html` a higher q-value than `application/json` (q defaults to 1,
+`q=0` means not acceptable, and a tie goes to whichever is named first).
+
 ## HTTP Status Codes
 
 | Code | Meaning |
