@@ -272,6 +272,8 @@ const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
               <td class="cell-num" data-label="Score">
                 {outcome?.kind === "incomplete" ? (
                   <span title="No score: the review did not finish">—</span>
+                ) : outcome?.kind === "pending" ? (
+                  <span title="No score yet: the review is still running">—</span>
                 ) : (
                   `${Math.round(run.score * 100)}%`
                 )}
@@ -349,7 +351,8 @@ function issuesToShow(run: EvalRunView, outcome: ReviewOutcome | null): string[]
  * The badge for an AI review's outcome (SI-103). An advisory review never
  * reads as a plain "passed": it says what it would have decided, and one that
  * produced no verdict says so in grey, or in red when a blocking review's
- * missing verdict is what fails the change.
+ * missing verdict is what fails the change. One still running as a reviewer
+ * job (SI-33) is in progress, in the info tone DESIGN.md gives evaluating.
  */
 export function reviewBadge(outcome: ReviewOutcome): { className: string; label: string } {
   switch (outcome.kind) {
@@ -361,7 +364,9 @@ export function reviewBadge(outcome: ReviewOutcome): { className: string; label:
       return { className: "badge-approved", label: "advisory · would pass" };
     case "would_block":
       return { className: "badge-warning", label: "advisory · would block" };
-    default:
+    case "pending":
+      return { className: "badge-info", label: "In progress" };
+    case "incomplete":
       return outcome.advisory
         ? { className: "badge-incomplete", label: "didn't finish" }
         : { className: "badge-rejected", label: "didn't finish" };

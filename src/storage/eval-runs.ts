@@ -47,7 +47,7 @@ export interface EvalRun {
 /** The `outcome` column's value for a run: JSON for an `llm` run, null for any other. */
 export function serializeOutcome(
   evaluatorType: string,
-  result: Pick<EvalResult, "passed" | "incomplete" | "advisory">,
+  result: Pick<EvalResult, "passed" | "incomplete" | "advisory" | "pending">,
 ): string | null {
   const outcome = outcomeToStore(evaluatorType, result);
   return outcome === null ? null : JSON.stringify(outcome);
@@ -57,7 +57,7 @@ export function serializeOutcome(
 export function withEvalRunOutcome(
   run: EvalRun,
   evaluatorType: string,
-  result: Pick<EvalResult, "passed" | "incomplete" | "advisory">,
+  result: Pick<EvalResult, "passed" | "incomplete" | "advisory" | "pending">,
 ): EvalRun {
   const outcome = outcomeToStore(evaluatorType, result);
   if (outcome !== null) run.outcome = outcome;
@@ -70,6 +70,7 @@ const OUTCOME_KINDS: readonly ReviewOutcomeKind[] = [
   "would_pass",
   "would_block",
   "incomplete",
+  "pending",
 ];
 
 /**

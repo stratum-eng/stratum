@@ -49,8 +49,17 @@ export const INCOMPLETE_REVIEW_REASON_PREFIXES = [
  * - `incomplete`: the review produced no verdict. Its 0 score is a
  *   placeholder, so it is never shown as a score, and it never reads as
  *   passed, advisory or not.
+ * - `pending`: the review is still running as a reviewer job (SI-33). Like
+ *   `incomplete`, its score and pass are placeholders; unlike it, a verdict is
+ *   still to come.
  */
-export type ReviewOutcomeKind = "passed" | "failed" | "would_pass" | "would_block" | "incomplete";
+export type ReviewOutcomeKind =
+  | "passed"
+  | "failed"
+  | "would_pass"
+  | "would_block"
+  | "incomplete"
+  | "pending";
 
 export interface ReviewOutcome {
   kind: ReviewOutcomeKind;
@@ -82,15 +91,17 @@ export const MAX_STORED_UNREVIEWED = 200;
 
 /**
  * The outcome to store for a run, or null for any evaluator but `llm`. Reads
- * only structured fields: `incomplete` from the evaluator (or `runEvaluation`
- * for one that errored), `advisory` from `advisoryResult`, and `passed`.
+ * only structured fields: `pending` from the row standing in for a review
+ * still running, `incomplete` from the evaluator (or `runEvaluation` for one
+ * that errored), `advisory` from `advisoryResult`, and `passed`.
  */
 export function outcomeToStore(
   evaluatorType: string,
-  result: Pick<EvalResult, "passed" | "incomplete" | "advisory">,
+  result: Pick<EvalResult, "passed" | "incomplete" | "advisory" | "pending">,
 ): StoredReviewOutcome | null {
   if (evaluatorType !== "llm") return null;
   const advisory = result.advisory !== undefined;
+  if (result.pending === true) return { kind: "pending", advisory };
   if (result.incomplete !== undefined) {
     return {
       kind: "incomplete",
