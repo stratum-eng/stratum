@@ -122,8 +122,10 @@ reflects the change's first evaluation. Open means not merged,
 rejected or reverted, and for a promoted change, a pull request that is not
 merged or closed. `overlaps` is empty for a change that is not open itself. At
 most 20 changes are listed, oldest first, each with at most 10 shared paths;
-`sharedPathCount` counts them all. A change page shows the same list, and the
-Changes list names them on each row.
+`sharedPathCount` counts them all. Only the first 1,000 paths of a change's
+diff, in sorted order, are recorded, so on a larger diff an overlap in a later
+path is not seen and `sharedPathCount` counts only the recorded paths. A change
+page shows the same list, and the Changes list names them on each row.
 
 ## Import a pull request
 `POST /api/changes/{id}/import`
