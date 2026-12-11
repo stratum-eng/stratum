@@ -1291,8 +1291,8 @@ const OverlapCallout: FC<{ overlaps: ChangeOverlap[] }> = ({ overlaps }) => (
       {overlaps.length === 1 ? "another open change" : `${overlaps.length} other open changes`}
     </h3>
     <p>
-      They touch some of the same files as this change. Whichever merges second may conflict, so
-      it is worth agreeing which goes first.
+      They touch some of the same files as this change. Whichever merges second may conflict, so it
+      is worth agreeing which goes first.
     </p>
     <ul class="callout-list">
       {overlaps.map((overlap) => (
