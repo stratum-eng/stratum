@@ -18,7 +18,8 @@
  *    URL Stratum named and nowhere a response points.
  */
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { GIT_HOST, readDeploySecret } from "./config";
+import { type Env, GIT_HOST, readDeploySecret, readReviewToken } from "./config";
+import type { ReviewRunner } from "./job-object";
 
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -277,6 +278,313 @@ export class DeployCredentialProxy extends WorkerEntrypoint<unknown, CredentialP
       request,
       this.ctx.props,
       readDeploySecret(this.env, this.ctx.props.secret),
+    );
+  }
+}
+
+// ------------------------------------------------------------------ review
+
+export interface ReviewGatewayProps {
+  /** The review job whose meter the calls count against. */
+  jobId: string;
+  /** `gateway.ai.cloudflare.com`. */
+  host: string;
+  /** `/v1/<account>/<gateway>/openai/`, from the executor's own settings. */
+  pathPrefix: string;
+  /** The one model a call may name. */
+  model: string;
+  maxInputTokens: number;
+  maxRequests: number;
+}
+
+/** What one model call used, as the provider reported it. */
+export interface ReviewUsage {
+  /** All input, cached included. */
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+}
+
+/** A review job's running total, held by the job's own Durable Object. */
+export interface ReviewMeter {
+  /** Count one call against the job's limits, or say which limit it would pass. */
+  reserve(): Promise<{ ok: true } | { ok: false; reason: string }>;
+  record(usage: ReviewUsage): Promise<void>;
+}
+
+/** A model call carries the conversation so far; Codex's largest are a few MB. */
+export const MAX_MODEL_REQUEST_BYTES = 16 * 1024 * 1024;
+/** Bytes of an event stream kept while looking for its usage, past the last line break. */
+const MAX_SSE_LINE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Gateway options are the operator's to choose, not the job's: a `cf-aig-*`
+ * header could switch caching off, name a custom cost, or carry a second
+ * credential. All are dropped, with the credential headers.
+ */
+function isGatewayOption(name: string): boolean {
+  return name.toLowerCase().startsWith("cf-aig-");
+}
+
+/** An answer Codex prints as the reason a call failed, in the shape OpenAI's API uses. */
+function modelRefusal(status: number, message: string): Response {
+  return Response.json(
+    { error: { message: `stratum-review: ${message}`, type: "stratum_review", code: null } },
+    { status },
+  );
+}
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+/** The `usage` of a Responses API answer, or null when it has none. */
+export function usageOf(value: unknown): ReviewUsage | null {
+  if (typeof value !== "object" || value === null) return null;
+  const usage = (value as { usage?: unknown }).usage;
+  if (typeof usage !== "object" || usage === null) return null;
+  const u = usage as {
+    input_tokens?: unknown;
+    output_tokens?: unknown;
+    input_tokens_details?: { cached_tokens?: unknown } | null;
+  };
+  if (typeof u.input_tokens !== "number" && typeof u.output_tokens !== "number") return null;
+  return {
+    inputTokens: numberOr(u.input_tokens, 0),
+    cachedInputTokens: numberOr(u.input_tokens_details?.cached_tokens, 0),
+    outputTokens: numberOr(u.output_tokens, 0),
+  };
+}
+
+/**
+ * Read a Responses API event stream to its end and return the usage its last
+ * `response.*` event carried. Reading it to the end is not optional: this is
+ * the second branch of a tee, and a branch nobody reads holds the whole stream.
+ */
+export async function usageFromEventStream(
+  stream: ReadableStream<Uint8Array>,
+): Promise<ReviewUsage | null> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let found: ReviewUsage | null = null;
+  const take = (line: string) => {
+    if (!line.startsWith("data:")) return;
+    const data = line.slice(5).trim();
+    if (data === "" || data === "[DONE]") return;
+    try {
+      const event = JSON.parse(data) as { type?: unknown; response?: unknown };
+      if (typeof event.type === "string" && event.type.startsWith("response.")) {
+        const usage = usageOf(event.response);
+        if (usage !== null) found = usage;
+      }
+    } catch {
+      // Not JSON: not an event that can carry usage.
+    }
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let at = buffer.indexOf("\n");
+    while (at >= 0) {
+      take(buffer.slice(0, at).replace(/\r$/, ""));
+      buffer = buffer.slice(at + 1);
+      at = buffer.indexOf("\n");
+    }
+    // One enormous line without a break is not an event this needs.
+    if (buffer.length > MAX_SSE_LINE_BYTES) buffer = "";
+  }
+  take(buffer.trim());
+  return found;
+}
+
+/** Read at most `limit` bytes of a request body as text; null when it is larger. */
+async function boundedText(request: Request, limit: number): Promise<string | null> {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > limit) return null;
+  if (request.body === null) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/**
+ * Send a review job's model call to the operator's AI Gateway route, with the
+ * gateway token attached here, outside the container (SI-105).
+ *
+ * The reviewer reads a change nobody has reviewed, so everything it sends is
+ * treated as written by that change's author:
+ *
+ * - **One endpoint.** https, the gateway's exact host, `POST` to exactly
+ *   `<pathPrefix>responses` (the Responses API, the only one Codex speaks).
+ *   The prefix pins the account and gateway, so the token reaches one route.
+ * - **One model.** A call naming any other model is refused, so text in a
+ *   change cannot move the review onto a dearer model.
+ * - **A budget.** Each call is counted before it is sent; once the job's
+ *   input tokens or calls reach their caps, further calls are refused. Usage
+ *   is read from the provider's own answer, on its way back, so the job
+ *   cannot under-report it.
+ * - **The credential is the executor's.** Whatever authentication or gateway
+ *   option the container sent is dropped; a redirect is refused, never
+ *   followed.
+ *
+ * `token`, `meter` and `waitUntil` are passed in so the function stays pure
+ * for tests.
+ */
+export async function handleGatewayEgress(
+  request: Request,
+  props: ReviewGatewayProps,
+  token: string | undefined,
+  meter: ReviewMeter,
+  waitUntil: (work: Promise<unknown>) => void,
+  fetchImpl: FetchLike = fetch,
+): Promise<Response> {
+  const url = httpsRequestUrl(request);
+  if (url === null) return refusal(400, "only https requests are allowed");
+  if (url.hostname !== props.host) {
+    return refusal(403, `a review job's model calls go to '${props.host}' and nowhere else`);
+  }
+  if (
+    request.method !== "POST" ||
+    url.pathname !== `${props.pathPrefix}responses` ||
+    url.search !== ""
+  ) {
+    return modelRefusal(403, "only the Responses API on this review's gateway route is allowed");
+  }
+  if (token === undefined || token === "") {
+    return modelRefusal(503, "REVIEW_GATEWAY_TOKEN is not set on the executor");
+  }
+
+  const raw = await boundedText(request, MAX_MODEL_REQUEST_BYTES);
+  if (raw === null) return modelRefusal(413, "the model call is too large");
+  let body: unknown;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return modelRefusal(400, "the model call is not JSON");
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return modelRefusal(400, "the model call is not a JSON object");
+  }
+  if ((body as { model?: unknown }).model !== props.model) {
+    return modelRefusal(403, `this review may call model '${props.model}' only`);
+  }
+
+  // A 400, not a 429: Codex retries a 429, and a spent budget does not refill.
+  const reserved = await meter.reserve();
+  if (!reserved.ok) return modelRefusal(400, reserved.reason);
+
+  const headers = new Headers(request.headers);
+  for (const name of [...HOP_BY_HOP, ...CREDENTIAL_HEADERS, "content-length"]) {
+    headers.delete(name);
+  }
+  for (const name of [...headers.keys()]) if (isGatewayOption(name)) headers.delete(name);
+  headers.set("Authorization", `Bearer ${token}`);
+  headers.set("Content-Type", "application/json");
+  // Labels the call in the gateway's own logs; the operator's, not the job's.
+  headers.set("cf-aig-metadata", JSON.stringify({ source: "stratum-review", job: props.jobId }));
+
+  let response: Response;
+  try {
+    response = await fetchImpl(`https://${props.host}${url.pathname}`, {
+      method: "POST",
+      headers,
+      body: raw,
+      // Never "follow": the next hop would receive the Authorization header.
+      redirect: "manual",
+    });
+  } catch {
+    return modelRefusal(502, `'${props.host}' could not be reached`);
+  }
+  if (response.status >= 300 && response.status < 400) {
+    return modelRefusal(502, `'${props.host}' answered with a redirect, which is not followed`);
+  }
+
+  const out = new Headers(response.headers);
+  for (const name of [...HOP_BY_HOP, "set-cookie"]) out.delete(name);
+  if (!response.ok || response.body === null) {
+    return new Response(response.body, { status: response.status, headers: out });
+  }
+
+  // What a call that reports no usage is counted as: its whole request as
+  // fresh input, about four bytes a token. An over-count, the safe side.
+  const estimate: ReviewUsage = {
+    inputTokens: Math.ceil(raw.length / 4),
+    cachedInputTokens: 0,
+    outputTokens: 0,
+  };
+  const recordOr = (usage: ReviewUsage | null) =>
+    meter.record(usage ?? estimate).catch((error: unknown) => {
+      console.error("review: could not record a model call's usage", String(error));
+    });
+
+  const streaming = (response.headers.get("content-type") ?? "").includes("text/event-stream");
+  if (streaming) {
+    const [toJob, toMeter] = response.body.tee();
+    waitUntil(
+      usageFromEventStream(toMeter)
+        .catch(() => null)
+        .then(recordOr),
+    );
+    return new Response(toJob, { status: response.status, headers: out });
+  }
+  const [toJob, toMeter] = response.body.tee();
+  waitUntil(
+    new Response(toMeter)
+      .text()
+      .then((text) => {
+        try {
+          return usageOf(JSON.parse(text));
+        } catch {
+          return null;
+        }
+      })
+      .catch(() => null)
+      .then(recordOr),
+  );
+  return new Response(toJob, { status: response.status, headers: out });
+}
+
+/**
+ * A review job's model route (SI-105). Registered only by the review profile's
+ * own Durable Object class; the token is read from this Worker's secret store
+ * per request and never enters a job, and the job's meter lives in that same
+ * Durable Object, beyond the container's reach.
+ */
+export class ReviewGatewayProxy extends WorkerEntrypoint<Env, ReviewGatewayProps> {
+  override fetch(request: Request): Promise<Response> {
+    const props = this.ctx.props;
+    const namespace = this.env.REVIEW_JOB as unknown as
+      | DurableObjectNamespace<ReviewRunner>
+      | undefined;
+    if (namespace === undefined) {
+      return Promise.resolve(modelRefusal(503, "this executor runs no reviews"));
+    }
+    const job = namespace.get(namespace.idFromName(props.jobId));
+    const meter: ReviewMeter = {
+      reserve: () => job.meterReserve(props.maxInputTokens, props.maxRequests),
+      record: (usage) => job.meterRecord(usage),
+    };
+    return handleGatewayEgress(request, props, readReviewToken(this.env), meter, (work) =>
+      this.ctx.waitUntil(work),
     );
   }
 }
