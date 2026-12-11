@@ -365,6 +365,11 @@ REPO_DO_ENABLED = "false"
 #      CI_EXECUTOR_URL = "https://ci-executor.example.com"
 # `APP_URL` above must also be set: it is where the executor reports, and must
 # equal the executor's own STRATUM_ORIGIN.
+# Optionally, limit which projects may use the executor (comma- or space-
+# separated `namespace/slug` or project ids; unset = every project). The
+# executor has no per-project limits yet (ADR 012), so an instance with open
+# signups should list only its own projects:
+#      CI_EXECUTOR_PROJECTS = "@acme/api"
 # Set these to your own host when self-hosting (and register the callback URLs
 # in your GitHub/Google OAuth apps):
 OAUTH_REDIRECT_URI = "http://localhost:8787/auth/github/callback"
@@ -692,6 +697,10 @@ STRATUM_ENVIRONMENT = "production"
 # equal the executor's STRATUM_ORIGIN (ci-executor/wrangler.toml [env.production]).
 # It also pins the passkey relying party and GitHub callback to this hostname.
 APP_URL = "https://app.usestratum.dev"
+# Only Stratum's own project may run jobs on the CI executor until ADR 012's
+# per-project concurrency and usage limits exist (SI-47). Signups are open, so
+# without this any project with a .stratum/ci.yaml would spend our containers.
+CI_EXECUTOR_PROJECTS = "@stratum/stratum"
 # Telemetry kill switch. Must be declared here, not only at top level — named
 # envs don't inherit top-level vars, so a top-level-only setting never reaches
 # `wrangler deploy --env=production`.
@@ -954,6 +963,10 @@ STRATUM_ENVIRONMENT = "staging"
 # equal the executor's STRATUM_ORIGIN (ci-executor/wrangler.toml [env.staging]).
 # It also pins the passkey relying party and GitHub callback to this hostname.
 APP_URL = "https://staging.app.usestratum.dev"
+# Only Stratum's own project may run jobs on the CI executor until ADR 012's
+# per-project concurrency and usage limits exist (SI-47). Signups are open, so
+# without this any project with a .stratum/ci.yaml would spend our containers.
+CI_EXECUTOR_PROJECTS = "@stratum/stratum"
 # Telemetry kill switch; must be declared per-env (see env.production.vars).
 # STRATUM_TELEMETRY_DISABLED = "true"
 # Opt-in telemetry for new accounts, as in production (#257).

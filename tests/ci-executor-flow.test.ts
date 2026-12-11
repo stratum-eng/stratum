@@ -469,6 +469,27 @@ describe("dispatching a job", () => {
     ]);
   });
 
+  it("dispatches nothing for a project outside CI_EXECUTOR_PROJECTS, and says why", async () => {
+    env.CI_EXECUTOR_PROJECTS = "@stratum/stratum";
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(0);
+    const checks = await listChecks(id);
+    expect(checks.map((c) => c.status)).toEqual(["errored", "errored", "errored"]);
+    expect(checks[0]?.summary).toBe(
+      "Dispatch failed: first-party CI is not enabled for this project on this instance; the operator lists the projects that may use it in CI_EXECUTOR_PROJECTS.",
+    );
+    expect((await mergeChange(id)).status).toBe(403);
+  });
+
+  it("dispatches as before for a project CI_EXECUTOR_PROJECTS lists", async () => {
+    env.CI_EXECUTOR_PROJECTS = "@stratum/stratum, owner/app";
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(1);
+    expect((await listChecks(id)).map((c) => c.status)).toEqual(["queued", "queued", "queued"]);
+  });
+
   it("refuses to send a job under a secret too short to be one", async () => {
     env.CI_EXECUTOR_SECRET = "short";
     const { id } = await createChange();
