@@ -214,7 +214,9 @@ A reason that starts `LLM error:` means the model could not be reached at all,
 and one that says `no verdict within ...ms` means it did not answer in time.
 Neither says anything about the change. The usual cause is a retired model:
 Workers AI withdraws models on published dates, and after that every request
-for one fails with error `5028`.
+for one fails with error `5028`. When a large change is reviewed in parts, a part
+not yet sent when the time runs out is skipped: it is never billed and never
+counts against the AI review budgets.
 
 - **Your policy names a `model`.** Check it against the
   [Workers AI model catalog](https://developers.cloudflare.com/workers-ai/models/)
