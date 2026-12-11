@@ -1,0 +1,2 @@
+### Changed
+- **An operational alert that is already open now shows new findings.** When a check that raised an issue in `OPS_ALERT_PROJECT` fails again with different findings, for example advisory reviews starting to time out while a blocking-review alert is still open, the new findings are added to the open issue as a comment. Before, they reached only the Worker's logs. Unchanged findings add nothing, and the alert email is still sent once when the issue opens and once when it closes.
