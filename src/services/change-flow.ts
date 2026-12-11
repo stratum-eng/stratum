@@ -435,6 +435,24 @@ export async function runEvaluation(
   diff: string,
   policy: EvalPolicy,
   logger: Logger,
+  /** See {@link runEvaluators}. */
+  context?: EvaluationContext,
+): Promise<{ evalRuns: EvaluationRun[]; evalResult: EvalResult }> {
+  const evalRuns = await runEvaluators(evaluators, diff, policy, logger, context);
+  return combineVerdict(evalRuns, policy, logger);
+}
+
+/**
+ * Run every evaluator over a diff, each under its own deadline, and return one
+ * run per evaluator. Never rejects: an evaluator that errors, throws or runs
+ * past its deadline is a failing run, never a missing one. The verdict is
+ * {@link combineVerdict}'s.
+ */
+export async function runEvaluators(
+  evaluators: BuiltEvaluator[],
+  diff: string,
+  policy: EvalPolicy,
+  logger: Logger,
   /** What the diff is a diff of, and who pays for evaluating it. Forwarded to
    * every evaluator so one that reproduces the change out-of-process can pin
    * the base it applies to (#274). Callers pass the base resolved from the
@@ -445,8 +463,8 @@ export async function runEvaluation(
    * must stay immutable data. Hanging a mutable balance or counter off it would
    * be a race across concurrently running evaluators, not a shared budget. */
   context?: EvaluationContext,
-): Promise<{ evalRuns: EvaluationRun[]; evalResult: EvalResult }> {
-  const evalRuns = await Promise.all(
+): Promise<EvaluationRun[]> {
+  return Promise.all(
     evaluators.map(async ({ type, evaluator, deadlineMs }) => {
       // `evaluate` returns a Result by contract, and this catch is what keeps
       // that contract from being a promise the caller cannot rely on. One
@@ -511,7 +529,21 @@ export async function runEvaluation(
       }
     }),
   );
+}
 
+/**
+ * The change's verdict from its evaluators' runs: the policy's inline-review
+ * setting and advisory rewrite applied to the `llm` run (in place, so the runs
+ * returned are the ones to store), the composite score, the secret-scan
+ * override, and an advisory review's "would have failed" kept in the reason.
+ * It does no I/O, so a verdict can be combined from runs that did
+ * not all come from one {@link runEvaluators} call (SI-33).
+ */
+export function combineVerdict(
+  evalRuns: EvaluationRun[],
+  policy: EvalPolicy,
+  logger: Logger,
+): { evalRuns: EvaluationRun[]; evalResult: EvalResult } {
   // The policy's inline review setting (SI-62) rides on the `llm` run, so it is
   // stored with the verdict and a report rebuilt from storage honours it.
   if (policy.review?.inlineComments === false) {
@@ -530,7 +562,7 @@ export async function runEvaluation(
     }
   }
 
-  const composite = new CompositeEvaluator(evaluators.map(({ evaluator }) => evaluator));
+  const composite = new CompositeEvaluator([]);
   const aggregateResult = composite.aggregate(
     evalRuns.map(({ result }) => result),
     policy,

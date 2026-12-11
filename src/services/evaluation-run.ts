@@ -12,12 +12,13 @@
  */
 import { diffTouchesProtectedConfig } from "../evaluation";
 import { diffFilePaths } from "../evaluation/diff-lines";
-import type { EvalResult } from "../evaluation/types";
+import type { EvalPolicy, EvalResult } from "../evaluation/types";
 import { reportStandingVerdict } from "../github/report-standing";
 import { buildEvaluationReport } from "../github/sync";
 import { emitEvent } from "../queue/events";
 import { recordAudit } from "../storage/audit";
 import {
+  type FinalizeEvaluationRunResult,
   failEvaluationRun,
   finalizeEvaluationRun,
   getEvaluationRequester,
@@ -27,18 +28,18 @@ import {
 } from "../storage/change-evaluation";
 import { recordChangedPaths } from "../storage/change-overlap";
 import { getChange } from "../storage/changes";
-import { type CostSample, recordCosts } from "../storage/costs";
+import { type BillingSubject, type CostSample, recordCosts } from "../storage/costs";
 import type { EvalRun } from "../storage/eval-runs";
 import {
   getExternalPullRequestByChange,
   supersedeImportedChange,
 } from "../storage/external-pull-requests";
 import { getProject, getWorkspace } from "../storage/state";
-import type { Change, Env, EvaluationQueueMessage } from "../types";
+import type { Change, Env, EvaluationQueueMessage, ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
-import { evaluateWorkspace } from "./change-flow";
+import { type EvaluationRun, evaluateWorkspace } from "./change-flow";
 import { dispatchChecks, dispatchTextOf } from "./check-runs";
 import { loadPriorReview } from "./incremental-review";
 
@@ -224,6 +225,94 @@ export async function runEvaluationJob(
   });
   if (!finalized.success) return err(transient(finalized.error));
 
+  return ok(
+    await recordRunVerdict(env, log, {
+      change,
+      project,
+      runId,
+      finalized,
+      evalRuns,
+      evalResult,
+      newStatus,
+      diff,
+      policy,
+      evaluatedSha,
+      evaluatedTreeOid,
+      workspaceHeadSha,
+      baseOid,
+      mergeBaseOid,
+      billingSubject,
+      actorUserId,
+      requester,
+      tipChanged,
+      baseChanged,
+      options,
+    }),
+  );
+}
+
+/** What {@link recordRunVerdict} needs from the run whose verdict was just written. */
+interface RunVerdict {
+  change: Change;
+  project: ProjectEntry;
+  runId: string;
+  /** The guarded write's answer: whether the verdict landed, and what it dismissed. */
+  finalized: { data: FinalizeEvaluationRunResult };
+  evalRuns: EvaluationRun[];
+  evalResult: EvalResult;
+  newStatus: "accepted" | "needs_changes";
+  diff: string;
+  policy: EvalPolicy;
+  evaluatedSha: string;
+  evaluatedTreeOid: string;
+  workspaceHeadSha: string;
+  baseOid: string;
+  mergeBaseOid: string;
+  billingSubject: BillingSubject | null;
+  actorUserId: string | undefined;
+  requester: Result<string | undefined, AppError>;
+  tipChanged: boolean;
+  baseChanged: boolean;
+  options: EvaluationRunOptions;
+}
+
+/**
+ * Everything that follows a run's verdict being written: its costs, and for a
+ * verdict that landed, the changed paths, check dispatch, approval-dismissal
+ * audit, `change.evaluated` event and GitHub report. Split out of
+ * {@link runEvaluationJob} so a verdict finished by a later job (SI-33) is
+ * followed by exactly the same steps.
+ */
+async function recordRunVerdict(
+  env: Env,
+  log: Logger,
+  verdict: RunVerdict,
+): Promise<EvaluationJobOutcome> {
+  const {
+    change,
+    project,
+    runId,
+    finalized,
+    evalRuns,
+    evalResult,
+    newStatus,
+    diff,
+    policy,
+    evaluatedSha,
+    evaluatedTreeOid,
+    workspaceHeadSha,
+    baseOid,
+    mergeBaseOid,
+    billingSubject,
+    actorUserId,
+    requester,
+    tipChanged,
+    baseChanged,
+    options,
+  } = verdict;
+  const changeId = change.id;
+  const { waitUntil } = options;
+
   // Recorded whether or not the verdict landed: the evaluators ran and the
   // spend happened either way, and a superseded run is still a real cost.
   const costSamples: CostSample[] = [
@@ -252,7 +341,7 @@ export async function runEvaluationJob(
     log.info("Evaluation run superseded while running; verdict discarded", {
       passed: evalResult.passed,
     });
-    return ok({ status: "superseded" });
+    return { status: "superseded" };
   }
 
   // The files this revision touches, so open changes that edit the same files
@@ -354,12 +443,12 @@ export async function runEvaluationJob(
     status: updatedChange.status,
     evalScore: evalResult.score,
   });
-  return ok({
+  return {
     status: "applied",
     change: updatedChange,
     evalResult,
     evalRuns: finalized.data.runs,
-  });
+  };
 }
 
 function transient(error: AppError | Error): EvaluationJobError {
