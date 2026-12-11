@@ -204,7 +204,10 @@ export async function checkDeployLag(
 
     const commits = Array.isArray(body.commits) ? (body.commits as CommitEntry[]) : [];
     const behindBy = typeof body.ahead_by === "number" ? body.ahead_by : commits.length;
-    const headSha = commits.at(-1)?.sha;
+    // GitHub lists at most a page of commits, oldest first: the last one is
+    // the branch head only when the whole range fits, so past that the alert
+    // names the branch. The first is the oldest missing commit either way.
+    const headSha = behindBy <= commits.length ? commits.at(-1)?.sha : undefined;
     const head = typeof headSha === "string" ? headSha : branch;
     // Measured from the oldest commit production is missing: the time it has
     // been waiting, however many merged after it.
@@ -213,9 +216,13 @@ export async function checkDeployLag(
     if (!Number.isFinite(since)) {
       return { status: "skipped", why: "GitHub compare did not date the missing commits" };
     }
-    const lagMinutes = Math.floor((now().getTime() - since) / 60_000);
-    const threshold = deployLagMinutes(env.DEPLOY_LAG_MINUTES);
-    if (lagMinutes < threshold) return { status: "behind", commit, head, behindBy, lagMinutes };
+    // Compared in milliseconds, so "longer than" holds at the boundary and a
+    // fractional setting works; whole minutes are only for the report.
+    const lagMs = now().getTime() - since;
+    const lagMinutes = Math.floor(lagMs / 60_000);
+    if (lagMs <= deployLagMinutes(env.DEPLOY_LAG_MINUTES) * 60_000) {
+      return { status: "behind", commit, head, behindBy, lagMinutes };
+    }
 
     // A push run on the branch still queued or running may be the deploy that
     // catches production up; give it the chance. (Push runs only: a scheduled
@@ -240,16 +247,25 @@ export async function checkDeployLag(
       return { status: "still-alerted", commit, head, behindBy, lagMinutes };
     }
 
+    // Claimed before raising, so an alert raised by a tick whose marker write
+    // then failed cannot repeat every five minutes: a failed write throws here
+    // and nothing is raised. The cost of that order is that a tick which dies
+    // between the two delays the alert by one hour, never loses it. KV has no
+    // compare-and-set, so this is not a lock, and needs none: the check runs
+    // from one cron trigger every five minutes and a tick takes seconds (each
+    // GitHub read is bounded at 10s), so ticks do not overlap; and
+    // raiseOpsAlert keeps one open issue per title, so a rare repeated cron
+    // delivery would at worst repeat one mail. No expiry: the marker is what
+    // lets a healthy tick close the issue, so it must outlast any outage of the
+    // check. Catching up deletes it.
+    await env.STATE.put(DEPLOY_LAG_ALERT_KEY, now().toISOString());
     await raiseOpsAlert(env, logger, {
       title: DEPLOY_LAG_ALERT_TITLE,
       body: [
-        `Production runs ${commit.slice(0, 7)}, but ${branch} on ${repo.owner}/${repo.repo} is at ${head.slice(0, 7)}: ${behindBy} commit${behindBy === 1 ? "" : "s"} behind. The oldest has waited ${lagMinutes} minutes, and no push-triggered CI run on ${branch} is queued or running, so nothing is on its way.`,
+        `Production runs ${commit.slice(0, 7)}, ${behindBy} commit${behindBy === 1 ? "" : "s"} behind ${branch} on ${repo.owner}/${repo.repo}${head === branch ? "" : ` (at ${head.slice(0, 7)})`}. The oldest has waited ${lagMinutes} minutes, and no push-triggered CI run on ${branch} is queued or running, so nothing is on its way.`,
         `Check the latest run on ${branch} (https://github.com/${repo.owner}/${repo.repo}/actions?query=branch%3A${encodeURIComponent(branch)}): a cancelled run, a failed deploy step, or a deploy guard that skipped the head commit are the usual causes. Re-running the latest run on ${branch} deploys its head.`,
         "This issue closes itself once production is on the branch head.",
       ].join("\n\n"),
-    });
-    await env.STATE.put(DEPLOY_LAG_ALERT_KEY, now().toISOString(), {
-      expirationTtl: 30 * 24 * 60 * 60,
     });
     return { status: "alerted", commit, head, behindBy, lagMinutes };
   } catch (error) {

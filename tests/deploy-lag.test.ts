@@ -197,6 +197,23 @@ describe("checkDeployLag (SI-81)", () => {
     expect(await openAlerts(env)).toHaveLength(0);
   });
 
+  it("waits until the lag is longer than the threshold, not equal to it", async () => {
+    const { env } = makeEnv();
+    expect(await run(env, fakeGitHub({ compare: behind(1, 15) }))).toMatchObject({
+      status: "behind",
+      lagMinutes: 15,
+    });
+    // A fractional setting counts in milliseconds: 0.5 minutes, 45 seconds old.
+    const half = makeEnv({ DEPLOY_LAG_MINUTES: "0.5" });
+    const page = behind(1, 1);
+    const [first] = page.body.commits;
+    if (first) first.commit.committer.date = new Date(NOW.getTime() - 45_000).toISOString();
+    expect(await run(half.env, fakeGitHub({ compare: page }))).toMatchObject({
+      status: "alerted",
+      lagMinutes: 0,
+    });
+  });
+
   it("measures the lag from the oldest missing commit, not the newest", async () => {
     const { env } = makeEnv();
     // Oldest 40 minutes ago, newest 38 minutes later: two minutes old.
@@ -228,10 +245,32 @@ describe("checkDeployLag (SI-81)", () => {
     });
     const alerts = await openAlerts(env);
     expect(alerts).toHaveLength(1);
-    expect(alerts[0]?.body).toContain("Production runs aaaaaaa, but main on stratum-eng/stratum");
-    expect(alerts[0]?.body).toContain("is at ccccccc: 3 commits behind");
+    expect(alerts[0]?.body).toContain(
+      "Production runs aaaaaaa, 3 commits behind main on stratum-eng/stratum (at ccccccc).",
+    );
     expect(alerts[0]?.body).toContain("waited 30 minutes");
     expect(kv.store.get(DEPLOY_LAG_ALERT_KEY)).toBe(NOW.toISOString());
+  });
+
+  it("names the branch, not a commit, when GitHub lists only part of the range", async () => {
+    const { env, kv } = makeEnv();
+    const put = vi.spyOn(kv, "put");
+    // 300 behind, one page of 250 listed: the last listed is not the head.
+    const page = behind(250, 600);
+    const github = fakeGitHub({ compare: { ...page, body: { ...page.body, ahead_by: 300 } } });
+    expect(await run(env, github)).toMatchObject({
+      status: "alerted",
+      head: "main",
+      behindBy: 300,
+      lagMinutes: 600,
+    });
+    const [alert] = await openAlerts(env);
+    expect(alert?.body).toContain(
+      "Production runs aaaaaaa, 300 commits behind main on stratum-eng/stratum.",
+    );
+    expect(alert?.body).not.toContain("ccccccc");
+    // The marker that closes the issue later does not expire.
+    expect(put).toHaveBeenCalledWith(DEPLOY_LAG_ALERT_KEY, NOW.toISOString());
   });
 
   it("honours DEPLOY_LAG_MINUTES and DEPLOY_LAG_BRANCH", async () => {
@@ -254,6 +293,23 @@ describe("checkDeployLag (SI-81)", () => {
     kv.store.set(DEPLOY_LAG_ALERT_KEY, new Date(NOW.getTime() - 61 * MINUTE).toISOString());
     expect((await run(env, github)).status).toBe("alerted");
     expect(await openAlerts(env)).toHaveLength(1);
+  });
+
+  it("claims the hourly marker before raising, and raises nothing if it cannot", async () => {
+    const { env, kv } = makeEnv();
+    const put = vi.spyOn(kv, "put");
+    await run(env, fakeGitHub({ compare: behind(1, 30) }));
+    // The marker is written before the alert is logged and filed.
+    const errorCall = (logger.error as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    expect(put.mock.invocationCallOrder[0]).toBeLessThan(errorCall ?? 0);
+
+    const failing = makeEnv();
+    vi.spyOn(failing.kv, "put").mockRejectedValueOnce(new Error("KV unavailable"));
+    expect(await run(failing.env, fakeGitHub({ compare: behind(1, 30) }))).toEqual({
+      status: "skipped",
+      why: "the check failed",
+    });
+    expect(await openAlerts(failing.env)).toHaveLength(0);
   });
 
   it("closes its alert once production catches up", async () => {
