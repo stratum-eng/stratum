@@ -1646,7 +1646,25 @@ describe("git smart-HTTP proxy — gated push (slice 2b)", () => {
     expect(vi.mocked(createChangeWithEvaluation)).not.toHaveBeenCalled();
   });
 
-  it("cleans up the fork and names the limits when the storage refuses the pack (SI-68)", async () => {
+  it("cleans up the fork and names the limits when the storage refuses the pack as too large (SI-68)", async () => {
+    const env = gatedEnv();
+    await seedProject(env);
+    stubFetch(() => new Response("too large", { status: 413 }));
+    const res = await app.fetch(
+      req("/@owner/repo.git/git-receive-pack", {
+        method: "POST",
+        headers: basic(OWNER_TOKEN),
+        body: MAIN_PUSH,
+      }),
+      env,
+    );
+    const text = await res.text();
+    expect(text).toContain("Stratum's storage refused the push as too large (HTTP 413)");
+    expect(vi.mocked(env.ARTIFACTS.delete)).toHaveBeenCalledWith("push-abcd1234");
+    expect(vi.mocked(createChangeWithEvaluation)).not.toHaveBeenCalled();
+  });
+
+  it("cleans up the fork and says to try again when the storage errors on the pack (SI-68)", async () => {
     const env = gatedEnv();
     await seedProject(env);
     stubFetch(() => new Response("boom", { status: 500 }));
@@ -1659,7 +1677,8 @@ describe("git smart-HTTP proxy — gated push (slice 2b)", () => {
       env,
     );
     const text = await res.text();
-    expect(text).toContain("Stratum's storage refused the push (HTTP 500)");
+    expect(text).toContain("Stratum's storage could not take the push (HTTP 500); try again");
+    expect(text).not.toContain("MiB");
     expect(vi.mocked(env.ARTIFACTS.delete)).toHaveBeenCalledWith("push-abcd1234");
     expect(vi.mocked(createChangeWithEvaluation)).not.toHaveBeenCalled();
   });
@@ -1836,7 +1855,30 @@ describe("git smart-HTTP proxy — push limits named in-protocol (SI-68)", () =>
     const res = await push(env, WS_MAIN_PUSH);
     expect(res.status).toBe(200);
     const text = await res.text();
-    expect(text).toContain("ng refs/heads/main Stratum's storage refused the push (HTTP 413)");
+    expect(text).toContain(
+      "ng refs/heads/main Stratum's storage refused the push as too large (HTTP 413)",
+    );
+  });
+
+  it("refuses a workspace push in-protocol with no limit advice when the storage answers another error", async () => {
+    const env = await wsEnv();
+    stubFetch(() => new Response("expired", { status: 401 }));
+    const res = await push(env, WS_MAIN_PUSH);
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain(
+      "ng refs/heads/main Stratum's storage could not take the push (HTTP 401)",
+    );
+    expect(text).not.toContain("MiB");
+  });
+
+  it("still fails a workspace push closed on an upstream redirect", async () => {
+    const env = await wsEnv();
+    stubFetch(
+      () => new Response(null, { status: 302, headers: { Location: "https://evil.example/" } }),
+    );
+    const res = await push(env, WS_MAIN_PUSH);
+    expect(res.status).toBe(502);
   });
 
   it("still maps an upstream error on a fetch to 502", async () => {

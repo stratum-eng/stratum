@@ -427,10 +427,11 @@ refused before anything is stored, and `git push` names the limit. Push in
 smaller steps: push an earlier commit first with
 `git push <remote> <commit>:<branch>`, then the rest.
 
-If the push says `Stratum's storage refused the push (HTTP …)`, the storage
-itself turned it down; the message lists the limits it may have hit. If none
-applies, try again, and report it with the time of the push if it keeps
-failing.
+If the push says `Stratum's storage refused the push as too large (HTTP 413)`,
+the storage itself turned it down; the message lists the limits it may have
+hit, and the same advice applies. If it says `Stratum's storage could not take
+the push (HTTP …)`, nothing was stored and it is not a size problem: try
+again, and report it with the time of the push if it keeps failing.
 
 ### A commit through the API or MCP is refused for a file's size
 

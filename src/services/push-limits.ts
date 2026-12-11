@@ -12,9 +12,9 @@
  * reason instead of "RPC failed".
  *
  * Artifacts documents no error shape for its own refusals, so a refusal from
- * upstream is not matched against strings: the push is refused with every
- * limit it may have hit, and the proxy logs the upstream answer so the exact
- * shape can be mapped once it is seen.
+ * upstream is not matched against strings: a 413 is refused with every limit
+ * it may have hit, any other error with a plain "try again", and the proxy
+ * logs the upstream answer so the exact shape can be mapped once it is seen.
  */
 import { ARTIFACTS_FILE_LIMIT_BYTES, formatFileBytes } from "./import-size-check";
 
@@ -86,17 +86,29 @@ export function requestTooLargeText(capBytes: number, push = false): string {
 }
 
 /**
- * The refusal when Artifacts itself answered a forwarded push with an error.
- * Its error shape is undocumented, so this names every limit the push may
- * have hit rather than guessing which.
+ * The refusal when Artifacts itself answered a forwarded push with an error
+ * (never a redirect, which the proxy refuses on its status alone). Only a 413
+ * says the push was too large, and Artifacts documents no finer error shape,
+ * so a 413 names every limit the push may have hit rather than guessing which.
+ * Any other status (an expired token, a rate limit, an outage) is not a size
+ * problem, so it gets a plain "try again" with no advice about limits.
  */
 export function upstreamPushRefusal(status: number): PushRefusal {
+  if (status === 413) {
+    return {
+      reason: `Stratum's storage refused the push as too large (HTTP ${status})`,
+      messages: [
+        `Stratum's storage refused this push as too large (HTTP ${status}).`,
+        `It refuses a push over ${formatFileBytes(ARTIFACTS_PUSH_LIMIT_BYTES)} or ${ARTIFACTS_PUSH_OBJECT_LIMIT.toLocaleString("en-US")} objects, and any file over ${formatFileBytes(ARTIFACTS_FILE_LIMIT_BYTES)}.`,
+        SPLIT_ADVICE,
+      ],
+    };
+  }
   return {
-    reason: `Stratum's storage refused the push (HTTP ${status})`,
+    reason: `Stratum's storage could not take the push (HTTP ${status}); try again`,
     messages: [
-      `Stratum's storage refused this push (HTTP ${status}).`,
-      `It refuses a push over ${formatFileBytes(ARTIFACTS_PUSH_LIMIT_BYTES)} or ${ARTIFACTS_PUSH_OBJECT_LIMIT.toLocaleString("en-US")} objects, and any file over ${formatFileBytes(ARTIFACTS_FILE_LIMIT_BYTES)}.`,
-      `If none of those applies, try again; if it keeps failing, report it with the time of the push. ${SPLIT_ADVICE}`,
+      `Stratum's storage answered HTTP ${status} to this push, so nothing was stored.`,
+      "Try again; if it keeps failing, report it with the time of the push.",
     ],
   };
 }

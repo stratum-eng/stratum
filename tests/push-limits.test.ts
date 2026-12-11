@@ -60,12 +60,25 @@ describe("push limits (SI-68)", () => {
     expect(pulls).toBeLessThan(5);
   });
 
-  it("names every limit when the storage refused the push", () => {
-    const text = upstreamPushRefusal(413).messages.join(" ");
-    expect(text).toContain("HTTP 413");
+  it("names every limit when the storage refused the push as too large", () => {
+    const refusal = upstreamPushRefusal(413);
+    const text = refusal.messages.join(" ");
+    expect(refusal.reason).toBe("Stratum's storage refused the push as too large (HTTP 413)");
     expect(text).toContain("64 MiB");
     expect(text).toContain("50,000 objects");
     expect(text).toContain("32 MiB");
+    expect(text).toContain("git push <remote> <commit>:<branch>");
+  });
+
+  it("gives no advice about limits for any other storage error", () => {
+    for (const status of [401, 403, 404, 429, 500, 503]) {
+      const refusal = upstreamPushRefusal(status);
+      const text = `${refusal.reason} ${refusal.messages.join(" ")}`;
+      expect(text).toContain(`HTTP ${status}`);
+      expect(text).toContain("try again");
+      expect(text).not.toContain("MiB");
+      expect(text).not.toContain("git push");
+    }
   });
 
   it("trims an upstream error body to printable text", async () => {

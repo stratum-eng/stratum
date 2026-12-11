@@ -489,8 +489,10 @@ async function proxyUpstream(
       body: snippet,
     });
     // A push is refused in-protocol, so `git push` prints why rather than
-    // "RPC failed".
-    if (push) return refusePush(push, upstreamPushRefusal(upstream.status));
+    // "RPC failed". A redirect still fails closed as an upstream error.
+    if (push && (upstream.status < 300 || upstream.status >= 400)) {
+      return refusePush(push, upstreamPushRefusal(upstream.status));
+    }
     return upstreamError();
   }
 
@@ -1041,6 +1043,9 @@ async function forwardPackToWorkspace(
       status: upstream.status,
       body: snippet,
     });
+    // A redirect is a transport failure like any other; an error status is
+    // the storage's answer to this push.
+    if (upstream.status >= 300 && upstream.status < 400) return null;
     return { refusedStatus: upstream.status };
   }
   const responseBody = new Uint8Array(await upstream.arrayBuffer());
