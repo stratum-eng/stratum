@@ -116,13 +116,15 @@ export interface LandedPath {
   path: string;
   change: "added" | "modified" | "deleted" | "unchanged";
   oid?: string;
+  mode?: string;
 }
 
 /**
  * The paths where what landed differs from what was staged: a file whose blob
- * id is not the staged one, or that did not land at all, and a deletion or
- * rename source that is still there. An empty list means the commit holds
- * exactly the staged contents.
+ * id is not the staged one, whose mode is not the one the commit was asked to
+ * set (a chmod leaves the blob id as it was, so only the mode shows it), or
+ * that did not land at all, and a deletion or rename source that is still
+ * there. An empty list means the commit holds exactly the staged contents.
  */
 export function landedMismatches(staged: StagedChanges, landed: LandedPath[]): string[] {
   const byPath = new Map(landed.map((entry) => [entry.path, entry]));
@@ -133,6 +135,12 @@ export function landedMismatches(staged: StagedChanges, landed: LandedPath[]): s
     // the workspace already held those bytes, so a missing one went missing.
     if (!entry || entry.change === "deleted") problems.push(`${path} did not land`);
     else if (entry.oid !== oid) problems.push(`${path} landed with different contents`);
+    else {
+      const mode = staged.mode[path];
+      if (mode !== undefined && entry.mode !== mode) {
+        problems.push(`${path} landed with mode ${entry.mode ?? "unknown"}, not ${mode}`);
+      }
+    }
   }
   for (const path of [...staged.delete, ...Object.keys(staged.rename)]) {
     if (byPath.get(path)?.change !== "deleted") problems.push(`${path} was not removed`);

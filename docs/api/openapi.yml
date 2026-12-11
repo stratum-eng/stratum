@@ -4166,7 +4166,7 @@ paths:
         Writes, patches, deletes and renames files, and sets file modes, on the
         workspace fork as one commit, then answers with what the commit holds.
         A path may appear in only one of files, patch, delete and rename; a
-        request with nothing in any of them is refused. Bounded to 2000 paths
+        request with nothing in any of them or in mode is refused. Bounded to 2000 paths
         (all kinds counted together) / 25 MiB per commit. Requires project
         write access AND workspace write access (creator or admin); failures
         return 404 to avoid leaking existence.

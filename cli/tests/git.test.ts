@@ -172,4 +172,22 @@ describe("landedMismatches (SI-110)", () => {
       "gone.txt was not removed",
     ]);
   });
+
+  it("names a chmod that landed with the wrong mode, though the blob id matches", () => {
+    const chmod = {
+      write: ["run.sh"],
+      delete: [],
+      rename: {},
+      mode: { "run.sh": "100755" },
+      oid: { "run.sh": "ccc" },
+    };
+    expect(
+      landedMismatches(chmod, [
+        { path: "run.sh", change: "unchanged", oid: "ccc", mode: "100644" },
+      ]),
+    ).toEqual(["run.sh landed with mode 100644, not 100755"]);
+    expect(
+      landedMismatches(chmod, [{ path: "run.sh", change: "modified", oid: "ccc", mode: "100755" }]),
+    ).toEqual([]);
+  });
 });

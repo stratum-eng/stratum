@@ -344,7 +344,7 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
 ```
 
 - **`files`:** path to complete new contents (text). Required unless one of the
-  other three has an entry.
+  other four (`patch`, `delete`, `rename`, `mode`) has an entry.
 - **`patch`:** path of a tracked UTF-8 text file to a unified diff for it, such
   as one file's section of `git diff` (hunks required, `---`/`+++` headers
   optional and, when present, naming the same path). It is applied to the file

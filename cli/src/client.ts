@@ -301,6 +301,7 @@ export class StratumClient {
           path: string;
           change: "added" | "modified" | "deleted" | "unchanged";
           oid?: string;
+          mode?: string;
         }>;
       };
     }>("POST", `/api/workspaces/${encodeURIComponent(workspace)}/commit`, {
