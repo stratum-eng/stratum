@@ -533,3 +533,135 @@ describe("production price configuration", () => {
     expect(priceFor("@cf/zai-org/glm-5.3", table).cachedInputPerMTok).toBe(0.26);
   });
 });
+
+/**
+ * `db` with each budget read (the SELECT `checkReviewBudget` makes) held until
+ * `hold` resolves for that read's 1-based number, so a test can order a read
+ * against another call's model answer and spend.
+ */
+function holdBudgetReads(inner: D1Database, hold: (read: number) => Promise<void>): D1Database {
+  let reads = 0;
+  return new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+      return (sql: string) => {
+        const stmt = target.prepare(sql);
+        if (!sql.startsWith("SELECT usd_micros FROM review_spend")) return stmt;
+        return {
+          bind: (...args: unknown[]) => {
+            const bound = stmt.bind(...args);
+            return {
+              first: async <T>() => {
+                reads += 1;
+                await hold(reads);
+                return bound.first<T>();
+              },
+            };
+          },
+        };
+      };
+    },
+  });
+}
+
+describe("a call whose caller has given up (SI-83)", () => {
+  const options = (deadlineAt: number) => ({ maxOutputTokens: 1_000, deadlineAt });
+
+  it("is skipped, not sent, when the deadline passes while it waits on the budget check", async () => {
+    let clock = AT.getTime();
+    const slowDb = holdBudgetReads(db, async () => {
+      clock += 10_000;
+    });
+    const inner = fakeProvider();
+    const provider = new BudgetedLlmProvider(inner, {
+      env: { ...env, DB: slowDb },
+      logger,
+      config: config(),
+      subject: ORG_PROJECT,
+      now: () => new Date(clock),
+    });
+
+    const result = await provider.run(SCOUT, messages, options(AT.getTime() + 5_000));
+
+    expect(inner.run).not.toHaveBeenCalled();
+    expect(result.success).toBe(false);
+    expect(await spentMicros("platform", "2026-12")).toBe(0);
+    expect(await spentMicros("project:proj_org", "2026-12-06")).toBe(0);
+  });
+
+  it("is skipped without a budget read when the deadline has already passed", async () => {
+    const inner = fakeProvider();
+    let reads = 0;
+    const countingDb = holdBudgetReads(db, async (read) => {
+      reads = read;
+    });
+    const provider = new BudgetedLlmProvider(inner, {
+      env: { ...env, DB: countingDb },
+      logger,
+      config: config(),
+      subject: ORG_PROJECT,
+      now: () => AT,
+    });
+
+    const result = await provider.run(SCOUT, messages, options(AT.getTime()));
+
+    expect(result.success).toBe(false);
+    expect(inner.run).not.toHaveBeenCalled();
+    expect(reads).toBe(0);
+  });
+
+  it("still runs, and records, when it starts before its deadline", async () => {
+    const inner = fakeProvider();
+    const provider = new BudgetedLlmProvider(inner, {
+      env,
+      logger,
+      config: config(),
+      subject: ORG_PROJECT,
+      now: () => AT,
+    });
+    const result = await provider.run(SCOUT, messages, options(AT.getTime() + 1));
+    expect(result.success).toBe(true);
+    expect(inner.run).toHaveBeenCalledTimes(1);
+    expect(await spentMicros("platform", "2026-12")).toBe(270_000);
+  });
+
+  it("is never sent when the evaluator times out while the part waits on the budget check", async () => {
+    vi.useFakeTimers({ now: AT });
+    try {
+      // The budget read returns only after the gate's 5s limit has passed.
+      const slowDb = holdBudgetReads(
+        db,
+        () => new Promise((resolve) => setTimeout(resolve, 6_000)),
+      );
+      const inner = fakeProvider();
+      const evaluator = new LLMEvaluator(
+        new BudgetedLlmProvider(inner, {
+          env: { ...env, DB: slowDb },
+          logger,
+          config: config(),
+          subject: ORG_PROJECT,
+        }),
+        "platform",
+      );
+      const pending = evaluator.evaluate(
+        "+ const x = 1;\n",
+        { evaluators: [{ type: "llm", model: SCOUT, timeoutMs: 5_000 }] } as EvalPolicy,
+        logger,
+      );
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+      if (!result.success) throw result.error;
+      expect(result.data.passed).toBe(false);
+      expect(result.data.reason).toContain("no verdict within 5000ms");
+
+      // The reads (platform month, then project day) finish after the gate
+      // gave up: the part is dropped, unbilled.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(inner.run).not.toHaveBeenCalled();
+      expect(await spentMicros("platform", "2026-12")).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
