@@ -55,9 +55,8 @@ describe("Node built-ins are refused under src/ (SI-111)", () => {
     expect(rule?.level).toBe("error");
     const restricted = new Set(Object.keys(rule?.options?.paths ?? {}));
 
-    const names = new Set(
-      builtinModules.filter((m) => !m.startsWith("_")).map((m) => m.replace(/^node:/, "")),
-    );
+    // Underscore-prefixed internals (_http_agent, _tls_wrap, ...) are importable too.
+    const names = new Set(builtinModules.map((m) => m.replace(/^node:/, "")));
     const missing: string[] = [];
     for (const name of names) {
       if (ALLOWED.has(name)) continue;
