@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { type EventActor, emitEvent } from "../queue/events";
+import { ARTIFACTS_FILE_LIMIT_BYTES, formatFileBytes } from "../services/import-size-check";
 import {
   credentialMintRefused,
   mintFactorsOf,
@@ -526,7 +527,9 @@ app.post("/:name/commit", async (c) => {
     // cloned the repo, and was refused afterwards — the expensive work this
     // block exists to avoid.
     if (fileBytes > MAX_FILE_BYTES) {
-      return badRequest(`file ${path} exceeds the ${MAX_FILE_BYTES}-byte per-file limit`);
+      return badRequest(
+        `file ${path} is ${formatFileBytes(fileBytes)}, over the ${formatFileBytes(MAX_FILE_BYTES)} per-file limit for a commit through the API; push it over the workspace's git remote instead, which takes files up to ${formatFileBytes(ARTIFACTS_FILE_LIMIT_BYTES)}`,
+      );
     }
     totalBytes += fileBytes + new TextEncoder().encode(path).byteLength;
     if (totalBytes > MAX_COMMIT_BYTES) {
@@ -549,7 +552,9 @@ app.post("/:name/commit", async (c) => {
   for (const [path, patchText] of Object.entries(patches)) {
     const patchBytes = new TextEncoder().encode(patchText).byteLength;
     if (patchBytes > MAX_FILE_BYTES) {
-      return badRequest(`the patch for ${path} exceeds the ${MAX_FILE_BYTES}-byte per-file limit`);
+      return badRequest(
+        `the patch for ${path} is ${formatFileBytes(patchBytes)}, over the ${formatFileBytes(MAX_FILE_BYTES)} per-file limit for a commit through the API`,
+      );
     }
     totalBytes += patchBytes + new TextEncoder().encode(path).byteLength;
     if (totalBytes > MAX_COMMIT_BYTES) {

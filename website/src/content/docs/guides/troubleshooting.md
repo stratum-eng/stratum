@@ -416,6 +416,28 @@ token's owner has access.
 The project, or its owner's account, is being deleted. Writes are refused so
 the cascade is not fighting new rows.
 
+## Pushes and commits
+
+### `git push` says the push is over a limit
+
+Stratum's storage takes at most 50,000 objects (commits, folders and file
+versions) in one push and at most 32 MiB per file, and Stratum's git remote
+reads at most 50 MiB of one push. A push over the object count or the size is
+refused before anything is stored, and `git push` names the limit. Push in
+smaller steps: push an earlier commit first with
+`git push <remote> <commit>:<branch>`, then the rest.
+
+If the push says `Stratum's storage refused the push (HTTP …)`, the storage
+itself turned it down; the message lists the limits it may have hit. If none
+applies, try again, and report it with the time of the push if it keeps
+failing.
+
+### A commit through the API or MCP is refused for a file's size
+
+A commit through the API, the CLI or `stratum_commit` takes files and patches
+up to 10 MiB each, and 25 MiB in all (8 MB over MCP). Push a larger file over
+the workspace's git remote instead, which takes files up to 32 MiB.
+
 ## Getting help
 
 Include the machine-readable `code` where there is one, the project path, and

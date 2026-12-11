@@ -33,6 +33,12 @@ export interface ReceivePackRequest {
    * these lines unchanged.
    */
   shallow: string[];
+  /**
+   * Where the packfile starts in the parsed bytes: just past the flush-pkt
+   * that ends the command section. The pack's 12-byte header (`PACK`, version,
+   * object count) sits here when the request carries one.
+   */
+  packOffset: number;
 }
 
 export const FLUSH_PKT = encoder.encode("0000");
@@ -94,7 +100,10 @@ export function parseReceivePackRequest(body: Uint8Array): Result<ReceivePackReq
       return err(new AppError("malformed pkt-line length", "GIT_PROTOCOL", 400));
     }
     const length = Number.parseInt(lengthHex, 16);
-    if (length === 0) break; // flush-pkt: end of command section
+    if (length === 0) {
+      offset += 4; // flush-pkt: end of command section
+      break;
+    }
     if (length < 4 || offset + length > body.byteLength) {
       return err(new AppError("pkt-line length out of range", "GIT_PROTOCOL", 400));
     }
@@ -132,7 +141,7 @@ export function parseReceivePackRequest(body: Uint8Array): Result<ReceivePackReq
   if (commands.length === 0) {
     return err(new AppError("receive-pack request contains no commands", "GIT_PROTOCOL", 400));
   }
-  return ok({ commands, capabilities, shallow });
+  return ok({ commands, capabilities, shallow, packOffset: offset });
 }
 
 /** Why (and on which ref) a push was refused by {@link checkWorkspacePushPolicy}. */
