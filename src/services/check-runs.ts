@@ -629,7 +629,9 @@ export async function rerunCheck(
       ),
     );
   }
-  if (!entry && ci !== undefined && ciChecksPaused(env, project)) {
+  // `entry` is a `checks` evaluator's entry, never a CI step: the policy
+  // parser refuses a name both declare. So a CI step always lands here.
+  if (entry === undefined && ci !== undefined && ciChecksPaused(env, project)) {
     return err(
       new AppError(
         "First-party CI is switched off for this project on this instance",
