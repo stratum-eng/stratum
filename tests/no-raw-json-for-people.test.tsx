@@ -561,6 +561,12 @@ describe("htmlErrorPagesMiddleware", () => {
     expect(await res.text()).toBe("application/json+json");
   });
 
+  it("keeps JSON for a client that says HTML is not acceptable", async () => {
+    const res = await get("/auth/missing", "text/html;q=0, application/json");
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Missing state parameter" });
+  });
+
   it("leaves API paths, non-HTML clients and successes alone", async () => {
     const api = await get("/api/thing", HTML_ACCEPT);
     expect(await api.json()).toEqual({ error: "Thing is not configured" });
