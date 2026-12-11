@@ -23,7 +23,12 @@
  *
  * Findings go to {@link raiseOpsAlert}; a clean run closes the alert.
  */
-import { ADVISORY_WOULD_FAIL, ADVISORY_WOULD_PASS, reviewOutcome } from "../evaluation/advisory";
+import {
+  ADVISORY_WOULD_FAIL,
+  ADVISORY_WOULD_PASS,
+  reviewOutcome,
+  splitAdvisory,
+} from "../evaluation/advisory";
 import { LLMEvaluator } from "../evaluation/llm-evaluator";
 import { WorkersAiProvider } from "../evaluation/llm-provider";
 import { type ReviewCase, reviewCase } from "../evaluation/review-eval";
@@ -337,7 +342,7 @@ export async function countUnfinishedAdvisoryReviews(
         outcome: parseOutcome(run.outcome),
       });
       if (outcome?.kind !== "incomplete") continue;
-      const rest = run.reason.replace(/^Advisory, would have (?:failed|passed):\s*/, "");
+      const { rest } = splitAdvisory(run.reason);
       causes[unfinishedReviewCause(rest)]++;
     }
     const troubled = causes.timeout + causes.error;
