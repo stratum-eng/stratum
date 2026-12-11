@@ -769,9 +769,10 @@ async function readBodyUpTo(
     if (done) break;
     if (total + value.byteLength > cap) {
       // Keep only what fits under the cap: one oversized chunk (or a whole
-      // request delivered at once) must not be held past it.
+      // request delivered at once) must not be held past it. A copy, not a
+      // view, so the rest of the chunk's buffer can be freed.
       const room = cap - total;
-      if (room > 0) chunks.push(value.subarray(0, room));
+      if (room > 0) chunks.push(value.slice(0, room));
       total += Math.max(room, 0);
       overCap = true;
       await reader.cancel();

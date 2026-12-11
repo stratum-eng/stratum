@@ -130,7 +130,8 @@ export async function upstreamErrorSnippet(response: Response, max = 400): Promi
     while (total < limit) {
       const { done, value } = await reader.read();
       if (done) break;
-      const part = value.subarray(0, limit - total);
+      // A copy, not a view, so an oversized chunk's buffer is not kept.
+      const part = value.byteLength > limit - total ? value.slice(0, limit - total) : value;
       chunks.push(part);
       total += part.byteLength;
     }
