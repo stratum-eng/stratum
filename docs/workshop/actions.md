@@ -134,8 +134,8 @@ report adds them up.
   wants (a review, a reply on a thread, a resolved thread, dismissing a stale
   CodeRabbit request for changes, the foreman's soak ledger) goes in its final
   answer, and the "After the agents" job, which runs no model, makes it after
-  checking it: only from an agent with an issue of its own (the foreman makes
-  no GitHub writes), only on the open workshop pull request for that issue, a reply or thread only on that pull request, a review only on its
+  checking it: only from an agent with an issue of its own (the foreman's
+  only GitHub write is its soak ledger), only on the open workshop pull request for that issue, a reply or thread only on that pull request, a review only on its
   current head and only as a comment, a dismissal only of CodeRabbit's request
   for changes, a resolved thread only if a review bot started it (a person's
   thread, anyone's on this public repository, holds the merge until a person
