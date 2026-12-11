@@ -133,7 +133,7 @@ export class StratumClient {
     return (await response.json()) as T;
   }
 
-  // ── Projects ────────────────────────────────────────────────────────────
+  // ── Projects ─────────────────────────────────────────────────────────────────────
 
   async listProjects() {
     return this.request<{ projects: unknown[] }>("GET", "/api/projects");
@@ -218,7 +218,7 @@ export class StratumClient {
     return this.request<unknown>("POST", `${projectPath(ref)}/sync`, {});
   }
 
-  // ── Organizations ───────────────────────────────────────────────────────
+  // ── Organizations ───────────────────────────────────────────────────────────────
 
   async createOrg(name: string, slug: string) {
     return this.request<unknown>("POST", "/api/orgs", { name, slug });
@@ -266,7 +266,7 @@ export class StratumClient {
     );
   }
 
-  // ── Workspaces ──────────────────────────────────────────────────────────
+  // ── Workspaces ──────────────────────────────────────────────────────────────────────
 
   async createWorkspace(ref: ProjectRef, name?: string) {
     return this.request<{ workspace: string; remote: string; path: string }>(
@@ -306,7 +306,11 @@ export class StratumClient {
     projectId: string,
     files: Record<string, string>,
     message: string,
-    edits: { delete?: string[]; rename?: Record<string, string> } = {},
+    edits: {
+      delete?: string[];
+      rename?: Record<string, string>;
+      patch?: Record<string, string>;
+    } = {},
   ) {
     return this.request<{
       workspace: string;
@@ -314,6 +318,7 @@ export class StratumClient {
       filesChanged: string[];
       deleted?: string[];
       renamed?: Record<string, string>;
+      patched?: string[];
     }>("POST", `/api/workspaces/${encodeURIComponent(workspace)}/commit`, {
       files,
       ...edits,
@@ -322,7 +327,7 @@ export class StratumClient {
     });
   }
 
-  // ── Changes ─────────────────────────────────────────────────────────────
+  // ── Changes ───────────────────────────────────────────────────────────────────────
 
   async createChange(
     ref: ProjectRef,
@@ -434,7 +439,7 @@ export class StratumClient {
     );
   }
 
-  // ── Issues ──────────────────────────────────────────────────────────────
+  // ── Issues ────────────────────────────────────────────────────────────────────────
 
   async createIssue(
     ref: ProjectRef,
@@ -498,7 +503,7 @@ export class StratumClient {
     );
   }
 
-  // ── Account ─────────────────────────────────────────────────────────────
+  // ── Account ───────────────────────────────────────────────────────────────────────
 
   /** Who the credential acts as. A user credential gets its account; an OAuth
    * grant bound to an agent (#409) gets the agent and the owner it acts for. */
