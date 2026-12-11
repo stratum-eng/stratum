@@ -632,11 +632,14 @@ export interface WorkspaceEvaluation {
    */
   policy: EvalPolicy;
   /**
-   * True when the advisory AI review was left out of this pass to run as a
-   * reviewer job (SI-33): `evalRuns` then carries a pending `llm` placeholder
-   * in its place.
+   * Set when the AI review was left out of this pass to run as a reviewer job
+   * (SI-33). `"advisory"`: `evalRuns` carries a pending `llm` placeholder in
+   * its place and `evalResult` is the verdict. `"blocking"`: `evalRuns` holds
+   * only the other evaluators' runs, and the verdict waits for the review.
    */
-  reviewDeferred: boolean;
+  reviewDeferred: false | "advisory" | "blocking";
+  /** Blocking only: where the review's run goes among `evalRuns`, as an inline pass orders it. */
+  reviewIndex: number;
 }
 
 /**
@@ -783,11 +786,12 @@ export async function evaluateWorkspace(
      */
     stillCurrent?: () => Promise<boolean>;
     /**
-     * Leave an advisory AI review out of this pass, to run as a reviewer job
-     * (SI-33), when its provider resolves. A blocking review, or one whose
-     * provider is unavailable, still runs here.
+     * Leave the AI review out of this pass, to run as a reviewer job (SI-33),
+     * when its provider resolves: an advisory one with `"advisory"`, and a
+     * blocking one too with `"all"`. One whose provider is unavailable still
+     * runs here.
      */
-    deferAdvisoryReview?: boolean;
+    deferReview?: "advisory" | "all";
   },
 ): Promise<Result<WorkspaceEvaluation, AppError>> {
   const { project, workspaceRemote, actorUserId, waitUntil, stillCurrent } = args;
@@ -847,12 +851,19 @@ export async function evaluateWorkspace(
   );
   // Deferred only when it would really run: a review that cannot run fails
   // here, inline, as it always has.
-  const reviewDeferred =
-    args.deferAdvisoryReview === true &&
-    advisoryLlmEntry(policy) !== undefined &&
+  const reviewIndex = built.findIndex(({ type }) => type === "llm");
+  const reviewRuns =
+    args.deferReview !== undefined &&
     built.some(
       ({ type, evaluator }) => type === "llm" && !(evaluator instanceof UnavailableEvaluator),
     );
+  const reviewDeferred: WorkspaceEvaluation["reviewDeferred"] = !reviewRuns
+    ? false
+    : advisoryLlmEntry(policy) !== undefined
+      ? "advisory"
+      : args.deferReview === "all"
+        ? "blocking"
+        : false;
   const evaluators = reviewDeferred ? built.filter(({ type }) => type !== "llm") : built;
   // A deferred review is read in full by its job, so no prior review is planned.
   const priorReview = reviewDeferred ? undefined : args.priorReview;
@@ -892,7 +903,9 @@ export async function evaluateWorkspace(
       ? { files: nativeReviewFiles(env.ARTIFACTS, workspaceRemote, evaluatedSha, logger) }
       : {}),
   });
-  if (reviewDeferred) ran.push({ evaluatorType: "llm", result: pendingReviewPlaceholder() });
+  if (reviewDeferred === "advisory") {
+    ran.push({ evaluatorType: "llm", result: pendingReviewPlaceholder() });
+  }
   const evaluated = combineVerdict(ran, policy, logger);
   const stamped = stampReviews(evaluated.evalRuns, {
     tipSha: evaluatedSha,
@@ -920,6 +933,7 @@ export async function evaluateWorkspace(
     billingSubject,
     policy,
     reviewDeferred,
+    reviewIndex,
   });
 }
 

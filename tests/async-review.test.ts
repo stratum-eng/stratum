@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authMiddleware } from "../src/middleware/auth";
 import { handleEvaluationQueue } from "../src/queue/evaluation-queue";
 import { changesRouter } from "../src/routes/changes";
+import { reviewsRouter } from "../src/routes/reviews";
 import { getChange } from "../src/storage/changes";
 import type { Env, EvaluationQueueMessage, MessageBatch, RunReviewMessage } from "../src/types";
 import type { Logger } from "../src/utils/logger";
@@ -83,6 +84,7 @@ import {
   combineVerdict,
   pendingReviewPlaceholder,
 } from "../src/services/change-flow";
+import { sweepStuckEvaluations } from "../src/services/evaluation-run";
 import { stampReviews } from "../src/services/incremental-review";
 import { sweepOverdueReviewerJobs } from "../src/services/review-job";
 import { listEvalRuns } from "../src/storage/eval-runs";
@@ -128,6 +130,7 @@ function makeApp() {
   const app = new Hono<{ Bindings: Env }>();
   app.use("*", authMiddleware);
   app.route("/api", changesRouter);
+  app.route("/api", reviewsRouter);
   return app;
 }
 
@@ -749,5 +752,533 @@ describe("combining a verdict with a pending review (SI-33 part 3)", () => {
     });
     expect(runs[0]).toBe(placeholder);
     expect(note).toBe("");
+  });
+});
+
+describe("async blocking AI review (SI-33 part 4)", () => {
+  // The review sits between two evaluators, so the order the verdict's
+  // reasons read in is part of what must match the inline run.
+  const BLOCKING_POLICY: EvalPolicy = {
+    evaluators: [{ type: "llm" }, { type: "diff" }],
+    merge: { requiredEvaluators: ["llm"], allowForce: true },
+  };
+  const FAILING_DIFF_POLICY: EvalPolicy = {
+    evaluators: [{ type: "llm" }, { type: "diff", forbiddenPatterns: ["hello"] }],
+  };
+
+  let db: D1Database;
+  let send: ReturnType<typeof vi.fn>;
+  let aiRun: ReturnType<typeof vi.fn>;
+  let env: Env;
+  const answers: Array<Record<string, unknown>> = [];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    answers.length = 0;
+    ({ db } = makeSqliteD1());
+    send = vi.fn(async () => undefined);
+    aiRun = vi.fn(async () => ({
+      response: JSON.stringify(
+        answers.shift() ?? { score: 0.9, passed: true, reason: "Looks right.", issues: [] },
+      ),
+      usage: { prompt_tokens: 200, completion_tokens: 20 },
+    }));
+    env = {
+      DB: db,
+      STATE: {} as KVNamespace,
+      ARTIFACTS: {} as Env["ARTIFACTS"],
+      EVALUATION_QUEUE: { send } as unknown as Env["EVALUATION_QUEUE"],
+      AI: { run: aiRun } as unknown as Env["AI"],
+      ASYNC_REVIEW: "all",
+    };
+    vi.mocked(getProject).mockResolvedValue({ success: true, data: project });
+    vi.mocked(getWorkspace).mockResolvedValue({ success: true, data: workspace });
+    vi.mocked(loadPolicy).mockResolvedValue(BLOCKING_POLICY);
+    vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt("tip-1"));
+    secretScanEvaluate.mockResolvedValue({
+      success: true,
+      data: { score: 1, passed: true, reason: "No secrets detected" },
+    });
+  });
+
+  const fetchApi = (request: Request) => makeApp().fetch(request, env);
+
+  async function evaluated(): Promise<{ id: string; runId: string; review?: RunReviewMessage }> {
+    const res = await fetchApi(createChange());
+    expect(res.status).toBe(202);
+    const { change: created } = (await res.json()) as { change: { id: string; evalRunId: string } };
+    await evaluateRun(created.id, created.evalRunId);
+    return { id: created.id, runId: created.evalRunId, review: reviewMessages().at(-1) };
+  }
+
+  async function evaluateRun(changeId: string, runId: string) {
+    const { batch, message } = batchOf({ type: "change.evaluate", changeId, runId });
+    await handleEvaluationQueue(batch, env);
+    expect(message.ack).toHaveBeenCalled();
+  }
+
+  function reviewMessages(): RunReviewMessage[] {
+    return send.mock.calls
+      .map(([body]) => body as EvaluationQueueMessage)
+      .filter((body): body is RunReviewMessage => body.type === "review.run");
+  }
+
+  async function deliverReview(review: RunReviewMessage | undefined, attempts = 1) {
+    expect(review).toBeDefined();
+    const { batch, message } = batchOf(review as RunReviewMessage, attempts);
+    await handleEvaluationQueue(batch, env);
+    expect(message.ack).toHaveBeenCalled();
+    return message;
+  }
+
+  async function rows(changeId: string) {
+    const runs = await listEvalRuns(db, logger, changeId);
+    if (!runs.success) throw runs.error;
+    return runs.data;
+  }
+
+  async function jobs(): Promise<JobRow[]> {
+    return (await db.prepare("SELECT * FROM reviewer_jobs ORDER BY created_at ASC").all<JobRow>())
+      .results;
+  }
+
+  async function change(id: string) {
+    const read = await getChange(db, logger, id);
+    if (!read.success) throw read.error;
+    return read.data;
+  }
+
+  /** What is stored for a change, less ids and times, and what was spent on it. */
+  async function storedShape(changeId: string) {
+    const stored = await db
+      .prepare(
+        "SELECT evaluator_type, score, passed, reason, issues, llm_tokens, llm_tokens_estimated, usd_micros, llm_model, review, inline_review, outcome FROM eval_runs WHERE change_id = ? ORDER BY evaluator_type",
+      )
+      .bind(changeId)
+      .all();
+    const row = await db
+      .prepare(
+        "SELECT status, eval_score, eval_passed, eval_reason, evaluated_sha, evaluated_tree_oid, base_sha, fork_point_sha, workspace_head_sha, touches_protected_config FROM changes WHERE id = ?",
+      )
+      .bind(changeId)
+      .first();
+    const costs = await db
+      .prepare(
+        "SELECT kind, SUM(quantity) AS quantity FROM cost_records WHERE change_id = ? GROUP BY kind ORDER BY kind",
+      )
+      .bind(changeId)
+      .all();
+    const paths = await db
+      .prepare("SELECT path FROM change_paths WHERE change_id = ? ORDER BY path")
+      .bind(changeId)
+      .all();
+    return { rows: stored.results, change: row, costs: costs.results, paths: paths.results };
+  }
+
+  /** The same evaluation with the review inline, on a database of its own. */
+  async function inlineShape(policy: EvalPolicy, answer?: Record<string, unknown>) {
+    const asyncDb = db;
+    ({ db } = makeSqliteD1());
+    env.DB = db;
+    env.ASYNC_REVIEW = undefined;
+    vi.mocked(loadPolicy).mockResolvedValue(policy);
+    if (answer !== undefined) answers.push(answer);
+    try {
+      const { id } = await evaluated();
+      expect(await jobs()).toHaveLength(0);
+      return { shape: await storedShape(id), report: lastReport() };
+    } finally {
+      db = asyncDb;
+      env.DB = asyncDb;
+      env.ASYNC_REVIEW = "all";
+    }
+  }
+
+  function lastReport() {
+    const report = vi.mocked(reportEvaluationToGitHub).mock.calls.at(-1)?.[3];
+    return report === undefined
+      ? undefined
+      : {
+          score: report.score,
+          passed: report.passed,
+          // Everything the comment and inline findings are built from.
+          results: report.results.map(({ evaluatorType, passed, reason, outcome, issues }) => ({
+            evaluatorType,
+            passed,
+            reason,
+            outcome,
+            issues,
+          })),
+        };
+  }
+
+  it("holds the change in evaluating while the review runs, refusing merge, promotion and approval", async () => {
+    const { id, runId, review } = await evaluated();
+
+    expect(aiRun).not.toHaveBeenCalled();
+    const pending = await change(id);
+    expect(pending.status).toBe("evaluating");
+    expect(pending.evalRunId).toBe(runId);
+    expect(pending.evalScore).toBeUndefined();
+    expect(pending.evaluatedSha).toBeUndefined();
+    expect(await rows(id)).toHaveLength(0);
+    expect(reportEvaluationToGitHub).not.toHaveBeenCalled();
+    const [job] = await jobs();
+    expect(job).toMatchObject({
+      run_id: runId,
+      status: "queued",
+      mode: "blocking",
+      evaluated_sha: "tip-1",
+      merge_base_sha: "base-sha",
+      placeholder_eval_run_id: null,
+    });
+    const gate = JSON.parse(String((job as JobRow & { gate: string }).gate));
+    expect(gate.runs.map((run: EvaluationRun) => run.evaluatorType)).toEqual([
+      "secret_scan",
+      "diff",
+    ]);
+    expect(gate.reviewIndex).toBe(1);
+    expect(gate.pins).toMatchObject({ evaluatedSha: "tip-1", baseSha: "base-sha" });
+    expect(review).toEqual({
+      type: "review.run",
+      jobId: job?.id,
+      changeId: id,
+      runId,
+      reviewer: "llm",
+    });
+    // The fast phase's spend is recorded now.
+    const spent = await db
+      .prepare("SELECT kind FROM cost_records WHERE change_id = ?")
+      .bind(id)
+      .all<{ kind: string }>();
+    expect(spent.results.map((row) => row.kind)).toEqual(["git_ops"]);
+
+    for (const query of ["", "?force=true"]) {
+      const merge = await fetchApi(json("POST", `/api/changes/${id}/merge${query}`));
+      expect(merge.status).toBe(409);
+      expect(((await merge.json()) as { code: string }).code).toBe("EVALUATION_PENDING");
+    }
+    const approve = await fetchApi(
+      json("POST", `/api/changes/${id}/reviews`, { verdict: "approve" }),
+    );
+    expect(approve.status).toBe(409);
+    expect(((await approve.json()) as { code: string }).code).toBe("EVALUATION_PENDING");
+    const promote = await fetchApi(json("POST", `/api/changes/${id}/github-pr`));
+    expect(promote.status).toBe(400);
+    expect(((await promote.json()) as { error: string }).error).toContain(
+      "must be accepted before promotion",
+    );
+    expect((await change(id)).status).toBe("evaluating");
+
+    await deliverReview(review);
+    expect(aiRun).toHaveBeenCalledTimes(1);
+    expect((await change(id)).status).toBe("accepted");
+    expect((await jobs())[0]?.status).toBe("done");
+    const merged = await fetchApi(json("POST", `/api/changes/${id}/merge`));
+    expect(((await merged.json()) as { code?: string }).code).not.toBe("EVALUATION_PENDING");
+  });
+
+  const cases: Array<[string, EvalPolicy, Record<string, unknown>]> = [
+    [
+      "a passing review",
+      BLOCKING_POLICY,
+      { score: 0.9, passed: true, reason: "Looks right.", issues: [] },
+    ],
+    [
+      "a failing review",
+      BLOCKING_POLICY,
+      { score: 0.2, passed: false, reason: "Off-by-one in the loop.", issues: ["x:1: off by one"] },
+    ],
+    [
+      "a failing review beside a failing gate",
+      FAILING_DIFF_POLICY,
+      { score: 0.3, passed: false, reason: "Missing a test.", issues: [] },
+    ],
+  ];
+  for (const [name, policy, answer] of cases) {
+    it(`records exactly what the inline run records, for ${name}`, async () => {
+      const inline = await inlineShape(policy, answer);
+      vi.mocked(reportEvaluationToGitHub).mockClear();
+
+      vi.mocked(loadPolicy).mockResolvedValue(policy);
+      answers.push(answer);
+      const { id, review } = await evaluated();
+      expect((await change(id)).status).toBe("evaluating");
+      await deliverReview(review);
+
+      expect(await storedShape(id)).toEqual(inline.shape);
+      expect(lastReport()).toEqual(inline.report);
+      const [round] = splitRounds(await rows(id));
+      expect(round).toHaveLength(3);
+    });
+  }
+
+  function splitRounds(runs: Awaited<ReturnType<typeof rows>>) {
+    const byRound = new Map<string, typeof runs>();
+    for (const run of runs) {
+      const key = run.roundId ?? "";
+      byRound.set(key, [...(byRound.get(key) ?? []), run]);
+    }
+    return [...byRound.values()];
+  }
+
+  const failures: Array<[string, (review: RunReviewMessage) => Promise<unknown>, string]> = [
+    [
+      "past its deadline",
+      async (review) => {
+        await db
+          .prepare("UPDATE reviewer_jobs SET deadline_at = ?")
+          .bind("2000-01-01T00:00:00.000Z")
+          .run();
+        await deliverReview(review);
+      },
+      "the AI review ran past its deadline",
+    ],
+    [
+      "whose workspace moved",
+      async (review) => {
+        vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt("tip-2"));
+        await deliverReview(review);
+      },
+      "the workspace moved before the review ran; re-evaluate",
+    ],
+    [
+      "whose last delivery failed",
+      async (review) => {
+        vi.mocked(getDiffBetweenRepos).mockResolvedValue({
+          success: false,
+          error: Object.assign(new Error("clone failed"), { code: "GIT_ERROR", statusCode: 502 }),
+        } as unknown as Awaited<ReturnType<typeof getDiffBetweenRepos>>);
+        const early = await handleEarly(review);
+        expect(early.retry).toHaveBeenCalled();
+        await deliverReview(review, 3);
+      },
+      "the AI review job failed: clone failed",
+    ],
+  ];
+  async function handleEarly(review: RunReviewMessage) {
+    const { batch, message } = batchOf(review, 1);
+    await handleEvaluationQueue(batch, env);
+    return message;
+  }
+  for (const [name, act, detail] of failures) {
+    it(`fails the change closed for a review ${name}, keeping the fast rows`, async () => {
+      const { id, review } = await evaluated();
+      await act(review as RunReviewMessage);
+
+      expect(aiRun).not.toHaveBeenCalled();
+      const after = await change(id);
+      expect(after.status).toBe("needs_changes");
+      expect(after.evalPassed).toBe(false);
+      const stored = await rows(id);
+      expect(stored.map((run) => run.evaluatorType).sort()).toEqual(["diff", "llm", "secret_scan"]);
+      const llm = stored.find((run) => run.evaluatorType === "llm");
+      expect(llm?.passed).toBe(false);
+      expect(llm?.outcome).toEqual({ kind: "incomplete", advisory: false, unreviewed: [] });
+      expect(llm?.reason).toBe(`AI review could not run: ${detail}.`);
+      expect(stored.filter((run) => run.evaluatorType !== "llm").every((run) => run.passed)).toBe(
+        true,
+      );
+      expect((await jobs())[0]?.status).toBe("failed");
+      // Reported, as an inline run that timed out is.
+      expect(lastReport()?.passed).toBe(false);
+    });
+  }
+
+  it("fails closed exactly as an inline review that could not run", async () => {
+    // A review that errors is recorded the same way in both places, word for word.
+    aiRun.mockRejectedValue(new Error("provider down"));
+    const inline = await inlineShape(BLOCKING_POLICY);
+    const inlineLlm = (inline.shape.rows as Array<Record<string, unknown>>).find(
+      (row) => row.evaluator_type === "llm",
+    );
+    expect(JSON.parse(String(inlineLlm?.outcome)).kind).toBe("incomplete");
+    expect(inline.shape.change).toMatchObject({ status: "needs_changes", eval_passed: 0 });
+    const errored = await evaluated();
+    await deliverReview(errored.review);
+    expect(await storedShape(errored.id)).toEqual(inline.shape);
+
+    // One that never ran, past its deadline, differs only in the words that say why.
+    vi.mocked(getDiffBetweenRepos).mockClear();
+    const { id, review } = await evaluated();
+    await db
+      .prepare("UPDATE reviewer_jobs SET deadline_at = ? WHERE id = ?")
+      .bind("2000-01-01T00:00:00.000Z", review?.jobId)
+      .run();
+    await deliverReview(review);
+    const shape = await storedShape(id);
+    const withoutReasons = (s: typeof shape) => ({
+      ...s,
+      rows: (s.rows as Array<Record<string, unknown>>).map(({ reason: _r, ...row }) => row),
+      change: { ...(s.change as Record<string, unknown>), eval_reason: undefined },
+    });
+    expect(withoutReasons(shape)).toEqual(withoutReasons(inline.shape));
+  });
+
+  it("keeps a request for changes made while the review was pending", async () => {
+    const { id, review } = await evaluated();
+    const requested = await fetchApi(
+      json("POST", `/api/changes/${id}/reviews`, { verdict: "request_changes", comment: "no" }),
+    );
+    expect(requested.status).toBe(201);
+
+    await deliverReview(review);
+
+    const after = await change(id);
+    expect(after.evalPassed).toBe(true);
+    expect(after.status).toBe("needs_changes");
+  });
+
+  it("makes the old job's completion a no-op once the change is re-evaluated", async () => {
+    const first = await evaluated();
+    const res = await fetchApi(json("POST", `/api/changes/${first.id}/evaluate`));
+    expect(res.status).toBe(202);
+    const runId = ((await res.json()) as { change: { evalRunId: string } }).change.evalRunId;
+    expect((await jobs())[0]?.status).toBe("superseded");
+
+    await deliverReview(first.review);
+    expect(aiRun).not.toHaveBeenCalled();
+    expect(await rows(first.id)).toHaveLength(0);
+    expect(await change(first.id)).toMatchObject({ status: "evaluating", evalRunId: runId });
+
+    await evaluateRun(first.id, runId);
+    await deliverReview(reviewMessages().at(-1));
+    expect(await change(first.id)).toMatchObject({ status: "accepted", evalRunId: runId });
+    expect(splitRounds(await rows(first.id))).toHaveLength(1);
+  });
+
+  it("leaves the verdict to the delivery that took over the job", async () => {
+    const { id, review } = await evaluated();
+    const answer = aiRun.getMockImplementation();
+    // While this delivery reviews, its lease runs out and another takes the job.
+    aiRun.mockImplementation(async (...args: unknown[]) => {
+      await db
+        .prepare("UPDATE reviewer_jobs SET started_at = ?, attempts = attempts + 1")
+        .bind(new Date(Date.now() + 60_000).toISOString())
+        .run();
+      return answer?.(...args);
+    });
+
+    await deliverReview(review);
+
+    expect(aiRun).toHaveBeenCalled();
+    expect((await jobs())[0]?.status).toBe("running");
+    expect(await rows(id)).toHaveLength(0);
+    expect((await change(id)).status).toBe("evaluating");
+  });
+
+  it("writes nothing for a change rejected while its review was pending", async () => {
+    const { id, review } = await evaluated();
+    const rejected = await fetchApi(json("POST", `/api/changes/${id}/reject`));
+    expect(rejected.status).toBeLessThan(400);
+
+    await deliverReview(review);
+
+    expect(aiRun).not.toHaveBeenCalled();
+    expect(await rows(id)).toHaveLength(0);
+    expect((await change(id)).status).toBe("rejected");
+    expect((await jobs())[0]?.status).toBe("failed");
+  });
+
+  it("leaves a run with an open job to the review sweep, which never lets it stay evaluating", async () => {
+    const { id } = await evaluated();
+    send.mockClear();
+    let jobDeadline = ((await jobs())[0] as JobRow).deadline_at;
+    const overdue = () => new Date(Date.parse(jobDeadline) + 6 * 60_000);
+
+    // The 20-minute stuck-evaluation sweep does not touch it.
+    const later = new Date(Date.now() + 25 * 60_000);
+    expect(await sweepStuckEvaluations(env, logger, later)).toEqual({ redispatched: 0, failed: 0 });
+    expect((await change(id)).status).toBe("evaluating");
+
+    // The review sweep sends it again, twice, then fails it closed.
+    expect(await sweepOverdueReviewerJobs(env, logger, overdue())).toEqual({
+      resent: 1,
+      failed: 0,
+    });
+    expect(reviewMessages()).toHaveLength(1);
+    jobDeadline = ((await jobs())[0] as JobRow).deadline_at;
+    expect(await sweepOverdueReviewerJobs(env, logger, overdue())).toEqual({
+      resent: 1,
+      failed: 0,
+    });
+    jobDeadline = ((await jobs())[0] as JobRow).deadline_at;
+    expect(await sweepOverdueReviewerJobs(env, logger, overdue())).toEqual({
+      resent: 0,
+      failed: 1,
+    });
+
+    const after = await change(id);
+    expect(after.status).toBe("needs_changes");
+    const llm = (await rows(id)).find((run) => run.evaluatorType === "llm");
+    expect(llm?.reason).toBe("AI review could not run: the AI review never reported back.");
+    expect((await jobs())[0]?.status).toBe("failed");
+  });
+
+  it("runs the review in the same invocation when its message cannot be sent", async () => {
+    send.mockImplementation(async (body: EvaluationQueueMessage) => {
+      if (body.type === "review.run") throw new Error("queue unavailable");
+    });
+    const { id } = await evaluated();
+    expect(aiRun).toHaveBeenCalledTimes(1);
+    expect((await jobs())[0]?.status).toBe("done");
+    expect((await change(id)).status).toBe("accepted");
+    expect((await rows(id)).find((run) => run.evaluatorType === "llm")?.outcome).toEqual({
+      kind: "passed",
+      advisory: false,
+    });
+  });
+
+  it("defers an advisory review as part 3 does", async () => {
+    vi.mocked(loadPolicy).mockResolvedValue(ADVISORY_POLICY);
+    const { id, review } = await evaluated();
+    expect(aiRun).not.toHaveBeenCalled();
+    expect((await change(id)).status).toBe("accepted");
+    expect((await jobs())[0]?.mode).toBe("advisory");
+    const placeholder = (await rows(id)).find((run) => run.evaluatorType === "llm");
+    expect(placeholder?.outcome).toEqual({ kind: "pending", advisory: true });
+    await deliverReview(review);
+    const filled = (await rows(id)).find((run) => run.evaluatorType === "llm");
+    expect(filled?.outcome).toEqual({ kind: "would_pass", advisory: true });
+  });
+
+  it("does not run the fast gates again for a redelivered evaluation message", async () => {
+    const { id, runId } = await evaluated();
+    expect(secretScanEvaluate).toHaveBeenCalledTimes(1);
+    await evaluateRun(id, runId);
+    expect(secretScanEvaluate).toHaveBeenCalledTimes(1);
+    expect(await jobs()).toHaveLength(1);
+    expect(reviewMessages()).toHaveLength(1);
+    expect((await change(id)).status).toBe("evaluating");
+  });
+
+  it("copies no webhook secret into the job's policy or gate", async () => {
+    vi.mocked(loadPolicy).mockResolvedValue({
+      evaluators: [
+        { type: "webhook", url: "https://hooks.example.com/x", secret: "fixture-not-a-secret" },
+        { type: "llm" },
+      ],
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ score: 1, passed: true, reason: "ok" }))),
+    );
+    try {
+      await evaluated();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const [job] = (await jobs()) as Array<JobRow & { gate: string }>;
+    expect(job?.mode).toBe("blocking");
+    expect(job?.policy).not.toContain("fixture-not-a-secret");
+    expect(job?.gate).not.toContain("fixture-not-a-secret");
+  });
+
+  it('keeps a blocking review inline under "advisory"', async () => {
+    env.ASYNC_REVIEW = "advisory";
+    const { id } = await evaluated();
+    expect(aiRun).toHaveBeenCalledTimes(1);
+    expect(await jobs()).toHaveLength(0);
+    expect((await change(id)).status).toBe("accepted");
   });
 });

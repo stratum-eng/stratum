@@ -527,9 +527,11 @@ ENTITLEMENTS_ENFORCE = "0"
 # review runs as its own message on the evaluation queue, filling in the row,
 # the change's score and the pull request comment when it lands. A blocking
 # review, and an evaluation run inside a request (a gated git push, or when the
-# queue is unbound), still review inline. "all" means "advisory" for now.
-# Unset or "off", the default, every review runs inline. Per-env, like every
-# var here.
+# queue is unbound), still review inline. "all": blocking reviews run as their
+# own message too, with the change held in `evaluating` until the review lands
+# and records the verdict the inline run would have; one that cannot run fails
+# the change closed. Unset or "off", the default, every review runs inline.
+# Per-env, like every var here.
 # ASYNC_REVIEW = "advisory"
 
 # Secrets — set via: wrangler secret put <NAME>

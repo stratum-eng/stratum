@@ -1,7 +1,6 @@
 /**
- * The AI review as a job of its own (SI-33): what runs an advisory `llm` review
- * after its evaluation's fast gates have decided, and the one way such a job
- * finishes.
+ * The AI review as a job of its own (SI-33): what runs an `llm` review after
+ * its evaluation's fast gates, and the one way such a job finishes.
  *
  * With `ASYNC_REVIEW` set, a queued evaluation records its verdict with a
  * pending `llm` row and a `reviewer_jobs` row in the same batch, then sends a
@@ -13,6 +12,13 @@
  * reports to GitHub again. {@link sweepOverdueReviewerJobs} gives a job whose
  * message was lost one more go, then completes it as incomplete, so a pending
  * row never stays pending.
+ *
+ * With `ASYNC_REVIEW=all` a blocking review runs the same way, but nothing is
+ * recorded before it lands: the change stays `evaluating` on its run, and the
+ * job holds the fast gates' results (`gate`). Its completion records the
+ * verdict the inline run would have (`finishBlockingReview`); a review that
+ * cannot run, or never reports back, fails the change closed, as an inline
+ * review that timed out does. So a blocking change never stays `evaluating`.
  */
 import type { Reviewer, ReviewerKind } from "../evaluation/reviewer";
 import type { EvalPolicy, EvalResult } from "../evaluation/types";
@@ -32,6 +38,7 @@ import {
 import { nativeReviewFiles } from "../storage/native-reads";
 import {
   OPEN_REVIEWER_JOB_STATUSES,
+  REVIEWER_JOB_SUPERSEDED_REASON,
   type ReviewerJob,
   finishReviewerJob,
   finishReviewerJobStatement,
@@ -42,7 +49,7 @@ import {
   rescheduleReviewerJob,
 } from "../storage/reviewer-jobs";
 import { getProject, getWorkspace } from "../storage/state";
-import type { Env, ProjectEntry, RunReviewMessage } from "../types";
+import type { Change, Env, ProjectEntry, RunReviewMessage } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
@@ -58,6 +65,7 @@ import {
   runEvaluators,
   workspaceDiff,
 } from "./change-flow";
+import { finishBlockingReview } from "./evaluation-run";
 import { loadPriorReview, stampReviews } from "./incremental-review";
 
 /** A job that could not run. `permanent` decides whether the consumer redelivers it. */
@@ -247,6 +255,7 @@ function fillPlaceholderStatement(
  * the change's score and reason are recomputed from the round's stored rows.
  * Whether the change passed, and its status, are never touched: an advisory
  * review cannot change either. Then the pull request is reported to again.
+ * A blocking job instead completes its run's verdict ({@link completeBlockingJob}).
  */
 export async function completeReviewerJob(
   env: Env,
@@ -262,6 +271,12 @@ export async function completeReviewerJob(
      * cannot finish the job over the one that took it.
      */
     claimedAt?: string;
+    /**
+     * Blocking only: the run's diff, as the job read it at the commits the run
+     * evaluated; null when it is known not to be (the workspace moved). Left
+     * out, it is read again here.
+     */
+    diff?: string | null;
     waitUntil?: (promise: Promise<unknown>) => void;
   },
 ): Promise<Result<{ applied: boolean }, AppError>> {
@@ -271,8 +286,7 @@ export async function completeReviewerJob(
   if (!read.success) return read;
   const job = read.data;
   if (job === null) return ok({ applied: false });
-  if (job.mode !== "advisory" || job.placeholderEvalRunId === undefined) {
-    // Blocking jobs are finished by a later step of SI-33.
+  if (job.mode === "advisory" && job.placeholderEvalRunId === undefined) {
     log.warn("Reviewer job has no pending row to fill", { mode: job.mode });
     return ok({ applied: false });
   }
@@ -318,6 +332,9 @@ export async function completeReviewerJob(
   }
 
   const now = new Date().toISOString();
+  if (job.mode === "blocking") {
+    return completeBlockingJob(env, log, { job, change, project, now, ...args });
+  }
   // The policy's inline-review setting and the advisory rewrite, as
   // `combineVerdict` applies them to an inline review.
   const asStored = (result: EvalResult): EvalResult =>
@@ -440,6 +457,108 @@ export async function completeReviewerJob(
   return ok({ applied });
 }
 
+/**
+ * A blocking job's end (SI-33): the verdict its run waits on, combined from
+ * the fast gates and this review (or a review that could not run, which fails
+ * the change closed, as an inline one that timed out does). A job whose run
+ * the change has moved past is superseded and writes nothing: the newer run
+ * decides. A change that left `evaluating` some other way (rejected) gets
+ * nothing either.
+ */
+async function completeBlockingJob(
+  env: Env,
+  log: Logger,
+  args: {
+    job: ReviewerJob;
+    change: Change;
+    project: ProjectEntry | undefined;
+    now: string;
+    result?: EvalResult;
+    failure?: string;
+    claimedAt?: string;
+    diff?: string | null;
+    waitUntil?: (promise: Promise<unknown>) => void;
+  },
+): Promise<Result<{ applied: boolean }, AppError>> {
+  const { job, change, project, now } = args;
+  if (!OPEN_REVIEWER_JOB_STATUSES.includes(job.status)) return ok({ applied: false });
+  // An invocation that overran its lease and was taken over leaves the verdict
+  // to the one that took the job. Checked on the job as just read, not in the
+  // verdict's batch: both reviewed the same commits under the same policy, and
+  // the run's own guard still lets only the first verdict land.
+  if (
+    args.claimedAt !== undefined &&
+    (job.status !== "running" || job.startedAt !== args.claimedAt)
+  ) {
+    log.info("Blocking reviewer job was taken over; leaving its verdict to the new claim");
+    return ok({ applied: false });
+  }
+  if (change.evalRunId !== job.runId || change.status !== "evaluating") {
+    const superseded = change.evalRunId !== job.runId;
+    const finished = await finishReviewerJob(env.DB, log, {
+      id: job.id,
+      status: superseded ? "superseded" : "failed",
+      reason: superseded
+        ? REVIEWER_JOB_SUPERSEDED_REASON
+        : "The change left evaluation before its AI review landed.",
+      now,
+    });
+    if (!finished.success) return finished;
+    log.info("Blocking reviewer job ended without a verdict", { superseded });
+    return ok({ applied: false });
+  }
+  const review = args.failure !== undefined ? incompleteReview(args.failure) : args.result;
+  if (review === undefined) return err(new AppError("No review result", "INTERNAL_ERROR", 500));
+  const diff =
+    args.diff !== undefined
+      ? args.diff
+      : project !== undefined
+        ? await evaluatedDiff(env, log, job, project, change.workspace)
+        : null;
+  const finished = await finishBlockingReview(env, log, {
+    job,
+    change,
+    project,
+    review,
+    jobStatus: args.failure !== undefined ? "failed" : "done",
+    ...(args.failure !== undefined ? { jobReason: args.failure } : {}),
+    diff,
+    now,
+    ...(args.waitUntil !== undefined ? { waitUntil: args.waitUntil } : {}),
+  });
+  if (finished.success) {
+    log.info("Blocking reviewer job completed", {
+      applied: finished.data.applied,
+      failed: args.failure !== undefined,
+    });
+  }
+  return finished;
+}
+
+/** The run's diff read again, or null unless it is still the one at the job's commits. */
+async function evaluatedDiff(
+  env: Env,
+  log: Logger,
+  job: ReviewerJob,
+  project: ProjectEntry,
+  workspace: string,
+): Promise<string | null> {
+  try {
+    const read = await getWorkspace(env.STATE, project.id, workspace, log);
+    if (!read.success) return null;
+    const diff = await workspaceDiff(env, log, { project, workspaceRemote: read.data.remote });
+    if (!diff.success) return null;
+    const same =
+      diff.data.workspaceOid === job.evaluatedSha && diff.data.mergeBaseOid === job.mergeBaseSha;
+    return same ? diff.data.diff : null;
+  } catch (error) {
+    log.warn("Could not read the run's diff again", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
 function dbErr(error: unknown): AppError {
   return error instanceof AppError
     ? error
@@ -463,6 +582,7 @@ export async function runReviewJob(
     result?: EvalResult;
     failure?: string;
     claimedAt?: string;
+    diff?: string | null;
   }) => {
     const done = await completeReviewerJob(env, log, { jobId, ...fields, ...options });
     return done.success ? ok(undefined) : err(transient(done.error));
@@ -532,7 +652,13 @@ export async function runReviewJob(
     // Before any spend: a run the change has moved past is not reviewed.
     if (change.evalRunId !== job.runId)
       return complete({ claimedAt, failure: REVIEW_JOB_DETAIL.superseded });
-    if (TERMINAL_CHANGE_STATUSES.includes(change.status)) {
+    // A blocking job's change waits in `evaluating`; anywhere else it was
+    // decided some other way.
+    if (
+      job.mode === "blocking"
+        ? change.status !== "evaluating"
+        : TERMINAL_CHANGE_STATUSES.includes(change.status)
+    ) {
       return complete({ claimedAt, failure: REVIEW_JOB_DETAIL.closed });
     }
 
@@ -574,7 +700,7 @@ export async function runReviewJob(
         evaluatedSha: job.evaluatedSha,
         tip: diff.data.workspaceOid,
       });
-      return complete({ claimedAt, failure: REVIEW_JOB_DETAIL.moved });
+      return complete({ claimedAt, failure: REVIEW_JOB_DETAIL.moved, diff: null });
     }
 
     const billingSubject = await resolveBillingSubject(env.DB, log, project);
@@ -600,7 +726,7 @@ export async function runReviewJob(
       });
       return ok(undefined);
     }
-    return complete({ claimedAt, result: outcome.result });
+    return complete({ claimedAt, result: outcome.result, diff: diff.data.diff });
   };
   try {
     const result = await reviewClaimed();
@@ -669,7 +795,8 @@ export async function dispatchReviewJob(
  * evaluation sweep. A job past its deadline and the grace is sent again, with
  * a new deadline, while it has had fewer than {@link MAX_REVIEW_JOB_ATTEMPTS}
  * starts; after that, or with no queue to send to, it is completed as
- * incomplete so its pending row does not stay pending.
+ * incomplete so its pending row does not stay pending, or, for a blocking
+ * job, so its change does not stay `evaluating`.
  */
 export async function sweepOverdueReviewerJobs(
   env: Env,
@@ -685,7 +812,6 @@ export async function sweepOverdueReviewerJobs(
   let resent = 0;
   let failed = 0;
   for (const job of overdue.data) {
-    if (job.mode !== "advisory") continue;
     const queue = env.EVALUATION_QUEUE;
     if (!queue || job.attempts >= MAX_REVIEW_JOB_ATTEMPTS) {
       const done = await completeReviewerJob(env, logger, {

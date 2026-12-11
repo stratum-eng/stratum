@@ -14,7 +14,8 @@
  *
  * A `review.run` message (SI-33) is one reviewer job, retried the same way;
  * its last delivery, or a permanent error, completes the job as incomplete so
- * the pending review row it fills never stays pending.
+ * the pending review row it fills never stays pending, and a blocking job's
+ * change never stays `evaluating`.
  *
  * A malformed body is acked with a logged error: nothing about redelivering it
  * changes its shape.
@@ -114,7 +115,7 @@ async function consumeOne(
 
   let failure: { message: string; permanent: boolean };
   try {
-    // Only here may an advisory review be left to a reviewer job (SI-33).
+    // Only here may an AI review be left to a reviewer job (SI-33).
     const result = await runEvaluationJob(
       env,
       logger,

@@ -810,10 +810,21 @@ pull request again, inline comments included. A job whose change has been
 re-evaluated, whose workspace has moved, or that ran out of retries or past its
 deadline is recorded as a review that didn't finish. The five-minute
 evaluation sweep sends a job whose message was lost once more, then records it
-the same way. A blocking review, a gated `git push`, and an evaluation that
-runs inside its request (no queue bound, or a failed send) still review inline.
-`"all"` is read as `"advisory"` for now. No environment in `wrangler.toml` sets
-it.
+the same way. A gated `git push`, and an evaluation that runs inside its
+request (no queue bound, or a failed send), still review inline.
+
+With `"all"`, a blocking review (an `llm` entry without `advisory: true`) runs
+as a job too. The change stays `evaluating` on the same run while it does, so
+merging, promoting and approving it are refused as for any pending evaluation,
+and the change page says the AI review is in progress. The job keeps the other
+evaluators' results; when the review lands it records the verdict, the rows,
+the checks and the pull request report exactly as an inline run would have. A
+review that ran past its deadline, whose workspace moved, that ran out of
+retries, or that the sweep gives up on fails the change closed (`needs_changes`,
+the other gates' rows kept), as an inline review that timed out does. A
+re-evaluation while the review runs supersedes the job, which then records
+nothing. Advisory reviews behave as with `"advisory"`. No environment in
+`wrangler.toml` sets it.
 
 `TELEMETRY_CONSENT_AT_SIGNUP` makes telemetry opt-in for **new** accounts. Only
 the literal `"true"` turns it on. With it on, every signup form (magic link, the
