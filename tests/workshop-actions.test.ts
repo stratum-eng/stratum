@@ -1079,6 +1079,23 @@ describe("credentials in what agents write", () => {
     ).toMatch(/credential/);
     expect(shapeWrite(review).write).toBeTruthy();
   });
+
+  it("checks every field, not only the text, and never echoes what it refused", () => {
+    expect(shapeWrite({ type: "resolve", pr: 612, thread_id: shapes[2] }).refused).toMatch(
+      /credential/,
+    );
+    expect(
+      shapeWrite({
+        type: "review",
+        pr: 612,
+        commit_id: SHA,
+        body: "x",
+        comments: [{ path: shapes[4], line: 1, body: "y" }],
+      }).refused,
+    ).toMatch(/credential/);
+    const odd = shapeWrite({ type: "approve-and-merge-now", pr: 612 }).refused;
+    expect(odd).not.toContain("approve");
+  });
 });
 
 describe("the gate's token checks", () => {
