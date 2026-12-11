@@ -51,12 +51,14 @@ Moderate and low advisories are listed in the summary and never fail the check.
 ## Secret scan failed
 
 The job log gives only the number of findings. To see where they are, scan
-locally with `--verbose`, which names the rule, file, line and commit; keep
-`--redact` so the value is never printed:
+locally with `--verbose`, which names the rule, file, line and commit. Keep
+`--redact`: it hides the flagged value, but not the rest of that line, which
+can hold a second credential. So don't paste verbose output into an issue, a
+pull request or a chat.
 
 ```bash
 go install github.com/zricethezav/gitleaks/v8@v8.30.1
-gitleaks git --verbose --redact --config .gitleaks.toml --log-opts="origin/main..HEAD" .
+"$(go env GOPATH)/bin/gitleaks" git --verbose --redact --config .gitleaks.toml --log-opts="origin/main..HEAD" .
 ```
 
 Drop `--log-opts` to scan the whole history, as the Monday run does.
@@ -95,11 +97,14 @@ from `main`, make the same update, run the suite, open a change that names the
 Dependabot PR, then close the Dependabot PR once the Stratum change merges.
 
 - **Within the declared range** (most minor and patch groups): `npm update
-  <package>` or `npm audit fix` in that directory gives the same lockfile.
+  <package>` in that directory, for each package the PR names. Check the
+  diff shows the versions the PR proposes; `npm audit fix` is not a
+  substitute, because it moves only packages with an advisory.
 - **Outside the declared range**, such as a major bump or an exact pin:
   install the version the PR proposes, `npm install <package>@<version>`
-  (add `-D` for a dev dependency), or apply the PR's `package.json` and
-  lockfile diff as it is.
+  (add `-D` for a dev dependency, and `--save-exact` where `package.json`
+  pins an exact version, or npm widens it to a `^` range), or apply the PR's
+  `package.json` and lockfile diff as it is.
 - **GitHub Actions**: copy the PR's new commit SHA and version comment into
   each workflow. That edits `.github/`, so it needs a person's Promote.
 
