@@ -155,8 +155,8 @@ Triage decides what counts, so an agent may propose entries but a person confirm
 | `pr-497-286cba5` | LLM gate stops judging credential leaks | 1 | PR-Agent |
 | `pr-500-b3773f1` | Workflow that deploys the CI executor | 1 | PR-Agent |
 | `pr-498-adddc36` | Diff header parsing (clean negative) | 0 | |
-| `pr-499-55d342d` | Production deploy ordering (clean negative) | 0 | |
-| `pr-502-0b7ea0f` | Wire Stratum to its CI executor (clean negative) | 0 | |
+| `pr-499-55d342d` | Production deploy ordering (a clean negative until Dec 11) | 2 | Codex, triaged by hand (SI-105) |
+| `pr-502-0b7ea0f` | Wire Stratum to its CI executor (a clean negative until Dec 11) | 1 | Codex, triaged by hand (SI-105) |
 | `pr-328-c4b6a3b` | PR-Agent workflow, Aug 29 bake-off (fix commit 5be9781) | 5 | PR-Agent (GLM-5.3, flash), CodeRabbit |
 | `pr-328-3a1afe0` | same PR, later revision (fix commit 62b45c7) | 2 | PR-Agent |
 | `pr-554-1427607` | Email the person a change waits on to promote it, first revision | 10 | CodeRabbit (9), the stratum-review[bot] app (1) |
@@ -170,6 +170,13 @@ Triage decides what counts, so an agent may propose entries but a person confirm
 | `pr-566-75373ba` | Per-repo switch for inline review comments | 1 | CodeRabbit |
 | `pr-523-28b0c4a` | Change page status labels | 1 | CodeRabbit |
 | `pr-519-bace5cd` | Read policy files natively | 1 | CodeRabbit |
+
+No reviewer raised anything on #499 and #502 at the time, so they were clean negatives. The Dec 9
+Codex rounds found three real `major` problems there (re-running a failed production deploy can
+redeploy an older commit; the deploy guard can leave production older than the last passing commit;
+hosted CI turned on for every project with no per-project limit). A person triaged them on Dec 11 and
+they are now expected, so both cases should fail. The bar set (#495 to #502) went from 22 expected
+findings to 25 and from three clean negatives to one; earlier bar scores are out of 22.
 
 Each file records its source (`pr`, `sha`, `base`), so it can be rebuilt with
 `git diff <base> <sha>`.
