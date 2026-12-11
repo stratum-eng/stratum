@@ -343,8 +343,8 @@ const CHANGES_REQUESTABLE_STATUSES: readonly Change["status"][] = [
  * {@link submitChangesRequested}: a change still `evaluating` keeps its status,
  * so the run's verdict lands on `needs_changes` rather than erasing the signal;
  * any other requestable status moves to `needs_changes`. Either way the change
- * is flagged, which an inline re-evaluation in progress reads the same way
- * when it records its verdict (SI-6).
+ * is flagged for a queued run and stamped with the time, which an inline
+ * re-evaluation in progress compares with its own start (SI-6, SI-112).
  * Returns the resulting status, or undefined when the change was in no
  * requestable status.
  */
@@ -355,16 +355,17 @@ export async function applyExternalChangesRequested(
 ): Promise<Result<Change["status"] | undefined, AppError>> {
   const placeholders = CHANGES_REQUESTABLE_STATUSES.map(() => "?").join(", ");
   try {
-    // The flag is set whatever the status: a queued run clears it when it
-    // starts, an inline one in `startInlineReevaluation` (SI-6).
+    // The flag is for a queued run, which clears it when it starts; the time
+    // is for an inline run, which compares it with its own start (SI-112).
     const row = await db
       .prepare(
         `UPDATE changes SET
            changes_requested_during_eval = 1,
+           changes_requested_at = ?,
            status = CASE WHEN status = 'evaluating' THEN status ELSE 'needs_changes' END
          WHERE id = ? AND status IN (${placeholders}) RETURNING status`,
       )
-      .bind(changeId, ...CHANGES_REQUESTABLE_STATUSES)
+      .bind(new Date().toISOString(), changeId, ...CHANGES_REQUESTABLE_STATUSES)
       .first<{ status: Change["status"] }>();
     return ok(row?.status);
   } catch (error) {
@@ -457,9 +458,11 @@ export async function submitApproval(
  * While a queued run is pending the status is the run's to set (#412), so the
  * change keeps it and the run, when it finalizes, lands on `needs_changes`
  * rather than `accepted` — a passing verdict must not silently erase a request
- * made while it was being computed. Either way the change is flagged: a queued
- * run reads the flag when it finalizes, and an inline re-evaluation, which does
- * not hold the change in `evaluating`, when it records its verdict (SI-6).
+ * made while it was being computed. Either way the change is flagged, for a
+ * queued run to read when it finalizes, and stamped with the request's time,
+ * which an inline re-evaluation, which does not hold the change in
+ * `evaluating`, compares with its own start when it records its verdict (SI-6,
+ * SI-112).
  * Which status rule applies is decided by the
  * row inside the batch, not by the status the route read, so a run starting
  * or finishing meanwhile cannot slip between them.
@@ -492,16 +495,18 @@ export async function submitChangesRequested(
           createdAt,
           ...guardBinds,
         ),
-      // The flag is set whatever the status: a queued run clears it when it
-      // starts, an inline one in `startInlineReevaluation` (SI-6).
+      // The flag is for a queued run, which clears it when it starts; the
+      // time is for an inline run, which compares it with its own start
+      // (SI-112). The review row carries the same time.
       db
         .prepare(
           `UPDATE changes SET
              changes_requested_during_eval = 1,
+             changes_requested_at = ?,
              status = CASE WHEN status = 'evaluating' THEN status ELSE 'needs_changes' END
            WHERE ${guard} RETURNING status`,
         )
-        .bind(...guardBinds),
+        .bind(createdAt, ...guardBinds),
     ]);
     const applied = (inserted?.meta?.changes ?? 0) > 0;
     const status = updated?.results?.[0]?.status;
