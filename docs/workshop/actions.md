@@ -28,7 +28,7 @@ reads as 0, so a typo stops work rather than lifting a cap:
 | Variable | Default | What |
 | --- | --- | --- |
 | `WORKSHOP` | on | `off` stops every run at the gate |
-| `WORKSHOP_SLOTS` | 2 | Agent jobs per run (the ramp's slots). The work job's `max-parallel` is 2, so going past 2 also needs a workflow change |
+| `WORKSHOP_SLOTS` | 1 | Agent jobs per run (the ramp's slots). The work job's `max-parallel` is 2, so going past 2 also needs a workflow change |
 | `WORKSHOP_DAILY_TASKS` | 2 | New tasks the workshop may start in a Central-time day. Resuming or reviewing an existing task doesn't count |
 | `WORKSHOP_FOREMAN_MAX_TURNS`, `WORKSHOP_FOREMAN_BUDGET_USD` | 60, 3 | Caps on one foreman run |
 | `WORKSHOP_MAX_TURNS`, `WORKSHOP_BUDGET_USD` | 200, 12 | Caps on one role run |
@@ -36,8 +36,9 @@ reads as 0, so a typo stops work rather than lifting a cap:
 ## Turning it off
 
 - **Pause:** open a Stratum issue titled `workshop-pause: <reason>` (or label
-  one `workshop-pause`). The next run stops at the gate, merges included. Close
-  it to resume.
+  one `workshop-pause`), as the token's owner or one of their agents; a pause
+  issue anyone else opens is ignored. The next run stops at the gate, merges
+  included. Close it to resume.
 - **Off:** set the repository variable `WORKSHOP` to `off`.
 - **Now:** cancel the running workflow run in the Actions tab. A role run
   stopped mid-task resumes from the issue, the change and the pull request next
@@ -133,37 +134,80 @@ report adds them up.
   wants (a review, a reply on a thread, a resolved thread, dismissing a stale
   CodeRabbit request for changes, the foreman's soak ledger) goes in its final
   answer, and the "After the agents" job, which runs no model, makes it after
-  checking it: only on the open workshop pull request for that agent's own
-  issue, a reply or thread only on that pull request, a review only on its
+  checking it: only from an agent with an issue of its own (the foreman makes
+  no GitHub writes), only on the open workshop pull request for that issue, a reply or thread only on that pull request, a review only on its
   current head and only as a comment, a dismissal only of CodeRabbit's request
   for changes, a resolved thread only if a review bot started it (a person's
   thread, anyone's on this public repository, holds the merge until a person
-  resolves it), at most 50 writes per run with the soak ledger counted. Whose
-  writes they are comes from the artifact's name, which the workflow sets, not
-  from the agent's file.
+  resolves it), and a Claude Code or github-actions finding only once GitHub
+  marks it outdated (the code under it changed); the thread's first comment
+  must come from a GitHub bot account, not a person named like one; at most 50 writes per run with
+  the soak ledger counted. Whose writes they are comes from the artifact's
+  name, which the workflow sets, and only the artifacts this run's plan expects
+  are read.
 - **Nothing shaped like a credential leaves an agent's machine through the
   workshop's own channels.** The "After the agents" job refuses any GitHub write
   with a field that carries a Claude, Stratum, GitHub or bearer token; the
   foreman's report and soak ledger have such text replaced with `[redacted]`;
   the usage artifact is redacted before upload (anyone signed in to GitHub can
   download this repository's artifacts) and only `.png` screenshots are
-  uploaded; and the Stratum relay refuses a request that carries one. GitHub
-  masks secrets in logs, not in what its API posts. These filter known shapes:
-  an agent with a shell can still read the Claude token from its own
-  environment and send it out encoded or over the network, which only an
-  egress allowlist closes.
+  uploaded, only from the designer; and the Stratum relay refuses any call or
+  message that carries one, and any MCP header that isn't in its expected
+  shape, except a commit's file contents, which Stratum's own secret scan
+  checks (so test fixtures can land). GitHub
+  masks secrets in logs, not in what its API posts. These filter known shapes;
+  the sandbox and the outbound limit below are what keep the token itself out
+  of reach.
 - **The dispatched Claude Code review splits reading from writing.** Its
   `review_dispatched` job runs the model over the pull request's code with a
   read-only token (no `id-token`, so the action can't get the Claude app's
   token) after replacing the pull request's `.claude/`, `.mcp.json`, `CLAUDE.md`
   and `AGENTS.md` with `main`'s; `post_dispatched_review`, plain code from `main`
   on a fresh machine, posts the findings. A finding that can't be an inline
-  thread fails the run, so it can't slip past the merge. Only dispatched review
-  runs count toward a merge.
+  thread fails the run, so it can't slip past the merge, and so does a run that
+  doesn't review: the review must answer `reviewed: true`, so a review that
+  decides to skip (because of earlier comments, say) fails instead of reading
+  as "no issues found", and a run for a commit the pull request moved past
+  fails too. Only dispatched review runs count toward a merge. Its findings are
+  redacted before they are posted.
 - **No preview for code no person approved.** The PR preview runs a PR's own
   code with the Cloudflare token once the PR is out of draft. When the workshop,
   or any other app rather than a person, marked it ready, `pr-preview.yml`'s
   guard skips the preview, also on later pushes.
+- **Agents see only trusted words.** The intake job (plain code) lists the
+  open Stratum issues opened by the project's owner (the token's user) or the
+  agents they own, the workflow's own scoreboard comments, GitHub issues a
+  member opened (`OWNER`, `MEMBER` or `COLLABORATOR`) or labelled `workshop`
+  (no issue form applies that label, and only members can add labels), and the
+  workshop pull requests' state. An outsider's labelled issue
+  that was edited after the label went on shows only a placeholder title and
+  no body. The foreman reads that file and has no `gh api`. The relay lets the
+  foreman open only the listed Stratum issues, and each role run only its own
+  issue and the scoreboard; it refuses listing issues, reading issue or change
+  comments and the activity feed, which anyone can write, and any call aimed
+  at another Stratum project. The plan check also drops an assignment whose
+  issue someone else opened, and one that names a pull request other than its
+  issue's own open workshop pull request (a fork's included). A builder resuming a pull request reads a
+  feedback file (plain code) with the reviews and threads from members and
+  review bots, cut off at the first reply from someone outside the project (a
+  bot answering that reply would carry their words in); an outsider's thread
+  is listed by id only, and holds the merge until a person resolves it. The
+  workshop reviewer reads the same file.
+- **Outbound traffic is limited.** Every agent job (and the dispatched review)
+  starts with Harden-Runner in block mode: only the model API and Claude Code's
+  installer, GitHub and its artifact storage, npm, Node, Ubuntu's package
+  mirror, Stratum and, for the designer, Playwright's browser download. A host
+  outside the list is dropped and named in the job's Harden-Runner insights;
+  add it to the list in a change if a job needs it. A builder's shell can
+  still reach GitHub's API with the job's read-only token.
+- **Commands can't read the Claude token.** Claude Code runs each shell command
+  with secrets scrubbed from its environment and, with bubblewrap installed
+  before sudo is dropped, in its own process namespace
+  (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`). The job checks that bubblewrap can make
+  that namespace and fails if it can't, rather than run the agent without it.
+  Claude Code's own file tools run outside that sandbox, so every agent job
+  denies them `/proc` and `/sys`, where the process environment is. The foreman
+  has no shell at all.
 - **Only `main`'s copy runs.** The gate refuses a dispatch on any other branch,
   so a Stratum change's branch can't run its own version of this workflow.
 - Issue text, pull request text and comments are data to every role (README,
@@ -188,6 +232,31 @@ report adds them up.
   and promote changes; a reviewer can read and comment. No role can merge,
   review, reject, or touch organizations, teams or projects. The agent can't
   carry the token off and use it after the run.
+
+## Known limits
+
+These are open, and each is a follow-up rather than a reason to keep the
+workshop off:
+
+- Anything an agent writes through the relay is authored as the token's owner,
+  so the next run's intake trusts it. One successful prompt injection in a run
+  can create a contracted issue that later runs build. The out-of-bounds list,
+  Stratum's gates and the review still apply to what gets built.
+- A builder asks Stratum for its workspace's git remote, which carries a push
+  credential for that workspace. It reaches only that workspace, and Stratum's
+  gates still decide what can be promoted.
+- An agent with a shell can edit the job's copy of an action and so upload an
+  artifact under another assignment's name before that job does. The record
+  job only acts on the open workshop pull request each name points to.
+- The allowed hosts accept credentials an attacker brings (their own GitHub,
+  npm or Stratum token in injected text); the outbound limit stops traffic to
+  other hosts, not to these.
+- An outsider's request for changes or unresolved thread holds a merge until a
+  person clears it. That fails safe.
+- The first run is the proof for the outbound list and the sandbox: watch the
+  Harden-Runner insights for a blocked host a job needed (Bun's installer may
+  need `bun.sh`), and check the agent can still run `gh` with the environment
+  scrubbed.
 
 ## When something is wrong
 

@@ -24,12 +24,37 @@ import { Readable } from "node:stream";
 /**
  * Credential shapes no agent request may carry to Stratum: an agent that read a
  * secret from its machine (the Claude token is in its environment) could
- * otherwise post it in an issue comment or a commit. Kept equal to
+ * otherwise post it in an issue or a comment. Kept equal to
  * CREDENTIAL_PATTERN in scripts/workshop.mjs (a test checks); this file is
  * copied alone to the relay's folder, so it can't import it.
  */
 export const RELAY_CREDENTIAL_PATTERN =
   /(sk-ant-[A-Za-z0-9_-]{8,}|stratum_(?:user|agent|scim)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{20,})/;
+
+/**
+ * Tools whose arguments become text other people can read (an issue, a comment,
+ * a change's description). Every tool call is checked for credential shapes;
+ * these are the ones where a miss would be published.
+ */
+export const TEXT_TOOLS = [
+  "stratum_create_issue",
+  "stratum_update_issue",
+  "stratum_comment_issue",
+  "stratum_comment_change",
+  "stratum_create_change",
+  "stratum_update_change",
+];
+
+/**
+ * The part of a tool call's arguments checked for credentials: all of it,
+ * except a commit's file contents, where test fixtures look like tokens and
+ * Stratum's secret scan gate checks every commit before it can leave.
+ */
+function checkedArguments(name, args) {
+  if (name !== "stratum_commit" || typeof args !== "object" || args === null) return args;
+  const { files: _files, patch: _patch, ...rest } = args;
+  return rest;
+}
 
 /**
  * Does this request body carry something shaped like a credential? Checked as
@@ -46,15 +71,32 @@ export function carriesCredential(text) {
 }
 
 export const UPSTREAM_DEFAULT = "https://app.usestratum.dev/mcp";
+export const PROJECT_DEFAULT = "@stratum/stratum";
 
-/** Request headers passed upstream. Everything else (cookies, auth) is dropped. */
-export const FORWARDED_REQUEST_HEADERS = [
-  "accept",
-  "content-type",
-  "mcp-session-id",
-  "mcp-protocol-version",
-  "last-event-id",
-];
+/** "@stratum/stratum" and "stratum/stratum" name the same project. */
+function sameProject(value, project) {
+  const bare = (name) =>
+    String(name ?? "")
+      .trim()
+      .replace(/^@/, "")
+      .toLowerCase();
+  return bare(value) === bare(project);
+}
+
+/**
+ * Request headers passed upstream, each with the only shape it may take.
+ * Everything else (cookies, auth) is dropped, and so is a value of the wrong
+ * shape or one that carries something like a credential: these headers reach
+ * Stratum's logs, so they mustn't become a way to carry text out.
+ */
+export const REQUEST_HEADER_FORMATS = {
+  accept: /^[A-Za-z0-9*/+.,;= -]{1,200}$/,
+  "content-type": /^[A-Za-z0-9/+.;= -]{1,200}$/,
+  "mcp-session-id": /^[A-Za-z0-9._:-]{1,128}$/,
+  "mcp-protocol-version": /^\d{4}-\d{2}-\d{2}$/,
+  "last-event-id": /^[A-Za-z0-9._:-]{1,128}$/,
+};
+export const FORWARDED_REQUEST_HEADERS = Object.keys(REQUEST_HEADER_FORMATS);
 /** Response headers passed back. */
 export const FORWARDED_RESPONSE_HEADERS = ["content-type", "mcp-session-id", "cache-control"];
 
@@ -64,17 +106,33 @@ const READ_TOOLS = [
   "stratum_list_files",
   "stratum_get_file",
   "stratum_list_branches",
-  "stratum_get_activity",
   "stratum_get_sync_status",
   "stratum_get_usage",
   "stratum_get_change",
   "stratum_list_changes",
-  "stratum_list_change_comments",
   "stratum_list_checks",
-  "stratum_list_issues",
   "stratum_get_issue",
-  "stratum_list_issue_comments",
 ];
+
+/**
+ * Tools that name one issue by `number`. The relay lets them through only for
+ * the issues the workflow's intake listed (open issues from the project's owner
+ * or their agents, and today's scoreboard), so an issue anyone else opened never
+ * reaches an agent. Listing issues and reading issue comments, which hold
+ * anyone's words, aren't allowed at all; the foreman reads the intake file.
+ */
+export const ISSUE_TOOLS = ["stratum_get_issue", "stratum_update_issue", "stratum_comment_issue"];
+
+/** The issue numbers from RELAY_ISSUES ("1,2,3"); anything else in it is ignored. */
+export function parseIssueList(value) {
+  return new Set(
+    String(value ?? "")
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => /^[1-9][0-9]{0,8}$/.test(part))
+      .map(Number),
+  );
+}
 
 /**
  * The Stratum tools each role may call through the relay. The agent has a
@@ -111,9 +169,10 @@ export const RELAY_PROFILES = {
 
 /**
  * The tools a JSON-RPC body calls that the profile doesn't allow. A batch is
- * checked message by message; a body that isn't JSON is refused whole.
+ * checked message by message; a body that isn't JSON is refused whole. An
+ * issue tool is refused for an issue not in `issues`.
  */
-export function refusedTools(body, allowed) {
+export function refusedTools(body, allowed, issues = new Set(), project = PROJECT_DEFAULT) {
   let parsed;
   try {
     parsed = JSON.parse(body);
@@ -123,9 +182,33 @@ export function refusedTools(body, allowed) {
   const messages = Array.isArray(parsed) ? parsed : [parsed];
   const refused = [];
   for (const message of messages) {
-    if (message?.method !== "tools/call") continue;
+    if (message?.method !== "tools/call") {
+      // Anything else (initialize, a list, a notification, a reply) reaches
+      // Stratum's logs too, so it carries no credential either.
+      if (carriesCredential(JSON.stringify(message ?? null))) {
+        refused.push("a message with something shaped like a credential");
+      }
+      continue;
+    }
     const name = String(message?.params?.name ?? "");
-    if (!allowed.includes(name)) refused.push(name || "(no name)");
+    if (!allowed.includes(name)) {
+      refused.push(name || "(no name)");
+      continue;
+    }
+    const args = message?.params?.arguments ?? {};
+    // Only this project: another public project's issues are anyone's words.
+    if (args.project !== undefined && !sameProject(args.project, project)) {
+      refused.push(`${name} on another project`);
+      continue;
+    }
+    if (carriesCredential(JSON.stringify(checkedArguments(name, args)))) {
+      refused.push(`${name} with something shaped like a credential`);
+      continue;
+    }
+    if (ISSUE_TOOLS.includes(name)) {
+      const number = Number(message?.params?.arguments?.number);
+      if (!issues.has(number)) refused.push(`${name} on an issue outside this run's list`);
+    }
   }
   return refused;
 }
@@ -141,7 +224,9 @@ export function upstreamHeaders(incoming, token) {
   const headers = {};
   for (const name of FORWARDED_REQUEST_HEADERS) {
     const value = incoming[name];
-    if (typeof value === "string") headers[name] = value;
+    if (typeof value !== "string" || !REQUEST_HEADER_FORMATS[name].test(value)) continue;
+    if (carriesCredential(value)) continue;
+    headers[name] = value;
   }
   headers.authorization = `Bearer ${token}`;
   return headers;
@@ -160,6 +245,7 @@ export async function startRelay({
   upstream = UPSTREAM_DEFAULT,
   port = 0,
   fetchImpl = fetch,
+  issues = new Set(),
 }) {
   if (!token) throw new Error("no Stratum token on stdin");
   const allowed = RELAY_PROFILES[profile];
@@ -172,20 +258,7 @@ export async function startRelay({
     try {
       const body = req.method === "POST" ? Buffer.concat(await Array.fromAsync(req)) : undefined;
       if (body) {
-        if (carriesCredential(body.toString("utf8"))) {
-          res.writeHead(403, { "content-type": "application/json" }).end(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: null,
-              error: {
-                code: -32002,
-                message: "Refused: the request contains something shaped like a credential.",
-              },
-            }),
-          );
-          return;
-        }
-        const refused = refusedTools(body.toString("utf8"), allowed);
+        const refused = refusedTools(body.toString("utf8"), allowed, issues);
         if (refused.length > 0) {
           res.writeHead(403, { "content-type": "application/json" }).end(
             JSON.stringify({
@@ -231,6 +304,7 @@ if (isMain) {
     profile: process.env.RELAY_PROFILE,
     upstream: process.env.STRATUM_MCP_URL || UPSTREAM_DEFAULT,
     port: Number(process.env.RELAY_PORT || 0),
+    issues: parseIssueList(process.env.RELAY_ISSUES),
   });
   const address = server.address();
   process.stdout.write(`ready ${typeof address === "object" && address ? address.port : ""}\n`);
