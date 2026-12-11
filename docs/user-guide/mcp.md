@@ -252,15 +252,17 @@ equivalent.
 |---|---|
 | `stratum_create_workspace` | Fork an isolated workspace; returns its name and git remote. |
 | `stratum_list_workspaces` | List a project's workspaces — all of them; there is no status filter, so workspaces whose changes already merged still appear. |
-| `stratum_commit` | Commit to a workspace in one commit: write files (a map of repo-relative paths to **complete file contents**), delete files and rename files. |
+| `stratum_commit` | Commit to a workspace in one commit: write files (a map of repo-relative paths to **complete file contents**), patch files with a unified diff, delete files, rename files and set the executable bit. Answers with what landed. |
 | `stratum_workspace_remote` | The workspace's git remote URL plus a **short-lived push credential** for it, for working in a local checkout. See [Pushing from a local checkout](#pushing-from-a-local-checkout). |
 
 `stratum_commit` takes the `project_id` from `stratum_get_project`, not the
-`namespace/slug` reference. Beside `files` it takes `delete`, a list of tracked
-files to remove, and `rename`, a map of a tracked file's current path to its new
-one, all landing in the same commit. `files` is always required; pass `{}` for a
-commit that only deletes or renames. A commit with nothing in any of the three
-is refused:
+`namespace/slug` reference. Beside `files` it takes `patch`, a map of a tracked
+text file's path to a unified diff for it, `delete`, a list of tracked files to
+remove, `rename`, a map of a tracked file's current path to its new one, and
+`mode`, a map of a path to `100755` (executable) or `100644`, all landing in the
+same commit. `files` is always required; pass `{}` for a commit that only
+patches, deletes, renames or sets modes. A commit with nothing in any of the
+five is refused:
 
 ```json
 {
@@ -268,18 +270,26 @@ is refused:
   "project_id": "0f1e2d3c-…",
   "message": "Move backoff under retry/ and drop the old shim",
   "files": { "src/retry.ts": "…full new contents…" },
+  "patch": { "package-lock.json": "--- a/package-lock.json\n+++ b/package-lock.json\n@@ -12,7 +12,7 @@\n…" },
   "delete": ["src/old-retry.ts"],
-  "rename": { "src/backoff.ts": "src/retry/backoff.ts" }
+  "rename": { "src/backoff.ts": "src/retry/backoff.ts" },
+  "mode": { "scripts/release.sh": "100755" }
 }
 ```
 
 The rules, each refused with nothing committed:
 
-- A path appears once across `files`, `delete` and `rename`. To rename a file
-  and edit it, rename it, then write the new path in a second commit. Chained
-  or swapped renames (`a→b` with `b→c`) are split across commits too.
-- A delete or rename source must be a file in the workspace (not a directory),
-  and a rename target must not exist yet.
+- A path appears once across `files`, `patch`, `delete` and `rename`. To
+  rename a file and edit it, rename it, then write or patch the new path in a
+  second commit. Chained or swapped renames (`a→b` with `b→c`) are split across
+  commits too.
+- A delete, rename or patch source must be a file in the workspace (not a
+  directory), and a rename target must not exist yet.
+- A patch must apply cleanly to the file as the workspace has it now, and the
+  file must be UTF-8 text.
+- A mode is `100755` or `100644`, for a path the commit writes, patches or
+  renames to, or a file already in the workspace; not for a path it deletes or
+  renames away.
 - No path may sit inside `.git` (in any case) or escape the repository (a `..`
   segment or a leading `/`).
 
@@ -287,11 +297,42 @@ A rename moves the file's exact bytes and mode, so it works for binary and
 executable files, which `files` (text contents) cannot carry. Deleting or
 renaming protected configuration is handled exactly like editing it: a change
 that removes `.stratum/policy.yaml` needs the same approval, and one that
-touches `.github/` the same signed-in promotion. The answer lists `filesChanged`,
-`deleted` and `renamed`.
+touches `.github/` the same signed-in promotion. Without `mode`, a new file is
+not executable and an existing one keeps its mode, so a patched script stays
+executable.
 
-The commit is capped at 2,000 paths, counting writes, deletions and renames
-together. Real commit history, or many binary files, go over the workspace's git
+The answer lists `filesChanged`, `patched`, `deleted`, `renamed` and `modes`,
+and `landed`: what the commit actually holds, read back from it. `landed.tree`
+is the new tree id, and `landed.paths` lists every path that changed, each with
+`change` (`added`, `modified` or `deleted`) and, for a file, its blob `oid`,
+`size` in bytes and `mode`. A path you wrote that already held exactly those
+bytes is listed as `unchanged`, so a missing path means it did not land. Compare an `oid` with `git hash-object <file>`, or
+the tree with `git rev-parse HEAD^{tree}` in a checkout that should match, to
+confirm the commit is exactly what you meant to send without reading the files
+back.
+
+### Changing a large file with a patch
+
+`patch` changes a file without sending all of it, which matters when the file
+is too big to pass through one tool call, such as a lockfile. Give one entry per
+file, holding that file's section of `git diff`:
+
+```bash
+git diff -- package-lock.json
+```
+
+The `diff --git` and `index` lines, the `---`/`+++` headers and the
+`\ No newline at end of file` marker are all accepted; bare `@@` hunks work too.
+When headers are present they must name the same path as the entry's key, and
+one entry may hold only one file. The diff is applied to the file as the
+workspace has it, with no fuzz: a hunk may move to wherever its context lines
+are, but never applies against lines it does not quote. When the context does
+not match, the commit is refused, so read the file from the workspace again,
+diff against what is there and resend. A patched file keeps its mode unless
+`mode` says otherwise.
+
+The commit is capped at 2,000 paths, counting writes, patches, deletions,
+renames and modes together. Real commit history, or many binary files, go over the workspace's git
 remote instead, with a credential from `stratum_workspace_remote`.
 
 **The whole MCP request is capped at 8 MB**, below the REST API's 25 MB commit
