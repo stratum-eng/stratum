@@ -641,9 +641,16 @@ export async function evaluateWorkspace(
      * that only adds commits on top of it is reviewed as the diff since then.
      */
     priorReview?: PriorReview;
+    /**
+     * Asked once, after the diff is built and before any evaluator runs: false
+     * when a newer run has replaced this one (SI-122). The pass then stops with
+     * `EVALUATION_SUPERSEDED` instead of paying for an AI review whose verdict
+     * would be discarded. Absent for inline runs, which nothing can replace.
+     */
+    stillCurrent?: () => Promise<boolean>;
   },
 ): Promise<Result<WorkspaceEvaluation, AppError>> {
-  const { project, workspaceRemote, actorUserId, waitUntil, priorReview } = args;
+  const { project, workspaceRemote, actorUserId, waitUntil, priorReview, stillCurrent } = args;
   const intent = changeIntent(args.change);
   const [projectReadToken, workspaceReadToken] = await Promise.all([
     freshRepoToken(env.ARTIFACTS, project.remote, "read", logger),
@@ -701,6 +708,16 @@ export async function evaluateWorkspace(
     mergeBaseOid,
     behindBy,
   } = diffResult.data;
+
+  // Agents push several times in a few minutes, and the run for an earlier
+  // push may have waited in the queue or built its diff while a newer one was
+  // requested. Its verdict would be discarded, so stop before the evaluators,
+  // the AI review above all, spend anything on it.
+  if (stillCurrent !== undefined && !(await stillCurrent())) {
+    return err(
+      new AppError("A newer evaluation run replaced this one", "EVALUATION_SUPERSEDED", 409),
+    );
+  }
 
   const evaluators = await buildEvaluators(
     env,
