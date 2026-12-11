@@ -44,8 +44,36 @@ import type { Logger } from "../utils/logger";
 import type { GitHubClient, ReviewThreadSummary } from "./client";
 import type { EvaluationReport } from "./sync";
 
-/** The evaluator whose findings are posted inline. */
-const REVIEW_EVALUATOR = "llm";
+/**
+ * Who a review speaks as: which runs' findings it posts, the marker its
+ * comments carry, and the words around them. Stratum Review is the `llm`
+ * evaluator's; the agent reviewer (SI-105) posts with its own, so neither
+ * mistakes the other's threads for its own, dedupes against them or resolves
+ * them.
+ */
+export interface InlineReviewVoice {
+  /** The `evaluatorType` of the runs whose issues are findings. */
+  evaluator: string;
+  /** The marker's name: `<!-- <name>:<fingerprint> -->`. Lowercase letters and hyphens. */
+  marker: string;
+  heading: string;
+  footer: string;
+}
+
+export const STRATUM_REVIEW_VOICE: InlineReviewVoice = Object.freeze({
+  evaluator: "llm",
+  marker: "stratum-finding",
+  heading: "### Stratum Review",
+  footer: "_These comments do not block the merge; the `stratum/evaluation` status is the gate._",
+});
+
+export const AGENT_REVIEW_VOICE: InlineReviewVoice = Object.freeze({
+  evaluator: "agent",
+  marker: "stratum-agent-finding",
+  heading: "### Stratum Agent Review (advisory)",
+  footer:
+    "_An agent reviewer read the whole repository at this commit. Advisory: these comments do not block the merge; the `stratum/evaluation` status is the gate._",
+});
 
 /** Inline comments one review may carry; the rest go in its body. */
 export const MAX_INLINE_COMMENTS = 25;
@@ -61,8 +89,13 @@ const PAGE_SIZE = 100;
 /** Bound on any one piece of model text in a comment. */
 const MAX_TEXT_CHARS = 1_000;
 
-const MARKER_PREFIX = "<!-- stratum-finding:";
-const MARKER_PATTERN = /<!-- stratum-finding:([0-9a-f]{16}) -->/g;
+function markerPrefix(voice: InlineReviewVoice): string {
+  return `<!-- ${voice.marker}:`;
+}
+
+function markerPattern(voice: InlineReviewVoice): RegExp {
+  return new RegExp(`<!-- ${voice.marker}:([0-9a-f]{16}) -->`, "g");
+}
 
 export type InlineSeverity = "blocker" | "major" | "minor" | "nit";
 const SEVERITY_ORDER: readonly InlineSeverity[] = ["blocker", "major", "minor", "nit"];
@@ -147,12 +180,15 @@ export async function findingFingerprint(
 }
 
 /** The fingerprints marked in a comment or review body. */
-export function markedFingerprints(body: string): string[] {
-  return [...body.matchAll(MARKER_PATTERN)].map((m) => m[1] as string);
+export function markedFingerprints(
+  body: string,
+  voice: InlineReviewVoice = STRATUM_REVIEW_VOICE,
+): string[] {
+  return [...body.matchAll(markerPattern(voice))].map((m) => m[1] as string);
 }
 
-function marker(fingerprint: string): string {
-  return `${MARKER_PREFIX}${fingerprint} -->`;
+function marker(fingerprint: string, voice: InlineReviewVoice = STRATUM_REVIEW_VOICE): string {
+  return `${markerPrefix(voice)}${fingerprint} -->`;
 }
 
 /**
@@ -219,14 +255,21 @@ function confidenceText(confidence: number): string {
 }
 
 /** One inline comment's body. */
-export function inlineCommentBody(finding: InlineFinding, fingerprint: string): string {
+export function inlineCommentBody(
+  finding: InlineFinding,
+  fingerprint: string,
+  voice: InlineReviewVoice = STRATUM_REVIEW_VOICE,
+): string {
   const lines = [
-    `**${SEVERITY_LABEL[finding.severity]}** · ${inertText(finding.category, 40)} · confidence ${confidenceText(finding.confidence)}`,
+    voice === STRATUM_REVIEW_VOICE
+      ? `**${SEVERITY_LABEL[finding.severity]}** · ${inertText(finding.category, 40)} · confidence ${confidenceText(finding.confidence)}`
+      : // The agent reports no confidence of its own: say whose finding it is instead.
+        `**${SEVERITY_LABEL[finding.severity]}** · ${inertText(voice.heading.replace(/^#+\s*/, ""), 60)}`,
     "",
     `**${inertText(finding.title, 200)}**`,
   ];
   if (finding.body.length > 0) lines.push("", inertText(finding.body));
-  lines.push("", marker(fingerprint));
+  lines.push("", marker(fingerprint, voice));
   return lines.join("\n");
 }
 
@@ -235,8 +278,9 @@ export function reviewBody(
   placed: number,
   unplaced: ReadonlyArray<{ finding: InlineFinding; fingerprint: string }>,
   commitSha: string,
+  voice: InlineReviewVoice = STRATUM_REVIEW_VOICE,
 ): string {
-  const lines = ["### Stratum Review", ""];
+  const lines = [voice.heading, ""];
   if (placed > 0) {
     lines.push(
       `${placed} new ${placed === 1 ? "finding is" : "findings are"} on the lines ${placed === 1 ? "it is" : "they are"} about.`,
@@ -264,16 +308,11 @@ export function reviewBody(
       lines.push("", `_${unplaced.length - MAX_BODY_FINDINGS} more on the change page._`);
     }
   }
-  lines.push(
-    "",
-    `**Reviewed commit:** \`${commitSha.slice(0, 10)}\``,
-    "",
-    "_These comments do not block the merge; the `stratum/evaluation` status is the gate._",
-  );
+  lines.push("", `**Reviewed commit:** \`${commitSha.slice(0, 10)}\``, "", voice.footer);
   // Every unplaced finding is marked, including any past the listing cap, so
   // the next review does not list it again.
   if (unplaced.length > 0) {
-    lines.push("", ...unplaced.map(({ fingerprint }) => marker(fingerprint)));
+    lines.push("", ...unplaced.map(({ fingerprint }) => marker(fingerprint, voice)));
   }
   return lines.join("\n");
 }
@@ -332,6 +371,8 @@ export interface PostInlineReviewOpts {
    * from anyone else's that carry the same marker.
    */
   summaryCommentId: number;
+  /** Who the review speaks as. Stratum Review's unless given. */
+  voice?: InlineReviewVoice;
 }
 
 export interface InlineReviewOutcome {
@@ -349,6 +390,7 @@ export async function postInlineReview(
   logger: Logger,
 ): Promise<InlineReviewOutcome> {
   const { client, owner, repo, pullNumber, commitSha, evaluation } = opts;
+  const voice = opts.voice ?? STRATUM_REVIEW_VOICE;
   const outcome: InlineReviewOutcome = {
     posted: 0,
     unplaced: 0,
@@ -356,7 +398,7 @@ export async function postInlineReview(
     resolved: 0,
   };
 
-  const runs = evaluation.results.filter((r) => r.evaluatorType === REVIEW_EVALUATOR);
+  const runs = evaluation.results.filter((r) => r.evaluatorType === voice.evaluator);
   if (runs.length === 0) return { ...outcome, skipped: "no review ran" };
   // The project turned inline comments off (`review.inlineComments: false`,
   // SI-62): post nothing and resolve nothing, so a thread a person left open
@@ -399,10 +441,10 @@ export async function postInlineReview(
     return { ...outcome, skipped: "threads unreadable" };
   }
   const mine: ReviewThreadSummary[] = threads.threads.filter(
-    (t) => sameLogin(t.authorLogin, self) && t.body.includes(MARKER_PREFIX),
+    (t) => sameLogin(t.authorLogin, self) && t.body.includes(markerPrefix(voice)),
   );
 
-  const posted = new Set<string>(mine.flatMap((t) => markedFingerprints(t.body)));
+  const posted = new Set<string>(mine.flatMap((t) => markedFingerprints(t.body, voice)));
   for (let page = 1; page <= MAX_REVIEW_PAGES; page++) {
     const reviews = await client.listPullRequestReviewsPage(
       owner,
@@ -423,7 +465,7 @@ export async function postInlineReview(
       const { user, body } = item as { user?: { login?: unknown } | null; body?: unknown };
       if (typeof body !== "string" || typeof user?.login !== "string") continue;
       if (!sameLogin(user.login, self)) continue;
-      for (const fp of markedFingerprints(body)) posted.add(fp);
+      for (const fp of markedFingerprints(body, voice)) posted.add(fp);
     }
     if (reviews.items.length < PAGE_SIZE) break;
   }
@@ -468,7 +510,7 @@ export async function postInlineReview(
         path: finding.path,
         line,
         side: "RIGHT",
-        body: inlineCommentBody(finding, fingerprint),
+        body: inlineCommentBody(finding, fingerprint, voice),
       });
       placedFindings.push({ finding, fingerprint });
     } else {
@@ -482,7 +524,7 @@ export async function postInlineReview(
       repo,
       pull_number: pullNumber,
       commit_id: commitSha,
-      body: reviewBody(inline.length, unplaced, commitSha),
+      body: reviewBody(inline.length, unplaced, commitSha, voice),
       event: "COMMENT",
       comments: inline,
     });
@@ -502,7 +544,7 @@ export async function postInlineReview(
         repo,
         pull_number: pullNumber,
         commit_id: commitSha,
-        body: reviewBody(0, everything, commitSha),
+        body: reviewBody(0, everything, commitSha, voice),
         event: "COMMENT",
         comments: [],
       });
@@ -520,7 +562,7 @@ export async function postInlineReview(
   if (complete) {
     // Only threads we can see: past the first 100, a thread is left as it is.
     const stale = mine.filter(
-      (t) => !t.isResolved && markedFingerprints(t.body).every((fp) => !current.has(fp)),
+      (t) => !t.isResolved && markedFingerprints(t.body, voice).every((fp) => !current.has(fp)),
     );
     for (const thread of stale.slice(0, MAX_RESOLVES)) {
       const resolved = await client.resolveReviewThread(thread.id);
@@ -534,6 +576,6 @@ export async function postInlineReview(
     }
   }
 
-  logger.info("Posted Stratum Review findings inline", { pullNumber, ...outcome });
+  logger.info("Posted review findings inline", { pullNumber, voice: voice.marker, ...outcome });
   return outcome;
 }
