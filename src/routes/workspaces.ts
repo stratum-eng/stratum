@@ -6,7 +6,7 @@ import {
   orgBlockingCredentialMint,
 } from "../services/org-second-factor";
 import { recordAudit } from "../storage/audit";
-import { applyCommitEdits } from "../storage/commit-edits";
+import { applyCommitEdits, applyCommitPatches } from "../storage/commit-edits";
 import { isTargetDeleting } from "../storage/deletion";
 import {
   MAX_FILE_BYTES,
@@ -443,20 +443,26 @@ app.post("/:name/commit", async (c) => {
     files?: unknown;
     delete?: unknown;
     rename?: unknown;
+    patch?: unknown;
     message?: unknown;
     projectId?: unknown;
   }>(c, MAX_COMMIT_BODY_BYTES, logger);
   if (body instanceof Response) return body;
-  // SI-110: `delete` (paths) and `rename` (old path → new path) sit beside
-  // `files` and land in the same commit. `files` stays required unless one of
-  // them is given, so an old client's request reads exactly as before.
+  // SI-110: `delete` (paths), `rename` (old path → new path) and `patch`
+  // (path → unified diff) sit beside `files` and land in the same commit.
+  // `files` stays required unless one of them is given, so an old client's
+  // request reads exactly as before.
   if (body.delete !== undefined && !isStringArray(body.delete))
     return badRequest("delete must be an array of string paths");
   if (body.rename !== undefined && !isStringRecord(body.rename))
     return badRequest("rename must be an object of old string paths to new string paths");
+  if (body.patch !== undefined && !isStringRecord(body.patch))
+    return badRequest("patch must be an object of string paths to unified diffs");
   const deletes: string[] = body.delete ?? [];
   const renames: Record<string, string> = body.rename ?? {};
-  const hasEdits = deletes.length > 0 || Object.keys(renames).length > 0;
+  const patches: Record<string, string> = body.patch ?? {};
+  const hasEdits =
+    deletes.length > 0 || Object.keys(renames).length > 0 || Object.keys(patches).length > 0;
   if (body.files === undefined && hasEdits) body.files = {};
   if (!isStringRecord(body.files))
     return badRequest("files must be an object of string paths to string contents");
@@ -468,13 +474,22 @@ app.post("/:name/commit", async (c) => {
   // Bound the payload: the commit clones the repo into a ~128MB isolate, so an
   // unbounded file map is a memory/CPU DoS lever. Deletes and renames count
   // against the same cap: each is one more path the commit touches.
-  const fileCount = Object.keys(files).length + deletes.length + Object.keys(renames).length;
+  const fileCount =
+    Object.keys(files).length +
+    deletes.length +
+    Object.keys(renames).length +
+    Object.keys(patches).length;
   if (fileCount > MAX_COMMIT_FILES) {
     return badRequest(`too many files in one commit (max ${MAX_COMMIT_FILES})`);
   }
   // Every path rule (traversal, `.git`, a path named twice) before any git
   // work, so a malformed request costs no token mint and no clone.
-  const pathProblem = commitPathProblem({ files, delete: deletes, rename: renames });
+  const pathProblem = commitPathProblem({
+    files,
+    delete: deletes,
+    rename: renames,
+    patch: patches,
+  });
   if (pathProblem) return badRequest(pathProblem);
   // The message and the path keys are part of the payload the isolate holds, so
   // they count against the budget too — 2000 keys of a megabyte each is 2 GB
@@ -509,6 +524,18 @@ app.post("/:name/commit", async (c) => {
   }
   for (const path of [...deletes, ...Object.keys(renames), ...Object.values(renames)]) {
     totalBytes += new TextEncoder().encode(path).byteLength;
+    if (totalBytes > MAX_COMMIT_BYTES) {
+      return badRequest(`commit payload too large (max ${MAX_COMMIT_BYTES} bytes)`);
+    }
+  }
+  // A patch is held in the isolate like a file's contents, so it counts the
+  // same way, per file and in the aggregate.
+  for (const [path, patchText] of Object.entries(patches)) {
+    const patchBytes = new TextEncoder().encode(patchText).byteLength;
+    if (patchBytes > MAX_FILE_BYTES) {
+      return badRequest(`the patch for ${path} exceeds the ${MAX_FILE_BYTES}-byte per-file limit`);
+    }
+    totalBytes += patchBytes + new TextEncoder().encode(path).byteLength;
     if (totalBytes > MAX_COMMIT_BYTES) {
       return badRequest(`commit payload too large (max ${MAX_COMMIT_BYTES} bytes)`);
     }
@@ -589,8 +616,16 @@ app.post("/:name/commit", async (c) => {
   }
 
   const { fs, dir } = cloneResult.data;
-  // SI-110: stage the deletes and renames first; commitAndPush then commits
-  // them together with the writes.
+  // SI-110: resolve patches against the files as the workspace has them, before
+  // anything in the clone changes. Each becomes a full-content write.
+  const patchResult = await applyCommitPatches(fs, dir, patches, logger);
+  if (!patchResult.success) {
+    logger.warn("Commit patches refused", { workspaceName, reason: patchResult.error.message });
+    return badRequest(patchResult.error.message);
+  }
+  const writes = { ...files, ...patchResult.data };
+  // Stage the deletes and renames next; commitAndPush then commits them
+  // together with the writes.
   const editResult = await applyCommitEdits(
     fs,
     dir,
@@ -607,7 +642,7 @@ app.post("/:name/commit", async (c) => {
     dir,
     workspace.remote,
     workspaceToken,
-    files,
+    writes,
     body.message,
     logger,
     undefined,
@@ -674,6 +709,7 @@ app.post("/:name/commit", async (c) => {
     commit: commitResult.data,
     deleted: deletes.length,
     renamed: Object.keys(renames).length,
+    patched: Object.keys(patches).length,
   });
   return ok({
     workspace: workspaceName,
@@ -681,6 +717,7 @@ app.post("/:name/commit", async (c) => {
     filesChanged: Object.keys(files),
     deleted: deletes,
     renamed: renames,
+    patched: Object.keys(patches),
   });
 });
 
