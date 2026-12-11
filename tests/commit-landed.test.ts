@@ -182,6 +182,38 @@ describe("what a commit landed", () => {
     ]);
   });
 
+  it("lists a submodule (gitlink) path with its commit id and no size", async () => {
+    const { fs, head } = await seed({ "top.txt": "t\n" });
+    const sub = "a".repeat(40);
+    await git.updateIndex({
+      fs,
+      dir: "/",
+      filepath: "vendor/lib",
+      oid: sub,
+      mode: 0o160000,
+      add: true,
+    });
+    const added = await git.commit({
+      fs,
+      dir: "/",
+      message: "sub",
+      author,
+      committer: author,
+      parent: [head],
+    });
+    const landedAdd = await commitLanded(fs, "/", added, logger);
+    if (!landedAdd.success) throw landedAdd.error;
+    expect(landedAdd.data.paths).toEqual([
+      { path: "vendor/lib", change: "added", oid: sub, mode: "160000" },
+    ]);
+
+    await git.remove({ fs, dir: "/", filepath: "vendor/lib" });
+    const removed = await git.commit({ fs, dir: "/", message: "unsub", author, committer: author });
+    const landedRemove = await commitLanded(fs, "/", removed, logger);
+    if (!landedRemove.success) throw landedRemove.error;
+    expect(landedRemove.data.paths).toEqual([{ path: "vendor/lib", change: "deleted" }]);
+  });
+
   it("counts every path of a root commit as added", async () => {
     const { fs, head } = await seed({ "a.txt": "a\n", "b/c.txt": "c\n" });
     const landed = await commitLanded(fs, "/", head, logger);

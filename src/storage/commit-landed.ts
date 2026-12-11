@@ -30,9 +30,9 @@ export interface LandedPath {
   change: "added" | "modified" | "deleted" | "unchanged";
   /** The blob id the path holds after the commit; absent for a deletion. */
   oid?: string;
-  /** Its size in bytes; absent for a deletion. */
+  /** Its size in bytes; absent for a deletion and for a submodule (gitlink). */
   size?: number;
-  /** Its mode after the commit ("100644", "100755", "120000"); absent for a deletion. */
+  /** Its mode after the commit ("100644", "100755", "120000", or "160000" for a submodule); absent for a deletion. */
   mode?: string;
 }
 
@@ -80,8 +80,10 @@ export async function commitLanded(
           if (filepath === ".") return true;
           // The same id is the same contents all the way down: nothing changed.
           if (a && b && a.oid === b.oid && a.mode === b.mode) return null;
-          const aFile = a !== null && a.type === "blob";
-          const bFile = b !== null && b.type === "blob";
+          // Anything but a directory is a path entry: a blob, or a submodule
+          // (gitlink, type "commit"), whose id names a commit elsewhere.
+          const aFile = a !== null && a.type !== "tree";
+          const bFile = b !== null && b.type !== "tree";
           if (bFile && b) {
             const entry: LandedPath = {
               path: filepath,
@@ -90,7 +92,7 @@ export async function commitLanded(
               mode: toMode(b.mode),
             };
             paths.push(entry);
-            blobs.push(entry);
+            if (b.type === "blob") blobs.push(entry);
           } else if (aFile) {
             paths.push({ path: filepath, change: "deleted" });
           }
