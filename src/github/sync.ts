@@ -34,6 +34,7 @@ import {
   parseCheckIssue,
 } from "../evaluation/review-checks";
 import type { EvalResult } from "../evaluation/types";
+import { requestAgentReview } from "../services/agent-review";
 import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
 import type { Change, Env, ProjectEntry } from "../types";
@@ -407,7 +408,9 @@ export async function syncChangeStatusToGitHub(
  * evaluation that produced the verdict.
  */
 export async function reportEvaluationToGitHub(
-  env: Pick<Env, "DB"> & GitHubAuthEnv,
+  env: Pick<Env, "DB"> &
+    GitHubAuthEnv &
+    Partial<Pick<Env, "EVALUATION_QUEUE" | "AGENT_REVIEW_PROJECTS">>,
   change: Change,
   project: ProjectEntry,
   evaluation: EvaluationReport,
@@ -479,6 +482,13 @@ export async function reportEvaluationToGitHub(
         changeId: change.id,
         error: statusResult.error.message,
       });
+    }
+
+    // The agent reviewer (SI-105), for the revision the pull request carries.
+    // Only queues a request, and only for a project the instance lists; the
+    // consumer reads the base policy, which keeps it off unless enabled.
+    if (commentResult.success && !evaluatedRevisionUnpublished(change)) {
+      await requestAgentReview(env, change, project, logger);
     }
   } catch (error) {
     logger.warn("GitHub evaluation report threw; evaluation unaffected", {

@@ -549,6 +549,14 @@ export interface Env {
    * saying first-party CI is not enabled for it, and nothing is dispatched.
    */
   CI_EXECUTOR_PROJECTS?: string;
+  /**
+   * Projects the agent reviewer (SI-105) may run for, by `namespace/slug` (a
+   * leading `@` optional) or id, separated by commas or spaces. Unset or empty
+   * means NONE: unlike CI_EXECUTOR_PROJECTS, the reviewer spends the
+   * operator's model budget, so it is off on an instance until listed. A
+   * listed project still needs `review.agent.enabled: true` in its policy.
+   */
+  AGENT_REVIEW_PROJECTS?: string;
   /** Master key for the per-project deploy secret store: provider credentials
    * are AES-GCM encrypted under a key derived from it. Optional because a
    * self-hoster who never deploys never needs one — but a project that HAS
@@ -566,7 +574,7 @@ export interface Env {
    * `DEPLOY_QUEUE` is: a sandbox or LLM evaluation runs for minutes, and must
    * not stall webhook delivery on the shared events consumer. Optional: with
    * it unbound, evaluation runs inline on the request, as it did before. */
-  EVALUATION_QUEUE?: Queue<EvaluationQueueMessage>;
+  EVALUATION_QUEUE?: Queue<EvaluationQueueMessage | AgentReviewQueueMessage>;
   /** Push-mirror nudges (#417). Its own queue because a push clones the
    * repository into memory and can run for minutes — neither of which the
    * shared events consumer is sized for. Optional: with it unbound, the
@@ -581,6 +589,17 @@ export interface EvaluationQueueMessage {
   type: "change.evaluate";
   changeId: string;
   runId: string;
+}
+
+/**
+ * Start the agent reviewer (SI-105) on a promoted change's evaluated revision.
+ * Keyed to the revision: the consumer drops a message whose revision is no
+ * longer the change's, and a revision is reviewed at most once.
+ */
+export interface AgentReviewQueueMessage {
+  type: "change.agent_review";
+  changeId: string;
+  evaluatedSha: string;
 }
 
 // Import queue message types

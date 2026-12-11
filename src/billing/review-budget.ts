@@ -35,6 +35,7 @@
  * Object meter, which is the billing service's, and these caps must hold
  * without it.
  */
+import { AGENT_MODEL_PRICES } from "../evaluation/agent-review";
 import type {
   LlmProvider,
   LlmResponse,
@@ -110,6 +111,8 @@ export const DEFAULT_MODEL_PRICES: Readonly<Record<string, ModelPrice>> = Object
   // rates on Cloudflare's model page (Dec 6, 2026): the review eval's pick
   // for the reviewer, so the caps count it at its own price, not the fallback.
   "openai/gpt-5.6-luna": { inputPerMTok: 0.2, outputPerMTok: 1.2 },
+  // The agent reviewer's models (SI-105), through the same Unified Billing.
+  ...AGENT_MODEL_PRICES,
 });
 
 /**

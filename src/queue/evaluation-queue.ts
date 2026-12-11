@@ -15,13 +15,20 @@
  * A malformed body is acked with a logged error: nothing about redelivering it
  * changes its shape.
  */
+import { runAgentReview } from "../services/agent-review";
 import {
   MAX_EVALUATION_DELIVERIES,
   evaluationFailureReason,
   failEvaluationJob,
   runEvaluationJob,
 } from "../services/evaluation-run";
-import type { Env, EvaluationQueueMessage, Message, MessageBatch } from "../types";
+import type {
+  AgentReviewQueueMessage,
+  Env,
+  EvaluationQueueMessage,
+  Message,
+  MessageBatch,
+} from "../types";
 import { type Logger, createLogger } from "../utils/logger";
 
 /** Seconds before a transient failure is redelivered. */
@@ -39,12 +46,70 @@ function isEvaluationMessage(body: unknown): body is EvaluationQueueMessage {
   );
 }
 
+function isAgentReviewMessage(body: unknown): body is AgentReviewQueueMessage {
+  if (typeof body !== "object" || body === null) return false;
+  const candidate = body as Record<string, unknown>;
+  return (
+    candidate.type === "change.agent_review" &&
+    typeof candidate.changeId === "string" &&
+    candidate.changeId.length > 0 &&
+    typeof candidate.evaluatedSha === "string" &&
+    /^[0-9a-f]{40,64}$/.test(candidate.evaluatedSha)
+  );
+}
+
+/** Deliveries of an agent review request before it is dropped. It is advisory. */
+const MAX_AGENT_REVIEW_DELIVERIES = 3;
+
+/**
+ * An agent review request (SI-105). Advisory, so a failure never fails
+ * anything: a transient one is retried a few times, then dropped with a log.
+ */
+async function consumeAgentReview(
+  env: Env,
+  msg: Message<unknown>,
+  body: AgentReviewQueueMessage,
+  logger: Logger,
+): Promise<void> {
+  const attempt = msg.attempts ?? 1;
+  let failure: { message: string; permanent: boolean };
+  try {
+    const result = await runAgentReview(env, logger, body);
+    if (result.success) {
+      msg.ack();
+      return;
+    }
+    failure = { message: result.error.message, permanent: result.error.permanent };
+  } catch (error) {
+    failure = { message: error instanceof Error ? error.message : String(error), permanent: false };
+  }
+  if (!failure.permanent && attempt < MAX_AGENT_REVIEW_DELIVERIES) {
+    logger.warn("Agent review request failed; retrying", {
+      changeId: body.changeId,
+      attempt,
+      error: failure.message,
+    });
+    msg.retry({ delaySeconds: RETRY_DELAY_SECONDS });
+    return;
+  }
+  logger.error("Agent review request dropped", undefined, {
+    changeId: body.changeId,
+    attempt,
+    error: failure.message,
+  });
+  msg.ack();
+}
+
 async function consumeOne(
   env: Env,
   msg: Message<unknown>,
   logger: Logger,
   waitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<void> {
+  if (isAgentReviewMessage(msg.body)) {
+    await consumeAgentReview(env, msg, msg.body, logger);
+    return;
+  }
   if (!isEvaluationMessage(msg.body)) {
     logger.error("Malformed evaluation queue message; acking", undefined, { messageId: msg.id });
     msg.ack();
