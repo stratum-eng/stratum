@@ -4163,22 +4163,47 @@ paths:
       tags: [workspaces]
       summary: Commit files to a workspace
       description: |
-        Writes the given file map onto the workspace fork as one commit. Bounded
-        to 2000 files / 25 MiB per commit. Requires project write access AND
-        workspace write access (creator or admin); failures return 404 to avoid
-        leaking existence.
+        Writes, patches, deletes and renames files, and sets file modes, on the
+        workspace fork as one commit, then answers with what the commit holds.
+        A path may appear in only one of files, patch, delete and rename; a
+        request with nothing in any of them or in mode is refused. Bounded to 2000 paths
+        (all kinds counted together) / 25 MiB per commit. Requires project
+        write access AND workspace write access (creator or admin); failures
+        return 404 to avoid leaking existence.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [files, message, projectId]
+              required: [message, projectId]
+              anyOf:
+                - required: [files]
+                - required: [patch]
+                - required: [delete]
+                - required: [rename]
+                - required: [mode]
               properties:
                 files:
                   type: object
                   additionalProperties: { type: string }
-                  description: Path -> contents map
+                  description: Path -> complete contents map. Required unless patch, delete, rename or mode is given.
+                patch:
+                  type: object
+                  additionalProperties: { type: string }
+                  description: Tracked UTF-8 text file path -> unified diff (git diff output works). Must apply cleanly; no fuzz.
+                delete:
+                  type: array
+                  items: { type: string }
+                  description: Tracked files to remove
+                rename:
+                  type: object
+                  additionalProperties: { type: string }
+                  description: Tracked file's current path -> new path. Bytes and mode are kept.
+                mode:
+                  type: object
+                  additionalProperties: { type: string, enum: ["100644", "100755"] }
+                  description: Path -> file mode, for a path the commit writes, patches or renames to, or a file already in the workspace. Without it a new file is 100644 and an existing file keeps its mode.
                 message: { type: string }
                 projectId: { type: string, format: uuid }
       responses:
@@ -4194,6 +4219,35 @@ paths:
                   filesChanged:
                     type: array
                     items: { type: string }
+                  patched:
+                    type: array
+                    items: { type: string }
+                  deleted:
+                    type: array
+                    items: { type: string }
+                  renamed:
+                    type: object
+                    additionalProperties: { type: string }
+                  modes:
+                    type: object
+                    additionalProperties: { type: string }
+                  landed:
+                    type: object
+                    description: What the commit holds, read back from it. Left out only if the read-back fails; the commit stands either way.
+                    properties:
+                      tree: { type: string, description: Tree id of the new commit }
+                      paths:
+                        type: array
+                        description: Every path that changed relative to the parent commit, plus each requested path that already held those bytes (as unchanged), sorted
+                        items:
+                          type: object
+                          required: [path, change]
+                          properties:
+                            path: { type: string }
+                            change: { type: string, enum: [added, modified, deleted, unchanged] }
+                            oid: { type: string, description: Blob id, or the commit id for a submodule (absent for a deletion) }
+                            size: { type: integer, description: Size in bytes (absent for a deletion and a submodule) }
+                            mode: { type: string, enum: ["100644", "100755", "120000", "160000"] }
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":

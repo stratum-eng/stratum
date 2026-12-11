@@ -228,12 +228,23 @@ bytes and mode. A rename you also edited (git shows it as `R` with a similarity
 under 100%) is sent as a deletion of the old path and the new path's full
 contents. A file with an unresolved merge conflict stops the command.
 
+Staged modes go through as well: a new executable script, a `chmod +x` (or
+`chmod -x`) on its own, and a rename or edit staged together with one all land
+with the mode you staged.
+
+The server answers with what the commit actually holds, and the command checks
+it path by path against what you staged: each file's blob id, and that each
+deletion and rename source is gone. When they match, the output ends with
+`verified`. When they do not, for example a binary file that did not survive
+being sent as text, the command stops and lists the paths that differ. The
+commit has been made at that point, so fix it with a follow-up commit or a push.
+
 Limits worth knowing: at most **2,000 paths** per commit, counting writes,
 deletions and renames together, and **25 MB** of content. Written files are sent
 as text, so for binary files or real commit history, push to the workspace's git
 remote instead; the same change gate applies either way. Against a server that
-predates deletions and renames, the command stops with an error rather than
-report a commit that left them out.
+predates deletions and renames, or file modes, the command stops with an error
+rather than report a commit that left them out.
 
 ### Pushing to a workspace's git remote
 

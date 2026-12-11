@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { Command } from "commander";
 import { parseProjectRef } from "./client.js";
 import { clearConfig, readConfig, writeConfig } from "./config.js";
-import { getStagedChanges, getStagedContent } from "./git.js";
+import { getStagedChanges, getStagedContent, landedMismatches } from "./git.js";
 import { assertSecureHost, browserLogin, normalizeHost, revokeToken } from "./oauth.js";
 import { print, withClient } from "./run.js";
 import { runSignup } from "./signup.js";
@@ -390,11 +390,23 @@ program
           `the server committed ${result.commit} without the staged file modes (the executable bit), because it does not support them yet. Push the mode change over the workspace's git remote instead.`,
         );
       }
+      // SI-110: a server that reports what landed lets this check, path by
+      // path, that the commit holds exactly what was staged. Contents that do
+      // not survive the trip as text (a binary file) show up here.
+      if (result.landed !== undefined) {
+        const problems = landedMismatches(staged, result.landed.paths);
+        if (problems.length > 0) {
+          throw new Error(
+            `the server committed ${result.commit}, but it does not match what was staged:\n  - ${problems.join("\n  - ")}`,
+          );
+        }
+      }
       const parts = [`${staged.write.length} written`];
       if (staged.delete.length > 0) parts.push(`${staged.delete.length} deleted`);
       if (renameCount > 0) parts.push(`${renameCount} renamed`);
       if (modeCount > 0) parts.push(`${modeCount} with a mode change`);
-      print(`Committed ${parts.join(", ")} to '${opts.workspace}' → ${result.commit}`);
+      const verified = result.landed !== undefined ? ", verified" : "";
+      print(`Committed ${parts.join(", ")} to '${opts.workspace}' → ${result.commit}${verified}`);
     }),
   );
 
