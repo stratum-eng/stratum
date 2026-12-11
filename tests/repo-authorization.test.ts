@@ -36,7 +36,7 @@ beforeEach(() => {
   for (const [id, username] of [
     ["usr_alice", "alice"],
     ["usr_mallory", "mallory"],
-  ]) {
+  ] as const) {
     raw
       .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
       .run(id, `${username}@example.com`, username, `h_${id}`);

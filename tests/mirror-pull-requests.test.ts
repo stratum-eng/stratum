@@ -1,3 +1,4 @@
+import type { SQLInputValue } from "node:sqlite";
 /**
  * Pull requests from the GitHub mirror, as Stratum changes (#420), through the
  * whole Worker.
@@ -786,7 +787,7 @@ function json(path: string, cookie: string, method: string, body?: unknown): Pro
   });
 }
 
-function rows<T>(sql: string, ...binds: unknown[]): T[] {
+function rows<T>(sql: string, ...binds: SQLInputValue[]): T[] {
   return db.prepare(sql).all(...binds) as T[];
 }
 

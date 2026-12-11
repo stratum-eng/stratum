@@ -1,3 +1,4 @@
+import type { SQLInputValue } from "node:sqlite";
 /**
  * Break-glass resync (#418), through the whole Worker.
  *
@@ -196,7 +197,7 @@ async function mirrorRow() {
   return row.data;
 }
 
-function rows<T>(sql: string, ...binds: unknown[]): T[] {
+function rows<T>(sql: string, ...binds: SQLInputValue[]): T[] {
   return raw.prepare(sql).all(...binds) as T[];
 }
 

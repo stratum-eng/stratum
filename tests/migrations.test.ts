@@ -12,7 +12,8 @@ import { describe, expect, it } from "vitest";
  * exact dialect.
  *
  * SQL is loaded via Vite's raw glob (not node:fs) so the test type-checks under
- * the Workers tsconfig; node:sqlite is typed by tests/node-sqlite.d.ts.
+ * the Workers tsconfig; node:sqlite is typed by @types/node,
+ * which the toolchain installs (miniflare depends on @types/ws, which depends on it).
  */
 const migrationModules = import.meta.glob("../migrations/*.sql", {
   query: "?raw",

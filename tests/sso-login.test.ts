@@ -448,12 +448,12 @@ describe("OIDC SSO login", () => {
 
       const member = raw
         .prepare("SELECT role FROM org_members WHERE org_id = ? AND user_id = ?")
-        .get(orgId, user?.id) as { role: string } | undefined;
+        .get(orgId, user?.id ?? null) as { role: string } | undefined;
       expect(member?.role).toBe("member");
 
       const scim = raw
         .prepare("SELECT active FROM scim_members WHERE connection_id = ? AND user_id = ?")
-        .get(connectionId, user?.id) as { active: number } | undefined;
+        .get(connectionId, user?.id ?? null) as { active: number } | undefined;
       expect(scim?.active).toBe(1);
 
       const identity = raw
@@ -461,13 +461,13 @@ describe("OIDC SSO login", () => {
           "SELECT user_id, provider, connection_id FROM identities WHERE issuer = ? AND subject = ?",
         )
         .get(ISSUER, "idp-subject-1") as Record<string, unknown> | undefined;
-      expect(identity?.user_id).toBe(user?.id);
+      expect(identity?.user_id).toBe(user?.id ?? null);
       expect(identity?.provider).toBe("oidc");
       expect(identity?.connection_id).toBe(connectionId);
 
       const audit = raw
         .prepare("SELECT detail FROM audit_log WHERE action = 'session.created' AND actor_id = ?")
-        .get(user?.id) as { detail: string } | undefined;
+        .get(user?.id ?? null) as { detail: string } | undefined;
       expect(audit).toBeDefined();
       const detail = JSON.parse(audit?.detail ?? "{}") as Record<string, unknown>;
       expect(detail.method).toBe("oidc");
@@ -479,7 +479,9 @@ describe("OIDC SSO login", () => {
       setIdToken(await signIdToken({ nonce: first.nonce }));
       await app.fetch(callbackRequest(first.state, first.cookie), env);
       const user = userRow(`alice@${EMAIL_DOMAIN}`);
-      raw.prepare("DELETE FROM org_members WHERE org_id = ? AND user_id = ?").run(orgId, user?.id);
+      raw
+        .prepare("DELETE FROM org_members WHERE org_id = ? AND user_id = ?")
+        .run(orgId, user?.id ?? null);
 
       const second = await startLogin();
       setIdToken(await signIdToken({ nonce: second.nonce }));
@@ -489,7 +491,7 @@ describe("OIDC SSO login", () => {
       // Sub-match signs in only — the removed membership is NOT re-created.
       const member = raw
         .prepare("SELECT role FROM org_members WHERE org_id = ? AND user_id = ?")
-        .get(orgId, user?.id);
+        .get(orgId, user?.id ?? null);
       expect(member).toBeUndefined();
     });
 
@@ -502,7 +504,7 @@ describe("OIDC SSO login", () => {
         .prepare(
           "INSERT INTO webauthn_credentials (id, user_id, credential_id, public_key, counter, name, created_at) VALUES ('pk_1', ?, 'cred', 'key', 0, 'k', ?)",
         )
-        .run(user?.id, new Date().toISOString());
+        .run(user?.id ?? null, new Date().toISOString());
       raw.prepare("DELETE FROM sessions").run();
 
       const second = await startLogin(ORG_SLUG, "?redirect_to=%2Fprojects%2Ffoo");

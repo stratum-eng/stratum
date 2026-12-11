@@ -270,10 +270,10 @@ export function runProcess(
       // Don't wait for "close": a surviving grandchild can hold the pipes open.
       settle(null, true);
     }, opts.timeoutMs);
-    child.stdout.on("data", (d) => {
+    child.stdout?.on("data", (d) => {
       stdout += d.toString();
     });
-    child.stderr.on("data", (d) => {
+    child.stderr?.on("data", (d) => {
       stderr = (stderr + d.toString()).slice(-4000);
     });
     child.on("close", (code) => settle(code, false));

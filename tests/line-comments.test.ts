@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EvalPolicy } from "../src/evaluation/types";
 import { checkMergeProtection } from "../src/merge/protection";
@@ -44,8 +44,8 @@ const migrations = Object.entries(migrationModules)
 
 /** Adapt node:sqlite to the D1Database subset the storage layer uses. */
 function d1FromSqlite(db: DatabaseSync): D1Database {
-  const makeStmt = (sql: string, binds: unknown[]) => ({
-    bind: (...args: unknown[]) => makeStmt(sql, args),
+  const makeStmt = (sql: string, binds: SQLInputValue[]) => ({
+    bind: (...args: unknown[]) => makeStmt(sql, args as SQLInputValue[]),
     run: async () => {
       const result = db.prepare(sql).run(...binds);
       return { success: true, meta: { changes: Number(result.changes) } };

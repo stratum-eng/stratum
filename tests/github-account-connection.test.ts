@@ -200,7 +200,7 @@ interface Row {
 }
 
 function rows(): Row[] {
-  return raw.prepare("SELECT * FROM github_user_connections").all() as Row[];
+  return raw.prepare("SELECT * FROM github_user_connections").all() as unknown as Row[];
 }
 
 function auditActions(): string[] {

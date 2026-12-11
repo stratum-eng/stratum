@@ -1,8 +1,9 @@
 // Minimal ambient declarations for the Node surface the wrangler migration-chain
-// guard uses. The Workers tsconfig ships no @types/node on purpose — pulling it
-// in globally would let src/ reference Node APIs that don't exist in workerd — so
-// each test that reaches for a built-in declares just what it needs, the same way
-// tests/node-sqlite.d.ts does.
+// guard uses. The Workers tsconfig lists only @cloudflare/workers-types, so a
+// test that reaches for a built-in declares what it needs. @types/node is now
+// installed too (miniflare depends on @types/ws, which depends on it), and these
+// declarations merge with it; tests/node-sqlite.d.ts was removed when its
+// narrower types started conflicting with Node's own node:sqlite types.
 declare module "node:child_process" {
   export function execFileSync(
     file: string,
