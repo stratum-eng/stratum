@@ -29,6 +29,7 @@ import {
   checkPrivateProjectGauge,
   releaseWhenSettled,
 } from "../src/billing/private-project-gauge";
+import { BudgetedLlmProvider, reviewBudgetConfig } from "../src/billing/review-budget";
 import { runDeployMessage } from "../src/deploy/runner";
 import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import type { LlmProvider } from "../src/evaluation/llm-provider";
@@ -454,6 +455,87 @@ describe("the LLM review deadline and the hourly evaluation slot", () => {
     expect(settled).toContainEqual(["evaluations_per_hour", -1]);
     const stub = meters.namespace.get(meters.namespace.idFromName(`user:${userId}`));
     expect((await stub.read(PERIOD)).counts.llm_tokens_month ?? 0).toBe(0);
+  });
+});
+
+describe("a review part skipped before it was sent (SI-115)", () => {
+  // The shortest limit a policy may set, on real timers. The clock the
+  // budget's own deadline check reads stays pinned to NOW (see beforeEach), so
+  // only the evaluator marking the call skipped can keep it from being sent.
+  const TIMEOUT_POLICY: EvalPolicy = { evaluators: [{ type: "llm", timeoutMs: 1_000 }] };
+
+  /** `db` with the AI review budget reads held for `ms` each. */
+  function slowBudgetReads(ms: number): D1Database {
+    return new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) => {
+          const stmt = target.prepare(sql);
+          if (!sql.startsWith("SELECT usd_micros FROM review_spend")) return stmt;
+          return {
+            bind: (...args: unknown[]) => {
+              const bound = stmt.bind(...args);
+              return {
+                first: async <T>() => {
+                  await new Promise((resolve) => setTimeout(resolve, ms));
+                  return bound.first<T>();
+                },
+              };
+            },
+          };
+        };
+      },
+    });
+  }
+
+  async function review(inner: LlmProvider, readMs: number) {
+    const userId = nextUserId();
+    cachePlan("user", userId, tokenPlan(1_000_000));
+    const env = makeEnv({ DB: slowBudgetReads(readMs), ENTITLEMENTS_ENFORCE: "1" } as Partial<Env>);
+    const provider = new BudgetedLlmProvider(inner, {
+      env,
+      logger,
+      config: reviewBudgetConfig({}),
+      subject: { projectId: "prj_1", namespace: "@acme", projectName: "@acme/api" },
+    });
+    const result = await new LLMEvaluator(provider, "platform", { env }).evaluate(
+      "+ const x = 1;\n",
+      TIMEOUT_POLICY,
+      logger,
+      billingContext(userId, userId),
+    );
+    // Let the held reads finish, as they would after the review gave up.
+    await new Promise((resolve) => setTimeout(resolve, readMs * 2 + 50));
+    const stub = meters.namespace.get(meters.namespace.idFromName(`user:${userId}`));
+    return { result, tokens: (await stub.read(PERIOD)).counts.llm_tokens_month ?? 0 };
+  }
+
+  it("charges no tokens when the budget read outlasts the gate's limit", async () => {
+    const inner = llmProvider();
+    const { result, tokens } = await review(inner, 1_100);
+
+    if (!result.success) throw result.error;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.reason).toContain("no verdict within 1000ms");
+    expect(inner.run).not.toHaveBeenCalled();
+    // Neither the run's costs nor the monthly allowance count the part.
+    expect(result.data.costs ?? []).toEqual([]);
+    expect(tokens).toBe(0);
+  });
+
+  it("still charges the estimate for a part that was sent and never answered", async () => {
+    const hangs = {
+      run: vi.fn(() => new Promise<never>(() => {})),
+    } as unknown as LlmProvider & { run: ReturnType<typeof vi.fn> };
+    const { result, tokens } = await review(hangs, 0);
+
+    if (!result.success) throw result.error;
+    expect(result.data.passed).toBe(false);
+    expect(hangs.run).toHaveBeenCalledTimes(1);
+    const charged = (result.data.costs ?? []).reduce((n, c) => n + c.quantity, 0);
+    expect(charged).toBeGreaterThan(0);
+    expect(result.data.costs?.every((c) => c.estimated)).toBe(true);
+    expect(tokens).toBe(charged);
   });
 });
 

@@ -215,8 +215,9 @@ and one that says `no verdict within ...ms` means it did not answer in time.
 Neither says anything about the change. The usual cause is a retired model:
 Workers AI withdraws models on published dates, and after that every request
 for one fails with error `5028`. When a large change is reviewed in parts, a part
-not yet sent when the time runs out is skipped: it is never billed and never
-counts against the AI review budgets.
+not yet sent when the time runs out is skipped: it is never billed, never
+counts against the AI review budgets, and on a hosted plan uses none of the
+monthly AI review token allowance.
 
 - **Your policy names a `model`.** Check it against the
   [Workers AI model catalog](https://developers.cloudflare.com/workers-ai/models/)
@@ -322,8 +323,9 @@ The check runs before each model call, so it counts that call at an estimate:
 its prompt plus the evaluator's whole `maxOutputTokens`. A large change reviewed
 in parts also counts the other parts of the same review still running, at their
 estimates, until each records what it actually cost. So close to a cap, a review
-can be refused before the money is spent; what is recorded afterwards is only
-what the provider billed.
+can be refused before the money is spent; what is recorded afterwards is what
+the provider reported, or an estimate from the prompt and answer when it
+reported none.
 
 For operators: `off` or a negative number switches a budget off, and
 `REVIEW_BUDGET_EXEMPT_NAMESPACES` (comma-separated, e.g. `@stratum`) exempts

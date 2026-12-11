@@ -92,6 +92,21 @@ export interface RunOptions {
    * timeout bounds a call that did start.
    */
   deadlineAt?: number;
+  /**
+   * Where the call stands, shared between the caller and a wrapper that may
+   * hold it before sending it (SI-115). A wrapper that tracks it marks the call
+   * `waiting` when it takes it and `sent` just before the model is called, and
+   * never sends a call the caller has marked `skipped`. So a caller that gives
+   * up on a `waiting` call can mark it `skipped` and know nothing was billed.
+   * Providers that talk to a model leave it alone; `unknown` then means the
+   * caller cannot tell, and must assume the call was sent.
+   */
+  ticket?: CallTicket;
+}
+
+/** See {@link RunOptions.ticket}. */
+export interface CallTicket {
+  state: "unknown" | "waiting" | "sent" | "skipped";
 }
 
 /**

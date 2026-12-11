@@ -1,0 +1,2 @@
+### Fixed
+- **A review part skipped before it was sent no longer uses token allowance.** When a large change is reviewed in parts and the time runs out while a part is still waiting on the AI review budget check, that part is skipped (since SI-83). It was still settled against the plan's monthly AI review token allowance at its estimated size; it is now settled at zero. A part that was sent and never answered is still charged its estimate.
