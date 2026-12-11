@@ -260,6 +260,24 @@ alert as already raised, so a failing check sends a message every day until it
 passes, and none when it does. Each of those messages says why no issue was
 opened.
 
+### *Production is behind main* (self-hosting)
+
+An instance deployed from GitHub Actions can tell you when production has
+stopped following its branch. Set `DEPLOY_LAG_PROJECT` in the production
+environment's `[vars]` to the project on the instance that is linked to the
+GitHub repository you deploy from, as `"@namespace/slug"`. Every 5 minutes the
+instance compares the commit it was built from with the head of `main` (or
+`DEPLOY_LAG_BRANCH`). When production has been behind for longer than
+`DEPLOY_LAG_MINUTES` (default 15), counted from the oldest commit it is missing,
+and no push-triggered CI run on the branch is queued or running, it opens an
+issue titled *Production is behind main* in `OPS_ALERT_PROJECT` and mails
+`OPS_ALERT_EMAIL`, as above. The issue closes itself once production is on the
+branch head. The usual causes are a cancelled run, a failed deploy step, or a
+deploy guard that skipped the head commit; re-running the latest run on the
+branch deploys its head. The check needs a deploy that records its commit
+(`deployed.commit` in `GET /api/health/simple` is not `null`) and does nothing
+when `DEPLOY_LAG_PROJECT` is unset.
+
 ### `... allowance is used up` or an evaluation rate limit
 
 Only reachable on an instance whose operator has configured a billing service

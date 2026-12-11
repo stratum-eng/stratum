@@ -257,6 +257,18 @@ export interface Env {
    */
   OPS_ALERT_PROJECT?: string;
   /**
+   * The Stratum project, as `@namespace/slug`, linked to the GitHub repository
+   * this instance is built and deployed from. Set, a 5-minute check raises an
+   * operational alert when production has trailed the branch head for longer
+   * than {@link DEPLOY_LAG_MINUTES} with no CI run on its way (SI-81). Unset,
+   * the default, the check does nothing. See `src/services/deploy-lag.ts`.
+   */
+  DEPLOY_LAG_PROJECT?: string;
+  /** The branch production deploys from, for the deploy-lag check. Default `main`. */
+  DEPLOY_LAG_BRANCH?: string;
+  /** Minutes production may trail that branch before the alert. Default 15. */
+  DEPLOY_LAG_MINUTES?: string;
+  /**
    * The Worker Version this request runs on (`[version_metadata]` in
    * wrangler.toml): its id and upload time, reported by `GET /api/health`.
    * Absent on a deployment that does not declare it. See `src/deployed-build.ts`.

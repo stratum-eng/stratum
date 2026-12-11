@@ -753,9 +753,10 @@ secrets are set.
 
 `OPS_ALERT_PROJECT` names the Stratum project, as `"@namespace/slug"`, where the
 instance files an issue when one of its own health checks fails
-(`src/services/ops-alerts.ts`). Today the only such check is the daily
+(`src/services/ops-alerts.ts`). Those checks include the daily
 `evaluation-health` job on the `0 6 * * *` cron
-(`src/services/evaluation-health.ts`). Unset, a failure is logged at error level
+(`src/services/evaluation-health.ts`) and, when `DEPLOY_LAG_PROJECT` is set,
+the deploy-lag check below. Unset, a failure is logged at error level
 and, unless `OPS_ALERT_EMAIL` is set, nothing else happens. The hosted instance
 sets it to `@stratum/stratum` in `[env.production.vars]`; staging leaves it
 unset.
@@ -771,6 +772,29 @@ the instance then mails on every failing run, and sends no message when the
 check recovers. It is deliberately not `ADMIN_EMAIL`: that secret also makes
 the matching account an instance administrator (`src/utils/admin.ts`), so it
 must not be set just to receive mail.
+
+`DEPLOY_LAG_PROJECT` turns on an alert for production falling behind the
+branch it deploys from (`src/services/deploy-lag.ts`). Name the Stratum project,
+as `"@namespace/slug"`, that is linked to the GitHub repository the instance is
+built from. Every 5 minutes the instance compares the commit it was built from
+(`BUILD_COMMIT`, written at deploy) with the head of `DEPLOY_LAG_BRANCH`
+(default `main`), reading the repository with that project's GitHub credential.
+When production has trailed for longer than `DEPLOY_LAG_MINUTES` (default 15),
+counted from the oldest commit it is missing, and no push-triggered CI run on
+the branch is queued or running, it raises an alert through `OPS_ALERT_PROJECT`
+and `OPS_ALERT_EMAIL`; the issue closes itself once production is on the branch
+head. While the lag lasts it raises again about once an hour, so an instance
+that alerts by mail alone gets an hourly reminder, not one every five minutes.
+Waiting for queued and running runs keeps the deploy guard's normal skips
+quiet: when a newer commit is behind it, the run deploys nothing and the later
+run catches production up. The usual causes of a real alert are a
+cancelled run, a failed deploy step, or a guard that skipped the head commit;
+re-running the latest run on the branch deploys its head. A build that does not
+know its commit, a project without a GitHub link or credential, and a GitHub
+error all skip the check for that tick rather than raise anything. The hosted
+instance sets it to `@stratum/stratum` in `[env.production.vars]`; staging
+leaves it unset. To see which commit is live by hand, `npm run is-live` and the
+`deployed.commit` field of `GET /api/health/simple` answer it.
 
 `TELEMETRY_CONSENT_AT_SIGNUP` makes telemetry opt-in for **new** accounts. Only
 the literal `"true"` turns it on. With it on, every signup form (magic link, the
