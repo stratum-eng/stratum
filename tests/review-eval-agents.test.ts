@@ -9,6 +9,7 @@ import {
   CODEX_PRICES,
   agentBrief,
   agentVerdict,
+  codexReservation,
   codexWorstCase,
   parseAgentOption,
   repoNotes,
@@ -79,6 +80,15 @@ describe("agentic reviewers in the review eval suite", () => {
     if (!sol || !terra) throw new Error("missing prices");
     expect(codexWorstCase(sol)).toBeGreaterThan(0.75);
     expect(codexWorstCase(terra)).toBeCloseTo(codexWorstCase(sol) / 2, 6);
+  });
+
+  it("reserves every pass a case can run, for as long as its deadline", () => {
+    const sol = CODEX_PRICES["gpt-6.2-sol"];
+    if (!sol) throw new Error("missing price");
+    const one = codexWorstCase(sol);
+    expect(codexReservation(sol, {}, 240_000)).toBeCloseTo(one, 6);
+    expect(codexReservation(sol, { verify: true }, 300_000)).toBeCloseTo(2 * one, 6);
+    expect(codexReservation(sol, {}, 600_000)).toBeCloseTo(2 * one, 6);
   });
 
   it("drops findings below the floor, then keeps the most serious up to the cap", () => {

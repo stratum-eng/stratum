@@ -758,7 +758,9 @@ async function runAgentic(args: Args): Promise<void> {
       model,
       args.reasoningEffort,
       token,
-      args.timeoutMs ?? 480_000,
+      options.timeoutSeconds !== undefined
+        ? options.timeoutSeconds * 1000
+        : (args.timeoutMs ?? 480_000),
       options,
     );
     concurrency = args.concurrency ?? 4;

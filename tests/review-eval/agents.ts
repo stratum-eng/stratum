@@ -154,6 +154,19 @@ export function codexWorstCase(price: { input: number; cached: number; output: n
   );
 }
 
+/**
+ * What the spend guard holds back for one case: the worst case for every pass
+ * it can run (two with `+verify`), scaled up when its deadline is longer than
+ * the five minutes {@link codexWorstCase} is sized for.
+ */
+export function codexReservation(
+  price: { input: number; cached: number; output: number },
+  options: AgentOptions,
+  timeoutMs: number,
+): number {
+  return codexWorstCase(price) * (options.verify ? 2 : 1) * Math.max(1, timeoutMs / 300_000);
+}
+
 /** The task each agent is given: the same brief as the Claude Code run. */
 export const AGENT_REVIEW_PROMPT = `You are reviewing one pull request to the Stratum repository, as a senior engineer would. This is an offline evaluation: post nothing anywhere, change no file, and do not use git, the network, or any path outside the current directory.
 
@@ -411,7 +424,7 @@ export interface AgentOptions {
   notes?: boolean;
   /** `+outlimit=TOKENS`: Codex's `tool_output_token_limit`, the most of one command's output kept. */
   outputLimit?: number;
-  /** `+timeout=SECONDS`: a case's deadline. */
+  /** `+timeout=SECONDS`: a case's deadline, all its passes together. */
   timeoutSeconds?: number;
 }
 
@@ -629,7 +642,9 @@ export function codexReviewer(
   if (options.spend !== undefined && !price) {
     throw new Error(`+spend needs a price for ${priceModel}`);
   }
-  const guard = price ? new SpendGuard(options.spend, codexWorstCase(price)) : undefined;
+  const guard = price
+    ? new SpendGuard(options.spend, codexReservation(price, options, timeoutMs))
+    : undefined;
   const brief = agentBrief(options);
   return async (testCase) => {
     if (guard && !guard.tryStart()) {
@@ -698,10 +713,15 @@ export function codexReviewer(
       let final = first;
       let verifyMs = 0;
       let note = `codex ${route.model}`;
-      if (options.verify && first.findings && first.findings.length > 0) {
+      // One deadline for the whole case: the verifier gets what the first pass left.
+      const remainingMs = timeoutMs - (Date.now() - started);
+      const verify = options.verify && first.findings && first.findings.length > 0;
+      if (verify && remainingMs <= 0) {
+        note = `codex ${route.model}; no time left for the verifier, first pass kept`;
+      } else if (verify) {
         writeFileSync(join(dir, "findings.json"), JSON.stringify({ findings: first.findings }));
         const verifyStarted = Date.now();
-        final = await codexPass(dir, home, AGENT_VERIFY_PROMPT, token, timeoutMs);
+        final = await codexPass(dir, home, AGENT_VERIFY_PROMPT, token, remainingMs);
         verifyMs = Date.now() - verifyStarted;
         if (!final.findings) {
           // A verifier that gives no answer leaves the first pass's findings
