@@ -85,20 +85,30 @@ function rangeQuality(params: string[]): number | null {
 }
 
 /**
- * Whether `accept` explicitly refuses `mediaType`: it names it exactly with
- * `q=0` and nowhere with q above 0. A wildcard elsewhere in the header does
- * not undo this (RFC 9110: the most specific range wins).
+ * Whether `accept` explicitly refuses `mediaType`: the most specific range
+ * that matches it (the exact type, then `type/*`, then `*\/*`, as RFC 9110
+ * reads them) has q=0. `text/html;q=0, *\/*` and `text/*;q=0, *\/*;q=0.5`
+ * both refuse HTML; `text/*;q=0, text/html` does not. A header that matches
+ * no range at all refuses nothing.
  */
 export function refusesMediaType(accept: string | undefined, mediaType: string): boolean {
-  let refused = false;
+  const family = `${mediaType.split("/")[0] ?? ""}/*`;
+  let best: { specificity: number; q: number } | null = null;
   for (const [type = "", ...params] of mediaRanges(accept ?? "")) {
-    if (type.trim().toLowerCase() !== mediaType) continue;
+    const name = type.trim().toLowerCase();
+    const specificity = name === mediaType ? 3 : name === family ? 2 : name === "*/*" ? 1 : 0;
+    if (specificity === 0) continue;
     const q = rangeQuality(params);
     if (q === null) continue;
-    if (q > 0) return false;
-    refused = true;
+    if (
+      !best ||
+      specificity > best.specificity ||
+      (specificity === best.specificity && q > best.q)
+    ) {
+      best = { specificity, q };
+    }
   }
-  return refused;
+  return best !== null && best.q === 0;
 }
 
 /**

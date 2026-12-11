@@ -59,7 +59,15 @@ describe("acceptsHtml", () => {
 });
 
 describe("refusesMediaType", () => {
-  it("is true only when the type is named with q=0 and never accepted", () => {
+  it("reads the most specific matching range, exact before type/* before */*", () => {
+    expect(refusesMediaType("text/*;q=0, */*;q=0.5", "text/html")).toBe(true);
+    expect(refusesMediaType("*/*;q=0", "text/html")).toBe(true);
+    expect(refusesMediaType("text/*;q=0, text/html", "text/html")).toBe(false);
+    expect(refusesMediaType("text/html;q=0, text/*", "text/html")).toBe(true);
+    expect(refusesMediaType("application/json", "text/html")).toBe(false);
+  });
+
+  it("lets an accepting range of the same type win, and ignores a malformed q", () => {
     expect(refusesMediaType("text/html;q=0", "text/html")).toBe(true);
     expect(refusesMediaType("text/html;q=0, */*", "text/html")).toBe(true);
     expect(refusesMediaType("text/html;q=0, text/html;q=0.3", "text/html")).toBe(false);
@@ -77,5 +85,6 @@ describe("wantsNotFoundPage", () => {
     expect(wantsNotFoundPage(withAccept("*/*, application/json"))).toBe(false);
     expect(wantsNotFoundPage(withAccept("*/*;q=0"))).toBe(false);
     expect(wantsNotFoundPage(withAccept("*/*;q=0.5"))).toBe(true);
+    expect(wantsNotFoundPage(withAccept("text/*;q=0, */*;q=0.5"))).toBe(false);
   });
 });
