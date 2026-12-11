@@ -824,8 +824,7 @@ review that ran past its deadline, whose workspace moved, that ran out of
 retries, or that the sweep gives up on fails the change closed (`needs_changes`,
 the other gates' rows kept), as an inline review that timed out does. A
 re-evaluation while the review runs supersedes the job, which then records
-nothing. Advisory reviews behave as with `"advisory"`. No environment in
-`wrangler.toml` sets it.
+nothing. Advisory reviews behave as with `"advisory"`.
 
 `REVIEW_QUEUE` gives review jobs a queue of their own, `stratum-reviews`. By
 default jobs share `stratum-evaluations`, whose consumer runs at most two
