@@ -2620,7 +2620,33 @@ app.post("/changes/:id/github-pr/ready", async (c) => {
     );
   }
 
-  const marked = await new GitHubClient(tokenResult.data.token, logger).markPRReady(
+  // As the person, when they have connected GitHub, so GitHub shows them as
+  // the one who asked for review (SI-51); as the app otherwise, and as the app
+  // again if GitHub will not take it from them, as promotion does. Marking
+  // ready is idempotent (it reads the pull request first), so the retry is
+  // safe whatever the first call got as far as. The app's token is resolved
+  // first all the same: it is also the check that this project may act on
+  // the repository at all.
+  let author = await resolvePrAuthor(c.env, userId, logger);
+  let marked =
+    author.kind === "user"
+      ? await new GitHubClient(author.token, logger, { personal: true }).markPRReady(
+          owner,
+          repo,
+          prNumber,
+        )
+      : undefined;
+  if (author.kind === "user" && marked !== undefined && !marked.success && !marked.closed) {
+    logger.warn("GitHub would not mark the pull request ready as the person; using the app", {
+      changeId: id,
+      userId: author.userId,
+      status: marked.status,
+    });
+    if (marked.status === 401) await dropRejectedConnection(c.env, author.userId, logger);
+    author = { kind: "app", reason: "github_refused" };
+    marked = undefined;
+  }
+  marked ??= await new GitHubClient(tokenResult.data.token, logger).markPRReady(
     owner,
     repo,
     prNumber,
@@ -2667,11 +2693,14 @@ app.post("/changes/:id/github-pr/ready", async (c) => {
     changeId: id,
     prNumber,
     alreadyReady: marked.alreadyReady,
+    as: author.kind,
   });
   return okOrFormRedirect(c, id, {
     ready: true,
     changeId: id,
     alreadyReady: marked.alreadyReady,
+    // Whose name GitHub shows for it: the person's, or the Stratum app's.
+    markedAs: author.kind === "user" ? "person" : "app",
     github: { owner, repo, prNumber, ...(change.githubPrUrl ? { url: change.githubPrUrl } : {}) },
   });
 });

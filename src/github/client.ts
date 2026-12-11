@@ -821,8 +821,10 @@ export class GitHubClient {
     pullNumber: number,
   ): Promise<
     | { success: true; alreadyReady: boolean }
-    /** `closed`: GitHub answered, and the pull request is no longer open. */
-    | { success: false; error: string; closed?: true }
+    /** `closed`: GitHub answered, and the pull request is no longer open.
+     * `status`: GitHub's HTTP status when a call failed (200 for a mutation
+     * GraphQL refused), so a caller can tell a rejected token (401). */
+    | { success: false; error: string; closed?: true; status?: number }
   > {
     const found = await this.getPR(owner, repo, pullNumber);
     if (!found.success) return found;
@@ -845,12 +847,18 @@ export class GitHubClient {
         variables: { id: found.pr.node_id },
       }),
     });
-    if (!result.success) return { success: false, error: result.error };
+    if (!result.success) return { success: false, error: result.error, status: result.status };
     // GraphQL reports a refused mutation in a 200 response.
     const refused = result.data.errors?.map((e) => e.message).filter(Boolean) ?? [];
-    if (refused.length > 0) return { success: false, error: refused.join("; ") };
+    if (refused.length > 0) {
+      return { success: false, error: refused.join("; "), status: result.status };
+    }
     if (result.data.data?.markPullRequestReadyForReview?.pullRequest?.isDraft !== false) {
-      return { success: false, error: "GitHub did not confirm the pull request is ready" };
+      return {
+        success: false,
+        error: "GitHub did not confirm the pull request is ready",
+        status: result.status,
+      };
     }
     return { success: true, alreadyReady: false };
   }
@@ -911,11 +919,13 @@ export class GitHubClient {
     owner: string,
     repo: string,
     pullNumber: number,
-  ): Promise<{ success: true; pr: GitHubPullRequest } | { success: false; error: string }> {
+  ): Promise<
+    { success: true; pr: GitHubPullRequest } | { success: false; error: string; status?: number }
+  > {
     const result = await this.request<GitHubPullRequest>(
       `/repos/${owner}/${repo}/pulls/${pullNumber}`,
     );
-    if (!result.success) return { success: false, error: result.error };
+    if (!result.success) return { success: false, error: result.error, status: result.status };
     return { success: true, pr: result.data };
   }
 

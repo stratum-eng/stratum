@@ -56,7 +56,8 @@ Promotion opens the pull request as a draft. While it is one, the page's button
 is **Mark ready for review**, which takes it out of draft on GitHub without
 leaving Stratum. Once the pull request is ready, whichever side that happened
 on, the button becomes **Open GitHub PR**. The text above it links to the pull
-request in both states.
+request in both states. If you have connected your GitHub account, GitHub shows
+you as the one who marked it ready; otherwise it shows the Stratum app.
 
 Marking ready is a person's step, done here signed in or on GitHub: an agent, a
 scoped API token or an OAuth connection (an MCP client, the CLI) can only open a draft
