@@ -1045,8 +1045,18 @@ Anonymous on public projects. Query parameters, all combinable:
 | `q` | Case-insensitive substring over title + body, max 200 chars (`%` and `_` are literal) |
 | `limit` | Default 100, max 500 |
 | `offset` | Rows to skip |
+| `fields` | `full` (the default) returns every field of each issue, body included; `summary` returns only `number`, `title`, `status`, `labels`, `assignee`, `linkedChangeId`, `createdAt`, `updatedAt` and `excerpt`, the first 160 characters of the body on one line |
 
-Ordered newest-first by issue number.
+Ordered newest-first by issue number. The reply carries `hasMore`, true when
+more issues match past this page, and `nextOffset`, the `offset` that fetches
+the next page (`null` when there is none):
+
+```json
+{ "issues": [ ... ], "hasMore": true, "nextOffset": 100 }
+```
+
+Use `fields=summary` to scan many issues and the detail endpoint below to read
+one in full; with the default, a long backlog can run to hundreds of kilobytes.
 
 ### Get an Issue
 `GET /api/projects/{namespace}/{slug}/issues/{number}`
