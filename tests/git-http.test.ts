@@ -1629,7 +1629,9 @@ describe("git smart-HTTP proxy — gated push (slice 2b)", () => {
   it("cleans up the fork when the upstream transport fails", async () => {
     const env = gatedEnv();
     await seedProject(env);
-    stubFetch(() => new Response("boom", { status: 500 }));
+    stubFetch(() => {
+      throw new TypeError("network down");
+    });
     const res = await app.fetch(
       req("/@owner/repo.git/git-receive-pack", {
         method: "POST",
@@ -1640,6 +1642,24 @@ describe("git smart-HTTP proxy — gated push (slice 2b)", () => {
     );
     const text = await res.text();
     expect(text).toContain("upstream git error");
+    expect(vi.mocked(env.ARTIFACTS.delete)).toHaveBeenCalledWith("push-abcd1234");
+    expect(vi.mocked(createChangeWithEvaluation)).not.toHaveBeenCalled();
+  });
+
+  it("cleans up the fork and names the limits when the storage refuses the pack (SI-68)", async () => {
+    const env = gatedEnv();
+    await seedProject(env);
+    stubFetch(() => new Response("boom", { status: 500 }));
+    const res = await app.fetch(
+      req("/@owner/repo.git/git-receive-pack", {
+        method: "POST",
+        headers: basic(OWNER_TOKEN),
+        body: MAIN_PUSH,
+      }),
+      env,
+    );
+    const text = await res.text();
+    expect(text).toContain("Stratum's storage refused the push (HTTP 500)");
     expect(vi.mocked(env.ARTIFACTS.delete)).toHaveBeenCalledWith("push-abcd1234");
     expect(vi.mocked(createChangeWithEvaluation)).not.toHaveBeenCalled();
   });
@@ -1713,5 +1733,141 @@ describe("git smart-HTTP proxy — gated push (slice 2b)", () => {
     const text = await res.text();
     expect(text).toContain("project pushes are gated");
     expect(vi.mocked(createWorkspaceFork)).not.toHaveBeenCalled();
+  });
+});
+
+// ── Storage limits on a push (SI-68) ─────────────────────────────────────────
+
+describe("git smart-HTTP proxy — push limits named in-protocol (SI-68)", () => {
+  /** A pack header: `PACK`, version 2, then the object count. */
+  function packHeader(objects: number): string {
+    const bytes = new Uint8Array(12);
+    bytes.set(new TextEncoder().encode("PACK"), 0);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(4, 2);
+    view.setUint32(8, objects);
+    return String.fromCharCode(...bytes);
+  }
+
+  /** A workspace push whose pack declares `objects` objects. */
+  function pushWithObjects(objects: number): Uint8Array {
+    const body = wsPushBody([`${OID_X} ${OID_Y} refs/heads/main\0report-status`], "");
+    const header = Uint8Array.from(packHeader(objects), (ch) => ch.charCodeAt(0));
+    const out = new Uint8Array(body.byteLength + header.byteLength);
+    out.set(body, 0);
+    out.set(header, body.byteLength);
+    return out;
+  }
+
+  async function wsEnv(): Promise<Env> {
+    const env = makeEnv();
+    await seedProject(env, { visibility: "private" });
+    await seedWorkspace(env);
+    return env;
+  }
+
+  function push(env: Env, body: BodyInit): Promise<Response> {
+    return Promise.resolve(
+      app.fetch(req(WS_RECV, { method: "POST", body, headers: basic(OWNER_TOKEN) }), env),
+    );
+  }
+
+  it("refuses a workspace push over 50,000 objects without forwarding it", async () => {
+    const env = await wsEnv();
+    const fetchMock = stubFetch(() => okUpstream());
+    const res = await push(env, pushWithObjects(50_001));
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain("ng refs/heads/main push has 50,001 objects");
+    expect(text).toContain("limit of 50,000 per push");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("forwards a workspace push at exactly 50,000 objects", async () => {
+    const env = await wsEnv();
+    const fetchMock = stubFetch(() => okUpstream());
+    const res = await push(env, pushWithObjects(50_000));
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a workspace push over the body cap in-protocol, naming the limit", async () => {
+    const env = await wsEnv();
+    const fetchMock = stubFetch(() => okUpstream());
+    const head = wsPushBody([`${OID_X} ${OID_Y} refs/heads/main\0report-status`], "PACK");
+    const body = new Uint8Array(50 * 1024 * 1024 + 1);
+    body.set(head, 0);
+    const res = await push(env, body);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("application/x-git-receive-pack-result");
+    const text = await res.text();
+    expect(text).toContain("ng refs/heads/main push is over the 50 MiB limit per push");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("answers an over-cap body it cannot read with a 413 that names the limit", async () => {
+    const env = await wsEnv();
+    stubFetch(() => okUpstream());
+    const res = await push(env, new Uint8Array(50 * 1024 * 1024 + 1));
+    expect(res.status).toBe(413);
+    const text = await res.text();
+    expect(text).toContain("over the 50 MiB limit per request");
+    expect(text).toContain("git push <remote>");
+  });
+
+  it("answers an over-cap fetch request with a 413 that gives no push advice", async () => {
+    const env = await wsEnv();
+    stubFetch(() => okUpstream());
+    const res = await app.fetch(
+      req("/@owner/repo/workspaces/myws.git/git-upload-pack", {
+        method: "POST",
+        body: new Uint8Array(50 * 1024 * 1024 + 1),
+        headers: basic(OWNER_TOKEN),
+      }),
+      env,
+    );
+    expect(res.status).toBe(413);
+    expect(await res.text()).not.toContain("git push");
+  });
+
+  it("turns an upstream refusal of a workspace push into an in-protocol ng naming the limits", async () => {
+    const env = await wsEnv();
+    stubFetch(() => new Response("push too large", { status: 413 }));
+    const res = await push(env, WS_MAIN_PUSH);
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain("ng refs/heads/main Stratum's storage refused the push (HTTP 413)");
+  });
+
+  it("still maps an upstream error on a fetch to 502", async () => {
+    const env = await wsEnv();
+    stubFetch(() => new Response("boom", { status: 500 }));
+    const res = await app.fetch(
+      req("/@owner/repo/workspaces/myws.git/git-upload-pack", {
+        method: "POST",
+        body: "0000",
+        headers: basic(OWNER_TOKEN),
+      }),
+      env,
+    );
+    expect(res.status).toBe(502);
+  });
+
+  it("refuses a gated project push over 50,000 objects before forking", async () => {
+    const env = { ...makeEnv(), GIT_PUSH_GATED_ENABLED: "true" } as Env;
+    await seedProject(env);
+    const fetchMock = stubFetch(() => okUpstream());
+    const res = await app.fetch(
+      req("/@owner/repo.git/git-receive-pack", {
+        method: "POST",
+        headers: basic(OWNER_TOKEN),
+        body: pushWithObjects(60_000),
+      }),
+      env,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("push has 60,000 objects");
+    expect(vi.mocked(createWorkspaceFork)).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

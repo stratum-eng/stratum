@@ -11,6 +11,14 @@ import {
   recordedSecondFactorDenial,
   secondFactorRequiredMessage,
 } from "../services/org-second-factor";
+import {
+  objectCountRefusal,
+  packObjectCount,
+  pushSizeRefusal,
+  requestTooLargeText,
+  upstreamErrorSnippet,
+  upstreamPushRefusal,
+} from "../services/push-limits";
 import { getAgentByToken } from "../storage/agents";
 import { resolveApiToken } from "../storage/api-tokens";
 import { updateChangeStatus } from "../storage/changes";
@@ -440,6 +448,7 @@ async function proxyUpstream(
   method: "GET" | "POST",
   body: ArrayBuffer | undefined,
   logger: ReturnType<typeof createLogger>,
+  push?: PushContext,
 ): Promise<Response> {
   const tokenResult = await freshRepoToken(c.env.ARTIFACTS, remote, scope, logger);
   if (!tokenResult.success) {
@@ -469,10 +478,19 @@ async function proxyUpstream(
   // Only a clean 2xx is streamed through. A redirect (manual) or upstream error
   // is failed closed — never follow a redirect carrying the Artifacts token.
   if (upstream.status < 200 || upstream.status >= 300) {
+    // The body is logged (trimmed, printable only) because Artifacts documents
+    // no shape for its limit refusals; this is where that shape shows (SI-68).
+    // A redirect's body is never read: it is refused on its status alone.
+    const snippet =
+      upstream.status >= 300 && upstream.status < 400 ? "" : await upstreamErrorSnippet(upstream);
     logger.error("Git upstream returned non-2xx", undefined, {
       upstreamUrl,
       status: upstream.status,
+      body: snippet,
     });
+    // A push is refused in-protocol, so `git push` prints why rather than
+    // "RPC failed".
+    if (push) return refusePush(push, upstreamPushRefusal(upstream.status));
     return upstreamError();
   }
 
@@ -719,33 +737,45 @@ async function authorizeWorkspace(
   return { remote: workspace.remote, workspace, project };
 }
 
+/** A 413 that names the limit, with what to do for a push. */
+function tooLarge(push = false): Response {
+  return new Response(requestTooLargeText(MAX_GIT_BODY_BYTES, push), {
+    status: 413,
+    headers: { "Content-Type": "text/plain" },
+  });
+}
+
 /**
- * Read a request body into memory, enforcing `MAX_GIT_BODY_BYTES` *while
- * reading* (not a post-hoc length check) so an oversized push is aborted before
- * it is fully buffered. Returns the buffer, or a `413` Response.
+ * Read a request body into memory, stopping *while reading* (not a post-hoc
+ * length check) once it passes `cap`, so an oversized push is never fully
+ * buffered. `overCap` says the read stopped there; `buffer` then holds the
+ * first `cap` bytes, which is enough to read a push's command list.
  */
-async function readCappedBody(
+async function readBodyUpTo(
   c: { req: { raw: Request } },
-  logger: ReturnType<typeof createLogger>,
-): Promise<ArrayBuffer | Response> {
+  cap: number,
+): Promise<{ buffer: ArrayBuffer; overCap: boolean }> {
   const stream = c.req.raw.body;
-  if (!stream) return new ArrayBuffer(0);
+  if (!stream) return { buffer: new ArrayBuffer(0), overCap: false };
 
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let overCap = false;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
-    total += value.byteLength;
-    if (total > MAX_GIT_BODY_BYTES) {
+    if (total + value.byteLength > cap) {
+      // Keep only what fits under the cap: one oversized chunk (or a whole
+      // request delivered at once) must not be held past it.
+      const room = cap - total;
+      if (room > 0) chunks.push(value.subarray(0, room));
+      total += Math.max(room, 0);
+      overCap = true;
       await reader.cancel();
-      logger.warn("git request body exceeds cap", { cap: MAX_GIT_BODY_BYTES });
-      return new Response("git request too large\n", {
-        status: 413,
-        headers: { "Content-Type": "text/plain" },
-      });
+      break;
     }
+    total += value.byteLength;
     chunks.push(value);
   }
 
@@ -755,7 +785,21 @@ async function readCappedBody(
     buffer.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return buffer.buffer;
+  return { buffer: buffer.buffer, overCap };
+}
+
+/**
+ * Read a request body into memory, enforcing `MAX_GIT_BODY_BYTES` while
+ * reading. Returns the buffer, or a `413` Response that names the limit.
+ */
+async function readCappedBody(
+  c: { req: { raw: Request } },
+  logger: ReturnType<typeof createLogger>,
+): Promise<ArrayBuffer | Response> {
+  const read = await readBodyUpTo(c, MAX_GIT_BODY_BYTES);
+  if (!read.overCap) return read.buffer;
+  logger.warn("git request body exceeds cap", { cap: MAX_GIT_BODY_BYTES });
+  return tooLarge();
 }
 
 // The command section of a receive-pack request is one small pkt-line per ref.
@@ -913,6 +957,47 @@ function receivePackResult(body: Uint8Array): Response {
   });
 }
 
+/** What an in-protocol refusal of a push needs: its commands and framing. */
+interface PushContext {
+  commands: readonly { ref: string }[];
+  sideband: boolean;
+}
+
+/** Refuse every ref of a push in-protocol, with the refusal's reason and lines. */
+function refusePush(push: PushContext, refusal: { reason: string; messages: string[] }): Response {
+  return receivePackResult(
+    buildReportStatus({
+      unpack: "ok",
+      results: push.commands.map((cmd) => ({ ref: cmd.ref, ok: false, reason: refusal.reason })),
+      messages: refusal.messages,
+      sideband: push.sideband,
+    }),
+  );
+}
+
+/**
+ * Read a receive-pack body like `readCappedBody`, but answer a push over the
+ * cap in-protocol when its command list can be read from what arrived, so
+ * `git push` prints the limit instead of "RPC failed; HTTP 413" (SI-68).
+ */
+async function readPushBody(
+  c: { req: { raw: Request; header(name: string): string | undefined } },
+  logger: ReturnType<typeof createLogger>,
+): Promise<ArrayBuffer | Response> {
+  const read = await readBodyUpTo(c, MAX_GIT_BODY_BYTES);
+  if (!read.overCap) return read.buffer;
+  logger.warn("git push body exceeds cap", { cap: MAX_GIT_BODY_BYTES });
+  const section = await commandSectionBytes(read.buffer, c.req.header("Content-Encoding"));
+  const parsed = section === null ? null : parseReceivePackRequest(section);
+  if (parsed?.success) {
+    return refusePush(
+      { commands: parsed.data.commands, sideband: wantsSideband(parsed.data.capabilities) },
+      pushSizeRefusal(MAX_GIT_BODY_BYTES),
+    );
+  }
+  return tooLarge(true);
+}
+
 /**
  * Forward a buffered receive-pack request to a workspace fork's remote and
  * return the buffered upstream result, or null on transport failure. The
@@ -924,7 +1009,7 @@ async function forwardPackToWorkspace(
   workspaceRemote: string,
   body: ArrayBuffer,
   logger: ReturnType<typeof createLogger>,
-): Promise<{ ok: boolean; landed: boolean; body: Uint8Array } | null> {
+): Promise<{ ok: boolean; landed: boolean; body: Uint8Array } | { refusedStatus: number } | null> {
   const tokenResult = await freshRepoToken(c.env.ARTIFACTS, workspaceRemote, "write", logger);
   if (!tokenResult.success) {
     logger.error("Failed to mint Artifacts token for gated push", tokenResult.error);
@@ -948,8 +1033,15 @@ async function forwardPackToWorkspace(
     return null;
   }
   if (upstream.status < 200 || upstream.status >= 300) {
-    logger.error("Gated push upstream returned non-2xx", undefined, { status: upstream.status });
-    return null;
+    // Logged with the body (trimmed, printable only): Artifacts documents no
+    // shape for its limit refusals, and this is where that shape shows (SI-68).
+    const snippet =
+      upstream.status >= 300 && upstream.status < 400 ? "" : await upstreamErrorSnippet(upstream);
+    logger.error("Gated push upstream returned non-2xx", undefined, {
+      status: upstream.status,
+      body: snippet,
+    });
+    return { refusedStatus: upstream.status };
   }
   const responseBody = new Uint8Array(await upstream.arrayBuffer());
   // Parse the report-status properly rather than substring-scanning the body:
@@ -1073,7 +1165,7 @@ gitHttpRouter.post("/:namespace/:slug/git-receive-pack", async (c) => {
   if (result instanceof Response) return result;
   const { project, identity } = result;
 
-  const body = await readCappedBody(c, logger);
+  const body = await readPushBody(c, logger);
   if (body instanceof Response) return body;
 
   const section = await commandSectionBytes(body, c.req.header("Content-Encoding"));
@@ -1093,14 +1185,15 @@ gitHttpRouter.post("/:namespace/:slug/git-receive-pack", async (c) => {
   const slug = normalizeSlug(c.req.param("slug"));
 
   const refuseAll = (reason: string, messages: string[]): Response =>
-    receivePackResult(
-      buildReportStatus({
-        unpack: "ok",
-        results: commands.map((cmd) => ({ ref: cmd.ref, ok: false, reason })),
-        messages,
-        sideband,
-      }),
-    );
+    refusePush({ commands, sideband }, { reason, messages });
+
+  // Over Artifacts' object limit per push (SI-68): refused before anything is
+  // forked or forwarded, with the limit named.
+  const tooManyObjects = objectCountRefusal(packObjectCount(section, parsed.data.packOffset));
+  if (tooManyObjects) {
+    logger.info("Refusing project push over the object limit", { reason: tooManyObjects.reason });
+    return refuseAll(tooManyObjects.reason, tooManyObjects.messages);
+  }
 
   // Tag policy (#182): tag READS work everywhere — info/refs and upload-pack are
   // proxied unfiltered, so refs/tags/* are advertised and fetchable on both the
@@ -1187,6 +1280,12 @@ gitHttpRouter.post("/:namespace/:slug/git-receive-pack", async (c) => {
     // tear it down rather than leaking one per failed push.
     await cleanupPushWorkspace(c.env, project.id, forkedName, forkResult.data.remote, logger);
     return refuseAll("upstream git error while landing the pack — try again", []);
+  }
+  if ("refusedStatus" in forwarded) {
+    // Refused outright, so nothing landed and the fresh fork can go.
+    await cleanupPushWorkspace(c.env, project.id, forkedName, forkResult.data.remote, logger);
+    const refusal = upstreamPushRefusal(forwarded.refusedStatus);
+    return refuseAll(refusal.reason, refusal.messages);
   }
   if (!forwarded.ok) {
     logger.warn("Gated push rejected by workspace remote", { workspaceName: forkedName });
@@ -1326,8 +1425,12 @@ gitHttpRouter.post("/:namespace/:slug/workspaces/:workspace/git-receive-pack", a
   const result = await authorizeWorkspace(c, "write", logger);
   if (result instanceof Response) return result;
 
-  const body = await readCappedBody(c, logger);
+  const body = await readPushBody(c, logger);
   if (body instanceof Response) return body;
+
+  // Set once the command list is read, so an upstream refusal can be answered
+  // in-protocol too.
+  let push: PushContext | undefined;
 
   // S3 (#130): inspect the client's ref-update commands BEFORE anything is
   // forwarded — the proxy previously relayed the body verbatim, letting the
@@ -1377,8 +1480,19 @@ gitHttpRouter.post("/:namespace/:slug/workspaces/:workspace/git-receive-pack", a
         }),
       );
     }
+
+    push = { commands: parsed.data.commands, sideband: wantsSideband(parsed.data.capabilities) };
+    // Over Artifacts' object limit per push (SI-68): refused before it is
+    // forwarded, with the limit named.
+    const tooManyObjects = objectCountRefusal(packObjectCount(section, parsed.data.packOffset));
+    if (tooManyObjects) {
+      logger.warn("Workspace push refused over the object limit", {
+        reason: tooManyObjects.reason,
+      });
+      return refusePush(push, tooManyObjects);
+    }
   }
 
   const upstreamUrl = `${result.remote}/${RECEIVE_PACK}`;
-  return proxyUpstream(c, result.remote, "write", upstreamUrl, "POST", body, logger);
+  return proxyUpstream(c, result.remote, "write", upstreamUrl, "POST", body, logger, push);
 });
