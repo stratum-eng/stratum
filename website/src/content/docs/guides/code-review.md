@@ -543,7 +543,7 @@ and these settings:
   host, path or model. Unset, the executor refuses every review job.
 - **On Stratum:** `AGENT_REVIEW_PROJECTS`, the projects that may use it, by
   `namespace/slug` (the leading `@` is optional) or id, separated by commas
-  or spaces. Unset or empty means none. Migration `096_agent_reviews.sql`
+  or spaces. Unset or empty means none. Migration `098_agent_reviews.sql`
   records each review.
 
 ## Reference

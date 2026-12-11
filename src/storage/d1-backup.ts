@@ -73,7 +73,7 @@ export const BACKUP_TABLES: readonly string[] = [
   // Backed up for the same reason as `usage_periods`: a restore that lost it
   // would hand the instance its month's review budget back.
   "review_spend",
-  // The agent reviewer's runs (migration 096, SI-105). What a revision's
+  // The agent reviewer's runs (migration 098, SI-105). What a revision's
   // review found and cost; without it a restored instance would review every
   // promoted revision again and pay for it twice.
   "agent_reviews",
