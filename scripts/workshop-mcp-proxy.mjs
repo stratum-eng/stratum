@@ -33,8 +33,8 @@ export const RELAY_CREDENTIAL_PATTERN =
 
 /**
  * Does this request body carry something shaped like a credential? Checked as
- * sent and, when it is JSON, as decoded, since `sk-ant-...` reaches Stratum
- * as the token itself.
+ * sent and, when it is JSON, as decoded: a letter written as a JSON escape
+ * reaches Stratum as the letter, so the token arrives whole.
  */
 export function carriesCredential(text) {
   if (RELAY_CREDENTIAL_PATTERN.test(text)) return true;
