@@ -13,6 +13,7 @@ import {
   type AdmissionRequest,
   type AdmissionState,
   START_RETRY_MS,
+  type Superseded,
   type SweepResult,
   emptyAdmissionState,
   pendingStarts,
@@ -117,17 +118,45 @@ export class Coordinator extends DurableObject<Env> {
     );
   }
 
+  /**
+   * Tell superseded jobs to stop. A waiting one deletes itself; a running one
+   * destroys its container and then releases its slot the usual way. A job
+   * that cannot be told is left to its own clock: its next report learns from
+   * Stratum that it was replaced, and its slot is reclaimed when its time runs
+   * out regardless.
+   */
+  private cancel(superseded: Superseded): void {
+    const jobIds = [...superseded.dropped, ...superseded.stopping];
+    if (jobIds.length === 0) return;
+    this.ctx.waitUntil(
+      Promise.allSettled(jobIds.map((id) => this.job(id).cancel())).then((outcomes) => {
+        for (const outcome of outcomes) {
+          if (outcome.status === "rejected") {
+            console.error("coordinator: could not cancel a job", String(outcome.reason));
+          }
+        }
+      }),
+    );
+  }
+
   async submit(jobId: string, request: AdmissionRequest): Promise<AdmissionDecision> {
     const admission = await this.load();
     if (admission === null) {
       return { decision: "refused", reason: "the executor is not configured" };
     }
     const now = Date.now();
+    // Stratum ends a change's earlier check runs before it sends the newer
+    // dispatch (`createCheckRuns`, then delivery), so the jobs this displaces
+    // are already written off whatever is decided about the new one, even if
+    // it is refused. Superseding first lets their queue places count for it.
+    const superseded =
+      request.key === undefined ? { dropped: [], stopping: [] } : admission.supersede(request.key);
     // A dispatch is also a chance to notice time passing, so a free slot is
     // never withheld because an alarm has yet to fire.
     const swept = admission.sweep(now);
     const decision = admission.submit(jobId, request, now);
     this.notify(await this.save(admission, swept));
+    this.cancel(superseded);
     return decision;
   }
 

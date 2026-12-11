@@ -139,7 +139,9 @@ async function submitJob(request: Request, env: Env): Promise<Response> {
     decision = await coordinator.submit(jobId, {
       timeoutMs,
       startBy,
-      ...(isDeploy ? { priority: true } : {}),
+      // A newer CI job for a change supersedes the earlier ones; a deploy job
+      // is never replaced this way.
+      ...(isDeploy ? { priority: true } : { key: `change:${job.changeId}` }),
     });
   } catch (error) {
     // The coordinator did not answer. The job was stored with its repository

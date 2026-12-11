@@ -23,6 +23,12 @@
  * left on the shortest running job. Priority cannot starve CI in practice:
  * deploys are serialized per environment by Stratum and started only by a
  * merge or a person, so there are never many waiting.
+ *
+ * A CI job carries a key, its change. A newer job for the same change
+ * supersedes the earlier ones: Stratum has already written their check runs
+ * off before it sends the new dispatch, so an earlier job that still waits is
+ * dropped from the queue, and one that runs is stopped. A running job keeps
+ * its slot until its container is gone and it releases, like any other.
  */
 
 /** Slack past a job's own limit before its slot is taken back regardless. */
@@ -42,6 +48,8 @@ export interface AdmissionRequest {
   startBy: number;
   /** A deploy job: takes a freed slot ahead of waiting CI jobs. */
   priority?: boolean;
+  /** A newer job with the same key supersedes this one (CI jobs: their change). */
+  key?: string;
 }
 
 export interface AdmissionState {
@@ -49,6 +57,13 @@ export interface AdmissionState {
   running: Record<string, number>;
   /** Waiting jobs, oldest first. */
   queue: Array<{ jobId: string; timeoutMs: number; startBy: number; priority?: boolean }>;
+  /**
+   * Job id to key, for jobs submitted with one. Optional because state saved
+   * before keys existed has none; those jobs are never superseded and drain on
+   * their own (their next report learns they were replaced, or their time runs
+   * out).
+   */
+  keys?: Record<string, string>;
 }
 
 export type AdmissionDecision =
@@ -63,6 +78,14 @@ export interface SweepResult {
   expired: string[];
   /** Queued jobs that now have a slot. */
   start: string[];
+}
+
+/** What a newer job with the same key displaced. */
+export interface Superseded {
+  /** Jobs that were still waiting: already out of the queue. */
+  dropped: string[];
+  /** Jobs that hold a slot: they keep it until they stop and release. */
+  stopping: string[];
 }
 
 export function emptyAdmissionState(): AdmissionState {
@@ -83,6 +106,45 @@ export class Admission {
     this.state.running[jobId] = now + timeoutMs + RELEASE_GRACE_MS;
   }
 
+  private remember(jobId: string, key: string | undefined): void {
+    if (key === undefined) return;
+    this.state.keys ??= {};
+    this.state.keys[jobId] = key;
+  }
+
+  /** Forget the keys of jobs that neither run nor wait any more. */
+  private prune(): void {
+    const keys = this.state.keys;
+    if (keys === undefined) return;
+    const waiting = new Set(this.state.queue.map((entry) => entry.jobId));
+    for (const jobId of Object.keys(keys)) {
+      if (!(jobId in this.state.running) && !waiting.has(jobId)) delete keys[jobId];
+    }
+  }
+
+  /**
+   * Supersede every job submitted with this key. Waiting ones leave the queue
+   * now, so their places count for the job that replaces them; running ones
+   * are returned to be stopped and keep their slots until they release. Each
+   * is superseded once: its key is forgotten here.
+   */
+  supersede(key: string): Superseded {
+    const result: Superseded = { dropped: [], stopping: [] };
+    const keys = this.state.keys;
+    if (keys === undefined) return result;
+    for (const [jobId, jobKey] of Object.entries(keys)) {
+      if (jobKey !== key) continue;
+      delete keys[jobId];
+      if (jobId in this.state.running) result.stopping.push(jobId);
+      else result.dropped.push(jobId);
+    }
+    if (result.dropped.length > 0) {
+      const dropped = new Set(result.dropped);
+      this.state.queue = this.state.queue.filter((entry) => !dropped.has(entry.jobId));
+    }
+    return result;
+  }
+
   submit(jobId: string, request: AdmissionRequest, now: number): AdmissionDecision {
     if (jobId in this.state.running || this.state.queue.some((entry) => entry.jobId === jobId)) {
       return { decision: "refused", reason: "this job was already submitted" };
@@ -99,6 +161,7 @@ export class Admission {
     const ahead = this.state.queue.filter((entry) => !priority || entry.priority === true);
     if (ahead.length === 0 && this.runningCount() < this.limits.maxConcurrent) {
       this.occupy(jobId, request.timeoutMs, now);
+      this.remember(jobId, request.key);
       return { decision: "start" };
     }
     const sameKind = this.state.queue.filter((entry) => (entry.priority === true) === priority);
@@ -115,6 +178,7 @@ export class Admission {
       startBy: request.startBy,
       ...(priority ? { priority: true } : {}),
     });
+    this.remember(jobId, request.key);
     return { decision: "queued", position: ahead.length + 1 };
   }
 
@@ -151,6 +215,7 @@ export class Admission {
       result.start.push(next.jobId);
     }
     this.state.queue = waiting;
+    this.prune();
     return result;
   }
 

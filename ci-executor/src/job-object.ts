@@ -145,6 +145,10 @@ abstract class ProfileRunner extends DurableObject<Env> {
     return this.drive((machine) => machine.abandon());
   }
 
+  cancel(): Promise<void> {
+    return this.drive((machine) => machine.cancel());
+  }
+
   override alarm(): Promise<void> {
     return this.drive((machine) => machine.tick());
   }
