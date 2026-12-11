@@ -21,6 +21,8 @@ const MAX_OVERLAPPING_CHANGES = 20;
 const MAX_SHARED_PATHS_LISTED = 10;
 /** Rows per INSERT: three bound parameters each, under D1's 100 per statement. */
 const ROWS_PER_INSERT = 30;
+/** Change ids per overlap read: one bound parameter each, under D1's 100 per statement. */
+const IDS_PER_READ = 50;
 
 export interface ChangeOverlap {
   changeId: string;
@@ -97,7 +99,21 @@ export async function findOverlappingChanges(
   changeIds: readonly string[],
 ): Promise<Map<string, ChangeOverlap[]>> {
   const out = new Map<string, ChangeOverlap[]>();
-  if (changeIds.length === 0) return out;
+  // Read in batches, so a long id list stays under D1's bound-parameter cap.
+  // Each batch fails alone: a failed one leaves only its own ids out.
+  for (let start = 0; start < changeIds.length; start += IDS_PER_READ) {
+    await readOverlaps(db, logger, changeIds.slice(start, start + IDS_PER_READ), out);
+  }
+  return out;
+}
+
+/** One batch of {@link findOverlappingChanges}, added to `out`. */
+async function readOverlaps(
+  db: D1Database,
+  logger: Logger,
+  changeIds: readonly string[],
+  out: Map<string, ChangeOverlap[]>,
+): Promise<void> {
   const placeholders = changeIds.map(() => "?").join(", ");
   let rows: OverlapRow[];
   try {
@@ -140,7 +156,7 @@ export async function findOverlappingChanges(
       changes: changeIds.length,
       error: error instanceof Error ? error.message : String(error),
     });
-    return out;
+    return;
   }
 
   for (const row of rows) {
@@ -160,5 +176,4 @@ export async function findOverlappingChanges(
     }
     entry.paths.push(row.path);
   }
-  return out;
 }

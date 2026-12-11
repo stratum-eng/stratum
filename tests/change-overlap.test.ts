@@ -183,6 +183,31 @@ describe("findOverlappingChanges", () => {
     );
   });
 
+  it("reads a long id list in batches, under D1's bound-parameter cap", async () => {
+    const ids = Array.from({ length: 120 }, (_, i) => `c${String(i).padStart(3, "0")}`);
+    for (const id of ids) {
+      addChange({ id });
+      await touch(id, [`${id}.ts`, "shared.ts"]);
+    }
+    const prepared: string[] = [];
+    const counting = new Proxy(db, {
+      get(target, key, receiver) {
+        if (key === "prepare") {
+          return (sql: string) => {
+            prepared.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const overlaps = await findOverlappingChanges(counting, logger, ids);
+    expect(prepared).toHaveLength(3);
+    for (const sql of prepared) expect(sql.split("?").length - 1).toBeLessThanOrEqual(100);
+    expect(overlaps.get("c000")).toHaveLength(20);
+    expect(overlaps.get("c119")).toHaveLength(20);
+  });
+
   it("falls back to the workspace name for an untitled change", async () => {
     addChange({ id: "a" });
     addChange({ id: "b" });
