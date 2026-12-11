@@ -3,15 +3,31 @@
  * have blocked, must never read as a green "passed" with a placeholder score.
  */
 import { renderToString } from "hono/jsx/dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ADVISORY_WOULD_FAIL,
   ADVISORY_WOULD_PASS,
+  advisoryResult,
   plainIncompleteReason,
   reviewOutcome,
 } from "../src/evaluation/advisory";
+import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
+import { WorkersAiProvider } from "../src/evaluation/llm-provider";
 import { buildEvaluationComment, reviewStatusNote } from "../src/github/sync";
+import { CANARY_SOUND_DIFF } from "../src/services/evaluation-health";
+import type { AiBinding } from "../src/types";
 import { ChangeDetailPage, reviewBadge } from "../src/ui/pages/change-detail";
+import type { Logger } from "../src/utils/logger";
+
+const logger = {
+  trace: vi.fn(),
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  fatal: vi.fn(),
+  child: vi.fn(),
+} as unknown as Logger;
 
 const TIMED_OUT = `${ADVISORY_WOULD_FAIL} LLM evaluator failed closed on part 2 of 4: no verdict within 120000ms Reviewed only up to 15e308a; the commits after it have not been reviewed.`;
 const WOULD_BLOCK = `${ADVISORY_WOULD_FAIL} Found a missing authorization check in the export route.`;
@@ -177,5 +193,45 @@ describe("the GitHub comment and status (SI-103)", () => {
       "; AI review would block (advisory)",
     );
     expect(reviewStatusNote(report(WOULD_PASS, 0.9).results)).toBe("");
+  });
+});
+
+describe("the wording reviewOutcome reads comes from the real evaluator (SI-103)", () => {
+  // reviewOutcome matches the leads LLMEvaluator writes for a review with no
+  // verdict. These run the real evaluator, so a reworded reason fails here
+  // instead of quietly turning "didn't finish" back into a 0% verdict.
+  it("classifies a real timeout and a real provider error as didn't finish", async () => {
+    vi.useFakeTimers();
+    try {
+      const hanging = { run: () => new Promise(() => {}) } as unknown as AiBinding;
+      const pending = new LLMEvaluator(new WorkersAiProvider(hanging)).evaluate(
+        CANARY_SOUND_DIFF,
+        { evaluators: [{ type: "llm" }] },
+        logger,
+      );
+      await vi.advanceTimersByTimeAsync(120_000);
+      const timedOut = await pending;
+      if (!timedOut.success) throw new Error("expected a failed-closed verdict");
+      const advisory = advisoryResult(timedOut.data);
+      const outcome = reviewOutcome({ evaluatorType: "llm", ...advisory });
+      expect(outcome?.kind).toBe("incomplete");
+      expect(outcome?.detail).toMatch(
+        /^The AI review didn't finish within \d+ (seconds|minutes?)\./,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const failing = { run: vi.fn().mockRejectedValue(new Error("boom")) } as unknown as AiBinding;
+    const errored = await new LLMEvaluator(new WorkersAiProvider(failing)).evaluate(
+      CANARY_SOUND_DIFF,
+      { evaluators: [{ type: "llm" }] },
+      logger,
+    );
+    // `runEvaluation` records a failed evaluator's error message as the run's reason.
+    if (errored.success) throw new Error("expected an error");
+    expect(
+      reviewOutcome({ evaluatorType: "llm", passed: false, reason: errored.error.message })?.kind,
+    ).toBe("incomplete");
   });
 });
