@@ -473,8 +473,10 @@ the executor, no `stratum/check/*` status is posted to its pull requests, and a
 re-run of an older step is refused. This is for a project that already runs the
 same steps somewhere else, such as GitHub Actions, and should not pay for them
 twice. Deploy pipelines are not affected. Stratum's own merge gate still
-requires the steps, so the project merges where its CI does run. Delete the
-setting to switch the checks back on.
+requires the steps, so the project merges where its CI does run. Jobs sent
+before the setting took effect finish and report as usual, and a run the
+executor never reports on is errored at its deadline, so none stays pending.
+Delete the setting to switch the checks back on.
 
 `APP_URL` must also be set on Stratum, as for [check runs](checks.md#self-hosting-notes):
 it is the callback origin, and it must equal the executor's `STRATUM_ORIGIN`.
