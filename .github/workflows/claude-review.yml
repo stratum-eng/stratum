@@ -146,6 +146,16 @@ jobs:
           # mode denies anything not allowed here, and the deny rules (which win over any
           # allow, and also bind Glob and Grep) keep /proc, temp dirs and Claude's own
           # config out of reach, so nothing the model is told can surface a token.
+          #
+          # --json-schema is deliberately NOT paired with --output-format json. This action
+          # runs Claude through the Agent SDK, which always starts the CLI with
+          # `--output-format stream-json` and reads `structured_output` from the result
+          # message (base-action/src/run-claude-sdk.ts at the pinned SHA); it exposes that
+          # as this step's `structured_output` output. Adding --output-format json here
+          # would conflict with the SDK's own flag and break the stream the
+          # SDK parses. The action's docs (docs/usage.md, "Structured Outputs") pass
+          # --json-schema alone. If no structured output comes back, the action fails this
+          # continue-on-error step, the output stays empty and the summary job is skipped.
           claude_args: |
             --permission-mode default
             --allowedTools "Read(./**),mcp__github_inline_comment__create_inline_comment"
