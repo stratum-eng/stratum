@@ -3,6 +3,7 @@ import type { FC } from "hono/jsx";
 import { isGitHttpPath } from "../../routes/git-http";
 import { getUser } from "../../storage/users";
 import type { Env } from "../../types";
+import { acceptsMediaType } from "../../utils/accept";
 import { createLogger } from "../../utils/logger";
 import { Layout } from "../layout";
 
@@ -137,12 +138,13 @@ export const ErrorPage: FC<ErrorPageProps> = ({ status, message, user, back }) =
 type ErrorContext = Context<{ Bindings: Env }>;
 
 /**
- * Whether the client asked for a page: an `Accept` that names `text/html`.
- * Browsers send it on every navigation and form submission; the CLI, agents
- * and `fetch` without an Accept header do not.
+ * Whether the client asked for a page: an `Accept` that accepts `text/html`
+ * (named exactly, with q above 0, so `text/html;q=0` does not). Browsers send
+ * it on every navigation and form submission; the CLI, agents and `fetch`
+ * without an Accept header do not.
  */
 export function acceptsHtml(c: Pick<ErrorContext, "req">): boolean {
-  return (c.req.header("Accept") ?? "").includes("text/html");
+  return acceptsMediaType(c.req.header("Accept"), "text/html");
 }
 
 /**
