@@ -4,7 +4,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { resolveActorNames } from "../src/storage/actor-names";
-import { evaluatorLabel } from "../src/ui/format";
+import { checkStatusLabel, evaluatorLabel } from "../src/ui/format";
 import { renderMarkdown } from "../src/ui/markdown";
 import type { Logger } from "../src/utils/logger";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
@@ -82,6 +82,23 @@ describe("evaluatorLabel", () => {
 
   it("puts an unknown type in words rather than snake_case", () => {
     expect(evaluatorLabel("license_check")).toBe("License check");
+  });
+});
+
+describe("labels for keys that name Object.prototype members", () => {
+  it("falls back to words, never a function", () => {
+    expect(evaluatorLabel("toString")).toBe("ToString");
+    expect(evaluatorLabel("__proto__")).toBe("Proto");
+    expect(evaluatorLabel("constructor")).toBe("Constructor");
+    expect(checkStatusLabel("constructor")).toBe("Constructor");
+    expect(checkStatusLabel("hasOwnProperty")).toBe("HasOwnProperty");
+    expect(checkStatusLabel("toString")).toBe("ToString");
+  });
+
+  it("still labels known check statuses and words unknown ones", () => {
+    expect(checkStatusLabel("queued")).toBe("Queued");
+    expect(checkStatusLabel("errored")).toBe("Errored");
+    expect(checkStatusLabel("cancelled_by_runner")).toBe("Cancelled by runner");
   });
 });
 
