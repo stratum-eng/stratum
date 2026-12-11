@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 /**
  * A D1Database backed by a REAL SQLite engine (node:sqlite) with every
@@ -9,7 +9,8 @@ import { DatabaseSync } from "node:sqlite";
  * SQL is wrong rather than when a stub's regex is.
  *
  * SQL is loaded via Vite's raw glob (not node:fs) so the helper type-checks
- * under the Workers tsconfig; node:sqlite is typed by tests/node-sqlite.d.ts.
+ * under the Workers tsconfig; node:sqlite is typed by @types/node, which the
+ * toolchain installs (miniflare depends on @types/ws, which depends on it).
  */
 const migrationModules = import.meta.glob("../../migrations/*.sql", {
   query: "?raw",
@@ -38,9 +39,9 @@ export function makeSqliteD1(): { db: D1Database; raw: DatabaseSync } {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   for (const [, sql] of migrations) raw.exec(sql);
 
-  function makeStmt(sql: string, binds: unknown[]): WrappedStmt {
+  function makeStmt(sql: string, binds: SQLInputValue[]): WrappedStmt {
     return {
-      bind: (...args: unknown[]) => makeStmt(sql, args),
+      bind: (...args: unknown[]) => makeStmt(sql, args as SQLInputValue[]),
       run: async () => {
         const result = raw.prepare(sql).run(...binds);
         return { success: true, meta: { changes: Number(result.changes) } };
