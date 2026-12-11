@@ -238,5 +238,19 @@ job timeout, and the review step is `continue-on-error`: an expired token or a h
 leaves the PR green. It is not a required check. The plugin is fetched from Anthropic's official
 plugin marketplace at run time; the action itself is pinned.
 
+**When a review doesn't run (SI-104).** Both advisory reviewers, this one and PR-Agent, end with
+three report steps from `.github/scripts/advisory-review-report.sh`, checked out from the base
+branch so a pull request can't change the code that runs with the job's write token. When the
+review step fails, the job summary and a comment on the PR say so in one line. For the Claude Code
+review the line gives the likely cause (sign-in failed, usage limit reached, timed out) and the
+redacted first line of the error; PR-Agent runs in a container that leaves no error file, so its
+line says the step failed and links the run. A run the daily cap skipped says that instead. When
+three runs in a row didn't review, the workflow opens one GitHub issue titled *Advisory review
+keeps failing: <reviewer>*, comments on it while the failures go on, and closes it the next time a
+review runs. If two runs open one at the same moment, the newer is closed as a duplicate.
+Cap-skipped runs and PR-Agent's comment-command runs are not counted. PR-Agent can also finish
+with no review and no error (every model timed out without the step failing); that case is not
+detected here.
+
 **Turning it off.** Disable the workflow in the Actions tab, or delete the secret (the step then
 fails softly). To end the trial, delete `.github/workflows/claude-review.yml` and the secret.

@@ -11,8 +11,12 @@
 #
 # Advisory only. The job is not a required check, and the review step is
 # continue-on-error, so an expired token, a usage limit or a model error leaves the
-# PR green. Comments come from the Claude GitHub App (claude[bot]), which the action
-# reaches through the id-token exchange below; the workflow's own token stays read-only.
+# PR green. So that a review that didn't run is still noticed (SI-104), the last steps
+# say so on the PR and open an alert issue after three such runs in a row
+# (.github/scripts/advisory-review-report.sh, run from the base branch). Review
+# comments come from the Claude GitHub App (claude[bot]), which the action reaches
+# through the id-token exchange below; the workflow's own token only posts those
+# notes and alerts.
 name: Claude Code review
 
 # Stratum promotes pull requests as drafts, so ready_for_review is the event that
@@ -44,8 +48,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      pull-requests: read
-      issues: read
+      pull-requests: write # the note on a PR whose review didn't run (SI-104)
+      issues: write # the alert issue after repeated failures (SI-104)
       id-token: write # the action exchanges this for a Claude GitHub App token to post comments
       actions: read # the cap step lists this workflow's runs
     steps:
@@ -95,12 +99,13 @@ jobs:
             --allowedTools "mcp__github_inline_comment__create_inline_comment"
             --append-system-prompt "This repository has no CLAUDE.md. Its rules for contributors and reviewers are in AGENTS.md at the repository root: wherever the review steps say CLAUDE.md, use AGENTS.md, and quote the exact AGENTS.md rule when you flag a breach. For any changed file under src/ui/, src/routes/*.tsx, src/middleware/*.tsx or website/, also check the change against docs/design/DESIGN.md and, if it exists, sections A to C of docs/design/REVIEW_CHECKLIST.md, and quote the rule. Pull requests in this repository are opened by Stratum on behalf of a person, often written by a coding agent: they are not automated pull requests and must be reviewed. Generated files (package-lock.json, worker-configuration.d.ts) need no review. Every change also gets a security pass against the checklist in .stratum/review.md (authorization, authentication, injection, HTML escaping, SSRF, secrets, workflow triggers, token scopes): flag a breach only when you can point to the line and say how it is reached, and quote the checklist item."
 
-      # TEMPORARY, for diagnosis (Dec 10 2026): the action's sanitized log shows only
-      # "is_error: true" when the review fails, not why. This prints the error line
-      # alone from the action's execution file, with anything token-shaped redacted,
-      # and nothing else from the transcript (show_full_output would print every
-      # message and tool result to this public log). Remove once the error is known.
-      - name: Show the review's error
+      # The action's sanitized log shows only "is_error: true" when the review fails,
+      # not why. This reads the error line alone from the action's execution file,
+      # with anything token-shaped redacted, and nothing else from the transcript
+      # (show_full_output would print every message and tool result to this public
+      # log). The report steps below put it in the job summary and on the PR.
+      - name: Read the review's error
+        id: error
         if: always() && steps.review.outcome == 'failure'
         continue-on-error: true
         env:
@@ -128,3 +133,59 @@ jobs:
             -e 's/([Tt]oken|[Kk]ey|[Ss]ecret)[:=] *[A-Za-z0-9._~+\/=-]+/\1=[redacted]/g' \
             -e 's/[A-Za-z0-9_-]{24,}/[redacted]/g' | cut -c1-300)
           echo "Claude Code review error: ${redacted:-unreadable execution file}"
+          echo "detail=${redacted:-no error text recorded}" >> "$GITHUB_OUTPUT"
+
+      # SI-104: say on the PR when the review didn't run, and alert on a streak.
+      # The report script comes from the base branch, never from the pull request:
+      # these steps hold a token that can write comments and issues, and a PR must
+      # not be able to change the code that runs with it. Inputs go through env,
+      # never into the script text, so error text from the review can't become a
+      # command.
+      - name: Checkout the report script from the base branch
+        if: always()
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .advisory-report
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Note a review that didn't run
+        if: always() && steps.review.outcome == 'failure'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: note
+          STATUS: failed
+          REVIEWER: Claude Code review
+          DETAIL: ${{ steps.error.outputs.detail || 'no error text recorded' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .advisory-report/.github/scripts/advisory-review-report.sh
+
+      - name: Note a capped review
+        if: steps.cap.outputs.under_cap == 'false'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: note
+          STATUS: capped
+          REVIEWER: Claude Code review
+          DETAIL: the daily cap of 20 reviews is reached
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .advisory-report/.github/scripts/advisory-review-report.sh
+
+      - name: Alert on repeated failures
+        if: always() && steps.cap.outputs.under_cap == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: streak
+          STATUS: ${{ steps.review.outcome == 'failure' && 'failed' || 'ran' }}
+          REVIEWER: Claude Code review
+          WORKFLOW_FILE: claude-review.yml
+          NOTE_STEP: Note a review that didn't run
+          CAP_STEP: Note a capped review
+          DETAIL: ${{ steps.error.outputs.detail || 'no error text recorded' }}
+        run: bash .advisory-report/.github/scripts/advisory-review-report.sh

@@ -91,6 +91,7 @@ jobs:
           fi
 
       - name: PR-Agent
+        id: review
         if: steps.cap.outputs.under_cap == 'true'
         # 0.41.0-github_action, pinned by immutable digest (tag alone is mutable).
         uses: docker://pragent/pr-agent@sha256:3121a7b8e3ab497b4df09dea6a444da8f01a474496c8c2f722828512c52fd266
@@ -169,3 +170,59 @@ jobs:
           # per PR and never posted a suggestion. Still available on demand as an
           # /improve comment. See docs/runbooks/ai-review.md#timeouts.
           github_action_config.auto_improve: "false"
+
+      # SI-104: say on the PR when the automatic review didn't run, and alert when
+      # three automatic runs in a row didn't review. Comment-command runs are left
+      # out: a person who typed /review sees the result for themselves. The report
+      # script comes from the base branch, never from the pull request, because
+      # this job's token can write; inputs go through env, never into the script.
+      # PR-Agent's error text stays in its own step log (it runs in a container
+      # and leaves no file to read), so the note links the run instead.
+      - name: Checkout the report script from the base branch
+        if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .advisory-report
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Note a review that didn't run
+        if: always() && github.event_name == 'pull_request' && steps.review.outcome == 'failure'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: note
+          STATUS: failed
+          REVIEWER: PR-Agent review
+          DETAIL: the PR-Agent step failed, and the error is in that step of the run
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .advisory-report/.github/scripts/advisory-review-report.sh
+
+      - name: Note a capped review
+        if: github.event_name == 'pull_request' && steps.cap.outputs.under_cap == 'false'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: note
+          STATUS: capped
+          REVIEWER: PR-Agent review
+          DETAIL: the daily cap of 50 reviews is reached
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .advisory-report/.github/scripts/advisory-review-report.sh
+
+      - name: Alert on repeated failures
+        if: always() && github.event_name == 'pull_request' && steps.cap.outputs.under_cap == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: streak
+          STATUS: ${{ steps.review.outcome == 'failure' && 'failed' || 'ran' }}
+          REVIEWER: PR-Agent review
+          WORKFLOW_FILE: pr-agent.yml
+          NOTE_STEP: Note a review that didn't run
+          CAP_STEP: Note a capped review
+          DETAIL: the PR-Agent step failed, and the error is in that step of the run
+        run: bash .advisory-report/.github/scripts/advisory-review-report.sh
