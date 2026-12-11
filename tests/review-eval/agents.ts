@@ -139,6 +139,21 @@ export const CODEX_PRICES: Record<string, { input: number; cached: number; outpu
   "gpt-6.1-terra": { input: 1, cached: 0.05, output: 5 },
 };
 
+/**
+ * A Codex review's worst cost, for the spend guard. Codex reports its tokens
+ * only when the review ends, so a run can't be stopped mid-review at a budget;
+ * this is the most a review has used (Dec 9: 1.3M input at high effort) with
+ * room, priced with 30% of input uncached (reviews ran 13 to 25%), under the
+ * case deadline that `+spend` shortens to five minutes.
+ */
+export function codexWorstCase(price: { input: number; cached: number; output: number }): number {
+  const input = 1_600_000;
+  const uncached = input * 0.3;
+  return (
+    (uncached * price.input + (input - uncached) * price.cached + 16_000 * price.output) / 1_000_000
+  );
+}
+
 /** The task each agent is given: the same brief as the Claude Code run. */
 export const AGENT_REVIEW_PROMPT = `You are reviewing one pull request to the Stratum repository, as a senior engineer would. This is an offline evaluation: post nothing anywhere, change no file, and do not use git, the network, or any path outside the current directory.
 
@@ -166,6 +181,43 @@ Be strict about what you report. A maintainer reads every finding, so each one c
 - Report only problems the author should fix before merging. Leave out anything accurate but not worth a review comment: wording and naming, cosmetic UI, inputs or timing that would not happen in normal use, defence-in-depth ideas, and "could be clearer" docs. Leave out problems that existed before this change and that it does not make worse.
 - major or blocker only when you can name a concrete, ordinary situation in which the code now does the wrong thing (wrong result, lost or exposed data, a security hole, a broken caller or a broken page), and you say that situation in the summary. A gap in docs, OpenAPI or a changelog that AGENTS.md requires is minor. Everything else is minor at most.
 - Report at most 5 findings, most important first. If more qualify, keep the 5 that matter most. If nothing qualifies, return an empty list: a clean change is a valid result.`;
+
+/**
+ * A sharper severity rule (`+rubric`, SI-105). The strict brief still tagged
+ * about half its findings a step too high (Dec 9, round 3), and one inflated
+ * `major` fails a clean change. This spells out what "ordinary" means and gives
+ * worked examples. The examples are made up, not taken from the eval cases, so
+ * the rubric does not teach the answers.
+ */
+export const AGENT_RUBRIC = `Severity rule, which replaces any severity guidance above:
+- blocker: the change breaks the product for everyone, or opens a security hole an outside user can use.
+- major: you can finish the sentence "When <an ordinary action>, <the code now does this wrong thing>" and say it in the summary. An ordinary action is something that happens in normal use: a user using a page or the API as documented, a maintainer following the documented flow (merging, re-running a failed job, promoting, deploying), normal traffic or a scheduled job. The wrong thing must be a wrong result, lost or exposed data, a security hole, a broken caller, a broken page or a deploy of the wrong code.
+- Not ordinary, so minor at most: two people or two runs acting at nearly the same moment by chance; an operator running a command outside the documented flow, or a token or setting configured wrongly; input the product never produces; a self-hoster's unusual setup; a failure that is loud and harmless (the job fails and nothing changes).
+- minor: everything else worth fixing: a docs, OpenAPI or changelog gap, misleading text, a missing diagnostic, an edge case.
+- If you hesitate between major and minor, choose minor. A change with only minor findings passes.
+Examples (invented, to show the line):
+- major: "When a user renames a project, links in old notification emails open a different project's page." Ordinary action, wrong page.
+- major: "When a maintainer re-runs the failed nightly export, it exports yesterday's data again under today's date." Re-running is documented, the result is wrong.
+- minor: "If an operator sets the queue size to 0, the worker loops." Misconfiguration.
+- minor: "If two admins delete the same team in the same second, one sees a 500." Chance timing, nothing lost.
+- minor: "The new endpoint is missing from the OpenAPI file." A docs gap, however much AGENTS.md wants it.`;
+
+/** The repository map (`+notes`, SI-105): handed to the agent up front so it explores less. */
+export function repoNotes(): string {
+  return readFileSync(new URL("repo-notes.md", import.meta.url), "utf8");
+}
+
+/** The brief a case is reviewed with, from the options: strict, rubric and notes add to the base. */
+export function agentBrief(options: AgentOptions, notes: string = repoNotes()): string {
+  const parts = [options.strict ? AGENT_STRICT_PROMPT : AGENT_REVIEW_PROMPT];
+  if (options.rubric) parts.push(AGENT_RUBRIC);
+  if (options.notes) {
+    parts.push(
+      `A map of the repository follows, so you can go straight to the files that matter instead of exploring to find them. Trust it for structure; read the code itself for anything you report.\n\n${notes}`,
+    );
+  }
+  return parts.join("\n\n");
+}
 
 const FINDINGS_SCHEMA = {
   type: "object",
@@ -351,8 +403,16 @@ export interface AgentOptions {
   floor?: "blocker" | "major" | "minor" | "nit";
   cap?: number;
   verify?: boolean;
-  /** `+spend=DOLLARS`: stop starting cases at this run total (ocr: only). */
+  /** `+spend=DOLLARS`: stop starting cases at this run total. */
   spend?: number;
+  /** `+rubric`: the sharper severity rule ({@link AGENT_RUBRIC}). */
+  rubric?: boolean;
+  /** `+notes`: the repository map ({@link repoNotes}) in the brief, and an exploration budget. */
+  notes?: boolean;
+  /** `+outlimit=TOKENS`: Codex's `tool_output_token_limit`, the most of one command's output kept. */
+  outputLimit?: number;
+  /** `+timeout=SECONDS`: a case's deadline. */
+  timeoutSeconds?: number;
 }
 
 /** Parse one `+suffix` of an agentic model value; false when it is not an agent option. */
@@ -363,6 +423,24 @@ export function parseAgentOption(suffix: string, into: AgentOptions): boolean {
   }
   if (suffix === "verify") {
     into.verify = true;
+    return true;
+  }
+  if (suffix === "rubric") {
+    into.rubric = true;
+    return true;
+  }
+  if (suffix === "notes") {
+    into.notes = true;
+    return true;
+  }
+  const outputLimit = /^outlimit=(\d+)$/.exec(suffix);
+  if (outputLimit) {
+    into.outputLimit = Number(outputLimit[1]);
+    return true;
+  }
+  const timeout = /^timeout=(\d+)$/.exec(suffix);
+  if (timeout) {
+    into.timeoutSeconds = Number(timeout[1]);
     return true;
   }
   const floor = /^floor=(blocker|major|minor|nit)$/.exec(suffix);
@@ -534,7 +612,7 @@ export function installCodex(): void {
 }
 
 /**
- * `codex:MODEL[#EFFORT][+verify][+floor=SEV][+cap=N]`: Codex CLI in a
+ * `codex:MODEL[#EFFORT][+strict][+rubric][+notes][+outlimit=N][+spend=D][+verify][+floor=SEV][+cap=N]`: Codex CLI in a
  * read-only sandbox over a snapshot of the case's commit, then the optional
  * verifier pass, floor and cap. `rawFindings` is the first pass's answer, so
  * one run also measures the untightened setting.
@@ -548,7 +626,34 @@ export function codexReviewer(
   options: AgentOptions = {},
 ): AgentReviewer {
   const price = CODEX_PRICES[priceModel];
+  if (options.spend !== undefined && !price) {
+    throw new Error(`+spend needs a price for ${priceModel}`);
+  }
+  const guard = price ? new SpendGuard(options.spend, codexWorstCase(price)) : undefined;
+  const brief = agentBrief(options);
   return async (testCase) => {
+    if (guard && !guard.tryStart()) {
+      return {
+        result: {
+          success: false,
+          error: new AppError(
+            `not run: the $${options.spend} spend cap was reached ($${guard.spent.toFixed(4)} spent)`,
+            "CODEX_FAILED",
+          ),
+        },
+        inputTokens: 0,
+        outputTokens: 0,
+        latencyMs: 0,
+      };
+    }
+    try {
+      return await reviewWithCodex(testCase);
+    } finally {
+      guard?.finish();
+    }
+  };
+
+  async function reviewWithCodex(testCase: ReviewCase): Promise<AgentReview> {
     let dir: string;
     try {
       dir = caseWorkspace(testCase);
@@ -575,6 +680,9 @@ export function codexReviewer(
           'model_provider = "cloudflare-ai-gateway"',
           `model = ${JSON.stringify(route.model)}`,
           ...(effort ? [`model_reasoning_effort = ${JSON.stringify(effort)}`] : []),
+          ...(options.outputLimit !== undefined
+            ? [`tool_output_token_limit = ${options.outputLimit}`]
+            : []),
           "",
           "[model_providers.cloudflare-ai-gateway]",
           'name = "Cloudflare AI Gateway"',
@@ -586,7 +694,6 @@ export function codexReviewer(
       );
       writeFileSync(join(home, "schema.json"), JSON.stringify(FINDINGS_SCHEMA));
       const started = Date.now();
-      const brief = options.strict ? AGENT_STRICT_PROMPT : AGENT_REVIEW_PROMPT;
       const first = await codexPass(dir, home, brief, token, timeoutMs);
       let final = first;
       let verifyMs = 0;
@@ -608,12 +715,24 @@ export function codexReviewer(
       const inputTokens = first.inputTokens + (verified ? final.inputTokens : 0);
       const cachedInputTokens = first.cachedInputTokens + (verified ? final.cachedInputTokens : 0);
       const outputTokens = first.outputTokens + (verified ? final.outputTokens : 0);
-      const dollars = price
+      // A pass that reported no usage (killed at its deadline, or crashed after
+      // model calls) is charged its worst case, so the spend guard still holds.
+      const reported = first.work.turns > 0 && (!verified || final.work.turns > 0);
+      const metered = price
         ? ((inputTokens - cachedInputTokens) * price.input +
             cachedInputTokens * price.cached +
             outputTokens * price.output) /
           1_000_000
         : undefined;
+      if (guard) {
+        const charged = guard.charge(reported ? metered : undefined);
+        if (!reported) {
+          console.log(
+            `${testCase.name}: no usage reported, charged the worst case $${charged.toFixed(4)} to the spend cap`,
+          );
+        }
+      }
+      const dollars = metered;
       const usage = {
         inputTokens,
         cachedInputTokens,
@@ -643,7 +762,7 @@ export function codexReviewer(
       rmSync(dir, { recursive: true, force: true });
       rmSync(home, { recursive: true, force: true });
     }
-  };
+  }
 }
 
 // ---------------------------------------------------------------- OpenCodeReview
