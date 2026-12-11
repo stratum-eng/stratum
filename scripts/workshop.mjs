@@ -1338,8 +1338,17 @@ async function applyWrites({ github, owner, repo, core, entries }) {
     }
     return prs.get(number);
   };
+  // One budget for the whole run, across every agent's entry.
+  let budget = MAX_WRITES_PER_RUN;
   for (const entry of entries) {
-    const writes = Array.isArray(entry.github) ? entry.github.slice(0, MAX_WRITES_PER_RUN) : [];
+    const asked = Array.isArray(entry.github) ? entry.github : [];
+    const writes = asked.slice(0, Math.max(0, budget));
+    budget -= writes.length;
+    if (writes.length < asked.length) {
+      lines.push(
+        `Dropped ${asked.length - writes.length} write(s) from ${entry.role} on SI-${entry.issue ?? "?"}: the run's limit is ${MAX_WRITES_PER_RUN}.`,
+      );
+    }
     for (const raw of writes) {
       const shaped = shapeWrite(raw);
       const who = `${entry.role} on SI-${entry.issue ?? "?"}`;
@@ -1444,11 +1453,13 @@ async function applyWrites({ github, owner, repo, core, entries }) {
     }
     if (entry.role === "foreman" && text(entry.soakLedger)) {
       try {
+        // usageEntries already redacted it; redact again here so this post is
+        // safe whoever builds the entry.
         await github.rest.issues.createComment({
           owner,
           repo,
           issue_number: SOAK_LEDGER_ISSUE,
-          body: text(entry.soakLedger),
+          body: redactCredentials(text(entry.soakLedger)),
         });
         lines.push(`Posted the foreman's soak ledger on GitHub issue #${SOAK_LEDGER_ISSUE}.`);
       } catch (error) {
