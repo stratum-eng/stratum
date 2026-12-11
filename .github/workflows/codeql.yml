@@ -1,0 +1,65 @@
+name: CodeQL
+
+# Static analysis for security flaws: injection, XSS, SSRF, path traversal,
+# unsafe redirects and the like in the TypeScript, plus unsafe triggers and
+# untrusted input in the GitHub Actions workflows themselves. Findings land in
+# the repository's Security tab (code scanning) and as annotations on the pull
+# request. Not a required check yet; that is a ruleset decision.
+# Runbook: docs/runbooks/security-checks.md.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  # New queries ship with new CodeQL releases, so unchanged code is re-scanned weekly.
+  schedule:
+    - cron: "41 9 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # upload results to code scanning
+      actions: read # read workflow run details for the upload
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [javascript-typescript, actions]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No build: CodeQL reads TypeScript and workflow files from source.
+      # security-extended adds the lower-precision security queries to the
+      # default set; quality-only queries stay off.
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+          config: |
+            paths-ignore:
+              - "**/node_modules/**"
+              - "website/dist/**"
+              - "coverage/**"
+              - "tests/review-eval/cases/**"
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          category: "/language:${{ matrix.language }}"

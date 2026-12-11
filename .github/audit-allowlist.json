@@ -1,0 +1,92 @@
+{
+  "//": "High and critical npm advisories we have looked at and accepted for a while. Read by scripts/security-audit-check.ts (the Dependency audit check). Each entry needs the GHSA id, the package, the directories it is accepted in (omit for all), why it does not affect us, and an expiry at most 120 days out; an expired or malformed entry fails the check. Prefer fixing the package. This file is under .github/, so adding to it needs a person's Promote.",
+  "advisories": [
+    {
+      "id": "GHSA-5gmw-xhrv-c9v3",
+      "package": "tinypool",
+      "dirs": [
+        ".",
+        "cli",
+        "agent",
+        "ci-executor"
+      ],
+      "reason": "Vitest 3's worker pool, a dev-only test runner that never ships to users; exploiting it needs prototype pollution inside our own test process first. Fix: Vitest 4, tracked in SI-108.",
+      "expires": "2027-02-28"
+    },
+    {
+      "id": "GHSA-85c8-ppgw-ccpr",
+      "package": "tinypool",
+      "dirs": [
+        ".",
+        "cli",
+        "agent",
+        "ci-executor"
+      ],
+      "reason": "Vitest 3's worker pool, a dev-only test runner that never ships to users; exploiting it needs prototype pollution inside our own test process first. Fix: Vitest 4, tracked in SI-108.",
+      "expires": "2027-02-28"
+    },
+    {
+      "id": "GHSA-26w7-cxv4-gfx2",
+      "package": "astro",
+      "dirs": [
+        "website"
+      ],
+      "reason": "Docs site (website/) is a static Astro build with no server output, and AVIF image optimization only ever sees our own repository content at build time. Fix: upgrade to Astro 7 and sharp 0.35, tracked in SI-109.",
+      "expires": "2027-02-28"
+    },
+    {
+      "id": "GHSA-2pvr-wf23-7pc7",
+      "package": "astro",
+      "dirs": [
+        "website"
+      ],
+      "reason": "Docs site (website/) is a static Astro build with no server output, and the prerendered error page (there is no server to send a Host header to) only ever sees our own repository content at build time. Fix: upgrade to Astro 7 and sharp 0.35, tracked in SI-109.",
+      "expires": "2027-02-28"
+    },
+    {
+      "id": "GHSA-8hv8-536x-4wqp",
+      "package": "astro",
+      "dirs": [
+        "website"
+      ],
+      "reason": "Docs site (website/) is a static Astro build with no server output, and slot rendering (slot names are ours, not request input) only ever sees our own repository content at build time. Fix: upgrade to Astro 7 and sharp 0.35, tracked in SI-109.",
+      "expires": "2027-02-28"
+    },
+    {
+      "id": "GHSA-f88m-g3jw-g9cj",
+      "package": "sharp",
+      "dirs": [
+        "website"
+      ],
+      "reason": "Docs site (website/) is a static Astro build with no server output, and libvips image processing only ever sees our own repository content at build time. Fix: upgrade to Astro 7 and sharp 0.35, tracked in SI-109.",
+      "expires": "2027-02-28"
+    },
+    {
+      "id": "GHSA-rgj7-g3m4-5g8c",
+      "package": "sharp",
+      "dirs": [
+        "website"
+      ],
+      "reason": "Docs site (website/) is a static Astro build with no server output, and libheif image decoding only ever sees our own repository content at build time. Fix: upgrade to Astro 7 and sharp 0.35, tracked in SI-109.",
+      "expires": "2027-02-28"
+    },
+    {
+      "id": "GHSA-wq5f-xc86-pv6w",
+      "package": "sharp",
+      "dirs": [
+        "website"
+      ],
+      "reason": "Docs site (website/) is a static Astro build with no server output, and librsvg SVG rendering only ever sees our own repository content at build time. Fix: upgrade to Astro 7 and sharp 0.35, tracked in SI-109.",
+      "expires": "2027-02-28"
+    },
+    {
+      "id": "GHSA-mrhx-c7xc-m3w5",
+      "package": "zod",
+      "dirs": [
+        "website"
+      ],
+      "reason": "Docs site (website/) is a static Astro build with no server output, and content-collection validation only ever sees our own repository content at build time. Fix: upgrade to Astro 7 and sharp 0.35, tracked in SI-109.",
+      "expires": "2027-02-28"
+    }
+  ]
+}
