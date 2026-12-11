@@ -50,6 +50,14 @@ token handling, the evaluation engine, and the merge/Git pipeline.
 Out of scope: vulnerabilities in third-party dependencies (report those upstream), denial-of-service
 via resource exhaustion, and issues requiring physical access or a compromised Cloudflare account.
 
+## Automated checks
+
+Every pull request runs a dependency audit, a secret scan and CodeQL, and every
+review includes a security pass; see
+[docs/runbooks/security-checks.md](docs/runbooks/security-checks.md). Fixes for a
+privately reported vulnerability go through the same checks, with a description that
+says what changes and not how to exploit it.
+
 ## Safe-harbor
 
 We will not pursue legal action against researchers who act in good faith, avoid privacy violations
