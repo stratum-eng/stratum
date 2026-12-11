@@ -73,6 +73,7 @@ import {
   buildCiJobSpec,
   ciCheckDeadline,
   ciExecutorConfig,
+  ciExecutorProjectRefusal,
   submitCiJob,
 } from "./ci-executor";
 
@@ -352,6 +353,10 @@ async function deliverCiJob(
 ): Promise<string | null> {
   const executor = ciExecutorConfig(env);
   if (executor.status !== "configured") return executor.reason;
+  // No per-project limits exist yet (ADR 012), so only listed projects may
+  // spend the executor's slots. Checked before a token is minted.
+  const refusal = ciExecutorProjectRefusal(env, target.project);
+  if (refusal !== null) return refusal;
 
   const callbackUrl = callbackUrlFor(env, target.requestOrigin);
   if (callbackUrl === null) {

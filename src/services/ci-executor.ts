@@ -192,6 +192,39 @@ export function ciExecutorConfig(
   };
 }
 
+/**
+ * Why `project` may not run jobs on this instance's executor, or `null` when it
+ * may. `CI_EXECUTOR_PROJECTS` lists the projects that may, by `namespace/slug`
+ * (a leading `@` optional, case-insensitive) or by id; unset or empty allows
+ * every project. ADR 012 requires per-project limits before the executor
+ * serves anyone but the instance's own projects, and none exist yet, so a
+ * hosted instance with open signups lists its own projects here.
+ *
+ * The reason is safe to show on a check run: it names the setting, not its
+ * value or any other project.
+ */
+export function ciExecutorProjectRefusal(
+  env: Pick<Env, "CI_EXECUTOR_PROJECTS">,
+  project: { id: string; namespace?: string; slug?: string },
+): string | null {
+  const entries = (env.CI_EXECUTOR_PROJECTS ?? "")
+    .split(/[\s,]+/)
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry !== "");
+  if (entries.length === 0) return null;
+  const allowed = new Set(entries.map(stripAt));
+  if (allowed.has(project.id.toLowerCase())) return null;
+  if (project.namespace && project.slug) {
+    const reference = stripAt(`${project.namespace}/${project.slug}`.toLowerCase());
+    if (allowed.has(reference)) return null;
+  }
+  return "first-party CI is not enabled for this project on this instance; the operator lists the projects that may use it in CI_EXECUTOR_PROJECTS";
+}
+
+function stripAt(reference: string): string {
+  return reference.startsWith("@") ? reference.slice(1) : reference;
+}
+
 /** When a repository token stops working, from its `?expires=<unix seconds>` suffix. */
 export function repositoryTokenExpiry(token: string, now: Date): string {
   const raw = /\?expires=(\d{1,12})$/.exec(token)?.[1];

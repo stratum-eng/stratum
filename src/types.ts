@@ -527,6 +527,16 @@ export interface Env {
    * would not reach it.
    */
   CI_EXECUTOR?: Fetcher;
+  /**
+   * Which projects may run jobs on this instance's CI executor (SI-47, ADR 012).
+   * A comma- or whitespace-separated list of `namespace/slug` references (the
+   * leading `@` is optional) or project ids. Unset or empty: every project may,
+   * as before. ADR 012 has no per-project concurrency or usage limits yet, so
+   * an instance with open signups sets this to its own projects until they
+   * exist; a project outside the list gets its checks `errored` with a summary
+   * saying first-party CI is not enabled for it, and nothing is dispatched.
+   */
+  CI_EXECUTOR_PROJECTS?: string;
   /** Master key for the per-project deploy secret store: provider credentials
    * are AES-GCM encrypted under a key derived from it. Optional because a
    * self-hoster who never deploys never needs one — but a project that HAS

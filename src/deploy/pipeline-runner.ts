@@ -36,6 +36,7 @@
 import {
   type DeployJobDispatch,
   ciExecutorConfig,
+  ciExecutorProjectRefusal,
   deployJobAllowanceMs,
   repositoryTokenExpiry,
   submitDeployJob,
@@ -339,6 +340,13 @@ export async function runPipelineDeployment(
     return await host.failWithoutRunning(
       deployment,
       `Deploy pipelines run on the CI executor, and ${executor.reason}.`,
+    );
+  }
+  const refusal = ciExecutorProjectRefusal(env, project);
+  if (refusal !== null) {
+    return await host.failWithoutRunning(
+      deployment,
+      `Deploy pipelines run on the CI executor, and ${refusal}.`,
     );
   }
   const origin = publicOrigin(env);

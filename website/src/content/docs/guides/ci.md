@@ -343,6 +343,10 @@ way.
   re-run, stops when it next reports a step and learns it was replaced.
 - **Changes from outside the project's trust boundary** (forks) are not
   handled differently from a member's change.
+- **Per-project limits.** The executor's capacity is shared by every project on
+  the instance, with no per-project concurrency or monthly usage limit. An
+  operator can restrict which projects use it with `CI_EXECUTOR_PROJECTS`
+  ([Self-hosting](#self-hosting-deploy-the-executor)).
 - **Size.** A change whose dispatch exceeds 4 MiB — in practice, a very large
   diff — is refused by the executor and its checks are `errored`.
 
@@ -442,6 +446,21 @@ A service binding is the recommended path: the dispatch carries a repository
 token, and this keeps it off the public internet. If the executor must live
 elsewhere, give it a route and set `CI_EXECUTOR_URL = "https://…"` in Stratum's
 `[vars]` instead (https only).
+
+To limit which projects may run jobs on the executor, list them in Stratum's
+`CI_EXECUTOR_PROJECTS` var, by `namespace/slug` (the leading `@` is optional) or
+by project id, separated by commas or spaces:
+
+```toml
+CI_EXECUTOR_PROJECTS = "@acme/api, @acme/web"
+```
+
+Unset or empty, every project may. A project outside the list gets its checks
+`errored` with "first-party CI is not enabled for this project on this
+instance", its deploy pipelines fail the same way, and nothing is sent to the
+executor. The executor has one queue for the whole instance and no
+per-project concurrency or usage limits yet, so an instance where anyone can
+sign up should list only its own projects until those limits exist.
 
 `APP_URL` must also be set on Stratum, as for [check runs](/guides/checks/#self-hosting-notes):
 it is the callback origin, and it must equal the executor's `STRATUM_ORIGIN`.

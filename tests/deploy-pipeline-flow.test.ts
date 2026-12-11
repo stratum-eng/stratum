@@ -674,6 +674,14 @@ describe("a failed step", () => {
     expect(dispatched).toEqual([]);
   });
 
+  it("dispatches nothing for a project outside CI_EXECUTOR_PROJECTS", async () => {
+    await run(merge(SHA_A, "chg_a", 15), makeEnv({ CI_EXECUTOR_PROJECTS: "@stratum/stratum" }));
+    const staging = await row("staging", SHA_A);
+    expect(staging.status).toBe("failed");
+    expect(staging.reason).toContain("first-party CI is not enabled for this project");
+    expect(dispatched).toEqual([]);
+  });
+
   it("does not deploy a change that was reverted before its turn came", async () => {
     raw.prepare("UPDATE changes SET status = 'reverted' WHERE id = ?").run("chg_a");
     const staging = await insertDeployment(db, logger, {
