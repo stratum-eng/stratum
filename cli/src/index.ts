@@ -357,7 +357,7 @@ program
       if (total === 0) {
         throw new Error("no staged files. Stage files with 'git add' first.");
       }
-      const files: Record<string, string> = {};
+      const files: Record<string, string> = Object.create(null);
       for (const file of staged.write) {
         files[file] = getStagedContent(file);
       }

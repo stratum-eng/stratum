@@ -307,10 +307,12 @@ executable.
 
 The answer lists `filesChanged`, `patched`, `deleted`, `renamed` and `modes`,
 and `landed`: what the commit actually holds, read back from it. `landed.tree`
-is the new tree id, and `landed.paths` lists every path that changed, each with
-`change` (`added`, `modified` or `deleted`) and, for a file, its blob `oid`,
-`size` in bytes and `mode`. A path you wrote that already held exactly those
-bytes is listed as `unchanged`, so a missing path means it did not land. Compare an `oid` with `git hash-object <file>`, or
+is the new tree id, and `landed.paths` lists every path the commit changed and
+each path you asked to change that it left as it was, each with
+`change` (`added`, `modified`, `deleted` or `unchanged`) and, for a file, its
+blob `oid`, `size` in bytes and `mode`. A path you asked to change that already
+held exactly those bytes and that mode is listed as `unchanged`, so a missing
+path means it did not land. Compare an `oid` with `git hash-object <file>`, or
 the tree with `git rev-parse HEAD^{tree}` in a checkout that should match, to
 confirm the commit is exactly what you meant to send without reading the files
 back. If the read-back fails, the answer has no `landed`: the commit still stands,

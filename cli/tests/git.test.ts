@@ -185,6 +185,33 @@ describe("landedMismatches (SI-110)", () => {
     ).toEqual(["stray.txt changed but was not staged"]);
   });
 
+  it("records and checks a staged file named __proto__ like any other", () => {
+    const staged = parseStagedRaw(
+      z(
+        h("000000", "100755", "A"),
+        "__proto__",
+        h("100644", "100644", "R100"),
+        "__proto__.md",
+        "x/__proto__",
+      ),
+    );
+    expect(Object.keys(staged.oid)).toEqual(["__proto__", "x/__proto__"]);
+    expect(Object.keys(staged.mode)).toEqual(["__proto__"]);
+    expect(staged.write).toEqual(["__proto__"]);
+    expect(landedMismatches(staged, [])).toEqual([
+      "__proto__ did not land",
+      "x/__proto__ did not land",
+      "__proto__.md was not removed",
+    ]);
+    expect(
+      landedMismatches(staged, [
+        { path: "__proto__", change: "added", oid: OID, mode: "100755" },
+        { path: "__proto__.md", change: "deleted" },
+        { path: "x/__proto__", change: "added", oid: OID, mode: "100644" },
+      ]),
+    ).toEqual([]);
+  });
+
   it("reads no mode for a path named like an Object property", () => {
     const proto = {
       write: ["constructor"],

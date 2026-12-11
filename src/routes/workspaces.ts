@@ -557,6 +557,15 @@ app.post("/:name/commit", async (c) => {
     }
   }
 
+  // A commit has to change something. Refused here, before any git work, as
+  // the MCP tool does, rather than spending a token mint and a clone on an
+  // empty commit.
+  if (Object.keys(files).length === 0 && !hasEdits) {
+    return badRequest(
+      "give at least one of 'files', 'patch', 'delete', 'rename' or 'mode' with something in it",
+    );
+  }
+
   const workspaceResult = await getWorkspace(c.env.STATE, body.projectId, workspaceName, logger);
   if (!workspaceResult.success) {
     if (workspaceResult.error.code === "NOT_FOUND") {

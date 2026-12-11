@@ -51,7 +51,15 @@ function modeToSet(src: string, dst: string): string | null {
  */
 export function parseStagedRaw(output: string): StagedChanges {
   const fields = output.split("\0");
-  const changes: StagedChanges = { write: [], delete: [], rename: {}, mode: {}, oid: {} };
+  // Path-keyed maps have no prototype, so a file named `__proto__` is a key
+  // like any other rather than a write to the inherited setter.
+  const changes: StagedChanges = {
+    write: [],
+    delete: [],
+    rename: Object.create(null),
+    mode: Object.create(null),
+    oid: Object.create(null),
+  };
   let i = 0;
   while (i < fields.length) {
     const header = fields[i++];

@@ -4177,17 +4177,19 @@ paths:
             schema:
               type: object
               required: [message, projectId]
+              # At least one edit, and not an empty one: the server refuses a
+              # commit with no entries.
               anyOf:
-                - required: [files]
-                - required: [patch]
-                - required: [delete]
-                - required: [rename]
-                - required: [mode]
+                - { required: [files], properties: { files: { minProperties: 1 } } }
+                - { required: [patch], properties: { patch: { minProperties: 1 } } }
+                - { required: [delete], properties: { delete: { minItems: 1 } } }
+                - { required: [rename], properties: { rename: { minProperties: 1 } } }
+                - { required: [mode], properties: { mode: { minProperties: 1 } } }
               properties:
                 files:
                   type: object
                   additionalProperties: { type: string }
-                  description: Path -> complete contents map. Required unless patch, delete, rename or mode is given.
+                  description: Path -> complete contents map. Required, with at least one entry, unless patch, delete, rename or mode has one.
                 patch:
                   type: object
                   additionalProperties: { type: string }
