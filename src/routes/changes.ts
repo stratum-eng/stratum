@@ -1,8 +1,9 @@
 import { type Context, Hono } from "hono";
 import { diffTouchesProtectedConfig, loadPolicy } from "../evaluation";
+import { diffFilePaths } from "../evaluation/diff-lines";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
 import type { EvalPolicy } from "../evaluation/types";
-import { resolveGitHubToken } from "../github/app-auth";
+import { getAppBotLogin, resolveGitHubToken } from "../github/app-auth";
 import { reportChecksToGitHub } from "../github/check-status";
 import { GitHubClient } from "../github/client";
 import { requestPushMirror } from "../github/mirror";
@@ -37,6 +38,7 @@ import {
   beginEvaluationRun,
   newEvaluationRunId,
 } from "../storage/change-evaluation";
+import { recordChangedPaths } from "../storage/change-overlap";
 import {
   type GithubPrLink,
   getChange,
@@ -2402,6 +2404,15 @@ app.post("/changes/:id/evaluate", async (c) => {
     }
   }
 
+  // The files this revision touches, for the open changes that edit the same
+  // files (SI-59), as the queued path and change creation record them. Only
+  // for a verdict that landed, so paths never describe a discarded revision.
+  await recordChangedPaths(c.env.DB, logger, {
+    changeId: id,
+    projectId: change.projectId ?? project.id,
+    paths: diffFilePaths(diff),
+  });
+
   // The revision is pinned; announce it to the project's check runner (#414).
   // A new set of runs replaces whatever the previous revision's were waiting on.
   // Only while the change still names this run: one that records after it (an
@@ -3545,11 +3556,6 @@ async function promoteToGitHub(
     base,
     draft: body.draft ?? true,
   };
-  // A duplicate-head lookup hit is only worth reusing if it's a PR this
-  // route would be willing to persist — otherwise the original create
-  // error is the more useful thing to report (see isUsableGithubPr above).
-  const isReusable = (candidate: unknown) => isUsableGithubPr(candidate, repo);
-
   // The branch was pushed with the app's token above and stays that way; only
   // this call decides the pull request's author. As the person promoting when
   // they have connected GitHub, as the app otherwise, and as the app again if
@@ -3559,6 +3565,49 @@ async function promoteToGitHub(
   // pull request is theirs, and GitHub then stops them approving it themselves.
   const prStarted = Date.now();
   let author = await resolvePrAuthor(c.env, userId ?? agentOwnerId, logger);
+
+  // An open pull request already on the change's branch (GitHub refuses a
+  // second one) is adopted only if Stratum opened it: as its GitHub App, as
+  // the credential promoting now, as the person promoting, or as the change's
+  // own recorded pull request. Being open on `stratum/<change id>` says
+  // nothing about who opened it. It must also come from this repository's
+  // branch and target this promotion's base, and be a pull request this route
+  // would store (see isUsableGithubPr above).
+  const personLogin = author.kind === "user" ? author.githubLogin : undefined;
+  let stratumLogins: Promise<Set<string>> | undefined;
+  const loginsStratumOpensAs = async (): Promise<Set<string>> => {
+    const logins = new Set<string>();
+    if (personLogin !== undefined) logins.add(personLogin.toLowerCase());
+    if (tokenResult.data.source === "app") {
+      const appLogin = await getAppBotLogin(c.env, logger);
+      if (appLogin !== undefined) logins.add(appLogin.toLowerCase());
+    } else {
+      const self = await new GitHubClient(githubToken, logger).getAuthenticatedUser();
+      if (self.success && typeof self.login === "string") logins.add(self.login.toLowerCase());
+    }
+    return logins;
+  };
+  const isReusable = async (candidate: unknown): Promise<boolean> => {
+    if (!isUsableGithubPr(candidate, repo)) return false;
+    const { base: prBase, head: prHead } = candidate as {
+      base?: { ref?: unknown };
+      head?: { ref?: unknown; repo?: { full_name?: unknown } | null };
+    };
+    if (prBase?.ref !== base || prHead?.ref !== branch) return false;
+    const headRepo = prHead?.repo?.full_name;
+    if (
+      typeof headRepo !== "string" ||
+      headRepo.toLowerCase() !== `${repo.owner}/${repo.repo}`.toLowerCase()
+    ) {
+      return false;
+    }
+    if (storedPrMatchesTarget && candidate.number === change.githubPrNumber) return true;
+    const login = githubLoginOf(candidate);
+    if (login === undefined) return false;
+    stratumLogins ??= loginsStratumOpensAs();
+    return (await stratumLogins).has(login.toLowerCase());
+  };
+
   let result =
     author.kind === "user"
       ? await new GitHubClient(author.token, logger, { personal: true }).createOrReusePR(
@@ -3566,7 +3615,14 @@ async function promoteToGitHub(
           isReusable,
         )
       : undefined;
-  if (author.kind === "user" && result !== undefined && !result.success) {
+  // A pull request Stratum didn't open holds the branch: the app would be
+  // refused the same way, so it isn't asked.
+  if (
+    author.kind === "user" &&
+    result !== undefined &&
+    !result.success &&
+    result.headTakenBy === undefined
+  ) {
     logger.warn("GitHub would not open the pull request as the person; opening it as the app", {
       changeId: id,
       userId: author.userId,
@@ -3578,6 +3634,22 @@ async function promoteToGitHub(
   }
   result ??= await new GitHubClient(githubToken, logger).createOrReusePR(prOptions, isReusable);
   timer.add("pullRequest", Date.now() - prStarted);
+
+  if (!result.success && result.headTakenBy !== undefined) {
+    logger.warn("An open pull request Stratum did not open holds the change's branch", {
+      changeId: id,
+      prNumbers: result.headTakenBy,
+    });
+    return c.json(
+      {
+        error:
+          "An open pull request on this change's branch was not opened by Stratum, so it can't become this change's pull request. Close it on GitHub, then promote again.",
+        code: "PR_BRANCH_IN_USE",
+        pullRequestNumbers: result.headTakenBy,
+      },
+      409,
+    );
+  }
 
   if (!result.success) {
     if (result.networkError) {
