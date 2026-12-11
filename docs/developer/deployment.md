@@ -804,7 +804,8 @@ with `advisory: true` records its verdict from the other evaluators straight
 away. Its `llm` row shows the review as in progress, and the change can be
 approved and merged under the usual rules: an advisory review never decides
 whether a change passes. The review then runs as a `review.run` message on the
-same queue, with the same time budget as an inline review. When it lands it
+same queue (or on `stratum-reviews`, below), with the same time budget as an
+inline review unless `ASYNC_REVIEW_TIMEOUT_MS` sets one. When it lands it
 fills in that row, updates the change's score and reason, and reports to the
 pull request again, inline comments included. A job whose change has been
 re-evaluated, whose workspace has moved, or that ran out of retries or past its
@@ -825,6 +826,41 @@ the other gates' rows kept), as an inline review that timed out does. A
 re-evaluation while the review runs supersedes the job, which then records
 nothing. Advisory reviews behave as with `"advisory"`. No environment in
 `wrangler.toml` sets it.
+
+`REVIEW_QUEUE` gives review jobs a queue of their own, `stratum-reviews`. By
+default jobs share `stratum-evaluations`, whose consumer runs at most two
+messages at once, so a review waiting minutes on the model holds one of the
+two slots evaluations need. With `REVIEW_QUEUE` bound, `review.run` messages,
+and the evaluation sweep's re-sends of overdue jobs, go to `stratum-reviews`,
+whose consumer has its own concurrency (four in the commented sample). The
+evaluation consumer still handles any `review.run` message already on its
+queue, so switching over loses nothing. The blocks in `wrangler.toml` are
+commented out for every environment because a bound queue that does not exist
+fails the deploy. To turn it on, create the queue and its dead-letter queue:
+
+```bash
+wrangler queues create stratum-reviews
+wrangler queues create stratum-reviews-dlq
+```
+
+(`stratum-reviews-staging` and `stratum-reviews-dlq-staging` for
+`[env.staging]`; for the two hosted environments the deploy jobs create the
+queues they read from `wrangler.toml`), then uncomment the `REVIEW_QUEUE`
+producer and the `stratum-reviews` consumer in the environment you deploy. A
+message carries the job, change and run ids only. To switch back, comment the
+blocks out again after the queue has drained; the sweep re-sends to the
+evaluation queue any job whose message was left behind.
+
+`ASYNC_REVIEW_TIMEOUT_MS` gives review jobs a time budget of their own, in
+milliseconds, in place of the inline review's. It sets the job's deadline and
+lease and the AI review's own deadline, and, when the policy's `llm` entry
+sets no `timeoutMs`, the per-call timeout too (so one large part may use the
+whole budget). A policy's own `timeoutMs` still bounds each call. It must be a
+positive whole number; anything else is ignored, and values above `900000`
+(15 minutes, a queue consumer's wall-clock limit) are clamped to it. Keep it a
+minute or so under that limit, so a review that uses all of it still has time
+to record its result. Unset, jobs keep the inline budget, and inline reviews
+never read it. No environment in `wrangler.toml` sets it.
 
 `TELEMETRY_CONSENT_AT_SIGNUP` makes telemetry opt-in for **new** accounts. Only
 the literal `"true"` turns it on. With it on, every signup form (magic link, the

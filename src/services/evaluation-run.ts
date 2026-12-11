@@ -309,7 +309,7 @@ export async function runEvaluationJob(
       policy: storablePolicy(policy),
       gate: JSON.stringify(gate),
       ...(actorUserId !== undefined ? { actorUserId } : {}),
-      deadlineAt: reviewJobDeadline(policy),
+      deadlineAt: reviewJobDeadline(env, policy),
     });
     let created: boolean;
     try {
@@ -359,7 +359,7 @@ export async function runEvaluationJob(
               policy: storablePolicy(policy),
               placeholderEvalRunId: placeholder.id,
               ...(actorUserId !== undefined ? { actorUserId } : {}),
-              deadlineAt: reviewJobDeadline(policy),
+              deadlineAt: reviewJobDeadline(env, policy),
             });
             reviewJob = job;
             return [statement];

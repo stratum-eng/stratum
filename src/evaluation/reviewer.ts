@@ -67,7 +67,11 @@ export interface Reviewer {
   kind: ReviewerKind;
   /** The `eval_runs.evaluator_type` its result is recorded under, such as `llm`. */
   evaluatorType: string;
-  /** How long the review may take under this policy, which sets the job's deadline. */
-  budgetMs(policy: EvalPolicy): number;
+  /**
+   * How long the review may take under this policy on this instance, which
+   * sets the job's deadline and lease (`ASYNC_REVIEW_TIMEOUT_MS` can replace
+   * the policy's own timing).
+   */
+  budgetMs(policy: EvalPolicy, env: Pick<Env, "ASYNC_REVIEW_TIMEOUT_MS">): number;
   run(input: ReviewerInput): Promise<ReviewerOutcome>;
 }

@@ -15,7 +15,9 @@
  * A `review.run` message (SI-33) is one reviewer job, retried the same way;
  * its last delivery, or a permanent error, completes the job as incomplete so
  * the pending review row it fills never stays pending, and a blocking job's
- * change never stays `evaluating`.
+ * change never stays `evaluating`. Jobs go to the `stratum-reviews` queue
+ * instead when it is bound; this consumer keeps handling the ones sent here,
+ * before a switch-over or on an instance without it.
  *
  * A malformed body is acked with a logged error: nothing about redelivering it
  * changes its shape.
@@ -46,7 +48,7 @@ function isEvaluationMessage(body: unknown): body is EvaluateChangeMessage {
   );
 }
 
-function isReviewMessage(body: unknown): body is RunReviewMessage {
+export function isReviewMessage(body: unknown): body is RunReviewMessage {
   if (typeof body !== "object" || body === null) return false;
   const candidate = body as Record<string, unknown>;
   return (
@@ -58,7 +60,11 @@ function isReviewMessage(body: unknown): body is RunReviewMessage {
   );
 }
 
-async function consumeReview(
+/**
+ * One `review.run` delivery, from either queue that carries them: this one, or
+ * the optional `stratum-reviews` (`src/queue/review-queue.ts`).
+ */
+export async function consumeReview(
   env: Env,
   msg: Message<unknown>,
   body: RunReviewMessage,

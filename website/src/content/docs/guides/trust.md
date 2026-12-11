@@ -40,7 +40,7 @@ request path. The bindings, as declared for production in `wrangler.toml`:
 | [Workers KV](https://developers.cloudflare.com/kv/) | `STATE` | one namespace | Project and workspace registry records, short-lived OAuth/consent state, rate-limit counters, and caches (policy, entitlements, repo views) |
 | [Durable Objects](https://developers.cloudflare.com/durable-objects/) | `MERGE_QUEUE`, `REPO_DO`, `MAGIC_LINK_LIMITER`, `USAGE_METER` | four classes | Merge serialization; per-repo ref authority (SQLite-backed; its fast path is off in production, `REPO_DO_ENABLED = "false"`); magic-link send counters keyed by a digest of the email or by source IP; usage counters |
 | [R2](https://developers.cloudflare.com/r2/) | `BACKUPS` | bucket `stratum-backups` | Daily backups — see [Backups and retention](#backups-and-retention) |
-| [Queues](https://developers.cloudflare.com/queues/) | `EVENTS_QUEUE`, `IMPORT_QUEUE`, `DEPLOY_QUEUE`, `EVALUATION_QUEUE`, `MIRROR_QUEUE` | `stratum-events`, `stratum-imports`, `stratum-deploys`, `stratum-evaluations` (+ DLQs), `stratum-mirrors` | Transient job messages: event delivery, imports and syncs, post-merge deploys, evaluation runs and AI review jobs (a change id, a run id and a job id — never the diff), push-mirror nudges (a project id — never repository content) |
+| [Queues](https://developers.cloudflare.com/queues/) | `EVENTS_QUEUE`, `IMPORT_QUEUE`, `DEPLOY_QUEUE`, `EVALUATION_QUEUE`, `MIRROR_QUEUE`, optional `REVIEW_QUEUE` | `stratum-events`, `stratum-imports`, `stratum-deploys`, `stratum-evaluations` (+ DLQs), `stratum-mirrors`, and `stratum-reviews` (+ DLQ) only where the operator enables it | Transient job messages: event delivery, imports and syncs, post-merge deploys, evaluation runs and AI review jobs (a change id, a run id and a job id — never the diff), push-mirror nudges (a project id — never repository content). The optional `stratum-reviews` queue carries AI review jobs alone, as the same ids |
 | [Workers AI](https://developers.cloudflare.com/workers-ai/) | `AI` | — | Inference for the `llm` evaluator (default model `@cf/meta/llama-4-scout-17b-16e-instruct`) |
 | [Email Sending](https://developers.cloudflare.com/email-service/) | `EMAIL` | sender `noreply@app.usestratum.dev` | Outbound mail: magic links, import alerts, usage notices |
 | Workers Analytics Engine | `ANALYTICS` | dataset `stratum_requests` | Bound, but no code path currently writes to it |
@@ -424,6 +424,9 @@ existing resource that has no jurisdiction.
      npx wrangler@latest queues create "$q" --jurisdiction eu
    done
    ```
+
+   If you enable the optional reviews queue (`REVIEW_QUEUE`), create
+   `stratum-reviews` and `stratum-reviews-dlq` the same way.
 
 4. **Edit `wrangler.toml`**, in the environment you will deploy. Each of these
    has a commented sample in the top-level template, which is what a bare

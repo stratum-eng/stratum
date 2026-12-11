@@ -1450,13 +1450,22 @@ function unreadIssues(plan: ReviewPlan, outcomes: readonly PartOutcome[]): strin
   return issueGroups(`Not reviewed (no verdict for ${which} of ${plan.parts.length})`, labels);
 }
 
-/** The policy as the model sees it: `llm` evaluators without their `ignore` globs. */
+/**
+ * The policy as the model sees it: `llm` evaluators without their `ignore`
+ * globs, or a reviewer job's in-memory budget (SI-33), so a job's prompt is
+ * the one the inline review would have sent.
+ */
 function withoutIgnoreGlobs(policy: EvalPolicy): EvalPolicy {
   return {
     ...policy,
     evaluators: policy.evaluators.map((evaluator) => {
-      if (evaluator.type !== "llm" || evaluator.ignore === undefined) return evaluator;
-      const { ignore: _ignore, ...rest } = evaluator;
+      if (
+        evaluator.type !== "llm" ||
+        (evaluator.ignore === undefined && evaluator.jobBudgetMs === undefined)
+      ) {
+        return evaluator;
+      }
+      const { ignore: _ignore, jobBudgetMs: _jobBudgetMs, ...rest } = evaluator;
       return rest;
     }),
   };
