@@ -13,6 +13,8 @@
 -- executor's gateway meter, never from the container. report_token is set by
 -- the report that finished the review: its spend is written in the same D1
 -- batch only where the token matches, so a replayed report spends nothing.
+-- claim_token changes each time a delivery takes up a pending review, so of
+-- two deliveries that read the same row only one may dispatch it.
 CREATE TABLE IF NOT EXISTS agent_reviews (
   id TEXT PRIMARY KEY,
   change_id TEXT NOT NULL,
@@ -34,6 +36,7 @@ CREATE TABLE IF NOT EXISTS agent_reviews (
   created_at TEXT NOT NULL,
   completed_at TEXT,
   report_token TEXT,
+  claim_token TEXT,
   UNIQUE (change_id, evaluated_sha)
 );
 

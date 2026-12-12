@@ -186,6 +186,8 @@ export interface AgentReviewRow {
   completed_at: string | null;
   /** Set by the report that finished the review, so its spend is written in the same batch. */
   report_token?: string | null;
+  /** Set by each delivery that takes up a pending review, so only one of two can claim it. */
+  claim_token?: string | null;
 }
 
 export function newAgentReviewId(): string {
@@ -206,6 +208,7 @@ async function insertReview(
     | "cost_usd"
     | "completed_at"
     | "report_token"
+    | "claim_token"
   > & { summary?: string },
 ): Promise<boolean> {
   const result = await db
@@ -321,13 +324,13 @@ export async function runAgentReview(
   // A revision already reviewed costs one read here, not a policy load and a diff.
   // A `pending` row is one an earlier delivery recorded and never handed to
   // the executor (it failed or stopped in between): this delivery takes it up.
-  let existing: Pick<AgentReviewRow, "id" | "status" | "deadline_at"> | null;
+  let existing: Pick<AgentReviewRow, "id" | "status" | "deadline_at" | "claim_token"> | null;
   try {
     existing = await env.DB.prepare(
-      "SELECT id, status, deadline_at FROM agent_reviews WHERE change_id = ? AND evaluated_sha = ?",
+      "SELECT id, status, deadline_at, claim_token FROM agent_reviews WHERE change_id = ? AND evaluated_sha = ?",
     )
       .bind(change.id, message.evaluatedSha)
-      .first<Pick<AgentReviewRow, "id" | "status" | "deadline_at">>();
+      .first<Pick<AgentReviewRow, "id" | "status" | "deadline_at" | "claim_token">>();
   } catch (error) {
     return transient(error instanceof Error ? error.message : String(error));
   }
@@ -396,6 +399,19 @@ export async function runAgentReview(
   const deadline = new Date(now.getTime() + reviewJobAllowanceMs(timeoutSeconds)).toISOString();
   let reviewId: string;
   if (existing) {
+    // Claim the pending row before dispatching it: of two deliveries that
+    // both read it, only the one whose compare-and-set lands goes on, so a
+    // revision is never handed to the executor twice at once.
+    const claimed = await env.DB.prepare(
+      `UPDATE agent_reviews SET deadline_at = ?, claim_token = ?
+        WHERE id = ? AND status = 'pending' AND claim_token IS ?`,
+    )
+      .bind(deadline, crypto.randomUUID(), existing.id, existing.claim_token ?? null)
+      .run()
+      .then((result) => (result.meta?.changes ?? 0) > 0)
+      .catch(() => null);
+    if (claimed === null) return transient("the pending review could not be claimed");
+    if (!claimed) return skip("another delivery is handling this revision's agent review");
     reviewId = existing.id;
   } else {
     reviewId = newAgentReviewId();

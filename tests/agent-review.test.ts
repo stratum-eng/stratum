@@ -367,10 +367,8 @@ function faultyDb(
               get(t, k) {
                 if (k === "bind") return (...args: unknown[]) => bound(t.bind(...args));
                 if (k === "run" || k === "first" || k === "all") {
-                  return (...args: unknown[]) =>
-                    left > 0
-                      ? fail()
-                      : (t[k] as (...a: unknown[]) => Promise<unknown>).apply(t, args);
+                  const call = Reflect.get(t, k) as (...a: unknown[]) => Promise<unknown>;
+                  return (...args: unknown[]) => (left > 0 ? fail() : call.apply(t, args));
                 }
                 const value = Reflect.get(t, k);
                 return typeof value === "function" ? value.bind(t) : value;
@@ -537,6 +535,21 @@ describe("running a review request", () => {
     expect(second).toMatchObject({ data: { status: "refused" } });
     const id = second.success && second.data.status === "refused" ? second.data.reviewId : "";
     expect((await getAgentReview(db, id))?.status).toBe("errored");
+  });
+
+  it("hands a pending review to the executor once, however many deliveries resume it at once", async () => {
+    mocks.submitReviewJob.mockRejectedValueOnce(new Error("network connection lost"));
+    await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW).catch(
+      () => undefined,
+    );
+    mocks.submitReviewJob.mockClear();
+    const [a, b] = await Promise.all([
+      runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW),
+      runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW),
+    ]);
+    const statuses = [a, b].map((r) => (r.success ? r.data.status : "error")).sort();
+    expect(statuses).toEqual(["dispatched", "skipped"]);
+    expect(mocks.submitReviewJob).toHaveBeenCalledTimes(1);
   });
 
   it("does not take up a pending review past its deadline", async () => {
