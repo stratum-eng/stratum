@@ -6,6 +6,7 @@ import {
   LlmProviderResponseError,
   OpenAiCompatibleProvider,
   WorkersAiProvider,
+  operatorGateway,
 } from "../src/evaluation/llm-provider";
 import type { EvalPolicy } from "../src/evaluation/types";
 import type { AiBinding } from "../src/types";
@@ -1218,5 +1219,32 @@ describe("LLMEvaluator — a truncated verdict was still generated, and billed",
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.data.costs).toBeUndefined();
+  });
+});
+
+describe("operatorGateway", () => {
+  it("names the operator's gateway, trimmed, with the call's metadata", () => {
+    expect(operatorGateway(" stratum-code-review ", { stratum_project: "proj_1" })).toEqual({
+      gateway: { id: "stratum-code-review", metadata: { stratum_project: "proj_1" } },
+    });
+    expect(operatorGateway("stratum-code-review")).toEqual({
+      gateway: { id: "stratum-code-review" },
+    });
+  });
+
+  it("adds no gateway when none is named, so nothing is sent to one by accident", () => {
+    expect(operatorGateway(undefined)).toEqual({});
+    expect(operatorGateway("   ", { stratum_project: "proj_1" })).toEqual({});
+  });
+
+  it("keeps a third-party model on the operator's gateway, not the account's default", async () => {
+    const ai = {
+      run: vi.fn(async () => ({ output_text: "{}", usage: { input_tokens: 1, output_tokens: 1 } })),
+    } as unknown as AiBinding;
+    const provider = new WorkersAiProvider(ai, operatorGateway("stratum-code-review"));
+    await provider.run("openai/gpt-5.6-luna", [{ role: "user", content: "hi" }]);
+    expect(ai.run).toHaveBeenCalledWith("openai/gpt-5.6-luna", expect.anything(), {
+      gateway: { id: "stratum-code-review" },
+    });
   });
 });

@@ -351,6 +351,14 @@ describe("runEvaluationCanary", () => {
     expect(ai.run).toHaveBeenCalledWith(LLMEvaluator.DEFAULT_MODEL, expect.anything());
   });
 
+  it("goes through the operator's AI Gateway when one is named", async () => {
+    const ai = makeAi();
+    await runEvaluationCanary({ AI: ai, REVIEW_AI_GATEWAY_ID: " stratum-code-review " }, logger);
+    expect(ai.run).toHaveBeenCalledWith(LLMEvaluator.DEFAULT_MODEL, expect.anything(), {
+      gateway: { id: "stratum-code-review", metadata: { stratum_source: "canary" } },
+    });
+  });
+
   it("does not report a wrong answer that comes right on the second try", async () => {
     const ai = makeAi((which, call) =>
       which === "sound" && call === 0 ? { response: verdict(false) } : undefined,

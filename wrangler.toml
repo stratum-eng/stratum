@@ -541,7 +541,7 @@ ENTITLEMENTS_ENFORCE = "0"
 # Route those review calls through an AI Gateway in this account, so Cloudflare
 # logs and prices them and a gateway spend policy can cap them too. The gateway
 # must exist first. See docs/runbooks/review-spend-backstop.md.
-# REVIEW_AI_GATEWAY_ID = "stratum-review"
+# REVIEW_AI_GATEWAY_ID = "stratum-code-review"
 # With a gateway, a daily job (06:00 UTC) compares yesterday's recorded review
 # spend with the gateway's cost and raises an operational alert past
 # REVIEW_RECONCILE_DRIFT_PERCENT (default 10). It needs the account id and a
@@ -823,6 +823,12 @@ REVIEW_BUDGET_EXEMPT_NAMESPACES = "@stratum"
 # Edit here when Cloudflare changes a price or a policy adopts a new model; the
 # daily reconciliation flags drift once the review gateway is set up (SI-60).
 REVIEW_MODEL_PRICES = '{"@cf/meta/llama-4-scout-17b-16e-instruct": {"input": 0.27, "output": 0.85}, "@cf/zai-org/glm-5.3": {"input": 1.4, "output": 4.4, "cachedInput": 0.26}, "@cf/zai-org/glm-5.3-flash": {"input": 0.15, "output": 0.5, "cachedInput": 0.03}, "@cf/moonshotai/kimi-k2.7-code": {"input": 0.95, "output": 4.0, "cachedInput": 0.19}, "@cf/deepseek-ai/deepseek-v4-pro-0813": {"input": 1.32, "output": 3.96, "cachedInput": 0.044}}'
+# Every platform-paid model call (reviews, the reviewer canary) goes through
+# this AI Gateway, so its spend limit and logs see all of it (Dec 12: unset,
+# third-party models landed on the account's "default" gateway instead). The
+# daily spend reconcile stays off: it also needs CLOUDFLARE_ACCOUNT_ID and the
+# REVIEW_RECONCILE_API_TOKEN secret, neither of which is set here.
+REVIEW_AI_GATEWAY_ID = "stratum-code-review"
 # The /dev-login session backdoor is local-only. Declare it "false" explicitly
 # here (named envs don't inherit the top-level "true") so the route is provably
 # inert in production — and so wrangler stops warning about the missing override.
@@ -1085,6 +1091,9 @@ STRATUM_ENVIRONMENT = "staging"
 # first, then production.
 ASYNC_REVIEW = "all"
 ASYNC_REVIEW_TIMEOUT_MS = "600000"
+# The same gateway as production: one place to see and cap all review spend,
+# and each call carries its project id, so staging traffic stays tellable apart.
+REVIEW_AI_GATEWAY_ID = "stratum-code-review"
 # This instance's public URL. Check runs dispatched from the evaluation queue
 # have no request origin, so the CI executor's callbacks need it, and it must
 # equal the executor's STRATUM_ORIGIN (ci-executor/wrangler.toml [env.staging]).
