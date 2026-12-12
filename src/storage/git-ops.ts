@@ -6155,3 +6155,30 @@ export async function deleteBranchRef(
   logger.info("Deleted branch", { remote, name, oid });
   return ok(undefined);
 }
+
+/**
+ * Push the workspace branch as it stands in the clone, fast-forward only, as
+ * {@link commitAndPush} does after its commit. For commits that arrived some
+ * other way, such as a git bundle (SI-138).
+ */
+export async function pushWorkspaceBranch(
+  fs: NodeFS,
+  dir: string,
+  remote: string,
+  token: string,
+  branch: string,
+  logger: Logger,
+): Promise<Result<void, AppError>> {
+  const pushResult = await fromPromise(
+    withTimeout(
+      git.push({ fs, dir, http, url: remote, ref: branch, onAuth: makeAuth(token) }),
+      PUSH_TIMEOUT_MS,
+      "pushWorkspaceBranch: git.push",
+    ),
+  );
+  if (!pushResult.success) {
+    logger.error("Failed to push to remote", pushResult.error, { remote });
+    return err(new ExternalServiceError("Git", "Failed to push to remote", pushResult.error));
+  }
+  return ok(undefined);
+}

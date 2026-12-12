@@ -181,6 +181,9 @@ export const BACKUP_EXCLUDED_TABLES: readonly string[] = [
   // How long each evaluation run waited on the queue (migration 103, SI-122).
   // Operational telemetry kept 14 days; nothing to restore.
   "evaluation_queue_waits",
+  // Parts of large diffs and bundles on their way into a commit (migration
+  // 104, SI-138). They live an hour; a restored part would only expire.
+  "commit_upload_parts",
 ];
 
 const PAGE_SIZE = 500;

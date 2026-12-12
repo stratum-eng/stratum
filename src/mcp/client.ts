@@ -330,6 +330,9 @@ export class StratumClient {
       diff?: string;
       base?: string;
       sha256?: string;
+      upload?: string;
+      parts?: number;
+      ref?: string;
     } = {},
   ) {
     return this.request<{
@@ -347,6 +350,7 @@ export class StratumClient {
         renamed: Record<string, string>;
         modes: Record<string, string>;
       };
+      bundle?: { ref: string; head: string; tip: string; commits: number; changed: string[] };
       landed?: {
         tree: string;
         paths: {
@@ -361,6 +365,24 @@ export class StratumClient {
       files,
       ...edits,
       message,
+      projectId,
+    });
+  }
+
+  /** Send one part of a large diff or a git bundle (SI-138 part 2). */
+  async commitPart(
+    workspace: string,
+    projectId: string,
+    part: { upload?: string; kind: "diff" | "bundle"; part: number; data: string; sha256: string },
+  ) {
+    return this.request<{
+      upload: string;
+      kind: "diff" | "bundle";
+      received: number[];
+      bytes: number;
+      expiresAt: string;
+    }>("POST", `/api/workspaces/${encodeURIComponent(workspace)}/commit-parts`, {
+      ...part,
       projectId,
     });
   }
