@@ -4,6 +4,7 @@ import type { ArtifactsNamespace } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, fromPromise, ok } from "../utils/result";
+import { readRepoViewNative } from "./artifacts-reads";
 import { cloneRepo, freshRepoToken } from "./git-ops";
 
 export const SNAPSHOT_COMMIT_LIMIT = 20;
@@ -136,6 +137,141 @@ async function walkDir(fs: MinimalFS, base: string, prefix: string): Promise<str
   return files;
 }
 
+/** The README as a snapshot stores it: at most {@link README_MAX_BYTES}. */
+function snapshotReadme(
+  text: string,
+  project: { namespace: string; slug: string },
+  logger: Logger,
+): { readme: string; readmeTruncated: boolean } {
+  if (new TextEncoder().encode(text).byteLength <= README_MAX_BYTES) {
+    return { readme: text, readmeTruncated: false };
+  }
+  logger.warn("writeSnapshotFromRepo: README truncated at 100 KB", {
+    namespace: project.namespace,
+    slug: project.slug,
+  });
+  return { readme: text.slice(0, README_MAX_BYTES), readmeTruncated: true };
+}
+
+type SnapshotContent = Omit<RepoSnapshot, "snapshotAt" | "v">;
+
+/**
+ * The snapshot's content read natively (SI-42): the same `readRepoViewNative`
+ * the repo overview uses, so one `log`, a `readTree` per directory and one
+ * README read, with no clone. Null when the native read fails, so the caller
+ * clones instead.
+ */
+async function snapshotContentNative(
+  artifacts: ArtifactsNamespace,
+  project: { remote: string; namespace: string; slug: string },
+  branch: string,
+  logger: Logger,
+): Promise<SnapshotContent | null> {
+  const view = await readRepoViewNative(artifacts, project.remote, logger, branch, {
+    commitDepth: SNAPSHOT_COMMIT_LIMIT,
+  });
+  if (!view.success) {
+    logger.warn("writeSnapshotFromRepo: native read failed, falling back to a clone", {
+      namespace: project.namespace,
+      slug: project.slug,
+      code: view.error.code,
+    });
+    return null;
+  }
+  const { files, commits, readme } = view.data;
+  return {
+    files: files ?? [],
+    commits,
+    // A README that exists but did not read is null, as on the clone path.
+    ...(readme === null
+      ? { readme: null, readmeTruncated: false }
+      : snapshotReadme(readme, project, logger)),
+  };
+}
+
+/** The snapshot's content from a full clone with checkout: the fallback path. */
+async function snapshotContentFromClone(
+  artifacts: ArtifactsNamespace,
+  project: { remote: string; namespace: string; slug: string },
+  branch: string,
+  logger: Logger,
+): Promise<SnapshotContent | null> {
+  const tokenResult = await freshRepoToken(artifacts, project.remote, "read", logger);
+  if (!tokenResult.success) {
+    logger.warn("writeSnapshotFromRepo: token mint failed, skipping snapshot", {
+      namespace: project.namespace,
+      slug: project.slug,
+      error: tokenResult.error.message,
+    });
+    return null;
+  }
+  const cloneResult = await cloneRepo(project.remote, tokenResult.data, logger, { ref: branch });
+
+  if (!cloneResult.success) {
+    logger.warn("writeSnapshotFromRepo: clone failed, skipping snapshot", {
+      namespace: project.namespace,
+      slug: project.slug,
+      error: cloneResult.error.message,
+    });
+    return null;
+  }
+
+  const { fs, dir } = cloneResult.data;
+  const minimalFs: MinimalFS = fs as unknown as MinimalFS;
+
+  // Files
+  let files: string[] = [];
+  try {
+    files = await walkDir(minimalFs, dir, "");
+  } catch (error) {
+    logger.warn("writeSnapshotFromRepo: file walk failed", {
+      namespace: project.namespace,
+      slug: project.slug,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  // Commits
+  let commits: RepoSnapshot["commits"] = [];
+  const logResult = await fromPromise(
+    git.log({ fs: fs as Parameters<typeof git.log>[0]["fs"], dir, depth: SNAPSHOT_COMMIT_LIMIT }),
+  );
+  if (logResult.success) {
+    commits = logResult.data.map((c) => ({
+      sha: c.oid,
+      message: c.commit.message.trim(),
+      author: `${c.commit.author.name} <${c.commit.author.email}>`,
+      timestamp: c.commit.author.timestamp,
+    }));
+  } else {
+    logger.warn("writeSnapshotFromRepo: git log failed", {
+      namespace: project.namespace,
+      slug: project.slug,
+    });
+  }
+
+  // README
+  let readme: string | null = null;
+  let readmeTruncated = false;
+  const readmePath = files.find((f) => f.toLowerCase() === "readme.md");
+  if (readmePath) {
+    try {
+      const raw = await minimalFs.promises.readFile(`/${readmePath}`, { encoding: "utf8" });
+      const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+      ({ readme, readmeTruncated } = snapshotReadme(text, project, logger));
+    } catch {
+      // README unreadable — leave null
+    }
+  }
+
+  return { files, commits, readme, readmeTruncated };
+}
+
+/**
+ * Writes the project's repo snapshot (files, recent commits, README) to KV,
+ * read natively and by cloning only when the native read fails (SI-42).
+ * Never throws; null when nothing could be read.
+ */
 export async function writeSnapshotFromRepo(
   kv: KVNamespace,
   artifacts: ArtifactsNamespace,
@@ -143,92 +279,15 @@ export async function writeSnapshotFromRepo(
   logger: Logger,
 ): Promise<{ fileCount: number } | null> {
   try {
-    const tokenResult = await freshRepoToken(artifacts, project.remote, "read", logger);
-    if (!tokenResult.success) {
-      logger.warn("writeSnapshotFromRepo: token mint failed, skipping snapshot", {
-        namespace: project.namespace,
-        slug: project.slug,
-        error: tokenResult.error.message,
-      });
-      return null;
-    }
-    const cloneResult = await cloneRepo(project.remote, tokenResult.data, logger, {
-      // Imported repos keep the source's default branch name; "main" otherwise.
-      ref: project.defaultBranch ?? "main",
-    });
+    // Imported repos keep the source's default branch name; "main" otherwise.
+    const branch = project.defaultBranch ?? "main";
+    const content =
+      (await snapshotContentNative(artifacts, project, branch, logger)) ??
+      (await snapshotContentFromClone(artifacts, project, branch, logger));
+    if (content === null) return null;
+    const { files, commits, readme } = content;
 
-    if (!cloneResult.success) {
-      logger.warn("writeSnapshotFromRepo: clone failed, skipping snapshot", {
-        namespace: project.namespace,
-        slug: project.slug,
-        error: cloneResult.error.message,
-      });
-      return null;
-    }
-
-    const { fs, dir } = cloneResult.data;
-    const minimalFs: MinimalFS = fs as unknown as MinimalFS;
-
-    // Files
-    let files: string[] = [];
-    try {
-      files = await walkDir(minimalFs, dir, "");
-    } catch (error) {
-      logger.warn("writeSnapshotFromRepo: file walk failed", {
-        namespace: project.namespace,
-        slug: project.slug,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-
-    // Commits
-    let commits: RepoSnapshot["commits"] = [];
-    const logResult = await fromPromise(
-      git.log({ fs: fs as Parameters<typeof git.log>[0]["fs"], dir, depth: SNAPSHOT_COMMIT_LIMIT }),
-    );
-    if (logResult.success) {
-      commits = logResult.data.map((c) => ({
-        sha: c.oid,
-        message: c.commit.message.trim(),
-        author: `${c.commit.author.name} <${c.commit.author.email}>`,
-        timestamp: c.commit.author.timestamp,
-      }));
-    } else {
-      logger.warn("writeSnapshotFromRepo: git log failed", {
-        namespace: project.namespace,
-        slug: project.slug,
-      });
-    }
-
-    // README
-    let readme: string | null = null;
-    let readmeTruncated = false;
-    const readmePath = files.find((f) => f.toLowerCase() === "readme.md");
-    if (readmePath) {
-      try {
-        const raw = await minimalFs.promises.readFile(`/${readmePath}`, { encoding: "utf8" });
-        const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
-        if (new TextEncoder().encode(text).byteLength > README_MAX_BYTES) {
-          readme = text.slice(0, README_MAX_BYTES);
-          readmeTruncated = true;
-          logger.warn("writeSnapshotFromRepo: README truncated at 100 KB", {
-            namespace: project.namespace,
-            slug: project.slug,
-          });
-        } else {
-          readme = text;
-        }
-      } catch {
-        // README unreadable — leave null
-      }
-    }
-
-    const writeResult = await writeRepoSnapshot(
-      kv,
-      project,
-      { files, commits, readme, readmeTruncated },
-      logger,
-    );
+    const writeResult = await writeRepoSnapshot(kv, project, content, logger);
 
     if (!writeResult.success) {
       logger.warn("writeSnapshotFromRepo: KV write failed", {
