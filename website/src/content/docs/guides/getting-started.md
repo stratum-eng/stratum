@@ -328,7 +328,9 @@ fixture or a doc that merely shows a policy file's diff is not one.
   that still does is checked against the file at the change's commit: it is
   dropped when the file declares or imports that name at its top level. That
   file is read only for the check and is never sent to the model, and a
-  finding about a declaration the change really removed is kept. The verdict's reason
+  finding about a declaration the change really removed is kept. At most 20
+  files are read for this check in one review; findings in any further file
+  are kept as they are. The verdict's reason
   says which files were reviewed and which were left out. When `maxReviewChars`
   runs out before every file is read, the review **fails**: its reason starts
   "Partial review, a person must review the rest" and names the files nobody

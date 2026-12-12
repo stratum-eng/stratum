@@ -401,7 +401,7 @@ export function declaresName(text: string, name: string, path = ""): boolean {
   );
   if (scanned === undefined) return false;
   const { code, depth } = scanned;
-  const n = name.replace(/\$/g, "\\$");
+  const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const after = "(?![\\w$])";
   const lead = `${python ? "^" : "^[ \\t]*"}(?:export\\s+(?:default\\s+)?)?(?:declare\\s+)?(?:async\\s+)?`;
   const atTop = (match: RegExpExecArray): boolean => depth[match.index] === 0;
