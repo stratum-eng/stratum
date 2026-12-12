@@ -8,11 +8,7 @@ import {
   dailyQueueWaitSummary,
   runQueueWaitCheck,
 } from "../src/services/evaluation-queue-health";
-import {
-  nearestRank,
-  queueWaitStatsSince,
-  recordQueueWait,
-} from "../src/storage/evaluation-queue-waits";
+import { queueWaitStatsSince, recordQueueWait } from "../src/storage/evaluation-queue-waits";
 import { listIssues } from "../src/storage/issues";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
@@ -83,13 +79,26 @@ const openAlerts = async (env: Env) => {
 };
 
 describe("queue wait percentiles", () => {
-  it("are nearest-rank, so each is a wait some run had", () => {
-    expect(nearestRank(5, 50)).toBe(3);
-    expect(nearestRank(5, 95)).toBe(5);
-    expect(nearestRank(1, 95)).toBe(1);
-    expect(nearestRank(0, 95)).toBe(0);
-    expect(nearestRank(100, 95)).toBe(95);
-    expect(nearestRank(100, 50)).toBe(50);
+  it("are nearest-rank, so each is a wait some run had", async () => {
+    const since = new Date(NOW.getTime() - DAY);
+    const five = makeEnv();
+    for (const wait of [5, 1, 4, 2, 3]) await pickup(five, wait);
+    expect(await queueWaitStatsSince(five.DB, logger, since)).toEqual({
+      success: true,
+      data: { runs: 5, p50Ms: 3, p95Ms: 5, maxMs: 5 },
+    });
+    const one = makeEnv();
+    await pickup(one, 7);
+    expect(await queueWaitStatsSince(one.DB, logger, since)).toEqual({
+      success: true,
+      data: { runs: 1, p50Ms: 7, p95Ms: 7, maxMs: 7 },
+    });
+    const hundred = makeEnv();
+    for (let i = 100; i >= 1; i--) await pickup(hundred, i);
+    expect(await queueWaitStatsSince(hundred.DB, logger, since)).toEqual({
+      success: true,
+      data: { runs: 100, p50Ms: 50, p95Ms: 95, maxMs: 100 },
+    });
   });
 
   it("summarises runs, p50, p95 and the longest wait from the stored rows", async () => {

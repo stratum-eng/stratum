@@ -56,49 +56,44 @@ export interface QueueWaitStats {
 }
 
 /**
- * 1-based nearest-rank position of the `p`th percentile among `count` sorted
- * values (0 < p <= 100); 0 when there are none. Nearest-rank, not
- * interpolated, so a percentile is always a wait some run really had.
- */
-export function nearestRank(count: number, p: number): number {
-  if (count <= 0) return 0;
-  return Math.min(count, Math.max(1, Math.ceil((p / 100) * count)));
-}
-
-/**
  * Count, p50, p95 and longest wait of every run picked up at or after `since`,
- * computed in D1 over the whole window: a count, then one indexed row per
- * percentile, so the answer stays exact and the read stays small however many
- * runs the window holds.
+ * computed in D1 over the whole window in one statement, so the count and the
+ * percentiles come from the same snapshot even while consumers insert rows.
+ *
+ * Percentiles are nearest-rank, not interpolated, so each is a wait some run
+ * really had: the value at position ceil(p/100 * n), clamped to 1..n, of the
+ * waits in ascending order. `(p * n + 99) / 100` is that ceiling in integer
+ * arithmetic, since SQLite's `ceil` is an optional extension.
  */
 export async function queueWaitStatsSince(
   db: D1Database,
   logger: Logger,
   since: Date,
 ): Promise<Result<QueueWaitStats, Error>> {
-  const from = since.toISOString();
   try {
-    const summary = await db
+    const row = await db
       .prepare(
-        `SELECT COUNT(*) AS runs, COALESCE(MAX(wait_ms), 0) AS max_ms
-           FROM evaluation_queue_waits WHERE started_at >= ?`,
+        `WITH w AS (
+           SELECT wait_ms,
+                  ROW_NUMBER() OVER (ORDER BY wait_ms) AS rn,
+                  COUNT(*) OVER () AS n
+             FROM evaluation_queue_waits
+            WHERE started_at >= ?
+         )
+         SELECT COUNT(*) AS runs,
+                COALESCE(MAX(wait_ms), 0) AS max_ms,
+                COALESCE(MAX(CASE WHEN rn = MAX(1, MIN(n, (50 * n + 99) / 100)) THEN wait_ms END), 0) AS p50_ms,
+                COALESCE(MAX(CASE WHEN rn = MAX(1, MIN(n, (95 * n + 99) / 100)) THEN wait_ms END), 0) AS p95_ms
+           FROM w`,
       )
-      .bind(from)
-      .first<{ runs: number; max_ms: number }>();
-    const runs = summary?.runs ?? 0;
-    const at = async (p: number): Promise<number> => {
-      const rank = nearestRank(runs, p);
-      if (rank === 0) return 0;
-      const row = await db
-        .prepare(
-          `SELECT wait_ms FROM evaluation_queue_waits WHERE started_at >= ?
-            ORDER BY wait_ms LIMIT 1 OFFSET ?`,
-        )
-        .bind(from, rank - 1)
-        .first<{ wait_ms: number }>();
-      return row?.wait_ms ?? 0;
-    };
-    return ok({ runs, p50Ms: await at(50), p95Ms: await at(95), maxMs: summary?.max_ms ?? 0 });
+      .bind(since.toISOString())
+      .first<{ runs: number; max_ms: number; p50_ms: number; p95_ms: number }>();
+    return ok({
+      runs: row?.runs ?? 0,
+      p50Ms: row?.p50_ms ?? 0,
+      p95Ms: row?.p95_ms ?? 0,
+      maxMs: row?.max_ms ?? 0,
+    });
   } catch (error) {
     const cause = error instanceof Error ? error : new Error(String(error));
     logger.error("Could not read evaluation queue waits", cause);
