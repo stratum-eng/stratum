@@ -170,6 +170,7 @@ import { getWaitUntil } from "../utils/execution-ctx";
 import type { Logger } from "../utils/logger";
 import { createLogger } from "../utils/logger";
 import {
+  changeEvalReasonForViewer,
   deploymentForViewer,
   eventsForViewer,
   externalPullRequestForViewer,
@@ -1971,7 +1972,13 @@ app.get("/changes/:id", async (c) => {
         status: change.status,
         ...(change.evalScore !== undefined ? { evalScore: change.evalScore } : {}),
         ...(change.evalPassed !== undefined ? { evalPassed: change.evalPassed } : {}),
-        ...(change.evalReason !== undefined ? { evalReason: change.evalReason } : {}),
+        ...(change.evalReason !== undefined
+          ? {
+              evalReason: canReview
+                ? change.evalReason
+                : changeEvalReasonForViewer(change.evalReason),
+            }
+          : {}),
         createdAt: change.createdAt,
         ...(change.mergedAt !== undefined ? { mergedAt: change.mergedAt } : {}),
         ...(change.githubPrUrl !== undefined ? { githubPrUrl: change.githubPrUrl } : {}),
