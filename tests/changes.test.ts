@@ -2999,6 +2999,12 @@ describe("POST /api/changes/:id/github-pr", () => {
       const body = (await res.json()) as { github: Record<string, unknown> };
       expect(body.github).toMatchObject({ openedAs: "user", pullRequestAuthor: "tess" });
       expect(body.github).not.toHaveProperty("openedAsAppBecause");
+      // Recorded for the change page (SI-50), clearing any earlier app reason.
+      expect(vi.mocked(updateChangeStatus).mock.calls.at(-1)?.[4]).toMatchObject({
+        githubPrOpenedAs: "user",
+        githubPrAuthor: "tess",
+        githubPrOpenedAsAppBecause: null,
+      });
     });
 
     it("falls back to the app when GitHub will not have it from the person", async () => {
@@ -3016,6 +3022,11 @@ describe("POST /api/changes/:id/github-pr", () => {
         openedAs: "app",
         openedAsAppBecause: "github_refused",
         pullRequestAuthor: "stratum-eng[bot]",
+      });
+      expect(vi.mocked(updateChangeStatus).mock.calls.at(-1)?.[4]).toMatchObject({
+        githubPrOpenedAs: "app",
+        githubPrAuthor: "stratum-eng[bot]",
+        githubPrOpenedAsAppBecause: "github_refused",
       });
       // A repository they cannot reach says nothing about their connection.
       expect(dropRejectedConnection).not.toHaveBeenCalled();
@@ -3052,6 +3063,10 @@ describe("POST /api/changes/:id/github-pr", () => {
       expect(body.github).toMatchObject({
         openedAs: "app",
         openedAsAppBecause: "connection_expired",
+      });
+      expect(vi.mocked(updateChangeStatus).mock.calls.at(-1)?.[4]).toMatchObject({
+        githubPrOpenedAs: "app",
+        githubPrOpenedAsAppBecause: "connection_expired",
       });
     });
 
@@ -3094,6 +3109,10 @@ describe("POST /api/changes/:id/github-pr", () => {
       const body = (await res.json()) as { github: Record<string, unknown> };
       expect(body.github.pullRequestAuthor).toBe("acme-ci");
       expect(body.github).not.toHaveProperty("openedAs");
+      // A reused pull request keeps what its first promotion recorded.
+      const recorded = vi.mocked(updateChangeStatus).mock.calls.at(-1)?.[4];
+      expect(recorded).not.toHaveProperty("githubPrOpenedAs");
+      expect(recorded).not.toHaveProperty("githubPrAuthor");
     });
 
     it("adopts an open pull request the person promoting opened, and refuses one a stranger did", async () => {

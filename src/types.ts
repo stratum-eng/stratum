@@ -5,6 +5,7 @@ import type { ReviewerKind } from "./evaluation/reviewer";
 import type { MirrorQueueMessage } from "./github/mirror";
 import type { MagicLinkRateLimiter } from "./queue/magic-link-limiter";
 import type { UsageMeter } from "./queue/usage-meter";
+import type { AppAuthorReason } from "./services/github-pr-author";
 import type { LoggerContext } from "./utils/logger";
 export type { LoggerContext };
 
@@ -1083,6 +1084,15 @@ export interface Change {
   /** Whether the pull request is still a draft. Absent when not known: a change
    * promoted before this was recorded, or one with no pull request. */
   githubPrDraft?: boolean;
+  /** Who the pull request was opened as on GitHub (SI-50): the promoter's own
+   * account (`user`) or the Stratum app. Absent when not recorded, as for a
+   * change promoted before it was. */
+  githubPrOpenedAs?: "user" | "app";
+  /** The pull request's author login, as GitHub reported it when it opened. */
+  githubPrAuthor?: string;
+  /** Why it was opened as the app, when the promoter could have been its
+   * author; absent when the deployment does not connect accounts. */
+  githubPrOpenedAsAppBecause?: AppAuthorReason;
   githubHeadSha?: string;
   githubCommentId?: number;
   promotedAt?: string;

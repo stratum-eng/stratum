@@ -280,8 +280,12 @@ instead, exactly as it would have if you had never connected, when:
 - your stored authorization cannot be read or renewed just then;
 - GitHub will not let you open a pull request on that repository.
 
-The promote response says which happened: see
+The change page says which happened, under the link to the pull request:
+"Opened as @your-handle", or "Opened as the Stratum app" with the reason when
+it fell back. So does the promote response: see
 [Promote to a GitHub PR](/reference/endpoints/#promote-to-a-github-pr).
+A pull request that already existed keeps what its first promotion recorded,
+and a change promoted before Stratum recorded this says nothing about it.
 
 The account you authorize must be the GitHub account you sign in to Stratum
 with. An account that has only ever signed in by email has none yet: sign in
