@@ -56,6 +56,10 @@ export interface ReviewCostRow {
   llm_model: string | null;
   /** 1 when the run recorded what its review covered (a completed review or a skip). */
   has_review: number;
+  /** What the review covered (SI-36): `full` or `incremental`; null when it recorded none. */
+  scope?: string | null;
+  /** The change the review was of, for reviews per change (SI-145). */
+  change_id?: string | null;
 }
 
 /**
@@ -71,7 +75,8 @@ export async function readReviewCosts(
 ): Promise<ReviewCostRow[]> {
   const rows = await db
     .prepare(
-      `SELECT usd_micros, llm_tokens, llm_model, review IS NOT NULL AS has_review FROM eval_runs
+      `SELECT usd_micros, llm_tokens, llm_model, review IS NOT NULL AS has_review,
+         json_extract(review, '$.scope') AS scope, change_id FROM eval_runs
        WHERE evaluator_type = 'llm' AND ran_at >= ? AND ran_at < ? AND usd_micros IS NOT NULL
        LIMIT ?`,
     )
@@ -97,6 +102,12 @@ export interface ReviewCostSummary {
   notRun: number;
   /** Per model, most reviews first. A run from before models were recorded is `null`. */
   byModel: Array<{ model: string | null } & CostStats>;
+  /**
+   * Of the reviews that called a model, how many read the whole change and how
+   * many only the commits since the last review (SI-145), and how many changes
+   * they were of. A review that did not finish records no scope and is in neither.
+   */
+  scopes: { full: number; incremental: number; changes: number };
 }
 
 /** Nearest-rank percentile of an ascending list; `p` in 0..1. */
@@ -155,6 +166,11 @@ export function summarizeReviewCosts(rows: readonly ReviewCostRow[]): ReviewCost
     byModel: [...byModel.entries()]
       .map(([model, micros]) => ({ model, ...stats(micros) }))
       .sort((a, b) => b.reviews - a.reviews || (a.model ?? "").localeCompare(b.model ?? "")),
+    scopes: {
+      full: reviewed.filter((row) => row.scope === "full").length,
+      incremental: reviewed.filter((row) => row.scope === "incremental").length,
+      changes: new Set(reviewed.flatMap((row) => (row.change_id ? [row.change_id] : []))).size,
+    },
   };
 }
 
@@ -185,6 +201,13 @@ export function reportBody(summary: ReviewCostSummary): string {
       `- **Reviews that called a model:** ${COUNT.format(overall.reviews)}`,
       `- **Mean:** ${formatReviewDollars(overall.meanUsd)}, 90th percentile ${formatReviewDollars(overall.p90Usd)}, total ${formatReviewDollars(overall.totalUsd)}`,
     );
+    const { full, incremental, changes } = summary.scopes;
+    if (changes > 0) {
+      const perChange = Math.round((overall.reviews / changes) * 10) / 10;
+      lines.push(
+        `- **Reviews per change:** ${perChange} over ${COUNT.format(changes)} ${changes === 1 ? "change" : "changes"}; ${COUNT.format(full)} read the whole change, ${COUNT.format(incremental)} only the new commits`,
+      );
+    }
   }
   if (summary.skipped > 0) {
     lines.push(

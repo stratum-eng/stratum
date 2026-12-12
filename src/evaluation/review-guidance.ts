@@ -75,6 +75,12 @@ export interface ReviewGuidance {
    */
   inlineComments?: false;
   /**
+   * `review.inlineMinorFindings: true` posts minor and nit findings as inline
+   * threads too (SI-145). By default they are listed in the review's summary,
+   * so a small point never opens a thread to resolve. Only `true` is kept.
+   */
+  inlineMinorFindings?: true;
+  /**
    * `review.budgetUsd`: the most one platform-paid AI review of a change may
    * spend, in dollars (SI-38). Not guidance to the model either: the budgeted
    * provider refuses a call that could carry the review past it.
@@ -110,6 +116,7 @@ function chars(n: number): string {
  * Validate a policy file's `review:` block.
  *
  * A whitelist: `instructions`, `pathInstructions`, `checks`, `inlineComments`,
+ * `inlineMinorFindings`,
  * `budgetUsd` and `agent` are the only keys read, and each value is rebuilt. Returns undefined when there is nothing usable
  * and nothing to say about it.
  */
@@ -129,6 +136,7 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
       key !== "pathInstructions" &&
       key !== "checks" &&
       key !== "inlineComments" &&
+      key !== "inlineMinorFindings" &&
       key !== "budgetUsd" &&
       key !== "agent"
     ) {
@@ -211,6 +219,15 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
     // feature off, and the note says the setting was not understood.
     logger.warn("Ignoring policy 'review.inlineComments' that is not true or false");
     notes.push("'review.inlineComments' is not true or false, so inline comments stay on.");
+  }
+
+  if (source.inlineMinorFindings === true) {
+    out.inlineMinorFindings = true;
+  } else if (source.inlineMinorFindings !== undefined && source.inlineMinorFindings !== false) {
+    logger.warn("Ignoring policy 'review.inlineMinorFindings' that is not true or false");
+    notes.push(
+      "'review.inlineMinorFindings' is not true or false, so minor findings stay in the summary.",
+    );
   }
 
   if (typeof source.budgetUsd === "number" && Number.isFinite(source.budgetUsd)) {

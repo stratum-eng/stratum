@@ -395,3 +395,114 @@ function normalizeFinding(raw: unknown): ReviewFinding | null {
 function positiveInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : undefined;
 }
+
+/** How far from a changed line a minor finding may sit and still be about it. */
+const CHANGED_LINE_SLACK = 2;
+/** How far apart two findings' lines may be and still be the same finding. */
+const SAME_FINDING_LINE_SLACK = 5;
+
+const HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+const DIFF_FILE_HEADER = /^\+\+\+ b\/(.+)$/;
+
+/**
+ * The new-side lines a diff changes, by file: every added line, and the line
+ * a removal sits before (so a finding about a deletion counts as on it).
+ */
+export function changedLinesByFile(diff: string): Map<string, Set<number>> {
+  const out = new Map<string, Set<number>>();
+  let file: string | undefined;
+  let line: number | undefined;
+  for (const text of diff.split("\n")) {
+    if (text.startsWith("diff --git ")) {
+      file = undefined;
+      line = undefined;
+      continue;
+    }
+    const header = line === undefined ? DIFF_FILE_HEADER.exec(text) : null;
+    if (header) {
+      file = plainPath(header[1] as string);
+      continue;
+    }
+    const hunk = HUNK_HEADER.exec(text);
+    if (hunk) {
+      line = Number(hunk[1]);
+      continue;
+    }
+    if (file === undefined || line === undefined) continue;
+    const lines = out.get(file) ?? new Set<number>();
+    out.set(file, lines);
+    if (text.startsWith("+")) {
+      lines.add(line);
+      line++;
+    } else if (text.startsWith("-")) {
+      lines.add(line);
+    } else if (text.startsWith(" ")) {
+      line++;
+    }
+  }
+  return out;
+}
+
+/** An earlier finding as `formatFinding` wrote it: where it was and its category. */
+const PRIOR_FINDING =
+  /^\[(?:blocker|major|minor|nit)\] (\S+?)(?::(\d+)(?:-(\d+))?)? (.*?)(?:: .*)? \(([^,()]+), confidence [\d.]+\)$/s;
+
+/**
+ * A follow-up review's new findings, less those that only repeat what the last
+ * review already said or that raise a small point on lines the follow-up did
+ * not change (SI-145). Each earlier finding is re-checked and listed again
+ * anyway, so a new finding in the same file, near the same line and of the same
+ * category is the same finding said twice. A minor or nit finding away from
+ * every changed line is about code the last review already read and passed
+ * over; it would only add a round. Blocker and major findings are kept wherever
+ * they are, since a real problem is worth a round whenever it is seen.
+ */
+export function dropRepeatedFindings(
+  findings: readonly ReviewFinding[],
+  args: { priorFindings: readonly string[]; diff: string },
+): { kept: ReviewFinding[]; dropped: ReviewFinding[] } {
+  const changed = changedLinesByFile(args.diff);
+  const prior = args.priorFindings.flatMap((text) => {
+    const match = PRIOR_FINDING.exec(text);
+    if (!match) return [];
+    const [, file, start, , title, category] = match;
+    return [
+      {
+        file: plainPath(file as string),
+        line: start === undefined ? undefined : Number(start),
+        title: (title as string).trim().toLowerCase(),
+        category: (category as string).trim().toLowerCase(),
+      },
+    ];
+  });
+  // An earlier finding carried over from before the last review is listed
+  // without its line (the code may have moved), so it matches by title then.
+  const repeats = (finding: ReviewFinding) =>
+    prior.some(
+      (earlier) =>
+        earlier.file === plainPath(finding.file) &&
+        earlier.category === finding.category.trim().toLowerCase() &&
+        (earlier.line !== undefined && finding.line !== undefined
+          ? Math.abs(earlier.line - finding.line) <= SAME_FINDING_LINE_SLACK
+          : earlier.title === finding.title.trim().toLowerCase()),
+    );
+  const onChangedLine = (finding: ReviewFinding) => {
+    const lines = edgesForPath(changed, finding.file);
+    if (lines === undefined) return false;
+    // A finding about a file the follow-up changed, with no line, stays.
+    if (finding.line === undefined) return true;
+    const from = finding.line - CHANGED_LINE_SLACK;
+    const to = (finding.endLine ?? finding.line) + CHANGED_LINE_SLACK;
+    for (const line of lines) if (line >= from && line <= to) return true;
+    return false;
+  };
+  const small = (finding: ReviewFinding) =>
+    finding.severity === "minor" || finding.severity === "nit";
+  const kept: ReviewFinding[] = [];
+  const dropped: ReviewFinding[] = [];
+  for (const finding of findings) {
+    if (repeats(finding) || (small(finding) && !onChangedLine(finding))) dropped.push(finding);
+    else kept.push(finding);
+  }
+  return { kept, dropped };
+}

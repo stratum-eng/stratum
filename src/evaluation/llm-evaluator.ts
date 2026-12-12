@@ -57,6 +57,7 @@ import {
   VERDICT_SCHEMA,
   blocks,
   dropCutFileClaims,
+  dropRepeatedFindings,
   formatFinding,
   parseVerdict,
   sortFindings,
@@ -303,7 +304,13 @@ export class LLMEvaluator implements Evaluator {
       // caller found them to stand for the change; otherwise the whole diff.
       const incremental = context?.incrementalReview;
       const priorFindings = incremental?.priorFindings ?? [];
-      const reviewDiff = incremental ? incremental.diff : diff;
+      // A follow-up whose commits only merged the project (SI-145) has no diff
+      // of its own. Named checks have to be answered from something, so with
+      // checks the whole change is read again, the earlier findings still
+      // carried.
+      const hasChecks = (policy.review?.checks ?? []).length > 0;
+      const reviewDiff =
+        incremental && !(hasChecks && incremental.diff.trim() === "") ? incremental.diff : diff;
 
       // The model reads the policy, minus the `llm` evaluators' `ignore`
       // globs: those only steer the planner, and each part's prompt already
@@ -356,7 +363,9 @@ export class LLMEvaluator implements Evaluator {
         jsonSchema: checks.length > 0 ? schemaWithChecks(verdictSchema) : verdictSchema,
       };
 
-      if (plan.parts.length === 0) {
+      // A follow-up given no diff at all only merged the project (SI-145).
+      const mergeOnly = incremental !== undefined && reviewDiff.trim() === "";
+      if (plan.parts.length === 0 || mergeOnly) {
         // Every file was generated, vendored or ignored. There is nothing a
         // model would read, so nothing is spent; the reason says what was
         // left out, so the pass is never mistaken for a review. Named checks
@@ -378,10 +387,16 @@ export class LLMEvaluator implements Evaluator {
           .map(withoutLine);
         const blocked = unanswered.some(checkBlocks) || openBlocking.length > 0;
         const issues = [...open, ...checkLines(unanswered), ...guidanceNotes];
+        // A follow-up whose commits only merged the project's default branch
+        // (SI-145) has no file of its own to read: the change is the one the
+        // last review read.
+        const why = mergeOnly
+          ? "the new commits only merge the project's default branch, so the change is what the last review read"
+          : `every changed file is generated, vendored or ignored by policy (${listNames(plan.skipped, NAMES_IN_REASON)})`;
         return ok({
           score: blocked ? Math.max(0, threshold - 0.01) : 1,
           passed: !blocked,
-          reason: `No AI review needed: every changed file is generated, vendored or ignored by policy (${listNames(plan.skipped, NAMES_IN_REASON)}).${openFindingsSentence(open.length, priorFindings.length)}`,
+          reason: `No AI review needed: ${why}.${openFindingsSentence(open.length, priorFindings.length)}`,
           ...(issues.length > 0 ? { issues } : {}),
           review: {
             scope: incremental ? ("incremental" as const) : ("full" as const),
@@ -737,7 +752,25 @@ export class LLMEvaluator implements Evaluator {
         holdScore();
       }
 
-      const sorted = sortFindings(verdicts.flatMap((v) => v.findings));
+      // A follow-up keeps only what is new (SI-145): a finding that repeats an
+      // earlier one, or a minor one on lines the new commits did not change,
+      // is dropped and logged. Blocking findings are never dropped for where
+      // they are, so the verdict above still stands as the parts gave it.
+      let found = verdicts.flatMap((v) => v.findings);
+      if (incremental) {
+        const { kept, dropped } = dropRepeatedFindings(found, {
+          priorFindings,
+          diff: reviewDiff,
+        });
+        if (dropped.length > 0) {
+          logger.info("Follow-up review: dropped repeated or off-change findings", {
+            dropped: dropped.length,
+            kept: kept.length,
+          });
+        }
+        found = kept;
+      }
+      const sorted = sortFindings(found);
       const legacyIssues = neutralizeCheckLines([...new Set(verdicts.flatMap((v) => v.issues))]);
       const legacyFailing = neutralizeCheckLines([
         ...new Set(

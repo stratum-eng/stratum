@@ -5,6 +5,9 @@ import type { CiConfig } from "./ci-config";
 import type { ReviewFileSource } from "./review-context";
 import type { ReviewGuidance } from "./review-guidance";
 
+/** How the GitHub report posts an AI review's findings; see `EvalResult.inlineReview`. */
+export type InlineReviewSetting = false | "all";
+
 export interface EvalResult {
   score: number;
   passed: boolean;
@@ -12,10 +15,13 @@ export interface EvalResult {
   issues?: string[];
   /**
    * False when the policy turned inline review comments off
-   * (`review.inlineComments: false`, SI-62). Set by `runEvaluation` on the
-   * `llm` run, stored with it, and read by the GitHub report. Absent means on.
+   * (`review.inlineComments: false`, SI-62); `"all"` when it keeps minor and
+   * nit findings inline too (`review.inlineMinorFindings: true`, SI-145). Set
+   * by `runEvaluation` on the `llm` run, stored with it, and read by the
+   * GitHub report. Absent means on, with minor and nit findings listed in the
+   * review's summary rather than as threads.
    */
-  inlineReview?: false;
+  inlineReview?: InlineReviewSetting;
   /**
    * Set when an AI review produced no verdict at all (SI-114): it timed out,
    * failed closed, hit a provider error, or a usage meter refused it. Its score
