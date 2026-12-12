@@ -63,6 +63,13 @@ message — inline as a `400`, queued as a `needs_changes` verdict.
 ## Get Change
 `GET /api/changes/{id}`
 
+Anyone who can read the project can read a change. What it cost and who was
+told about it are for the people who can write to the project: for anyone
+else `costs` is empty, the evaluation runs leave out `llmTokens`,
+`llmTokensEstimated`, `usdMicros` and `llmModel`, `promotionWaiting` leaves out
+`userId` (here and in `GET /api/projects/{namespace}/{slug}/changes`), and an
+`externalPullRequest`'s `closure.error` is `null`.
+
 For a change that came from a pull request on the project's GitHub mirror, the
 response also carries `externalPullRequest`:
 

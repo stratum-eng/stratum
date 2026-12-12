@@ -31,6 +31,10 @@ is the [OpenAPI specification](/reference/openapi/).
 ### Get Project
 `GET /api/projects/{namespace}/{slug}`
 
+`remote`, the internal storage address the project's repository lives at, is
+included only for callers who can write to the project. Everyone else clones
+from `https://<host>/<namespace>/<slug>.git`.
+
 ### Import from GitHub
 `POST /api/projects/{namespace}/{slug}/import`
 
@@ -539,6 +543,13 @@ message — inline as a `400`, queued as a `needs_changes` verdict.
 
 ### Get Change
 `GET /api/changes/{id}`
+
+Anyone who can read the project can read a change. What it cost and who was
+told about it are for the people who can write to the project: for anyone
+else `costs` is empty, the evaluation runs leave out `llmTokens`,
+`llmTokensEstimated`, `usdMicros` and `llmModel`, `promotionWaiting` leaves out
+`userId` (here and in `GET /api/projects/{namespace}/{slug}/changes`), and an
+`externalPullRequest`'s `closure.error` is `null`.
 
 For a change that came from a pull request on the project's GitHub mirror, the
 response also carries `externalPullRequest`:
@@ -1829,6 +1840,12 @@ mismatched `confirm` returns `400`.
 
 ### List Organizations
 `GET /api/orgs`
+
+### Get Organization
+`GET /api/orgs/:slug`
+
+Members only (anyone else gets `404`). `ipAllowlist` is included only for the
+org's admins and owner; `GET /api/orgs` leaves it out for everyone.
 
 ### Create Organization
 `POST /api/orgs`

@@ -9,6 +9,10 @@
 ## Get Project
 `GET /api/projects/{namespace}/{slug}`
 
+`remote`, the internal storage address the project's repository lives at, is
+included only for callers who can write to the project. Everyone else clones
+from `https://<host>/<namespace>/<slug>.git`.
+
 ## Import from GitHub
 `POST /api/projects/{namespace}/{slug}/import`
 

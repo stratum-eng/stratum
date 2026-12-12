@@ -104,6 +104,11 @@ import { newId } from "../utils/ids";
 import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
 import { PhaseTimer } from "../utils/phase-timer";
+import {
+  changeForViewer,
+  evalRunForViewer,
+  externalPullRequestForViewer,
+} from "../utils/reader-views";
 import { readJsonWithLimit } from "../utils/request-body";
 import {
   appError,
@@ -726,8 +731,18 @@ async function listChangesRoute(c: Context<{ Bindings: Env }>, projectName: stri
     return badRequest(changesResult.error.message);
   }
 
+  const canWrite = await canWriteProject(
+    c.env.DB,
+    project,
+    credentialBindingFrom(c),
+    userId,
+    agentOwnerId,
+  );
   logger.info("Changes listed", { project: projectName, status, count: changesResult.data.length });
-  return ok({ project: projectName, changes: changesResult.data });
+  return ok({
+    project: projectName,
+    changes: changesResult.data.map((change) => changeForViewer(change, canWrite)),
+  });
 }
 
 // The project as two path segments, like every other project route (Stratum
@@ -787,17 +802,34 @@ app.get("/changes/:id", async (c) => {
     return badRequest(evalRunsResult.error.message);
   }
 
-  const costsResult = await getChangeCostSummary(c.env.DB, logger, id);
+  // On a public project anyone can read a change. What it cost (tokens,
+  // sandbox time, dollars), which paid model reviewed it and who was emailed
+  // about it are for the people who can write to the project.
+  const canWrite = await canWriteProject(
+    c.env.DB,
+    project,
+    credentialBindingFrom(c),
+    userId,
+    agentOwnerId,
+  );
+  const costsResult = canWrite
+    ? await getChangeCostSummary(c.env.DB, logger, id)
+    : { success: true as const, data: [] };
   // Present only for a change that came from the mirror's pull request (#420).
   const external = await getExternalPullRequestByChange(c.env.DB, logger, id);
 
   logger.info("Change retrieved", { changeId: id });
   return ok({
-    change,
-    evalRuns: evalRunsResult.data,
+    change: changeForViewer(change, canWrite),
+    evalRuns: evalRunsResult.data.map((run) => evalRunForViewer(run, canWrite)),
     costs: costsResult.success ? costsResult.data : [],
     ...(external.success && external.data !== null
-      ? { externalPullRequest: toExternalPullRequestView(external.data) }
+      ? {
+          externalPullRequest: externalPullRequestForViewer(
+            toExternalPullRequestView(external.data),
+            canWrite,
+          ),
+        }
       : {}),
   });
 });
