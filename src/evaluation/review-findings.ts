@@ -220,6 +220,14 @@ function cutFileClaimPatterns(path: string): RegExp[] {
   ];
 }
 
+/**
+ * A title that says what code does ("Parser reports a missing closing brace",
+ * "The loader accepts invalid JSON"), not what the file's text is: such a
+ * finding is never read as a cut-file claim, whatever words follow.
+ */
+const BEHAVIOR_TITLE =
+  /\b(?:parser|loader|reader|decoder|validator|accepts?|rejects?|returns?|reports?|throws?|raises?|emits?|produces?|logs?|swallows?|ignores?)\b/i;
+
 /** A path with no `./` in front. */
 function plainPath(path: string): string {
   return path.trim().replace(/^\.\//, "");
@@ -285,7 +293,9 @@ export function dropCutFileClaims(
     const inside = edge.side === "stop" ? edge.line - line : line - edge.line;
     return inside <= CUT_EDGE_SLACK && inside >= -CUT_EDGE_OVERSHOOT;
   };
+  // A finding with no line of its own is kept, even with an end line.
   const atEdge = (finding: ReviewFinding, edges: readonly Edge[]) => {
+    if (finding.line === undefined) return false;
     const lines = [finding.line, finding.endLine].filter((n): n is number => n !== undefined);
     return lines.some((line) => edges.some((edge) => near(line, edge)));
   };
@@ -296,6 +306,7 @@ export function dropCutFileClaims(
     const text = `${finding.title} ${finding.body}`;
     const claim =
       edges !== undefined &&
+      !BEHAVIOR_TITLE.test(finding.title) &&
       cutFileClaimPatterns(finding.file).some((pattern) => pattern.test(text));
     if (claim && atEdge(finding, edges)) dropped.push(finding);
     else kept.push(finding);

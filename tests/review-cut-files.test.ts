@@ -286,6 +286,23 @@ describe("dropCutFileClaims (SI-106)", () => {
     );
   });
 
+  it("keeps a title that describes what code does, on any cut file", () => {
+    for (const [title, file] of [
+      ["Parser reports a missing closing brace for malformed input", "src/big.ts"],
+      ["The loader accepts invalid JSON", REPLAY],
+    ] as const) {
+      const real = at(title, 240, file);
+      const cutHere = [{ path: file, edges: [{ side: "stop" as const, line: 240 }] }];
+      expect(dropCutFileClaims([real], cutHere).kept).toEqual([real]);
+    }
+  });
+
+  it("keeps a claim with only an end line", () => {
+    const { line: _line, ...noLine } = at("JSON file is truncated", 240);
+    const endOnly = { ...noLine, endLine: 240 };
+    expect(dropCutFileClaims([endOnly], cut).kept).toEqual([endOnly]);
+  });
+
   it("keeps a claim that names no line", () => {
     const { line: _line, ...noLine } = at("JSON file is truncated", 240);
     expect(dropCutFileClaims([noLine], cut).kept).toEqual([noLine]);
