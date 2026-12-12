@@ -72,10 +72,11 @@ import {
   requestAgentReview,
   reviewCallbackUrl,
   runAgentReview,
+  sweepExpiredAgentReviews,
 } from "../src/services/agent-review";
 import type { Env } from "../src/types";
 import type { Logger } from "../src/utils/logger";
-import { ok } from "../src/utils/result";
+import { err, ok } from "../src/utils/result";
 import { fakeCredential } from "./helpers/fake-credential";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -318,9 +319,16 @@ function policyWith(agent: unknown) {
   return { evaluators: [], review: { agent: sanitizeAgentReviewConfig(agent, logger, []) } };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   db = makeSqliteD1().db;
+  // A review is recorded only while its change exists.
+  await db
+    .prepare(
+      "INSERT INTO changes (id, project, project_id, workspace, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind("chg_1", "@stratum/stratum", PROJECT.id, "ws", "accepted", NOW.toISOString())
+    .run();
   env = {
     DB: db,
     APP_URL: "https://stratum.example.com",
@@ -565,6 +573,61 @@ describe("running a review request", () => {
     expect(mocks.submitReviewJob).toHaveBeenCalledTimes(1);
   });
 
+  it("records no review for a change deleted after it was read", async () => {
+    await db.prepare("DELETE FROM changes WHERE id = 'chg_1'").run();
+    expect(
+      await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW),
+    ).toMatchObject({ success: true, data: { status: "skipped" } });
+    expect(mocks.submitReviewJob).not.toHaveBeenCalled();
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM agent_reviews").first()).toEqual({ n: 0 });
+  });
+
+  it("hands the job over only if it still holds the claim just before sending", async () => {
+    // The third read token is the one minted for the job, right before the
+    // hand-off: by then another delivery has taken the row over.
+    mocks.freshRepoToken
+      .mockResolvedValueOnce(ok("art_v1_token?expires=9999999999"))
+      .mockResolvedValueOnce(ok("art_v1_token?expires=9999999999"))
+      .mockImplementationOnce(async () => {
+        await db.prepare("UPDATE agent_reviews SET claim_token = 'someone-else'").run();
+        return ok("art_v1_token?expires=9999999999");
+      });
+    expect(
+      await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW),
+    ).toMatchObject({ success: true, data: { status: "skipped" } });
+    expect(mocks.submitReviewJob).not.toHaveBeenCalled();
+    const row = await db
+      .prepare("SELECT status, claim_token FROM agent_reviews WHERE change_id = 'chg_1'")
+      .first<{ status: string; claim_token: string }>();
+    expect(row).toEqual({ status: "pending", claim_token: "someone-else" });
+  });
+
+  it("reports a skip, not a refusal, when it lost its claim before recording one", async () => {
+    mocks.freshRepoToken
+      .mockResolvedValueOnce(ok("art_v1_token?expires=9999999999"))
+      .mockResolvedValueOnce(ok("art_v1_token?expires=9999999999"))
+      .mockImplementationOnce(async () => {
+        await db.prepare("UPDATE agent_reviews SET claim_token = 'someone-else'").run();
+        return err({ code: "INTERNAL", message: "no token" });
+      });
+    expect(
+      await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW),
+    ).toMatchObject({ success: true, data: { status: "skipped" } });
+    const row = await db
+      .prepare("SELECT status FROM agent_reviews WHERE change_id = 'chg_1'")
+      .first<{ status: string }>();
+    expect(row?.status).toBe("pending");
+  });
+
+  it("sends the claim it holds as the dispatch's attempt id", async () => {
+    await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
+    const row = await db
+      .prepare("SELECT claim_token FROM agent_reviews WHERE change_id = 'chg_1'")
+      .first<{ claim_token: string }>();
+    expect(lastAttempt()).toBe(row?.claim_token);
+    expect(row?.claim_token).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
   it("retries, rather than records a refusal, when the budget ledger cannot be read", async () => {
     env = {
       ...env,
@@ -765,9 +828,16 @@ async function dispatched(): Promise<string> {
   return result.data.reviewId;
 }
 
+/** The attempt id the last dispatch carried; a report must name it. */
+function lastAttempt(): string {
+  const dispatch = mocks.submitReviewJob.mock.calls.at(-1)?.[2] as { attemptId?: string };
+  return dispatch?.attemptId ?? "00000000-0000-4000-8000-000000000000";
+}
+
 function report(reviewId: string, extra: Record<string, unknown> = {}) {
   return JSON.stringify({
     reviewId,
+    attemptId: lastAttempt(),
     changeId: "chg_1",
     headSha: SHA,
     status: "passed",
@@ -958,5 +1028,70 @@ describe("the executor's report", () => {
     const id = await dispatched();
     await apply(id, report(id));
     expect(mocks.postInlineReview.mock.calls[0]?.[0]).toMatchObject({ bodyOnly: false });
+  });
+
+  it("refuses a report from an earlier dispatch, and spends nothing", async () => {
+    const id = await dispatched();
+    const stale = report(id, { attemptId: "11111111-1111-4111-8111-111111111111" });
+    expect(await apply(id, stale)).toMatchObject({ kind: "conflict" });
+    const row = await db
+      .prepare("SELECT status, cost_usd FROM agent_reviews WHERE id = ?")
+      .bind(id)
+      .first<{ status: string; cost_usd: number | null }>();
+    expect(row).toEqual({ status: "dispatched", cost_usd: null });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM review_spend").first()).toEqual({ n: 0 });
+    expect(await apply(id, report(id))).toMatchObject({ kind: "ok" });
+  });
+
+  it("refuses a report that names no attempt", async () => {
+    const id = await dispatched();
+    expect(await apply(id, report(id, { attemptId: undefined }))).toMatchObject({
+      kind: "invalid",
+    });
+  });
+});
+
+describe("the deadline sweep", () => {
+  async function seed(id: string, status: string, deadline: Date) {
+    await db
+      .prepare(
+        `INSERT INTO agent_reviews (id, change_id, project_id, evaluated_sha, model, effort, status,
+           deadline_at, created_at, claim_token, claimed_at)
+         VALUES (?, 'chg_1', 'prj_stratum', ?, 'gpt-6.1-terra', 'medium', ?, ?, ?, 'tok', ?)`,
+      )
+      .bind(
+        id,
+        id.padEnd(40, "0").slice(0, 40),
+        status,
+        deadline.toISOString(),
+        NOW.toISOString(),
+        NOW.toISOString(),
+      )
+      .run();
+  }
+  const minutes = (n: number) => new Date(NOW.getTime() + n * 60_000);
+
+  it("gives up a pending review past its deadline, and a dispatched one an hour past it", async () => {
+    await seed("arv_pending_late", "pending", minutes(-1));
+    await seed("arv_pending_live", "pending", minutes(10));
+    await seed("arv_sent_grace", "dispatched", minutes(-30));
+    await seed("arv_sent_late", "dispatched", minutes(-61));
+    expect(await sweepExpiredAgentReviews({ DB: db }, logger, NOW)).toEqual({
+      pending: 1,
+      dispatched: 1,
+    });
+    const rows = await db
+      .prepare("SELECT id, status FROM agent_reviews ORDER BY id")
+      .all<{ id: string; status: string }>();
+    expect(Object.fromEntries(rows.results.map((r) => [r.id, r.status]))).toEqual({
+      arv_pending_late: "errored",
+      arv_pending_live: "pending",
+      arv_sent_grace: "dispatched",
+      arv_sent_late: "errored",
+    });
+    expect(await sweepExpiredAgentReviews({ DB: db }, logger, NOW)).toEqual({
+      pending: 0,
+      dispatched: 0,
+    });
   });
 });

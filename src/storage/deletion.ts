@@ -492,6 +492,10 @@ export async function deleteProjectCascade(
     for (const table of PROJECT_SCOPED_TABLES) {
       await deleteProjectScopedTable(env.DB, table, target, residuals);
     }
+    // Again now that the changes are gone: an agent review is recorded only
+    // while its change exists (SI-135), so one a delivery recorded between the
+    // first pass and the changes' delete is caught here, and none can follow.
+    await deleteByIdChunks(env.DB, "agent_reviews", "change_id", target.changeIds);
     // Unaffected by nameCollision: with no `project` column there is no way for
     // a row of another tenant's to be selected by name in the first place.
     for (const table of PROJECT_ID_ONLY_TABLES) {
