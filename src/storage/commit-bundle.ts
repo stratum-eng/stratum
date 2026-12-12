@@ -245,18 +245,21 @@ export async function scanPack(pack: Uint8Array): Promise<{ objects: number; che
       throw new BundleError(`the object at byte ${start} of the pack has an unknown type ${type}`);
     }
     const isDelta = type === 6 || type === 7;
-    if (!isDelta && size > MAX_FILE_BYTES) {
+    if (size > (isDelta ? MAX_FILE_BYTES * 4 : MAX_FILE_BYTES)) {
       throw new BundleError(
-        `an object in the pack is ${size} bytes, over the ${MAX_FILE_BYTES}-byte per-file limit`,
+        isDelta
+          ? `a delta in the pack is ${size} bytes, far over what a ${MAX_FILE_BYTES}-byte file needs`
+          : `an object in the pack is ${size} bytes, over the ${MAX_FILE_BYTES}-byte per-file limit`,
       );
     }
-    const inflated = inflateAt(
-      pack,
-      at,
-      stop,
-      isDelta ? MAX_FILE_BYTES * 4 : size,
-      isDelta ? 20 : 0,
-    );
+    // Everything inflated counts toward the bundle's budget, a delta's own
+    // instructions included, so no bundle makes the scan inflate more than it.
+    if (total + size > MAX_BUNDLE_OBJECT_BYTES) {
+      throw new BundleError(
+        `the bundle's objects come to more than ${MAX_BUNDLE_OBJECT_BYTES} bytes, over the limit for one commit`,
+      );
+    }
+    const inflated = inflateAt(pack, at, stop, size, isDelta ? 20 : 0);
     if (inflated.size !== size) {
       throw new BundleError(
         `the object at byte ${start} of the pack inflates to ${inflated.size} bytes, not the ${size} its header declares`,
@@ -272,7 +275,7 @@ export async function scanPack(pack: Uint8Array): Promise<{ objects: number; che
         );
       }
     }
-    total += result;
+    total += isDelta ? size + result : result;
     if (total > MAX_BUNDLE_OBJECT_BYTES) {
       throw new BundleError(
         `the bundle's objects come to more than ${MAX_BUNDLE_OBJECT_BYTES} bytes, over the limit for one commit`,

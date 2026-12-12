@@ -9,6 +9,7 @@ import git from "isomorphic-git";
 import { describe, expect, it } from "vitest";
 import {
   MAX_BUNDLE_OBJECTS,
+  MAX_BUNDLE_OBJECT_BYTES,
   applyBundle,
   decodeBundleBase64,
   parseBundle,
@@ -647,6 +648,19 @@ describe("reading a bundle before git does", () => {
     const content = new Uint8Array(4096);
     const entry = [...packHeader(3, 16), ...deflateSync(content)];
     await expect(scanPack(buildPack([entry]))).rejects.toThrow(/past its declared size/);
+  });
+
+  it("counts a delta's own instructions toward the bundle's limit", async () => {
+    // Highly compressible delta instructions that declare a one-byte result:
+    // without counting them, the scan would inflate far past the limit.
+    const content = new Uint8Array(MAX_BUNDLE_OBJECT_BYTES + 1024);
+    content.set([1, 1]);
+    const entry = [
+      ...packHeader(7, content.length),
+      ...Buffer.from("1".repeat(40), "hex"),
+      ...deflateSync(content),
+    ];
+    await expect(scanPack(buildPack([entry]))).rejects.toThrow(/over the limit for one commit/);
   });
 
   it("refuses a pack that claims too many objects", async () => {
