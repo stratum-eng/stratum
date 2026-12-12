@@ -275,6 +275,65 @@ describe("planIncrementalReview", () => {
   });
 });
 
+describe("planIncrementalReview across a catch-up merge (SI-145)", () => {
+  const MERGED: CommitSpec[] = [
+    ...COMMITS.slice(0, 2),
+    { label: "main2", tree: { "README.md": "hi again\n", LICENSE: "x\n" }, parents: ["fork"] },
+    {
+      label: "merge",
+      tree: { "README.md": "hi again\n", LICENSE: "x\n", "a.ts": BIG },
+      parents: ["reviewed", "main2"],
+    },
+  ];
+
+  it("reviews only the change's own new lines, with the earlier findings carried", async () => {
+    const { artifacts, oid } = await history([
+      ...MERGED,
+      {
+        label: "fix",
+        tree: {
+          "README.md": "hi again\n",
+          LICENSE: "x\n",
+          "a.ts": BIG.replace("a = 1", "a = 2"),
+        },
+        parents: ["merge"],
+      },
+    ]);
+    const planned = await planIncrementalReview({
+      artifacts,
+      workspaceRemote: WORKSPACE,
+      logger,
+      prior: { toSha: oid("reviewed"), passed: true, findings: ["a wording nit"], blocking: [] },
+      tipSha: oid("fix"),
+      forkPointSha: oid("main2"),
+      fullDiff: FULL_DIFF,
+    });
+    expect(planned?.acrossMerge).toBe(true);
+    expect(planned?.commits).toBe(2);
+    expect(planned?.input.priorFindings).toEqual(["a wording nit"]);
+    expect(planned?.input.diff).toContain("+export const a = 2;");
+    expect(planned?.input.diff).not.toContain("LICENSE");
+    expect(planned?.input.diff).not.toContain("README.md");
+  });
+
+  it("carries the findings forward unread when the merge brought nothing of the change's own", async () => {
+    const { artifacts, oid } = await history(MERGED);
+    const planned = await planIncrementalReview({
+      artifacts,
+      workspaceRemote: WORKSPACE,
+      logger,
+      prior: { toSha: oid("reviewed"), passed: true, findings: ["a wording nit"], blocking: [] },
+      tipSha: oid("merge"),
+      forkPointSha: oid("main2"),
+      fullDiff: FULL_DIFF,
+    });
+    expect(planned).not.toBeNull();
+    expect(planned?.acrossMerge).toBe(true);
+    expect(planned?.input.diff).toBe("");
+    expect(planned?.input.priorFindings).toEqual(["a wording nit"]);
+  });
+});
+
 describe("stampReviews", () => {
   const llm = (result: Partial<EvalResult>) => ({
     evaluatorType: "llm",
@@ -315,6 +374,7 @@ describe("stampReviews", () => {
           priorBlocking: ["one"],
         },
         commits: 3,
+        acrossMerge: false,
       },
     });
     expect(run?.result.review).toEqual({
@@ -328,6 +388,21 @@ describe("stampReviews", () => {
     );
     expect(note).toBe(
       "Reviewed up to bbbbbbb: the 3 commits since aaaaaaa, with 2 earlier findings re-checked.",
+    );
+  });
+
+  it("says the project's commits merged in were left out", () => {
+    const { note } = stampReviews([llm({ review: { scope: "incremental", findings: [] } })], {
+      tipSha: SHA_B,
+      prior,
+      incremental: {
+        input: { sinceSha: SHA_A, diff: "d", priorFindings: [], priorBlocking: [] },
+        commits: 2,
+        acrossMerge: true,
+      },
+    });
+    expect(note).toBe(
+      `Reviewed up to ${SHA_B.slice(0, 7)}: the 2 commits since ${SHA_A.slice(0, 7)}, leaving out the project's commits merged in.`,
     );
   });
 

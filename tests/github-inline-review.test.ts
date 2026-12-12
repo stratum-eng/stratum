@@ -556,3 +556,42 @@ describe("reportEvaluationToGitHub posts the inline review", async () => {
     expect(client.createReview).not.toHaveBeenCalled();
   });
 });
+
+describe("minor and nit findings (SI-145)", () => {
+  const minor = formatFinding(
+    finding({ severity: "minor", category: "docs", title: "Wording", body: "Say it plainly." }),
+  );
+  const nit = formatFinding(finding({ severity: "nit", category: "style", title: "Name" }));
+  const major = formatFinding(finding());
+
+  it("lists them in the review's summary, opening no thread", async () => {
+    const { client, threads } = fakeGitHub();
+    const outcome = await run(client, report([major, minor, nit]));
+    expect(outcome).toMatchObject({ posted: 1, unplaced: 0, listed: 2 });
+    const review = client.createReview.mock.calls[0]?.[0];
+    expect(review?.comments).toHaveLength(1);
+    expect(review?.comments[0]?.body).toContain("Null check missing");
+    expect(review?.body).toContain("Smaller points, listed here rather than as threads");
+    expect(review?.body).toContain("Wording");
+    expect(review?.body).toContain("Name");
+    expect(threads).toHaveLength(1);
+  });
+
+  it("does not list them again on the next review", async () => {
+    const { client } = fakeGitHub();
+    await run(client, report([minor]));
+    const again = await run(client, report([minor]));
+    expect(again).toMatchObject({ listed: 0, skippedDuplicates: 1 });
+    expect(client.createReview).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps them inline when the policy says so", async () => {
+    const { client } = fakeGitHub();
+    const evaluation = report([minor]);
+    const llm = evaluation.results.find((r) => r.evaluatorType === "llm");
+    if (llm) llm.inlineReview = "all";
+    const outcome = await run(client, evaluation);
+    expect(outcome).toMatchObject({ posted: 1, listed: 0 });
+    expect(client.createReview.mock.calls[0]?.[0]?.comments).toHaveLength(1);
+  });
+});

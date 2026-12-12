@@ -9,9 +9,17 @@
  * from the project brings in commits that are not the change's own. So the
  * delta is answered only when
  *
- * - the reviewed commit is an ancestor of the new tip, and
- * - the change's fork point is an ancestor of (or is) the reviewed commit, so
- *   the project's commits did not enter the change between the two reviews.
+ * - the reviewed commit is an ancestor of the new tip.
+ *
+ * When the change's fork point is not at or below the reviewed commit, the
+ * project's default branch was merged in since the last review (a catch-up
+ * merge, routine since SI-132). The delta then leaves out every file the
+ * change itself does not touch at the new tip (its blob equals the new fork
+ * point's), since what changed there came from the project, and keeps the
+ * files the change touches (SI-145). A file both sides changed is reviewed
+ * whole from the reviewed commit to the tip, which can show some of the
+ * project's lines too; a follow-up drops minor findings on lines it did not
+ * change (`dropRepeatedFindings`).
  *
  * Anything else, including a history deeper than one diff would read or a
  * native read that fails, is "not incremental": the caller reviews the whole
@@ -34,7 +42,14 @@ import {
 import { withNativeRepo } from "./native-reads";
 
 export type ReviewDelta =
-  | { kind: "delta"; diff: string; commits: number }
+  | {
+      kind: "delta";
+      diff: string;
+      /** The change's own new commits: the project's commits merged in are not counted. */
+      commits: number;
+      /** The project's default branch was merged in since the last review. */
+      acrossMerge: boolean;
+    }
   /** The new tip cannot be reviewed as a delta; `why` is for the log. */
   | { kind: "full"; why: string };
 
@@ -80,46 +95,64 @@ async function deltaFrom(
     };
   }
 
-  // The fork point must sit at or below the reviewed commit. Walked through the
-  // parents already read; a fork point the window does not reach is not proof.
-  if (!reaches(history.parents, reviewedSha, forkPointSha)) {
-    return {
-      kind: "full",
-      why: "the project's commits entered the change since the last review",
-    };
+  // The fork point at or below the reviewed commit means no catch-up merge
+  // since. Walked through the parents already read; a fork point the window
+  // does not reach is not proof either way.
+  const acrossMerge = !reaches(history.parents, reviewedSha, forkPointSha);
+  // Across a merge, the new fork point must be one of the commits read: it is
+  // what tells the change's own files from the project's.
+  if (acrossMerge && !reaches(history.parents, tipSha, forkPointSha)) {
+    return { kind: "full", why: "the new fork point is beyond the history read" };
   }
 
   const [tip, reviewed] = [known.get(tipSha), known.get(reviewedSha)];
   if (!tip || !reviewed) return { kind: "full", why: "a reviewed commit could not be read" };
+  const forkPoint = acrossMerge ? known.get(forkPointSha) : undefined;
+  if (acrossMerge && !forkPoint) return { kind: "full", why: "the fork point could not be read" };
 
-  const compared = await compareTrees(
-    repo,
-    repo,
-    tip.treeHash,
-    reviewed.treeHash,
-    new DiffReadBudget(MAX_DIFF_TREE_READS, "tree"),
-    { modeChanges: true },
-  );
+  const trees = new DiffReadBudget(MAX_DIFF_TREE_READS, "tree");
+  const compared = await compareTrees(repo, repo, tip.treeHash, reviewed.treeHash, trees, {
+    modeChanges: true,
+  });
   // The full diff refuses submodules; a delta must not slip one past it.
   if (compared.gitlinkPaths.length > 0 || compared.hasGitmodules) {
     return { kind: "full", why: "the change uses git submodules" };
   }
   // Counted before any blob is read: a count that is not exact would put a
   // wrong number in the reason, and the whole review is then the honest answer.
-  const commits = countBetween(history.parents, tipSha, reviewedSha);
+  // Across a merge, commits the new fork point reaches are the project's.
+  const commits = countBetween(
+    history.parents,
+    tipSha,
+    acrossMerge ? [reviewedSha, forkPointSha] : [reviewedSha],
+  );
   if (commits === null) {
     return { kind: "full", why: "the new commits reach past the history read" };
   }
+
+  let base = compared.base;
+  let workspace = compared.workspace;
+  if (forkPoint) {
+    // The files the change touches at the new tip: anything else that moved
+    // since the last review came in with the project's commits.
+    const own = await compareTrees(repo, repo, tip.treeHash, forkPoint.treeHash, trees, {
+      modeChanges: true,
+    });
+    const touched = new Set([...own.base, ...own.workspace].map(([path]) => path));
+    base = base.filter(([path]) => touched.has(path));
+    workspace = workspace.filter(([path]) => touched.has(path));
+  }
+
   const blobs = new DiffReadBudget(MAX_DIFF_BLOB_READS, "blob");
   const [before, after] = await Promise.all([
-    readTexts(repo, compared.base, blobs),
-    readTexts(repo, compared.workspace, blobs),
+    readTexts(repo, base, blobs),
+    readTexts(repo, workspace, blobs),
   ]);
   const diff = buildUnifiedDiff(before, after, {
-    base: new Map(compared.base.map(([path, , mode]) => [path, mode])),
-    workspace: new Map(compared.workspace.map(([path, , mode]) => [path, mode])),
+    base: new Map(base.map(([path, , mode]) => [path, mode])),
+    workspace: new Map(workspace.map(([path, , mode]) => [path, mode])),
   });
-  return { kind: "delta", diff, commits };
+  return { kind: "delta", diff, commits, acrossMerge };
 }
 
 /** Whether `target` is `from` or one of its ancestors, among the commits read. */
@@ -137,17 +170,17 @@ function reaches(parents: ReadonlyMap<string, string[]>, from: string, target: s
 }
 
 /**
- * Commits reachable from `tip` that `reviewed` does not reach: the new ones.
+ * Commits reachable from `tip` that none of `seen` reaches: the new ones.
  * Null when that walk meets a commit whose parents were not read, since the
  * count would then be short.
  */
 function countBetween(
   parents: ReadonlyMap<string, string[]>,
   tip: string,
-  reviewed: string,
+  seen: readonly string[],
 ): number | null {
   const old = new Set<string>();
-  const stack = [reviewed];
+  const stack = [...seen];
   while (stack.length > 0) {
     const oid = stack.pop() as string;
     if (old.has(oid)) continue;
