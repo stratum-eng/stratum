@@ -96,7 +96,8 @@ export interface EvaluationRunOptions {
   allowAsyncReview?: boolean;
   /**
    * The run was picked up from the evaluation queue, so its wait between being
-   * requested and starting is recorded (SI-122). Inline runs never waited.
+   * requested and starting counts toward queue-wait statistics (SI-122).
+   * Inline runs never waited and are recorded as inline.
    */
   queued?: boolean;
 }
@@ -158,13 +159,16 @@ export async function runEvaluationJob(
     return ok({ status: "superseded" });
   }
   log.info("Evaluation run started", { ...(queueWaitMs !== undefined ? { queueWaitMs } : {}) });
-  if (options.queued === true && queueWaitMs !== undefined && change.evalRequestedAt) {
+  // An inline run is recorded too, marked so, only so that the stuck-run sweep
+  // never mistakes it for a run still waiting on the queue; statistics skip it.
+  if (queueWaitMs !== undefined && change.evalRequestedAt) {
     await recordQueueWait(env.DB, log, {
       runId,
       changeId,
       requestedAt: change.evalRequestedAt,
       startedAt: new Date(pickedUpAt).toISOString(),
       waitMs: queueWaitMs,
+      source: options.queued === true ? "queue" : "inline",
     });
   }
 
@@ -953,8 +957,9 @@ export async function sweepStuckEvaluations(
     // A run the queue never handed to a consumer is a queue wait of at least
     // its age, and the re-dispatch below restarts the clock (SI-122). Record
     // that lower bound for the replaced run, so a backlog past the stuck
-    // threshold still shows in the queue-wait alert. A run a consumer did
-    // pick up already has its row, which this leaves as it is.
+    // threshold still shows in the queue-wait alert. A run that started,
+    // from the queue or inline, already has its row, which this leaves as it
+    // is.
     if (queue && run.runId && run.requestedAt) {
       const requestedMs = Date.parse(run.requestedAt);
       if (!Number.isNaN(requestedMs)) {
@@ -964,6 +969,7 @@ export async function sweepStuckEvaluations(
           requestedAt: run.requestedAt,
           startedAt: now.toISOString(),
           waitMs: Math.max(0, now.getTime() - requestedMs),
+          source: "sweep",
         });
       }
     }

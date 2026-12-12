@@ -333,9 +333,10 @@ describe("asynchronous evaluation (#412)", () => {
 
     const rows = await db
       .prepare(
-        "SELECT run_id, change_id, requested_at, started_at, wait_ms FROM evaluation_queue_waits",
+        "SELECT run_id, change_id, requested_at, started_at, wait_ms, source FROM evaluation_queue_waits",
       )
       .all<{
+        source: string;
         run_id: string;
         change_id: string;
         requested_at: string;
@@ -346,23 +347,24 @@ describe("asynchronous evaluation (#412)", () => {
     const [row] = rows.results;
     expect(row?.run_id).toBe(runId);
     expect(row?.change_id).toBe(id);
+    expect(row?.source).toBe("queue");
     expect(row?.wait_ms).toBeGreaterThanOrEqual(0);
     expect(Date.parse(row?.started_at ?? "")).toBeGreaterThanOrEqual(
       Date.parse(row?.requested_at ?? ""),
     );
   });
 
-  it("records no queue wait for a run evaluated inline", async () => {
-    const { EVALUATION_QUEUE: _unbound, ...inlineEnv } = env;
+  it("marks a run that fell back to inline as inline, so it never counts as a queue wait", async () => {
+    send.mockRejectedValueOnce(new Error("queue unavailable"));
     const res = await makeApp().fetch(
       json("POST", "/api/projects/@owner%2Frepo/changes", { workspace: "ws" }),
-      inlineEnv,
+      env,
     );
     expect(res.status).toBe(201);
-    const count = await db
-      .prepare("SELECT COUNT(*) AS n FROM evaluation_queue_waits")
-      .first<{ n: number }>();
-    expect(count?.n).toBe(0);
+    const rows = await db
+      .prepare("SELECT source FROM evaluation_queue_waits")
+      .all<{ source: string }>();
+    expect(rows.results).toEqual([{ source: "inline" }]);
   });
 
   it("records the consumer's verdict, after which merge protection applies as before", async () => {

@@ -110,6 +110,24 @@ describe("queue wait percentiles", () => {
     expect(none).toEqual({ success: true, data: { runs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 } });
   });
 
+  it("leaves inline runs out, since they never waited", async () => {
+    const env = makeEnv();
+    await pickup(env, 30 * MINUTE);
+    await recordQueueWait(env.DB, logger, {
+      runId: "erun_inline",
+      changeId: "chg_inline",
+      requestedAt: NOW.toISOString(),
+      startedAt: NOW.toISOString(),
+      waitMs: 0,
+      source: "inline",
+    });
+    const stats = await queueWaitStatsSince(env.DB, logger, new Date(NOW.getTime() - DAY));
+    expect(stats).toEqual({
+      success: true,
+      data: { runs: 1, p50Ms: 30 * MINUTE, p95Ms: 30 * MINUTE, maxMs: 30 * MINUTE },
+    });
+  });
+
   it("covers the whole window however many runs it holds", async () => {
     const env = makeEnv();
     // 30,000 pickups in the hour; the oldest 2,000 waited 20 minutes. A read

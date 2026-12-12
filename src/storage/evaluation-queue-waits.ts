@@ -12,6 +12,12 @@ export interface QueueWait {
   requestedAt: string;
   startedAt: string;
   waitMs: number;
+  /**
+   * Where the run started: picked up from the queue (the default), replaced by
+   * the stuck-run sweep while it still waited, or run inline on the request.
+   * Inline rows are kept out of every statistic.
+   */
+  source?: "queue" | "sweep" | "inline";
 }
 
 /**
@@ -28,8 +34,8 @@ export async function recordQueueWait(
     await db
       .prepare(
         `INSERT OR IGNORE INTO evaluation_queue_waits
-           (run_id, change_id, requested_at, started_at, wait_ms)
-         VALUES (?, ?, ?, ?, ?)`,
+           (run_id, change_id, requested_at, started_at, wait_ms, source)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         wait.runId,
@@ -37,6 +43,7 @@ export async function recordQueueWait(
         wait.requestedAt,
         wait.startedAt,
         Math.max(0, Math.round(wait.waitMs)),
+        wait.source ?? "queue",
       )
       .run();
     return true;
@@ -56,7 +63,8 @@ export interface QueueWaitStats {
 }
 
 /**
- * Count, p50, p95 and longest wait of every run picked up at or after `since`,
+ * Count, p50, p95 and longest wait of every queued run picked up at or after
+ * `since` (inline runs never waited and are left out),
  * computed in D1 over the whole window in one statement, so the count and the
  * percentiles come from the same snapshot even while consumers insert rows.
  *
@@ -78,7 +86,7 @@ export async function queueWaitStatsSince(
                   ROW_NUMBER() OVER (ORDER BY wait_ms) AS rn,
                   COUNT(*) OVER () AS n
              FROM evaluation_queue_waits
-            WHERE started_at >= ?
+            WHERE started_at >= ? AND source != 'inline'
          )
          SELECT COUNT(*) AS runs,
                 COALESCE(MAX(wait_ms), 0) AS max_ms,
