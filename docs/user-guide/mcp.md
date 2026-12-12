@@ -497,13 +497,19 @@ never a rebase, so nothing is force-pushed and a pull request's review threads
 stay on their commits. Sync the project first (`stratum_sync_project`) so it
 holds GitHub's latest `main`: the update merges what the project has.
 
-- **`up_to_date`:** nothing changed and nothing is evaluated.
 - **`fast_forwarded` or `merged`:** the answer has the new `head`, the
-  `projectTip` it merged and `landed`, what came into the workspace. Every
-  open change on the workspace is evaluated again (`evaluations`). Poll
-  `stratum_get_change` until it leaves `evaluating`, then promote it. A change
-  that was already promoted keeps its old revision on the pull request until
-  you promote it again.
+  `projectTip` it merged and `landed`, what came into the workspace. The
+  workspace's open changes, the five newest, are evaluated again, each listed
+  in `evaluations` as `evaluating`, `failed` (it started but could not finish;
+  the change says why) or `skipped` (it could not start). A change that is not
+  listed was not evaluated. Poll `stratum_get_change` for each one that is
+  `evaluating` until it leaves `evaluating`, then promote it. A change that was
+  already promoted keeps its old revision on the pull request until you
+  promote it again.
+- **`up_to_date`:** nothing was merged. Any open change not yet evaluated at
+  the workspace's head is evaluated now, so if an earlier update answered
+  `evaluationsIncomplete: true` or listed a change as `skipped`, calling it
+  again finishes the job.
 - **A conflict:** refused with `WORKSPACE_UPDATE_CONFLICT`, and nothing is
   written. The error names the clashing files. Make each one match the default
   branch with `stratum_commit` (read the default branch's copy with

@@ -398,19 +398,26 @@ curl -X POST https://stratum.example.com/api/workspaces/@acme/billing/workspaces
   on the server. It takes no body, so there is no ref or commit for a caller to
   name. The result is a merge commit (a fast-forward when the workspace has no
   commits of its own), never a rebase, so nothing is force-pushed.
-- **`status`:** `up_to_date` (nothing changed, nothing evaluated),
-  `fast_forwarded` or `merged`. `landed` lists what the update brought into the
-  workspace, in the shape `POST /api/workspaces/{name}/commit` uses.
-- **Evaluation:** after a fast-forward or merge, every open change on the
-  workspace (up to 5) is evaluated again, the run a push and
-  `POST /api/changes/{id}/evaluate` would start. Poll the change until it
-  leaves `evaluating`. A promoted change goes back to `evaluating` too
-  (`wasPromoted: true`); its pull request keeps the old revision until you
-  promote it again once it is accepted. Approvals given before the update are
-  dismissed by that run, since the change's base moved.
+- **`status`:** `up_to_date` (nothing merged), `fast_forwarded` or `merged`.
+  `landed` lists what the update brought into the workspace, in the shape
+  `POST /api/workspaces/{name}/commit` uses.
+- **Evaluation:** after a fast-forward or merge, the workspace's open changes
+  (the 5 newest) are evaluated again, the run a push and
+  `POST /api/changes/{id}/evaluate` would start. Each is listed in
+  `evaluations` as `evaluating`, `failed` (started but could not finish; the
+  change records why) or `skipped` (could not start); a change not listed was
+  not evaluated. Poll each `evaluating` change until it leaves `evaluating`. A
+  promoted change goes back to `evaluating` too (`wasPromoted: true`); its pull
+  request keeps the old revision until you promote it again once it is
+  accepted. Approvals given before the update are dismissed by that run, since
+  the change's base moved.
+- **Finishing an interrupted update:** when the open changes could not be read
+  the answer says `evaluationsIncomplete: true`. An `up_to_date` update still
+  evaluates any open change not yet evaluated at the workspace's head, so
+  calling it again finishes the job.
 - **Conflicts:** `409 WORKSPACE_UPDATE_CONFLICT` and nothing is written. The
   clashing paths are in `conflicts` (and `reasons`); it is empty when git can't
-  name them (an add/add clash, or no common history). To resolve: make each
+  name them file by file, or the histories share no commit. To resolve: make each
   clashing file match the default branch with a commit, update again, then
   re-apply your edits to those files in a new commit.
 - **Other refusals:** `409 WORKSPACE_MOVED` when a push lands on the workspace
