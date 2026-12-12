@@ -33,9 +33,9 @@ export const BRANCH_MENU_LIMIT = 10;
  * (DESIGN.md, "Pickers").
  *
  * The listing comes newest-committed first (SI-128; the route orders it with
- * `orderBranchesByRecency`, falling back to name order when dates can't be
- * read); past {@link BRANCH_MENU_LIMIT} the menu shows that many and links to
- * the branches page, keeping the branch on screen in the list either way.
+ * `orderBranchesByRecency`, which keeps name order until every branch's date
+ * is known); past {@link BRANCH_MENU_LIMIT} the menu shows that many and links
+ * to the branches page, keeping the branch on screen in the list either way.
  */
 export const BranchSwitcher: FC<BranchSwitcherProps> = ({
   action,

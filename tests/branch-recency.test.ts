@@ -92,12 +92,54 @@ describe("orderBranchesByRecency", () => {
     expect(puts).toEqual([{ o1: 1 }]);
   });
 
-  it(`reads at most ${MAX_TIP_READS} new tips per view`, async () => {
+  it(`reads more than ${MAX_TIP_READS} unseen tips after the response, keeping name order until then`, async () => {
+    const { store, puts } = memoryStore();
+    // Name order puts the newest branch last: a partial read would leave it out.
+    const branches = Array.from({ length: 50 }, (_, i) =>
+      b(`br-${String(i).padStart(2, "0")}`, `oid-${i}`),
+    );
+    const read = vi.fn(async (oids: string[]) =>
+      Object.fromEntries(oids.map((o) => [o, Number(o.slice(4))])),
+    );
+    const waited: Promise<unknown>[] = [];
+    const first = await orderBranchesByRecency(branches, store, read, (p) => waited.push(p));
+    expect(first).toBe(branches);
+    await Promise.all(waited);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.[0]).toHaveLength(50);
+    expect(Object.keys(puts[0] ?? {})).toHaveLength(50);
+
+    // The next view is fully dated: the newest branch leads.
+    const second = await orderBranchesByRecency(branches, store, read);
+    expect(second[0]?.name).toBe("br-49");
+    expect(read).toHaveBeenLastCalledWith([]);
+  });
+
+  it(`reads nothing past ${MAX_TIP_READS} unseen tips when there is no waitUntil`, async () => {
     const { store } = memoryStore();
-    const branches = Array.from({ length: 50 }, (_, i) => b(`br-${i}`, `oid-${i}`));
-    const read = vi.fn(async (oids: string[]) => Object.fromEntries(oids.map((o) => [o, 1])));
-    await orderBranchesByRecency(branches, store, read);
-    expect(read.mock.calls[0]?.[0]).toHaveLength(MAX_TIP_READS);
+    const branches = Array.from({ length: 30 }, (_, i) => b(`br-${i}`, `oid-${i}`));
+    const read = vi.fn(async () => ({}));
+    expect(await orderBranchesByRecency(branches, store, read)).toBe(branches);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("keeps name order when a tip could not be read, and stores what was", async () => {
+    const { store, puts } = memoryStore({ o1: 100 });
+    const branches = [b("a", "o1"), b("b", "o2"), b("c", "o3")];
+    const read = vi.fn(async () => ({ o3: 900 }));
+    const ordered = await orderBranchesByRecency(branches, store, read);
+    expect(ordered).toBe(branches);
+    expect(puts).toEqual([{ o1: 100, o3: 900 }]);
+  });
+
+  it("keeps name order, reading nothing, when the stored dates cannot be read", async () => {
+    const read = vi.fn(async () => ({}));
+    const put = vi.fn(async () => {});
+    const branches = [b("b", "o2"), b("a", "o1")];
+    const ordered = await orderBranchesByRecency(branches, { get: async () => null, put }, read);
+    expect(ordered).toBe(branches);
+    expect(read).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
   });
 
   it("leaves a single branch alone without touching the store", async () => {
@@ -122,10 +164,18 @@ describe("kvTipDateStore", () => {
     expect(await store.get()).toEqual({ def: 7 });
   });
 
-  it("reads a corrupt entry as empty rather than failing", async () => {
+  it("reads a corrupt entry as a miss, so the next write replaces it", async () => {
     const kv = makeFakeKV();
     kv.store.set("branch_tip_dates:v1:proj-1", "{not json");
     expect(await kvTipDateStore(kv, "proj-1", logger).get()).toEqual({});
+  });
+
+  it("reads a KV failure as unreadable", async () => {
+    const kv = makeFakeKV();
+    kv.get = vi.fn(async () => {
+      throw new Error("kv down");
+    }) as never;
+    expect(await kvTipDateStore(kv, "proj-1", logger).get()).toBeNull();
   });
 
   it("keeps projects apart", async () => {
