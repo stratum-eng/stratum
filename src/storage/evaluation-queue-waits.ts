@@ -48,28 +48,57 @@ export async function recordQueueWait(
   }
 }
 
-/** Most rows one read returns. Far above an hour's or a day's runs today. */
-export const QUEUE_WAIT_ROWS_READ = 20_000;
+export interface QueueWaitStats {
+  runs: number;
+  p50Ms: number;
+  p95Ms: number;
+  maxMs: number;
+}
 
-/** Waits of runs picked up at or after `since`, in milliseconds, unordered. */
-export async function listQueueWaitsSince(
+/**
+ * 1-based nearest-rank position of the `p`th percentile among `count` sorted
+ * values (0 < p <= 100); 0 when there are none. Nearest-rank, not
+ * interpolated, so a percentile is always a wait some run really had.
+ */
+export function nearestRank(count: number, p: number): number {
+  if (count <= 0) return 0;
+  return Math.min(count, Math.max(1, Math.ceil((p / 100) * count)));
+}
+
+/**
+ * Count, p50, p95 and longest wait of every run picked up at or after `since`,
+ * computed in D1 over the whole window: a count, then one indexed row per
+ * percentile, so the answer stays exact and the read stays small however many
+ * runs the window holds.
+ */
+export async function queueWaitStatsSince(
   db: D1Database,
   logger: Logger,
   since: Date,
-): Promise<Result<Array<{ startedAt: string; waitMs: number }>, Error>> {
+): Promise<Result<QueueWaitStats, Error>> {
+  const from = since.toISOString();
   try {
-    const rows = await db
+    const summary = await db
       .prepare(
-        `SELECT started_at, wait_ms FROM evaluation_queue_waits
-          WHERE started_at >= ?
-          ORDER BY started_at DESC
-          LIMIT ${QUEUE_WAIT_ROWS_READ}`,
+        `SELECT COUNT(*) AS runs, COALESCE(MAX(wait_ms), 0) AS max_ms
+           FROM evaluation_queue_waits WHERE started_at >= ?`,
       )
-      .bind(since.toISOString())
-      .all<{ started_at: string; wait_ms: number }>();
-    return ok(
-      (rows.results ?? []).map((row) => ({ startedAt: row.started_at, waitMs: row.wait_ms })),
-    );
+      .bind(from)
+      .first<{ runs: number; max_ms: number }>();
+    const runs = summary?.runs ?? 0;
+    const at = async (p: number): Promise<number> => {
+      const rank = nearestRank(runs, p);
+      if (rank === 0) return 0;
+      const row = await db
+        .prepare(
+          `SELECT wait_ms FROM evaluation_queue_waits WHERE started_at >= ?
+            ORDER BY wait_ms LIMIT 1 OFFSET ?`,
+        )
+        .bind(from, rank - 1)
+        .first<{ wait_ms: number }>();
+      return row?.wait_ms ?? 0;
+    };
+    return ok({ runs, p50Ms: await at(50), p95Ms: await at(95), maxMs: summary?.max_ms ?? 0 });
   } catch (error) {
     const cause = error instanceof Error ? error : new Error(String(error));
     logger.error("Could not read evaluation queue waits", cause);

@@ -6,11 +6,13 @@ import {
   QUEUE_WAIT_MIN_RUNS,
   QUEUE_WAIT_RETENTION_DAYS,
   dailyQueueWaitSummary,
-  percentile,
-  queueWaitStats,
   runQueueWaitCheck,
 } from "../src/services/evaluation-queue-health";
-import { recordQueueWait } from "../src/storage/evaluation-queue-waits";
+import {
+  nearestRank,
+  queueWaitStatsSince,
+  recordQueueWait,
+} from "../src/storage/evaluation-queue-waits";
 import { listIssues } from "../src/storage/issues";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
@@ -48,7 +50,8 @@ const project: ProjectEntry = {
 };
 
 function makeEnv(overrides: Partial<Env> = {}) {
-  const { db } = makeSqliteD1();
+  const { db, raw } = makeSqliteD1();
+  lastRaw = raw;
   const kv = makeFakeKV();
   kv.store.set("project:@acme:ops", JSON.stringify(project));
   return {
@@ -59,6 +62,7 @@ function makeEnv(overrides: Partial<Env> = {}) {
   } as unknown as Env;
 }
 
+let lastRaw: ReturnType<typeof makeSqliteD1>["raw"] | undefined;
 let seq = 0;
 /** A run picked up `agoMs` before NOW after waiting `waitMs`. */
 async function pickup(env: Env, waitMs: number, agoMs = 5 * MINUTE) {
@@ -78,21 +82,49 @@ const openAlerts = async (env: Env) => {
   return (listed.success ? listed.data : []).filter((i) => i.title === QUEUE_WAIT_ALERT_TITLE);
 };
 
-describe("percentile", () => {
-  it("is nearest-rank, so it is always a wait some run had", () => {
-    const values = [5, 1, 4, 2, 3];
-    expect(percentile(values, 50)).toBe(3);
-    expect(percentile(values, 95)).toBe(5);
-    expect(percentile([7], 95)).toBe(7);
-    expect(percentile([], 95)).toBe(0);
-    const hundred = Array.from({ length: 100 }, (_, i) => i + 1);
-    expect(percentile(hundred, 95)).toBe(95);
-    expect(percentile(hundred, 50)).toBe(50);
+describe("queue wait percentiles", () => {
+  it("are nearest-rank, so each is a wait some run had", () => {
+    expect(nearestRank(5, 50)).toBe(3);
+    expect(nearestRank(5, 95)).toBe(5);
+    expect(nearestRank(1, 95)).toBe(1);
+    expect(nearestRank(0, 95)).toBe(0);
+    expect(nearestRank(100, 95)).toBe(95);
+    expect(nearestRank(100, 50)).toBe(50);
   });
 
-  it("summarises runs, p50, p95 and the longest wait", () => {
-    expect(queueWaitStats([10, 30, 20])).toEqual({ runs: 3, p50Ms: 20, p95Ms: 30, maxMs: 30 });
-    expect(queueWaitStats([])).toEqual({ runs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 });
+  it("summarises runs, p50, p95 and the longest wait from the stored rows", async () => {
+    const env = makeEnv();
+    for (const wait of [10, 30, 20]) await pickup(env, wait);
+    const stats = await queueWaitStatsSince(env.DB, logger, new Date(NOW.getTime() - DAY));
+    expect(stats).toEqual({ success: true, data: { runs: 3, p50Ms: 20, p95Ms: 30, maxMs: 30 } });
+    const none = await queueWaitStatsSince(env.DB, logger, NOW);
+    expect(none).toEqual({ success: true, data: { runs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 } });
+  });
+
+  it("covers the whole window however many runs it holds", async () => {
+    const env = makeEnv();
+    // 30,000 pickups in the hour; the oldest 2,000 waited 20 minutes. A read
+    // capped at the newest rows would miss them and report a short p95.
+    const insert = lastRaw?.prepare(
+      "INSERT INTO evaluation_queue_waits (run_id, change_id, requested_at, started_at, wait_ms) VALUES (?, ?, ?, ?, ?)",
+    );
+    lastRaw?.exec("BEGIN");
+    for (let i = 0; i < 30_000; i++) {
+      const slow = i < 2_000;
+      const startedAt = new Date(NOW.getTime() - 55 * MINUTE + i * 100).toISOString();
+      insert?.run(`erun_bulk_${i}`, "chg_bulk", startedAt, startedAt, slow ? 20 * MINUTE : 1000);
+    }
+    lastRaw?.exec("COMMIT");
+
+    const result = await runQueueWaitCheck(env, logger, NOW);
+
+    expect(result.stats).toEqual({
+      runs: 30_000,
+      p50Ms: 1000,
+      p95Ms: 20 * MINUTE,
+      maxMs: 20 * MINUTE,
+    });
+    expect(result.alert.status).toBe("opened");
   });
 });
 

@@ -278,15 +278,16 @@ opened.
 With an evaluation queue bound, the queue consumer records how long each run
 waited between being requested and being picked up. Once an hour (the
 `30 * * * *` cron trigger) the instance looks at the runs that started in the
-last hour. When at least five did and 95% of them waited more than 10 minutes
-(the p95), it opens an issue titled *Evaluations are waiting too long on the
-queue* in `OPS_ALERT_PROJECT` and mails `OPS_ALERT_EMAIL`, as above. The issue
-gives the hour's p50, p95 and longest wait. It closes itself once an hour's p95
-is under 5 minutes, or an hour passes with no run started; while it stays open,
-an hour whose numbers differ adds them to the issue as a comment. The daily
-evaluation health check also logs the last day's p50 and p95
-(`queueWaitP50Ms`, `queueWaitP95Ms`), and each run's `Evaluation run started`
-log line carries its own `queueWaitMs`.
+last hour. When at least five did and their 95th-percentile wait (the p95)
+was over 10 minutes, meaning at least one run in twenty waited that long, it
+opens an issue titled *Evaluations are waiting too long on the queue* in
+`OPS_ALERT_PROJECT` and mails `OPS_ALERT_EMAIL`, as above. The issue gives the
+hour's p50, p95 and longest wait. It closes itself once an hour's p95 is under
+5 minutes, or an hour passes with no run started. While it stays open, each
+hour still over 10 minutes adds its numbers to the issue as a comment; an hour
+between 5 and 10 minutes leaves it as it is. The daily evaluation health check
+also logs the last day's p50 and p95 (`queueWaitP50Ms`, `queueWaitP95Ms`), and
+each run's `Evaluation run started` log line carries its own `queueWaitMs`.
 
 The usual cause is too few consumer slots for the volume: `max_concurrency` on
 the `stratum-evaluations` consumer in `wrangler.toml`. Raise it only with the

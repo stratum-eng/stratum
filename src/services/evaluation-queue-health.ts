@@ -10,7 +10,9 @@
  *   {@link QUEUE_WAIT_ALERT_MS}, it raises an ops alert. It closes the alert
  *   once the hour's p95 is back under {@link QUEUE_WAIT_CLEAR_MS}, or no run
  *   started at all; in between it leaves the alert as it is, so a p95 hovering
- *   near the line does not open and close an issue every hour.
+ *   near the line does not open and close an issue every hour. While open,
+ *   each hour still over the alert line adds its numbers as a comment (the
+ *   ops alert's changed-findings comment); an hour in between adds nothing.
  * - **The daily evaluation health check**, which logs the last day's p50 and
  *   p95 and prunes rows past {@link QUEUE_WAIT_RETENTION_DAYS}.
  *
@@ -18,7 +20,11 @@
  * `max_concurrency` on the `stratum-evaluations` consumer in `wrangler.toml`,
  * which may be raised only with the memory math its comment gives.
  */
-import { listQueueWaitsSince, purgeQueueWaitsBefore } from "../storage/evaluation-queue-waits";
+import {
+  type QueueWaitStats,
+  purgeQueueWaitsBefore,
+  queueWaitStatsSince,
+} from "../storage/evaluation-queue-waits";
 import type { Logger } from "../utils/logger";
 import {
   type OpsAlertEnv,
@@ -44,32 +50,7 @@ export const QUEUE_WAIT_RETENTION_DAYS = 14;
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
 
-export interface QueueWaitStats {
-  runs: number;
-  p50Ms: number;
-  p95Ms: number;
-  maxMs: number;
-}
-
-/**
- * Nearest-rank percentile of `values` (0 < p <= 100). Nearest-rank, not
- * interpolated, so a percentile is always a wait some run really had.
- */
-export function percentile(values: readonly number[], p: number): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const rank = Math.ceil((p / 100) * sorted.length);
-  return sorted[Math.min(sorted.length, Math.max(1, rank)) - 1] as number;
-}
-
-export function queueWaitStats(waits: readonly number[]): QueueWaitStats {
-  return {
-    runs: waits.length,
-    p50Ms: percentile(waits, 50),
-    p95Ms: percentile(waits, 95),
-    maxMs: waits.length === 0 ? 0 : Math.max(...waits),
-  };
-}
+export type { QueueWaitStats };
 
 /** Minutes, rounded to one decimal, for people to read. */
 function minutes(ms: number): string {
@@ -77,22 +58,21 @@ function minutes(ms: number): string {
   return `${value} minute${value === 1 ? "" : "s"}`;
 }
 
-/** Read the waits of runs started since `since`; null when the read failed. */
+/** Stats of runs started since `since`; null when the read failed. */
 async function statsSince(
   env: Pick<OpsAlertEnv, "DB">,
   logger: Logger,
   since: Date,
 ): Promise<QueueWaitStats | null> {
-  const rows = await listQueueWaitsSince(env.DB, logger, since);
-  if (!rows.success) return null;
-  return queueWaitStats(rows.data.map((row) => row.waitMs));
+  const stats = await queueWaitStatsSince(env.DB, logger, since);
+  return stats.success ? stats.data : null;
 }
 
 function alertBody(stats: QueueWaitStats): string {
   return [
     "Evaluation runs are waiting a long time on the `stratum-evaluations` queue before a consumer picks them up.",
     "",
-    `- In the last hour ${stats.runs} runs started. Half waited ${minutes(stats.p50Ms)} or less, 95% waited ${minutes(stats.p95Ms)} or less, and the longest waited ${minutes(stats.maxMs)}.`,
+    `- In the last hour ${stats.runs} runs started. Half waited ${minutes(stats.p50Ms)} or less, the 95th-percentile wait (p95) was ${minutes(stats.p95Ms)}, and the longest waited ${minutes(stats.maxMs)}.`,
     `- The alert threshold is a p95 wait over ${minutes(QUEUE_WAIT_ALERT_MS)} across at least ${QUEUE_WAIT_MIN_RUNS} runs in an hour.`,
     "",
     "Where to look:",
@@ -100,7 +80,7 @@ function alertBody(stats: QueueWaitStats): string {
     "- The Worker's logs for `Evaluation run started` lines (each carries `queueWaitMs`) and for runs ending in `exceededMemory` or `exceededCpu`, which retry and hold a slot longer.",
     "- Whether the AI review runs on its own queue (`ASYNC_REVIEW`), so a review never holds an evaluation slot while it waits on the model.",
     "",
-    `This issue was opened automatically and closes itself once the hour's p95 wait is under ${minutes(QUEUE_WAIT_CLEAR_MS)}.`,
+    `This issue was opened automatically and closes itself once an hour's p95 wait is under ${minutes(QUEUE_WAIT_CLEAR_MS)}, or an hour passes with no run started. Each hour that is still over the alert line adds its numbers here as a comment.`,
   ].join("\n");
 }
 
