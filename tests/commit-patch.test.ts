@@ -313,7 +313,8 @@ describe("commit route patch validation", () => {
     expect(vi.mocked(cloneRepo)).not.toHaveBeenCalled();
   });
 
-  const DIFF = "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-a\n+b\n";
+  const DIFF =
+    "diff --git a/f.txt b/f.txt\nindex 7898192..6178079 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-a\n+b\n";
 
   it.each([
     [

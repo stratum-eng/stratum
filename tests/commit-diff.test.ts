@@ -36,6 +36,7 @@ import {
   stageCommitDiff,
 } from "../src/storage/commit-diff";
 import { type NodeFS, commitAndPush } from "../src/storage/git-ops";
+import { HunkBudget, MAX_LINE_COMPARISONS, applyHunks, parseHunks } from "../src/storage/hunks";
 import { MemoryFS } from "../src/storage/memory-fs";
 import { createLogger } from "../src/utils/logger";
 import fixture from "./helpers/fixtures/commit-diff-40-files.json";
@@ -213,22 +214,42 @@ describe("a whole git diff in one commit", () => {
 });
 
 describe("refusals that name the cause", () => {
-  const diffFor = (path: string, body: string) =>
-    [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, body].join("\n");
+  // A git blob id, as `git hash-object` gives it, cut to 7 digits.
+  const oid7 = (text: string) => {
+    const bytes = Buffer.from(text, "utf8");
+    return createHash("sha1")
+      .update(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`), bytes]))
+      .digest("hex")
+      .slice(0, 7);
+  };
+  const diffFor = (path: string, body: string, before = "", after = "x") =>
+    [
+      `diff --git a/${path} b/${path}`,
+      `index ${oid7(before)}..${oid7(after)} 100644`,
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      body,
+    ].join("\n");
 
   it("names a trailing-whitespace difference", async () => {
     const { fs } = await seed({ "f.txt": { bytes: "a\nb \nc\n" } });
-    const result = await commitDiff(fs, diffFor("f.txt", "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n"));
+    const result = await commitDiff(
+      fs,
+      diffFor("f.txt", "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n", "a\nb \nc\n"),
+    );
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error.message).toContain("f.txt, hunk 1 (@@ -1,3 +1,3 @@) does not apply");
-    expect(result.error.message).toContain("Line 6 of the diff");
+    expect(result.error.message).toContain("Line 7 of the diff");
     expect(result.error.message).toContain("trailing-whitespace");
   });
 
   it("names a CRLF difference", async () => {
     const { fs } = await seed({ "f.txt": { bytes: "a\r\nb\r\n" } });
-    const result = await commitDiff(fs, diffFor("f.txt", "@@ -1,2 +1,2 @@\n a\n-b\n+B\n"));
+    const result = await commitDiff(
+      fs,
+      diffFor("f.txt", "@@ -1,2 +1,2 @@\n a\n-b\n+B\n", "a\r\nb\r\n"),
+    );
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error.message).toContain("CRLF");
@@ -236,7 +257,7 @@ describe("refusals that name the cause", () => {
 
   it("names a missing no-newline-at-end marker", async () => {
     const { fs } = await seed({ "f.txt": { bytes: "a\nb" } });
-    const result = await commitDiff(fs, diffFor("f.txt", "@@ -1,2 +1,2 @@\n a\n-b\n+B\n"));
+    const result = await commitDiff(fs, diffFor("f.txt", "@@ -1,2 +1,2 @@\n a\n-b\n+B\n", "a\nb"));
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error.message).toContain("No newline at end of file");
@@ -244,7 +265,10 @@ describe("refusals that name the cause", () => {
 
   it("says when the context matches nowhere", async () => {
     const { fs } = await seed({ "f.txt": { bytes: "a\nb\nc\n" } });
-    const result = await commitDiff(fs, diffFor("f.txt", "@@ -1,2 +1,2 @@\n x\n-y\n+z\n"));
+    const result = await commitDiff(
+      fs,
+      diffFor("f.txt", "@@ -1,2 +1,2 @@\n x\n-y\n+z\n", "a\nb\nc\n"),
+    );
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error.message).toContain("matches nowhere in the file");
@@ -252,7 +276,15 @@ describe("refusals that name the cause", () => {
 
   it("applies a hunk whose lines moved, as git apply does", async () => {
     const { fs } = await seed({ "f.txt": { bytes: "new\nnew\na\nb\nc\n" } });
-    const result = await commitDiff(fs, diffFor("f.txt", "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n"));
+    const result = await commitDiff(
+      fs,
+      diffFor(
+        "f.txt",
+        "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n",
+        "new\nnew\na\nb\nc\n",
+        "new\nnew\na\nB\nc\n",
+      ),
+    );
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(await readAt(fs, result.data.commit, "f.txt")).toBe("new\nnew\na\nB\nc\n");
@@ -261,7 +293,10 @@ describe("refusals that name the cause", () => {
   it("stops a hunk search that would spend too much CPU", async () => {
     const { fs } = await seed({ "f.txt": { bytes: "x\n".repeat(10_000) } });
     const old = `${" x\n".repeat(3000)}-y\n`;
-    const result = await commitDiff(fs, diffFor("f.txt", `@@ -1,3001 +1,3000 @@\n${old}`));
+    const result = await commitDiff(
+      fs,
+      diffFor("f.txt", `@@ -1,3001 +1,3000 @@\n${old}`, "x\n".repeat(10_000)),
+    );
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error.message).toContain("took too long");
@@ -272,7 +307,7 @@ describe("refusals that name the cause", () => {
     const started = Date.now();
     const result = await commitDiff(
       fs,
-      diffFor("f.txt", "@@ -900000000,2 +900000000,2 @@\n x\n-y\n+z\n"),
+      diffFor("f.txt", "@@ -900000000,2 +900000000,2 @@\n x\n-y\n+z\n", "a\nb\n"),
     );
     expect(result.success).toBe(false);
     expect(Date.now() - started).toBeLessThan(2000);
@@ -296,11 +331,81 @@ describe("refusals that name the cause", () => {
     const { fs } = await seed({ "f.txt": { bytes: "a\nb\nc\n" } });
     const result = await commitDiff(
       fs,
-      diffFor("f.txt", "@@ -1,2 +1,2 @@\n-a\n+A\n\\ No newline at end of file\n b\n"),
+      diffFor("f.txt", "@@ -1,2 +1,2 @@\n a\n-b\n+B\n\\ No newline at end of file\n", "a\nb\nc\n"),
     );
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error.message).toContain("does not reach the end of the file");
+  });
+
+  it("refuses more lines after a no-newline marker on the same side", () => {
+    expect(() =>
+      parseGitDiff(diffFor("f.txt", "@@ -1,2 +1,2 @@\n-a\n+A\n\\ No newline at end of file\n b\n")),
+    ).toThrow(/follows a "\\ No newline at end of file" marker on the same side/);
+  });
+
+  it("does not read the diff's final newline as an empty context line", () => {
+    expect(() => parseGitDiff(diffFor("f.txt", "@@ -1,2 +1,2 @@\n-a\n+b\n"))).toThrow(
+      /fewer lines than its header counts/,
+    );
+  });
+
+  it("keeps an empty context line whose space was stripped at the end of the diff", () => {
+    const diffs = parseGitDiff(diffFor("f.txt", "@@ -1,2 +1,2 @@\n-a\n+b\n\n"));
+    expect(diffs[0]?.hunks[0]?.oldLines).toEqual(["a", ""]);
+  });
+
+  it("names the hunk that no longer matches when the file changed since the diff", async () => {
+    const { fs } = await seed({ "f.txt": { bytes: "a\nb \nc\n" } });
+    const result = await commitDiff(
+      fs,
+      diffFor("f.txt", "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n", "a\nb\nc\n"),
+    );
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.message).toContain("trailing-whitespace");
+    expect(result.error.message).toContain("the diff was made from version");
+  });
+
+  it("refuses a content change with no index line", () => {
+    expect(() =>
+      parseGitDiff("diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-a\n+b\n"),
+    ).toThrow(/has no `index` line/);
+  });
+
+  it("stops reading files past the commit's file limit", () => {
+    const section = (n: number) =>
+      `diff --git a/f${n} b/f${n}\nnew file mode 100644\nindex 0000000..e69de29\n`;
+    expect(() => parseGitDiff(section(1) + section(2) + section(3), 2)).toThrow(
+      /more than 2 files/,
+    );
+  });
+
+  it("does not read the next file as reverse binary data", () => {
+    const text =
+      "diff --git a/b.bin b/b.bin\nnew file mode 100644\nindex 0000000..e69de29\nGIT binary patch\nliteral 0\nHcmV?d00001\n\nliteral 0\nHcmV?d00001\n" +
+      "diff --git a/c.txt b/c.txt\nnew file mode 100644\nindex 0000000..e69de29\n";
+    expect(() => parseGitDiff(text)).toThrow(/not ended by an empty line/);
+  });
+
+  it("refuses a new file under another new file, whatever sorts between them", () => {
+    const section = (path: string) =>
+      `diff --git a/${path} b/${path}\nnew file mode 100644\nindex 0000000..e69de29\n`;
+    const diffs = parseGitDiff(section("docs") + section("docs-old") + section("docs/index.md"));
+    expect(diffPathProblem(diffs)).toContain("docs/index.md");
+  });
+
+  it("caps line comparisons across every file in a request", () => {
+    const budget = new HunkBudget();
+    budget.spent = MAX_LINE_COMPARISONS;
+    const { hunks } = parseHunks("f.txt", ["@@ -1 +1 @@", "-a", "+b"], 0);
+    expect(() => applyHunks("f.txt", "a\n", hunks, budget)).toThrow(/took too long/);
+  });
+
+  it("applies a hunk with very many lines", () => {
+    const lines = Array.from({ length: 300_000 }, (_, n) => `+${n}`);
+    const { hunks } = parseHunks("f.txt", ["@@ -0,0 +1,300000 @@", ...lines], 0);
+    expect(applyHunks("f.txt", "", hunks).split("\n")).toHaveLength(300_001);
   });
 
   it("refuses a binary change sent without its data", () => {
