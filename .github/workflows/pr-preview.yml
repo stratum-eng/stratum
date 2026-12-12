@@ -300,7 +300,10 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft
     permissions:
+      # The timeline is an Issues API endpoint; a pull request's timeline is
+      # also served for pull-requests: read, but issues: read makes sure.
       pull-requests: read
+      issues: read
     outputs:
       allowed: ${{ steps.check.outputs.allowed }}
     steps:

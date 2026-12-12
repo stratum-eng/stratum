@@ -498,7 +498,7 @@ jobs:
       # Before sudo goes: the designer takes screenshots with a headless browser.
       - name: Install a headless browser
         if: matrix.role == 'designer'
-        run: npx --yes playwright@1 install --with-deps chromium
+        run: npx --yes playwright@1.66.0 install --with-deps chromium
 
       # The pull request's review feedback from members and review bots only
       # (scripts/workshop.mjs, trustedFeedback), before the agent starts.

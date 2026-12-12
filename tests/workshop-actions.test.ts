@@ -2309,6 +2309,19 @@ describe("the merge pass", () => {
       { status: "closed" },
     ]);
   });
+
+  it("leaves a merged pull request from a fork alone, though it copies the branch name and Workshop line", async () => {
+    const fromFork = {
+      ...openPr,
+      state: "closed",
+      merged_at: "2026-12-09T15:00:00Z",
+      merge_commit_sha: "fedcba9876543210",
+      head: { ...openPr.head, repo: { full_name: "someone/stratum" } },
+    };
+    const f = fakes({ closed: [fromFork] });
+    await f.run();
+    expect(f.patches).toEqual([]);
+  });
 });
 
 interface Step {
@@ -2344,7 +2357,7 @@ describe("the PR preview", () => {
   it("won't deploy a PR the workshop marked ready, since no person approved its code", () => {
     const preview = parse(prPreviewWorkflow) as Workflow;
     const guard = job(preview, "preview_guard");
-    expect(guard.permissions).toEqual({ "pull-requests": "read" });
+    expect(guard.permissions).toEqual({ "pull-requests": "read", issues: "read" });
     expect(guard.steps[0]?.run).toContain('select(.event == "ready_for_review")');
     // Only a person counts: any app (the workshop's github-actions[bot] among
     // them) is a Bot.

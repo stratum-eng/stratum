@@ -1295,6 +1295,9 @@ async function reconcileMerged({ github, owner, repo, stratum, core }) {
     });
     for (const pr of closed) {
       if (!pr.merged_at || !pr.head?.ref?.startsWith("stratum/chg_")) continue;
+      // Only a branch of this repository, as Stratum promotes: a fork's pull
+      // request can copy the branch name and the Workshop line.
+      if (pr.head?.repo?.full_name !== `${owner}/${repo}`) continue;
       const issueNumber = workshopIssueNumber(pr.body);
       if (issueNumber === null) continue;
       const issue = await stratum.get(issueNumber).catch(() => null);
