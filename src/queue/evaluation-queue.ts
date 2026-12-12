@@ -196,7 +196,7 @@ async function consumeOne(
       env,
       logger,
       { changeId, runId },
-      { ...(waitUntil ? { waitUntil } : {}), allowAsyncReview: true },
+      { ...(waitUntil ? { waitUntil } : {}), allowAsyncReview: true, queued: true },
     );
     if (result.success) {
       msg.ack();

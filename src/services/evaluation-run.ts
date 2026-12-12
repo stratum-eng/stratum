@@ -30,6 +30,7 @@ import { recordChangedPaths } from "../storage/change-overlap";
 import { type UpdateChangeStatusOpts, getChange } from "../storage/changes";
 import { type BillingSubject, type CostSample, recordCosts } from "../storage/costs";
 import type { EvalRun } from "../storage/eval-runs";
+import { recordQueueWait } from "../storage/evaluation-queue-waits";
 import {
   getExternalPullRequestByChange,
   supersedeImportedChange,
@@ -93,6 +94,11 @@ export interface EvaluationRunOptions {
    * inline, as before.
    */
   allowAsyncReview?: boolean;
+  /**
+   * The run was picked up from the evaluation queue, so its wait between being
+   * requested and starting is recorded (SI-122). Inline runs never waited.
+   */
+  queued?: boolean;
 }
 
 /**
@@ -142,7 +148,8 @@ export async function runEvaluationJob(
   // How long the run waited between being requested and a consumer picking it
   // up (SI-122): the number that says whether evaluation concurrency is enough.
   const requestedAt = change.evalRequestedAt ? Date.parse(change.evalRequestedAt) : Number.NaN;
-  const queueWaitMs = Number.isNaN(requestedAt) ? undefined : Math.max(0, Date.now() - requestedAt);
+  const pickedUpAt = Date.now();
+  const queueWaitMs = Number.isNaN(requestedAt) ? undefined : Math.max(0, pickedUpAt - requestedAt);
   if (change.status !== "evaluating" || change.evalRunId !== runId) {
     log.info("Evaluation run superseded before it started", {
       status: change.status,
@@ -151,6 +158,15 @@ export async function runEvaluationJob(
     return ok({ status: "superseded" });
   }
   log.info("Evaluation run started", { ...(queueWaitMs !== undefined ? { queueWaitMs } : {}) });
+  if (options.queued === true && queueWaitMs !== undefined && change.evalRequestedAt) {
+    await recordQueueWait(env.DB, log, {
+      runId,
+      changeId,
+      requestedAt: change.evalRequestedAt,
+      startedAt: new Date(pickedUpAt).toISOString(),
+      waitMs: queueWaitMs,
+    });
+  }
 
   // A change from a pull request on the mirror is evaluated only at the head
   // that was imported. An import that died after starting its run, or whose
