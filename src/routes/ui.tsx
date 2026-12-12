@@ -147,7 +147,13 @@ import { SyncPage } from "../ui/pages/sync";
 import { TagsPage } from "../ui/pages/tags";
 import { UsagePage } from "../ui/pages/usage";
 import { WorkspacesPage } from "../ui/pages/workspaces";
-import { MAX_RAW_FILE_BYTES, rawFileHeaders, rawFilePathFromUrl } from "../ui/raw-file";
+import {
+  MAX_RAW_FILE_BYTES,
+  etagMatches,
+  rawFileEtag,
+  rawFileHeaders,
+  rawFilePathFromUrl,
+} from "../ui/raw-file";
 import {
   type BindingContext,
   canReadProject,
@@ -3349,10 +3355,17 @@ app.get("/:namespace/:slug/raw/*", async (c) => {
 
   // Set through the context, not on a new Response: the security middleware
   // already put the app's HTML policy on this context, and these replace it.
-  const headers = rawFileHeaders(filePath, read.data.data, {
-    publicProject: project.visibility === "public",
-  });
+  const publicProject = project.visibility === "public";
+  const headers = rawFileHeaders(filePath, read.data.data, { publicProject });
   for (const [name, value] of Object.entries(headers)) c.header(name, value);
+  // A public file is stored but revalidated on every use (after the access
+  // check above), so an unchanged file answers 304. A private file is never
+  // stored, so it has nothing to revalidate.
+  if (publicProject) {
+    const etag = await rawFileEtag(read.data.data);
+    c.header("ETag", etag);
+    if (etagMatches(c.req.header("If-None-Match"), etag)) return c.body(null, 304);
+  }
   // Never backed by a SharedArrayBuffer: read from a Blob.
   return c.body(read.data.data as Uint8Array<ArrayBuffer>, 200);
 });

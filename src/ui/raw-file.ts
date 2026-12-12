@@ -17,10 +17,12 @@
 export const MAX_RAW_FILE_BYTES = 10 * 1024 * 1024;
 
 /**
- * How long a browser may reuse a public project's raw file. Never a shared
- * cache, so a project made private stops being served within this window.
+ * A public project's raw file may be stored, but never reused without asking
+ * the route again (`no-cache`), so the access check runs on every use: a
+ * project made private stops being served at once. The ETag keeps a repeat
+ * view to a 304 instead of the bytes.
  */
-export const RAW_FILE_CACHE_CONTROL = "private, max-age=300";
+export const RAW_FILE_CACHE_CONTROL = "private, no-cache";
 
 /**
  * A private project's raw file is never stored: a browser cache is keyed by URL,
@@ -102,8 +104,9 @@ function hasSignature(format: RasterFormat, bytes: Uint8Array): boolean {
         (bytes[1] ?? 0) * 0x10000 +
         (bytes[2] ?? 0) * 0x100 +
         (bytes[3] ?? 0);
-      // The brands end where the box does; a box that claims to be huge is read no further than this.
-      const end = Math.min(bytes.length, boxSize, 256);
+      // The brands end where the box does (a size of 0 means the box runs to the
+      // end of the file); a box that claims to be huge is read no further than this.
+      const end = Math.min(bytes.length, boxSize === 0 ? bytes.length : boxSize, 256);
       for (let at = 8; at + 4 <= end; at += 4) {
         // Offset 12 is the minor version, not a brand.
         if (at === 12) continue;
@@ -170,6 +173,32 @@ export function rawFilePathFromUrl(url: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A strong ETag for a raw file's bytes: their SHA-256, so a browser revalidating
+ * a public file it already holds gets a 304 when the file hasn't changed.
+ */
+export async function rawFileEtag(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>),
+  );
+  const hex = Array.from(digest.subarray(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+  return `"${hex}"`;
+}
+
+/**
+ * Whether an `If-None-Match` header names this ETag (or is `*`), so the browser's
+ * stored copy is still the file.
+ */
+export function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
+  if (ifNoneMatch === undefined) return false;
+  return ifNoneMatch
+    .split(",")
+    .map((tag) => tag.trim().replace(/^W\//, ""))
+    .some((tag) => tag === "*" || tag === etag);
 }
 
 /** `/@ns/slug/raw/<path>`, each segment encoded, with `?ref=` off the default branch. */

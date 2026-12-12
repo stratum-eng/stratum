@@ -6,7 +6,9 @@ import type { Env, ProjectEntry } from "../src/types";
 import {
   MAX_RAW_FILE_BYTES,
   RAW_FILE_CSP,
+  etagMatches,
   isRasterImagePath,
+  rawFileEtag,
   rawFileHeaders,
 } from "../src/ui/raw-file";
 import { err } from "../src/utils/result";
@@ -87,8 +89,8 @@ function serves(data: Uint8Array) {
   });
 }
 
-async function get(env: Env, path: string): Promise<Response> {
-  return app.fetch(new Request(`http://localhost${path}`), env);
+async function get(env: Env, path: string, headers?: HeadersInit): Promise<Response> {
+  return app.fetch(new Request(`http://localhost${path}`, { headers }), env);
 }
 
 beforeEach(() => {
@@ -108,7 +110,9 @@ describe("UI GET /:namespace/:slug/raw/*", () => {
     expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
     // The app's own page policy is replaced, not added to.
     expect(res.headers.get("Content-Security-Policy")).toBe(RAW_FILE_CSP);
-    expect(res.headers.get("Cache-Control")).toBe("private, max-age=300");
+    // Stored, but revalidated on every use, so the access check always runs.
+    expect(res.headers.get("Cache-Control")).toBe("private, no-cache");
+    expect(res.headers.get("ETag")).toBe(await rawFileEtag(PNG));
     expect(res.headers.get("Content-Disposition")).toBeNull();
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(PNG);
     expect(vi.mocked(readFileBytesNative)).toHaveBeenCalledWith(
@@ -119,6 +123,38 @@ describe("UI GET /:namespace/:slug/raw/*", () => {
       "main",
       MAX_RAW_FILE_BYTES,
     );
+  });
+
+  it("answers 304 when a public file hasn't changed, after the access check", async () => {
+    const env = makeEnv();
+    await seedProject(env);
+    serves(PNG);
+    const etag = await rawFileEtag(PNG);
+
+    const unchanged = await get(env, "/@owner/repo/raw/docs/logo.png", { "If-None-Match": etag });
+    expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get("ETag")).toBe(etag);
+    expect(unchanged.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect((await unchanged.arrayBuffer()).byteLength).toBe(0);
+
+    const changed = await get(env, "/@owner/repo/raw/docs/logo.png", {
+      "If-None-Match": '"stale"',
+    });
+    expect(changed.status).toBe(200);
+    expect(new Uint8Array(await changed.arrayBuffer())).toEqual(PNG);
+  });
+
+  it("revalidating a file of a project made private is refused, not answered 304", async () => {
+    const env = makeEnv();
+    await seedProject(env, { visibility: "private" });
+    serves(PNG);
+
+    const res = await get(env, "/@owner/repo/raw/docs/logo.png", {
+      "If-None-Match": await rawFileEtag(PNG),
+    });
+
+    expect(res.status).toBe(404);
+    expect(vi.mocked(readFileBytesNative)).not.toHaveBeenCalled();
   });
 
   it("reads a name with a space, as the Markdown renderer encodes it", async () => {
@@ -270,6 +306,12 @@ describe("rawFileHeaders", () => {
         [0, 0, 0, 0x1c, ...ascii("ftyp"), ...ascii("avif"), 0, 0, 0, 0, ...ascii("mif1")],
         "image/avif",
       ],
+      // A box size of 0 means the box runs to the end of the file.
+      [
+        "z.avif",
+        [0, 0, 0, 0, ...ascii("ftyp"), ...ascii("avif"), 0, 0, 0, 0, ...ascii("mif1")],
+        "image/avif",
+      ],
       [
         "b.avif",
         [0, 0, 0, 0x1c, ...ascii("ftyp"), ...ascii("mif1"), 0, 0, 0, 0, ...ascii("avif")],
@@ -307,8 +349,17 @@ describe("rawFileHeaders", () => {
     expect(privateHeaders["Cross-Origin-Resource-Policy"]).toBe("same-origin");
 
     const publicHeaders = rawFileHeaders("a.png", PNG, { publicProject: true });
-    expect(publicHeaders["Cache-Control"]).toBe("private, max-age=300");
+    expect(publicHeaders["Cache-Control"]).toBe("private, no-cache");
     expect(publicHeaders["Cross-Origin-Resource-Policy"]).toBeUndefined();
+  });
+
+  it("matches an ETag in If-None-Match, weak or in a list, and *", () => {
+    expect(etagMatches('"abc"', '"abc"')).toBe(true);
+    expect(etagMatches('W/"abc"', '"abc"')).toBe(true);
+    expect(etagMatches('"x", "abc"', '"abc"')).toBe(true);
+    expect(etagMatches("*", '"abc"')).toBe(true);
+    expect(etagMatches('"abd"', '"abc"')).toBe(false);
+    expect(etagMatches(undefined, '"abc"')).toBe(false);
   });
 
   it("treats only raster extensions as images", () => {
