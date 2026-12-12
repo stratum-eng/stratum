@@ -62,20 +62,74 @@ describe("FileViewerPage", () => {
     expect(html).toContain("&lt;script&gt;");
   });
 
-  it("renders binary message without a code block", () => {
+  it("renders binary message without a code block, with a download link", () => {
     const html = renderToString(
       <FileViewerPage
         project={project}
-        path="image.png"
+        path="dist/app.wasm"
         content={{ kind: "binary" }}
         user={user}
       />,
     );
     expect(html).toContain("Binary file");
+    expect(html).toContain(
+      '<a href="/@user/repo/raw/dist/app.wasm" download="app.wasm">Download</a>',
+    );
     expect(html).not.toContain("<code");
   });
 
-  it("renders oversize message without a code block", () => {
+  it("shows an image file as itself, from the raw route on the branch being viewed (SI-127)", () => {
+    const html = renderToString(
+      <FileViewerPage
+        project={project}
+        path="docs/arch diagram.png"
+        content={{ kind: "binary" }}
+        user={user}
+        refName="release/2.x"
+      />,
+    );
+    expect(html).toContain('class="file-viewer-image"');
+    expect(html).toContain('src="/@user/repo/raw/docs/arch%20diagram.png?ref=release%2F2.x"');
+    expect(html).toContain('alt="arch diagram.png"');
+    // A Download link stays beside the image, which also covers a file named
+    // like an image whose bytes are not one (the raw route sends it as a download).
+    expect(html).toContain('download="arch diagram.png">Download</a>');
+    expect(html).not.toContain("Binary file");
+  });
+
+  it("offers neither image nor download for a file over the raw route's limit", () => {
+    for (const [path, kind] of [
+      ["photo.jpg", "binary"],
+      ["photo.jpg", "oversize"],
+      ["big.csv", "oversize"],
+    ] as const) {
+      const html = renderToString(
+        <FileViewerPage
+          project={project}
+          path={path}
+          content={{ kind, bytes: 11 * 1024 * 1024 }}
+          user={user}
+        />,
+      );
+      expect(html, `${path} ${kind}`).toContain("over 10 MB");
+      expect(html).not.toContain("/raw/");
+    }
+  });
+
+  it("shows a large image too, which is never shown as text", () => {
+    const html = renderToString(
+      <FileViewerPage
+        project={project}
+        path="shot.jpg"
+        content={{ kind: "oversize" }}
+        user={user}
+      />,
+    );
+    expect(html).toContain('src="/@user/repo/raw/shot.jpg"');
+    expect(html).not.toContain("512 KB");
+  });
+
+  it("renders oversize message without a code block, with a download link", () => {
     const html = renderToString(
       <FileViewerPage
         project={project}
@@ -85,6 +139,7 @@ describe("FileViewerPage", () => {
       />,
     );
     expect(html).toContain("512 KB");
+    expect(html).toContain('<a href="/@user/repo/raw/big.csv" download="big.csv">Download</a>');
     expect(html).not.toContain("<code");
   });
 
