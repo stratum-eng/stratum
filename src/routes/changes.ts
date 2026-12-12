@@ -2878,7 +2878,7 @@ async function promotionNeedsPerson(
   }
   if (compared.data.differs) {
     return needsPerson(
-      `The workspace's ${GITHUB_CONFIG_DIR}/ differs from the project's. A pull request runs the workflows on its own branch with the repository's secrets, as soon as it opens. ${askPerson} If the change does not touch ${GITHUB_CONFIG_DIR}/, the workspace is behind the project: bring it up to date and evaluate again.`,
+      `The workspace's ${GITHUB_CONFIG_DIR}/ differs from the project's. A pull request runs the workflows on its own branch with the repository's secrets, as soon as it opens. ${askPerson} If the change does not touch ${GITHUB_CONFIG_DIR}/, the workspace is behind the project: bring it up to date with stratum_update_workspace (POST /api/workspaces/{namespace}/{slug}/workspaces/{name}/update), which evaluates it again, then promote once it is accepted.`,
       // A workspace that is not behind the project differs only by the
       // change's own edits, so a person really is what it waits on. One that
       // is behind may differ by the project's newer commits instead, which
@@ -2934,7 +2934,7 @@ async function promotionNeedsPerson(
   }
   if (onGitHub.oid !== compared.data.workspaceEntryOid) {
     return needsPerson(
-      `The workspace's ${GITHUB_CONFIG_DIR}/ differs from ${github.base} on GitHub, so the project is behind its GitHub repository. Sync the project, bring the workspace up to date and evaluate again. ${askPerson}`,
+      `The workspace's ${GITHUB_CONFIG_DIR}/ differs from ${github.base} on GitHub, so the project is behind its GitHub repository. Sync the project, then bring the workspace up to date with stratum_update_workspace, which evaluates it again. ${askPerson}`,
     );
   }
   return null;
