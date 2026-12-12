@@ -338,6 +338,13 @@ describe("escapeMentions", () => {
     expect(escapeMentions(text)).toBe("Use `example\n@alice` here, then `@bob`.");
   });
 
+  it("handles CRLF line endings and protocol-relative URLs", () => {
+    const crlf = "```\r\nnpm i @scope/pkg\r\n```\r\nThen @bob.";
+    expect(escapeMentions(crlf)).toBe("```\r\nnpm i @scope/pkg\r\n```\r\nThen `@bob`.");
+    const relative = "See //example.test?q=@alice.";
+    expect(escapeMentions(relative)).toBe(relative);
+  });
+
   it("ends a fence only on a line of fence characters alone", () => {
     const text = "```\n``` @x is still code\n```\nThen @bob.";
     expect(escapeMentions(text)).toBe("```\n``` @x is still code\n```\nThen `@bob`.");

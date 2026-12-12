@@ -568,7 +568,7 @@ export function escapeMentions(markdown: string): string {
     if (fence) {
       out.push(line);
       // A closing fence is the fence characters alone (at least as many).
-      const closer = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      const closer = /^ {0,3}(`{3,}|~{3,})[ \t\r]*$/.exec(line)?.[1];
       if (closer && closer[0] === fence[0] && closer.length >= fence.length) fence = null;
       continue;
     }
@@ -613,10 +613,10 @@ function wrapMentions(text: string): string {
   return text.replace(MENTION, (mention, offset: number, whole: string) => {
     const before = offset > 0 ? whole[offset - 1] : "";
     if (before && /[A-Za-z0-9_/.@`]/.test(before)) return mention;
-    // Inside a URL (the run of non-space text around it has a scheme or www.).
+    // Inside a URL (the run of non-space text before it has // or www.).
     const start = whole.slice(0, offset).search(/\S*$/);
     const token = whole.slice(start, offset);
-    if (/[A-Za-z][A-Za-z0-9+.-]*:\/\/|www\./i.test(token)) return mention;
+    if (/\/\/|www\./i.test(token)) return mention;
     return `\`${mention}\``;
   });
 }
