@@ -116,7 +116,8 @@ So:
   inline-comment tool on a `pull_request` event;
 - the pull request preview doesn't run on these pull requests (its guard also
   skips later pushes; see Guardrails).
-  CodeRabbit (a GitHub App, not a workflow) and Stratum Review still do.
+  Stratum Review (a GitHub App, not a workflow) still does. CodeRabbit no
+  longer reviews this repository (retired Dec 12, 2026, Stratum issue #162).
 
 GitHub's auto-merge isn't used for the same reason: a merge it makes for
 `GITHUB_TOKEN` starts no deploy.
@@ -141,7 +142,7 @@ report adds them up.
 - **The agents' GitHub token is read-only** (contents, pull requests and issues
   all read). Code reaches GitHub only through Stratum. Every other write an agent
   wants (a review, a reply on a thread, a resolved thread, dismissing a stale
-  CodeRabbit request for changes, the foreman's soak ledger) goes in its final
+  CodeRabbit request for changes left from before its retirement, the foreman's soak ledger) goes in its final
   answer, and the "After the agents" job, which runs no model, makes it after
   checking it: only from an agent with an issue of its own (the foreman's
   only GitHub write is its soak ledger), only on the open workshop pull request for that issue, a reply or thread only on that pull request, a review only on its
