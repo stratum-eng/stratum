@@ -86,8 +86,8 @@ describe("declaresName", () => {
     expect(declaresName("import * as path from 'node:path';", "path")).toBe(true);
     expect(declaresName("import {\n  a,\n  type B,\n  c as d,\n} from './x';", "d")).toBe(true);
     expect(declaresName("const { env, logger: log } = ctx;", "env")).toBe(true);
-    expect(declaresName("from utils import load, save\n", "save")).toBe(true);
-    expect(declaresName("def handler(event):\n    pass\n", "handler")).toBe(true);
+    expect(declaresName("from utils import load, save\n", "save", "u.py")).toBe(true);
+    expect(declaresName("def handler(event):\n    pass\n", "handler", "h.py")).toBe(true);
   });
 
   it("does not count a name declared only inside a function, or a longer name", () => {
@@ -95,6 +95,41 @@ describe("declaresName", () => {
     expect(declaresName("const loggerFactory = make();", "logger")).toBe(false);
     expect(declaresName("const x = obj.logger;", "logger")).toBe(false);
     expect(declaresName("// const logger = make();", "logger")).toBe(false);
+  });
+
+  it("skips comments, strings and unindented nested scopes", () => {
+    expect(declaresName("/*\nconst logger = make();\n*/\nlogger.info();", "logger")).toBe(false);
+    expect(declaresName("const doc = `\nconst logger = 1;\n`;", "logger")).toBe(false);
+    expect(declaresName("const s = 'const logger = 1';", "logger")).toBe(false);
+    expect(
+      declaresName("function f() {\nconst logger = make();\n}\nlogger.info();", "logger"),
+    ).toBe(false);
+    expect(declaresName("if (ok) {\nlet logger = 1;\n}", "logger")).toBe(false);
+    expect(declaresName("const re = /['\"{]/g;\nconst logger = make();", "logger")).toBe(true);
+    expect(declaresName("const a = `${x}`;\nconst logger = make();", "logger")).toBe(true);
+  });
+
+  it("counts an alias's new name, not the name it renames", () => {
+    expect(declaresName("const { logger: log } = ctx;", "logger")).toBe(false);
+    expect(declaresName("const { logger: log } = ctx;", "log")).toBe(true);
+    expect(declaresName("import { logger as log } from './x';", "logger")).toBe(false);
+    expect(declaresName("import { logger as log } from './x';", "log")).toBe(true);
+    expect(declaresName("const { a: { b = 1 }, ...rest } = obj;", "b")).toBe(true);
+    expect(declaresName("const { a: { b = 1 }, ...rest } = obj;", "rest")).toBe(true);
+    expect(declaresName("const [first, , third] = list;", "third")).toBe(true);
+    expect(declaresName("from utils import load as l\n", "load", "x.py")).toBe(false);
+    expect(declaresName("import os.path as p\n", "p", "x.py")).toBe(true);
+  });
+
+  it("counts nothing when the source does not read cleanly", () => {
+    expect(declaresName("const logger = make();\nfunction f() {", "logger")).toBe(false);
+    expect(declaresName("const logger = make();\nconst s = 'open;\n", "logger")).toBe(false);
+  });
+
+  it("in Python, counts only unindented declarations", () => {
+    expect(declaresName("class A:\n    def run(self):\n        pass\n", "run", "a.py")).toBe(false);
+    expect(declaresName("def run():\n    pass\n", "run", "a.py")).toBe(true);
+    expect(declaresName('"""\ndef run():\n"""\n', "run", "a.py")).toBe(false);
   });
 });
 
@@ -211,6 +246,9 @@ describe("LLMEvaluator: undefined-name findings (SI-158)", () => {
     const { p, sent } = provider();
     await new LLMEvaluator(p).evaluate(diff, policy, logger, {});
     const system = sent[0]?.find((m) => m.role === "system")?.content ?? "";
-    expect(system).toContain("never report a name as undefined or unresolved");
+    expect(system).toContain(
+      "do not report a name as undefined only because its declaration is not shown",
+    );
+    expect(system).toContain("uses outside the function or block that declares it");
   });
 });

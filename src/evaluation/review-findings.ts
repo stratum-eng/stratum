@@ -380,36 +380,323 @@ export function undefinedNameClaim(finding: ReviewFinding): string | undefined {
 /**
  * Whether `text` declares or imports `name` at the top level of the file,
  * where it is in scope everywhere below: a `const`, `let`, `var`, function,
- * class, interface, type, enum or namespace of that name starting a line
- * (optionally `export`ed or `declare`d), a top-level destructuring that binds
- * it, or an import that brings it in (JavaScript and TypeScript, plus
- * Python's `def`, `class` and imports and Go's `func` and `var`). A name
- * declared only inside a function is not counted, so a real out-of-scope use
- * is still reported. A reading of the source, not a parser: it can miss a
- * binding, which only keeps a finding, never drops a true one.
+ * class, interface, type, enum or namespace of that name (optionally
+ * `export`ed or `declare`d), a top-level destructuring whose local binding is
+ * that name, or an import that binds it locally (JavaScript and TypeScript,
+ * plus Python's `def`, `class` and imports and Go's `func` and `var`).
+ * Comments and strings are skipped, and a declaration counts only outside
+ * every bracket, so a name declared inside a function or block, however it
+ * is indented, is not counted and a real out-of-scope use is still reported.
+ * An alias binds only its new name: `import { logger as log }` and
+ * `const { logger: log } = ctx` do not declare `logger`. A reading of the
+ * source, not a parser: when the source cannot be read cleanly (an
+ * unterminated string or comment, unbalanced brackets) nothing counts, so it
+ * can only keep a finding, never drop a true one.
  */
-export function declaresName(text: string, name: string): boolean {
+export function declaresName(text: string, name: string, path = ""): boolean {
+  const python = /\.pyi?$/i.test(plainPath(path));
+  const scanned = scanSource(
+    text,
+    python ? "python" : /\.go$/i.test(plainPath(path)) ? "go" : "js",
+  );
+  if (scanned === undefined) return false;
+  const { code, depth } = scanned;
   const n = name.replace(/\$/g, "\\$");
-  const before = "(?<![\\w$.])";
   const after = "(?![\\w$])";
-  const lead = "^(?:export\\s+(?:default\\s+)?)?(?:declare\\s+)?(?:async\\s+)?";
-  const patterns = [
-    new RegExp(
-      `${lead}(?:const|let|var|function\\*?|class|abstract\\s+class|interface|type|enum|namespace|def|func)\\s+${n}${after}`,
-      "m",
-    ),
-    new RegExp(
-      `${lead}(?:const|let|var)\\s*[{[][^}\\]]*?${before}${n}${after}[^}\\]]*?[}\\]]\\s*=`,
-      "m",
-    ),
-    new RegExp(
-      `^import\\s+(?:type\\s+)?(?:[\\w$]+\\s*,\\s*)?\\{[^}]*?${before}${n}${after}[^}]*\\}\\s*from\\b`,
-      "m",
-    ),
-    new RegExp(`^import\\s+(?:type\\s+)?(?:\\*\\s+as\\s+)?${n}\\s*(?:,|from\\b)`, "m"),
-    new RegExp(`^from\\s+\\S+\\s+import\\s+[^\\n]*${before}${n}${after}`, "m"),
-  ];
-  return patterns.some((pattern) => pattern.test(text));
+  const lead = `${python ? "^" : "^[ \\t]*"}(?:export\\s+(?:default\\s+)?)?(?:declare\\s+)?(?:async\\s+)?`;
+  const atTop = (match: RegExpExecArray): boolean => depth[match.index] === 0;
+  const each = (pattern: RegExp, test: (match: RegExpExecArray) => boolean): boolean => {
+    for (const match of code.matchAll(pattern)) {
+      if (atTop(match) && test(match)) return true;
+    }
+    return false;
+  };
+  if (
+    each(
+      new RegExp(
+        `${lead}(?:const|let|var|function\\s*\\*?|class|abstract\\s+class|interface|type|enum|namespace|def|func)\\s+${n}${after}`,
+        "gm",
+      ),
+      () => true,
+    )
+  ) {
+    return true;
+  }
+  // Top-level destructuring: the local bindings of the pattern, then `=`.
+  if (
+    each(new RegExp(`${lead}(?:const|let|var)\\s*(?=[{[])`, "gm"), (match) => {
+      const open = match.index + match[0].length;
+      const close = closingBracket(code, open);
+      if (close === undefined || !/^\s*=/.test(code.slice(close + 1))) return false;
+      return patternNames(code.slice(open, close + 1)).includes(name);
+    })
+  ) {
+    return true;
+  }
+  if (python) {
+    return (
+      each(/^from[ \t]+\S+[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)/gm, (match) =>
+        importedNames((match[1] ?? "").replace(/[()]/g, "")).includes(name),
+      ) ||
+      each(/^import[ \t]+([^\n]*)/gm, (match) =>
+        splitTopLevel(match[1] ?? "").some((part) => pythonModuleBinding(part) === name),
+      )
+    );
+  }
+  return (
+    each(
+      /^[ \t]*import\s+(?:type\s+)?(?:([A-Za-z_$][\w$]*)\s*,\s*)?\{([^}]*)\}\s*from\b/gm,
+      (match) => match[1] === name || importedNames(match[2] ?? "").includes(name),
+    ) ||
+    each(
+      /^[ \t]*import\s+(?:type\s+)?(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s*(?:,|from\b)/gm,
+      (match) => match[1] === name,
+    )
+  );
+}
+
+/** The local names an import list binds: `a`, `type b`, `c as d` bind a, b and d. */
+function importedNames(list: string): string[] {
+  return splitTopLevel(list).flatMap((part) => {
+    const words = part
+      .trim()
+      .replace(/^type\s+/, "")
+      .split(/\s+as\s+/);
+    const local = words[words.length - 1]?.trim() ?? "";
+    return new RegExp(`^${IDENT}$`).test(local) ? [local] : [];
+  });
+}
+
+/** The name Python's `import a.b` or `import a.b as c` binds: a, or c. */
+function pythonModuleBinding(part: string): string | undefined {
+  const words = part.trim().split(/\s+as\s+/);
+  const local = words.length > 1 ? words[words.length - 1] : words[0]?.split(".")[0];
+  return local?.trim();
+}
+
+/** The local names a destructuring pattern (`{...}` or `[...]`) binds. */
+function patternNames(pattern: string): string[] {
+  const object = pattern.startsWith("{");
+  return splitTopLevel(pattern.slice(1, -1)).flatMap((element) => {
+    const colon = object ? topLevelIndex(element, ":") : -1;
+    return bindingNames(colon >= 0 ? element.slice(colon + 1) : element);
+  });
+}
+
+/** The names one binding target binds: an identifier (with any default) or a nested pattern. */
+function bindingNames(target: string): string[] {
+  const t = target
+    .trim()
+    .replace(/^\.\.\./, "")
+    .trim();
+  if (t.startsWith("{") || t.startsWith("[")) {
+    const close = closingBracket(t, 0);
+    return close === undefined ? [] : patternNames(t.slice(0, close + 1));
+  }
+  const id = new RegExp(`^(${IDENT})`).exec(t)?.[1];
+  return id === undefined ? [] : [id];
+}
+
+/** `text` split at commas outside brackets. */
+function splitTopLevel(text: string): string[] {
+  const parts: string[] = [];
+  let level = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") level++;
+    else if (c === ")" || c === "]" || c === "}") level--;
+    else if (c === "," && level === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts.filter((part) => part.trim() !== "");
+}
+
+/** The first index of `char` in `text` outside brackets, or -1. */
+function topLevelIndex(text: string, char: string): number {
+  let level = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") level++;
+    else if (c === ")" || c === "]" || c === "}") level--;
+    else if (c === char && level === 0) return i;
+  }
+  return -1;
+}
+
+/** The index of the bracket closing the one at `open`, in text whose strings are blanked. */
+function closingBracket(text: string, open: number): number | undefined {
+  let level = 0;
+  for (let i = open; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") level++;
+    else if (c === ")" || c === "]" || c === "}") {
+      level--;
+      if (level === 0) return i;
+    }
+  }
+  return undefined;
+}
+
+/** Words after which a `/` starts a regular expression rather than a division. */
+const REGEX_AFTER_WORDS = new Set([
+  "return",
+  "typeof",
+  "case",
+  "do",
+  "else",
+  "in",
+  "of",
+  "void",
+  "yield",
+  "await",
+  "delete",
+  "instanceof",
+  "new",
+  "throw",
+]);
+
+/**
+ * The source with every comment and string blanked to spaces (newlines kept,
+ * so offsets and line starts stay put), and the bracket depth at each offset.
+ * Undefined when the source does not read cleanly: an unterminated string,
+ * comment or template, or brackets that do not balance.
+ */
+function scanSource(
+  text: string,
+  lang: "js" | "python" | "go",
+): { code: string; depth: number[] } | undefined {
+  const out = text.split("");
+  const depth = new Array<number>(text.length).fill(0);
+  let level = 0;
+  const templates: number[] = [];
+  let lastCode = "";
+  const blank = (from: number, to: number): void => {
+    for (let k = from; k < to && k < text.length; k++) {
+      depth[k] = level;
+      if (out[k] !== "\n") out[k] = " ";
+    }
+  };
+  // Reads a template literal's text from `from` up to its closing backtick
+  // or its next `${`. Returns where code resumes, or undefined when unterminated.
+  const template = (from: number): number | undefined => {
+    for (let j = from; j < text.length; j++) {
+      if (text[j] === "\\") {
+        j++;
+      } else if (text[j] === "`") {
+        blank(from, j + 1);
+        return j + 1;
+      } else if (lang === "js" && text[j] === "$" && text[j + 1] === "{") {
+        blank(from, j + 2);
+        templates.push(level);
+        level++;
+        return j + 2;
+      }
+    }
+    return undefined;
+  };
+  let i = 0;
+  if (lang === "js" && text.startsWith("#!")) {
+    const end = text.indexOf("\n");
+    blank(0, end < 0 ? text.length : end);
+    i = end < 0 ? text.length : end;
+  }
+  while (i < text.length) {
+    const c = text[i] as string;
+    const next = text[i + 1];
+    if (lang === "python" ? c === "#" : c === "/" && next === "/") {
+      const end = text.indexOf("\n", i);
+      blank(i, end < 0 ? text.length : end);
+      i = end < 0 ? text.length : end;
+      continue;
+    }
+    if (lang !== "python" && c === "/" && next === "*") {
+      const end = text.indexOf("*/", i + 2);
+      if (end < 0) return undefined;
+      blank(i, end + 2);
+      i = end + 2;
+      continue;
+    }
+    if (lang === "python" && (text.startsWith('"""', i) || text.startsWith("'''", i))) {
+      const quote = text.slice(i, i + 3);
+      let j = i + 3;
+      while (j < text.length && !text.startsWith(quote, j)) j += text[j] === "\\" ? 2 : 1;
+      if (j >= text.length) return undefined;
+      blank(i, j + 3);
+      i = j + 3;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
+      if (j >= text.length || text[j] !== c) return undefined;
+      blank(i, j + 1);
+      i = j + 1;
+      lastCode = c;
+      continue;
+    }
+    if (c === "`" && lang !== "python") {
+      const resume = template(i + 1);
+      if (resume === undefined) return undefined;
+      blank(i, i + 1);
+      i = resume;
+      lastCode = "`";
+      continue;
+    }
+    if (lang === "js" && c === "/" && startsRegex(text, i, lastCode)) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < text.length && text[j] !== "\n") {
+        if (text[j] === "\\") j++;
+        else if (text[j] === "[") inClass = true;
+        else if (text[j] === "]") inClass = false;
+        else if (text[j] === "/" && !inClass) break;
+        j++;
+      }
+      if (j < text.length && text[j] === "/") {
+        j++;
+        while (j < text.length && /[a-z]/i.test(text[j] as string)) j++;
+        blank(i, j);
+        i = j;
+        lastCode = "/";
+        continue;
+      }
+    }
+    depth[i] = level;
+    if (c === "(" || c === "[" || c === "{") {
+      level++;
+    } else if (c === ")" || c === "]" || c === "}") {
+      level--;
+      if (level < 0) return undefined;
+      if (c === "}" && templates.length > 0 && templates[templates.length - 1] === level) {
+        templates.pop();
+        const resume = template(i + 1);
+        if (resume === undefined) return undefined;
+        i = resume;
+        lastCode = "`";
+        continue;
+      }
+    }
+    if (!/\s/.test(c)) lastCode = c;
+    i++;
+  }
+  if (level !== 0 || templates.length > 0) return undefined;
+  return { code: out.join(""), depth };
+}
+
+/** Whether the `/` at `i` starts a regular expression, judged by the code before it. */
+function startsRegex(text: string, i: number, lastCode: string): boolean {
+  const next = text[i + 1];
+  if (next === "/" || next === "*") return false;
+  if (lastCode === "") return true;
+  if (/[\w$]/.test(lastCode)) {
+    const word = /([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, i - 20), i))?.[1];
+    return word !== undefined && REGEX_AFTER_WORDS.has(word);
+  }
+  return !/[)\]`'"/]/.test(lastCode);
 }
 
 /**
@@ -429,7 +716,7 @@ export function dropUndefinedNameClaims(
   for (const finding of findings) {
     const name = undefinedNameClaim(finding);
     const text = name === undefined ? undefined : fileText(texts, finding.file);
-    if (name !== undefined && typeof text === "string" && declaresName(text, name)) {
+    if (name !== undefined && typeof text === "string" && declaresName(text, name, finding.file)) {
       dropped.push(finding);
     } else {
       kept.push(finding);
