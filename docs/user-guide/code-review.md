@@ -214,7 +214,10 @@ request, open or resolved, and resolves Stratum's open threads whose finding a
 complete review no longer reports; a review that failed without findings, was
 refused by a budget, or read only part of the change resolves nothing. A finding on a line
 the pull request's diff does not show is listed in the review's text instead,
-since GitHub only takes comments on those lines. Findings are never posted as
+since GitHub only takes comments on those lines. Minor and nit findings
+(wording, style) are listed in the review's text too, under "Smaller points",
+so they never open a thread to resolve; set `inlineMinorFindings: true` in the
+policy's `review:` block to post them inline like the rest. Findings are never posted as
 committable suggestions. Nothing is posted for a verdict on commits the pull
 request does not have yet. To turn the inline review off for a project, set
 `inlineComments: false` in the policy's `review:` block (see
@@ -318,11 +321,28 @@ one have not been reviewed. Every other evaluator, the secret scan included, sti
 the whole change, and a follow-up review counts against the same AI review
 budgets as a full one; it is just smaller.
 
+Merging the default branch into the workspace (a catch-up merge, such as
+`stratum_update_workspace`) does not start a full review. The follow-up reads
+only the files the change itself touches at the new tip, leaving out what came
+in with the default branch's commits, and still re-checks the earlier findings.
+Its reason says so ("leaving out the project's commits merged in"). A file both
+the change and the default branch edited is shown whole from the reviewed commit
+to the tip. A catch-up merge that brought nothing of the change's own needs no
+review at all: the earlier findings carry forward as they were, unless the
+policy names [named review checks](#named-checks), which are answered from the
+whole change.
+
+A follow-up keeps only what is new. A finding that repeats an earlier one (same
+file, a nearby line and the same category) is dropped, since the earlier one is
+listed again anyway, and so is a minor or nit finding on lines the new commits
+did not change. Blocker and major findings are kept wherever they are. The first
+review of a change is a complete pass.
+
 The whole change is reviewed again instead:
 
 - for the first review of a change;
-- after a rebase, or after merging the default branch into the workspace, since
-  the new tip is then not the reviewed one plus new commits;
+- after a rebase, since the new tip is then not the reviewed one plus new
+  commits;
 - when you re-evaluate without pushing anything new, which is how to ask for a
   fresh review of the whole change;
 - after a failing review that named no finding to re-check, or one that left
@@ -399,6 +419,9 @@ review:
   # Optional. false stops Stratum posting the findings as an inline review on
   # the GitHub pull request. On by default.
   inlineComments: false
+  # Optional. true posts minor and nit findings as inline comments too. By
+  # default they are listed in the review's text, so they open no thread.
+  inlineMinorFindings: true
   # Optional. The most one AI review of a change may spend, in dollars.
   budgetUsd: 0.10
 ```
@@ -408,7 +431,9 @@ whether the findings are posted as inline comments on the pull request. It takes
 effect from the next evaluation, which reads it from the base branch like the
 rest of the policy, and a pull request already reported on keeps the comments
 it has. A value other than `true` or `false` leaves inline comments on, and the
-review's findings say the setting was not understood.
+review's findings say the setting was not understood. `inlineMinorFindings` works
+the same way, and a value it does not understand leaves minor findings in the
+review's text.
 
 `budgetUsd` is not guidance either. It caps what one AI review of a change may
 spend, for AI review the instance pays for: before each call to the model, the

@@ -116,6 +116,13 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    Then read every finding any bot posted (review threads, review bodies and summary comments),
    and fix or answer each real one before you merge. A finding on an older commit still counts
    if the code it points at is unchanged.
+
+   **Review rounds** (Stratum issue #145): fix minor and nit findings (wording, style) in the same
+   round when it is cheap, but never re-evaluate only for one. After two review rounds on a change,
+   file the minor and nit findings still open as one follow-up issue, answer each of their threads
+   with "tracked in SI-N" and resolve it, then merge. Blocker and major findings, and anything
+   security-related, still get fixed before merge. Stratum Review lists minor and nit findings in
+   its review's text ("Smaller points") rather than as threads, so most leave nothing to resolve.
 6. **Follow-up commits go the same way.** To answer review or a failing check, commit the fix to
    the change's workspace, push it, `stratum_evaluate_change`, and once the change is `accepted`
    again, `stratum_promote_change`: that pushes the new revision to the same pull request. A
