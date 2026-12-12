@@ -80,9 +80,10 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    `npm run lint`, `npm test` and `npm run precheck`, all passing on the workspace's tip. Every
    failed CI round on such a change costs a person another promotion, so it should reach them
    once. One refusal is not a hand-over: if it says the workspace's `.github/` differs and your
-   change doesn't edit `.github/`, the workspace is behind the project. Bring it up to date by
-   merging `main` as step 7 describes (no rebase, no force-push), evaluate again and promote
-   again.
+   change doesn't edit `.github/`, the workspace is behind the project. Bring it up to date with
+   `stratum_update_workspace` as step 7 describes (it merges `main` on the server and evaluates
+   the change again), then promote again once it is `accepted`. Don't rebuild the change in a new
+   workspace.
 5. **Review, CI and merge happen on that pull request**, as before. **Before merging, let the
    review bots finish on the head commit, then read what they found** (Stratum issue #70). Green
    required checks are not enough: the bots are not required checks, and a finding that lands
@@ -114,7 +115,17 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    workspace is removed from the pull request.
 7. **When the pull request conflicts with `main`, fix it in place**, not as a new change and pull
    request (Stratum issue #56): a new one loses the review history and runs every gate again. Bring
-   the change's workspace up to date with `main`, then step 6 does the rest:
+   the change's workspace up to date with `main`.
+
+   **The short way: `stratum_update_workspace`** (Stratum issue #132). After
+   `stratum_sync_project` has finished, it merges the project's `main` into the workspace on the
+   server (a merge commit, never a rebase) and evaluates the change again; poll
+   `stratum_get_change`, and once it is `accepted`, `stratum_promote_change` sends the new
+   revision to the same pull request. It needs no checkout, no push and no token, so it works from
+   an environment without secrets. On a conflict it changes nothing and names the clashing files:
+   make each one match `main` with `stratum_commit`, update again, then re-apply your edits to
+   those files in a new commit. The steps below are the same thing done by hand in a local
+   checkout, for when you would rather resolve a conflict with git:
    1. `stratum_sync_project`, then `stratum_get_sync_status` until it has finished, and note its
       `lastSyncedCommit`. The project has to hold the `main` you merge, or the evaluation diffs
       against the older base and `main`'s newer commits read as part of your change.

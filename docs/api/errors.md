@@ -150,7 +150,7 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   it is not posted to the pull request. The response's `status` is the change's
   current status, which can still be `evaluating`
 - `DIFF_BUILD_BUSY` — `503`, with `Retry-After`; from `POST /api/changes/{id}/evaluate`
-  when the evaluation runs inline, and from re-running a check: the worker was
+  when the evaluation runs inline, from a workspace update, and from re-running a check: the worker was
   still building another change's diff after 90 seconds, and builds one at a
   time. Nothing was recorded; retry. A queued evaluation retries this itself
 - `PROMOTION_CHECK_UNAVAILABLE` — `503`, with `Retry-After`; from
@@ -250,6 +250,14 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 - `WORKSPACE_BEHIND` — `409` on a merge with `strategy=squash`; the workspace
   does not contain the project's latest commits, and a squash would undo them.
   Bring the workspace up to date and evaluate again, or merge without squash.
+- `WORKSPACE_UPDATE_CONFLICT` — `409` from
+  `POST /api/workspaces/{namespace}/{slug}/workspaces/{name}/update`: the
+  project's default branch could not be merged into the workspace
+  automatically. Nothing was written; `conflicts` (and `reasons`) name the
+  clashing paths when git can. Make those files match the default branch,
+  update again, then re-apply your edits.
+- `WORKSPACE_MOVED` — `409` from the same update: a push landed on the
+  workspace while it ran, so nothing was changed. Ask again.
 - `SUBMODULES_UNSUPPORTED` — a gitlink entry (any depth) and/or a root-level
   `.gitmodules` file was found on import, or in the workspace a change is being
   created from — a gated push and `POST /api/projects/{name}/changes` alike,
