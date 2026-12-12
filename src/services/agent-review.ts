@@ -569,7 +569,7 @@ export async function runAgentReview(
     // job (a timeout or a 5xx), this delivery keeps its claim, so nothing
     // sends it again until the lease runs out; a report still finishes the row.
     if (failure?.uncertain) handedOff = true;
-    if (failure !== null && failure.retryable) {
+    if (failure?.retryable) {
       return transient(`the review could not be handed to the CI executor: ${failure.reason}`);
     }
     if (failure !== null) return await notRun("errored", failure.reason);
