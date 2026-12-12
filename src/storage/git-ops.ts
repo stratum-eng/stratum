@@ -7,6 +7,7 @@ import type { Logger } from "../utils/logger";
 import type { PhaseTimer } from "../utils/phase-timer";
 import { type Result, err, fromPromise, ok } from "../utils/result";
 import { isTraversalPath, isValidRefName } from "../utils/validation";
+import { type CommitLanded, commitLanded } from "./commit-landed";
 import {
   DIFF_MAX_HISTORY_DEPTH,
   DIFF_START_DEPTH,
@@ -4219,6 +4220,340 @@ export async function syncFromGitHub(
     commit: applied.commit,
   });
   return ok(applied);
+}
+
+/**
+ * What bringing a workspace up to date with its project did (SI-132).
+ *
+ * - `up-to-date`: the workspace already held the project's tip; nothing changed.
+ * - `fast-forwarded`: the workspace had no commits of its own past the fork, so
+ *   its head moved to the project's tip.
+ * - `merged`: a merge commit joined the project's tip to the workspace's work.
+ * - `conflict`: the two could not be merged automatically. Nothing was written.
+ *   `conflicts` lists the clashing paths when git could name them; it is empty
+ *   for a clash shape git cannot describe file by file (an add/add, say).
+ */
+export type LocalWorkspaceMerge =
+  | { kind: "up-to-date" | "fast-forwarded" | "merged"; commit: string }
+  | { kind: "conflict"; conflicts: string[] };
+
+/**
+ * Merge an already-fetched project tip into the workspace's `branch`, in a
+ * local clone. Never pushes.
+ *
+ * A merge commit, never a rebase, so the workspace's history only grows and no
+ * force-push is ever needed (AGENTS.md step 7). `abortOnConflict: false` makes
+ * isomorphic-git name the clashing files instead of throwing the list-less
+ * `MergeNotSupportedError`; the markers it writes stay in the throwaway clone.
+ *
+ * A shallow clone can hide the merge base. That case (and only that case, as
+ * {@link applySourceUpdateWithDeepening} does for a sync) deepens whichever side
+ * is still shallow, doubling the window up to `maxDepth`, and tries again.
+ *
+ * Kept free of the network so the merge, conflict and deepening rules are
+ * tested against real in-memory repos.
+ */
+export async function mergeProjectTipIntoWorkspace(
+  fs: NodeFS,
+  dir: string,
+  args: {
+    branch: string;
+    projectTip: string;
+    /** The local ref the project's tip was fetched to, for the shallowness check. */
+    projectRef: string;
+    message: string;
+    author?: Author;
+    startDepth: number;
+    maxDepth: number;
+    deepen: { workspace: DeepenFetch; project: DeepenFetch };
+  },
+  logger: Logger,
+): Promise<Result<LocalWorkspaceMerge, AppError>> {
+  const { branch, projectTip, projectRef } = args;
+  const author = args.author ?? SYSTEM_AUTHOR;
+  let window = Math.max(1, args.startDepth);
+  for (;;) {
+    const mergeResult = await fromPromise(
+      git.merge({
+        fs,
+        dir,
+        ours: branch,
+        theirs: projectTip,
+        author,
+        committer: author,
+        message: args.message,
+        abortOnConflict: false,
+      }),
+    );
+    if (mergeResult.success) {
+      let commit = mergeResult.data.oid;
+      if (!commit) {
+        const head = await fromPromise(git.resolveRef({ fs, dir, ref: branch }));
+        if (!head.success) {
+          return err(
+            new ExternalServiceError("Git", `Failed to resolve ${branch} after merge`, head.error),
+          );
+        }
+        commit = head.data;
+      }
+      const kind = mergeResult.data.alreadyMerged
+        ? "up-to-date"
+        : mergeResult.data.fastForward
+          ? "fast-forwarded"
+          : "merged";
+      return ok({ kind, commit });
+    }
+
+    const error = mergeResult.error;
+    if (isGitMergeConflict(error)) {
+      const filepaths = Array.isArray(error.data?.filepaths)
+        ? (error.data.filepaths as unknown[]).filter((p): p is string => typeof p === "string")
+        : [];
+      return ok({ kind: "conflict", conflicts: [...new Set(filepaths)].sort() });
+    }
+    if (!matchesGitError(error, GitErrors.MergeNotSupportedError)) {
+      logger.error("Workspace update merge failed", error, { projectTip });
+      return err(
+        new ExternalServiceError(
+          "Git",
+          `Merge failed: ${error instanceof Error ? error.message : String(error)}`,
+          error instanceof Error ? error : undefined,
+        ),
+      );
+    }
+    // A clash git cannot describe file by file, or a merge base the shallow
+    // window hides. Only the second is worth more history.
+    if (!(await isMissingMergeBase(fs, dir, branch, projectTip)) || window >= args.maxDepth) {
+      return ok({ kind: "conflict", conflicts: [] });
+    }
+    const [workspaceShallow, projectShallow] = await Promise.all([
+      isRefShallow(fs, dir, branch),
+      isRefShallow(fs, dir, projectRef),
+    ]);
+    if (!workspaceShallow && !projectShallow) {
+      // Both histories are whole and still share no single base: unrelated
+      // histories, which no amount of fetching will join.
+      return ok({ kind: "conflict", conflicts: [] });
+    }
+    const nextWindow = Math.min(window * 2, args.maxDepth);
+    const increment = nextWindow - window;
+    logger.warn("Workspace update: merge base outside the shallow window, deepening", {
+      window,
+      nextWindow,
+      workspaceShallow,
+      projectShallow,
+    });
+    if (workspaceShallow) {
+      const deepened = await args.deepen.workspace(increment);
+      if (!deepened.success) return err(deepened.error);
+    }
+    if (projectShallow) {
+      const deepened = await args.deepen.project(increment);
+      if (!deepened.success) return err(deepened.error);
+    }
+    window = nextWindow;
+  }
+}
+
+/** The answer to a workspace update (SI-132). */
+export type WorkspaceUpdate =
+  | {
+      status: "up-to-date";
+      /** The workspace's head, unchanged. */
+      head: string;
+      /** The project's default-branch tip the update compared against. */
+      projectTip: string;
+    }
+  | {
+      status: "fast-forwarded" | "merged";
+      previousHead: string;
+      head: string;
+      projectTip: string;
+      /** What the update brought into the workspace, read back from it; absent if the read-back failed. */
+      landed?: CommitLanded;
+    }
+  | {
+      status: "conflict";
+      head: string;
+      projectTip: string;
+      conflicts: string[];
+    };
+
+/**
+ * Bring a workspace up to date with its project's default branch (SI-132):
+ * merge the project's tip, read here from the project's own repository, into
+ * the workspace and push the result. On a conflict nothing is pushed.
+ *
+ * The project side is only ever `branch` at its current tip: no ref or commit
+ * id comes from the caller, so an update can bring in nothing the project's
+ * default branch does not already hold.
+ *
+ * The push is not forced. A push that lands on the workspace while this runs
+ * makes it refuse as `WORKSPACE_MOVED`, and the update can simply be asked for
+ * again.
+ */
+export async function updateWorkspaceFromProject(
+  args: {
+    workspaceRemote: string;
+    workspaceToken: string;
+    projectRemote: string;
+    projectToken: string;
+    branch: string;
+    message: string;
+    depth?: number;
+    maxDepth?: number;
+  },
+  logger: Logger,
+): Promise<Result<WorkspaceUpdate, AppError>> {
+  const { workspaceRemote, workspaceToken, projectRemote, projectToken, branch } = args;
+  const startDepth = Math.max(1, args.depth ?? DEFAULT_SHALLOW_DEPTH);
+  const maxDepth = args.maxDepth ?? SYNC_MAX_FETCH_DEPTH;
+
+  const cloneResult = await cloneRepo(workspaceRemote, workspaceToken, logger, {
+    ref: branch,
+    depth: startDepth,
+  });
+  if (!cloneResult.success) return err(cloneResult.error);
+  const { fs, dir } = cloneResult.data;
+
+  const headResult = await fromPromise(git.resolveRef({ fs, dir, ref: branch }));
+  if (!headResult.success) {
+    return err(
+      new ExternalServiceError("Git", "Failed to resolve the workspace's head", headResult.error),
+    );
+  }
+  const previousHead = headResult.data;
+
+  const addRemoteResult = await fromPromise(
+    git.addRemote({ fs, dir, remote: "project", url: projectRemote }),
+  );
+  if (!addRemoteResult.success) {
+    return err(
+      new ExternalServiceError("Git", "Failed to add the project remote", addRemoteResult.error),
+    );
+  }
+  const fetchProject = (depth: number, relative: boolean) =>
+    fromPromise(
+      withTimeout(
+        git.fetch({
+          fs,
+          http,
+          dir,
+          remote: "project",
+          ref: branch,
+          singleBranch: true,
+          depth,
+          ...(relative ? { relative: true } : {}),
+          onAuth: makeAuth(projectToken),
+        }),
+        MERGE_FETCH_TIMEOUT_MS,
+        "updateWorkspaceFromProject: git.fetch project",
+      ),
+    );
+  const fetched = await fetchProject(startDepth, false);
+  if (!fetched.success) {
+    logger.error("Failed to fetch the project's default branch", fetched.error, { branch });
+    return err(
+      new ExternalServiceError("Git", `Failed to fetch ${branch} from the project`, fetched.error),
+    );
+  }
+  const projectRef = `refs/remotes/project/${branch}`;
+  // The remote-tracking ref, not FETCH_HEAD: the deepening fetches below
+  // rewrite FETCH_HEAD, and the tip must be the one fetched first.
+  const tipResult = await fromPromise(git.resolveRef({ fs, dir, ref: projectRef }));
+  if (!tipResult.success) {
+    return err(
+      new ExternalServiceError("Git", `Failed to resolve the project's ${branch}`, tipResult.error),
+    );
+  }
+  const projectTip = tipResult.data;
+
+  const deepenProject: DeepenFetch = async (increment) => {
+    const result = await fetchProject(increment, true);
+    if (!result.success) {
+      return err(
+        new ExternalServiceError(
+          "Git",
+          "Failed to fetch more of the project's history",
+          result.error,
+        ),
+      );
+    }
+    return ok(undefined);
+  };
+
+  const merged = await mergeProjectTipIntoWorkspace(
+    fs,
+    dir,
+    {
+      branch,
+      projectTip,
+      projectRef,
+      message: args.message,
+      startDepth,
+      maxDepth,
+      deepen: {
+        workspace: deepenClone(fs, workspaceToken, branch, logger),
+        project: deepenProject,
+      },
+    },
+    logger,
+  );
+  if (!merged.success) return err(merged.error);
+  const outcome = merged.data;
+  if (outcome.kind === "conflict") {
+    return ok({ status: "conflict", head: previousHead, projectTip, conflicts: outcome.conflicts });
+  }
+  if (outcome.kind === "up-to-date") {
+    return ok({ status: "up-to-date", head: previousHead, projectTip });
+  }
+
+  const pushResult = await fromPromise(
+    withTimeout(
+      git.push({
+        fs,
+        dir,
+        http,
+        url: workspaceRemote,
+        ref: branch,
+        remoteRef: branch,
+        onAuth: makeAuth(workspaceToken),
+      }),
+      MERGE_FETCH_TIMEOUT_MS,
+      "updateWorkspaceFromProject: git.push",
+    ),
+  );
+  if (!pushResult.success) {
+    const cause = pushResult.error as { code?: unknown; data?: { reason?: unknown } };
+    if (cause?.code === "PushRejectedError" && cause.data?.reason === "not-fast-forward") {
+      return err(
+        new AppError(
+          "The workspace moved while it was being updated, so nothing was changed. Update it again.",
+          "WORKSPACE_MOVED",
+          409,
+        ),
+      );
+    }
+    logger.error("Failed to push the updated workspace", pushResult.error, { branch });
+    return err(
+      new ExternalServiceError("Git", "Failed to push the updated workspace", pushResult.error),
+    );
+  }
+
+  const landed = await commitLanded(fs, dir, outcome.commit, logger, [], previousHead);
+  logger.info("Workspace brought up to date with the project", {
+    status: outcome.kind,
+    previousHead,
+    head: outcome.commit,
+    projectTip,
+  });
+  return ok({
+    status: outcome.kind,
+    previousHead,
+    head: outcome.commit,
+    projectTip,
+    ...(landed.success ? { landed: landed.data } : {}),
+  });
 }
 
 /** The three modes git records for a file. Anything else is stored as a plain one. */
