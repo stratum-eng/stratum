@@ -561,6 +561,9 @@ async function checkTree(
     const path = prefix ? `${prefix}/${entry.path}` : entry.path;
     const problem = pathProblem(path, "bundle");
     if (problem) return problem;
+    if (!entry.canonical) {
+      return `the bundle has ${JSON.stringify(path)} with mode ${entry.mode}, which git does not write; refused`;
+    }
     if (entry.mode === "120000") {
       return `the bundle adds a symlink at ${JSON.stringify(path)}; symlinks are refused`;
     }
@@ -576,7 +579,17 @@ async function checkTree(
   return null;
 }
 
-type RawEntry = { mode: string; path: string; oid: string; type: "tree" | "blob" | "commit" };
+type RawEntry = {
+  mode: string;
+  path: string;
+  oid: string;
+  type: "tree" | "blob" | "commit";
+  /** Whether the mode is spelled as git writes it. */
+  canonical: boolean;
+};
+
+/** The tree-entry modes git writes, spelled as it writes them. */
+const CANONICAL_MODES = new Set(["40000", "100644", "100755", "120000", "160000"]);
 
 /** A tree's raw entries, or why it can't be read. */
 async function readRawTree(fs: NodeFS, dir: string, oid: string): Promise<RawEntry[] | string> {
@@ -589,11 +602,8 @@ async function readRawTree(fs: NodeFS, dir: string, oid: string): Promise<RawEnt
 }
 
 /** A raw tree object's entries, or null when it is malformed. */
-function parseRawTree(
-  bytes: Uint8Array,
-): { mode: string; path: string; oid: string; type: "tree" | "blob" | "commit" }[] | null {
-  const entries: { mode: string; path: string; oid: string; type: "tree" | "blob" | "commit" }[] =
-    [];
+function parseRawTree(bytes: Uint8Array): RawEntry[] | null {
+  const entries: RawEntry[] = [];
   const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true });
   let at = 0;
   while (at < bytes.length) {
@@ -602,13 +612,17 @@ function parseRawTree(
     const nul = bytes.indexOf(0, space + 1);
     if (nul < 0 || nul + 21 > bytes.length) return null;
     const raw = decoder.decode(bytes.subarray(at, space));
-    const mode = raw.padStart(6, "0");
+    // Only the modes git itself writes count: `0120000` names a symlink to
+    // git too, so a mode spelled any other way is kept as written, marked as
+    // not canonical, and refused when it is new.
+    const canonical = CANONICAL_MODES.has(raw);
+    const mode = raw === "40000" ? "040000" : raw;
     const path = decoder.decode(bytes.subarray(space + 1, nul));
     const oid = Array.from(bytes.subarray(nul + 1, nul + 21), (b) =>
       b.toString(16).padStart(2, "0"),
     ).join("");
     const type = mode === "040000" ? "tree" : mode === "160000" ? "commit" : "blob";
-    entries.push({ mode, path, oid, type });
+    entries.push({ mode, path, oid, type, canonical });
     at = nul + 21;
   }
   return entries;

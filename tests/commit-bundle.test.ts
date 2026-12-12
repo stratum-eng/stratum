@@ -301,7 +301,7 @@ describe("landing a bundle", () => {
 
   /** A bundle whose one commit adds `entries` to the base tree, written raw. */
   async function treeCommit(
-    entries: (fs: NodeFS) => Promise<{ mode: string; name: string; oid: string }[]>,
+    entries: (fs: NodeFS) => Promise<{ mode: string; name: string; oid: string; raw?: boolean }[]>,
   ) {
     const source = await baseRepo();
     const { fs } = source;
@@ -309,12 +309,13 @@ describe("landing a bundle", () => {
     const { tree } = await git.readTree({ fs, dir, oid: base.tree });
     const added = await entries(fs);
     const rows = [
-      ...added.map((e) => ({ mode: e.mode, path: e.name, oid: e.oid })),
-      ...tree.map((e) => ({ mode: e.mode, path: e.path, oid: e.oid })),
+      ...added.map((e) => ({ mode: e.mode, path: e.name, oid: e.oid, raw: e.raw })),
+      ...tree.map((e) => ({ mode: e.mode, path: e.path, oid: e.oid, raw: false })),
     ];
     const parts: number[] = [];
     for (const row of rows) {
-      const mode = row.mode.replace(/^0+/, "");
+      // A raw mode is written as given, to spell it the way git never does.
+      const mode = row.raw ? row.mode : row.mode.replace(/^0+/, "");
       parts.push(
         ...new TextEncoder().encode(`${mode} ${row.path}\0`),
         ...Buffer.from(row.oid, "hex"),
@@ -589,6 +590,28 @@ describe("landing a bundle", () => {
     );
     expect(result.success).toBe(true);
     if (result.success) expect(result.data.changed).toEqual(["a.txt"]);
+  });
+
+  it("refuses a symlink or tree whose mode is spelled with extra zeros", async () => {
+    for (const mode of ["0120000", "040000", "100664"]) {
+      const bytes = await treeCommit(async (fs) => [
+        {
+          mode,
+          raw: true,
+          name: "odd",
+          oid: await git.writeBlob({ fs, dir, blob: new TextEncoder().encode("/etc/passwd") }),
+        },
+      ]);
+      const workspace = await baseRepo();
+      const result = await applyBundle(
+        workspace.fs,
+        dir,
+        { bundle: parseBundle(bytes), branch: "main" },
+        logger,
+      );
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error.message).toContain(`mode ${mode}`);
+    }
   });
 
   it("refuses a tree entry that spells .git another way", async () => {
