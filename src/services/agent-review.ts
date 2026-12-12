@@ -564,8 +564,11 @@ export async function runAgentReview(
         maxRequests: settings.maxRequests,
       },
     });
-    // A busy, unreachable or silent executor is retried with the row still
-    // pending; only a definite refusal is final.
+    // A busy or unreachable executor is retried with the row still pending;
+    // only a definite refusal is final. When the executor may have taken the
+    // job (a timeout or a 5xx), this delivery keeps its claim, so nothing
+    // sends it again until the lease runs out; a report still finishes the row.
+    if (failure?.uncertain) handedOff = true;
     if (failure !== null && failure.retryable) {
       return transient(`the review could not be handed to the CI executor: ${failure.reason}`);
     }

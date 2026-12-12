@@ -476,6 +476,11 @@ export interface ExecutorSubmitFailure {
    * may even have taken the job. Only a definite 4xx refusal is final.
    */
   retryable: boolean;
+  /**
+   * The executor may have taken the job though no acceptance came back (a
+   * timeout or a 5xx). A caller must not send it again straight away.
+   */
+  uncertain?: true;
 }
 
 /**
@@ -540,6 +545,7 @@ async function postExecutorJobDetailed(
           ? `the CI executor did not answer within ${EXECUTOR_REQUEST_TIMEOUT_MS}ms`
           : "the CI executor could not be reached",
       retryable: true,
+      ...(sent.failure === "timeout" ? { uncertain: true as const } : {}),
     };
   }
   const { response } = sent;
@@ -569,6 +575,7 @@ async function postExecutorJobDetailed(
   return {
     reason: `the CI executor answered HTTP ${response.status}${detail ? ` (${detail})` : ""}`,
     retryable: response.status >= 500,
+    ...(response.status >= 500 ? { uncertain: true as const } : {}),
   };
 }
 

@@ -481,9 +481,9 @@ describe("running a review request", () => {
     });
   });
 
-  it("keeps the review pending and retries when the executor is busy, down or silent", async () => {
+  it("keeps the review pending and retries when the executor is busy or unreachable", async () => {
     mocks.submitReviewJob.mockResolvedValueOnce({
-      reason: "the CI executor answered HTTP 503",
+      reason: "the CI executor is at capacity",
       retryable: true,
     });
     const first = await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
@@ -494,6 +494,24 @@ describe("running a review request", () => {
     expect(row).toEqual({ status: "pending", claim_token: null });
     const retry = await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
     expect(retry).toMatchObject({ data: { status: "dispatched" } });
+  });
+
+  it("keeps its claim when the executor may have taken the job, so it is not sent twice", async () => {
+    mocks.submitReviewJob.mockResolvedValueOnce({
+      reason: "the CI executor did not answer within 10000ms",
+      retryable: true,
+      uncertain: true,
+    });
+    const first = await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
+    expect(first).toMatchObject({ success: false, error: { permanent: false } });
+    const row = await db
+      .prepare("SELECT status, claim_token FROM agent_reviews WHERE change_id = 'chg_1'")
+      .first<{ status: string; claim_token: string | null }>();
+    expect(row?.status).toBe("pending");
+    expect(row?.claim_token).not.toBeNull();
+    const retry = await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
+    expect(retry).toMatchObject({ data: { status: "skipped" } });
+    expect(mocks.submitReviewJob).toHaveBeenCalledTimes(1);
   });
 
   it("retries, rather than records a refusal, when the budget ledger cannot be read", async () => {
