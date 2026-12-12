@@ -50,6 +50,19 @@ Actions API; past it the review is skipped and the job stays green), a 20-minute
 and the review step is `continue-on-error`: an expired token or a hit usage limit leaves the PR
 green.
 
+**When a review doesn't run (SI-104).** A separate `report` job runs after every review job that
+started (including one that hit its timeout) and works out what happened from the job's result
+and outputs alone. When the review didn't happen, the job summary and one comment on the PR say
+so in one line, with one of four fixed reasons: *daily cap reached*, *timed out or cancelled*,
+*the review step failed*, or *no answer came back*. It never posts the reviewer's or the
+provider's error text, since that can carry a credential; the run log linked from the comment is
+where to look. When three runs in a row didn't review, it opens one GitHub issue titled
+*Advisory review keeps failing: Claude Code review*, comments on it while the failures go on,
+and closes it the next time a review runs. If two runs open one at the same moment, the newer is
+closed as a duplicate. Runs the daily cap skipped are not counted. The script is
+`.github/scripts/advisory-review-report.sh`, checked out from the base branch so a pull request
+can't change the code that runs with the job's write token.
+
 **Security posture.**
 - The reviewer has no shell, no edits and no web access (`--permission-mode default` with a
   strict list). It may read only the checkout: `Read(./**)` is allowed, and deny rules, which
@@ -57,10 +70,13 @@ green.
   temp dir and Claude's own config. Symlinks are removed from the checkout before it starts.
   So a crafted PR cannot get it to read or post the subscription token (`CLAUDE_CODE_OAUTH_TOKEN`)
   or the app token, both of which live only in process environments.
-- The only token that can write to the PR outside the action is the `summary` job's
-  `pull-requests: write` workflow token, in a job that never runs the model. It reads the
-  review's JSON answer through `env` (never interpolated into the script), redacts anything
-  token-shaped, and posts it with `--body-file`. The review job's own token is read-only.
+- The only tokens that can write to the PR outside the action are the `summary` job's
+  `pull-requests: write` workflow token and the `report` job's (`pull-requests` and `issues`
+  write, for the SI-104 note and alert), in jobs that never run the model. The `summary` job
+  reads the review's JSON answer through `env` (never interpolated into the script), redacts
+  anything token-shaped, and posts it with `--body-file`. The `report` job posts fixed text
+  only and runs the report script from the base branch. The review job's own token is
+  read-only.
 - Fork PRs are skipped (no secrets, and the action refuses forks by default); bot senders are
   skipped except the Stratum app's ready_for_review. The action is pinned by commit SHA; the
   trigger is `pull_request`, never `pull_request_target`.
