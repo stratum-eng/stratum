@@ -114,7 +114,6 @@ const baseInput = (overrides: Record<string, unknown> = {}) => {
     reviews: [],
     unresolvedThreads: 0,
     claudeReviewRuns: [{ status: "completed", conclusion: "success" }],
-    prAgentRunning: false,
     issue: claimedIssue,
     ...overrides,
     files,
@@ -674,7 +673,6 @@ describe("merge decision", () => {
     expect(mergeDecision(baseInput({ claudeReviewRuns: [{ status: "in_progress" }] })).action).toBe(
       "wait",
     );
-    expect(mergeDecision(baseInput({ prAgentRunning: true })).action).toBe("wait");
   });
 
   it("waits while GitHub hasn't settled the merge state", () => {
@@ -960,6 +958,8 @@ describe("GitHub writes the agents ask for", () => {
           { type: "review", pr: 1, commit_id: SHA, body: "not a workshop PR" },
           { type: "dismiss", pr: 612, review_id: 77, message: "stale" },
           { type: "dismiss", pr: 612, review_id: 78, message: "stale" },
+          { type: "dismiss", pr: 612, review_id: 79, message: "stale" },
+          { type: "dismiss", pr: 612, review_id: 80, message: "stale" },
           { type: "reply", pr: 612, comment_id: 900, body: "Not on this PR" },
         ],
       },
@@ -987,10 +987,14 @@ describe("GitHub writes the agents ask for", () => {
                 : { ...workshopPr, number: 1, body: "Something else" },
           })),
           createReview: vi.fn(async () => ({ data: {} })),
+          // 77: CodeRabbit on an older commit (stale, dismissable). 78: a person.
+          // 79: CodeRabbit on the current head (an active review, kept). 80:
+          // CodeRabbit with no commit on record (kept: fails closed).
           getReview: vi.fn(async ({ review_id }: { review_id: number }) => ({
             data: {
-              user: { login: review_id === 77 ? "coderabbitai[bot]" : "jlamoreaux" },
+              user: { login: review_id === 78 ? "jlamoreaux" : "coderabbitai[bot]" },
               state: "CHANGES_REQUESTED",
+              commit_id: review_id === 79 ? SHA : review_id === 80 ? undefined : "1".repeat(40),
             },
           })),
           dismissReview: vi.fn(async () => ({ data: {} })),
@@ -1026,6 +1030,13 @@ describe("GitHub writes the agents ask for", () => {
     expect(github.rest.pulls.dismissReview).toHaveBeenCalledTimes(1);
     expect(github.rest.pulls.dismissReview).toHaveBeenCalledWith(
       expect.objectContaining({ review_id: 77 }),
+    );
+    // CodeRabbit's request on the current head is an active review gate: kept.
+    expect(github.rest.pulls.dismissReview).not.toHaveBeenCalledWith(
+      expect.objectContaining({ review_id: 79 }),
+    );
+    expect(github.rest.pulls.dismissReview).not.toHaveBeenCalledWith(
+      expect.objectContaining({ review_id: 80 }),
     );
     expect(github.rest.pulls.createReplyForReviewComment).not.toHaveBeenCalled();
     expect(github.rest.issues.createComment).toHaveBeenCalledWith(

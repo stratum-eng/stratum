@@ -62,7 +62,7 @@ run at a time: a run that is waiting is replaced by the next, never stacked.
      Code review is started on it;
    - a **ready** pull request is squash-merged, pinned to its head commit, when
      every check is green, a Claude Code review has succeeded on that commit,
-     PR-Agent isn't running, no review requests changes, no review thread is
+     no review requests changes, no review thread is
      unresolved and GitHub reports it mergeable. Its issue's status becomes
      `merged in PR #N` and the issue is closed;
    - a Claude Code review that failed on the head commit is started again, and
@@ -105,8 +105,8 @@ So:
   taken as clean. The dispatched review posts its findings
   as github-actions[bot], not the Claude app, because the action only starts its
   inline-comment tool on a `pull_request` event;
-- PR-Agent and the pull request preview don't run on these pull requests (the
-  preview's guard also skips later pushes; see Guardrails).
+- the pull request preview doesn't run on these pull requests (its guard also
+  skips later pushes; see Guardrails).
   CodeRabbit (a GitHub App, not a workflow) and Stratum Review still do.
 
 GitHub's auto-merge isn't used for the same reason: a merge it makes for
@@ -137,7 +137,8 @@ report adds them up.
   checking it: only from an agent with an issue of its own (the foreman's
   only GitHub write is its soak ledger), only on the open workshop pull request for that issue, a reply or thread only on that pull request, a review only on its
   current head and only as a comment, a dismissal only of CodeRabbit's request
-  for changes, a resolved thread only if a review bot started it (a person's
+  for changes made on an older commit than the head (a request on the current
+  commit is an active review, so it stays), a resolved thread only if a review bot started it (a person's
   thread, anyone's on this public repository, holds the merge until a person
   resolves it), and a Claude Code or github-actions finding only once GitHub
   marks it outdated (the code under it changed); the thread's first comment

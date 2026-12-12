@@ -365,7 +365,6 @@ export function mergeDecision({
   reviews,
   unresolvedThreads,
   claudeReviewRuns,
-  prAgentRunning,
   issue,
 }) {
   const reasons = [];
@@ -495,7 +494,6 @@ export function mergeDecision({
       ],
     };
   }
-  if (prAgentRunning) return { action: "wait", reasons: ["PR-Agent is still running"] };
 
   if (!["clean", "has_hooks"].includes(pr.mergeable_state)) {
     return { action: "wait", reasons: [`GitHub reports the merge state as ${pr.mergeable_state}`] };
@@ -508,12 +506,13 @@ export function reviewRunName(prNumber, headSha) {
   return `Claude Code review PR #${prNumber} @ ${headSha}`;
 }
 
-export const REVIEW_HEADER = "Claude Code review (trial)";
+export const REVIEW_HEADER = "Claude Code review";
 
 /**
  * The GitHub review for a dispatched Claude Code review's findings: one inline
- * comment each, as the plugin would have posted them. Findings without a usable
- * path or line are dropped from the inline set and listed in the body instead.
+ * comment each, as the pull_request review would have posted them. Findings
+ * without a usable path or line are dropped from the inline set and listed in
+ * the body instead.
  */
 export function reviewPayload(findings, headSha) {
   const inline = [];
@@ -1399,19 +1398,6 @@ export async function mergePass({ github, context, core }) {
         (run) =>
           run.event === "workflow_dispatch" && run.display_title === reviewRunName(pr.number, sha),
       );
-      let prAgentRunning = false;
-      for (const status of ["queued", "in_progress"]) {
-        const { data } = await github.rest.actions.listWorkflowRuns({
-          owner,
-          repo,
-          workflow_id: "pr-agent.yml",
-          status,
-          per_page: 20,
-        });
-        // Only PR-Agent on this pull request's head holds its merge.
-        if (data.workflow_runs.some((run) => run.head_sha === sha)) prAgentRunning = true;
-      }
-
       const decision = mergeDecision({
         pr,
         files,
@@ -1420,7 +1406,6 @@ export async function mergePass({ github, context, core }) {
         reviews,
         unresolvedThreads,
         claudeReviewRuns,
-        prAgentRunning,
         issue,
       });
       const why = decision.reasons.join("; ");
@@ -1810,8 +1795,8 @@ export function shapeWrite(raw) {
 /**
  * Make the GitHub writes the agents asked for, after checking each: the pull
  * request is a workshop pull request for the agent's own issue, a reply or a
- * resolved thread is on that pull request, and a dismissal is only of a
- * CodeRabbit review requesting changes. The agents' own token can't write to
+ * resolved thread is on that pull request, and a dismissal is only of a stale
+ * CodeRabbit review requesting changes (made on an older commit than the head). The agents' own token can't write to
  * GitHub at all; this job, which runs no model, is the only way their words
  * reach a pull request.
  */
@@ -1942,6 +1927,16 @@ async function applyWrites({ github, owner, repo, core, entries }) {
           if (review.user?.login !== "coderabbitai[bot]" || review.state !== "CHANGES_REQUESTED") {
             lines.push(
               `Refused a dismissal from ${who}: only a CodeRabbit request for changes can be dismissed.`,
+            );
+            continue;
+          }
+          // Only a stale request: one made on an older commit than the pull request's
+          // head. A request on the current head is an active review gate, and an agent
+          // steered by text it read must not be able to clear it. A review with no
+          // commit on record is refused too.
+          if (!review.commit_id || review.commit_id === pr.head?.sha) {
+            lines.push(
+              `Refused a dismissal from ${who} on PR #${pr.number}: CodeRabbit's request for changes is on the current commit, so it isn't stale.`,
             );
             continue;
           }
