@@ -69,6 +69,7 @@ import {
 import { AppError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { type Logger, createLogger } from "../utils/logger";
+import { deploymentForViewer } from "../utils/reader-views";
 import { readJsonWithLimit, readTextWithLimit } from "../utils/request-body";
 import {
   appError,
@@ -297,15 +298,14 @@ async function removeSecret(
 }
 
 /**
- * The deployment as an API response. `logTail` is dropped unless the caller may
- * write to the project — it holds a redacted provider payload, and redaction is
+ * The deployment as an API response. Unless the caller may write to the
+ * project, `logTail` (a redacted provider payload — redaction is
  * literal-substring matching that a public-project reader should not be given
- * the chance to test.
+ * the chance to test) and `reason` (raw failure text, secret and env names) are
+ * dropped: see {@link deploymentForViewer}.
  */
-function toResponse(deployment: Deployment, includeLogTail: boolean): Record<string, unknown> {
-  const { logTail, ...rest } = deployment;
-  if (includeLogTail && logTail !== undefined) return { ...rest, logTail };
-  return rest;
+function toResponse(deployment: Deployment, canWrite: boolean): Record<string, unknown> {
+  return { ...deploymentForViewer(deployment, canWrite) };
 }
 
 function isTerminal(status: DeploymentStatus): boolean {
