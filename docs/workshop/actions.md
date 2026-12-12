@@ -160,7 +160,10 @@ report adds them up.
   text about token formats doesn't trip it). If it finds either, it posts none
   of the run's writes and fails. Pieces shorter than 12 can still get past,
   which is why the agents' GitHub token is read-only and the Claude token is
-  kept out of their reach. The foreman's report and soak ledger have such text
+  kept out of their reach. The agents' own GitHub token isn't among the pieces
+  checked: GitHub ends a job's token when the job finishes, and this job runs
+  only after every agent job has finished, so by the time anything is posted
+  that token no longer works. The foreman's report and soak ledger have such text
   replaced with `[redacted]`, or are withheld when it is still there once
   decoded;
   the usage artifact is redacted before upload (anyone signed in to GitHub can

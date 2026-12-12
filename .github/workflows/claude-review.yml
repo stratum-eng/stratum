@@ -79,6 +79,12 @@ jobs:
     if: github.repository == 'stratum-eng/stratum' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # One dispatched review at a time across all pull requests, so the cap below
+    # counts and decides with no other dispatched review between its read and
+    # its review. The workshop starts one or two a run, so the wait is short.
+    concurrency:
+      group: claude-review-dispatched
+      cancel-in-progress: false
     env:
       # Claude Code scrubs secrets from the environment of every command it runs.
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"

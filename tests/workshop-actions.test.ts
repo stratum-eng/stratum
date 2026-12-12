@@ -2293,6 +2293,11 @@ describe("the dispatched review's daily cap (SI-136)", () => {
       expect(cap?.run).toContain(state);
     }
     expect(cap?.run).toContain('runs "$state"');
+    // One dispatched review at a time, so two can't both read room under the cap.
+    expect(workflow.jobs.review_dispatched.concurrency).toEqual({
+      group: "claude-review-dispatched",
+      "cancel-in-progress": false,
+    });
     expect(cap?.run).toContain("exit 1");
   });
 });
