@@ -4286,6 +4286,14 @@ export async function mergeProjectTipIntoWorkspace(
       }),
     );
     if (mergeResult.success) {
+      // A merge that neither found the tip already merged nor fast-forwarded
+      // must have written a commit. Without one, whatever happened is not a
+      // finished merge: report a clash rather than push an unchanged head as
+      // if it were.
+      if (!mergeResult.data.oid && !mergeResult.data.alreadyMerged) {
+        logger.warn("Workspace update merge returned no commit", { projectTip });
+        return ok({ kind: "conflict", conflicts: [] });
+      }
       let commit = mergeResult.data.oid;
       if (!commit) {
         const head = await fromPromise(git.resolveRef({ fs, dir, ref: branch }));
@@ -4515,8 +4523,10 @@ export async function updateWorkspaceFromProject(
         dir,
         http,
         url: workspaceRemote,
-        ref: branch,
-        remoteRef: branch,
+        // Fully qualified, so a tag of the same name on the workspace can
+        // never be taken for the branch.
+        ref: `refs/heads/${branch}`,
+        remoteRef: `refs/heads/${branch}`,
         onAuth: makeAuth(workspaceToken),
       }),
       MERGE_FETCH_TIMEOUT_MS,
