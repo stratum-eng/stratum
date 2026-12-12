@@ -112,6 +112,22 @@ describe("an evaluator's reason, as a reader sees it", () => {
     expect(evalReasonForViewer({ evaluatorType: "llm", reason })).toBe(reason);
   });
 
+  it("rebuilds a timeout from its own words, dropping anything appended", () => {
+    const reason = evalReasonForViewer({
+      evaluatorType: "llm",
+      reason: `LLM evaluator failed closed on part 1 of 2: no verdict within 90000ms. ${SECRET_DETAIL}`,
+      outcome: { kind: "incomplete" },
+    });
+    expect(reason).toBe("LLM evaluator failed closed on part 1 of 2: no verdict within 90000ms.");
+    expect(
+      evalReasonForViewer({
+        evaluatorType: "llm",
+        reason:
+          "Advisory, would have failed: llm evaluator did not finish within 5000ms: gateway 502",
+      }),
+    ).toBe("Advisory, would have failed: llm evaluator did not finish within 5000ms.");
+  });
+
   it("withholds the webhook evaluator's signing-secret failure", () => {
     const reason = evalReasonForViewer({
       evaluatorType: "webhook",

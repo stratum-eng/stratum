@@ -96,7 +96,7 @@ export function evalRunForViewer<
 /** Said in place of failure detail a reader does not get. */
 const DETAIL_FOR_WRITERS = "the details are shown to the project's writers.";
 
-/** A review that only ran out of time: its reason names a duration, nothing internal. */
+/** A review that only ran out of time: these words name a duration, nothing internal. */
 const TIMEOUT_REASON =
   /^(?:LLM evaluator failed closed(?: on part \d+ of \d+)?: no verdict within \d+ms|llm evaluator did not finish within \d+ms)/;
 
@@ -127,12 +127,14 @@ export function evalReasonForViewer(run: {
   if (run.evaluatorType === "llm") {
     const { rest } = splitAdvisory(reason);
     const lead = reason.slice(0, reason.length - rest.length);
+    // A timeout is rebuilt from its own matched words, so nothing written
+    // after them (a provider error appended to it) reaches a reader.
+    const timeout = TIMEOUT_REASON.exec(rest);
+    if (timeout) return `${lead}${timeout[0]}.`;
     const incomplete =
       run.outcome?.kind === "incomplete" ||
       INCOMPLETE_REVIEW_REASON_PREFIXES.some((prefix) => rest.startsWith(prefix));
-    if (incomplete && !TIMEOUT_REASON.test(rest)) {
-      return `${lead}LLM evaluator error: ${DETAIL_FOR_WRITERS}`;
-    }
+    if (incomplete) return `${lead}LLM evaluator error: ${DETAIL_FOR_WRITERS}`;
   }
   const unavailable = UNAVAILABLE_REASON.exec(reason);
   if (unavailable) return `${unavailable[1]} unavailable: ${DETAIL_FOR_WRITERS}`;
