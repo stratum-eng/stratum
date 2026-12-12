@@ -217,6 +217,9 @@ describe("dropCutFileClaims (SI-106)", () => {
       "Session token truncation before the comparison",
       "Unclosed resource when the read throws",
       "Accepts an invalid object as config",
+      "A short request body makes the parser return unexpected end of input",
+      "The export writes a truncated file when the stream errors",
+      "The cache file is truncated on every restart",
     ]) {
       const real = at(title, 240, source);
       expect({ title, kept: dropCutFileClaims([real], sourceCut).kept }).toEqual({

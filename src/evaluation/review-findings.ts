@@ -176,35 +176,47 @@ const FORMAT_NAMES: Readonly<Record<string, string>> = {
 };
 
 /**
- * The phrasings of a finding that says `path` itself stops early or does not
- * parse (SI-106), as a part's edge makes a model say: "the file is
- * truncated", "unterminated array", "missing closing bracket", "unexpected
- * end of input", "invalid JSON" for a JSON file. Each names the file, its
- * format or one of its brackets as what is cut or broken. A format counts only
- * when it is the file's own, so "accepts invalid JSON" on a TypeScript file is
- * not one; nor is behavior such as "truncates the token" or "an unclosed
- * resource", which names no part of the file's text.
+ * The phrasings of a finding that says `path`'s own text stops early or does
+ * not parse (SI-106), as a part's edge makes a model say.
+ *
+ * Every file: an unterminated or unclosed bracket, string, block or tag, and a
+ * missing closing bracket or quote. These name a piece of the file's text, so
+ * "an unclosed resource" or "token truncation" is not one.
+ *
+ * A data file (JSON, YAML, TOML, XML, CSV and the like), which has no behavior
+ * of its own to describe, also: "the file is truncated", "invalid JSON",
+ * "unexpected end of input", "the document ends abruptly". On a source file
+ * those can describe what the code does ("returns unexpected end of input",
+ * "writes a truncated file", "accepts invalid JSON"), so they are never read
+ * as a claim about its text there.
  */
 function cutFileClaimPatterns(path: string): RegExp[] {
   const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? "";
   const format = FORMAT_NAMES[extension];
-  const own = format ? `${format}|` : "";
-  const whole = `(?:${own}file|document|contents?)`;
-  const piece = `(?:${own}file|document|array|object|list|map|brace|bracket|parenthesis|string|block|tag)`;
-  const cut = "(?:truncated|cut (?:off|short)|incomplete|unterminated)";
+  const bracket = "(?:brace|bracket|parenthesis|paren|string|block|tag|quote)";
+  const always = [
+    new RegExp(
+      `\\b(?:unterminated|unclosed|never closed|not closed)\\s+(?:\\w+\\s+)?${bracket}s?\\b`,
+      "i",
+    ),
+    /\bmissing\s+(?:a\s+|an\s+|the\s+)?(?:closing|terminating|final|end)\s+(?:brace|bracket|quote|tag|delimiter|paren\w*)/i,
+  ];
+  if (!format) return always;
+  const whole = `(?:${format}|file|document|contents?|data)`;
+  const piece = `(?:${whole}|array|object|list|map|record|row)`;
+  const cut = "(?:truncated|cut (?:off|short)|incomplete|unterminated|unclosed)";
   const invalid = "(?:malformed|invalid|unparseable|not valid|not well-formed)";
   return [
+    ...always,
     new RegExp(
       `\\b${whole}\\s+(?:is|was|appears|looks|seems)\\s+(?:to be\\s+)?(?:${cut}|${invalid})\\b`,
       "i",
     ),
     new RegExp(`\\b${cut}\\s+${piece}s?\\b`, "i"),
     new RegExp(`\\b${invalid}\\s+${whole}\\b`, "i"),
-    new RegExp(`\\b(?:unclosed|never closed|not closed)\\s+${piece}s?\\b`, "i"),
-    /\bmissing\s+(?:a\s+|an\s+|the\s+)?(?:closing|terminating|final|end)\s+(?:brace|bracket|quote|tag|delimiter|paren\w*)/i,
     /\bunexpected\s+(?:end of (?:input|file|stream|data)|eof)\b/i,
     new RegExp(`\\b${whole}\\s+(?:ends|stops)\\s+(?:abruptly|early|prematurely|mid)`, "i"),
-    ...(format ? [new RegExp(`\\b(?:${format})\\s+(?:parse|syntax)\\s+error\\b`, "i")] : []),
+    new RegExp(`\\b(?:${format})\\s+(?:parse|syntax)\\s+error\\b`, "i"),
   ];
 }
 

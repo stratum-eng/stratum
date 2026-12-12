@@ -1372,15 +1372,15 @@ function withoutCutFileClaims(
   if (cut.length === 0 || outcome.shape !== "findings") return { outcome, dropped: 0 };
   const { kept, dropped } = dropCutFileClaims(outcome.findings, cut);
   if (dropped.length === 0) return { outcome, dropped: 0 };
-  const passed = !kept.some(blocks);
   // Only a part left with no findings at all is freed: anything it still
-  // reports may be what its low score was for.
+  // reports may be what its low score was for. Otherwise the part's own
+  // verdict and score stand as the model gave them.
   const freed = !outcome.passed && kept.length === 0 && dropped.some(blocks);
   return {
     outcome: {
       ...outcome,
       findings: kept,
-      passed,
+      passed: freed ? true : outcome.passed,
       score: freed ? Math.max(outcome.score, threshold) : outcome.score,
     },
     dropped: dropped.length,
