@@ -299,8 +299,8 @@ fixture or a doc that merely shows a policy file's diff is not one.
   security-sensitive code, then `src/`, other code, tests, config and docs. A
   file larger than one call is split at hunk boundaries, and each part that
   holds only some of it is told so: a finding that calls such a file
-  truncated, unterminated or invalid JSON because its part stopped mid-file is
-  dropped, since the reviewer never saw the whole file. The verdict's reason
+  truncated, unterminated or invalid JSON at the line where its part stopped
+  is dropped, since the reviewer never saw the whole file. The verdict's reason
   says which files were reviewed and which were left out. When `maxReviewChars`
   runs out before every file is read, the review **fails**: its reason starts
   "Partial review, a person must review the rest" and names the files nobody

@@ -184,27 +184,47 @@ function bareDiffPath(path: string): string {
 }
 
 /**
+ * How many lines from the edge of what a part showed a finding may sit and
+ * still be read as being about that edge.
+ */
+const CUT_EDGE_SLACK = 3;
+
+/**
  * Split one part's findings into those kept and those dropped because they
  * judge a file the part showed only some of (SI-106). A file longer than one
  * call's window is split across parts, so a part can end in the middle of a
  * JSON array or a function; the model reading it sees text that stops and
  * calls the file truncated or invalid. It never saw the whole file, so the
- * claim is about the split, not the change, and is dropped. Findings on files
- * the part showed whole, and findings on a cut file about anything else, are
- * kept.
+ * claim is about the split, not the change.
+ *
+ * A finding is dropped only when all three hold: its file is one the part
+ * cut, it says the file stops early or does not parse, and the line it cites
+ * is within a few lines of where the part's view of the file starts or stops.
+ * A finding with no line, a finding in the middle of what the part showed
+ * ("this parser truncates user input"), and the same claim on a file the part
+ * showed whole are kept.
  */
 export function dropCutFileClaims(
   findings: readonly ReviewFinding[],
-  cutFiles: readonly string[],
+  cutFiles: readonly { path: string; edges: readonly number[] }[],
 ): { kept: ReviewFinding[]; dropped: ReviewFinding[] } {
   if (cutFiles.length === 0) return { kept: [...findings], dropped: [] };
-  const cut = new Set(cutFiles.map(bareDiffPath));
+  const edgesByPath = new Map<string, number[]>();
+  for (const cut of cutFiles) {
+    const path = bareDiffPath(cut.path);
+    edgesByPath.set(path, [...(edgesByPath.get(path) ?? []), ...cut.edges]);
+  }
+  const atEdge = (finding: ReviewFinding, edges: readonly number[]) => {
+    const lines = [finding.line, finding.endLine].filter((n): n is number => n !== undefined);
+    return lines.some((line) => edges.some((edge) => Math.abs(line - edge) <= CUT_EDGE_SLACK));
+  };
   const kept: ReviewFinding[] = [];
   const dropped: ReviewFinding[] = [];
   for (const finding of findings) {
+    const edges = edgesByPath.get(bareDiffPath(finding.file));
     const text = `${finding.title} ${finding.body}`;
-    const claim = CUT_FILE_CLAIMS.some((pattern) => pattern.test(text));
-    if (claim && cut.has(bareDiffPath(finding.file))) dropped.push(finding);
+    const claim = edges !== undefined && CUT_FILE_CLAIMS.some((pattern) => pattern.test(text));
+    if (claim && atEdge(finding, edges)) dropped.push(finding);
     else kept.push(finding);
   }
   return { kept, dropped };

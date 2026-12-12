@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import type { LlmProvider, Message } from "../src/evaluation/llm-provider";
 import { type ReviewFinding, dropCutFileClaims } from "../src/evaluation/review-findings";
-import { planReview } from "../src/evaluation/review-plan";
+import { pieceNewLineRange, planReview } from "../src/evaluation/review-plan";
 import type { EvalPolicy } from "../src/evaluation/types";
 import type { Logger } from "../src/utils/logger";
 import { ok } from "../src/utils/result";
@@ -76,19 +76,34 @@ function userMessages(provider: LlmProvider): string[] {
   return calls.map(([, messages]) => messages.find((m) => m.role === "user")?.content ?? "");
 }
 
-/** A provider whose every part says the replay file is truncated, plus `extra` findings. */
-function truncationProvider(extra: (diff: string) => ReviewFinding[] = () => []): LlmProvider {
+/** The highest new-side line number a numbered part shows for an entry of the replay file. */
+function lastReplayLine(diff: string): number | undefined {
+  const numbers = [...diff.matchAll(/^(\d+)\t\+ {2}\{"turn"/gm)].map((m) => Number(m[1]));
+  return numbers.length > 0 ? Math.max(...numbers) : undefined;
+}
+
+/**
+ * A provider that, like the model on PR #614, calls the replay file truncated
+ * at the last line a part shows whenever the part stops before the file's
+ * closing bracket, plus any `extra` findings.
+ */
+function truncationProvider(
+  extra: (diff: string) => ReviewFinding[] = () => [],
+  score = 0.2,
+): LlmProvider {
   return {
     run: vi.fn(async (_model: string, messages: Message[]) => {
       const user = messages.find((m) => m.role === "user")?.content ?? "";
       const diff = user.split("Diff to review:\n")[1] ?? "";
+      const last = lastReplayLine(diff);
+      const endsMidFile = last !== undefined && !/^\d+\t\+\]$/m.test(diff);
       const findings = [
-        ...(diff.includes(REPLAY) ? [finding(REPLAY, "JSON file is truncated")] : []),
+        ...(endsMidFile ? [{ ...finding(REPLAY, "JSON file is truncated"), line: last }] : []),
         ...extra(diff),
       ];
       return ok({
         text: JSON.stringify({
-          score: findings.length > 0 ? 0.2 : 0.95,
+          score: findings.length > 0 ? score : 0.95,
           summary: findings.length > 0 ? "Problems found." : "Fine.",
           findings,
         }),
@@ -104,8 +119,25 @@ describe("planReview marks files split across parts as cut (SI-106)", () => {
     const plan = planReview(diff, { windowChars: 20_000, budgetChars: 200_000, maxParts: 12 });
     const holding = plan.parts.filter((p) => p.text.includes(`+++ b/${REPLAY}`));
     expect(holding.length).toBeGreaterThan(1);
-    for (const part of holding) expect(part.cut).toEqual([REPLAY]);
-    for (const part of plan.parts) expect(part.cut).not.toContain("src/a.ts");
+    for (const part of holding) expect(part.cut.map((c) => c.path)).toEqual([REPLAY]);
+    for (const part of plan.parts) {
+      expect(part.cut.map((c) => c.path)).not.toContain("src/a.ts");
+    }
+    // Each edge is where a part's view stops short: the last line it shows
+    // before a later part, the first line it shows after an earlier one.
+    // Each part holds one piece of the file here, so its range is the piece's.
+    const lastLine = 747;
+    for (const part of holding) {
+      const piece = part.text.slice(part.text.indexOf(`diff --git a/${REPLAY}`));
+      const range = pieceNewLineRange(piece);
+      expect(range).not.toBeNull();
+      if (!range) continue;
+      const expected = [
+        ...(range.first > 1 ? [range.first] : []),
+        ...(range.last < lastLine ? [range.last] : []),
+      ];
+      expect(part.cut[0]?.edges).toEqual(expected);
+    }
   });
 
   it("marks nothing as cut when the diff fits one call", () => {
@@ -119,9 +151,14 @@ describe("planReview marks files split across parts as cut (SI-106)", () => {
 });
 
 describe("dropCutFileClaims (SI-106)", () => {
-  const cut = [REPLAY];
+  const cut = [{ path: REPLAY, edges: [240] }];
+  const at = (title: string, line: number, file = REPLAY): ReviewFinding => ({
+    ...finding(file, title),
+    body: "",
+    line,
+  });
 
-  it("drops truncation and validity claims on a cut file", () => {
+  it("drops truncation and validity claims at the edge of what the part showed", () => {
     for (const title of [
       "JSON file is truncated",
       "Unterminated array at end of file",
@@ -130,31 +167,45 @@ describe("dropCutFileClaims (SI-106)", () => {
       "Unexpected end of input",
       "The JSON is malformed",
     ]) {
-      const { kept, dropped } = dropCutFileClaims([{ ...finding(REPLAY, title), body: "" }], cut);
+      const { kept, dropped } = dropCutFileClaims([at(title, 240)], cut);
       expect({ title, kept: kept.length, dropped: dropped.length }).toEqual({
         title,
         kept: 0,
         dropped: 1,
       });
     }
+    expect(dropCutFileClaims([at("Truncated file", 238)], cut).dropped).toHaveLength(1);
+    expect(
+      dropCutFileClaims([{ ...at("Truncated file", 200), endLine: 241 }], cut).dropped,
+    ).toHaveLength(1);
   });
 
   it("matches the file however the finding names it", () => {
     for (const file of [REPLAY, `b/${REPLAY}`, `./${REPLAY}`]) {
-      expect(dropCutFileClaims([finding(file, "Truncated file")], cut).dropped).toHaveLength(1);
+      expect(dropCutFileClaims([at("Truncated file", 240, file)], cut).dropped).toHaveLength(1);
     }
   });
 
-  it("keeps other findings on a cut file", () => {
+  it("keeps a claim in the middle of what the part showed", () => {
+    const real = at("The parser truncates user input before it is authenticated", 120);
+    expect(dropCutFileClaims([real], cut).kept).toEqual([real]);
+  });
+
+  it("keeps a claim that names no line", () => {
+    const { line: _line, ...noLine } = at("JSON file is truncated", 240);
+    expect(dropCutFileClaims([noLine], cut).kept).toEqual([noLine]);
+  });
+
+  it("keeps other findings at the edge of a cut file", () => {
     const real = {
-      ...finding(REPLAY, "Replay records the wrong model"),
-      body: "Invalid input is accepted here.",
+      ...at("Replay records the wrong model", 240),
+      body: "Invalid input is accepted.",
     };
     expect(dropCutFileClaims([real], cut).kept).toEqual([real]);
   });
 
   it("keeps the same claim on a file the part showed whole", () => {
-    const whole = finding("src/fixtures/small.json", "JSON file is truncated");
+    const whole = at("JSON file is truncated", 240, "src/fixtures/small.json");
     expect(dropCutFileClaims([whole], cut).kept).toEqual([whole]);
     expect(dropCutFileClaims([whole], []).kept).toEqual([whole]);
   });
@@ -205,6 +256,32 @@ describe("LLMEvaluator on a large JSON file split across parts (SI-106)", () => 
     const issues = (result.data.issues ?? []).join("\n");
     expect(issues).toContain("Replay leaks a customer token");
     expect(issues).not.toContain("JSON file is truncated");
+  });
+
+  it("still fails a part whose low score had nothing to do with a dropped claim", async () => {
+    // A minor claim never failed the part, so dropping it frees nothing: the
+    // part's own score still sits under the threshold and fails the change.
+    const provider: LlmProvider = {
+      run: vi.fn(async (_model: string, messages: Message[]) => {
+        const user = messages.find((m) => m.role === "user")?.content ?? "";
+        const diff = user.split("Diff to review:\n")[1] ?? "";
+        const last = lastReplayLine(diff);
+        const findings =
+          last !== undefined && !/^\d+\t\+\]$/m.test(diff)
+            ? [{ ...finding(REPLAY, "JSON file is truncated", "minor"), line: last }]
+            : [];
+        return ok({
+          text: JSON.stringify({ score: 0.2, summary: "Not confident in this change.", findings }),
+          usage: { inputTokens: 1_000, outputTokens: 50 },
+        });
+      }),
+    };
+    const diff = `${[smallFileDiff("src/a.ts"), jsonFileDiff(REPLAY, 745)].join("\n")}\n`;
+    const result = await new LLMEvaluator(provider).evaluate(diff, policy(), logger);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.score).toBeLessThan(0.7);
   });
 
   it("keeps a truncation finding on a JSON file the review saw whole", async () => {

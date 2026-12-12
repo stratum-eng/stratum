@@ -61,7 +61,7 @@ import {
   sortFindings,
 } from "./review-findings";
 import { GUIDANCE_SYSTEM_RULE, renderReviewGuidance } from "./review-guidance";
-import { type ReviewPlan, planReview } from "./review-plan";
+import { type CutFile, type ReviewPlan, planReview } from "./review-plan";
 import { sanitizePolicy } from "./sanitize-policy";
 import type {
   ChangeIntent,
@@ -1364,7 +1364,7 @@ function files(n: number): string {
  */
 function withoutCutFileClaims(
   outcome: Extract<PartOutcome, { kind: "verdict" }>,
-  cut: readonly string[],
+  cut: readonly CutFile[],
   threshold: number,
 ): { outcome: Extract<PartOutcome, { kind: "verdict" }>; dropped: number } {
   if (cut.length === 0 || outcome.shape !== "findings") return { outcome, dropped: 0 };
@@ -1396,7 +1396,10 @@ function partScope(plan: ReviewPlan, index: number): string {
   if (part) lines.push(`Files in this part: ${listNames(part.files, NAMES_IN_PROMPT)}`);
   if (part && part.cut.length > 0) {
     lines.push(
-      `Cut for length: this part shows only some lines of ${listNames(part.cut, NAMES_IN_PROMPT)}; the rest is in another part or was not sent.`,
+      `Cut for length: this part shows only some lines of ${listNames(
+        part.cut.map((c) => c.path),
+        NAMES_IN_PROMPT,
+      )}; the rest is in another part or was not sent.`,
       "Never report one of these files as truncated, unterminated, incomplete or invalid (an unclosed JSON array, a missing closing brace) because its text starts or stops at this part's edge.",
     );
   }

@@ -457,12 +457,61 @@ export interface ReviewPart {
   /** Labels of the files (or file fragments) in this part, in order. */
   files: string[];
   /**
-   * Paths of the files this part shows only some of, because their diff was
-   * longer than one call's window and was split across parts (SI-106). The
-   * model is told, and a finding that calls one of them truncated or invalid
-   * is dropped: it judged the whole file from a window of it.
+   * The files this part shows only some of, because their diff was longer
+   * than one call's window and was split across parts (SI-106). The model is
+   * told, and a finding that calls one of them truncated or invalid at the
+   * edge of what the part showed is dropped: it judged the whole file from a
+   * window of it.
    */
-  cut: string[];
+  cut: CutFile[];
+}
+
+/** A file a part shows only some of, and where its view of the file is cut. */
+export interface CutFile {
+  path: string;
+  /**
+   * New-side line numbers at which this part's view of the file starts or
+   * stops short of the file's own diff: the first line shown when an earlier
+   * part holds the lines before it, the last line shown when a later part (or
+   * nothing, past the budget) holds the lines after it.
+   */
+  edges: number[];
+}
+
+const PIECE_HUNK_START = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+/**
+ * The first and last new-side line numbers a piece of one file's diff shows,
+ * counting added and unchanged lines from each hunk (or continuation) header.
+ * `null` when the piece shows none, such as a piece of removals only.
+ */
+export function pieceNewLineRange(piece: string): { first: number; last: number } | null {
+  let next: number | null = null;
+  let first: number | null = null;
+  let last: number | null = null;
+  for (const { kind, text } of classifyDiffLines(piece)) {
+    if (kind === "hunk") {
+      const match = PIECE_HUNK_START.exec(text);
+      next = match ? Number(match[1]) : null;
+    } else if (kind === "file") {
+      next = null;
+    } else if ((kind === "added" || kind === "context") && next !== null) {
+      if (first === null) first = next;
+      last = next;
+      next += 1;
+    }
+  }
+  return first !== null && last !== null ? { first, last } : null;
+}
+
+/** Where piece `index` of `count` cuts its file short, by new-side line. */
+function pieceEdges(piece: string, index: number, count: number): number[] {
+  const range = pieceNewLineRange(piece);
+  if (!range) return [];
+  const edges: number[] = [];
+  if (index > 0) edges.push(range.first);
+  if (index < count - 1) edges.push(range.last);
+  return edges;
 }
 
 export interface ReviewPlan {
@@ -531,7 +580,7 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
     .sort((a, b) => a.tier - b.tier || a.index - b.index)
     .map(({ section }) => section);
 
-  const parts: { pieces: string[]; len: number; files: string[]; cut: string[] }[] = [];
+  const parts: { pieces: string[]; len: number; files: string[]; cut: CutFile[] }[] = [];
   const reviewed: string[] = [];
   const partial: string[] = [];
   const unreviewed: string[] = [];
@@ -551,13 +600,21 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
       );
       const cost = target ? (target.pieces.length > 0 ? 1 : 0) + piece.length : piece.length;
       if (used + cost > budget) break;
-      const cut = pieces.length > 1 ? [label] : [];
+      const edges = pieces.length > 1 ? pieceEdges(piece, i, pieces.length) : [];
+      const addCut = (cut: CutFile[]) => {
+        if (pieces.length <= 1) return;
+        const known = cut.find((c) => c.path === label);
+        if (known) known.edges.push(...edges);
+        else cut.push({ path: label, edges: [...edges] });
+      };
       if (target) {
         target.len += cost;
         target.pieces.push(piece);
         target.files.push(pieceLabel);
-        for (const path of cut) if (!target.cut.includes(path)) target.cut.push(path);
+        addCut(target.cut);
       } else if (parts.length < maxParts) {
+        const cut: CutFile[] = [];
+        addCut(cut);
         parts.push({ pieces: [piece], len: piece.length, files: [pieceLabel], cut });
       } else {
         break;
