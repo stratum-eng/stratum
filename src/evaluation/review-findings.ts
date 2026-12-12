@@ -441,20 +441,8 @@ export function declaresName(
     useAt !== undefined &&
     match.index > useAt &&
     (python || /^(?:const|let|class|abstract|enum)/.test(kind));
-  // In a .jsx or .tsx file, JSX text outside any bracket (an element not
-  // wrapped in parentheses) reads as code to this scan. There a declaration
-  // counts only right after a statement plainly ended (`;`, `}` or `)`) or at
-  // the start of the file, which formatted code always gives it and a line of
-  // JSX text almost never does.
-  const afterStatement = (index: number): boolean => {
-    let j = index - 1;
-    while (j >= 0 && /\s/.test(code[j] as string)) j--;
-    return j < 0 || /[;})]/.test(code[j] as string);
-  };
   const atTop = (match: RegExpExecArray): boolean =>
-    depth[match.index] === 0 &&
-    (python || startsStatement(code, match.index)) &&
-    (!jsx || afterStatement(match.index));
+    depth[match.index] === 0 && (python || startsStatement(code, match.index));
   const each = (pattern: RegExp, test: (match: RegExpExecArray) => boolean): boolean => {
     for (const match of code.matchAll(pattern)) {
       if (atTop(match) && test(match)) return true;
@@ -813,9 +801,9 @@ const REGEX_AFTER_WORDS = new Set([
  * so offsets and line starts stay put), and the bracket depth at each offset.
  * Undefined when the source does not read cleanly: an unterminated string,
  * comment or template, or brackets that do not balance or pair up. With
- * `jsx` (a .jsx or .tsx file), a quote that does not close on its line is
- * read as JSX text, such as the apostrophe in `<p>Don't</p>`, not as an
- * unterminated string.
+ * `jsx` (a .jsx or .tsx file), a quote inside brackets that does not close
+ * on its line is read as JSX text, such as the apostrophe in `<p>Don't</p>`,
+ * not as an unterminated string.
  */
 function scanSource(
   text: string,
@@ -888,7 +876,11 @@ function scanSource(
       if (j >= text.length || text[j] !== c) {
         // In JSX a string always closes on its line, so a quote that does
         // not is text between tags (`<p>Don't</p>`): blank just the quote.
-        if (!jsx) return undefined;
+        // Only inside brackets, as formatted JSX always is (`return (...)`),
+        // so whatever else that text holds sits below the top level and can
+        // never read as a top-level declaration. Outside every bracket the
+        // file counts nothing, as before.
+        if (!jsx || stack.length === 0) return undefined;
         blank(i, i + 1);
         i++;
         continue;
