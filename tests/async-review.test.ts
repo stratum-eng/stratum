@@ -86,7 +86,11 @@ import {
 } from "../src/services/change-flow";
 import { sweepStuckEvaluations } from "../src/services/evaluation-run";
 import { stampReviews } from "../src/services/incremental-review";
-import { sweepOverdueReviewerJobs } from "../src/services/review-job";
+import {
+  completeReviewerJob,
+  reviewerJobCostKey,
+  sweepOverdueReviewerJobs,
+} from "../src/services/review-job";
 import { listEvalRuns } from "../src/storage/eval-runs";
 import { getDiffBetweenRepos } from "../src/storage/git-ops";
 import { getProject, getWorkspace } from "../src/storage/state";
@@ -597,6 +601,69 @@ describe("async advisory AI review (SI-33 part 3)", () => {
     await deliverReview(review as RunReviewMessage, 2);
     expect((await jobs())[0]?.status).toBe("done");
     expect((await llmRows(id))[0]?.outcome?.kind).toBe("would_pass");
+  });
+
+  it("records a review's cost once when its completion is retried with the same review (SI-130)", async () => {
+    const { id } = await evaluated();
+    const [job] = await jobs();
+    const claimedAt = new Date().toISOString();
+    await db
+      .prepare("UPDATE reviewer_jobs SET status = 'running', started_at = ? WHERE id = ?")
+      .bind(claimedAt, job?.id)
+      .run();
+    const result: EvalResult = {
+      score: 0.9,
+      passed: true,
+      reason: "Looks right.",
+      issues: [],
+      costs: [
+        { kind: "llm_tokens", quantity: 220 },
+        { kind: "sandbox_ms", quantity: 1500 },
+      ],
+    };
+    // The batch that fills the pending row and finishes the job fails once,
+    // after the costs were written; the costs batch itself goes through.
+    const batch = db.batch.bind(db);
+    let failed = false;
+    env.DB = Object.assign(Object.create(db), {
+      batch: async (statements: D1PreparedStatement[]) => {
+        if (!failed && statements.length === 3) {
+          failed = true;
+          throw new Error("D1 transient error");
+        }
+        return batch(statements);
+      },
+    }) as D1Database;
+    const args = { jobId: String(job?.id), result, claimedAt };
+
+    const first = await completeReviewerJob(env, logger, args);
+    expect(first.success).toBe(false);
+    expect((await jobs())[0]?.status).toBe("running");
+    const retried = await completeReviewerJob(env, logger, args);
+    expect(retried.success && retried.data.applied).toBe(true);
+    expect((await jobs())[0]?.status).toBe("done");
+
+    const costs = await db
+      .prepare(
+        "SELECT kind, quantity, idempotency_key FROM cost_records WHERE change_id = ? AND idempotency_key IS NOT NULL ORDER BY idempotency_key",
+      )
+      .bind(id)
+      .all<{ kind: string; quantity: number; idempotency_key: string }>();
+    const key = reviewerJobCostKey(String(job?.id), claimedAt);
+    expect(costs.results).toEqual([
+      { kind: "llm_tokens", quantity: 220, idempotency_key: `${key}#0` },
+      { kind: "sandbox_ms", quantity: 1500, idempotency_key: `${key}#1` },
+    ]);
+    // Another claim's review is new spend, recorded under its own key.
+    const takeover = new Date(Date.parse(claimedAt) + 1000).toISOString();
+    await completeReviewerJob(env, logger, { ...args, claimedAt: takeover });
+    const all = await db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM cost_records WHERE change_id = ? AND kind = 'llm_tokens' AND idempotency_key IS NOT NULL",
+      )
+      .bind(id)
+      .first<{ n: number }>();
+    expect(all?.n).toBe(2);
   });
 
   it("sends a lost job again from the sweep, then records it as incomplete", async () => {

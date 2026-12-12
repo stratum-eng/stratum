@@ -1,0 +1,2 @@
+### Fixed
+- **A background AI review's cost is counted once, even when finishing the review is retried.** Each cost row from a review job now names the job and the run of it that spent the money, so finishing the same review again after a failed database write adds nothing to the change's costs or the owner's monthly usage, while a second review of the job is still recorded as the new spend it is.

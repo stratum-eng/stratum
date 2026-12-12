@@ -182,6 +182,16 @@ export async function recordCosts(
     ownerId?: string;
     ownerType?: BillingSubject["ownerType"];
     /**
+     * Names this recording, for a site that may record the same spend twice
+     * (a reviewer job completed again after its finishing write failed). Each
+     * sample's row carries `<key>#<index>`, unique in `cost_records`
+     * (migration 099), so a second recording under the same key writes no row
+     * and adds nothing to usage. Use the same key only for the same spend: a
+     * second review is new spend and needs a key of its own. Absent, every
+     * call writes its rows, as before.
+     */
+    idempotencyKey?: string;
+    /**
      * Everything the threshold notification needs, when the call site can
      * supply it. Absent means the write is recorded and nobody is told they are
      * approaching a limit — which is the correct behaviour for a site with no
@@ -214,9 +224,12 @@ export async function recordCosts(
   // backwards. The providers validate their own token counts (`usageOrNothing`
   // in `evaluation/llm-provider.ts`); this is the defence that does not depend
   // on every future sample source remembering to.
-  const usable = samples.filter(
-    (sample) => Number.isFinite(sample.quantity) && sample.quantity >= 0,
-  );
+  // Each kept with its position in what the caller passed, so a keyed repeat
+  // of the same samples maps each to the same row key.
+  const keyed = samples
+    .map((sample, index) => ({ sample, index }))
+    .filter(({ sample }) => Number.isFinite(sample.quantity) && sample.quantity >= 0);
+  const usable = keyed.map(({ sample }) => sample);
   if (usable.length !== samples.length) {
     logger.warn("Cost samples dropped: quantity is not a finite, non-negative number", {
       project: opts.project,
@@ -228,10 +241,10 @@ export async function recordCosts(
 
   try {
     const stmt = db.prepare(
-      "INSERT INTO cost_records (id, project, project_id, change_id, workspace, kind, quantity, estimated, created_at, owner_id, owner_type, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO cost_records (id, project, project_id, change_id, workspace, kind, quantity, estimated, created_at, owner_id, owner_type, source, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING",
     );
-    await db.batch(
-      usable.map((sample) =>
+    const results = await db.batch(
+      keyed.map(({ sample, index }) =>
         stmt.bind(
           newId("cost"),
           opts.project,
@@ -247,17 +260,35 @@ export async function recordCosts(
           // Bound explicitly rather than left to the column DEFAULT: the column
           // is NOT NULL, so an unset source must resolve here, not in SQLite.
           sample.source ?? "platform",
+          opts.idempotencyKey !== undefined ? `${opts.idempotencyKey}#${index}` : null,
         ),
       ),
     );
+    // Without a key nothing can conflict, so every row was written. With one,
+    // only the rows the batch reports as written count toward usage: a sample
+    // already recorded under this key is spend that is already counted.
+    const written =
+      opts.idempotencyKey === undefined
+        ? usable
+        : keyed
+            .filter((_, position) => (results[position]?.meta?.changes ?? 0) > 0)
+            .map(({ sample }) => sample);
+    if (written.length < usable.length) {
+      logger.info("Cost samples already recorded under this key; not counted again", {
+        project: opts.project,
+        changeId: opts.changeId,
+        idempotencyKey: opts.idempotencyKey,
+        skipped: usable.length - written.length,
+      });
+    }
     logger.debug("Cost samples recorded", {
       project: opts.project,
       changeId: opts.changeId,
-      count: samples.length,
+      count: written.length,
     });
     // Only after the ledger write succeeded: the aggregate derives from those
     // rows, so it must never count spend the ledger does not record.
-    const accumulated = await accumulateUsage(db, logger, opts, usable, createdAt);
+    const accumulated = await accumulateUsage(db, logger, opts, written, createdAt);
     if (accumulated && opts.notify) {
       noticeUsageThresholds(opts.notify.env, logger, {
         recorded: accumulated.subject,

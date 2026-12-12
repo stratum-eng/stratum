@@ -7,6 +7,7 @@ import { getChangeCostSummary, recordCosts } from "../src/storage/costs";
 import type { AiBinding, SandboxBinding } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { ok } from "../src/utils/result";
+import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const mockLogger: Logger = {
   trace: vi.fn(),
@@ -120,6 +121,74 @@ describe("cost storage", () => {
       { kind: "git_ops", quantity: 1 },
     ]);
     expect(result.success).toBe(false);
+  });
+});
+
+describe("keyed cost recording (SI-130)", () => {
+  const owner = { ownerId: "usr_owner", ownerType: "user" as const };
+  const samples = [
+    { kind: "git_ops" as const, quantity: 3 },
+    { kind: "llm_tokens" as const, quantity: 1200 },
+  ];
+
+  function ledger(raw: ReturnType<typeof makeSqliteD1>["raw"]) {
+    return raw
+      .prepare("SELECT kind, quantity, idempotency_key FROM cost_records ORDER BY idempotency_key")
+      .all() as Array<{ kind: string; quantity: number; idempotency_key: string | null }>;
+  }
+
+  function usage(raw: ReturnType<typeof makeSqliteD1>["raw"]): number {
+    const row = raw
+      .prepare(
+        "SELECT COALESCE(SUM(quantity), 0) AS total FROM usage_periods WHERE owner_id = ? AND meter = 'llm_tokens_month'",
+      )
+      .get("usr_owner") as { total: number };
+    return row.total;
+  }
+
+  it("records the same spend once when it is recorded again under the same key", async () => {
+    const { db, raw } = makeSqliteD1();
+    const opts = {
+      project: "p",
+      changeId: "chg_1",
+      ...owner,
+      idempotencyKey: "reviewer_job:j1:t1",
+    };
+
+    const first = await recordCosts(db, mockLogger, opts, samples);
+    const again = await recordCosts(db, mockLogger, opts, samples);
+
+    expect(first.success).toBe(true);
+    expect(again.success).toBe(true);
+    expect(ledger(raw)).toEqual([
+      { kind: "git_ops", quantity: 3, idempotency_key: "reviewer_job:j1:t1#0" },
+      { kind: "llm_tokens", quantity: 1200, idempotency_key: "reviewer_job:j1:t1#1" },
+    ]);
+    // The usage aggregate counts it once too.
+    expect(usage(raw)).toBe(1200);
+  });
+
+  it("records new spend under a new key, and unkeyed spend every time", async () => {
+    const { db, raw } = makeSqliteD1();
+    await recordCosts(db, mockLogger, { project: "p", ...owner, idempotencyKey: "k1" }, samples);
+    await recordCosts(db, mockLogger, { project: "p", ...owner, idempotencyKey: "k2" }, samples);
+    await recordCosts(db, mockLogger, { project: "p", ...owner }, samples);
+    await recordCosts(db, mockLogger, { project: "p", ...owner }, samples);
+
+    const rows = ledger(raw);
+    expect(rows).toHaveLength(8);
+    expect(rows.filter((row) => row.idempotency_key === null)).toHaveLength(4);
+    expect(usage(raw)).toBe(4800);
+  });
+
+  it("keys a sample by its place in what was passed, past a dropped one", async () => {
+    const { db, raw } = makeSqliteD1();
+    const withBad = [{ kind: "git_ops" as const, quantity: Number.NaN }, ...samples];
+    await recordCosts(db, mockLogger, { project: "p", ...owner, idempotencyKey: "k" }, withBad);
+    await recordCosts(db, mockLogger, { project: "p", ...owner, idempotencyKey: "k" }, withBad);
+
+    expect(ledger(raw).map((row) => row.idempotency_key)).toEqual(["k#1", "k#2"]);
+    expect(usage(raw)).toBe(1200);
   });
 });
 
