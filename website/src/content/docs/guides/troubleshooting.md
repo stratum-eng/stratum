@@ -485,8 +485,9 @@ limit: 1 GB for a project created on or after 2026-09-29, 10 GB before. The
 nightly backup measures it from a full copy of the history, so the figure can
 be a day old, says when it was measured, and reads "Not measured yet" until
 the first backup reaches the project. From 80% the row says the repository is
-nearly full. At the limit, pushes and imports are refused: remove large files
-from the history, or move them out of the repository.
+nearly full. At the limit, storage refuses pushes: remove large files from the
+history, or move them out of the repository. (An import always creates a new
+repository, so it is checked against 1 GB whatever the project's age.)
 
 ## Getting help
 

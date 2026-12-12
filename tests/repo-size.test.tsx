@@ -180,7 +180,7 @@ describe("project settings show the repository size (SI-68)", () => {
     expect(html).toContain("About 420 MB of 1 GB");
     expect(html).toContain("(42%)");
     expect(html).toContain('class="storage-meter"');
-    expect(html).toContain('aria-label="Repository storage: about 42% of the 1 GB limit used"');
+    expect(html).toContain('aria-label="Repository storage: about 420 MB of 1 GB, 42% used"');
     expect(html).toContain("width: 42%");
     expect(html).toContain("Measured by the nightly backup");
     expect(html).not.toContain("Nearly full");
@@ -190,7 +190,7 @@ describe("project settings show the repository size (SI-68)", () => {
     const html = render({ state: "measured", bytes: 850_000_000, measuredAt });
     expect(html).toContain("storage-meter-warning");
     expect(html).toContain('<span class="badge badge-warning">Nearly full</span>');
-    expect(html).toContain("Pushes and imports are refused at 1 GB.");
+    expect(html).toContain("Storage refuses pushes at 1 GB.");
   });
 
   it("does not round 79.6% up into a warning", () => {

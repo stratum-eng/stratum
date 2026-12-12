@@ -209,7 +209,7 @@ const RepoSizeValue: FC<{ size: RepoSizeView; createdAt: string }> = ({ size, cr
       <div
         class={meterClass}
         role="img"
-        aria-label={`Repository storage: about ${percent}% of the ${limitText} limit used`}
+        aria-label={`Repository storage: about ${formatRepoBytes(size.bytes)} of ${limitText}, ${percent}% used`}
       >
         <div
           class="storage-meter-fill"
@@ -218,9 +218,9 @@ const RepoSizeValue: FC<{ size: RepoSizeView; createdAt: string }> = ({ size, cr
       </div>
       <p class="settings-help">
         {full &&
-          `Pushes and imports are refused once the repository reaches ${limitText}. Remove large files from its history, or move them out of the repository, to make room. `}
+          `Storage refuses pushes once the repository reaches ${limitText}. Remove large files from its history, or move them out of the repository, to make room. `}
         {warning &&
-          `Pushes and imports are refused at ${limitText}. Remove large files from its history, or move them out of the repository, before it fills. `}
+          `Storage refuses pushes at ${limitText}. Remove large files from its history, or move them out of the repository, before it fills. `}
         Measured by the nightly backup <Timestamp iso={size.measuredAt} />.
       </p>
     </>

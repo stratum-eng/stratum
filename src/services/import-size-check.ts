@@ -37,6 +37,11 @@ export const ARTIFACTS_REPO_LIMIT_SINCE = "2026-09-29T00:00:00.000Z";
  * 1 GB from 2026-09-29, 10 GB before. A project's repository is created with
  * the project, so its creation time stands in for the repository's. An
  * unreadable time gets the lower limit, the one that warns sooner.
+ *
+ * Only the settings page needs this. Imports keep using
+ * {@link ARTIFACTS_REPO_LIMIT_BYTES}, since every import creates a new
+ * repository; pushes have no Stratum-side size check (Artifacts itself
+ * refuses one over the repository's limit).
  */
 export function artifactsRepoLimitBytes(createdAt: string): number {
   const at = Date.parse(createdAt);
