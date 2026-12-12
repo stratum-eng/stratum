@@ -368,6 +368,192 @@ describe("landing a bundle", () => {
     );
   });
 
+  it("refuses a symlink to a blob the workspace already holds, and leaves no pack behind", async () => {
+    const workspace = await baseRepo();
+    const existing = await git.writeBlob({
+      fs: workspace.fs,
+      dir,
+      blob: new TextEncoder().encode("a\n"),
+    });
+    const bytes = await treeCommit(async (fs) => [
+      {
+        mode: "120000",
+        name: "link",
+        oid: await git.writeBlob({ fs, dir, blob: new TextEncoder().encode("a\n") }),
+      },
+    ]);
+    const bundle = parseBundle(bytes);
+    const result = await applyBundle(workspace.fs, dir, { bundle, branch: "main" }, logger);
+    expect(existing).toBeTruthy();
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.message).toContain("adds a symlink");
+    const { checksum } = await scanPack(bundle.pack);
+    const left = await workspace.fs.promises.readdir("/.git/objects/pack").catch(() => []);
+    expect(left.filter((file: string) => file.includes(checksum))).toEqual([]);
+  });
+
+  it("refuses a tip the clone already held but the bundle did not carry", async () => {
+    // The workspace clone holds a commit off its head with a symlink in it,
+    // say from an earlier refused bundle. A bundle naming it must not land it.
+    const workspace = await baseRepo();
+    const { fs } = workspace;
+    const { commit: base } = await git.readCommit({ fs, dir, oid: workspace.head });
+    const { tree } = await git.readTree({ fs, dir, oid: base.tree });
+    const link = await git.writeBlob({ fs, dir, blob: new TextEncoder().encode("/etc/passwd") });
+    const unsafe = await git.writeTree({
+      fs,
+      dir,
+      tree: [...tree, { mode: "120000", path: "link", oid: link, type: "blob" }],
+    });
+    const side = await git.commit({
+      fs,
+      dir,
+      message: "side",
+      author,
+      committer: author,
+      tree: unsafe,
+      parent: [workspace.head],
+      noUpdateBranch: true,
+    });
+    const filler = await git.writeBlob({ fs, dir, blob: new TextEncoder().encode("filler\n") });
+    const { packfile } = await git.packObjects({ fs, dir, oids: [filler], write: false });
+    const bytes = bundleBytes(
+      `# v2 git bundle\n-${workspace.head}\n${side} refs/heads/main\n\n`,
+      packfile as Uint8Array,
+    );
+    const result = await applyBundle(
+      fs,
+      dir,
+      { bundle: parseBundle(bytes), branch: "main" },
+      logger,
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.message).toContain("not a commit the bundle carries");
+    expect(await git.resolveRef({ fs, dir, ref: "refs/heads/main" })).toBe(workspace.head);
+  });
+
+  it("refuses a bundle commit whose parent the clone held off the workspace history", async () => {
+    const workspace = await baseRepo();
+    const { fs } = workspace;
+    // A commit off the head in the clone (not in its history), with a symlink.
+    const { commit: base } = await git.readCommit({ fs, dir, oid: workspace.head });
+    const { tree } = await git.readTree({ fs, dir, oid: base.tree });
+    const link = await git.writeBlob({ fs, dir, blob: new TextEncoder().encode("/etc/passwd") });
+    const unsafe = await git.writeTree({
+      fs,
+      dir,
+      tree: [...tree, { mode: "120000", path: "link", oid: link, type: "blob" }],
+    });
+    const side = await git.commit({
+      fs,
+      dir,
+      message: "side",
+      author,
+      committer: author,
+      tree: unsafe,
+      parent: [workspace.head],
+      noUpdateBranch: true,
+    });
+    // The bundle carries only a child of it whose tree is the head's own.
+    const child = await git.commit({
+      fs,
+      dir,
+      message: "child",
+      author,
+      committer: author,
+      tree: base.tree,
+      parent: [side],
+      noUpdateBranch: true,
+    });
+    const { packfile } = await git.packObjects({ fs, dir, oids: [child], write: false });
+    // Build the bundle, then drop the child from the clone so only the pack holds it.
+    await fs.promises.unlink(`/.git/objects/${child.slice(0, 2)}/${child.slice(2)}`);
+    const bytes = bundleBytes(
+      `# v2 git bundle\n-${side}\n${child} refs/heads/main\n\n`,
+      packfile as Uint8Array,
+    );
+    const result = await applyBundle(
+      fs,
+      dir,
+      { bundle: parseBundle(bytes), branch: "main" },
+      logger,
+    );
+    expect(result.success).toBe(false);
+    if (!result.success)
+      expect(result.error.message).toContain(
+        "neither in the bundle nor in the workspace's history",
+      );
+    expect(await git.resolveRef({ fs, dir, ref: "refs/heads/main" })).toBe(workspace.head);
+  });
+
+  it("lands an edit beside a symlink the workspace already has", async () => {
+    const source = await baseRepo();
+    const target = await baseRepo();
+    const withLink = async (repo: { fs: NodeFS; head: string }) => {
+      const { fs } = repo;
+      const { commit: base } = await git.readCommit({ fs, dir, oid: repo.head });
+      const { tree } = await git.readTree({ fs, dir, oid: base.tree });
+      const link = await git.writeBlob({ fs, dir, blob: new TextEncoder().encode("a.txt") });
+      const linked = await git.writeTree({
+        fs,
+        dir,
+        tree: [...tree, { mode: "120000", path: "link", oid: link, type: "blob" }],
+      });
+      const head = await git.commit({
+        fs,
+        dir,
+        message: "link",
+        author,
+        committer: author,
+        tree: linked,
+        parent: [repo.head],
+      });
+      return { linked, head };
+    };
+    const s = await withLink(source);
+    const t = await withLink(target);
+    expect(t.head).toBe(s.head);
+    const { tree } = await git.readTree({ fs: source.fs, dir, oid: s.linked });
+    const edited = await git.writeBlob({
+      fs: source.fs,
+      dir,
+      blob: new TextEncoder().encode("a\nb\n"),
+    });
+    const next = await git.writeTree({
+      fs: source.fs,
+      dir,
+      tree: tree.map((entry) => (entry.path === "a.txt" ? { ...entry, oid: edited } : entry)),
+    });
+    const tip = await git.commit({
+      fs: source.fs,
+      dir,
+      message: "edit",
+      author,
+      committer: author,
+      tree: next,
+      parent: [s.head],
+      noUpdateBranch: true,
+    });
+    const { packfile } = await git.packObjects({
+      fs: source.fs,
+      dir,
+      oids: [tip, next, edited],
+      write: false,
+    });
+    const bytes = bundleBytes(
+      `# v2 git bundle\n-${s.head}\n${tip} refs/heads/main\n\n`,
+      packfile as Uint8Array,
+    );
+    const result = await applyBundle(
+      target.fs,
+      dir,
+      { bundle: parseBundle(bytes), branch: "main" },
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.changed).toEqual(["a.txt"]);
+  });
+
   it("refuses a tree entry that spells .git another way", async () => {
     for (const name of [".GIT", ".git.", "GIT~1"]) {
       const bytes = await treeCommit(async (fs) => [

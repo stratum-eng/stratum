@@ -161,4 +161,69 @@ describe("commit upload parts", () => {
     expect(bundle.success).toBe(false);
     if (!bundle.success) expect(bundle.error.message).toContain("is a diff upload");
   });
+
+  it("holds the byte cap when parts arrive at the same time", async () => {
+    const { db } = makeSqliteD1();
+    const first = await part(db, 1, "a".repeat(40), { maxTotalBytes: 100 });
+    if (!first.success) throw first.error;
+    const upload = first.data.upload;
+    // Every request reads the upload before any of them writes.
+    const racing = holdWrites(db, 3);
+    const results = await Promise.all(
+      [2, 3, 4].map((n) =>
+        part(racing, n, "b".repeat(40), { uploadId: upload, maxTotalBytes: 100 }),
+      ),
+    );
+    expect(results.filter((r) => r.success)).toHaveLength(1);
+    const refused = results.find((r) => !r.success);
+    if (refused && !refused.success) expect(refused.error.message).toContain("100-byte limit");
+    const stored = await db
+      .prepare("SELECT SUM(bytes) AS n FROM commit_upload_parts WHERE upload_id = ?")
+      .bind(upload)
+      .first<{ n: number }>();
+    expect(stored?.n).toBe(80);
+  });
+
+  it("holds the open-upload cap when uploads start at the same time", async () => {
+    const { db } = makeSqliteD1();
+    const count = MAX_OPEN_UPLOADS + 3;
+    const racing = holdWrites(db, count);
+    const results = await Promise.all(
+      Array.from({ length: count }, (_, n) => part(racing, 1, `start ${n}`)),
+    );
+    expect(results.filter((r) => r.success)).toHaveLength(MAX_OPEN_UPLOADS);
+    const refused = results.find((r) => !r.success);
+    if (refused && !refused.success) expect(refused.error.message).toContain("unfinished uploads");
+  });
 });
+
+/** A D1 whose INSERTs wait until `writers` of them are waiting, then all run. */
+function holdWrites(db: D1Database, writers: number): D1Database {
+  let waiting = 0;
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    ...db,
+    prepare(sql: string) {
+      const statement = db.prepare(sql);
+      if (!/^\s*INSERT/i.test(sql)) return statement;
+      return {
+        ...statement,
+        bind(...values: unknown[]) {
+          const bound = statement.bind(...values);
+          return {
+            ...bound,
+            async run() {
+              waiting += 1;
+              if (waiting >= writers) release();
+              await gate;
+              return bound.run();
+            },
+          };
+        },
+      };
+    },
+  } as unknown as D1Database;
+}

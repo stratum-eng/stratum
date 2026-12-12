@@ -406,30 +406,82 @@ export async function applyBundle(
       `the bundle's pack could not be read (${reason}). Make the bundle on top of the workspace head: git bundle create <file> ${head}..HEAD`,
     );
   }
-  const fresh = new Set(indexed.data.oids);
+  // From here on a refusal also removes the pack, so a refused bundle leaves
+  // nothing behind in the clone.
+  const landed = await landIndexed(fs, dir, {
+    fresh: new Set(indexed.data.oids),
+    head,
+    tip,
+    name: chosen.data.name,
+    branch: input.branch,
+    logger,
+  });
+  if (!landed.success) {
+    const base = `${dir.replace(/\/$/, "")}/.git/objects/pack/pack-${checksum}`;
+    await Promise.all(
+      [".pack", ".idx"].map((ext) => fs.promises.unlink(`${base}${ext}`).catch(() => undefined)),
+    );
+  }
+  return landed;
+}
 
+async function landIndexed(
+  fs: NodeFS,
+  dir: string,
+  input: {
+    fresh: ReadonlySet<string>;
+    head: string;
+    tip: string;
+    name: string;
+    branch: string;
+    logger: Logger;
+  },
+): Promise<Result<BundleSummary, AppError>> {
+  const { fresh, head, tip, name, logger } = input;
+  // The tip must come in the bundle: an object the clone already held is not
+  // something this bundle may point the branch at.
+  if (!fresh.has(tip)) {
+    return invalid(`the bundle's ${name} (${tip}) is not a commit the bundle carries`);
+  }
   const tipCommit = await fromPromise(git.readCommit({ fs, dir, oid: tip }));
   if (!tipCommit.success) {
-    return invalid(`the bundle's ${chosen.data.name} (${tip}) is not a commit the bundle carries`);
+    return invalid(`the bundle's ${name} (${tip}) is not a commit the bundle carries`);
   }
   const forward = await fromPromise(
     git.isDescendent({ fs, dir, oid: tip, ancestor: head, depth: MAX_BUNDLE_COMMITS + 1 }),
   );
   if (!forward.success || !forward.data) {
     return invalid(
-      `the bundle's ${chosen.data.name} (${tip}) does not build on the workspace head ${head}, so it cannot land as a fast-forward. Make the bundle on top of the workspace head: git bundle create <file> ${head}..HEAD`,
+      `the bundle's ${name} (${tip}) does not build on the workspace head ${head}, so it cannot land as a fast-forward. Make the bundle on top of the workspace head: git bundle create <file> ${head}..HEAD`,
     );
   }
+  const headCommit = await fromPromise(git.readCommit({ fs, dir, oid: head }));
+  if (!headCommit.success) {
+    logger.error("Failed to read the workspace head commit for a bundle", headCommit.error);
+    return err(new AppError("Failed to read the workspace head", "GIT_ERROR", 500));
+  }
+  const headTree = headCommit.data.commit.tree;
 
-  // Every commit the bundle adds, and every tree it adds under them.
+  // Every commit the bundle adds. Each must come in the bundle, or be in the
+  // workspace's own history: a commit the clone holds for any other reason is
+  // refused, so nothing reaches the branch without the checks below.
   const commits: string[] = [];
   const queue = [tip];
   const seen = new Set<string>();
-  const trees = new Set<string>();
+  const checked = new Set<string>();
   while (queue.length > 0) {
     const oid = queue.pop() as string;
-    if (seen.has(oid) || !fresh.has(oid)) continue;
+    if (seen.has(oid) || oid === head) continue;
     seen.add(oid);
+    if (!fresh.has(oid)) {
+      const old = await fromPromise(
+        git.isDescendent({ fs, dir, oid: head, ancestor: oid, depth: -1 }),
+      );
+      if (old.success && old.data) continue;
+      return invalid(
+        `the bundle builds on commit ${oid}, which is neither in the bundle nor in the workspace's history. Make the bundle on top of the workspace head: git bundle create <file> ${head}..HEAD`,
+      );
+    }
     commits.push(oid);
     if (commits.length > MAX_BUNDLE_COMMITS) {
       return invalid(`the bundle adds more than ${MAX_BUNDLE_COMMITS} commits; split it`);
@@ -437,7 +489,7 @@ export async function applyBundle(
     const read = await fromPromise(git.readCommit({ fs, dir, oid }));
     if (!read.success) return invalid(`commit ${oid} in the bundle could not be read`);
     queue.push(...read.data.commit.parent);
-    const problem = await checkTree(fs, dir, read.data.commit.tree, "", fresh, trees, 0);
+    const problem = await checkTree(fs, dir, read.data.commit.tree, headTree, "", checked, 0);
     if (problem) return invalid(problem);
   }
 
@@ -451,48 +503,74 @@ export async function applyBundle(
     logger.error("Failed to move the workspace branch to a bundle's tip", moved.error);
     return err(new AppError("Failed to move the branch to the bundle's tip", "GIT_ERROR", 500));
   }
-  return ok({ ref: chosen.data.name, head, tip, commits: commits.length, changed: changed.data });
+  return ok({ ref: name, head, tip, commits: commits.length, changed: changed.data });
 }
 
-/** The first problem in a new tree and the new trees under it, or null. */
+/**
+ * The first problem in a tree, compared with the workspace head's tree at the
+ * same path (`base`), or null. Only what differs from the head is checked: an
+ * entry the head holds unchanged (same name, mode and id) is already in the
+ * workspace. Everything else is checked whatever objects the bundle carried,
+ * so a symlink or unsafe tree the clone already held can't come in through a
+ * new tree that points at it.
+ */
 async function checkTree(
   fs: NodeFS,
   dir: string,
   oid: string,
+  base: string | undefined,
   prefix: string,
-  fresh: ReadonlySet<string>,
   done: Set<string>,
   depth: number,
 ): Promise<string | null> {
-  if (!fresh.has(oid) || done.has(oid)) return null;
-  done.add(oid);
+  if (oid === base) return null;
+  const key = `${prefix}\0${oid}`;
+  if (done.has(key)) return null;
+  done.add(key);
   if (depth > MAX_TREE_DEPTH)
     return `a tree in the bundle nests more than ${MAX_TREE_DEPTH} levels deep`;
   // Read the raw tree, not git.readTree, which refuses some names itself: the
   // refusal here names the entry.
-  const read = await fromPromise(git.readObject({ fs, dir, oid, format: "content" }));
-  if (!read.success || read.data.type !== "tree")
-    return `a tree in the bundle (${oid}) could not be read`;
-  const entries = parseRawTree(read.data.object as Uint8Array);
-  if (entries === null) return `a tree in the bundle (${oid}) is malformed`;
+  const entries = await readRawTree(fs, dir, oid);
+  if (typeof entries === "string") return entries;
+  const before = new Map<string, RawEntry>();
+  if (base !== undefined) {
+    const old = await readRawTree(fs, dir, base);
+    if (typeof old !== "string") for (const entry of old) before.set(entry.path, entry);
+  }
   for (const entry of entries) {
+    const was = before.get(entry.path);
+    if (was && was.mode === entry.mode && was.oid === entry.oid) continue;
     const named = nameProblem(entry.path);
     if (named) return prefix ? `${named} (under ${prefix})` : named;
     const path = prefix ? `${prefix}/${entry.path}` : entry.path;
     const problem = pathProblem(path, "bundle");
     if (problem) return problem;
-    if (entry.mode === "120000" && fresh.has(entry.oid)) {
+    if (entry.mode === "120000") {
       return `the bundle adds a symlink at ${JSON.stringify(path)}; symlinks are refused`;
     }
     if (entry.mode === "160000") {
       return `the bundle has a submodule at ${JSON.stringify(path)}; submodules are refused, send a diff instead`;
     }
     if (entry.type === "tree") {
-      const deeper = await checkTree(fs, dir, entry.oid, path, fresh, done, depth + 1);
+      const under = was?.type === "tree" ? was.oid : undefined;
+      const deeper = await checkTree(fs, dir, entry.oid, under, path, done, depth + 1);
       if (deeper) return deeper;
     }
   }
   return null;
+}
+
+type RawEntry = { mode: string; path: string; oid: string; type: "tree" | "blob" | "commit" };
+
+/** A tree's raw entries, or why it can't be read. */
+async function readRawTree(fs: NodeFS, dir: string, oid: string): Promise<RawEntry[] | string> {
+  const read = await fromPromise(git.readObject({ fs, dir, oid, format: "content" }));
+  if (!read.success || read.data.type !== "tree")
+    return `a tree in the bundle (${oid}) could not be read`;
+  const entries = parseRawTree(read.data.object as Uint8Array);
+  if (entries === null) return `a tree in the bundle (${oid}) is malformed`;
+  return entries;
 }
 
 /** A raw tree object's entries, or null when it is malformed. */

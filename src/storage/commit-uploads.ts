@@ -214,13 +214,22 @@ export async function putUploadPart(
     );
   }
 
+  // The insert itself checks the limits, so parts sent at the same time can't
+  // carry an upload past its byte or part cap, or a caller past the open-upload
+  // cap: D1 runs one statement at a time, and this is one statement.
   const createdAt = input.now.toISOString();
+  const cutoff = new Date(input.now.getTime() - UPLOAD_TTL_MS).toISOString();
   const write = await fromPromise(
     db
       .prepare(
         `INSERT OR IGNORE INTO commit_upload_parts
            (upload_id, part, owner, project_id, workspace, kind, sha256, bytes, data, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+          WHERE (SELECT COALESCE(SUM(bytes), 0) FROM commit_upload_parts WHERE upload_id = ?1) + ?8 <= ?11
+            AND (SELECT COUNT(*) FROM commit_upload_parts WHERE upload_id = ?1) < ?12
+            AND (EXISTS (SELECT 1 FROM commit_upload_parts WHERE upload_id = ?1)
+                 OR (SELECT COUNT(DISTINCT upload_id) FROM commit_upload_parts
+                       WHERE owner = ?3 AND created_at >= ?13) < ?14)`,
       )
       .bind(
         uploadId,
@@ -233,16 +242,35 @@ export async function putUploadPart(
         bytes,
         data,
         createdAt,
+        input.maxTotalBytes,
+        MAX_UPLOAD_PARTS,
+        cutoff,
+        MAX_OPEN_UPLOADS,
       )
       .run(),
   );
   if (!write.success) return storageError("Failed to store the upload part", write.error);
 
-  // Read back: a concurrent call may have stored the same part number first.
+  // Read back: a concurrent call may have stored the same part number first,
+  // or filled the upload while this one was checking.
   const after = await readRows(db, uploadId);
   if (!after.success) return after;
   const stored = after.data.find((row) => row.part === part);
-  if (!stored || stored.sha256 !== input.sha256.toLowerCase()) {
+  if (!stored) {
+    if (after.data.length === 0) {
+      return invalid(
+        `you have ${MAX_OPEN_UPLOADS} unfinished uploads, the most at once; finish one with stratum_commit, or wait for them to expire an hour after their first part`,
+      );
+    }
+    if (after.data.length >= MAX_UPLOAD_PARTS) {
+      return invalid(`upload ${uploadId} already has ${MAX_UPLOAD_PARTS} parts, the most allowed`);
+    }
+    const held = after.data.reduce((sum, row) => sum + row.bytes, 0) + bytes;
+    return invalid(
+      `upload ${uploadId} would hold ${held} bytes, over the ${input.maxTotalBytes}-byte limit for one commit`,
+    );
+  }
+  if (stored.sha256 !== input.sha256.toLowerCase()) {
     return invalid(
       `part ${part} of upload ${uploadId} already arrived with a different sha256; send the parts of one split, or start a new upload`,
     );
