@@ -18,7 +18,7 @@ vi.mock("../src/storage/git-ops", async (importActual) => {
   const actual = await importActual<typeof import("../src/storage/git-ops")>();
   return {
     ...actual,
-    freshRepoToken: vi.fn(async () => ({ success: true, data: "secret?expires=9999999999" })),
+    freshRepoToken: vi.fn(async () => ({ success: true, data: "test-artifacts-token" })),
     updateWorkspaceFromProject: vi.fn(),
   };
 });
@@ -154,6 +154,24 @@ describe("mergeProjectTipIntoWorkspace (real git, in-memory)", () => {
     expect(await headOf(gfs)).toBe(projectTip);
   });
 
+  it("reports everything a multi-commit fast-forward brought in, not only its last commit", async () => {
+    const { fs, gfs } = await initRepo();
+    const baseOid = await commitFiles(gfs, { "a.txt": "a\n" }, "base");
+    await commitFiles(gfs, { "b.txt": "b\n" }, "project 1");
+    const projectTip = await commitFiles(gfs, { "c.txt": "c\n" }, "project 2");
+    await git.writeRef({ fs: gfs, dir: DIR, ref: "refs/remotes/project/main", value: projectTip });
+    await git.writeRef({ fs: gfs, dir: DIR, ref: "refs/heads/main", value: baseOid, force: true });
+    await git.checkout({ fs: gfs, dir: DIR, ref: "main", force: true });
+    const result = await merge(fs, projectTip);
+    if (!result.success || result.data.kind !== "fast-forwarded") throw new Error("expected ff");
+    const landed = await commitLanded(fs, DIR, result.data.commit, logger, [], baseOid);
+    if (!landed.success) throw landed.error;
+    expect(landed.data.paths.map((p) => [p.path, p.change])).toEqual([
+      ["b.txt", "added"],
+      ["c.txt", "added"],
+    ]);
+  });
+
   it("joins both sides with a merge commit whose first parent is the workspace's head", async () => {
     const { fs, gfs, projectTip, workspaceTip } = await forked(
       { "a.txt": "a\n", ".github/ci.yml": "v1\n" },
@@ -258,11 +276,16 @@ async function putWorkspace(name: string, createdByUserId: string): Promise<void
   await env.STATE.put(`workspace:${PROJECT_ID}:${name}`, JSON.stringify(entry));
 }
 
-async function putChange(id: string, workspace: string, status: string): Promise<void> {
+async function putChange(
+  id: string,
+  workspace: string,
+  status: string,
+  headSha: string | null = null,
+): Promise<void> {
   await env.DB.prepare(
-    "INSERT INTO changes (id, project, project_id, workspace, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    "INSERT INTO changes (id, project, project_id, workspace, status, created_at, workspace_head_sha) VALUES (?, ?, ?, ?, ?, ?, ?)",
   )
-    .bind(id, "@owner/mine", PROJECT_ID, workspace, status, new Date().toISOString())
+    .bind(id, "@owner/mine", PROJECT_ID, workspace, status, new Date().toISOString(), headSha)
     .run();
 }
 
@@ -389,23 +412,46 @@ describe("POST /api/workspaces/:ns/:slug/workspaces/:name/update", () => {
     expect(res.status).toBe(409);
     const body = (await res.json()) as { code: string; error: string; conflicts: string[] };
     expect(body.code).toBe("WORKSPACE_UPDATE_CONFLICT");
+    // The code leads the text too, since an MCP client passes on only the text.
+    expect(body.error.startsWith("WORKSPACE_UPDATE_CONFLICT:")).toBe(true);
     expect(body.conflicts).toEqual(["src/a.ts", ".github/ci.yml"]);
     expect(body.error).toContain("src/a.ts");
     expect(await statusOf("chg_open")).toBe("needs_changes");
     expect(sent).toHaveLength(0);
   });
 
-  it("evaluates nothing when the workspace was already up to date", async () => {
-    await putChange("chg_open", "ws", "accepted");
+  it("when up to date, evaluates only the changes not yet evaluated at the head", async () => {
+    // Evaluated at the current head: left alone.
+    await putChange("chg_current", "ws", "accepted", "a".repeat(40));
+    // Left behind by an earlier update that moved the head but never started
+    // its evaluation: picked up now.
+    await putChange("chg_behind", "ws", "accepted", "e".repeat(40));
     update.mockResolvedValue({
       success: true,
       data: { status: "up-to-date", head: "a".repeat(40), projectTip: "c".repeat(40) },
     });
     const res = await post(UPDATE_PATH, OWNER_TOKEN);
     expect(res.status).toBe(200);
-    expect(((await res.json()) as { status: string }).status).toBe("up_to_date");
-    expect(await statusOf("chg_open")).toBe("accepted");
-    expect(sent).toHaveLength(0);
+    const body = (await res.json()) as {
+      status: string;
+      evaluations: Array<{ changeId: string; status: string }>;
+    };
+    expect(body.status).toBe("up_to_date");
+    expect(body.evaluations.map((e) => [e.changeId, e.status])).toEqual([
+      ["chg_behind", "evaluating"],
+    ]);
+    expect(await statusOf("chg_current")).toBe("accepted");
+    expect(await statusOf("chg_behind")).toBe("evaluating");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("says the evaluations are incomplete when the open changes cannot be read", async () => {
+    await env.DB.prepare("ALTER TABLE changes RENAME TO changes_unreadable").run();
+    const res = await post(UPDATE_PATH, OWNER_TOKEN);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { status: string; evaluationsIncomplete?: boolean };
+    expect(body.status).toBe("merged");
+    expect(body.evaluationsIncomplete).toBe(true);
   });
 
   it("answers 404 to someone who cannot write the workspace, without touching it", async () => {
