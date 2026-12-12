@@ -486,6 +486,43 @@ describe("landing a bundle", () => {
     expect(await git.resolveRef({ fs, dir, ref: "refs/heads/main" })).toBe(workspace.head);
   });
 
+  it("removes the pack when git cannot index it", async () => {
+    const source = await baseRepo();
+    await source.fs.promises.writeFile("/a.txt", "a\nb\n");
+    await git.add({ fs: source.fs, dir, filepath: "a.txt" });
+    const tip = await git.commit({ fs: source.fs, dir, message: "x", author, committer: author });
+    const bundle = parseBundle(
+      bundleBytes(
+        `# v2 git bundle\n-${source.head}\n${tip} refs/heads/main\n\n`,
+        await packOf(source.fs, source.head, [tip]),
+      ),
+    );
+    const workspace = await baseRepo();
+    // Writing the index fails, so indexing fails after the pack is written.
+    const failing = {
+      ...workspace.fs,
+      promises: new Proxy(workspace.fs.promises, {
+        get(target, key, receiver) {
+          const value = Reflect.get(target, key, receiver);
+          if (key !== "writeFile" || typeof value !== "function") return value;
+          return (path: string, ...rest: unknown[]) =>
+            String(path).endsWith(".idx")
+              ? Promise.reject(new Error("disk full"))
+              : value.call(target, path, ...rest);
+        },
+      }),
+    } as NodeFS;
+    const result = await applyBundle(failing, dir, { bundle, branch: "main" }, logger);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.message).toContain("could not be read");
+    const { checksum } = await scanPack(bundle.pack);
+    const left = await workspace.fs.promises.readdir("/.git/objects/pack").catch(() => []);
+    expect(left.filter((file: string) => file.includes(checksum))).toEqual([]);
+    expect(await git.resolveRef({ fs: workspace.fs, dir, ref: "refs/heads/main" })).toBe(
+      workspace.head,
+    );
+  });
+
   it("lands an edit beside a symlink the workspace already has", async () => {
     const source = await baseRepo();
     const target = await baseRepo();

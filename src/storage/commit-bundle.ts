@@ -399,8 +399,15 @@ export async function applyBundle(
     logger.error("Failed to write a bundle's pack", wrote.error);
     return err(new AppError("Failed to write the bundle's pack", "FS_ERROR", 500));
   }
+  const removePack = async () => {
+    const base = `${dir.replace(/\/$/, "")}/.git/objects/pack/pack-${checksum}`;
+    await Promise.all(
+      [".pack", ".idx"].map((ext) => fs.promises.unlink(`${base}${ext}`).catch(() => undefined)),
+    );
+  };
   const indexed = await fromPromise(git.indexPack({ fs, dir, filepath: packPath }));
   if (!indexed.success) {
+    await removePack();
     const reason = indexed.error instanceof Error ? indexed.error.message : String(indexed.error);
     return invalid(
       `the bundle's pack could not be read (${reason}). Make the bundle on top of the workspace head: git bundle create <file> ${head}..HEAD`,
@@ -416,12 +423,7 @@ export async function applyBundle(
     branch: input.branch,
     logger,
   });
-  if (!landed.success) {
-    const base = `${dir.replace(/\/$/, "")}/.git/objects/pack/pack-${checksum}`;
-    await Promise.all(
-      [".pack", ".idx"].map((ext) => fs.promises.unlink(`${base}${ext}`).catch(() => undefined)),
-    );
-  }
+  if (!landed.success) await removePack();
   return landed;
 }
 
@@ -496,6 +498,19 @@ async function landIndexed(
   const changed = await changedPaths(fs, dir, head, tip);
   if (!changed.success) return changed;
 
+  // Move the branch only if it still points where the checks started; the
+  // push after this is a plain fast-forward, so the workspace refuses it too
+  // if a commit landed there meanwhile.
+  const still = await fromPromise(git.resolveRef({ fs, dir, ref: `refs/heads/${input.branch}` }));
+  if (!still.success || still.data !== head) {
+    return err(
+      new AppError(
+        "The workspace moved while the bundle was being checked; make the bundle on the new head and send it again",
+        "CONFLICT",
+        409,
+      ),
+    );
+  }
   const moved = await fromPromise(
     git.writeRef({ fs, dir, ref: `refs/heads/${input.branch}`, value: tip, force: true }),
   );
