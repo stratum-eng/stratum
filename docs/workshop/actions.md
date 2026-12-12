@@ -155,8 +155,12 @@ report adds them up.
   character at a time, or with zero-width characters in it). It then reads the
   whole run's writes together, so a token split across several writes is seen,
   and looks for any 12-character piece of the Claude and Stratum tokens it
-  holds only to compare against; if it finds either, it posts none of the run's
-  writes and fails. The foreman's report and soak ledger have such text
+  holds only to compare against (pieces of the secret part: the first 10
+  letters and digits, a token's well-known prefix, are left out so ordinary
+  text about token formats doesn't trip it). If it finds either, it posts none
+  of the run's writes and fails. Pieces shorter than 12 can still get past,
+  which is why the agents' GitHub token is read-only and the Claude token is
+  kept out of their reach. The foreman's report and soak ledger have such text
   replaced with `[redacted]`, or are withheld when it is still there once
   decoded;
   the usage artifact is redacted before upload (anyone signed in to GitHub can

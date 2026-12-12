@@ -185,20 +185,24 @@ jobs:
           runs() {
             gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/claude-review.yml/runs?created=%3E%3D${today}&status=$1&per_page=1" --jq '.total_count'
           }
-          done_runs=$(runs success) && running=$(runs in_progress) && queued=$(runs queued) || {
-            echo "::error::Couldn't count today's Claude review runs; not reviewing."
-            echo "under_cap=false" >> "$GITHUB_OUTPUT"
-            exit 1
-          }
-          for n in "$done_runs" "$running" "$queued"; do
+          # Finished runs, then every state a run passes through before it
+          # finishes (this one is in_progress, so it is taken off below).
+          count=0
+          for state in success in_progress queued requested waiting pending; do
+            n=$(runs "$state") || {
+              echo "::error::Couldn't count today's Claude review runs; not reviewing."
+              echo "under_cap=false" >> "$GITHUB_OUTPUT"
+              exit 1
+            }
             case "$n" in
               ''|*[!0-9]*)
                 echo "::error::Couldn't read today's Claude review count ($n); not reviewing."
                 echo "under_cap=false" >> "$GITHUB_OUTPUT"
                 exit 1 ;;
             esac
+            count=$((count + n))
           done
-          count=$((done_runs + running + queued - 1))
+          count=$((count - 1))
           if [ "$count" -lt 0 ]; then count=0; fi
           echo "Claude review runs today, finished or going: $count (cap: $DAILY_REVIEW_CAP)"
           if [ "$count" -ge "$DAILY_REVIEW_CAP" ]; then

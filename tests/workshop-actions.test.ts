@@ -2285,8 +2285,10 @@ describe("the dispatched review's daily cap (SI-136)", () => {
     );
     expect(cap?.run).not.toContain("|| echo 0");
     expect(cap?.run).toContain("status=$1");
-    expect(cap?.run).toContain("runs in_progress");
-    expect(cap?.run).toContain("runs queued");
+    for (const state of ["success", "in_progress", "queued", "requested", "waiting", "pending"]) {
+      expect(cap?.run).toContain(state);
+    }
+    expect(cap?.run).toContain('runs "$state"');
     expect(cap?.run).toContain("exit 1");
   });
 });
