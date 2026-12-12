@@ -32,7 +32,13 @@
  * as it was, with the diff alone.
  */
 import type { Logger } from "../utils/logger";
-import { DEFAULT_IGNORE_GLOBS, compileGlob, relevanceTier, splitDiffByFile } from "./review-plan";
+import {
+  DEFAULT_IGNORE_GLOBS,
+  compileGlob,
+  relevanceTier,
+  reviewSkipGlobs,
+  splitDiffByFile,
+} from "./review-plan";
 
 /** Reads files at the revision under review. */
 export interface ReviewFileSource {
@@ -254,10 +260,14 @@ function deletedPaths(diff: string): Set<string> {
   return deleted;
 }
 
-const SKIP = (() => {
-  const matchers = DEFAULT_IGNORE_GLOBS.map(compileGlob);
+/** Whether a path matches any of the globs. */
+function skipMatcher(globs: readonly string[]): (path: string) => boolean {
+  const matchers = globs.map(compileGlob);
   return (path: string) => matchers.some((m) => m(path));
-})();
+}
+
+/** The built-in skip list alone, for a review whose policy keeps it on. */
+const DEFAULT_SKIP = skipMatcher(DEFAULT_IGNORE_GLOBS);
 
 /** Configuration a change can break as surely as code: CI workflows, deploy and build config. */
 const CONFIG_FILE = /\.(ya?ml|toml|jsonc?|ini|conf)$|(^|\/)Dockerfile[^/]*$/i;
@@ -266,8 +276,8 @@ const CONFIG_FILE = /\.(ya?ml|toml|jsonc?|ini|conf)$|(^|\/)Dockerfile[^/]*$/i;
  * A changed file worth reading for context: code or configuration, not
  * generated, vendored, ignored by the policy, or a test.
  */
-function wantsFile(path: string, ignore: readonly ((path: string) => boolean)[]): boolean {
-  if (SKIP(path) || ignore.some((m) => m(path))) return false;
+function wantsFile(path: string, skip: (path: string) => boolean): boolean {
+  if (skip(path)) return false;
   if (CONFIG_FILE.test(path)) return true;
   return CODE_FILE.test(path) && relevanceTier(path) <= 2;
 }
@@ -620,6 +630,7 @@ export function declaredName(line: string): string | undefined {
 export function changedSymbols(
   diff: string,
   files: ReadonlyMap<string, { lines: string[] }>,
+  skip: (path: string) => boolean = DEFAULT_SKIP,
 ): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
   let count = 0;
@@ -633,7 +644,7 @@ export function changedSymbols(
     out.set(path, set);
   };
   for (const [path, hunks] of changedLines(diff)) {
-    if (!CODE_FILE.test(path) || SKIP(path)) continue;
+    if (!CODE_FILE.test(path) || skip(path)) continue;
     for (const line of [...hunks.addedText, ...hunks.removedText]) add(path, declaredName(line));
     const file = files.get(path);
     if (!file) continue;
@@ -793,7 +804,7 @@ async function findReferences(
   listFiles: () => Promise<string[]>,
   symbols: ReadonlyMap<string, ReadonlySet<string>>,
   exclude: ReadonlySet<string>,
-  ignore: readonly ((path: string) => boolean)[],
+  skip: (path: string) => boolean,
   logger: Logger,
 ): Promise<Reference[]> {
   const deadline = Date.now() + SCAN_DEADLINE_MS;
@@ -805,10 +816,7 @@ async function findReferences(
     return [];
   }
   const candidates = listed
-    .filter(
-      (path) =>
-        CODE_FILE.test(path) && !exclude.has(path) && !SKIP(path) && !ignore.some((m) => m(path)),
-    )
+    .filter((path) => CODE_FILE.test(path) && !exclude.has(path) && !skip(path))
     .map((path, index) => ({ path, index, near: proximity(path, changed) }))
     .sort((a, b) => b.near - a.near || a.index - b.index)
     .map(({ path }) => path);
@@ -857,6 +865,8 @@ async function findReferences(
 export interface GatherOptions {
   /** The policy's own `ignore` globs, on top of the built-in skip list. */
   ignore?: readonly string[];
+  /** False when the policy turned the built-in skip list off (SI-84). Default true. */
+  defaultIgnore?: boolean;
 }
 
 /**
@@ -871,11 +881,11 @@ export async function gatherReviewContext(
   options: GatherOptions = {},
 ): Promise<ReviewContextMaterial> {
   try {
-    const ignore = (options.ignore ?? []).map(compileGlob);
+    const skip = skipMatcher(reviewSkipGlobs(options.ignore, options.defaultIgnore));
     const changes = changedLines(diff);
     const deleted = deletedPaths(diff);
     const wanted = [...changes.keys()].filter(
-      (path) => !deleted.has(path) && wantsFile(path, ignore),
+      (path) => !deleted.has(path) && wantsFile(path, skip),
     );
     const first = await source.readFiles([...INSTRUCTION_FILES, ...wanted]);
 
@@ -984,7 +994,7 @@ export async function gatherReviewContext(
     // Callers and tests: the optional part again, so a failed or slow search
     // costs only them.
     let references: Reference[] = [];
-    const symbols = changedSymbols(diff, files);
+    const symbols = changedSymbols(diff, files, skip);
     // Uses inside the changed files themselves, outside the code around each
     // change that the review already shows: a caller in the same file is the
     // likeliest to depend on what the change did.
@@ -1009,7 +1019,7 @@ export async function gatherReviewContext(
           // Changed files read above were searched already; a changed test
           // (not read as context) is searched like any other file.
           new Set([...files.keys(), ...deleted]),
-          ignore,
+          skip,
           logger,
         );
         references = [...references, ...elsewhere];

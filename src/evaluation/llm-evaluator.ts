@@ -195,10 +195,14 @@ async function readContext(
   diff: string,
   files: ReviewFileSource,
   logger: Logger,
-  ignore: readonly string[] | undefined,
+  config: Pick<LlmEvaluatorConfig, "ignore" | "defaultIgnore"> | undefined,
 ): Promise<ReviewContextMaterial | undefined> {
   const material = await withDeadline(
-    () => gatherReviewContext(diff, files, logger, ignore ? { ignore } : {}),
+    () =>
+      gatherReviewContext(diff, files, logger, {
+        ...(config?.ignore ? { ignore: config.ignore } : {}),
+        ...(config?.defaultIgnore === false ? { defaultIgnore: false } : {}),
+      }),
     CONTEXT_READ_TIMEOUT_MS,
   );
   if (material === TIMED_OUT) {
@@ -337,6 +341,7 @@ export class LLMEvaluator implements Evaluator {
         budgetChars: maxReviewChars,
         maxParts: MAX_LLM_REVIEW_PARTS,
         ...(config?.ignore ? { ignore: config.ignore } : {}),
+        ...(config?.defaultIgnore === false ? { defaultIgnore: false } : {}),
       });
 
       // The project's own review guidance (SI-37), read from the base branch
@@ -419,7 +424,7 @@ export class LLMEvaluator implements Evaluator {
       const contextCeiling = reviewContextChars(config);
       const material =
         context?.files && contextCeiling > 0
-          ? await readContext(reviewDiff, context.files, logger, config?.ignore)
+          ? await readContext(reviewDiff, context.files, logger, config)
           : undefined;
       const partContexts = plan.parts.map((part) =>
         material
@@ -597,6 +602,7 @@ export class LLMEvaluator implements Evaluator {
                     config?.ignore ?? [],
                     Date.now,
                     logger,
+                    config?.defaultIgnore !== false,
                   )
                 : undefined,
               reviewDeadlineAt,

@@ -469,6 +469,13 @@ export interface LlmEvaluatorConfig {
    */
   ignore?: string[];
   /**
+   * `false` turns the built-in lockfile, generated and vendored list off
+   * (SI-84), so the review leaves out only what `ignore` names: none of it to
+   * review everything, or the project's own list to replace the built-in one.
+   * Absent means on; `sanitizeLlmConfig` keeps only `false`.
+   */
+  defaultIgnore?: false;
+  /**
    * How long the evaluator waits for the model's verdict before failing closed
    * (score 0). Clamped by `sanitizeLlmConfig` to
    * [`MIN_LLM_TIMEOUT_MS`, `MAX_LLM_TIMEOUT_MS`]; default `DEFAULT_LLM_TIMEOUT_MS`.

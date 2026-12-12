@@ -95,6 +95,19 @@ export function isProtectedPath(path: string): boolean {
   return path.startsWith(".stratum/") || path.startsWith(".github/");
 }
 
+/**
+ * The globs a review leaves out: the built-in {@link DEFAULT_IGNORE_GLOBS}
+ * unless the policy turned them off with `defaultIgnore: false` (SI-84), then
+ * the policy's own `ignore` globs. With the built-in list off, the `ignore`
+ * globs are the whole list, which is how a policy replaces it.
+ */
+export function reviewSkipGlobs(
+  ignore: readonly string[] = [],
+  defaultIgnore = true,
+): readonly string[] {
+  return defaultIgnore ? [...DEFAULT_IGNORE_GLOBS, ...ignore] : [...ignore];
+}
+
 /** A `**` segment: zero or more whole path segments. */
 const GLOBSTAR = Symbol("globstar");
 /** A trailing `**` or a directory pattern's contents: one or more segments. */
@@ -448,6 +461,11 @@ export interface ReviewPlanOptions {
   maxParts: number;
   /** Extra globs from the policy, on top of {@link DEFAULT_IGNORE_GLOBS}. */
   ignore?: readonly string[];
+  /**
+   * False leaves out only what `ignore` names: the policy turned the built-in
+   * list off (SI-84). Default true.
+   */
+  defaultIgnore?: boolean;
 }
 
 /** One model call's worth of diff. */
@@ -543,7 +561,7 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
   const maxParts = Math.max(1, Math.floor(options.maxParts));
 
   const sections = splitDiffByFile(diff);
-  const isSkipped = buildSkipMatcher([...DEFAULT_IGNORE_GLOBS, ...(options.ignore ?? [])]);
+  const isSkipped = buildSkipMatcher(reviewSkipGlobs(options.ignore, options.defaultIgnore));
 
   const skipped: string[] = [];
   const kept: DiffFileSection[] = [];

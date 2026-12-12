@@ -396,6 +396,30 @@ describe("LLMEvaluator — review in parts (SI-34)", () => {
     expect(result.data.costs).toBeUndefined();
   });
 
+  it("reviews dist/ and vendor/ files when the policy turns the built-in list off (SI-84)", async () => {
+    const diff = joinDiff(
+      fileDiff("dist/app.js", 20),
+      fileDiff("vendor/lib.js", 20),
+      fileDiff("package-lock.json", 20),
+    );
+    const kept = scriptedProvider(() => verdict(1, true, "ok"));
+    await new LLMEvaluator(kept.provider).evaluate(diff, policy(), logger);
+    expect(kept.sent).toHaveLength(0);
+
+    const off = scriptedProvider(() => verdict(1, true, "ok"));
+    await new LLMEvaluator(off.provider).evaluate(diff, policy({ defaultIgnore: false }), logger);
+    expect(sentPaths(off.provider)).toEqual(["dist/app.js", "vendor/lib.js", "package-lock.json"]);
+
+    // Off, with the project's own list in its place.
+    const replaced = scriptedProvider(() => verdict(1, true, "ok"));
+    await new LLMEvaluator(replaced.provider).evaluate(
+      diff,
+      policy({ defaultIgnore: false, ignore: ["package-lock.json"] }),
+      logger,
+    );
+    expect(sentPaths(replaced.provider)).toEqual(["dist/app.js", "vendor/lib.js"]);
+  });
+
   it("tells each part's model its scope and the files it holds", async () => {
     const { provider } = scriptedProvider(() => verdict(1, true, "ok"));
     await new LLMEvaluator(provider).evaluate(
@@ -746,6 +770,22 @@ describe("sanitizeLlmConfig — review budget and ignore globs", () => {
       providers,
     );
     expect(config).toEqual({ type: "llm", ignore: ["ok/"] });
+  });
+
+  it("keeps defaultIgnore only when it is false (SI-84)", () => {
+    expect(sanitizeLlmConfig({ type: "llm", defaultIgnore: false }, logger, providers)).toEqual({
+      type: "llm",
+      defaultIgnore: false,
+    });
+    expect(sanitizeLlmConfig({ type: "llm", defaultIgnore: true }, logger, providers)).toEqual({
+      type: "llm",
+    });
+    // A typo keeps the built-in list rather than sending lockfiles to the model.
+    for (const value of ["false", 0, null, "no"]) {
+      expect(sanitizeLlmConfig({ type: "llm", defaultIgnore: value }, logger, providers)).toEqual({
+        type: "llm",
+      });
+    }
   });
 
   it("ignores an ignore that is not a list", () => {

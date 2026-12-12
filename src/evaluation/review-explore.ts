@@ -26,7 +26,7 @@ import type { Logger } from "../utils/logger";
 import { LLM_EXPLORE_ROUNDS } from "./limits";
 import type { ReviewFileSource } from "./review-context";
 import { unfence } from "./review-findings";
-import { DEFAULT_IGNORE_GLOBS, compileGlob, isProtectedPath } from "./review-plan";
+import { compileGlob, isProtectedPath, reviewSkipGlobs } from "./review-plan";
 
 /** One read the model asks for. */
 export type ExploreRequest =
@@ -290,10 +290,11 @@ export class ExploreSession {
     ignore: readonly string[] = [],
     private readonly now: () => number = Date.now,
     private readonly logger?: Logger,
+    defaultIgnore = true,
   ) {
     this.readsLeft = limits.reads;
     this.charsLeft = limits.chars;
-    this.ignored = [...DEFAULT_IGNORE_GLOBS, ...ignore].map(compileGlob);
+    this.ignored = reviewSkipGlobs(ignore, defaultIgnore).map(compileGlob);
   }
 
   /** Rounds still allowed before the verdict is required. */
