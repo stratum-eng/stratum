@@ -112,8 +112,9 @@ export async function sendDeployReport(
 
 /**
  * Report a review job's outcome to Stratum (SI-105): one signed request per
- * review, to `<callbackUrl>/<reviewId>`. The body names the review and the
- * revision, so a report signed for one cannot be replayed at another's URL.
+ * review, to `<callbackUrl>/<reviewId>`. The body names the review, the
+ * revision and the dispatch attempt, so a report signed for one cannot be
+ * replayed at another's URL, nor taken for a later hand-off of the same review.
  *
  * Like a deploy report there is nothing to abort: the job is over. A `409`
  * means Stratum no longer waits for this review (it gave it up, or a newer
@@ -121,13 +122,16 @@ export async function sendDeployReport(
  */
 export async function sendReviewReport(
   secret: string,
-  job: Pick<JobRecord, "callbackUrl" | "headSha" | "changeId">,
+  job: Pick<JobRecord, "callbackUrl" | "headSha" | "changeId" | "review">,
   report: OutgoingReport,
   fetchImpl: FetchLike = fetch,
 ): Promise<SendOutcome> {
   const review = report.review;
+  const attemptId = job.review?.attemptId;
   const body = JSON.stringify({
     reviewId: report.checkRunId,
+    // The hand-off this report answers, as Stratum named it in the dispatch.
+    ...(attemptId !== undefined ? { attemptId } : {}),
     changeId: job.changeId,
     headSha: job.headSha,
     status: report.status,

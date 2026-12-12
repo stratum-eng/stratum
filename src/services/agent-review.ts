@@ -82,6 +82,8 @@ export const MAX_AGENT_REVIEW_REPORT_BYTES = 128 * 1024;
 
 const SIGNATURE_PATTERN = /^sha256=([0-9a-f]{64})$/i;
 const REVIEW_ID = /^arv_[0-9a-f]{32}$/;
+/** A dispatch attempt: the claim token the review was handed over under. */
+const ATTEMPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_SUMMARY_LENGTH = 1_000;
 
 function stripAt(reference: string): string {
@@ -204,7 +206,11 @@ export function newAgentReviewId(): string {
   return `arv_${crypto.randomUUID().replace(/-/g, "")}`;
 }
 
-/** Record a review before it is dispatched. False when the revision already has one. */
+/**
+ * Record a review before it is dispatched. False when the revision already
+ * has one, or the change is gone: a delivery that read the change just before
+ * its project was deleted must not leave a row the deletion cannot see.
+ */
 async function insertReview(
   db: D1Database,
   row: Omit<
@@ -225,7 +231,8 @@ async function insertReview(
       `INSERT OR IGNORE INTO agent_reviews
          (id, change_id, project_id, evaluated_sha, pr_head_sha, model, effort, escalated_by,
           status, summary, deadline_at, created_at, completed_at, claim_token, claimed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM changes WHERE id = ?)`,
     )
     .bind(
       row.id,
@@ -243,12 +250,17 @@ async function insertReview(
       row.status === "pending" || row.status === "dispatched" ? null : row.created_at,
       row.claim_token ?? null,
       row.claimed_at ?? null,
+      row.change_id,
     )
     .run();
   return (result.meta?.changes ?? 0) > 0;
 }
 
-/** Only the delivery holding the claim may finish a pending review. */
+/**
+ * Only the delivery holding the claim may finish a pending review. False when
+ * it no longer held it: another delivery took the row over, or a report or
+ * the deadline sweep finished it first.
+ */
 async function markNotRun(
   db: D1Database,
   reviewId: string,
@@ -256,14 +268,15 @@ async function markNotRun(
   status: "errored" | "refused",
   summary: string,
   at: Date,
-): Promise<void> {
-  await db
+): Promise<boolean> {
+  const result = await db
     .prepare(
       `UPDATE agent_reviews SET status = ?, summary = ?, completed_at = ?
         WHERE id = ? AND status = 'pending' AND claim_token = ?`,
     )
     .bind(status, summary.slice(0, MAX_SUMMARY_LENGTH), at.toISOString(), reviewId, claimToken)
     .run();
+  return (result.meta?.changes ?? 0) > 0;
 }
 
 export async function getAgentReview(
@@ -322,6 +335,11 @@ export async function runAgentReview(
     logger.info("Agent review skipped", { changeId: message.changeId, reason });
     return ok<AgentReviewJobOutcome>({ status: "skipped", reason });
   };
+  // `now` is when the delivery started; the reads below (a policy, a diff)
+  // take time, so a claim and its lease are stamped with the time they are
+  // taken, not the time the delivery began.
+  const startedAt = Date.now();
+  const clock = () => new Date(now.getTime() + Math.max(0, Date.now() - startedAt));
 
   const changeResult = await getChange(env.DB, logger, message.changeId);
   if (!changeResult.success) {
@@ -429,14 +447,17 @@ export async function runAgentReview(
   const choice = chooseAgentModel(settings, changedPaths(diff));
 
   const timeoutSeconds = settings.timeoutMinutes * 60;
-  const deadline = new Date(now.getTime() + reviewJobAllowanceMs(timeoutSeconds)).toISOString();
+  const claimedAtDate = clock();
+  const deadline = new Date(
+    claimedAtDate.getTime() + reviewJobAllowanceMs(timeoutSeconds),
+  ).toISOString();
   let reviewId: string;
   // A delivery holds the row by its claim token while it works on it. Another
   // delivery may take it only when no one holds it (released after a failure)
   // or the holder's lease has run out (it stopped without releasing), so a
   // revision is never handed to the executor twice at once.
   const claimToken = crypto.randomUUID();
-  const claimedAt = now.toISOString();
+  const claimedAt = claimedAtDate.toISOString();
   if (existing) {
     // Resumed with this delivery's model choice, so the row prices the report
     // with the model the executor is actually given.
@@ -454,7 +475,7 @@ export async function runAgentReview(
         choice.effort,
         choice.escalatedBy ?? null,
         existing.id,
-        new Date(now.getTime() - AGENT_REVIEW_CLAIM_LEASE_MS).toISOString(),
+        new Date(claimedAtDate.getTime() - AGENT_REVIEW_CLAIM_LEASE_MS).toISOString(),
       )
       .run()
       .then((result) => (result.meta?.changes ?? 0) > 0)
@@ -475,7 +496,7 @@ export async function runAgentReview(
       escalated_by: choice.escalatedBy ?? null,
       status: "pending",
       deadline_at: deadline,
-      created_at: now.toISOString(),
+      created_at: claimedAt,
       claim_token: claimToken,
       claimed_at: claimedAt,
     }).catch((error: unknown) => {
@@ -486,7 +507,7 @@ export async function runAgentReview(
       return null;
     });
     if (inserted === null) return transient("the review could not be recorded");
-    if (!inserted) return skip("this revision already has an agent review");
+    if (!inserted) return skip("this revision already has an agent review, or its change is gone");
   }
 
   // Released in `finally` if the executor never took the job.
@@ -496,13 +517,15 @@ export async function runAgentReview(
     // from here on (a thrown budget read, a refusal that could not be written)
     // is retried and the next delivery picks the same row up again.
     const notRun = async (status: "errored" | "refused", reason: string) => {
+      let held: boolean;
       try {
-        await markNotRun(env.DB, reviewId, claimToken, status, reason, now);
+        held = await markNotRun(env.DB, reviewId, claimToken, status, reason, clock());
       } catch (error) {
         return transient(
           `the review could not be marked ${status}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
+      if (!held) return skip("another delivery took over this revision's agent review");
       logger.warn("Agent review not run", { changeId: change.id, reviewId, reason });
       return ok<AgentReviewJobOutcome>({ status: "refused", reviewId, reason });
     };
@@ -547,9 +570,24 @@ export async function runAgentReview(
     const origin = new URL(callbackUrl).origin;
     const repository = repositorySpec(project.remote, repoToken.data, now);
 
+    // The reads since the claim may have been slow: hand the job over only if
+    // this delivery still holds the row, and restart its lease for the send.
+    const stillHeld = await env.DB.prepare(
+      "UPDATE agent_reviews SET claimed_at = ? WHERE id = ? AND status = 'pending' AND claim_token = ?",
+    )
+      .bind(clock().toISOString(), reviewId, claimToken)
+      .run()
+      .then((result) => (result.meta?.changes ?? 0) > 0)
+      .catch(() => null);
+    if (stillHeld === null) return transient("the review's claim could not be checked");
+    if (!stillHeld) return skip("another delivery took over this revision's agent review");
+
     const failure = await submitReviewJob(executor, logger, {
       event: "review.requested",
       reviewId,
+      // The report must name this attempt, so a late report from an earlier
+      // hand-off cannot finish the row or be priced at this attempt's model.
+      attemptId: claimToken,
       changeId: change.id,
       project: projectDisplayName(project),
       projectId: project.id,
@@ -577,8 +615,9 @@ export async function runAgentReview(
     });
     // A busy or unreachable executor is retried with the row still pending;
     // only a definite refusal is final. When the executor may have taken the
-    // job (a timeout or a 5xx), this delivery keeps its claim, so nothing
-    // sends it again until the lease runs out; a report still finishes the row.
+    // job (a timeout, a 5xx, or a connection lost after the request went out),
+    // this delivery keeps its claim, so nothing sends it again until the lease
+    // runs out; a report naming this attempt still finishes the row.
     if (failure?.uncertain) handedOff = true;
     if (failure?.retryable) {
       return transient(`the review could not be handed to the CI executor: ${failure.reason}`);
@@ -620,6 +659,50 @@ export async function runAgentReview(
   }
 }
 
+/**
+ * How long past its deadline a review still waits for a late report (a
+ * callback the executor is retrying) before the sweep gives it up.
+ */
+export const AGENT_REVIEW_REPORT_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * Finish the reviews that will never finish themselves, so none shows as
+ * waiting forever: a `pending` or `dispatched` row whose report has not come
+ * an hour past its deadline becomes `errored`. A pending row gets the same
+ * hour as a dispatched one, since it may have been handed over though no
+ * acceptance came back (or the write marking it dispatched failed), and its
+ * report is still accepted until then. A delivery working on a pending row
+ * holds a deadline in the future, so the sweep never takes a row from under
+ * it. Rides the 5-minute evaluation sweep; the table holds one row per
+ * reviewed revision.
+ */
+export async function sweepExpiredAgentReviews(
+  env: Pick<Env, "DB">,
+  logger: Logger,
+  now: Date = new Date(),
+): Promise<{ pending: number; dispatched: number }> {
+  const at = now.toISOString();
+  const cutoff = new Date(now.getTime() - AGENT_REVIEW_REPORT_GRACE_MS).toISOString();
+  const [pending, dispatched] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE agent_reviews SET status = 'errored', summary = ?, completed_at = ?
+        WHERE status = 'pending' AND deadline_at < ?`,
+    ).bind("No report on the review came before its deadline.", at, cutoff),
+    env.DB.prepare(
+      `UPDATE agent_reviews SET status = 'errored', summary = ?, completed_at = ?
+        WHERE status = 'dispatched' AND deadline_at < ?`,
+    ).bind("The CI executor did not report on the review before its deadline.", at, cutoff),
+  ]);
+  const counts = {
+    pending: pending?.meta?.changes ?? 0,
+    dispatched: dispatched?.meta?.changes ?? 0,
+  };
+  if (counts.pending + counts.dispatched > 0) {
+    logger.warn("Agent reviews given up past their deadline", counts);
+  }
+  return counts;
+}
+
 // --------------------------------------------------------------------- report
 
 export type AgentReviewReportOutcome =
@@ -634,6 +717,8 @@ export type AgentReviewReportOutcome =
 interface AgentReviewReport {
   changeId: string;
   headSha: string;
+  /** The dispatch attempt the report is for: the claim it was sent under. */
+  attemptId: string;
   status: "passed" | "failed" | "errored";
   summary: string;
   findings: ReturnType<typeof normalizeAgentFindings>;
@@ -661,6 +746,9 @@ function parseReport(raw: string, reviewId: string): AgentReviewReport | string 
   if (body.reviewId !== reviewId) return "reviewId must equal the review id in the URL";
   if (typeof body.changeId !== "string" || typeof body.headSha !== "string") {
     return "changeId and headSha are required";
+  }
+  if (typeof body.attemptId !== "string" || !ATTEMPT_ID.test(body.attemptId)) {
+    return "attemptId must be the attempt id the review was dispatched with";
   }
   if (body.status !== "passed" && body.status !== "failed" && body.status !== "errored") {
     return "status must be passed, failed or errored";
@@ -691,6 +779,7 @@ function parseReport(raw: string, reviewId: string): AgentReviewReport | string 
   return {
     changeId: body.changeId,
     headSha: body.headSha,
+    attemptId: body.attemptId,
     status: body.status,
     summary: typeof body.summary === "string" ? body.summary.slice(0, MAX_SUMMARY_LENGTH) : "",
     findings: body.status === "passed" ? normalizeAgentFindings(body.findings) : [],
@@ -749,6 +838,11 @@ export async function applyAgentReviewReport(
   if (row.status !== "dispatched" && row.status !== "pending") {
     return { kind: "conflict", message: `the review is already ${row.status}` };
   }
+  // A report from an earlier hand-off, after the row was dispatched again
+  // (possibly with another model), is not this attempt's and spends nothing.
+  if (row.claim_token !== report.attemptId) {
+    return { kind: "conflict", message: "the report is for an earlier dispatch of this review" };
+  }
 
   const budgetConfig = reviewBudgetConfig(env, logger);
   const cost = usdForUsage(
@@ -792,7 +886,7 @@ export async function applyAgentReviewReport(
           SET status = ?, summary = ?, findings_count = ?, requests = ?, input_tokens = ?,
               cached_input_tokens = ?, output_tokens = ?, cost_usd = ?, completed_at = ?,
               report_token = ?
-        WHERE id = ? AND status IN ('pending', 'dispatched')`,
+        WHERE id = ? AND status IN ('pending', 'dispatched') AND claim_token = ?`,
     ).bind(
       report.status,
       summary,
@@ -805,6 +899,7 @@ export async function applyAgentReviewReport(
       now.toISOString(),
       reportToken,
       row.id,
+      report.attemptId,
     );
     const results = await env.DB.batch(
       spend === null ? [finish] : [finish, spend.platform, spend.project],

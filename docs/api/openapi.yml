@@ -8904,11 +8904,17 @@ components:
     AgentReviewReport:
       type: object
       description: The body the CI executor POSTs when an agent review's job ends (SI-105)
-      required: [reviewId, changeId, headSha, status, usage]
+      required: [reviewId, attemptId, changeId, headSha, status, usage]
       properties:
         reviewId:
           type: string
           description: Must equal the id in the URL, so a signed body is bound to one review
+        attemptId:
+          type: string
+          format: uuid
+          description: >
+            The attempt id of the dispatch this report answers. A report for an
+            earlier dispatch of the same review gets a 409 and records no spend
         changeId: { type: string }
         headSha:
           type: string

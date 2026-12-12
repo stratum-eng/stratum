@@ -433,6 +433,8 @@ export async function submitDeployJob(
 export interface ReviewJobDispatch {
   event: "review.requested";
   reviewId: string;
+  /** This hand-off's id; the executor's report must carry it back. */
+  attemptId: string;
   changeId: string;
   project: string;
   projectId: string;
@@ -539,13 +541,17 @@ async function postExecutorJobDetailed(
       ref,
       error: sent.detail,
     });
+    // Only a connection that was never made is certain not to have delivered
+    // the job. A timeout, or a connection lost once the request may have gone
+    // out (a reset, a dropped stream), leaves the executor possibly holding it.
+    const uncertain = sent.failure === "timeout" || !connectionNeverMade(sent.detail);
     return {
       reason:
         sent.failure === "timeout"
           ? `the CI executor did not answer within ${EXECUTOR_REQUEST_TIMEOUT_MS}ms`
           : "the CI executor could not be reached",
       retryable: true,
-      ...(sent.failure === "timeout" ? { uncertain: true as const } : {}),
+      ...(uncertain ? { uncertain: true as const } : {}),
     };
   }
   const { response } = sent;
@@ -577,6 +583,17 @@ async function postExecutorJobDetailed(
     retryable: response.status >= 500,
     ...(response.status >= 500 ? { uncertain: true as const } : {}),
   };
+}
+
+/**
+ * Whether a failed send's error says the connection was never made (refused,
+ * or the host did not resolve), so the request cannot have reached the
+ * executor. Anything else that failed is treated as possibly delivered.
+ */
+export function connectionNeverMade(detail: string): boolean {
+  return /ECONNREFUSED|connection refused|ENOTFOUND|EAI_AGAIN|getaddrinfo|could not resolve|DNS lookup|no such host/i.test(
+    detail,
+  );
 }
 
 /** What the executor signs a log request over. The path binds it to one check run. */

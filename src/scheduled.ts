@@ -7,6 +7,7 @@ import { sweepStaleEvents } from "./queue/event-consumer";
 import { runImportSweep } from "./queue/import-sweep";
 import { runTtlSweep } from "./queue/ttl-sweep";
 import { syncAllProjects } from "./routes/sync";
+import { sweepExpiredAgentReviews } from "./services/agent-review";
 import { sweepOverdueChecks } from "./services/check-runs";
 import { checkDeployLag } from "./services/deploy-lag";
 import { sweepOverdueDeployments } from "./services/deploy-reports";
@@ -160,11 +161,13 @@ const JOB_RUNNERS: JobRunners = {
   "github-link-state-purge": (env, logger) => purgeExpiredLinkStates(env.DB, logger),
   "import-cleanup": (env, logger) => cleanupOldImports(env.DB, IMPORT_RETENTION_DAYS, logger),
   "oauth-code-sweep": (env, logger) => sweepExpiredAuthorizationCodes(env.DB, logger),
-  // Reviewer jobs (SI-33) that never reported back ride the same sweep.
+  // Reviewer jobs (SI-33) that never reported back ride the same sweep, and
+  // so do agent reviews (SI-135) left pending or dispatched past their deadline.
   "evaluation-sweep": async (env, logger) => {
     const stuck = await sweepStuckEvaluations(env, logger);
     const reviews = await sweepOverdueReviewerJobs(env, logger);
-    return { ...stuck, reviews };
+    const agentReviews = await sweepExpiredAgentReviews(env, logger);
+    return { ...stuck, reviews, agentReviews };
   },
   "check-deadline-sweep": (env, logger) => sweepOverdueChecks(env, logger),
   "mirror-sweep": (env, logger) => sweepPushMirrors(env, logger),

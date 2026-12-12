@@ -165,6 +165,15 @@ describe("a review dispatch", () => {
     expect(JSON.stringify(job)).not.toContain(GATEWAY_TOKEN);
   });
 
+  it("keeps the attempt id Stratum sent, and refuses one that is not a UUID", () => {
+    const attemptId = "0b9c6f1e-2d3a-4b5c-8d7e-1f2a3b4c5d6e";
+    const result = parse(reviewBody(T0, {}, { attemptId }));
+    expect(result.ok && result.job.review?.attemptId).toBe(attemptId);
+    expect(parse(reviewBody(T0, {}, { attemptId: "not-an-id" }))).toMatchObject({ ok: false });
+    const without = parse(reviewBody(T0));
+    expect(without.ok && without.job.review?.attemptId).toBeUndefined();
+  });
+
   it("is refused by an executor that runs no reviews", () => {
     expect(parse(reviewBody(T0), DEPLOY_CONTEXT)).toMatchObject({ ok: false });
     expect(
@@ -770,5 +779,30 @@ describe("a review report", () => {
       usage: { requests: 1, inputTokens: 2, cachedInputTokens: 1, outputTokens: 3 },
     });
     expect(new Headers(init?.headers).get("X-Stratum-Signature")).toMatch(/^sha256=/);
+  });
+
+  it("names the dispatch attempt it answers", async () => {
+    const fetchImpl = vi.fn(
+      async (_input: string, _init: RequestInit) => new Response(null, { status: 200 }),
+    );
+    const attemptId = "0b9c6f1e-2d3a-4b5c-8d7e-1f2a3b4c5d6e";
+    await sendReviewReport(
+      SECRET,
+      {
+        callbackUrl: `${STRATUM}/api/agent-reviews`,
+        headSha: HEAD_SHA,
+        changeId: "chg_1",
+        review: { reviewId: "arv_1", attemptId } as never,
+      },
+      {
+        checkRunId: "arv_1",
+        status: "errored",
+        sequence: 1,
+        detailsUrl: `${STRATUM}/changes/chg_1`,
+      },
+      fetchImpl,
+    );
+    const [, init] = fetchImpl.mock.calls[0] ?? [];
+    expect(JSON.parse(String(init?.body))).toMatchObject({ reviewId: "arv_1", attemptId });
   });
 });
