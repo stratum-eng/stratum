@@ -181,6 +181,25 @@ describe("keyed cost recording (SI-130)", () => {
     expect(usage(raw)).toBe(4800);
   });
 
+  it("writes a keyed recording's rows and usage together, so a retry after a failed usage write counts it", async () => {
+    const { db, raw } = makeSqliteD1();
+    raw.exec(
+      "CREATE TRIGGER usage_down BEFORE INSERT ON usage_periods BEGIN SELECT RAISE(ABORT, 'usage down'); END",
+    );
+    const opts = { project: "p", ...owner, idempotencyKey: "reviewer_job:j1:t1" };
+
+    const failed = await recordCosts(db, mockLogger, opts, samples);
+    // Nothing is left half-written for the retry to skip.
+    expect(failed.success).toBe(false);
+    expect(ledger(raw)).toEqual([]);
+
+    raw.exec("DROP TRIGGER usage_down");
+    const retried = await recordCosts(db, mockLogger, opts, samples);
+    expect(retried.success).toBe(true);
+    expect(ledger(raw)).toHaveLength(2);
+    expect(usage(raw)).toBe(1200);
+  });
+
   it("keys a sample by its place in what was passed, past a dropped one", async () => {
     const { db, raw } = makeSqliteD1();
     const withBad = [{ kind: "git_ops" as const, quantity: Number.NaN }, ...samples];
