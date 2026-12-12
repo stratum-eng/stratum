@@ -101,7 +101,10 @@ A GitHub repository can be the mirror of one project only.
 Other branches are not mirrored.
 
 A push normally reaches GitHub within a minute of the merge. A merge never
-waits for its mirror, and a mirror that cannot push never fails a merge.
+waits for its mirror, and a mirror that cannot push never fails a merge. A
+change to the default branch that did not come through a Stratum merge, such
+as a direct `git push` to the project's remote, starts the mirror the same way
+on instances that receive repository push events (see below).
 
 When several merges land close together, they may be covered by one push. The
 mirror always pushes the branch as it is at that moment, so it ends at the
@@ -382,3 +385,9 @@ so the mirror lags a merge by up to five minutes instead of one.
 
 The same sweep recovers pushes the queue lost, so the queue needs no
 dead-letter queue.
+
+Repository push events reach Stratum through a Workflow that Cloudflare starts
+for every push in the instance's Artifacts namespace: the
+`[[env.<name>.workflows]]` and `[[env.<name>.triggers.events]]` blocks for
+`RepoEventsWorkflow` in `wrangler.toml`. Without them, a push that bypasses a
+merge reaches GitHub on the next five-minute sweep instead.

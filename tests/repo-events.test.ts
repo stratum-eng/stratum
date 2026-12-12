@@ -1,0 +1,322 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  type RepoEventDeps,
+  handleRepoEvent,
+  parseRepoPushedEvent,
+} from "../src/events/repo-events";
+import { cacheEvaluatedDiff } from "../src/services/change-diff";
+import { readChangeDiffCache } from "../src/storage/change-diff-cache";
+import { writeRepoSnapshot } from "../src/storage/repo-snapshot";
+import type { Env, ProjectEntry } from "../src/types";
+import type { Logger } from "../src/utils/logger";
+import { makeFakeKV } from "./helpers/fake-kv";
+import { makeSqliteD1 } from "./helpers/sqlite-d1";
+
+const logger: Logger = {
+  trace: vi.fn(),
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  fatal: vi.fn(),
+  child: vi.fn(() => logger),
+};
+
+const HOST = "https://acct.artifacts.cloudflare.net/git/stratum-prod";
+const A = "a".repeat(40);
+const B = "b".repeat(40);
+
+const PROJECT: ProjectEntry = {
+  id: "proj-1",
+  name: "app",
+  slug: "app",
+  namespace: "@acme",
+  ownerId: "usr_1",
+  ownerType: "user",
+  remote: `${HOST}/acme__app.git`,
+  createdAt: "2026-12-01T00:00:00.000Z",
+};
+
+function pushed(repoName: string, ref = "refs/heads/main", after = A) {
+  return {
+    type: "cf.artifacts.repo.pushed",
+    source: { type: "artifacts.repo", namespace: "stratum-prod", repoName },
+    payload: { ref, before: "0".repeat(40), after, commits: [] },
+    metadata: { eventSchemaVersion: 1 },
+  };
+}
+
+function diffData(workspaceOid: string) {
+  return {
+    diff: "diff --git a/x b/x\n",
+    workspaceOid,
+    workspaceTreeOid: "t".repeat(40),
+    workspaceSha: workspaceOid,
+    baseOid: "c".repeat(40),
+    mergeBaseOid: "c".repeat(40),
+    behindBy: 0,
+    commits: [],
+  };
+}
+
+function setup(opts: { changeStatus?: string; project?: Partial<ProjectEntry> } = {}) {
+  const kv = makeFakeKV();
+  const { db, raw } = makeSqliteD1();
+  const project = { ...PROJECT, ...opts.project };
+  kv.store.set(`project:${project.namespace}:${project.slug}`, JSON.stringify(project));
+  kv.store.set(
+    `workspace:${project.id}:fix-retries`,
+    JSON.stringify({
+      name: "fix-retries",
+      remote: `${HOST}/fix-retries.git`,
+      parent: project.id,
+      createdAt: "2026-12-10T00:00:00.000Z",
+    }),
+  );
+  if (opts.changeStatus) {
+    raw
+      .prepare(
+        "INSERT INTO changes (id, project, project_id, workspace, status) VALUES ('chg_1', '@acme/app', ?, 'fix-retries', ?)",
+      )
+      .run(project.id, opts.changeStatus);
+  }
+  const deps = {
+    workspaceDiff: vi.fn(async () => ({ success: true as const, data: diffData(A) })),
+    // The real write, so a second event sees the cache.
+    cacheEvaluatedDiff: vi.fn(cacheEvaluatedDiff),
+    writeSnapshotFromRepo: vi.fn(async () => ({ fileCount: 3 })),
+    requestPushMirror: vi.fn(async () => {}),
+    readLiveTip: vi.fn(async (): Promise<string | null> => null),
+  };
+  const env = { STATE: kv, DB: db, ARTIFACTS: {} } as unknown as Env;
+  return { env, kv, raw, deps: deps as unknown as RepoEventDeps & typeof deps };
+}
+
+describe("parseRepoPushedEvent", () => {
+  it("reads the documented pushed event", () => {
+    expect(parseRepoPushedEvent(pushed("acme__app"))).toEqual({
+      repoName: "acme__app",
+      ref: "refs/heads/main",
+      after: A,
+    });
+  });
+
+  it("ignores other event types and malformed fields", () => {
+    expect(parseRepoPushedEvent({ ...pushed("x"), type: "cf.artifacts.repo.cloned" })).toBeNull();
+    expect(parseRepoPushedEvent(pushed("../etc"))).toBeNull();
+    expect(parseRepoPushedEvent(pushed("ok", "main"))).toBeNull();
+    expect(parseRepoPushedEvent(pushed("ok", "refs/heads/main", "not-a-sha"))).toBeNull();
+    expect(parseRepoPushedEvent(pushed("ok", `refs/${"x".repeat(2000)}`))).toBeNull();
+    expect(parseRepoPushedEvent(null)).toBeNull();
+    expect(parseRepoPushedEvent("cf.artifacts.repo.pushed")).toBeNull();
+  });
+});
+
+describe("handleRepoEvent: a project push", () => {
+  it("rewrites the snapshot and requests the push mirror for the default branch", async () => {
+    const { env, deps } = setup();
+    const outcome = await handleRepoEvent(env, pushed("acme__app"), deps, logger);
+    expect(outcome).toEqual({ kind: "project", projectId: "proj-1", snapshot: true, mirror: true });
+    expect(deps.writeSnapshotFromRepo).toHaveBeenCalledWith(
+      env.STATE,
+      env.ARTIFACTS,
+      { remote: PROJECT.remote, namespace: "@acme", slug: "app", defaultBranch: "main" },
+      logger,
+      // Never a clone on a push: that holds the whole repository in the Worker.
+      { cloneFallback: false },
+    );
+    expect(deps.requestPushMirror).toHaveBeenCalledWith(env, logger, "proj-1", "repo push event");
+  });
+
+  it("follows the project's own default branch", async () => {
+    const { env, deps } = setup({ project: { sourceDefaultBranch: "trunk" } });
+    const main = await handleRepoEvent(env, pushed("acme__app"), deps, logger);
+    expect(main.kind).toBe("ignored");
+    const trunk = await handleRepoEvent(env, pushed("acme__app", "refs/heads/trunk"), deps, logger);
+    expect(trunk.kind).toBe("project");
+  });
+
+  it("ignores another branch, a tag and a project whose import is running", async () => {
+    const { env, deps } = setup();
+    for (const ref of ["refs/heads/feature", "refs/tags/v1"]) {
+      expect((await handleRepoEvent(env, pushed("acme__app", ref), deps, logger)).kind).toBe(
+        "ignored",
+      );
+    }
+    const importing = setup({ project: { importCompleted: false } });
+    const outcome = await handleRepoEvent(
+      importing.env,
+      pushed("acme__app"),
+      importing.deps,
+      logger,
+    );
+    expect(outcome).toEqual({ kind: "ignored", reason: "project import still running" });
+    expect(importing.deps.writeSnapshotFromRepo).not.toHaveBeenCalled();
+    expect(importing.deps.requestPushMirror).not.toHaveBeenCalled();
+    expect(deps.writeSnapshotFromRepo).not.toHaveBeenCalled();
+    expect(deps.requestPushMirror).not.toHaveBeenCalled();
+  });
+
+  it("writes again when an older instance stored its snapshot after a newer one", async () => {
+    const { env, kv, deps } = setup();
+    // This instance's write landed on the older tip A while the branch is at B.
+    deps.writeSnapshotFromRepo.mockImplementation(async () => {
+      await writeRepoSnapshot(
+        kv,
+        PROJECT,
+        {
+          files: [],
+          commits: [{ sha: A, message: "a", author: "x", timestamp: "" }],
+          readme: null,
+        } as never,
+        logger,
+      );
+      return { fileCount: 0 };
+    });
+    deps.readLiveTip.mockResolvedValue(B);
+    await handleRepoEvent(env, pushed("acme__app", "refs/heads/main", A), deps, logger);
+    expect(deps.readLiveTip).toHaveBeenCalledWith(env, PROJECT.remote, "main", logger);
+    expect(deps.writeSnapshotFromRepo).toHaveBeenCalledTimes(2);
+  });
+
+  it("writes once when the stored snapshot is already the live tip", async () => {
+    const { env, kv, deps } = setup();
+    deps.writeSnapshotFromRepo.mockImplementation(async () => {
+      await writeRepoSnapshot(
+        kv,
+        PROJECT,
+        {
+          files: [],
+          commits: [{ sha: B, message: "b", author: "x", timestamp: "" }],
+          readme: null,
+        } as never,
+        logger,
+      );
+      return { fileCount: 0 };
+    });
+    deps.readLiveTip.mockResolvedValue(B);
+    await handleRepoEvent(env, pushed("acme__app", "refs/heads/main", A), deps, logger);
+    expect(deps.writeSnapshotFromRepo).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing when the stored project's remote is a different repo", async () => {
+    const { env, deps } = setup({ project: { remote: `${HOST}/someone-else.git` } });
+    const outcome = await handleRepoEvent(env, pushed("acme__app"), deps, logger);
+    expect(outcome.kind).toBe("ignored");
+    expect(deps.requestPushMirror).not.toHaveBeenCalled();
+  });
+
+  it("is safe to repeat: a duplicate event repeats only idempotent work", async () => {
+    const { env, deps } = setup();
+    await handleRepoEvent(env, pushed("acme__app"), deps, logger);
+    await handleRepoEvent(env, pushed("acme__app"), deps, logger);
+    expect(deps.writeSnapshotFromRepo).toHaveBeenCalledTimes(2);
+    expect(deps.requestPushMirror).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("handleRepoEvent: a workspace push", () => {
+  it("builds and stores the open change's diff, so the page's first view is a hit", async () => {
+    const { env, kv, deps } = setup({ changeStatus: "open" });
+    const outcome = await handleRepoEvent(env, pushed("fix-retries"), deps, logger);
+    expect(outcome).toEqual({
+      kind: "workspace",
+      projectId: "proj-1",
+      workspace: "fix-retries",
+      diff: "built",
+    });
+    expect(deps.workspaceDiff).toHaveBeenCalledWith(env, logger, {
+      project: expect.objectContaining({ id: "proj-1" }),
+      workspaceRemote: `${HOST}/fix-retries.git`,
+    });
+    expect(await readChangeDiffCache(kv, "proj-1", "main", A, logger)).not.toBeNull();
+  });
+
+  it("does not build twice for a duplicated event", async () => {
+    const { env, deps } = setup({ changeStatus: "open" });
+    await handleRepoEvent(env, pushed("fix-retries"), deps, logger);
+    const again = await handleRepoEvent(env, pushed("fix-retries"), deps, logger);
+    expect(again).toMatchObject({ diff: "cached" });
+    expect(deps.workspaceDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the live tips, so an older event arriving late caches the current diff", async () => {
+    const { env, kv, deps } = setup({ changeStatus: "open" });
+    deps.workspaceDiff.mockResolvedValue({ success: true, data: diffData(B) });
+    await handleRepoEvent(env, pushed("fix-retries", "refs/heads/main", A), deps, logger);
+    expect(await readChangeDiffCache(kv, "proj-1", "main", B, logger)).not.toBeNull();
+  });
+
+  it("leaves an evaluating change to its evaluation, which stores the same diff", async () => {
+    const { env, deps } = setup({ changeStatus: "evaluating" });
+    const outcome = await handleRepoEvent(env, pushed("fix-retries"), deps, logger);
+    expect(outcome).toMatchObject({ diff: "skipped" });
+    expect(deps.workspaceDiff).not.toHaveBeenCalled();
+  });
+
+  it("finds the owning project past any number of stale same-named rows elsewhere", async () => {
+    const { env, kv, raw, deps } = setup({ changeStatus: "open" });
+    // Newer unfinished changes from a same-named workspace in six other
+    // projects, whose stored workspace is not this repo.
+    for (let i = 0; i < 6; i++) {
+      raw
+        .prepare(
+          "INSERT INTO changes (id, project, project_id, workspace, status, created_at) VALUES (?, ?, ?, 'fix-retries', 'open', '2026-01-01 00:00:00')",
+        )
+        .run(`chg_old_${i}`, `@other/p${i}`, `proj-old-${i}`);
+    }
+    raw.prepare("UPDATE changes SET created_at = '2025-01-01 00:00:00' WHERE id = 'chg_1'").run();
+    const outcome = await handleRepoEvent(env, pushed("fix-retries"), deps, logger);
+    expect(outcome).toMatchObject({ kind: "workspace", projectId: "proj-1", diff: "built" });
+    expect(await readChangeDiffCache(kv, "proj-1", "main", A, logger)).not.toBeNull();
+  });
+
+  it("does nothing for a workspace with no unfinished change, or an unknown repo", async () => {
+    const merged = setup({ changeStatus: "merged" });
+    expect(
+      (await handleRepoEvent(merged.env, pushed("fix-retries"), merged.deps, logger)).kind,
+    ).toBe("ignored");
+    const none = setup();
+    expect((await handleRepoEvent(none.env, pushed("nobody"), none.deps, logger)).kind).toBe(
+      "ignored",
+    );
+    expect(merged.deps.workspaceDiff).not.toHaveBeenCalled();
+  });
+
+  it("skips quietly when the diff cannot be built; the page builds it on view", async () => {
+    const { env, kv, deps } = setup({ changeStatus: "open" });
+    deps.workspaceDiff.mockResolvedValue({
+      success: false,
+      error: Object.assign(new Error("boom"), { code: "GIT_ERROR" }),
+    } as never);
+    const outcome = await handleRepoEvent(env, pushed("fix-retries"), deps, logger);
+    expect(outcome).toMatchObject({ diff: "skipped" });
+    expect(await readChangeDiffCache(kv, "proj-1", "main", A, logger)).toBeNull();
+  });
+
+  it("ignores an event that is not a push", async () => {
+    const { env, deps } = setup({ changeStatus: "open" });
+    const outcome = await handleRepoEvent(env, { type: "cf.artifacts.repo.fetched" }, deps, logger);
+    expect(outcome.kind).toBe("ignored");
+  });
+});
+
+describe("RepoEventsWorkflow", () => {
+  it("handles the event payload in one retried step", async () => {
+    const { RepoEventsWorkflow } = await import("../src/workflows/repo-events");
+    const { env } = setup();
+    const workflow = new RepoEventsWorkflow({} as ExecutionContext, env);
+    const step = {
+      do: vi.fn(async (_name: string, _config: unknown, callback: () => Promise<unknown>) =>
+        callback(),
+      ),
+    };
+    const outcome = await workflow.run(
+      { payload: { type: "cf.artifacts.repo.cloned" }, timestamp: new Date(), instanceId: "i" },
+      step as never,
+    );
+    expect(outcome).toEqual({ kind: "ignored", reason: "not a pushed event this handler reads" });
+    expect(step.do).toHaveBeenCalledTimes(1);
+    expect(step.do.mock.calls[0]?.[1]).toMatchObject({ retries: { limit: 2 } });
+  });
+});

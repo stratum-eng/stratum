@@ -142,4 +142,15 @@ describe("writeSnapshotFromRepo native read (SI-42)", () => {
     expect(mockClone).toHaveBeenCalledTimes(1);
     expect(mockClone.mock.calls[0]?.[3]).toEqual({ ref: "trunk" });
   });
+
+  it("never clones, and leaves the snapshot alone, with cloneFallback false (SI-43)", async () => {
+    const { artifacts } = binding("# Hello\n", { failLog: true });
+    const { store, puts } = kv();
+    const result = await writeSnapshotFromRepo(store, artifacts, project, logger, {
+      cloneFallback: false,
+    });
+    expect(result).toBeNull();
+    expect(mockClone).not.toHaveBeenCalled();
+    expect(puts.size).toBe(0);
+  });
 });

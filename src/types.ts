@@ -613,6 +613,12 @@ export interface Env {
    * shared events consumer is sized for. Optional: with it unbound, the
    * five-minute sweep pushes pending mirrors inline instead. */
   MIRROR_QUEUE?: Queue<MirrorQueueMessage>;
+  /**
+   * SI-43: the Workflow Cloudflare starts for each Artifacts push in this
+   * Worker's namespace (`triggers.events` in wrangler.toml). Bound so the
+   * class is deployed; Stratum itself never starts an instance.
+   */
+  REPO_EVENTS_WORKFLOW?: Workflow;
 }
 
 /** One evaluation run. Keyed to the change AND the run, never the change
