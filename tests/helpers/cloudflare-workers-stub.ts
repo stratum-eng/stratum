@@ -12,3 +12,14 @@ export class DurableObject<TEnv = unknown> {
     this.env = env;
   }
 }
+
+/** Mirrors the WorkflowEntrypoint base class shape (ctx/env assignment). */
+export class WorkflowEntrypoint<TEnv = unknown> {
+  ctx: ExecutionContext;
+  env: TEnv;
+
+  constructor(ctx: ExecutionContext, env: TEnv) {
+    this.ctx = ctx;
+    this.env = env;
+  }
+}

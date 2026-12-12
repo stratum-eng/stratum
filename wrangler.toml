@@ -760,6 +760,28 @@ retry_delay = 60
 [env.production.triggers]
 crons = ["0 4 * * *", "0 6 * * *", "*/5 * * * *", "30 * * * *"]
 
+# SI-43: Cloudflare starts this Workflow for every push to any repo in the
+# `stratum-prod` Artifacts namespace (src/workflows/repo-events.ts). It
+# precomputes an open change's diff when its workspace moves, and refreshes
+# the snapshot and nudges the push mirror when a project's default branch
+# moves. Included usage: one step per push against 500,000 a month, and a few
+# KB of instance state per push, kept seven days. Delete both blocks to switch
+# it off; the sweeps and page views still cover everything it does.
+[[env.production.workflows]]
+name = "stratum-repo-events"
+binding = "REPO_EVENTS_WORKFLOW"
+class_name = "RepoEventsWorkflow"
+
+[[env.production.triggers.events]]
+type = "cf.artifacts.repo.pushed"
+
+  [env.production.triggers.events.filter]
+  namespace = "stratum-prod"
+
+  [[env.production.triggers.events.targets]]
+  type = "workflow"
+  workflow_name = "stratum-repo-events"
+
 [[env.production.send_email]]
 name = "EMAIL"
 
@@ -1062,6 +1084,28 @@ max_batch_size = 1
 max_concurrency = 1
 max_retries = 6
 retry_delay = 60
+
+# SI-43: Cloudflare starts this Workflow for every push to any repo in the
+# `stratum-staging` Artifacts namespace (src/workflows/repo-events.ts). It
+# precomputes an open change's diff when its workspace moves, and refreshes
+# the snapshot and nudges the push mirror when a project's default branch
+# moves. Included usage: one step per push against 500,000 a month, and a few
+# KB of instance state per push, kept seven days. Delete both blocks to switch
+# it off; the sweeps and page views still cover everything it does.
+[[env.staging.workflows]]
+name = "stratum-staging-repo-events"
+binding = "REPO_EVENTS_WORKFLOW"
+class_name = "RepoEventsWorkflow"
+
+[[env.staging.triggers.events]]
+type = "cf.artifacts.repo.pushed"
+
+  [env.staging.triggers.events.filter]
+  namespace = "stratum-staging"
+
+  [[env.staging.triggers.events.targets]]
+  type = "workflow"
+  workflow_name = "stratum-staging-repo-events"
 
 [[env.staging.send_email]]
 name = "EMAIL"

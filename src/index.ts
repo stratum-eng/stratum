@@ -94,6 +94,7 @@ export { MergeQueue } from "./queue/merge-queue";
 export { MagicLinkRateLimiter } from "./queue/magic-link-limiter";
 export { RepoDO } from "./queue/repo-do";
 export { UsageMeter } from "./queue/usage-meter";
+export { RepoEventsWorkflow } from "./workflows/repo-events";
 
 const app = new Hono<{ Bindings: Env }>();
 

@@ -286,13 +286,19 @@ export async function writeSnapshotFromRepo(
   artifacts: ArtifactsNamespace,
   project: { remote: string; namespace: string; slug: string; defaultBranch?: string },
   logger: Logger,
+  opts: { cloneFallback?: boolean } = {},
 ): Promise<{ fileCount: number } | null> {
   try {
     // Imported repos keep the source's default branch name; "main" otherwise.
     const branch = project.defaultBranch ?? "main";
+    // `cloneFallback: false` is for callers that run on every push (SI-43): a
+    // clone holds the whole repository in the Worker, so they leave the
+    // snapshot as it was when the native read fails, for the next sync.
     const content =
       (await snapshotContentNative(artifacts, project, branch, logger)) ??
-      (await snapshotContentFromClone(artifacts, project, branch, logger));
+      (opts.cloneFallback === false
+        ? null
+        : await snapshotContentFromClone(artifacts, project, branch, logger));
     if (content === null) return null;
     const { files, commits, readme } = content;
 
