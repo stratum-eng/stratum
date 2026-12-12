@@ -271,6 +271,21 @@ describe("dropCutFileClaims (SI-106)", () => {
     expect(dropCutFileClaims([real], cut).kept).toEqual([real]);
   });
 
+  it("strips a diff prefix only when the path as given names no cut file", () => {
+    const prefixed = [{ path: "a/settings.json", edges: [{ side: "stop" as const, line: 240 }] }];
+    // A whole settings.json is not the cut a/settings.json directory file.
+    const whole = at("Invalid JSON", 240, "settings.json");
+    expect(dropCutFileClaims([whole], prefixed).kept).toEqual([whole]);
+    // The cut a/settings.json, named as it is, is matched.
+    expect(
+      dropCutFileClaims([at("Invalid JSON", 240, "a/settings.json")], prefixed).dropped,
+    ).toHaveLength(1);
+    // A diff prefix on the cut replay is still taken off.
+    expect(dropCutFileClaims([at("Invalid JSON", 240, `b/${REPLAY}`)], cut).dropped).toHaveLength(
+      1,
+    );
+  });
+
   it("keeps a claim that names no line", () => {
     const { line: _line, ...noLine } = at("JSON file is truncated", 240);
     expect(dropCutFileClaims([noLine], cut).kept).toEqual([noLine]);
@@ -320,6 +335,8 @@ describe("LLMEvaluator on a large JSON file split across parts (SI-106)", () => 
       expect.objectContaining({ dropped: 1 }),
     );
     expect((result.data.issues ?? []).join("\n")).not.toContain("truncated");
+    // The part's own summary cited only the dropped finding, so it gives way.
+    expect(result.data.reason).not.toContain("Problems found.");
   });
 
   it("still fails on a real finding in the same part", async () => {

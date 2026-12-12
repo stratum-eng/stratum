@@ -220,12 +220,22 @@ function cutFileClaimPatterns(path: string): RegExp[] {
   ];
 }
 
-/** A diff path as a finding may name it: no `a/` or `b/` prefix, no `./`. */
-function bareDiffPath(path: string): string {
-  return path
-    .trim()
-    .replace(/^(?:[ab]\/)/, "")
-    .replace(/^\.\//, "");
+/** A path with no `./` in front. */
+function plainPath(path: string): string {
+  return path.trim().replace(/^\.\//, "");
+}
+
+/**
+ * The cut edges a finding's path names. The path as given wins, so a real
+ * `a/` or `b/` directory never collides with a file of the same name; only
+ * when it names no cut file is a diff prefix (`a/`, `b/`) taken off.
+ */
+function edgesForPath<T>(edgesByPath: ReadonlyMap<string, T>, path: string): T | undefined {
+  const plain = plainPath(path);
+  const exact = edgesByPath.get(plain);
+  if (exact !== undefined) return exact;
+  const unprefixed = plain.replace(/^[ab]\//, "");
+  return unprefixed === plain ? undefined : edgesByPath.get(unprefixed);
 }
 
 /**
@@ -265,7 +275,7 @@ export function dropCutFileClaims(
   type Edge = { side: "start" | "stop"; line: number };
   const edgesByPath = new Map<string, Edge[]>();
   for (const cut of cutFiles) {
-    const path = bareDiffPath(cut.path);
+    const path = plainPath(cut.path);
     edgesByPath.set(path, [...(edgesByPath.get(path) ?? []), ...cut.edges]);
   }
   // At a stop edge, a line among the last few the part showed or a little
@@ -282,11 +292,11 @@ export function dropCutFileClaims(
   const kept: ReviewFinding[] = [];
   const dropped: ReviewFinding[] = [];
   for (const finding of findings) {
-    const path = bareDiffPath(finding.file);
-    const edges = edgesByPath.get(path);
+    const edges = edgesForPath(edgesByPath, finding.file);
     const text = `${finding.title} ${finding.body}`;
     const claim =
-      edges !== undefined && cutFileClaimPatterns(path).some((pattern) => pattern.test(text));
+      edges !== undefined &&
+      cutFileClaimPatterns(finding.file).some((pattern) => pattern.test(text));
     if (claim && atEdge(finding, edges)) dropped.push(finding);
     else kept.push(finding);
   }

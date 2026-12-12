@@ -1356,6 +1356,10 @@ function files(n: number): string {
   return n === 1 ? "1 file" : `${n} files`;
 }
 
+/** The reason a part gives when every finding it reported was a cut-file claim. */
+const CUT_CLAIMS_ONLY_REASON =
+  "This part reported only that a file cut for length looked truncated or invalid where the part stopped; those findings were dropped.";
+
 /**
  * A part's verdict without the findings that call a file it showed only some
  * of truncated or invalid (SI-106). When a dropped finding blocked the part
@@ -1380,6 +1384,9 @@ function withoutCutFileClaims(
     outcome: {
       ...outcome,
       findings: kept,
+      // With every finding dropped, the model's summary can only restate the
+      // claim that was removed, so it gives way to a neutral one.
+      reason: kept.length === 0 ? CUT_CLAIMS_ONLY_REASON : outcome.reason,
       passed: freed ? true : outcome.passed,
       score: freed ? Math.max(outcome.score, threshold) : outcome.score,
     },
