@@ -1791,6 +1791,7 @@ const HIDDEN_CHARACTERS = /[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\
 const SPACED_OUT = /(?:[A-Za-z0-9_-][ \t\r\n]+){7,}[A-Za-z0-9_-](?![A-Za-z0-9_-])/g;
 const BASE64_RUN = /[A-Za-z0-9+/_-]{16,}={0,2}/g;
 const HEX_RUN = /(?:[0-9A-Fa-f]{2}){12,}/g;
+const PERCENT_RUN = /(?:%[0-9A-Fa-f]{2})+/g;
 const MAX_VIEWS = 400;
 const MAX_VIEW_LENGTH = 1_000_000;
 
@@ -1815,11 +1816,13 @@ export function decodedViews(value) {
     for (const view of views.slice()) {
       add(view.replace(HIDDEN_CHARACTERS, ""));
       add(view.replace(SPACED_OUT, (run) => run.replace(/[ \t\r\n]+/g, "")));
-      try {
-        add(decodeURIComponent(view));
-      } catch {
-        // Not valid percent-encoding: nothing to decode.
-      }
+      // Each run of valid %XX escapes on its own, so a stray malformed escape
+      // elsewhere in the text can't stop the rest from being decoded.
+      add(
+        view.replace(PERCENT_RUN, (run) =>
+          Buffer.from(run.replace(/%/g, ""), "hex").toString("latin1"),
+        ),
+      );
       for (const run of view.match(HEX_RUN) ?? []) add(Buffer.from(run, "hex").toString("latin1"));
       for (const run of view.match(BASE64_RUN) ?? []) {
         add(Buffer.from(run, "base64").toString("latin1"));

@@ -2072,10 +2072,14 @@ describe("the run-level credential check (SI-136)", () => {
     const b64 = Buffer.from(`token ${fakeStratum}`).toString("base64");
     const hex = Buffer.from(fakeStratum).toString("hex");
     const url = encodeURIComponent(fakeStratum).replace(/_/g, "%5F");
+    // A malformed escape elsewhere mustn't stop the rest from being decoded.
+    const urlWithJunk = `${Buffer.from(fakeStratum)
+      .toString("hex")
+      .replace(/(..)/g, "%$1")} 100%ZZ`;
     const spaced = fakeClaude.split("").join(" ");
     const zeroWidth = fakeClaude.split("").join("​");
     const twice = Buffer.from(Buffer.from(fakeStratum).toString("hex")).toString("base64");
-    for (const hidden of [b64, hex, url, spaced, zeroWidth, twice]) {
+    for (const hidden of [b64, hex, url, urlWithJunk, spaced, zeroWidth, twice]) {
       expect(looksLikeCredential(`see ${hidden} here`), hidden.slice(0, 20)).toBe(true);
     }
     expect(decodedViews("")).toEqual([]);
