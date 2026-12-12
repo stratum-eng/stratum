@@ -9,6 +9,7 @@ import REAL_MANIFEST from "../package.json?raw";
 import {
   compareVersions,
   cutRelease,
+  escapeMentions,
   groupsIn,
   inferBump,
   isCalendarDate,
@@ -284,9 +285,55 @@ describe("releaseNotes", () => {
     expect(result.success).toBe(false);
   });
 
+  it("puts bare @mentions in code so GitHub doesn't tag strangers", () => {
+    const text =
+      "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-06-11\n\n### Added\n" +
+      '- Rows say "Changes requested by @x" and name the person (@handle).\n\n[0.1.0]: x\n';
+    expect(releaseNotes(text, "0.1.0")).toEqual({
+      success: true,
+      data: '### Added\n- Rows say "Changes requested by `@x`" and name the person (`@handle`).',
+    });
+  });
+
   it("fails on an empty section rather than publishing empty notes", () => {
     const empty = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-06-11\n\n[0.1.0]: x\n";
     expect(releaseNotes(empty, "0.1.0").success).toBe(false);
+  });
+});
+
+describe("escapeMentions", () => {
+  it("wraps user and team mentions in prose", () => {
+    expect(escapeMentions("Thanks @alice and @stratum/core.")).toBe(
+      "Thanks `@alice` and `@stratum/core`.",
+    );
+    expect(escapeMentions("@x at the start, [@y](https://e.test)")).toBe(
+      "`@x` at the start, [`@y`](https://e.test)",
+    );
+  });
+
+  it("leaves code spans, fenced code, emails, paths and URLs alone", () => {
+    const untouched = [
+      "Shown as `@handle` already.",
+      "Write to ops@example.com.",
+      "See https://example.com/@team/page and npm/@scope.",
+      "Two runs: ``a @b`` and `c`.",
+    ];
+    for (const line of untouched) expect(escapeMentions(line)).toBe(line);
+    const fenced = "```\nnpm i @scope/pkg\n```\nThen @x.";
+    expect(escapeMentions(fenced)).toBe("```\nnpm i @scope/pkg\n```\nThen `@x`.");
+    const tilde = "~~~ts\nconst a = '@b';\n~~~";
+    expect(escapeMentions(tilde)).toBe(tilde);
+  });
+
+  it("leaves no bare mention in any released section of the real changelog", () => {
+    const bare = /(^|[^A-Za-z0-9_/.@`])@[A-Za-z0-9]/;
+    for (const section of parseChangelog(REAL_CHANGELOG).sections) {
+      if (section.version === "Unreleased") continue;
+      const notes = releaseNotes(REAL_CHANGELOG, section.version);
+      if (!notes.success) continue;
+      const prose = notes.data.replace(/```[\s\S]*?```/g, "").replace(/`+[^`]*`+/g, "");
+      expect(bare.test(prose), section.version).toBe(false);
+    }
   });
 });
 

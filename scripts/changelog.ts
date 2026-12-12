@@ -26,8 +26,18 @@ const BREAKING_GROUPS = new Set(["breaking", "removed"]);
 const FEATURE_GROUPS = new Set(["added"]);
 
 /** The seven Keep a Changelog groups this repo uses, in their canonical spelling. */
-const CANONICAL_GROUPS = ["Breaking", "Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"];
-const CANONICAL_GROUP_BY_LOWER = new Map(CANONICAL_GROUPS.map((group) => [group.toLowerCase(), group]));
+const CANONICAL_GROUPS = [
+  "Breaking",
+  "Added",
+  "Changed",
+  "Deprecated",
+  "Removed",
+  "Fixed",
+  "Security",
+];
+const CANONICAL_GROUP_BY_LOWER = new Map(
+  CANONICAL_GROUPS.map((group) => [group.toLowerCase(), group]),
+);
 
 const HEADING_RE = /^## \[([^\]]+)\](?:\s+-\s+(\S+))?\s*$/;
 const GROUP_RE = /^### (.+?)\s*$/;
@@ -345,7 +355,9 @@ export function planRelease(current: string, unreleasedBody: string): Result<Rel
 
   const breaking = groups.filter((group) => BREAKING_GROUPS.has(group));
   const hold =
-    breaking.length > 0 ? `the notes include ${[...new Set(breaking)].join(" and ")} changes` : null;
+    breaking.length > 0
+      ? `the notes include ${[...new Set(breaking)].join(" and ")} changes`
+      : null;
   return {
     success: true,
     data: { pending: true, version: version.data, bump: bump.data, hold },
@@ -428,7 +440,9 @@ export function mergeChangelogBodies(bodies: string[]): string {
     }
   }
 
-  return order.map((heading) => `### ${heading}\n${bulletsByGroup.get(heading)?.join("\n")}`).join("\n\n");
+  return order
+    .map((heading) => `### ${heading}\n${bulletsByGroup.get(heading)?.join("\n")}`)
+    .join("\n\n");
 }
 
 /**
@@ -526,7 +540,49 @@ export function releaseNotes(text: string, version: string): Result<string> {
   if (!section) return { success: false, error: `No \`## [${version}]\` section in CHANGELOG.md` };
   if (section.body.trim() === "")
     return { success: false, error: `The \`## [${version}]\` section is empty` };
-  return { success: true, data: section.body };
+  return { success: true, data: escapeMentions(section.body) };
+}
+
+// A GitHub user or team mention: `@name` or `@org/team`, as GitHub links them.
+const MENTION = /@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9][A-Za-z0-9_-]*)?/g;
+
+/**
+ * Markdown with every bare `@name` (and `@org/team`) put in a code span, so
+ * GitHub doesn't turn an example like "@x" into a mention of a real account:
+ * a release that mentions someone lists them as a contributor and can notify
+ * them. Code spans and fenced code blocks are left as they are, and so is an
+ * `@` straight after a letter, digit, `/`, `.` or another `@` (an email
+ * address, a path or a URL). The release notes credit nobody by mention, so
+ * every bare one is an accident.
+ */
+export function escapeMentions(markdown: string): string {
+  let fence: string | null = null;
+  return markdown
+    .split("\n")
+    .map((line) => {
+      const opener = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+      if (fence) {
+        if (opener && opener[0] === fence[0] && opener.length >= fence.length) fence = null;
+        return line;
+      }
+      if (opener) {
+        fence = opener;
+        return line;
+      }
+      // Odd pieces between backtick runs are code spans; even pieces are prose.
+      return line
+        .split(/(`+[^`]*`+)/)
+        .map((piece, index) =>
+          index % 2 === 1
+            ? piece
+            : piece.replace(MENTION, (mention, offset: number, whole: string) => {
+                const before = offset > 0 ? whole[offset - 1] : "";
+                return before && /[A-Za-z0-9_/.@`]/.test(before) ? mention : `\`${mention}\``;
+              }),
+        )
+        .join("");
+    })
+    .join("\n");
 }
 
 /** Serialise a parsed changelog back to Keep a Changelog markdown, links last. */
