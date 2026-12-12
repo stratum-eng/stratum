@@ -14,6 +14,12 @@
  * - **A workspace moved:** build the diff for its open change now and store
  *   it, so the change page's first view after a push is a cache hit.
  *
+ * - **A project import finished (SI-150):** `cf.artifacts.repo.imported`
+ *   finishes an import whose own call stopped waiting (it gives up after two
+ *   minutes, and the import is marked failed) while Artifacts went on to
+ *   finish it. An import still running is left to its job; the Workflow looks
+ *   again a few minutes later.
+ *
  * The event is a hint, never the truth. Delivery order and retries are not
  * documented, so an event can arrive twice, late or out of order. Nothing in
  * it is written anywhere: the repo name only picks which project or workspace
@@ -22,15 +28,29 @@
  * An event Stratum does not recognise does nothing.
  */
 import { requestPushMirror } from "../github/mirror";
+import { finishImport } from "../queue/import-queue";
 import { cacheEvaluatedDiff } from "../services/change-diff";
 import { workspaceDiff } from "../services/change-flow";
 import { withArtifactsRepo } from "../storage/artifacts-reads";
 import { claimChangeDiffRefresh, readChangeDiffCache } from "../storage/change-diff-cache";
 import { listOpenChangesForWorkspace } from "../storage/changes";
 import { artifactsRepoNameFromRemote } from "../storage/git-ops";
+import {
+  STALLED_THRESHOLD_MS,
+  getImportProgress,
+  recoverStalledImport,
+  updateImportProgressById,
+  updateImportStatus,
+} from "../storage/imports";
 import { readRepoSnapshot, writeSnapshotFromRepo } from "../storage/repo-snapshot";
 import { getProjectById, getProjectByPath, getWorkspace } from "../storage/state";
-import { type Env, type ProjectEntry, projectDefaultBranch, projectDisplayName } from "../types";
+import {
+  type Env,
+  type ImportStatus,
+  type ProjectEntry,
+  projectDefaultBranch,
+  projectDisplayName,
+} from "../types";
 import type { Logger } from "../utils/logger";
 
 /** The fields of `cf.artifacts.repo.pushed` this module reads. */
@@ -40,9 +60,25 @@ export interface RepoPushedEvent {
   after: string;
 }
 
+/** The fields of `cf.artifacts.repo.imported` this module reads (SI-150). */
+export interface RepoImportedEvent {
+  repoName: string;
+  /** The URL Artifacts imported from, when the event names one. */
+  sourceUrl?: string;
+  /** The branch Artifacts imported, when the event names one. */
+  branch?: string;
+  /** When Artifacts sent the event, in milliseconds since the epoch. */
+  sentAt?: number;
+}
+
 /** What handling one event did, for the Workflow's log and the tests. */
 export type RepoEventOutcome =
   | { kind: "ignored"; reason: string }
+  /**
+   * An import event: `running` means the import's own job still holds it, so
+   * the Workflow looks again later; the others are how finishing it ended.
+   */
+  | { kind: "import"; projectId: string; action: "running" | "completed" | "cancelled" | "failed" }
   | { kind: "project"; projectId: string; snapshot: boolean; mirror: boolean }
   | {
       kind: "workspace";
@@ -78,6 +114,62 @@ export function parseRepoPushedEvent(message: unknown): RepoPushedEvent | null {
   }
   if (typeof after !== "string" || !SHA.test(after)) return null;
   return { repoName, ref, after };
+}
+
+/** Branch names Stratum imports: git's own rules are looser, but never this long. */
+const MAX_BRANCH_LENGTH = 255;
+/** Longest source URL worth comparing; Stratum's own limit is lower. */
+const MAX_SOURCE_URL_LENGTH = 2048;
+
+/**
+ * The fields of an imported event, or null when the message is not one, or is
+ * not shaped the way the documented schema says (version 1). A `sourceUrl`,
+ * `branch` or timestamp that is missing or malformed is left out, not fatal:
+ * each is only a check the handler makes when it has one.
+ */
+export function parseRepoImportedEvent(message: unknown): RepoImportedEvent | null {
+  if (typeof message !== "object" || message === null) return null;
+  const event = message as {
+    type?: unknown;
+    source?: { repoName?: unknown };
+    payload?: { sourceUrl?: unknown; branch?: unknown };
+    metadata?: { eventTimestamp?: unknown };
+  };
+  if (event.type !== "cf.artifacts.repo.imported") return null;
+  const repoName = event.source?.repoName;
+  if (typeof repoName !== "string" || !REPO_NAME.test(repoName)) return null;
+  const out: RepoImportedEvent = { repoName };
+  const sourceUrl = event.payload?.sourceUrl;
+  if (typeof sourceUrl === "string" && sourceUrl.length <= MAX_SOURCE_URL_LENGTH) {
+    out.sourceUrl = sourceUrl;
+  }
+  const branch = event.payload?.branch;
+  if (typeof branch === "string" && branch.length > 0 && branch.length <= MAX_BRANCH_LENGTH) {
+    out.branch = branch;
+  }
+  const sent = event.metadata?.eventTimestamp;
+  if (typeof sent === "string") {
+    const at = Date.parse(sent);
+    if (Number.isFinite(at)) out.sentAt = at;
+  }
+  return out;
+}
+
+/**
+ * A source URL reduced to what names the repository: lower-case host, no
+ * credentials, query, fragment, trailing slash or `.git`. Null for anything
+ * that is not an http(s) URL.
+ */
+export function comparableSourceUrl(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  const path = parsed.pathname.replace(/\/+$/, "").replace(/\.git$/i, "");
+  return `${parsed.host.toLowerCase()}${path}`;
 }
 
 /** The project whose Artifacts repo is `repoName`, if Stratum stored one. */
@@ -154,6 +246,7 @@ export interface RepoEventDeps {
   writeSnapshotFromRepo: typeof writeSnapshotFromRepo;
   requestPushMirror: typeof requestPushMirror;
   readLiveTip: typeof readLiveTip;
+  finishImport: typeof finishImport;
 }
 
 /**
@@ -275,15 +368,142 @@ async function onWorkspacePushed(
   return { kind: "ignored", reason: "no project or open change uses this repo" };
 }
 
-/** Handle one `cf.artifacts.repo.pushed` message. Safe to run more than once. */
+/** Statuses in which an import's own job still holds it. */
+const IMPORT_RUNNING: readonly ImportStatus[] = [
+  "queued",
+  "cloning",
+  "processing",
+  "checking",
+  "cancelling",
+];
+
+/** The kind the latest failure record for an import gave it, if any. */
+async function importFailureKind(db: D1Database, importId: string): Promise<string | null> {
+  const row = await db
+    .prepare("SELECT error_type FROM failed_imports WHERE import_id = ? ORDER BY id DESC LIMIT 1")
+    .bind(importId)
+    .first<{ error_type: string }>();
+  return row?.error_type ?? null;
+}
+
+/**
+ * Finish an import Artifacts says is done (SI-150). Only an import that ended
+ * as `failed` is taken over, since the job that marked it so has stopped: one
+ * still running is its job's to finish, and one that completed or was
+ * cancelled is settled. A failure after the repo was imported (the submodule
+ * guard) is not taken over either, since nothing about it has changed.
+ *
+ * The event only picks the project. Its repo must be the remote Stratum
+ * stored, the import row must be the newest and older than the event, the
+ * branch and source must match what was asked for, and the repo's branch must
+ * be readable now. The row is then claimed by its version, so two deliveries
+ * of one event finish it once.
+ */
+async function onProjectImported(
+  env: Env,
+  project: ProjectEntry,
+  event: RepoImportedEvent,
+  deps: RepoEventDeps,
+  logger: Logger,
+): Promise<RepoEventOutcome> {
+  if (project.importCompleted !== false) {
+    return { kind: "ignored", reason: "project import already finished" };
+  }
+  const { namespace, slug } = project;
+  // A job that died without a word stays `cloning`; the import page marks it
+  // failed after the stall threshold, and so does this, so it can be finished.
+  await recoverStalledImport(env.DB, namespace, slug, STALLED_THRESHOLD_MS, logger);
+  const progress = await getImportProgress(env.DB, namespace, slug, logger);
+  const job = progress.success ? progress.data : null;
+  if (!job) return { kind: "ignored", reason: "no import job for this project" };
+  if (job.projectId !== project.id) {
+    return { kind: "ignored", reason: "import job belongs to another project" };
+  }
+  if (IMPORT_RUNNING.includes(job.status)) {
+    return { kind: "import", projectId: project.id, action: "running" };
+  }
+  if (job.status !== "failed") {
+    return { kind: "ignored", reason: `import is ${job.status}` };
+  }
+  const startedAt = Date.parse(job.startedAt);
+  if (event.sentAt !== undefined && Number.isFinite(startedAt) && event.sentAt < startedAt) {
+    return { kind: "ignored", reason: "event is older than the import job" };
+  }
+  if (event.branch !== undefined && event.branch !== job.branch) {
+    return { kind: "ignored", reason: "event names another branch" };
+  }
+  if (event.sourceUrl !== undefined) {
+    const sent = comparableSourceUrl(event.sourceUrl);
+    if (sent === null || sent !== comparableSourceUrl(job.sourceUrl)) {
+      return { kind: "ignored", reason: "event names another source" };
+    }
+  }
+  if ((await importFailureKind(env.DB, job.id)) === "UNSUPPORTED_CONTENT") {
+    return { kind: "ignored", reason: "import was refused after the repo was imported" };
+  }
+  if ((await deps.readLiveTip(env, project.remote, job.branch, logger)) === null) {
+    return { kind: "ignored", reason: "imported branch is not readable" };
+  }
+
+  const claim = await updateImportProgressById(
+    env.DB,
+    job.id,
+    job.version,
+    { status: "processing" },
+    logger,
+  );
+  if (!claim.success || !claim.data.updated) {
+    return { kind: "ignored", reason: "import job changed while finishing it" };
+  }
+  logger.info("Finishing an import Artifacts completed after its job stopped waiting", {
+    projectId: project.id,
+    importId: job.id,
+  });
+  try {
+    const action = await deps.finishImport(env, {
+      importId: job.id,
+      project,
+      remote: project.remote,
+      githubUrl: job.sourceUrl,
+      sourceUrl: job.sourceUrl,
+      branch: job.branch,
+      startedAt: Number.isFinite(startedAt) ? startedAt : Date.now(),
+    });
+    return { kind: "import", projectId: project.id, action };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logger.error("Finishing an import from its event failed", undefined, {
+      projectId: project.id,
+      importId: job.id,
+      error: message,
+    });
+    await updateImportStatus(
+      env.DB,
+      namespace,
+      slug,
+      "failed",
+      logger,
+      `Import failed: ${message}`,
+    );
+    return { kind: "import", projectId: project.id, action: "failed" };
+  }
+}
+
+/** Handle one Artifacts repo event. Safe to run more than once. */
 export async function handleRepoEvent(
   env: Env,
   message: unknown,
   deps: RepoEventDeps,
   logger: Logger,
 ): Promise<RepoEventOutcome> {
+  const imported = parseRepoImportedEvent(message);
+  if (imported) {
+    const project = await projectForRepo(env, imported.repoName, logger);
+    if (!project) return { kind: "ignored", reason: "no project uses this repo" };
+    return onProjectImported(env, project, imported, deps, logger);
+  }
   const event = parseRepoPushedEvent(message);
-  if (!event) return { kind: "ignored", reason: "not a pushed event this handler reads" };
+  if (!event) return { kind: "ignored", reason: "not an event this handler reads" };
 
   const project = await projectForRepo(env, event.repoName, logger);
   if (project) return onProjectPushed(env, project, event, deps, logger);
@@ -302,5 +522,6 @@ export function repoEventDeps(): RepoEventDeps {
     writeSnapshotFromRepo,
     requestPushMirror,
     readLiveTip,
+    finishImport,
   };
 }

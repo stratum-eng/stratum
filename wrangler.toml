@@ -782,6 +782,19 @@ type = "cf.artifacts.repo.pushed"
   type = "workflow"
   workflow_name = "stratum-repo-events"
 
+# SI-150: the same Workflow finishes a project import that Artifacts completed
+# after the import job stopped waiting for it. Imports are rare: a few steps,
+# and up to three sleeps, per import, inside the same included usage.
+[[env.production.triggers.events]]
+type = "cf.artifacts.repo.imported"
+
+  [env.production.triggers.events.filter]
+  namespace = "stratum-prod"
+
+  [[env.production.triggers.events.targets]]
+  type = "workflow"
+  workflow_name = "stratum-repo-events"
+
 [[env.production.send_email]]
 name = "EMAIL"
 
@@ -1099,6 +1112,19 @@ class_name = "RepoEventsWorkflow"
 
 [[env.staging.triggers.events]]
 type = "cf.artifacts.repo.pushed"
+
+  [env.staging.triggers.events.filter]
+  namespace = "stratum-staging"
+
+  [[env.staging.triggers.events.targets]]
+  type = "workflow"
+  workflow_name = "stratum-staging-repo-events"
+
+# SI-150: the same Workflow finishes a project import that Artifacts completed
+# after the import job stopped waiting for it. Imports are rare: a few steps,
+# and up to three sleeps, per import, inside the same included usage.
+[[env.staging.triggers.events]]
+type = "cf.artifacts.repo.imported"
 
   [env.staging.triggers.events.filter]
   namespace = "stratum-staging"

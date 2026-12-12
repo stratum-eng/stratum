@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   type RepoEventDeps,
+  comparableSourceUrl,
   handleRepoEvent,
+  parseRepoImportedEvent,
   parseRepoPushedEvent,
 } from "../src/events/repo-events";
 import { cacheEvaluatedDiff } from "../src/services/change-diff";
@@ -87,6 +89,7 @@ function setup(opts: { changeStatus?: string; project?: Partial<ProjectEntry> } 
     writeSnapshotFromRepo: vi.fn(async () => ({ fileCount: 3 })),
     requestPushMirror: vi.fn(async () => {}),
     readLiveTip: vi.fn(async (): Promise<string | null> => null),
+    finishImport: vi.fn(async (): Promise<"completed" | "cancelled" | "failed"> => "completed"),
   };
   const env = { STATE: kv, DB: db, ARTIFACTS: {} } as unknown as Env;
   return { env, kv, raw, deps: deps as unknown as RepoEventDeps & typeof deps };
@@ -315,8 +318,213 @@ describe("RepoEventsWorkflow", () => {
       { payload: { type: "cf.artifacts.repo.cloned" }, timestamp: new Date(), instanceId: "i" },
       step as never,
     );
-    expect(outcome).toEqual({ kind: "ignored", reason: "not a pushed event this handler reads" });
+    expect(outcome).toEqual({ kind: "ignored", reason: "not an event this handler reads" });
     expect(step.do).toHaveBeenCalledTimes(1);
     expect(step.do.mock.calls[0]?.[1]).toMatchObject({ retries: { limit: 2 } });
+  });
+});
+
+// --- SI-150: imported events ---------------------------------------------------
+
+const SOURCE = "https://github.com/acme/app";
+
+function imported(
+  repoName: string,
+  payload: Record<string, unknown> = { sourceUrl: `${SOURCE}.git`, branch: "main" },
+  eventTimestamp = "2026-12-12T10:05:00.000Z",
+) {
+  return {
+    type: "cf.artifacts.repo.imported",
+    source: { type: "artifacts", namespace: "stratum-prod", repoName },
+    payload: { repoId: "r1", defaultBranch: "main", ...payload },
+    metadata: { eventSchemaVersion: 1, eventTimestamp },
+  };
+}
+
+function importSetup(
+  job: { status: string; startedAt?: string; branch?: string; sourceUrl?: string } | null,
+  failure?: string,
+) {
+  const ctx = setup({ project: { importCompleted: false } });
+  if (job) {
+    const started = job.startedAt ?? "2026-12-12T10:00:00.000Z";
+    ctx.raw
+      .prepare(
+        "INSERT INTO import_jobs (id, project_id, namespace, slug, status, source_url, branch, started_at, updated_at, version) VALUES ('imp_1', 'proj-1', '@acme', 'app', ?, ?, ?, ?, ?, 1)",
+      )
+      .run(job.status, job.sourceUrl ?? SOURCE, job.branch ?? "main", started, started);
+  }
+  if (failure) {
+    ctx.raw
+      .prepare(
+        "INSERT INTO failed_imports (import_id, namespace, slug, error_type, error_message) VALUES ('imp_1', '@acme', 'app', ?, 'x')",
+      )
+      .run(failure);
+  }
+  ctx.deps.readLiveTip.mockResolvedValue(A);
+  const status = () =>
+    (
+      ctx.raw.prepare("SELECT status FROM import_jobs WHERE id = 'imp_1'").get() as {
+        status: string;
+      }
+    ).status;
+  return { ...ctx, status };
+}
+
+describe("parseRepoImportedEvent", () => {
+  it("reads the documented imported event", () => {
+    expect(parseRepoImportedEvent(imported("acme__app"))).toEqual({
+      repoName: "acme__app",
+      sourceUrl: `${SOURCE}.git`,
+      branch: "main",
+      sentAt: Date.parse("2026-12-12T10:05:00.000Z"),
+    });
+  });
+
+  it("drops optional fields it cannot use, and refuses other types and bad names", () => {
+    expect(
+      parseRepoImportedEvent(imported("acme__app", { sourceUrl: 7, branch: "" }, "x")),
+    ).toEqual({ repoName: "acme__app" });
+    expect(
+      parseRepoImportedEvent({ ...imported("acme__app"), type: "cf.artifacts.repo.created" }),
+    ).toBeNull();
+    expect(parseRepoImportedEvent(imported("../etc"))).toBeNull();
+    expect(parseRepoImportedEvent(null)).toBeNull();
+  });
+});
+
+describe("comparableSourceUrl", () => {
+  it("compares what names the repository", () => {
+    expect(comparableSourceUrl("https://GitHub.com/acme/app.git/")).toBe("github.com/acme/app");
+    expect(comparableSourceUrl("https://user:pw@github.com/acme/app?x=1#y")).toBe(
+      "github.com/acme/app",
+    );
+    expect(comparableSourceUrl("git@github.com:acme/app.git")).toBeNull();
+    expect(comparableSourceUrl("file:///etc/passwd")).toBeNull();
+  });
+});
+
+describe("handleRepoEvent: a project import (SI-150)", () => {
+  it("finishes an import whose job gave up waiting, once, after claiming its row", async () => {
+    const { env, deps, status } = importSetup({ status: "failed" }, "TIMEOUT");
+    const outcome = await handleRepoEvent(env, imported("acme__app"), deps, logger);
+    expect(outcome).toEqual({ kind: "import", projectId: "proj-1", action: "completed" });
+    expect(deps.readLiveTip).toHaveBeenCalledWith(env, PROJECT.remote, "main", logger);
+    expect(deps.finishImport).toHaveBeenCalledWith(env, {
+      importId: "imp_1",
+      project: expect.objectContaining({ id: "proj-1" }),
+      remote: PROJECT.remote,
+      githubUrl: SOURCE,
+      sourceUrl: SOURCE,
+      branch: "main",
+      startedAt: Date.parse("2026-12-12T10:00:00.000Z"),
+    });
+    expect(status()).toBe("processing");
+    // A second delivery finds the row claimed and leaves it alone.
+    const again = await handleRepoEvent(env, imported("acme__app"), deps, logger);
+    expect(again).toEqual({ kind: "import", projectId: "proj-1", action: "running" });
+    expect(deps.finishImport).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a running import to its job, and a settled one alone", async () => {
+    const running = importSetup({ status: "cloning", startedAt: new Date().toISOString() });
+    expect(await handleRepoEvent(running.env, imported("acme__app"), running.deps, logger)).toEqual(
+      {
+        kind: "import",
+        projectId: "proj-1",
+        action: "running",
+      },
+    );
+    for (const settled of ["completed", "cancelled"]) {
+      const s = importSetup({ status: settled });
+      const outcome = await handleRepoEvent(s.env, imported("acme__app"), s.deps, logger);
+      expect(outcome.kind).toBe("ignored");
+      expect(s.deps.finishImport).not.toHaveBeenCalled();
+    }
+    expect(running.deps.finishImport).not.toHaveBeenCalled();
+  });
+
+  it("ignores a project already imported, an unknown repo and a project with no job", async () => {
+    const done = setup();
+    expect((await handleRepoEvent(done.env, imported("acme__app"), done.deps, logger)).kind).toBe(
+      "ignored",
+    );
+    const none = importSetup(null);
+    expect((await handleRepoEvent(none.env, imported("acme__app"), none.deps, logger)).kind).toBe(
+      "ignored",
+    );
+    expect((await handleRepoEvent(none.env, imported("other__repo"), none.deps, logger)).kind).toBe(
+      "ignored",
+    );
+    expect(none.deps.finishImport).not.toHaveBeenCalled();
+  });
+
+  it("does not take over an import refused after the repo was imported", async () => {
+    const { env, deps, status } = importSetup({ status: "failed" }, "UNSUPPORTED_CONTENT");
+    const outcome = await handleRepoEvent(env, imported("acme__app"), deps, logger);
+    expect(outcome.kind).toBe("ignored");
+    expect(status()).toBe("failed");
+  });
+
+  it("checks the event against the job: its age, branch and source", async () => {
+    const cases = [
+      imported("acme__app", { sourceUrl: SOURCE, branch: "main" }, "2026-12-12T09:00:00.000Z"),
+      imported("acme__app", { sourceUrl: SOURCE, branch: "dev" }),
+      imported("acme__app", { sourceUrl: "https://github.com/evil/app", branch: "main" }),
+    ];
+    for (const event of cases) {
+      const { env, deps, status } = importSetup({ status: "failed" }, "TIMEOUT");
+      expect((await handleRepoEvent(env, event, deps, logger)).kind).toBe("ignored");
+      expect(deps.finishImport).not.toHaveBeenCalled();
+      expect(status()).toBe("failed");
+    }
+  });
+
+  it("treats a job stalled past the threshold as failed, so it can be finished", async () => {
+    const { env, deps } = importSetup({ status: "cloning" });
+    const outcome = await handleRepoEvent(env, imported("acme__app"), deps, logger);
+    expect(outcome).toEqual({ kind: "import", projectId: "proj-1", action: "completed" });
+  });
+
+  it("does nothing when the imported branch cannot be read now", async () => {
+    const { env, deps, status } = importSetup({ status: "failed" }, "TIMEOUT");
+    deps.readLiveTip.mockResolvedValue(null);
+    expect((await handleRepoEvent(env, imported("acme__app"), deps, logger)).kind).toBe("ignored");
+    expect(status()).toBe("failed");
+  });
+
+  it("marks the import failed again when finishing it throws", async () => {
+    const { env, deps, status } = importSetup({ status: "failed" }, "TIMEOUT");
+    deps.finishImport.mockRejectedValue(new Error("KV down"));
+    const outcome = await handleRepoEvent(env, imported("acme__app"), deps, logger);
+    expect(outcome).toEqual({ kind: "import", projectId: "proj-1", action: "failed" });
+    expect(status()).toBe("failed");
+  });
+});
+
+describe("RepoEventsWorkflow: import events", () => {
+  it("looks again after a sleep while the import job still holds the import", async () => {
+    const { RepoEventsWorkflow } = await import("../src/workflows/repo-events");
+    const { env } = importSetup({ status: "cloning", startedAt: new Date().toISOString() });
+    const workflow = new RepoEventsWorkflow({} as ExecutionContext, env);
+    const step = {
+      do: vi.fn(async (_name: string, _config: unknown, callback: () => Promise<unknown>) =>
+        callback(),
+      ),
+      sleep: vi.fn(async () => {}),
+    };
+    const outcome = await workflow.run(
+      { payload: imported("acme__app"), timestamp: new Date(), instanceId: "i" },
+      step as never,
+    );
+    expect(outcome).toEqual({ kind: "import", projectId: "proj-1", action: "running" });
+    expect(step.do).toHaveBeenCalledTimes(4);
+    expect(step.sleep.mock.calls.map((c) => (c as unknown[])[1])).toEqual([
+      "3 minutes",
+      "7 minutes",
+      "12 minutes",
+    ]);
+    const names = step.do.mock.calls.map((c) => c[0]);
+    expect(new Set(names).size).toBe(names.length);
   });
 });
