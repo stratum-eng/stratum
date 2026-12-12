@@ -6,6 +6,7 @@ import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { getAgent } from "./agents";
 import {
+  type MeterKey,
   type UsageDelta,
   type UsageWriteTotal,
   meterForCostKind,
@@ -163,6 +164,112 @@ async function accumulateUsage(
   return written.success ? { subject, period, totals: written.data } : null;
 }
 
+interface LedgerRow {
+  id: string;
+  sample: CostSample;
+  idempotencyKey: string | null;
+}
+
+/**
+ * The usage upsert for one keyed sample, applied only when that sample's own
+ * ledger row exists: the row's id is new on every call, so a row skipped as
+ * already recorded under its key leaves nothing for this to find.
+ */
+const KEYED_USAGE_SQL =
+  "INSERT INTO usage_periods (owner_id, owner_type, period, meter, source, quantity, updated_at) " +
+  "SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM cost_records WHERE id = ?) " +
+  "ON CONFLICT(owner_id, period, meter, source) DO UPDATE SET " +
+  "quantity = quantity + excluded.quantity, updated_at = excluded.updated_at " +
+  "RETURNING quantity";
+
+/**
+ * A keyed recording (SI-130): the ledger rows and the usage they add, in one
+ * batch, so they land together or not at all. Recorded apart, as an unkeyed
+ * recording is, a retry after the usage write failed (or the worker stopped
+ * between the two) would find its rows already there, skip them, and leave
+ * the month without that spend for good. In one transaction the retry either
+ * finds nothing written and writes both, or finds both written and adds
+ * nothing. Each usage statement counts its own sample only if that sample's
+ * row was written now ({@link KEYED_USAGE_SQL}).
+ */
+async function recordKeyed(
+  db: D1Database,
+  logger: Logger,
+  opts: {
+    project: string;
+    changeId?: string;
+    ownerId?: string;
+    ownerType?: BillingSubject["ownerType"];
+    idempotencyKey?: string;
+  },
+  rows: LedgerRow[],
+  insertRow: (row: LedgerRow) => D1PreparedStatement,
+  createdAt: string,
+): Promise<{ subject: BillingSubject; period: string; totals: UsageWriteTotal[] } | null> {
+  const subject: BillingSubject | null =
+    opts.ownerId && opts.ownerType ? { ownerId: opts.ownerId, ownerType: opts.ownerType } : null;
+  const period = usagePeriod(new Date(createdAt));
+  const usage = db.prepare(KEYED_USAGE_SQL);
+  const statements: D1PreparedStatement[] = [];
+  const plan: Array<{ row: LedgerRow; insertAt: number; usageAt?: number; meter?: MeterKey }> = [];
+  for (const row of rows) {
+    const insertAt = statements.push(insertRow(row)) - 1;
+    // `git_ops` maps to no meter, and spend nobody can be billed for has no
+    // usage row to add to; see `accumulateUsage`.
+    const meter = meterForCostKind(row.sample.kind);
+    if (subject === null || meter === null) {
+      plan.push({ row, insertAt });
+      continue;
+    }
+    const usageAt =
+      statements.push(
+        usage.bind(
+          subject.ownerId,
+          subject.ownerType,
+          period,
+          meter,
+          row.sample.source ?? "platform",
+          row.sample.quantity,
+          createdAt,
+          row.id,
+        ),
+      ) - 1;
+    plan.push({ row, insertAt, usageAt, meter });
+  }
+  const results = await db.batch(statements);
+
+  const written = plan.filter(({ insertAt }) => (results[insertAt]?.meta?.changes ?? 0) > 0);
+  if (written.length < rows.length) {
+    logger.info("Cost samples already recorded under this key; not counted again", {
+      project: opts.project,
+      changeId: opts.changeId,
+      idempotencyKey: opts.idempotencyKey,
+      skipped: rows.length - written.length,
+    });
+  }
+  logger.debug("Cost samples recorded", {
+    project: opts.project,
+    changeId: opts.changeId,
+    count: written.length,
+  });
+  if (subject === null) return null;
+
+  // Per (meter, source): the total after the last write to it, which within
+  // one transaction is the highest, and everything this recording added.
+  const totals = new Map<string, UsageWriteTotal>();
+  for (const { row, usageAt, meter } of written) {
+    if (usageAt === undefined || meter === undefined) continue;
+    const returned = (results[usageAt]?.results?.[0] as { quantity?: unknown } | undefined)
+      ?.quantity;
+    if (typeof returned !== "number" || !Number.isFinite(returned)) continue;
+    const source = row.sample.source ?? "platform";
+    const key = `${meter}\u0000${source}`;
+    const added = (totals.get(key)?.added ?? 0) + row.sample.quantity;
+    totals.set(key, { meter, source, quantity: returned, added });
+  }
+  return totals.size === 0 ? null : { subject, period, totals: [...totals.values()] };
+}
+
 /**
  * Record cost samples for a change. Best-effort: failures are logged and
  * reported, but callers treat cost recording as non-blocking.
@@ -181,6 +288,18 @@ export async function recordCosts(
     workspace?: string;
     ownerId?: string;
     ownerType?: BillingSubject["ownerType"];
+    /**
+     * Names this recording, for a site that may record the same spend twice
+     * (a reviewer job completed again after its finishing write failed). Each
+     * sample's row carries `<key>#<index>`, unique in `cost_records`
+     * (migration 099), so a second recording under the same key writes no row
+     * and adds nothing to usage. The rows and their usage are written in one
+     * transaction (`recordKeyed`), so a retry never finds one without the
+     * other. Use the same key only for the same spend: a second review is new
+     * spend and needs a key of its own. Absent, every call writes its rows,
+     * as before.
+     */
+    idempotencyKey?: string;
     /**
      * Everything the threshold notification needs, when the call site can
      * supply it. Absent means the write is recorded and nobody is told they are
@@ -214,9 +333,12 @@ export async function recordCosts(
   // backwards. The providers validate their own token counts (`usageOrNothing`
   // in `evaluation/llm-provider.ts`); this is the defence that does not depend
   // on every future sample source remembering to.
-  const usable = samples.filter(
-    (sample) => Number.isFinite(sample.quantity) && sample.quantity >= 0,
-  );
+  // Each kept with its position in what the caller passed, so a keyed repeat
+  // of the same samples maps each to the same row key.
+  const keyed = samples
+    .map((sample, index) => ({ sample, index }))
+    .filter(({ sample }) => Number.isFinite(sample.quantity) && sample.quantity >= 0);
+  const usable = keyed.map(({ sample }) => sample);
   if (usable.length !== samples.length) {
     logger.warn("Cost samples dropped: quantity is not a finite, non-negative number", {
       project: opts.project,
@@ -227,37 +349,47 @@ export async function recordCosts(
   const createdAt = new Date().toISOString();
 
   try {
-    const stmt = db.prepare(
-      "INSERT INTO cost_records (id, project, project_id, change_id, workspace, kind, quantity, estimated, created_at, owner_id, owner_type, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    const insert = db.prepare(
+      "INSERT INTO cost_records (id, project, project_id, change_id, workspace, kind, quantity, estimated, created_at, owner_id, owner_type, source, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING",
     );
-    await db.batch(
-      usable.map((sample) =>
-        stmt.bind(
-          newId("cost"),
-          opts.project,
-          opts.projectId ?? null,
-          opts.changeId ?? null,
-          opts.workspace ?? null,
-          sample.kind,
-          sample.quantity,
-          sample.estimated ? 1 : 0,
-          createdAt,
-          opts.ownerId ?? null,
-          opts.ownerType ?? null,
-          // Bound explicitly rather than left to the column DEFAULT: the column
-          // is NOT NULL, so an unset source must resolve here, not in SQLite.
-          sample.source ?? "platform",
-        ),
-      ),
-    );
-    logger.debug("Cost samples recorded", {
-      project: opts.project,
-      changeId: opts.changeId,
-      count: samples.length,
-    });
-    // Only after the ledger write succeeded: the aggregate derives from those
-    // rows, so it must never count spend the ledger does not record.
-    const accumulated = await accumulateUsage(db, logger, opts, usable, createdAt);
+    const rows: LedgerRow[] = keyed.map(({ sample, index }) => ({
+      id: newId("cost"),
+      sample,
+      idempotencyKey: opts.idempotencyKey !== undefined ? `${opts.idempotencyKey}#${index}` : null,
+    }));
+    const insertRow = (row: LedgerRow) =>
+      insert.bind(
+        row.id,
+        opts.project,
+        opts.projectId ?? null,
+        opts.changeId ?? null,
+        opts.workspace ?? null,
+        row.sample.kind,
+        row.sample.quantity,
+        row.sample.estimated ? 1 : 0,
+        createdAt,
+        opts.ownerId ?? null,
+        opts.ownerType ?? null,
+        // Bound explicitly rather than left to the column DEFAULT: the column
+        // is NOT NULL, so an unset source must resolve here, not in SQLite.
+        row.sample.source ?? "platform",
+        row.idempotencyKey,
+      );
+
+    let accumulated: Awaited<ReturnType<typeof accumulateUsage>>;
+    if (opts.idempotencyKey === undefined) {
+      await db.batch(rows.map(insertRow));
+      logger.debug("Cost samples recorded", {
+        project: opts.project,
+        changeId: opts.changeId,
+        count: usable.length,
+      });
+      // Only after the ledger write succeeded: the aggregate derives from those
+      // rows, so it must never count spend the ledger does not record.
+      accumulated = await accumulateUsage(db, logger, opts, usable, createdAt);
+    } else {
+      accumulated = await recordKeyed(db, logger, opts, rows, insertRow, createdAt);
+    }
     if (accumulated && opts.notify) {
       noticeUsageThresholds(opts.notify.env, logger, {
         recorded: accumulated.subject,

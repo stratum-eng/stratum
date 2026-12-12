@@ -295,10 +295,21 @@ function fillPlaceholderStatement(
 }
 
 /**
+ * The key a reviewer job's review cost is recorded under (SI-130): the job and
+ * the claim that ran the review, so the rows say which job and which run of it
+ * they came from, and one review's cost is never counted twice.
+ */
+export function reviewerJobCostKey(jobId: string, claimedAt: string | undefined): string {
+  return `reviewer_job:${jobId}:${claimedAt ?? "unclaimed"}`;
+}
+
+/**
  * Finish a reviewer job: the one way a job ends, whether its review ran
  * (`result`) or not (`failure`, the plain-words reason).
  *
  * The review's costs are recorded first, whatever follows: the spend happened.
+ * They are keyed by the job and its claim ({@link reviewerJobCostKey}), so a
+ * completion retried with the same review records them once.
  * A job whose run the change has moved past is marked superseded and its
  * pending row says so. Otherwise, in one batch, the pending row is filled with
  * the review as the inline path would have stored it, the job is finished, and
@@ -371,6 +382,11 @@ export async function completeReviewerJob(
         changeId: change.id,
         workspace: change.workspace,
         ...(billingSubject ?? {}),
+        // One review is one claim's run of the job: completing it again with
+        // the same result (a retry after the finishing write below failed)
+        // records nothing more, while a takeover or a redelivery that reviews
+        // again holds a new claim and records its own spend.
+        idempotencyKey: reviewerJobCostKey(jobId, args.claimedAt),
         notify: {
           env,
           ...(job.actorUserId !== undefined ? { actorUserId: job.actorUserId } : {}),

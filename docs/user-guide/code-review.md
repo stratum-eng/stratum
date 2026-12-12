@@ -344,6 +344,10 @@ decide the change as usual, and the review runs on its own afterwards:
 - A review that can't finish (the change is evaluated again, the workspace
   moves, or it runs out of time) is shown as "didn't finish", never left in
   progress.
+- Its cost is counted once. If Stratum has to finish the same review again
+  after an error, nothing more is added to the change's costs or to your
+  monthly usage. A review that runs a second time (another attempt takes over
+  one that ran out of time) is new spend, and is counted as such.
 
 The operator chooses this with two settings: `ASYNC_REVIEW` (`advisory` for
 advisory reviews only, `all` for blocking reviews too, unset to review inline)
