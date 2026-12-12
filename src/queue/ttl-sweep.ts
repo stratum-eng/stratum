@@ -1,3 +1,4 @@
+import { TERMINAL_CHANGE_STATUSES } from "../storage/change-evaluation";
 import type { Env } from "../types";
 import type { WorkspaceEntry } from "../types";
 import type { Logger } from "../utils/logger";
@@ -33,10 +34,16 @@ export async function runTtlSweep(
 
         const workspaceId = key.name.replace(/^workspace:/, "");
 
+        // `changes.workspace` holds the bare workspace name, not the
+        // `<projectId>:<name>` of the KV key, and a change that is evaluating,
+        // accepted or promoted still needs its workspace: only a merged,
+        // rejected or reverted change lets it go. A row with no project id
+        // (written before the column existed) counts too, so the check errs
+        // toward keeping a workspace.
         const queryResult = await env.DB.prepare(
-          "SELECT COUNT(*) as count FROM changes WHERE workspace = ? AND status = ?",
+          `SELECT COUNT(*) as count FROM changes WHERE workspace = ? AND (project_id = ? OR project_id IS NULL) AND status NOT IN (${TERMINAL_CHANGE_STATUSES.map(() => "?").join(", ")})`,
         )
-          .bind(workspaceId, "open")
+          .bind(workspace.name, workspace.parent, ...TERMINAL_CHANGE_STATUSES)
           .first<{ count: number }>();
 
         if ((queryResult?.count ?? 0) !== 0) continue;

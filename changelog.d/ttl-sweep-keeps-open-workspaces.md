@@ -1,0 +1,2 @@
+### Fixed
+- **The nightly cleanup no longer deletes a workspace that still has an open change.** It removes workspaces older than 30 days, and its check for open changes looked up the wrong workspace name and counted only changes in the `open` state, so it never found one. A workspace whose change was open, evaluating, accepted or promoted could be deleted along with its repository. It now keeps any workspace with a change that is not merged, rejected or reverted.
