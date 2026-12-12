@@ -426,6 +426,16 @@ makes the aggregate verdict demand every evaluator pass — set it to `false` to
 pass when any one does — and `minScore` (default `0.7`, clamped to 0–1) is the
 per-evaluator pass threshold the `diff` and `sandbox` evaluators score against.
 
+A third, `evaluateOnPush` (default off), evaluates a change again on its own
+whenever its workspace is pushed to. With `evaluateOnPush: true` on the base
+branch, a push to the workspace of an open change starts an evaluation of the
+new revision, charged as if the change's author had asked for it. It is read
+from the base branch only, so a change can't turn it on for itself, and only a
+literal `true` turns it on. A push whose revision was already evaluated, or
+that arrives while the change is being evaluated, starts nothing, so each push
+costs at most one evaluation. It needs the instance's evaluation queue; without
+one, pushes evaluate nothing and changes are evaluated on request as before.
+
 ### Bringing your own model key
 
 By default the `llm` evaluator runs on the instance's Workers AI binding, and

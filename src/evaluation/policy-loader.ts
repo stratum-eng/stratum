@@ -493,6 +493,8 @@ export function parsePolicyContent(
       // Rebuilt by `sanitizeReviewConfig`; the file's own value never rides
       // the spread, and `review.file` is loader-only (`.stratum/review.md`).
       review: _rawReview,
+      // Rebuilt below: only a literal `true` turns it on.
+      evaluateOnPush: _rawEvaluateOnPush,
       ...policy
     } = {
       ...DEFAULT_POLICY,
@@ -610,6 +612,15 @@ export function parsePolicyContent(
     // review shows, rather than failing the whole file closed.
     const review = sanitizeReviewConfig(raw.review, logger);
     if (review) sanitized.review = review;
+    // Spends review budget on every push, so it is on only when the file says
+    // exactly `true`; anything else is ignored with a note, never a guess.
+    if (raw.evaluateOnPush === true) {
+      sanitized.evaluateOnPush = true;
+    } else if (raw.evaluateOnPush !== undefined && raw.evaluateOnPush !== false) {
+      logger.warn("Policy evaluateOnPush is not true or false; treating it as off", {
+        value: forLog(raw.evaluateOnPush),
+      });
+    }
 
     return { status: "ok", policy: sanitized };
   } catch (e) {

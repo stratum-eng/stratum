@@ -276,6 +276,13 @@ export interface EvalPolicy {
    * `loadPolicy` attaches. Advice to the reviewer, never a gate of its own.
    */
   review?: ReviewGuidance;
+  /**
+   * `evaluateOnPush: true` (SI-150): a push to a workspace whose change is
+   * open starts an evaluation of the new revision, as if the change's author
+   * asked for it. Off unless the base branch's policy sets it to `true`;
+   * any other value counts as off.
+   */
+  evaluateOnPush?: true;
 }
 
 /** Deploy targets the runner can drive. Each is a provider HTTP API. */
