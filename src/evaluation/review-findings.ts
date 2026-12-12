@@ -162,6 +162,159 @@ export function blocks(finding: ReviewFinding): boolean {
   );
 }
 
+/** Data formats by file extension, as a finding names them. */
+const FORMAT_NAMES: Readonly<Record<string, string>> = {
+  json: "json",
+  jsonl: "json|jsonl",
+  ndjson: "json|ndjson",
+  yaml: "yaml|yml",
+  yml: "yaml|yml",
+  toml: "toml",
+  xml: "xml",
+  csv: "csv",
+  tsv: "tsv",
+};
+
+/**
+ * The phrasings of a finding that says `path`'s own text stops early or does
+ * not parse (SI-106), as a part's edge makes a model say.
+ *
+ * Every file: an unterminated or unclosed bracket, string, block or tag, and a
+ * missing closing bracket or quote. These name a piece of the file's text, so
+ * "an unclosed resource" or "token truncation" is not one.
+ *
+ * A data file (JSON, YAML, TOML, XML, CSV and the like), which has no behavior
+ * of its own to describe, also: "the file is truncated", "invalid JSON",
+ * "unexpected end of JSON input", "the document ends abruptly". On a source file
+ * those can describe what the code does ("returns unexpected end of input",
+ * "writes a truncated file", "accepts invalid JSON"), so they are never read
+ * as a claim about its text there.
+ */
+function cutFileClaimPatterns(path: string): RegExp[] {
+  const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? "";
+  const format = FORMAT_NAMES[extension];
+  const bracket = "(?:brace|bracket|parenthesis|paren|string|block|tag|quote)";
+  const always = [
+    new RegExp(
+      `\\b(?:unterminated|unclosed|never closed|not closed)\\s+(?:\\w+\\s+)?${bracket}s?\\b`,
+      "i",
+    ),
+    /\bmissing\s+(?:a\s+|an\s+|the\s+)?(?:closing|terminating|final|end)\s+(?:brace|bracket|quote|tag|delimiter|paren\w*)/i,
+  ];
+  if (!format) return always;
+  const whole = `(?:${format}|file|document|contents?|data)`;
+  const piece = `(?:${whole}|array|object|list|map|record|row)`;
+  const cut = "(?:truncated|cut (?:off|short)|incomplete|unterminated|unclosed)";
+  const invalid = "(?:malformed|invalid|unparseable|not valid|not well-formed)";
+  return [
+    ...always,
+    new RegExp(
+      `\\b${whole}\\s+(?:is|was|appears|looks|seems)\\s+(?:to be\\s+)?(?:${cut}|${invalid})\\b`,
+      "i",
+    ),
+    new RegExp(`\\b${cut}\\s+${piece}s?\\b`, "i"),
+    new RegExp(`\\b${invalid}\\s+${whole}\\b`, "i"),
+    new RegExp(`\\bunexpected\\s+end of (?:${format})\\s+(?:input|data|file)\\b`, "i"),
+    new RegExp(`\\b${whole}\\s+(?:ends|stops)\\s+(?:abruptly|early|prematurely|mid)`, "i"),
+    new RegExp(`\\b(?:${format})\\s+(?:parse|syntax)\\s+error\\b`, "i"),
+  ];
+}
+
+/**
+ * A title that says what code does ("Parser reports a missing closing brace",
+ * "Invalid JSON accepted by endpoint"), not what the file's text is: such a
+ * finding is never read as a cut-file claim, whatever words follow. Verbs
+ * match in any form (accepts, accepted, accepting).
+ */
+const BEHAVIOR_TITLE =
+  /\b(?:parser|loader|reader|decoder|validator|endpoint|handler|server|client|request|(?:accept|reject|return|report|throw|thrown|raise|emit|produce|log|swallow|ignore|allow)\w*)\b/i;
+
+/** A path with no `./` in front. */
+function plainPath(path: string): string {
+  return path.trim().replace(/^\.\//, "");
+}
+
+/**
+ * The cut edges a finding's path names. The path as given wins, so a real
+ * `a/` or `b/` directory never collides with a file of the same name; only
+ * when it names no cut file is a diff prefix (`a/`, `b/`) taken off.
+ */
+function edgesForPath<T>(edgesByPath: ReadonlyMap<string, T>, path: string): T | undefined {
+  const plain = plainPath(path);
+  const exact = edgesByPath.get(plain);
+  if (exact !== undefined) return exact;
+  const unprefixed = plain.replace(/^[ab]\//, "");
+  return unprefixed === plain ? undefined : edgesByPath.get(unprefixed);
+}
+
+/**
+ * How many lines inside the edge of what a part showed a finding may sit and
+ * still be read as being about that edge. A part too full to carry its line
+ * numbers leaves the model to count from the hunk header, so its count can
+ * drift by a few lines over a long piece.
+ */
+const CUT_EDGE_SLACK = 10;
+/** How many lines past the edge a finding may sit: where it says the file ends. */
+const CUT_EDGE_OVERSHOOT = 50;
+
+/**
+ * Split one part's findings into those kept and those dropped because they
+ * judge a file the part showed only some of (SI-106). A file longer than one
+ * call's window is split across parts, so a part can end in the middle of a
+ * JSON array or a function; the model reading it sees text that stops and
+ * calls the file truncated or invalid. It never saw the whole file, so the
+ * claim is about the split, not the change.
+ *
+ * A finding is dropped only when all three hold: its file is one the part
+ * cut, it says that file's own text stops early or does not parse (see
+ * {@link cutFileClaimPatterns}), and the line it cites is at or near where
+ * the part's view of the file starts or stops. A finding with no
+ * line, a finding about behavior ("this parser truncates user input"), a
+ * finding in the middle of what the part showed, and the same claim on a file
+ * the part showed whole are kept.
+ */
+export function dropCutFileClaims(
+  findings: readonly ReviewFinding[],
+  cutFiles: readonly {
+    path: string;
+    edges: readonly { side: "start" | "stop"; line: number }[];
+  }[],
+): { kept: ReviewFinding[]; dropped: ReviewFinding[] } {
+  if (cutFiles.length === 0) return { kept: [...findings], dropped: [] };
+  type Edge = { side: "start" | "stop"; line: number };
+  const edgesByPath = new Map<string, Edge[]>();
+  for (const cut of cutFiles) {
+    const path = plainPath(cut.path);
+    edgesByPath.set(path, [...(edgesByPath.get(path) ?? []), ...cut.edges]);
+  }
+  // At a stop edge, a line among the last few the part showed or a little
+  // past them (where the model thinks the file ends); at a start edge, the
+  // same before the first line shown.
+  const near = (line: number, edge: Edge) => {
+    const inside = edge.side === "stop" ? edge.line - line : line - edge.line;
+    return inside <= CUT_EDGE_SLACK && inside >= -CUT_EDGE_OVERSHOOT;
+  };
+  // A finding with no line of its own is kept, even with an end line.
+  const atEdge = (finding: ReviewFinding, edges: readonly Edge[]) => {
+    if (finding.line === undefined) return false;
+    const lines = [finding.line, finding.endLine].filter((n): n is number => n !== undefined);
+    return lines.some((line) => edges.some((edge) => near(line, edge)));
+  };
+  const kept: ReviewFinding[] = [];
+  const dropped: ReviewFinding[] = [];
+  for (const finding of findings) {
+    const edges = edgesForPath(edgesByPath, finding.file);
+    const text = `${finding.title} ${finding.body}`;
+    const claim =
+      edges !== undefined &&
+      !BEHAVIOR_TITLE.test(finding.title) &&
+      cutFileClaimPatterns(finding.file).some((pattern) => pattern.test(text));
+    if (claim && atEdge(finding, edges)) dropped.push(finding);
+    else kept.push(finding);
+  }
+  return { kept, dropped };
+}
+
 /** Most severe first, then most confident, then by place in the diff. */
 export function sortFindings(findings: readonly ReviewFinding[]): ReviewFinding[] {
   return [...findings].sort(

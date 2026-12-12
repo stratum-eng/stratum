@@ -456,6 +456,58 @@ export interface ReviewPart {
   text: string;
   /** Labels of the files (or file fragments) in this part, in order. */
   files: string[];
+  /**
+   * The files this part shows only some of, because their diff was longer
+   * than one call's window and was split across parts (SI-106). The model is
+   * told, and a finding that calls one of them truncated or invalid at the
+   * edge of what the part showed is dropped: it judged the whole file from a
+   * window of it.
+   */
+  cut: CutFile[];
+}
+
+/** A file a part shows only some of, and where its view of the file is cut. */
+export interface CutFile {
+  path: string;
+  /**
+   * Where this part's view of the file stops short of the file's own diff, by
+   * new-side line: a `start` edge at the first line shown when an earlier part
+   * holds the lines before it, a `stop` edge at the last line shown when a
+   * later part (or nothing, past the budget) holds the lines after it.
+   */
+  edges: CutEdge[];
+}
+
+/** One edge of a part's view of a cut file. */
+export interface CutEdge {
+  side: "start" | "stop";
+  line: number;
+}
+
+const PIECE_HUNK_START = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+/**
+ * The first and last new-side line numbers a piece of one file's diff shows,
+ * counting added and unchanged lines from each hunk (or continuation) header.
+ * `null` when the piece shows none, such as a piece of removals only.
+ */
+export function pieceNewLineRange(piece: string): { first: number; last: number } | null {
+  let next: number | null = null;
+  let first: number | null = null;
+  let last: number | null = null;
+  for (const { kind, text } of classifyDiffLines(piece)) {
+    if (kind === "hunk") {
+      const match = PIECE_HUNK_START.exec(text);
+      next = match ? Number(match[1]) : null;
+    } else if (kind === "file") {
+      next = null;
+    } else if ((kind === "added" || kind === "context") && next !== null) {
+      if (first === null) first = next;
+      last = next;
+      next += 1;
+    }
+  }
+  return first !== null && last !== null ? { first, last } : null;
 }
 
 export interface ReviewPlan {
@@ -505,7 +557,7 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
   // Nothing left out and it fits one call: send the diff exactly as given.
   if (skipped.length === 0 && diff.length <= window) {
     return {
-      parts: [{ text: diff, files: kept.map(sectionLabel) }],
+      parts: [{ text: diff, files: kept.map(sectionLabel), cut: [] }],
       passthrough: true,
       reviewed: kept.map(sectionLabel),
       partial: [],
@@ -524,7 +576,7 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
     .sort((a, b) => a.tier - b.tier || a.index - b.index)
     .map(({ section }) => section);
 
-  const parts: { pieces: string[]; len: number; files: string[] }[] = [];
+  const parts: { pieces: string[]; len: number; files: string[]; cut: CutFile[] }[] = [];
   const reviewed: string[] = [];
   const partial: string[] = [];
   const unreviewed: string[] = [];
@@ -534,6 +586,8 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
     const label = sectionLabel(section);
     const pieces = sectionPieces(section, window);
     let placed = 0;
+    /** The part each placed piece went into, by piece index. */
+    const placedIn: number[] = [];
     for (const [i, piece] of pieces.entries()) {
       const pieceLabel = pieces.length > 1 ? `${label} (${i + 1}/${pieces.length})` : label;
       // First fit: a small file goes into the first part with room for it.
@@ -548,13 +602,35 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
         target.len += cost;
         target.pieces.push(piece);
         target.files.push(pieceLabel);
+        placedIn.push(parts.indexOf(target));
       } else if (parts.length < maxParts) {
-        parts.push({ pieces: [piece], len: piece.length, files: [pieceLabel] });
+        parts.push({ pieces: [piece], len: piece.length, files: [pieceLabel], cut: [] });
+        placedIn.push(parts.length - 1);
       } else {
         break;
       }
       used += cost;
       placed++;
+    }
+    // A part shows only some of a split file. Its view is cut where the
+    // neighbouring piece is in another part, or in no part at all; two
+    // neighbouring pieces in the same part join with no edge between them.
+    if (pieces.length > 1) {
+      placedIn.forEach((partIndex, i) => {
+        const part = parts[partIndex];
+        if (!part) return;
+        const range = pieceNewLineRange(pieces[i] as string);
+        const edges: CutEdge[] = [];
+        if (range && i > 0 && placedIn[i - 1] !== partIndex) {
+          edges.push({ side: "start", line: range.first });
+        }
+        if (range && i < pieces.length - 1 && placedIn[i + 1] !== partIndex) {
+          edges.push({ side: "stop", line: range.last });
+        }
+        const known = part.cut.find((c) => c.path === label);
+        if (known) known.edges.push(...edges);
+        else part.cut.push({ path: label, edges });
+      });
     }
     if (placed === pieces.length) reviewed.push(label);
     else if (placed > 0) partial.push(label);
@@ -562,7 +638,7 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
   }
 
   return {
-    parts: parts.map((p) => ({ text: p.pieces.join("\n"), files: p.files })),
+    parts: parts.map((p) => ({ text: p.pieces.join("\n"), files: p.files, cut: p.cut })),
     passthrough: false,
     reviewed,
     partial,
