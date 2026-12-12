@@ -513,6 +513,23 @@ needs nothing new for this beyond migration `081_deployment_pipelines.sql`,
 the deploy queue it already uses for static targets, and `APP_URL`; it never
 holds the credential.
 
+**11. (Optional) Review jobs.** The executor can also run review jobs: an
+advisory review of a change by Codex CLI reading the whole repository, with
+its model calls going through your AI Gateway. Set `REVIEW_GATEWAY_URL` in the
+executor's `[vars]` to your AI Gateway route,
+`https://gateway.ai.cloudflare.com/v1/<account id>/<gateway id>/openai`, and
+store a Cloudflare API token with AI Gateway's Run permission and nothing else
+as its secret (`npx wrangler secret put REVIEW_GATEWAY_TOKEN`, in
+`ci-executor/`), then deploy the executor again. `REVIEW_CODEX_SANDBOX`
+(`read-only` by default) sets Codex's own sandbox for the commands it runs.
+Review jobs run in their own container class and image
+(`container/Dockerfile.review`, with Codex CLI pinned), share
+`CI_MAX_CONCURRENT_JOBS` and CI's queue, and reach nothing but that route: the
+token is attached outside the container, a call to any other host, path or
+model is refused, and every call counts against the review's token and call
+budget, which the dispatch sets. `GET /health` reports whether review jobs are
+accepted. Without `REVIEW_GATEWAY_URL` every review job is refused.
+
 ### Operating notes
 
 - **Cost.** Containers bill for memory and disk while running and for CPU used.

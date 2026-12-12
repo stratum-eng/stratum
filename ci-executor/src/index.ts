@@ -25,19 +25,21 @@
 import {
   type Env,
   MAX_DISPATCH_BYTES,
+  type ReviewConfigResult,
   readConfig,
   readDeploySecret,
   readDeployTargets,
+  readReviewConfig,
 } from "./config";
 import type { Coordinator } from "./coordinator";
-import { DEPLOY_JOB_ID_PREFIX, parseDispatch } from "./dispatch";
-import type { DeployRunner, JobRunner } from "./job-object";
+import { DEPLOY_JOB_ID_PREFIX, REVIEW_JOB_ID_PREFIX, parseDispatch } from "./dispatch";
+import type { DeployRunner, JobRunner, ReviewRunner } from "./job-object";
 import { serveLog } from "./logs";
 import { verify } from "./signature";
 
 export { Coordinator } from "./coordinator";
-export { DeployCredentialProxy, EgressAllowlist, GitProxy } from "./egress";
-export { DeployRunner, JobRunner } from "./job-object";
+export { DeployCredentialProxy, EgressAllowlist, GitProxy, ReviewGatewayProxy } from "./egress";
+export { DeployRunner, JobRunner, ReviewRunner } from "./job-object";
 
 /** A job must be able to start this long before its repository token expires. */
 const TOKEN_MARGIN_MS = 5 * 60_000;
@@ -46,6 +48,18 @@ const REPORT_MARGIN_MS = 60_000;
 
 function refuse(status: number, error: string, code: string): Response {
   return Response.json({ error, code }, { status });
+}
+
+/** Whether this executor runs reviews: the gateway settings, and the class that runs the jobs. */
+function reviewSettings(env: Env): ReviewConfigResult {
+  if (env.REVIEW_JOB === undefined) {
+    return {
+      ok: false,
+      disabled: true,
+      reason: "this executor runs no reviews (no REVIEW_JOB binding)",
+    };
+  }
+  return readReviewConfig(env);
 }
 
 /** Read at most `limit` bytes of a body; null when it is larger. */
@@ -100,6 +114,7 @@ async function submitJob(request: Request, env: Env): Promise<Response> {
     targets: readDeployTargets(env),
     // Presence only. The value is read by the intercept handler, per request.
     hasSecret: (name) => readDeploySecret(env, name) !== undefined,
+    review: reviewSettings(env),
   });
   if (!parsed.ok) return refuse(400, parsed.reason, "INVALID_DISPATCH");
   const { job } = parsed;
@@ -121,9 +136,14 @@ async function submitJob(request: Request, env: Env): Promise<Response> {
   // The profile picks the Durable Object class, and with it the container
   // application and whether a credential can be attached at all.
   const isDeploy = job.profile.name === "deploy";
-  const jobId = `${isDeploy ? DEPLOY_JOB_ID_PREFIX : ""}${crypto.randomUUID()}`;
-  const jobs = (isDeploy ? env.DEPLOY_JOB : env.JOB) as unknown as DurableObjectNamespace<
-    JobRunner | DeployRunner
+  const isReview = job.profile.name === "review";
+  const prefix = isDeploy ? DEPLOY_JOB_ID_PREFIX : isReview ? REVIEW_JOB_ID_PREFIX : "";
+  const jobId = `${prefix}${crypto.randomUUID()}`;
+  const namespace = isDeploy ? env.DEPLOY_JOB : isReview ? env.REVIEW_JOB : env.JOB;
+  if (namespace === undefined)
+    return refuse(503, "This executor runs no reviews", "NOT_CONFIGURED");
+  const jobs = namespace as unknown as DurableObjectNamespace<
+    JobRunner | DeployRunner | ReviewRunner
   >;
   const runner = jobs.get(jobs.idFromName(jobId));
   const coordinators = env.COORDINATOR as unknown as DurableObjectNamespace<Coordinator>;
@@ -210,11 +230,17 @@ export default {
       // A broken DEPLOY_TARGETS refuses deploy jobs and leaves CI running, so
       // it is reported without failing the health check.
       const targets = readDeployTargets(env);
+      // Likewise a review setting: off or broken, CI runs on. The same reading
+      // as a dispatch's, so health never says reviews run when jobs are refused.
+      const review = reviewSettings(env);
       return Response.json({
         ok: true,
         deploy: targets.ok
           ? { ok: true, projects: Object.keys(targets.targets).length }
           : { ok: false, reason: targets.reason },
+        review: review.ok
+          ? { ok: true }
+          : { ok: false, ...(review.disabled ? { disabled: true } : {}), reason: review.reason },
       });
     }
     return refuse(404, "Not found", "NOT_FOUND");

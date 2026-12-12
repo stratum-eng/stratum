@@ -29,11 +29,28 @@ export interface Env {
    */
   DEPLOY_TARGETS?: string;
   DEPLOY_MAX_QUEUED_JOBS?: string;
+  /**
+   * The agent reviewer (SI-105): the AI Gateway route its model calls go to,
+   * `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>/openai`. Unset
+   * means this executor runs no reviews. See {@link readReviewConfig}.
+   */
+  REVIEW_GATEWAY_URL?: string;
+  /**
+   * A Cloudflare API token with AI Gateway's Run permission and nothing else:
+   * enough to make model calls through the gateway, not to read or change
+   * anything. A Wrangler secret. Attached to a review job's model calls by an
+   * intercept handler, outside the container, and never sent into it.
+   */
+  REVIEW_GATEWAY_TOKEN?: string;
+  /** Codex's sandbox for the commands it runs: read-only (default), workspace-write or danger-full-access. */
+  REVIEW_CODEX_SANDBOX?: string;
   LOGS: R2Bucket;
   COORDINATOR: DurableObjectNamespace;
   JOB: DurableObjectNamespace;
   /** The deploy profile's own Durable Object class, and so its own container class. */
   DEPLOY_JOB: DurableObjectNamespace;
+  /** The review profile's own Durable Object class (SI-105). */
+  REVIEW_JOB?: DurableObjectNamespace;
 }
 
 /** Container sizes, smallest first: the names `ctx.container.start()` accepts. */
@@ -355,5 +372,95 @@ export function readDeployTargets(env: Pick<Env, "DEPLOY_TARGETS">): DeployTarge
 export function readDeploySecret(env: unknown, name: string): string | undefined {
   if (!DEPLOY_SECRET_NAME.test(name) || typeof env !== "object" || env === null) return undefined;
   const value = (env as Record<string, unknown>)[name];
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+// ------------------------------------------------------------------ review
+
+/** The one host a review job's model calls may go to. */
+export const REVIEW_GATEWAY_HOST = "gateway.ai.cloudflare.com";
+
+export const REVIEW_SANDBOX_MODES = ["read-only", "workspace-write", "danger-full-access"] as const;
+export type ReviewSandboxMode = (typeof REVIEW_SANDBOX_MODES)[number];
+
+export interface ReviewConfig {
+  /** `/v1/<account>/<gateway>/openai/`: every model call's path starts with this. */
+  pathPrefix: string;
+  sandbox: ReviewSandboxMode;
+}
+
+export type ReviewConfigResult =
+  | { ok: true; review: ReviewConfig }
+  /** Unset: this executor runs no reviews. Not an error. */
+  | { ok: false; disabled: true; reason: string }
+  /** Set, but unusable. Names the setting, never its value. */
+  | { ok: false; disabled: false; reason: string };
+
+/**
+ * The agent reviewer's settings (SI-105), or why this executor runs no reviews.
+ *
+ * Kept apart from {@link readConfig} for the reason deploy targets are: a
+ * mistake here refuses review jobs and nothing else.
+ *
+ * The gateway URL is pinned to AI Gateway's own host and to one account and
+ * gateway, so the intercept that attaches the token can check every request
+ * against an exact prefix. The token is checked for presence only; its value is
+ * read by the intercept, per request, and nowhere else.
+ */
+export function readReviewConfig(
+  env: Pick<Env, "REVIEW_GATEWAY_URL" | "REVIEW_GATEWAY_TOKEN" | "REVIEW_CODEX_SANDBOX">,
+): ReviewConfigResult {
+  const raw = env.REVIEW_GATEWAY_URL?.trim() ?? "";
+  if (raw === "") {
+    return {
+      ok: false,
+      disabled: true,
+      reason: "this executor runs no reviews (REVIEW_GATEWAY_URL is not set)",
+    };
+  }
+  const unusable = (reason: string): ReviewConfigResult => ({ ok: false, disabled: false, reason });
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return unusable("REVIEW_GATEWAY_URL is not a URL");
+  }
+  const match = /^\/v1\/([0-9a-f]{32})\/([a-z0-9][a-z0-9-]{0,63})\/openai\/?$/.exec(url.pathname);
+  if (
+    url.protocol !== "https:" ||
+    url.hostname !== REVIEW_GATEWAY_HOST ||
+    url.port !== "" ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.search !== "" ||
+    url.hash !== "" ||
+    match === null
+  ) {
+    return unusable(
+      `REVIEW_GATEWAY_URL must be https://${REVIEW_GATEWAY_HOST}/v1/<account id>/<gateway id>/openai`,
+    );
+  }
+  if (readReviewToken(env) === undefined) {
+    return unusable("REVIEW_GATEWAY_TOKEN is not set on the executor");
+  }
+  const sandbox = (env.REVIEW_CODEX_SANDBOX?.trim() || "read-only") as ReviewSandboxMode;
+  if (!REVIEW_SANDBOX_MODES.includes(sandbox)) {
+    return unusable(`REVIEW_CODEX_SANDBOX must be one of ${REVIEW_SANDBOX_MODES.join(", ")}`);
+  }
+  return {
+    ok: true,
+    review: { pathPrefix: `/v1/${match[1]}/${match[2]}/openai/`, sandbox },
+  };
+}
+
+/**
+ * The gateway token, or undefined when it is not set. The single place it is
+ * read: by the review intercept, per request, and for presence by
+ * {@link readReviewConfig}. The value goes from the secret store into one
+ * outbound header and is never held, stored or logged.
+ */
+export function readReviewToken(env: unknown): string | undefined {
+  if (typeof env !== "object" || env === null) return undefined;
+  const value = (env as Record<string, unknown>).REVIEW_GATEWAY_TOKEN;
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }

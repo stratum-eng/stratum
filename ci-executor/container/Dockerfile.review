@@ -1,0 +1,49 @@
+# The image every review job runs in (SI-105): the CI image plus a pinned
+# Codex CLI and a warm copy of one project's installed dependencies.
+#
+# It is a separate image, for a separate container application, because review
+# jobs are a separate profile: the reviewer reads a change nobody has reviewed,
+# and its only network is the operator's AI Gateway route, whose token the
+# executor attaches OUTSIDE this container. Nothing in this image holds a
+# credential, and none is ever passed into it.
+#
+# Warm start. Each job still fetches its base commit and applies the change's
+# diff (prepare.sh), so the code reviewed is exactly the evaluated tree. What
+# the image saves is `npm ci`: the review job has no registry access, so the
+# reviewer can read a dependency's types only if they are already here. WARM_REPO
+# names the repository whose lockfile is installed (Stratum's own by default);
+# a job whose lockfile matches it gets these dependencies, any other is reviewed
+# without node_modules. Lifecycle scripts never run. Set WARM_REPO="" to skip.
+#
+# NODE_VERSION follows container/Dockerfile.
+ARG NODE_VERSION=26
+FROM node:${NODE_VERSION}-bookworm-slim
+
+# Pinned: a new Codex release is a change to the reviewer, measured on the
+# review eval suite (tests/review-eval) before it is taken.
+ARG CODEX_VERSION=0.175.0
+ARG WARM_REPO=https://github.com/stratum-eng/stratum.git
+ARG WARM_REF=main
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends git ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g --no-audit --no-fund "@openai/codex@${CODEX_VERSION}" \
+  && codex --version
+
+RUN mkdir -p /warm \
+  && if [ -n "$WARM_REPO" ]; then \
+       git clone --quiet --depth=1 --branch "$WARM_REF" "$WARM_REPO" /tmp/warm \
+       && cp /tmp/warm/package.json /tmp/warm/package-lock.json /warm/ \
+       && rm -rf /tmp/warm \
+       && cd /warm \
+       && npm ci --ignore-scripts --no-audit --no-fund \
+       && npm cache clean --force; \
+     fi
+
+COPY agent.mjs prepare.sh trust-ca.sh entrypoint.sh review.sh repo-notes.mjs /opt/stratum/
+RUN chmod 0755 /opt/stratum/*.sh /opt/stratum/*.mjs && mkdir -p /job/out /job/review /workspace
+
+WORKDIR /workspace
+ENTRYPOINT ["/opt/stratum/entrypoint.sh"]

@@ -14,6 +14,9 @@ import {
   type ExecutorConfig,
   GIT_HOST,
   INSTANCE_TYPES,
+  REVIEW_GATEWAY_HOST,
+  type ReviewConfigResult,
+  type ReviewSandboxMode,
   instanceRank,
   parseOrigin,
 } from "./config";
@@ -34,7 +37,7 @@ export interface JobStep {
  * constants of the executor.
  */
 export interface JobProfile {
-  name: "ci" | "deploy";
+  name: "ci" | "deploy" | "review";
   /** Key into `ctx.container.images`. */
   image: string;
   /** Every hostname the container may reach without a credential, besides its repository. */
@@ -45,7 +48,44 @@ export interface JobProfile {
    * intercept handler per request and is never part of a job.
    */
   credentials?: DeployCredential[];
+  /**
+   * `review` only (SI-105): the model route the job's model calls go to, with
+   * the gateway token attached by the intercept. Holds no credential: the
+   * token is read by the intercept handler per request.
+   */
+  gateway?: ReviewGateway;
 }
+
+/** Where a review job's model calls may go, and how many tokens they may spend. */
+export interface ReviewGateway {
+  host: string;
+  /** `/v1/<account>/<gateway>/openai/`. */
+  pathPrefix: string;
+  /** The one model a call may name. */
+  model: string;
+  /** Input tokens, cached and not, the job's calls may use in all. */
+  maxInputTokens: number;
+  /** Model calls the job may make in all. */
+  maxRequests: number;
+}
+
+/** What a review job is, beyond what every job is (SI-105). */
+export interface ReviewJob {
+  reviewId: string;
+  projectId: string;
+  model: string;
+  effort: ReviewEffort;
+  /** The reviewer's instructions, from Stratum. */
+  brief: string;
+  /** The change's title and description: the author's stated intent. */
+  context: string;
+  /** Whether to put a map of the repository ahead of the brief. */
+  notes: boolean;
+  sandbox: ReviewSandboxMode;
+}
+
+export const REVIEW_EFFORTS = ["low", "medium", "high"] as const;
+export type ReviewEffort = (typeof REVIEW_EFFORTS)[number];
 
 /** What a deploy job is, beyond what every job is. */
 export interface DeployJob {
@@ -102,6 +142,8 @@ export interface Job {
   diff: string;
   /** Present exactly when `profile.name` is `deploy`. */
   deploy?: DeployJob;
+  /** Present exactly when `profile.name` is `review`. */
+  review?: ReviewJob;
   callbackUrl: string;
   /** Epoch ms after which Stratum gives the checks up. */
   deadline: number;
@@ -293,6 +335,8 @@ export interface DeployContext {
   targets: DeployTargetsResult;
   /** Whether the named deploy secret is set on this Worker. Never returns the value. */
   hasSecret(name: string): boolean;
+  /** The reviewer's settings (SI-105). Absent or not ok: review jobs are refused. */
+  review?: ReviewConfigResult;
 }
 
 /**
@@ -321,6 +365,13 @@ export function parseDispatch(
   if (body.event === "deploy.requested") {
     if (deploy === undefined) return refuse("this executor does not run deploy jobs");
     return parseDeployDispatch(body, config, deploy);
+  }
+  if (body.event === "review.requested") {
+    const review = deploy?.review;
+    if (review === undefined || !review.ok) {
+      return refuse(review?.reason ?? "this executor runs no reviews");
+    }
+    return parseReviewDispatch(body, config, review.review);
   }
   return refuse("unsupported event");
 }
@@ -566,6 +617,163 @@ function parseDeployDispatch(
         credentials: target.credentials.map((credential) => ({ ...credential })),
       },
       steps,
+      timeoutSeconds: common.timeoutSeconds,
+      instance: common.instance,
+      repository: common.repository,
+    },
+  };
+}
+
+/** What a review job's id starts with, so the coordinator can find its Durable Object class. */
+export const REVIEW_JOB_ID_PREFIX = "review-";
+
+/** Review ids are log keys and callback path segments too. */
+const REVIEW_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const MODEL_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export const MAX_REVIEW_BRIEF_CHARS = 32_000;
+export const MAX_REVIEW_CONTEXT_CHARS = 24_000;
+export const MIN_REVIEW_INPUT_TOKENS = 20_000;
+export const MAX_REVIEW_INPUT_TOKENS = 5_000_000;
+export const MAX_REVIEW_REQUESTS = 500;
+/** The one command a review job runs. Built here: nothing in a dispatch names a command. */
+export const REVIEW_COMMAND = "exec /opt/stratum/review.sh";
+
+function wholeNumber(value: unknown, min: number, max: number): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max
+    ? value
+    : null;
+}
+
+/**
+ * A `review.requested` dispatch (SI-105): "review this evaluated revision with
+ * this model". It names no command and no host: the job runs the image's own
+ * reviewer, its only network is the operator's AI Gateway route, and the
+ * token for that route is attached by the intercept, outside the container.
+ *
+ * Only changes from the project's own contributors are reviewed: a stranger's
+ * pull request is never given a gateway route, so it cannot spend the
+ * operator's model budget by itself.
+ */
+function parseReviewDispatch(
+  body: Record<string, unknown>,
+  config: ExecutorConfig,
+  reviewConfig: { pathPrefix: string; sandbox: ReviewSandboxMode },
+): DispatchResult {
+  const refuse = (reason: string): DispatchResult => ({ ok: false, reason });
+
+  const reviewId = body.reviewId;
+  if (typeof reviewId !== "string" || !REVIEW_ID.test(reviewId))
+    return refuse("reviewId is required");
+  const projectId = body.projectId;
+  if (typeof projectId !== "string" || !PROJECT_ID.test(projectId)) {
+    return refuse("projectId is required");
+  }
+  const changeId = text(body.changeId, 200);
+  const project = text(body.project, 400);
+  if (changeId === null || project === null) return refuse("changeId and project are required");
+  for (const field of ["baseSha", "headSha", "headTreeSha"] as const) {
+    if (typeof body[field] !== "string" || !OID.test(body[field])) {
+      return refuse(`${field} must be a full git object id`);
+    }
+  }
+  if (typeof body.diff !== "string") return refuse("diff must be a string");
+  const deadline = instant(body.deadline);
+  if (deadline === null) return refuse("deadline must be an ISO 8601 instant");
+  const callbackUrl = parseCallbackUrl(body, config);
+  if (callbackUrl === null) return refuse("callbackUrl is not on this executor's STRATUM_ORIGIN");
+
+  const spec = body.job;
+  if (!isRecord(spec)) return refuse("job is required");
+  if (spec.origin !== "project") {
+    return refuse("only a change from the project's own contributors can be reviewed");
+  }
+  if (spec.profile !== "review") return refuse("unsupported job profile");
+  if (!Array.isArray(spec.allowHosts) || spec.allowHosts.length > 0) {
+    return refuse(
+      "a review job reaches its model route and nothing else; allowHosts must be empty",
+    );
+  }
+  const parsed = parseCommonSpec(spec, config);
+  if (!parsed.ok) return parsed;
+  const { common } = parsed;
+
+  const model = spec.model;
+  if (typeof model !== "string" || !MODEL_ID.test(model)) return refuse("model is not a model id");
+  const effort = spec.effort;
+  if (typeof effort !== "string" || !(REVIEW_EFFORTS as readonly string[]).includes(effort)) {
+    return refuse(`effort must be one of ${REVIEW_EFFORTS.join(", ")}`);
+  }
+  const brief = text(spec.brief, MAX_REVIEW_BRIEF_CHARS);
+  if (brief === null || brief.includes("\0")) return refuse("brief is required");
+  if (typeof spec.context !== "string" || spec.context.length > MAX_REVIEW_CONTEXT_CHARS) {
+    return refuse(`context must be text of at most ${MAX_REVIEW_CONTEXT_CHARS} characters`);
+  }
+  if (typeof spec.notes !== "boolean") return refuse("notes must be true or false");
+  const maxInputTokens = wholeNumber(
+    spec.maxInputTokens,
+    MIN_REVIEW_INPUT_TOKENS,
+    MAX_REVIEW_INPUT_TOKENS,
+  );
+  if (maxInputTokens === null) {
+    return refuse(
+      `maxInputTokens must be a whole number from ${MIN_REVIEW_INPUT_TOKENS} to ${MAX_REVIEW_INPUT_TOKENS}`,
+    );
+  }
+  const maxRequests = wholeNumber(spec.maxRequests, 1, MAX_REVIEW_REQUESTS);
+  if (maxRequests === null) {
+    return refuse(`maxRequests must be a whole number from 1 to ${MAX_REVIEW_REQUESTS}`);
+  }
+  const logUrl = httpsUrl(spec.logUrl) ?? localUrl(spec.logUrl, config);
+  if (logUrl === null || logUrl.origin !== config.stratumOrigin) {
+    return refuse("logUrl is not on this executor's STRATUM_ORIGIN");
+  }
+
+  return {
+    ok: true,
+    job: {
+      changeId,
+      project,
+      origin: "project",
+      baseSha: body.baseSha as string,
+      headSha: body.headSha as string,
+      headTreeSha: body.headTreeSha as string,
+      diff: body.diff,
+      review: {
+        reviewId,
+        projectId,
+        model,
+        effort: effort as ReviewEffort,
+        brief,
+        context: spec.context,
+        notes: spec.notes,
+        sandbox: reviewConfig.sandbox,
+      },
+      callbackUrl,
+      deadline,
+      // Built here, from this executor's own settings: the dispatch names a
+      // model and a budget, never a host, a path or a credential.
+      profile: {
+        name: "review",
+        image: "review",
+        allowedHosts: [],
+        gateway: {
+          host: REVIEW_GATEWAY_HOST,
+          pathPrefix: reviewConfig.pathPrefix,
+          model,
+          maxInputTokens,
+          maxRequests,
+        },
+      },
+      steps: [
+        {
+          name: "review",
+          run: REVIEW_COMMAND,
+          timeoutSeconds: common.timeoutSeconds,
+          // Not a check run: the id the review's log is stored under.
+          checkRunId: reviewId,
+          logUrl: logUrl.toString(),
+        },
+      ],
       timeoutSeconds: common.timeoutSeconds,
       instance: common.instance,
       repository: common.repository,

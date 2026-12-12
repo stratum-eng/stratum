@@ -434,9 +434,30 @@ describe("POST /jobs with a deploy dispatch", () => {
     expect(await response.json()).toEqual({
       ok: true,
       deploy: { ok: false, reason: "DEPLOY_TARGETS is not valid JSON" },
+      review: {
+        ok: false,
+        disabled: true,
+        reason: "this executor runs no reviews (no REVIEW_JOB binding)",
+      },
     });
     // And CI jobs are still accepted.
     expect((await postJob(body())).status).toBe(202);
+  });
+
+  it("does not report reviews as running when the class that runs them is not bound", async () => {
+    Object.assign(env, {
+      REVIEW_GATEWAY_URL: `https://gateway.ai.cloudflare.com/v1/${"a".repeat(32)}/review/openai`,
+      REVIEW_GATEWAY_TOKEN: "token",
+    });
+    const response = await worker.fetch(new Request(`${EXECUTOR}/health`), env);
+    expect(((await response.json()) as { review: unknown }).review).toEqual({
+      ok: false,
+      disabled: true,
+      reason: "this executor runs no reviews (no REVIEW_JOB binding)",
+    });
+    Object.assign(env, { REVIEW_JOB: namespace({}) });
+    const bound = await worker.fetch(new Request(`${EXECUTOR}/health`), env);
+    expect(((await bound.json()) as { review: unknown }).review).toEqual({ ok: true });
   });
 });
 

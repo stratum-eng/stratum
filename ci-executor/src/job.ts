@@ -30,7 +30,12 @@
  */
 import { GIT_HOST } from "./config";
 import { DEPLOY_VERSION, type Job } from "./dispatch";
-import type { AllowlistProps, CredentialProxyProps, GitProxyProps } from "./egress";
+import type {
+  AllowlistProps,
+  CredentialProxyProps,
+  GitProxyProps,
+  ReviewGatewayProps,
+} from "./egress";
 
 /** The part of the Durable Object Container API a job uses. */
 export interface JobContainer {
@@ -92,6 +97,34 @@ export interface OutgoingReport {
     /** The end of the last step's output. */
     logTail?: string;
   };
+  /** Present on a review job's one report, and on no other (SI-105). */
+  review?: ReviewOutcome;
+}
+
+/** What a review job found and spent, for its one report. */
+export interface ReviewOutcome {
+  /** The reviewer's findings, checked as data. Absent when it gave no answer. */
+  findings?: ReviewFinding[];
+  /** The job's model calls, as the gateway intercept counted them. */
+  usage: {
+    requests: number;
+    inputTokens: number;
+    cachedInputTokens: number;
+    outputTokens: number;
+  };
+  /** Set when a call was refused for the budget, saying which limit. */
+  capped?: string;
+  /** The end of the reviewer's output, for a review that gave no answer. */
+  logTail?: string;
+}
+
+/** One finding as the reviewer wrote it, bounded. Stratum checks it again. */
+export interface ReviewFinding {
+  file: string;
+  line: number;
+  endLine: number;
+  severity: "blocker" | "major" | "minor" | "nit";
+  summary: string;
 }
 
 /**
@@ -104,6 +137,8 @@ export interface OutgoingReport {
 export type SendOutcome = "delivered" | "drop" | "abort" | "retry";
 
 export interface JobDeps {
+  /** The job's id: the name of the Durable Object that owns it. A review job's meter is found by it. */
+  jobId?: string;
   container: JobContainer;
   /** `ctx.container.images`: image name to its digest-pinned reference. */
   images: Record<string, string>;
@@ -118,6 +153,11 @@ export interface JobDeps {
      * machine is built without it, so there is nothing for it to call.
      */
     credential?(props: CredentialProxyProps): Fetcher;
+    /**
+     * The review profile's model route (SI-105). Supplied only by the review
+     * profile's Durable Object class, which also holds the route's meter.
+     */
+    gateway?(props: ReviewGatewayProps): Fetcher;
   };
   send(job: JobRecord, report: OutgoingReport): Promise<SendOutcome>;
   putLog(checkRunId: string, body: Uint8Array): Promise<void>;
@@ -165,8 +205,10 @@ export interface JobState {
   deployTail?: string;
   deployVersion?: string;
   deployUrl?: string;
-  /** Deploy jobs only: the final report has been built and queued. */
+  /** Deploy and review jobs: the final report has been built and queued. */
   sealed?: boolean;
+  /** Review jobs only: the findings the reviewer left, checked as data. */
+  reviewFindings?: ReviewFinding[];
 }
 
 const STATE_KEY = "state";
@@ -200,6 +242,17 @@ const DEPLOY_VERSION_FILE = `${DEPLOY_OUTPUT_DIR}/version`;
 const DEPLOY_URL_FILE = `${DEPLOY_OUTPUT_DIR}/url`;
 /** How much of the last step's output rides on the report, for the row's log tail. */
 const DEPLOY_TAIL_BYTES = 12 * 1024;
+/** Where the reviewer leaves its answer, and the files it reads (SI-105). */
+const REVIEW_DIR = "/job/review";
+const REVIEW_OUTPUT_FILE = "/job/out/review.json";
+const MAX_REVIEW_OUTPUT_BYTES = 256 * 1024;
+/** Findings one review reports at most: the brief asks for five. */
+export const MAX_REVIEW_FINDINGS = 25;
+const MAX_FINDING_SUMMARY = 2_000;
+const MAX_FINDING_PATH = 500;
+const SEVERITIES = ["blocker", "major", "minor", "nit"] as const;
+/** The system trust store, which `trust-ca.sh` adds the interception CA to. */
+const SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
 const MAX_DEPLOY_URL_LENGTH = 2048;
 /**
  * Wrangler refuses to run non-interactively without a token in its
@@ -232,6 +285,82 @@ const decoder = new TextDecoder();
 /** Whether this job runs under the deploy profile. */
 function isDeploy(job: JobRecord): boolean {
   return job.profile.name === "deploy";
+}
+
+/** Whether this job runs under the review profile (SI-105). */
+function isReview(job: JobRecord): boolean {
+  return job.profile.name === "review";
+}
+
+/** Deploy and review jobs report once, at the end, instead of per step. */
+function reportsOnce(job: JobRecord): boolean {
+  return isDeploy(job) || isReview(job);
+}
+
+/**
+ * The environment of a review job's one step: the CI environment and what the
+ * reviewer needs to reach its model. The API key is a fixed, public
+ * placeholder: the intercept replaces it with the operator's token outside the
+ * container, so there is still no credential in here.
+ */
+function reviewEnv(job: JobRecord): Record<string, string> {
+  const review = job.review;
+  const gateway = job.profile.gateway;
+  if (review === undefined || gateway === undefined) return STEP_ENV;
+  return {
+    ...STEP_ENV,
+    STRATUM_REVIEW: "true",
+    STRATUM_REVIEW_DIR: REVIEW_DIR,
+    STRATUM_REVIEW_OUTPUT: REVIEW_OUTPUT_FILE,
+    STRATUM_REVIEW_MODEL: review.model,
+    STRATUM_REVIEW_EFFORT: review.effort,
+    STRATUM_REVIEW_NOTES: review.notes ? "1" : "0",
+    STRATUM_REVIEW_SANDBOX: review.sandbox,
+    STRATUM_REVIEW_BASE_URL: `https://${gateway.host}${gateway.pathPrefix.replace(/\/+$/, "")}`,
+    STRATUM_REVIEW_API_KEY: PLACEHOLDER_API_TOKEN,
+    // The reviewer is a native binary: point its TLS at the store that holds
+    // the interception CA, as Node is pointed at the CA file above.
+    SSL_CERT_FILE: SYSTEM_CA_BUNDLE,
+    CODEX_CA_CERTIFICATE: SYSTEM_CA_BUNDLE,
+  };
+}
+
+/**
+ * The reviewer's answer, checked as data: it was written by a process that
+ * read a change nobody has reviewed. A finding that is not the documented
+ * shape is dropped; the rest are bounded. Null when there is no usable answer.
+ */
+export function parseReviewAnswer(text: string): ReviewFinding[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const list = (parsed as { findings?: unknown }).findings;
+  if (!Array.isArray(list)) return null;
+  const findings: ReviewFinding[] = [];
+  for (const entry of list as unknown[]) {
+    if (findings.length >= MAX_REVIEW_FINDINGS) break;
+    if (typeof entry !== "object" || entry === null) continue;
+    const f = entry as Record<string, unknown>;
+    if (typeof f.file !== "string" || typeof f.summary !== "string") continue;
+    if (!(SEVERITIES as readonly unknown[]).includes(f.severity)) continue;
+    const line = typeof f.line === "number" && Number.isInteger(f.line) && f.line > 0 ? f.line : 0;
+    const endLine =
+      typeof f.endLine === "number" && Number.isInteger(f.endLine) && f.endLine >= line
+        ? f.endLine
+        : line;
+    findings.push({
+      file: f.file.slice(0, MAX_FINDING_PATH),
+      line,
+      endLine,
+      severity: f.severity as ReviewFinding["severity"],
+      summary: f.summary.slice(0, MAX_FINDING_SUMMARY),
+    });
+  }
+  return findings;
 }
 
 /**
@@ -455,7 +584,10 @@ export class JobMachine {
       await this.pollStep(state);
     }
 
-    if (state.phase === "finishing") this.seal(state);
+    if (state.phase === "finishing") {
+      if (isReview(state.job)) await this.sealReview(state);
+      else this.seal(state);
+    }
     await this.flushOutbox(state);
     if (state.phase === "finishing") return this.finish(state);
     await this.save(state);
@@ -493,9 +625,10 @@ export class JobMachine {
     const step = state.job.steps[index];
     if (step === undefined) return;
     state.results[index] = status;
-    if (isDeploy(state.job)) {
-      // A deployment is one row in Stratum, not a check per step: the steps'
-      // outcomes are kept and reported together by `seal`.
+    if (reportsOnce(state.job)) {
+      // A deployment is one row in Stratum, not a check per step, and a review
+      // is one result: the steps' outcomes are kept and reported together by
+      // `seal`.
       if (summary !== undefined) {
         state.summaries = { ...state.summaries, [index]: summary.slice(0, MAX_SUMMARY_LENGTH) };
       }
@@ -557,6 +690,65 @@ export class JobMachine {
           : {}),
         ...(status === "passed" && state.deployUrl !== undefined ? { url: state.deployUrl } : {}),
         ...(state.deployTail !== undefined ? { logTail: state.deployTail } : {}),
+      },
+    });
+  }
+
+  /**
+   * Build a review job's one report, once, when the job has nothing left to
+   * run (SI-105). `passed` means the reviewer answered, whatever it found;
+   * `failed` that it ran and gave no usable answer; `errored` that it never
+   * got that far. Usage is the meter's, kept by the Durable Object from the
+   * provider's own answers: nothing the container wrote about itself.
+   */
+  private async sealReview(state: JobState): Promise<void> {
+    const { job } = state;
+    if (!isReview(job) || state.sealed === true) return;
+    state.sealed = true;
+    const meter =
+      (await this.deps.storage.get<{
+        requests?: number;
+        inputTokens?: number;
+        cachedInputTokens?: number;
+        outputTokens?: number;
+        capped?: string;
+      }>("meter")) ?? {};
+    const result = state.results[0];
+    const findings = state.reviewFindings;
+    const summary = state.summaries?.[0];
+    let status: ReportStatus;
+    let text: string;
+    if (result === "passed" && findings !== undefined) {
+      status = "passed";
+      text = `Reviewed: ${findings.length} finding${findings.length === 1 ? "" : "s"}.`;
+    } else if (result === "passed" || result === "failed") {
+      status = "failed";
+      text =
+        meter.capped !== undefined
+          ? `The reviewer gave no answer: ${meter.capped}.`
+          : `The reviewer gave no usable answer. ${summary ?? ""}`.trim();
+    } else {
+      status = "errored";
+      text = summary ?? "The review did not run.";
+    }
+    state.outbox.push({
+      checkRunId: job.review?.reviewId ?? job.changeId,
+      status,
+      sequence: ++state.sequence,
+      summary: text.slice(0, MAX_SUMMARY_LENGTH),
+      detailsUrl: job.steps[0]?.logUrl ?? "",
+      review: {
+        ...(status === "passed" && findings !== undefined ? { findings } : {}),
+        usage: {
+          requests: meter.requests ?? 0,
+          inputTokens: meter.inputTokens ?? 0,
+          cachedInputTokens: meter.cachedInputTokens ?? 0,
+          outputTokens: meter.outputTokens ?? 0,
+        },
+        ...(meter.capped !== undefined ? { capped: meter.capped } : {}),
+        ...(status !== "passed" && state.deployTail !== undefined
+          ? { logTail: state.deployTail }
+          : {}),
       },
     });
   }
@@ -668,6 +860,23 @@ export class JobMachine {
       state.phase = "finishing";
       return;
     }
+    const gateway = job.profile.gateway;
+    const route = this.deps.egress.gateway;
+    if (
+      isReview(job) !== (gateway !== undefined) ||
+      (gateway !== undefined && (route === undefined || this.deps.jobId === undefined))
+    ) {
+      // A model route is attached for a review job, by the review profile's
+      // own object, or the job does not start; a review job without one has
+      // nothing to run.
+      this.failRemaining(
+        state,
+        "errored",
+        "Not run: this job's model route does not match its profile.",
+      );
+      state.phase = "finishing";
+      return;
+    }
     // Recorded before anything else, so an attempt that dies half-way counts.
     await this.save(state);
 
@@ -699,6 +908,23 @@ export class JobMachine {
           );
         }
       }
+      // Review profile only (see the check above). The props name the route
+      // and the budget; the token is read by the handler per request, and the
+      // meter is this job's own Durable Object.
+      const jobId = this.deps.jobId;
+      if (gateway !== undefined && route !== undefined && jobId !== undefined) {
+        await container.interceptOutboundHttps(
+          gateway.host,
+          route({
+            jobId,
+            host: gateway.host,
+            pathPrefix: gateway.pathPrefix,
+            model: gateway.model,
+            maxInputTokens: gateway.maxInputTokens,
+            maxRequests: gateway.maxRequests,
+          }),
+        );
+      }
 
       container.start({
         image,
@@ -719,6 +945,23 @@ export class JobMachine {
         // the directory a step leaves its version and URL in.
         await this.agent(["write", `${DEPLOY_OUTPUT_DIR}/.keep`]);
       } else {
+        if (isReview(job) && job.review !== undefined) {
+          // What the reviewer reads besides the code: Stratum's brief, and the
+          // change's own title and description. The latter is the author's
+          // text, and the brief says to read it as a claim to check.
+          const { brief, context } = job.review;
+          await this.agent(["write", `${REVIEW_DIR}/brief.md`], {
+            stdin: this.textStream(async function* () {
+              yield brief;
+            }),
+          });
+          await this.agent(["write", `${REVIEW_DIR}/pr.md`], {
+            stdin: this.textStream(async function* () {
+              yield context;
+            }),
+          });
+          await this.agent(["write", `${DEPLOY_OUTPUT_DIR}/.keep`]);
+        }
         await this.agent(["write", "/job/change.diff"], {
           stdin: this.textStream(async function* () {
             for (let i = 0; i < chunks; i++) yield (await storage.get<string>(`diff:${i}`)) ?? "";
@@ -856,7 +1099,11 @@ export class JobMachine {
         stdin: this.textStream(async function* () {
           yield step.run.endsWith("\n") ? step.run : `${step.run}\n`;
         }),
-        env: isDeploy(state.job) ? deployEnv(state.job) : STEP_ENV,
+        env: isDeploy(state.job)
+          ? deployEnv(state.job)
+          : isReview(state.job)
+            ? reviewEnv(state.job)
+            : STEP_ENV,
       });
     } catch (error) {
       console.error("job: could not start a step", String(error));
@@ -908,6 +1155,7 @@ export class JobMachine {
       if (index + 1 < state.job.steps.length) await this.startStep(state, index + 1);
       else {
         if (isDeploy(state.job)) await this.readDeployOutputs(state);
+        if (isReview(state.job) && passed) await this.readReviewOutput(state);
         state.phase = "finishing";
       }
       return;
@@ -1019,9 +1267,9 @@ export class JobMachine {
     return body;
   }
 
-  /** Deploy jobs: remember the end of a finished step's log for the report. */
+  /** Deploy and review jobs: remember the end of a finished step's log for the report. */
   private keepTail(state: JobState, log: Uint8Array): void {
-    if (!isDeploy(state.job)) return;
+    if (!reportsOnce(state.job)) return;
     state.deployTail = decoder.decode(log.slice(-DEPLOY_TAIL_BYTES));
   }
 
@@ -1059,6 +1307,22 @@ export class JobMachine {
       } catch {
         // Not a URL: nothing is recorded.
       }
+    }
+  }
+
+  /** Review jobs: read the reviewer's answer, as data (see {@link parseReviewAnswer}). */
+  private async readReviewOutput(state: JobState): Promise<void> {
+    try {
+      const result = await this.agent<{ exists: boolean; content?: string }>([
+        "read",
+        REVIEW_OUTPUT_FILE,
+        String(MAX_REVIEW_OUTPUT_BYTES),
+      ]);
+      if (!result.exists || typeof result.content !== "string") return;
+      const findings = parseReviewAnswer(decoder.decode(fromBase64(result.content)));
+      if (findings !== null) state.reviewFindings = findings;
+    } catch (error) {
+      console.error("job: could not read the review's answer", String(error));
     }
   }
 

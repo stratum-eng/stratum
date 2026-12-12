@@ -19,19 +19,26 @@ import { DurableObject } from "cloudflare:workers";
 import { type Env, readConfig } from "./config";
 import type { Coordinator } from "./coordinator";
 import type { Job } from "./dispatch";
-import type { AllowlistProps, CredentialProxyProps, GitProxyProps } from "./egress";
+import type {
+  AllowlistProps,
+  CredentialProxyProps,
+  GitProxyProps,
+  ReviewGatewayProps,
+  ReviewUsage,
+} from "./egress";
 import { type JobContainer, type JobDeps, JobMachine, type JobStorage } from "./job";
 import { logKey } from "./logs";
-import { sendDeployReport, sendReport } from "./report";
+import { sendDeployReport, sendReport, sendReviewReport } from "./report";
 
 /** The loopback bindings `ctx.exports` holds for this Worker's entrypoints. */
 export interface EgressExports {
   GitProxy(options: { props: GitProxyProps }): Fetcher;
   EgressAllowlist(options: { props: AllowlistProps }): Fetcher;
   DeployCredentialProxy(options: { props: CredentialProxyProps }): Fetcher;
+  ReviewGatewayProxy(options: { props: ReviewGatewayProps }): Fetcher;
 }
 
-export type RunnerProfile = "ci" | "deploy";
+export type RunnerProfile = "ci" | "deploy" | "review";
 
 const DEFAULT_LOG_MAX_BYTES = 1024 * 1024;
 
@@ -49,8 +56,36 @@ export function egressFor(profile: RunnerProfile, exports: EgressExports): JobDe
     git: (props) => exports.GitProxy({ props }),
     allowlist: (props) => exports.EgressAllowlist({ props }),
   };
+  // The review profile gets the model route and nothing else: no deploy
+  // credential, as a CI job gets none.
+  if (profile === "review") {
+    return { ...plain, gateway: (props) => exports.ReviewGatewayProxy({ props }) };
+  }
   if (profile !== "deploy") return plain;
   return { ...plain, credential: (props) => exports.DeployCredentialProxy({ props }) };
+}
+
+/** A review job's running total of model calls, kept beside the job's state. */
+export interface MeterState {
+  requests: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  /**
+   * Input held for calls still in flight: each call's estimate, from its
+   * request's size, until its real usage is recorded. Counted against the
+   * budget so parallel calls cannot pass it before any of them reports.
+   */
+  pendingInputTokens?: number;
+  /** Set once a call was refused for the budget: the review stopped at its cap. */
+  capped?: string;
+}
+
+/** Where the meter is stored; {@link JobMachine} reads it to report usage. */
+export const METER_KEY = "meter";
+
+export function emptyMeter(): MeterState {
+  return { requests: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 }
 
 /** Everything the two runner classes share. Which profile it serves is the subclass's. */
@@ -70,6 +105,7 @@ abstract class ProfileRunner extends DurableObject<Env> {
     const exports = this.ctx.exports as unknown as EgressExports;
     const coordinator = this.env.COORDINATOR as unknown as DurableObjectNamespace<Coordinator>;
     const deps: JobDeps = {
+      jobId,
       container: container as unknown as JobContainer,
       images: container.images,
       storage: this.ctx.storage as unknown as JobStorage,
@@ -78,7 +114,9 @@ abstract class ProfileRunner extends DurableObject<Env> {
       send: (job, report) =>
         this.profile === "deploy"
           ? sendDeployReport(secret, job, report)
-          : sendReport(secret, job, report),
+          : this.profile === "review"
+            ? sendReviewReport(secret, job, report)
+            : sendReport(secret, job, report),
       putLog: async (checkRunId, body) => {
         await this.env.LOGS.put(logKey(checkRunId), body, {
           httpMetadata: { contentType: "text/plain; charset=utf-8" },
@@ -166,4 +204,69 @@ export class JobRunner extends ProfileRunner {
  */
 export class DeployRunner extends ProfileRunner {
   protected readonly profile = "deploy" as const;
+}
+
+/**
+ * Runs review jobs (SI-105): an agent reviewer reading an evaluated revision,
+ * in its own container class, whose only network is the operator's AI Gateway
+ * route. The route's intercept counts every call here, in storage the
+ * container cannot reach, so the budget holds whatever the job does.
+ *
+ * The meter calls do not wait behind the job's own queue: a model call must
+ * not stall on a tick, and each touches only the meter's key. They are
+ * serialized among themselves, and each call holds its estimated input until
+ * its real usage arrives, so calls in parallel cannot pass the budget.
+ */
+export class ReviewRunner extends ProfileRunner {
+  protected readonly profile = "review" as const;
+
+  async meterReserve(
+    maxInputTokens: number,
+    maxRequests: number,
+    estimatedInputTokens = 0,
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    // One meter update at a time, whatever the calls' timing: a read and its
+    // write never interleave with another call's.
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if ((await this.ctx.storage.get<string>("jobId")) === undefined) {
+        return { ok: false, reason: "this review job is over" };
+      }
+      const meter = (await this.ctx.storage.get<MeterState>(METER_KEY)) ?? emptyMeter();
+      const held = meter.inputTokens + (meter.pendingInputTokens ?? 0);
+      let reason: string | undefined;
+      if (held + Math.max(0, estimatedInputTokens) > maxInputTokens) {
+        reason = `this review has used its budget of ${maxInputTokens} input tokens, so it was stopped`;
+      } else if (meter.requests >= maxRequests) {
+        reason = `this review has made its limit of ${maxRequests} model calls, so it was stopped`;
+      }
+      if (reason !== undefined) {
+        if (meter.capped === undefined) {
+          meter.capped = reason;
+          await this.ctx.storage.put(METER_KEY, meter);
+        }
+        return { ok: false as const, reason };
+      }
+      meter.requests += 1;
+      meter.pendingInputTokens =
+        (meter.pendingInputTokens ?? 0) + Math.max(0, estimatedInputTokens);
+      await this.ctx.storage.put(METER_KEY, meter);
+      return { ok: true as const };
+    });
+  }
+
+  /** A call's real usage, releasing what {@link meterReserve} held for it. */
+  async meterRecord(usage: ReviewUsage, reservedInputTokens = 0): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      if ((await this.ctx.storage.get<string>("jobId")) === undefined) return;
+      const meter = (await this.ctx.storage.get<MeterState>(METER_KEY)) ?? emptyMeter();
+      meter.pendingInputTokens = Math.max(
+        0,
+        (meter.pendingInputTokens ?? 0) - Math.max(0, reservedInputTokens),
+      );
+      meter.inputTokens += usage.inputTokens;
+      meter.cachedInputTokens += usage.cachedInputTokens;
+      meter.outputTokens += usage.outputTokens;
+      await this.ctx.storage.put(METER_KEY, meter);
+    });
+  }
 }

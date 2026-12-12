@@ -55,6 +55,7 @@ function fakeExports() {
       void readDeploySecret(WORKER_ENV, props.secret);
       return { handler: "credential", props } as unknown as Fetcher;
     },
+    ReviewGatewayProxy: ({ props }) => ({ handler: "gateway", props }) as unknown as Fetcher,
   };
   return { exports, credentialRequests };
 }

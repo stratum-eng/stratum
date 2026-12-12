@@ -19,8 +19,8 @@ import {
   pendingStarts,
 } from "./admission";
 import { type Env, readConfig } from "./config";
-import { DEPLOY_JOB_ID_PREFIX } from "./dispatch";
-import type { DeployRunner, JobRunner } from "./job-object";
+import { DEPLOY_JOB_ID_PREFIX, REVIEW_JOB_ID_PREFIX } from "./dispatch";
+import type { DeployRunner, JobRunner, ReviewRunner } from "./job-object";
 
 const STATE_KEY = "admission";
 /** Promoted jobs that have not yet confirmed they were told to start. */
@@ -71,10 +71,19 @@ export class Coordinator extends DurableObject<Env> {
    * The object that owns a job. A deploy job's id says so, because the two
    * profiles live in different classes and the admission state holds ids only.
    */
-  private job(jobId: string): DurableObjectStub<JobRunner> | DurableObjectStub<DeployRunner> {
+  private job(
+    jobId: string,
+  ):
+    | DurableObjectStub<JobRunner>
+    | DurableObjectStub<DeployRunner>
+    | DurableObjectStub<ReviewRunner> {
     if (jobId.startsWith(DEPLOY_JOB_ID_PREFIX)) {
       const deploys = this.env.DEPLOY_JOB as unknown as DurableObjectNamespace<DeployRunner>;
       return deploys.get(deploys.idFromName(jobId));
+    }
+    if (jobId.startsWith(REVIEW_JOB_ID_PREFIX) && this.env.REVIEW_JOB !== undefined) {
+      const reviews = this.env.REVIEW_JOB as unknown as DurableObjectNamespace<ReviewRunner>;
+      return reviews.get(reviews.idFromName(jobId));
     }
     const namespace = this.env.JOB as unknown as DurableObjectNamespace<JobRunner>;
     return namespace.get(namespace.idFromName(jobId));

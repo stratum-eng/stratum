@@ -83,6 +83,16 @@ DEPLOY_MAX_QUEUED_JOBS = "4"
 #   wrangler secret put DEPLOY_CRED_STAGING
 #   wrangler secret put DEPLOY_CRED_PRODUCTION
 
+# The agent reviewer (SI-105). Unset means this executor runs no reviews.
+# The AI Gateway route its model calls go to, pinned to one account and gateway:
+#   REVIEW_GATEWAY_URL = "https://gateway.ai.cloudflare.com/v1/<account id>/<gateway id>/openai"
+# and a Cloudflare API token with AI Gateway's Run permission and nothing else,
+# attached to those calls outside the container:
+#   wrangler secret put REVIEW_GATEWAY_TOKEN
+# Codex's sandbox for the commands it runs (read-only, workspace-write,
+# danger-full-access). The container is the boundary either way:
+#   REVIEW_CODEX_SANDBOX = "read-only"
+
 # The secret shared with Stratum is NOT a var:
 #   wrangler secret put CI_EXECUTOR_SECRET
 
@@ -104,6 +114,17 @@ scheduling_policy = "durable_object"
 [containers.images.deploy]
 dockerfile = "./container/Dockerfile.deploy"
 
+# The review profile (SI-105): the agent reviewer, in its own container
+# application, for its own Durable Object class, with its own image. Its only
+# network is the AI Gateway route in REVIEW_GATEWAY_URL. Inert until that and
+# the REVIEW_GATEWAY_TOKEN secret are set: every review job is refused.
+[[containers]]
+class_name = "ReviewRunner"
+scheduling_policy = "durable_object"
+
+[containers.images.review]
+dockerfile = "./container/Dockerfile.review"
+
 [[durable_objects.bindings]]
 name = "JOB"
 class_name = "JobRunner"
@@ -111,6 +132,10 @@ class_name = "JobRunner"
 [[durable_objects.bindings]]
 name = "DEPLOY_JOB"
 class_name = "DeployRunner"
+
+[[durable_objects.bindings]]
+name = "REVIEW_JOB"
+class_name = "ReviewRunner"
 
 [[durable_objects.bindings]]
 name = "COORDINATOR"
@@ -121,6 +146,10 @@ type = "durable-object"
 storage = "sqlite"
 
 [exports.DeployRunner]
+type = "durable-object"
+storage = "sqlite"
+
+[exports.ReviewRunner]
 type = "durable-object"
 storage = "sqlite"
 
@@ -180,6 +209,15 @@ scheduling_policy = "durable_object"
 [env.production.containers.images.deploy]
 dockerfile = "./container/Dockerfile.deploy"
 
+# The review profile (SI-105). Inert: no REVIEW_GATEWAY_URL is set here, so
+# every review job is refused until the operator sets it and the token.
+[[env.production.containers]]
+class_name = "ReviewRunner"
+scheduling_policy = "durable_object"
+
+[env.production.containers.images.review]
+dockerfile = "./container/Dockerfile.review"
+
 [[env.production.durable_objects.bindings]]
 name = "JOB"
 class_name = "JobRunner"
@@ -187,6 +225,10 @@ class_name = "JobRunner"
 [[env.production.durable_objects.bindings]]
 name = "DEPLOY_JOB"
 class_name = "DeployRunner"
+
+[[env.production.durable_objects.bindings]]
+name = "REVIEW_JOB"
+class_name = "ReviewRunner"
 
 [[env.production.durable_objects.bindings]]
 name = "COORDINATOR"
@@ -241,6 +283,15 @@ scheduling_policy = "durable_object"
 [env.staging.containers.images.deploy]
 dockerfile = "./container/Dockerfile.deploy"
 
+# The review profile (SI-105). Inert: no REVIEW_GATEWAY_URL is set here, so
+# every review job is refused until the operator sets it and the token.
+[[env.staging.containers]]
+class_name = "ReviewRunner"
+scheduling_policy = "durable_object"
+
+[env.staging.containers.images.review]
+dockerfile = "./container/Dockerfile.review"
+
 [[env.staging.durable_objects.bindings]]
 name = "JOB"
 class_name = "JobRunner"
@@ -248,6 +299,10 @@ class_name = "JobRunner"
 [[env.staging.durable_objects.bindings]]
 name = "DEPLOY_JOB"
 class_name = "DeployRunner"
+
+[[env.staging.durable_objects.bindings]]
+name = "REVIEW_JOB"
+class_name = "ReviewRunner"
 
 [[env.staging.durable_objects.bindings]]
 name = "COORDINATOR"
