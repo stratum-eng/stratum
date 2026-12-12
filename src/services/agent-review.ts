@@ -660,19 +660,21 @@ export async function runAgentReview(
 }
 
 /**
- * How long past its deadline a dispatched review still waits for a late
- * report (a callback the executor is retrying) before the sweep gives it up.
+ * How long past its deadline a review still waits for a late report (a
+ * callback the executor is retrying) before the sweep gives it up.
  */
 export const AGENT_REVIEW_REPORT_GRACE_MS = 60 * 60 * 1000;
 
 /**
  * Finish the reviews that will never finish themselves, so none shows as
- * waiting forever: a `pending` row past its deadline (never handed over in
- * time: an executor outage, retries used up, a lost hand-off) and a
- * `dispatched` row whose report has not come an hour past its deadline. Both
- * become `errored`. A delivery working on a pending row holds a deadline in
- * the future, so the sweep never takes a row from under it. Rides the
- * 5-minute evaluation sweep; the table holds one row per reviewed revision.
+ * waiting forever: a `pending` or `dispatched` row whose report has not come
+ * an hour past its deadline becomes `errored`. A pending row gets the same
+ * hour as a dispatched one, since it may have been handed over though no
+ * acceptance came back (or the write marking it dispatched failed), and its
+ * report is still accepted until then. A delivery working on a pending row
+ * holds a deadline in the future, so the sweep never takes a row from under
+ * it. Rides the 5-minute evaluation sweep; the table holds one row per
+ * reviewed revision.
  */
 export async function sweepExpiredAgentReviews(
   env: Pick<Env, "DB">,
@@ -680,19 +682,16 @@ export async function sweepExpiredAgentReviews(
   now: Date = new Date(),
 ): Promise<{ pending: number; dispatched: number }> {
   const at = now.toISOString();
+  const cutoff = new Date(now.getTime() - AGENT_REVIEW_REPORT_GRACE_MS).toISOString();
   const [pending, dispatched] = await env.DB.batch([
     env.DB.prepare(
       `UPDATE agent_reviews SET status = 'errored', summary = ?, completed_at = ?
         WHERE status = 'pending' AND deadline_at < ?`,
-    ).bind("The review was not handed to the CI executor before its deadline.", at, at),
+    ).bind("No report on the review came before its deadline.", at, cutoff),
     env.DB.prepare(
       `UPDATE agent_reviews SET status = 'errored', summary = ?, completed_at = ?
         WHERE status = 'dispatched' AND deadline_at < ?`,
-    ).bind(
-      "The CI executor did not report on the review before its deadline.",
-      at,
-      new Date(now.getTime() - AGENT_REVIEW_REPORT_GRACE_MS).toISOString(),
-    ),
+    ).bind("The CI executor did not report on the review before its deadline.", at, cutoff),
   ]);
   const counts = {
     pending: pending?.meta?.changes ?? 0,

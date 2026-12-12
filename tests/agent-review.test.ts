@@ -1071,8 +1071,11 @@ describe("the deadline sweep", () => {
   }
   const minutes = (n: number) => new Date(NOW.getTime() + n * 60_000);
 
-  it("gives up a pending review past its deadline, and a dispatched one an hour past it", async () => {
-    await seed("arv_pending_late", "pending", minutes(-1));
+  it("gives up a review, pending or dispatched, an hour past its deadline", async () => {
+    // A pending row may have been handed over though no acceptance came back,
+    // so its report is still taken within the hour.
+    await seed("arv_pending_grace", "pending", minutes(-30));
+    await seed("arv_pending_late", "pending", minutes(-61));
     await seed("arv_pending_live", "pending", minutes(10));
     await seed("arv_sent_grace", "dispatched", minutes(-30));
     await seed("arv_sent_late", "dispatched", minutes(-61));
@@ -1084,6 +1087,7 @@ describe("the deadline sweep", () => {
       .prepare("SELECT id, status FROM agent_reviews ORDER BY id")
       .all<{ id: string; status: string }>();
     expect(Object.fromEntries(rows.results.map((r) => [r.id, r.status]))).toEqual({
+      arv_pending_grace: "pending",
       arv_pending_late: "errored",
       arv_pending_live: "pending",
       arv_sent_grace: "dispatched",
