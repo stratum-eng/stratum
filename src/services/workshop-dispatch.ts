@@ -170,8 +170,11 @@ export async function dispatchWorkshop(
       }
     }
 
-    // Claimed before dispatching, so a tick delivered twice can't start two
-    // runs. A dispatch that then fails waits for the next gap.
+    // Claimed before dispatching, so a tick delivered twice normally starts one
+    // run. KV has no compare-and-set: if both deliveries read before either
+    // writes, the second run queues behind the first (the workflow runs one at
+    // a time) and plans again within the daily cap, so no lock is worth adding.
+    // A dispatch that then fails waits for the next gap.
     const at = now.toISOString();
     await env.STATE.put(WORKSHOP_DISPATCH_KEY, at, {
       expirationTtl: Math.ceil((MIN_GAP_MS * 2) / 1000),
