@@ -24,10 +24,11 @@
 import { requestPushMirror } from "../github/mirror";
 import { cacheEvaluatedDiff } from "../services/change-diff";
 import { workspaceDiff } from "../services/change-flow";
+import { withArtifactsRepo } from "../storage/artifacts-reads";
 import { claimChangeDiffRefresh, readChangeDiffCache } from "../storage/change-diff-cache";
 import { listOpenChangesForWorkspace } from "../storage/changes";
 import { artifactsRepoNameFromRemote } from "../storage/git-ops";
-import { writeSnapshotFromRepo } from "../storage/repo-snapshot";
+import { readRepoSnapshot, writeSnapshotFromRepo } from "../storage/repo-snapshot";
 import { getProjectById, getProjectByPath, getWorkspace } from "../storage/state";
 import { type Env, type ProjectEntry, projectDefaultBranch, projectDisplayName } from "../types";
 import type { Logger } from "../utils/logger";
@@ -100,13 +101,13 @@ async function projectForRepo(
   return null;
 }
 
-/** How many projects a workspace name is looked up in. Names are unique per project. */
-const MAX_WORKSPACE_PROJECTS = 5;
-
 /**
  * The projects with an unfinished change from a workspace named `repoName`.
  * A workspace's repo is named for the workspace alone, so its project comes
- * from the change that was opened from it.
+ * from the change that was opened from it. Every match is returned (no
+ * limit): stale rows for a same-named workspace in other projects must not
+ * crowd out the one whose stored remote is this repo. The caller stops at the
+ * first project whose workspace remote matches, newest change first.
  */
 async function projectsWithOpenChangeFrom(
   db: D1Database,
@@ -114,7 +115,7 @@ async function projectsWithOpenChangeFrom(
 ): Promise<{ projectId: string; displayName: string }[]> {
   const rows = await db
     .prepare(
-      `SELECT DISTINCT project_id, project FROM changes WHERE workspace = ? AND project_id IS NOT NULL AND status NOT IN ('merged', 'rejected', 'reverted', 'external') LIMIT ${MAX_WORKSPACE_PROJECTS}`,
+      `SELECT project_id, project FROM changes WHERE workspace = ? AND project_id IS NOT NULL AND status NOT IN ('merged', 'rejected', 'reverted', 'external') GROUP BY project_id, project ORDER BY MAX(created_at) DESC`,
     )
     .bind(repoName)
     .all<{ project_id: string; project: string }>();
@@ -152,6 +153,23 @@ export interface RepoEventDeps {
   cacheEvaluatedDiff: typeof cacheEvaluatedDiff;
   writeSnapshotFromRepo: typeof writeSnapshotFromRepo;
   requestPushMirror: typeof requestPushMirror;
+  readLiveTip: typeof readLiveTip;
+}
+
+/**
+ * The commit `branch` points at right now, read natively (never a clone), or
+ * null when it cannot be read.
+ */
+export async function readLiveTip(
+  env: Pick<Env, "ARTIFACTS">,
+  remote: string,
+  branch: string,
+  logger: Logger,
+): Promise<string | null> {
+  const log = await withArtifactsRepo(env.ARTIFACTS, remote, logger, (repo) =>
+    repo.log({ ref: branch, limit: 1 }),
+  );
+  return log.success ? (log.data[0]?.hash ?? null) : null;
 }
 
 async function onProjectPushed(
@@ -170,18 +188,36 @@ async function onProjectPushed(
   if (project.importCompleted === false) {
     return { kind: "ignored", reason: "project import still running" };
   }
-  const snapshot = await deps.writeSnapshotFromRepo(
-    env.STATE,
-    env.ARTIFACTS,
-    {
-      remote: project.remote,
-      namespace: project.namespace,
-      slug: project.slug,
-      defaultBranch: branch,
-    },
-    logger,
-    { cloneFallback: false },
-  );
+  const target = {
+    remote: project.remote,
+    namespace: project.namespace,
+    slug: project.slug,
+    defaultBranch: branch,
+  };
+  let snapshot = await deps.writeSnapshotFromRepo(env.STATE, env.ARTIFACTS, target, logger, {
+    cloneFallback: false,
+  });
+  // Two pushes close together run two instances with no ordering between
+  // them, and KV has no compare-and-swap: the instance that read the older tip
+  // can finish last and store the older snapshot. So each instance checks
+  // after its own write that the stored head is the live tip, and writes once
+  // more if not. The instance that finishes last always runs this check, so
+  // the snapshot ends on the newest tip it could read.
+  if (snapshot !== null) {
+    const stored = await readRepoSnapshot(env.STATE, project, logger);
+    const storedHead = stored.success ? stored.data?.commits[0]?.sha : undefined;
+    const live = await deps.readLiveTip(env, project.remote, branch, logger);
+    if (storedHead && live && storedHead !== live) {
+      logger.info("Snapshot behind the live tip after a push; writing it again", {
+        projectId: project.id,
+        storedHead,
+        live,
+      });
+      snapshot = await deps.writeSnapshotFromRepo(env.STATE, env.ARTIFACTS, target, logger, {
+        cloneFallback: false,
+      });
+    }
+  }
   // A no-op for a project with no push mirror: one UPDATE that matches nothing.
   await deps.requestPushMirror(env, logger, project.id, "repo push event");
   return { kind: "project", projectId: project.id, snapshot: snapshot !== null, mirror: true };
@@ -260,5 +296,11 @@ export async function handleRepoEvent(
  * none of these bindings until an event is handled.
  */
 export function repoEventDeps(): RepoEventDeps {
-  return { workspaceDiff, cacheEvaluatedDiff, writeSnapshotFromRepo, requestPushMirror };
+  return {
+    workspaceDiff,
+    cacheEvaluatedDiff,
+    writeSnapshotFromRepo,
+    requestPushMirror,
+    readLiveTip,
+  };
 }
