@@ -240,7 +240,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows a plain status ("Ready to promote", "Needs changes", "Draft PR"), the title with the
   workspace beside it, the author (with an agent tag), how many gates passed, the pull request
   and the last activity, plus one line when something needs attention ("1 of 3 gates failed:
-  LLM review", "Changes requested by @x", "Evaluation didn't finish"). On a phone every row
+  LLM review", "Changes requested by `@x`", "Evaluation didn't finish"). On a phone every row
   shows all of that without scrolling sideways. A promoted change whose pull request was merged
   or closed on GitHub now sits on the Merged or Closed tab.
 - **Every form control now matches the dark UI, and the primary button looks like one.** The
@@ -269,7 +269,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Every date on the page is relative under a week ("3h ago") and written out after
   that ("Dec 5, 2026"), with the UTC time on hover. Evaluators read "Diff check" and "CI checks" there too, and their names come from
   one label map in `src/ui/format.ts`.
-- **Activity says who did what (SI-16).** Each row names the person (@handle), the agent (with an
+- **Activity says who did what (SI-16).** Each row names the person (`@handle`), the agent (with an
   "agent" tag) or System, then what happened with the change linked by its title and issues
   linked by number. A run of identical system events, like ten syncs in a row, folds into one row
   with a count, and every description starts on the same edge.

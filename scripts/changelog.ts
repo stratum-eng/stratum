@@ -26,8 +26,18 @@ const BREAKING_GROUPS = new Set(["breaking", "removed"]);
 const FEATURE_GROUPS = new Set(["added"]);
 
 /** The seven Keep a Changelog groups this repo uses, in their canonical spelling. */
-const CANONICAL_GROUPS = ["Breaking", "Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"];
-const CANONICAL_GROUP_BY_LOWER = new Map(CANONICAL_GROUPS.map((group) => [group.toLowerCase(), group]));
+const CANONICAL_GROUPS = [
+  "Breaking",
+  "Added",
+  "Changed",
+  "Deprecated",
+  "Removed",
+  "Fixed",
+  "Security",
+];
+const CANONICAL_GROUP_BY_LOWER = new Map(
+  CANONICAL_GROUPS.map((group) => [group.toLowerCase(), group]),
+);
 
 const HEADING_RE = /^## \[([^\]]+)\](?:\s+-\s+(\S+))?\s*$/;
 const GROUP_RE = /^### (.+?)\s*$/;
@@ -345,7 +355,9 @@ export function planRelease(current: string, unreleasedBody: string): Result<Rel
 
   const breaking = groups.filter((group) => BREAKING_GROUPS.has(group));
   const hold =
-    breaking.length > 0 ? `the notes include ${[...new Set(breaking)].join(" and ")} changes` : null;
+    breaking.length > 0
+      ? `the notes include ${[...new Set(breaking)].join(" and ")} changes`
+      : null;
   return {
     success: true,
     data: { pending: true, version: version.data, bump: bump.data, hold },
@@ -428,7 +440,9 @@ export function mergeChangelogBodies(bodies: string[]): string {
     }
   }
 
-  return order.map((heading) => `### ${heading}\n${bulletsByGroup.get(heading)?.join("\n")}`).join("\n\n");
+  return order
+    .map((heading) => `### ${heading}\n${bulletsByGroup.get(heading)?.join("\n")}`)
+    .join("\n\n");
 }
 
 /**
@@ -526,7 +540,85 @@ export function releaseNotes(text: string, version: string): Result<string> {
   if (!section) return { success: false, error: `No \`## [${version}]\` section in CHANGELOG.md` };
   if (section.body.trim() === "")
     return { success: false, error: `The \`## [${version}]\` section is empty` };
-  return { success: true, data: section.body };
+  return { success: true, data: escapeMentions(section.body) };
+}
+
+// A GitHub user or team mention: `@name` or `@org/team`, as GitHub links them.
+const MENTION = /@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9][A-Za-z0-9_-]*)?/g;
+
+/**
+ * Markdown with every bare `@name` (and `@org/team`) put in a code span, so
+ * GitHub doesn't turn an example like "@x" into a mention of a real account:
+ * a release that mentions someone lists them as a contributor and can notify
+ * them. Fenced code blocks and code spans (including ones that run over a line
+ * break) are left as they are, and so is an `@` inside a URL or straight after
+ * a letter, digit, `/`, `.` or another `@` (an email address or a path). The
+ * release notes credit nobody by mention, so every bare one is an accident.
+ */
+export function escapeMentions(markdown: string): string {
+  const lines = markdown.split("\n");
+  const out: string[] = [];
+  let prose: string[] = [];
+  let fence: string | null = null;
+  const flush = () => {
+    if (prose.length > 0) out.push(escapeProse(prose.join("\n")));
+    prose = [];
+  };
+  for (const line of lines) {
+    if (fence) {
+      out.push(line);
+      // A closing fence is the fence characters alone (at least as many).
+      const closer = /^ {0,3}(`{3,}|~{3,})[ \t\r]*$/.exec(line)?.[1];
+      if (closer && closer[0] === fence[0] && closer.length >= fence.length) fence = null;
+      continue;
+    }
+    const opener = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (opener) {
+      flush();
+      fence = opener;
+      out.push(line);
+      continue;
+    }
+    prose.push(line);
+  }
+  flush();
+  return out.join("\n");
+}
+
+/** escapeMentions for text outside fenced blocks: skips code spans, then wraps mentions. */
+function escapeProse(text: string): string {
+  let result = "";
+  let rest = text;
+  while (rest.length > 0) {
+    const tick = rest.indexOf("`");
+    if (tick === -1) return result + wrapMentions(rest);
+    result += wrapMentions(rest.slice(0, tick));
+    const run = /^`+/.exec(rest.slice(tick))?.[0] ?? "`";
+    const after = rest.slice(tick + run.length);
+    // A code span closes at the next run of exactly as many backticks.
+    const closer = new RegExp(`(?<!\`)${run}(?!\`)`).exec(after);
+    if (!closer) {
+      result += run;
+      rest = after;
+      continue;
+    }
+    const span = run + after.slice(0, closer.index + run.length);
+    result += span;
+    rest = rest.slice(tick + span.length);
+  }
+  return result;
+}
+
+function wrapMentions(text: string): string {
+  return text.replace(MENTION, (mention, offset: number, whole: string) => {
+    const before = offset > 0 ? whole[offset - 1] : "";
+    if (before && /[A-Za-z0-9_/.@`]/.test(before)) return mention;
+    // Inside a URL (the run of non-space text before it has // or www.).
+    const start = whole.slice(0, offset).search(/\S*$/);
+    const token = whole.slice(start, offset);
+    if (/\/\/|www\./i.test(token)) return mention;
+    return `\`${mention}\``;
+  });
 }
 
 /** Serialise a parsed changelog back to Keep a Changelog markdown, links last. */
