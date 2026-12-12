@@ -318,6 +318,53 @@ describe("asynchronous evaluation (#412)", () => {
     expect(costs.results).toEqual([{ kind: "git_ops", quantity: 2 }]);
   });
 
+  it("records how long the queued run waited before the consumer picked it up, once per run (SI-122)", async () => {
+    const { id, runId } = await createQueued();
+
+    const first = batchOf({ type: "change.evaluate", changeId: id, runId });
+    await handleEvaluationQueue(first.batch, env);
+    // A redelivery of the same run keeps the first pickup.
+    await db
+      .prepare("UPDATE changes SET status = 'evaluating', eval_run_id = ? WHERE id = ?")
+      .bind(runId, id)
+      .run();
+    const again = batchOf({ type: "change.evaluate", changeId: id, runId });
+    await handleEvaluationQueue(again.batch, env);
+
+    const rows = await db
+      .prepare(
+        "SELECT run_id, change_id, requested_at, started_at, wait_ms FROM evaluation_queue_waits",
+      )
+      .all<{
+        run_id: string;
+        change_id: string;
+        requested_at: string;
+        started_at: string;
+        wait_ms: number;
+      }>();
+    expect(rows.results).toHaveLength(1);
+    const [row] = rows.results;
+    expect(row?.run_id).toBe(runId);
+    expect(row?.change_id).toBe(id);
+    expect(row?.wait_ms).toBeGreaterThanOrEqual(0);
+    expect(Date.parse(row?.started_at ?? "")).toBeGreaterThanOrEqual(
+      Date.parse(row?.requested_at ?? ""),
+    );
+  });
+
+  it("records no queue wait for a run evaluated inline", async () => {
+    const { EVALUATION_QUEUE: _unbound, ...inlineEnv } = env;
+    const res = await makeApp().fetch(
+      json("POST", "/api/projects/@owner%2Frepo/changes", { workspace: "ws" }),
+      inlineEnv,
+    );
+    expect(res.status).toBe(201);
+    const count = await db
+      .prepare("SELECT COUNT(*) AS n FROM evaluation_queue_waits")
+      .first<{ n: number }>();
+    expect(count?.n).toBe(0);
+  });
+
   it("records the consumer's verdict, after which merge protection applies as before", async () => {
     vi.mocked(loadPolicy).mockResolvedValue({
       evaluators: [],

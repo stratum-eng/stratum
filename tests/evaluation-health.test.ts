@@ -569,6 +569,7 @@ describe("runEvaluationHealthCheck", () => {
     expect(await runEvaluationHealthCheck(env, logger, NOW)).toEqual({
       findings: [],
       canarySkipped: false,
+      queueWait: { runs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 },
       alert: { status: "nothing-open" },
     });
   });

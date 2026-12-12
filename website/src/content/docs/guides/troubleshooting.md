@@ -277,6 +277,26 @@ alert as already raised, so a failing check sends a message every day until it
 passes, and none when it does. Each of those messages says why no issue was
 opened.
 
+### *Evaluations are waiting too long on the queue* (self-hosting)
+
+With an evaluation queue bound, the queue consumer records how long each run
+waited between being requested and being picked up. Once an hour (the
+`30 * * * *` cron trigger) the instance looks at the runs that started in the
+last hour. When at least five did and 95% of them waited more than 10 minutes
+(the p95), it opens an issue titled *Evaluations are waiting too long on the
+queue* in `OPS_ALERT_PROJECT` and mails `OPS_ALERT_EMAIL`, as above. The issue
+gives the hour's p50, p95 and longest wait. It closes itself once an hour's p95
+is under 5 minutes, or an hour passes with no run started; while it stays open,
+an hour whose numbers differ adds them to the issue as a comment. The daily
+evaluation health check also logs the last day's p50 and p95
+(`queueWaitP50Ms`, `queueWaitP95Ms`), and each run's `Evaluation run started`
+log line carries its own `queueWaitMs`.
+
+The usual cause is too few consumer slots for the volume: `max_concurrency` on
+the `stratum-evaluations` consumer in `wrangler.toml`. Raise it only with the
+memory math in the comment above it. Turning on `ASYNC_REVIEW` moves the AI
+review onto its own queue, which shortens each evaluation run a lot.
+
 ### *Production is behind main* (self-hosting)
 
 An instance deployed from GitHub Actions can tell you when production has
