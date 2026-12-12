@@ -172,6 +172,7 @@ import { createLogger } from "../utils/logger";
 import {
   deploymentForViewer,
   eventsForViewer,
+  externalPullRequestForViewer,
   importProgressForViewer,
 } from "../utils/reader-views";
 import { type Result, ok } from "../utils/result";
@@ -1910,7 +1911,7 @@ app.get("/changes/:id", async (c) => {
   const diffContext = loadedDiff?.context ?? null;
   const externalPullRequest =
     externalResult.success && externalResult.data !== null
-      ? toExternalPullRequestView(externalResult.data)
+      ? externalPullRequestForViewer(toExternalPullRequestView(externalResult.data), canReview)
       : null;
   let requireContributorAgreement = false;
   if (externalPullRequest !== null) {
@@ -1931,7 +1932,11 @@ app.get("/changes/:id", async (c) => {
     promotionWaiting = { since: waiting.since, reason: waiting.reason };
     if (waiting.notifiedAt !== undefined) {
       promotionWaiting.notifiedAt = waiting.notifiedAt;
-      // Who was told is a detail: a failed read leaves it out, not the page.
+    }
+    // Who was told is a detail, and one for writers: a reader of a public
+    // project sees that someone was emailed, not who. A failed read leaves it
+    // out, not the page.
+    if (waiting.notifiedAt !== undefined && canReview) {
       try {
         const notified = await getUser(c.env.DB, waiting.userId, logger);
         if (notified.success) promotionWaiting.notifiedUsername = notified.data.username;
@@ -1997,7 +2002,7 @@ app.get("/changes/:id", async (c) => {
       comments={comments}
       reviews={reviews}
       actors={actorsResult.success ? actorsResult.data : NO_ACTOR_NAMES}
-      costs={costsResult.success ? costsResult.data : []}
+      costs={canReview && costsResult.success ? costsResult.data : []}
       diff={diffFiles}
       overlaps={overlaps.get(change.id) ?? []}
       externalPullRequest={externalPullRequest}

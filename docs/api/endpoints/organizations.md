@@ -3,6 +3,12 @@
 ## List Organizations
 `GET /api/orgs`
 
+## Get Organization
+`GET /api/orgs/:slug`
+
+Members only (anyone else gets `404`). `ipAllowlist` is included only for the
+org's admins and owner; `GET /api/orgs` leaves it out for everyone.
+
 ## Create Organization
 `POST /api/orgs`
 

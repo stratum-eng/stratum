@@ -157,6 +157,19 @@ app.get("/:slug", async (c) => {
     return notFound("Org", slug);
   }
 
+  // The IP allowlist is the org's security configuration: admins manage it,
+  // and a plain member has no use for the list of networks it trusts. The
+  // list route strips it for everyone for the same reason.
+  const adminResult =
+    callerId === org.ownerId
+      ? { success: true as const, data: true }
+      : await isOrgAdmin(c.env.DB, logger, org.id, callerId as string);
+  if (!adminResult.success || !adminResult.data) {
+    const { ipAllowlist: _ipAllowlist, ...memberView } = org;
+    logger.debug("Org retrieved (member view)", { slug, orgId: org.id });
+    return ok({ org: memberView });
+  }
+
   logger.debug("Org retrieved", { slug, orgId: org.id });
   return ok({ org });
 });

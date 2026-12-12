@@ -583,6 +583,17 @@ app.get("/:namespace/:slug", async (c, next) => {
   if (!(await canReadProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId)))
     return notFound("Project", `${project.namespace}/${project.slug}`);
 
+  // `remote` is the storage remote the project lives on: an internal address
+  // naming the Cloudflare account and repository path, usable only with a
+  // storage token. Readers clone from `/<namespace>/<slug>.git` instead, so it
+  // is for the people who can write to the project.
+  const canWrite = await canWriteProject(
+    c.env.DB,
+    project,
+    credentialBindingFrom(c),
+    userId,
+    agentOwnerId,
+  );
   logger.info("Project retrieved", { namespace, slug });
   return ok({
     id: project.id,
@@ -590,7 +601,7 @@ app.get("/:namespace/:slug", async (c, next) => {
     namespace: project.namespace,
     slug: project.slug,
     path: `/${project.namespace}/${project.slug}`,
-    remote: project.remote,
+    ...(canWrite ? { remote: project.remote } : {}),
     createdAt: project.createdAt,
     visibility: project.visibility,
     githubUrl: project.githubUrl,
@@ -2075,8 +2086,12 @@ app.get("/:namespace/:slug/provenance", async (c) => {
   if (!(await canReadProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId)))
     return notFound("Project", `${project.namespace}/${project.slug}`);
 
+  // Bounded like the activity feed: anyone can read a public project's
+  // provenance, so an unbounded `limit` would let one request read every row.
+  // A missing or invalid value gets the default page of 50.
   const limitParam = c.req.query("limit");
-  const limit = limitParam !== undefined ? Number(limitParam) : undefined;
+  const parsedLimit = limitParam !== undefined ? Number(limitParam) : Number.NaN;
+  const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : 50;
 
   // Scope provenance by the canonical project_id (name is the legacy fallback).
   const recordsResult = await listProvenance(c.env.DB, logger, project.name, limit, {
