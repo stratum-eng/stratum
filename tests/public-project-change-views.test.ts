@@ -210,6 +210,49 @@ describe("A change on a public project", () => {
   });
 });
 
+describe("An evaluator that could not run, on a public project", () => {
+  const DETAIL =
+    "project secret OPENAI_KEY cannot be decrypted because the operator has not configured DEPLOY_SECRET_KEY";
+
+  async function brokenChange(): Promise<string> {
+    const created = await createChange(env.DB, logger, {
+      project: "@alice/api",
+      projectId: "proj_alice",
+      workspace: "broken-review",
+      createdByUserId: "usr_alice",
+    });
+    if (!created.success) throw created.error;
+    const id = created.data.id;
+    await env.DB.prepare(
+      "UPDATE changes SET status = 'needs_changes', eval_passed = 0, eval_reason = ? WHERE id = ?",
+    )
+      .bind(`llm unavailable: ${DETAIL}`, id)
+      .run();
+    const runs = await recordEvalRuns(env.DB, logger, id, [
+      {
+        evaluatorType: "llm",
+        result: { score: 0, passed: false, reason: `llm unavailable: ${DETAIL}` },
+      },
+    ]);
+    if (!runs.success) throw runs.error;
+    return id;
+  }
+
+  it("keeps its detail from readers on the API and the page, and gives it to the owner", async () => {
+    const id = await brokenChange();
+    for (const [, cookie] of readers) {
+      const api = await (await get(`/api/changes/${id}`, cookie())).text();
+      expect(api).not.toContain("DEPLOY_SECRET_KEY");
+      expect(api).toContain("the details are shown to the project's writers.");
+      const page = await (await get(`/changes/${id}`, cookie())).text();
+      expect(page).not.toContain("DEPLOY_SECRET_KEY");
+      expect(page).not.toContain("OPENAI_KEY");
+    }
+    const owner = await (await get(`/api/changes/${id}`, cookies.owner)).text();
+    expect(owner).toContain("DEPLOY_SECRET_KEY");
+  });
+});
+
 describe("The project record on a public project", () => {
   for (const [who, cookie] of readers) {
     it(`leaves the storage remote out for ${who}`, async () => {

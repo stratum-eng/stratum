@@ -7,7 +7,12 @@ import {
   PayloadTooLargeError,
   ValidationError,
 } from "./errors";
-import type { Logger } from "./logger";
+import { type Logger, createLogger } from "./logger";
+
+const responseLogger = createLogger({ component: "Response" });
+
+/** The body every 500 sends whose detail came from a failure, not from us. */
+const INTERNAL_ERROR_BODY = "Internal error";
 
 export function ok<T>(data: T, status = 200): Response {
   return Response.json(data, { status });
@@ -33,8 +38,40 @@ export function forbidden(message: string): Response {
   return error(message, 403);
 }
 
+/**
+ * A 500. Its body is always the fixed words "Internal error": the message is
+ * logged, never sent. Call sites pass failure text here (an error's `message`,
+ * storage and Artifacts output with SQL fragments, internal URLs, account
+ * ids), and on a public project every read route answers anonymous callers, so
+ * no message reaches the body by this route. To name something the caller
+ * needs, such as the id of a change the failure left behind, use
+ * {@link internalErrorFrom} with a `publicMessage`.
+ */
 export function internalError(message: string): Response {
-  return error(message, 500);
+  responseLogger.error("Internal error response", undefined, { detail: message });
+  return error(INTERNAL_ERROR_BODY, 500);
+}
+
+/**
+ * A 500 for a failure whose detail must not leave the server: the detail is
+ * logged (with the route's logger when given) and the caller gets the fixed
+ * body "Internal error", or `publicMessage`, which must be written here and
+ * carry nothing from the failure (an id this service minted, such as a change
+ * id, is fine).
+ */
+export function internalErrorFrom(
+  detail: unknown,
+  logger?: Logger,
+  publicMessage: string = INTERNAL_ERROR_BODY,
+): Response {
+  const message =
+    detail instanceof Error ? detail.message : typeof detail === "string" ? detail : String(detail);
+  (logger ?? responseLogger).error(
+    "Internal error response",
+    detail instanceof Error ? detail : undefined,
+    { detail: message },
+  );
+  return error(publicMessage, 500);
 }
 
 /**
@@ -54,6 +91,14 @@ export function payloadTooLarge(message: string): Response {
  * Creates an error response from an AppError, including the error code.
  */
 export function appError(error: AppError): Response {
+  // A 500 is a failure, not an answer: its message is the failure's own text
+  // (a query, an upstream response), so it is logged and the body keeps only
+  // the code. Every other status carries a message written for the caller.
+  if (error.statusCode === 500) {
+    responseLogger.error("Internal error response", error, { code: error.code });
+    const body: ApiError = { error: INTERNAL_ERROR_BODY, code: error.code };
+    return Response.json(body, { status: 500 });
+  }
   const body: ApiError = {
     error: error.message,
     code: error.code,
@@ -94,7 +139,7 @@ export function handleError(
     return appError(error);
   }
 
-  return internalError(error.message);
+  return internalErrorFrom(error);
 }
 
 function error(message: string, status: number): Response {

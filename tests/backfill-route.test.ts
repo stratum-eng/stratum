@@ -193,8 +193,9 @@ describe("POST /api/admin/backfill-project-id/webhooks/apply", () => {
     const res = await makeApp().fetch(applyReq({ "X-Admin-API-Key": ADMIN_KEY }), env, ctx);
 
     expect(res.status).toBe(500);
+    // The failure's own text is logged, not sent: a 500 body is fixed words.
     const body = (await res.json()) as { error: string };
-    expect(body.error).toBe("D1 write failed on row 3");
+    expect(body.error).toBe("Internal error");
   });
 
   // requireAdmin checks the X-Admin-API-Key branch first: a request carrying

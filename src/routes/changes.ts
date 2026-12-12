@@ -115,6 +115,7 @@ import {
   badRequest,
   created,
   internalError,
+  internalErrorFrom,
   notFound,
   ok,
   unauthorized,
@@ -521,8 +522,12 @@ function respondToDispatch(
   }
   const { result } = dispatched;
   if (!result.success) {
-    const message = `${result.error.message} (change ${change.id})`;
-    return result.error.statusCode >= 500 ? internalError(message) : badRequest(message);
+    if (result.error.statusCode >= 500) {
+      // The failure's own text stays in the log; the caller still gets the
+      // change id, to re-evaluate or reject the change it left behind.
+      return internalErrorFrom(result.error, undefined, `Evaluation failed (change ${change.id})`);
+    }
+    return badRequest(`${result.error.message} (change ${change.id})`);
   }
   if (result.data.status === "superseded") {
     // Something moved the change on while the inline run was executing (a
@@ -651,7 +656,17 @@ async function createChangeRoute(c: Context<{ Bindings: Env }>, projectName: str
       typeof stuckChangeId === "string"
         ? `${outcome.error.message} (change ${stuckChangeId})`
         : outcome.error.message;
-    return outcome.error.statusCode >= 500 ? internalError(message) : badRequest(message);
+    if (outcome.error.statusCode >= 500) {
+      // As above: the failure's text is logged, the stuck change is named.
+      return internalErrorFrom(
+        outcome.error,
+        logger,
+        typeof stuckChangeId === "string"
+          ? `Change creation failed (change ${stuckChangeId})`
+          : "Change creation failed",
+      );
+    }
+    return badRequest(message);
   }
   if (outcome.data.mode === "evaluated") {
     const { change: updatedChange, evalResult, evalRuns: recordedRuns } = outcome.data;
@@ -690,7 +705,7 @@ async function listChangesRoute(c: Context<{ Bindings: Env }>, projectName: stri
       return notFound("Project", projectName);
     }
     logger.error("Failed to get project", projectResult.error);
-    return badRequest(projectResult.error.message);
+    return internalErrorFrom(projectResult.error, logger);
   }
   const project = projectResult.data;
 
@@ -728,7 +743,7 @@ async function listChangesRoute(c: Context<{ Bindings: Env }>, projectName: stri
   });
   if (!changesResult.success) {
     logger.error("Failed to list changes", changesResult.error);
-    return badRequest(changesResult.error.message);
+    return internalErrorFrom(changesResult.error, logger);
   }
 
   const canWrite = await canWriteProject(
@@ -779,7 +794,7 @@ app.get("/changes/:id", async (c) => {
       return notFound("Change", id);
     }
     logger.error("Failed to get change", changeResult.error);
-    return badRequest(changeResult.error.message);
+    return internalErrorFrom(changeResult.error, logger);
   }
   const change = changeResult.data;
 
@@ -789,7 +804,7 @@ app.get("/changes/:id", async (c) => {
       return notFound("Project", change.project);
     }
     logger.error("Failed to get project", projectResult.error);
-    return badRequest(projectResult.error.message);
+    return internalErrorFrom(projectResult.error, logger);
   }
   const project = projectResult.data;
 
@@ -799,7 +814,7 @@ app.get("/changes/:id", async (c) => {
   const evalRunsResult = await listEvalRuns(c.env.DB, logger, id);
   if (!evalRunsResult.success) {
     logger.error("Failed to list eval runs", evalRunsResult.error);
-    return badRequest(evalRunsResult.error.message);
+    return internalErrorFrom(evalRunsResult.error, logger);
   }
 
   // On a public project anyone can read a change. What it cost (tokens,

@@ -276,10 +276,10 @@ describe("project creation and import tools (#406)", () => {
       "requires write access",
     );
     // A writer is admitted, and the creation proceeds to the repository store —
-    // where this test's stand-in fails it.
+    // where this test's stand-in fails it (a 500, whose body is fixed words).
     refused(
       await call("stratum_create_project", { name: "blank", org: "@acme" }, TOKENS.wren),
-      "Failed to create repository",
+      "Internal error",
     );
   });
 

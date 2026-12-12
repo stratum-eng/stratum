@@ -68,7 +68,11 @@ told about it are for the people who can write to the project: for anyone
 else `costs` is empty, the evaluation runs leave out `llmTokens`,
 `llmTokensEstimated`, `usdMicros` and `llmModel`, `promotionWaiting` leaves out
 `userId` (here and in `GET /api/projects/{namespace}/{slug}/changes`), and an
-`externalPullRequest`'s `closure.error` is `null`.
+`externalPullRequest`'s `closure.error` is `null`. When an evaluator could not
+run at all (it could not be built, its provider errored, a project secret it
+needs is missing), its `reason`, and the change's `evalReason`, say so without
+the detail, which is shown to writers. A verdict's reason, what a review found
+or which rule failed, is the same for everyone.
 
 For a change that came from a pull request on the project's GitHub mirror, the
 response also carries `externalPullRequest`:

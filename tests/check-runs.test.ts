@@ -1215,8 +1215,10 @@ describe("merge-batch", () => {
     await report(secondDispatch, "lint", { status: "passed" });
     await report(secondDispatch, "test", { status: "passed" });
     const allowed = await mergeBatch(second);
+    // A refusal would be a 4xx; the 500 is the unbound backend (its message is
+    // logged, and a 500 body is always fixed words).
     expect(allowed.status).toBe(500);
-    expect(allowed.body.error).toBe("RepoDO not bound");
+    expect(allowed.body.error).toBe("Internal error");
   });
 });
 

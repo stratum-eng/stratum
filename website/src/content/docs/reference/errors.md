@@ -37,7 +37,7 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 | 413 | Payload Too Large — a request body exceeded its cap (`PAYLOAD_TOO_LARGE`; the git and `/mcp` paths have their own caps) |
 | 422 | Unprocessable — the request was understood but cannot be applied |
 | 429 | Rate Limited |
-| 500 | Server Error |
+| 500 | Server Error — the body is fixed words (usually `Internal error`, with a `code` when there is one), never the failure's own text, which is logged on the server |
 | 501 | Not Implemented — an optional integration is not configured on this instance (e.g. GitHub/Google OAuth) |
 | 502 | Bad Gateway — an upstream provider call failed |
 | 503 | Service Unavailable — a dependency is unhealthy, or an optional binding is absent (see `DEPLOY_QUEUE_UNAVAILABLE`) |

@@ -10,6 +10,7 @@
  * a route turns a writer's view into a reader's, so the API, the web pages and
  * the MCP tools (which call the API) agree.
  */
+import { INCOMPLETE_REVIEW_REASON_PREFIXES, splitAdvisory } from "../evaluation/advisory";
 import type { Deployment } from "../storage/deployments";
 import type { EventRecord } from "../storage/events";
 import type { Change, ImportProgress, PromotionWaiting } from "../types";
@@ -74,10 +75,13 @@ type EvalRunCostFields = "llmTokens" | "llmTokensEstimated" | "usdMicros" | "llm
  * Cost and provider choice are the operator's business, as GitHub keeps
  * Actions billing private on a public repository. Writers get it unchanged.
  */
-export function evalRunForViewer<T extends Partial<Record<EvalRunCostFields, unknown>>>(
-  run: T,
-  canWrite: boolean,
-): Omit<T, EvalRunCostFields> | T {
+export function evalRunForViewer<
+  T extends Partial<Record<EvalRunCostFields, unknown>> & {
+    evaluatorType: string;
+    reason: string;
+    outcome?: { kind: string };
+  },
+>(run: T, canWrite: boolean): Omit<T, EvalRunCostFields> | T {
   if (canWrite) return run;
   const {
     llmTokens: _tokens,
@@ -86,22 +90,97 @@ export function evalRunForViewer<T extends Partial<Record<EvalRunCostFields, unk
     llmModel: _model,
     ...rest
   } = run;
-  return rest;
+  return { ...rest, reason: evalReasonForViewer(run) };
+}
+
+/** Said in place of failure detail a reader does not get. */
+const DETAIL_FOR_WRITERS = "the details are shown to the project's writers.";
+
+/** A review that only ran out of time: its reason names a duration, nothing internal. */
+const TIMEOUT_REASON =
+  /^(?:LLM evaluator failed closed(?: on part \d+ of \d+)?: no verdict within \d+ms|llm evaluator did not finish within \d+ms)/;
+
+/** "<evaluator> unavailable: <why>", written when an evaluator could not be built. */
+const UNAVAILABLE_REASON = /^(\S+) unavailable: /;
+
+/** The webhook evaluator's own words when it could not call its receiver. */
+const WEBHOOK_FAILURE_LEADS = [
+  "Webhook: signing secret unavailable",
+  "Webhook evaluator failed closed",
+];
+
+/**
+ * An evaluation run's reason as a non-writer may see it. A verdict's reason (what
+ * the review found, which diff rule failed, what the tests printed) stays, as CI
+ * output and review comments do on a public GitHub repository. What is replaced
+ * is the reason an evaluator could not run at all, because that is
+ * infrastructure talking: provider and transport errors, the names of project
+ * secrets that are missing or cannot be decrypted, operator env names. Writers,
+ * who can fix those, get the reason unchanged.
+ */
+export function evalReasonForViewer(run: {
+  evaluatorType: string;
+  reason: string;
+  outcome?: { kind: string };
+}): string {
+  const { reason } = run;
+  if (run.evaluatorType === "llm") {
+    const { rest } = splitAdvisory(reason);
+    const lead = reason.slice(0, reason.length - rest.length);
+    const incomplete =
+      run.outcome?.kind === "incomplete" ||
+      INCOMPLETE_REVIEW_REASON_PREFIXES.some((prefix) => rest.startsWith(prefix));
+    if (incomplete && !TIMEOUT_REASON.test(rest)) {
+      return `${lead}LLM evaluator error: ${DETAIL_FOR_WRITERS}`;
+    }
+  }
+  const unavailable = UNAVAILABLE_REASON.exec(reason);
+  if (unavailable) return `${unavailable[1]} unavailable: ${DETAIL_FOR_WRITERS}`;
+  const webhook = WEBHOOK_FAILURE_LEADS.find((lead) => reason.startsWith(lead));
+  if (webhook !== undefined) return `${webhook}: ${DETAIL_FOR_WRITERS}`;
+  return reason;
+}
+
+/** Text in a change's combined reason that comes from an evaluator that could not run. */
+const INFRA_REASON_MARKERS: readonly string[] = [
+  " unavailable: ",
+  "project secret ",
+  ...WEBHOOK_FAILURE_LEADS,
+  ...INCOMPLETE_REVIEW_REASON_PREFIXES,
+];
+
+/**
+ * A change's combined evaluation reason (`evalReason`, the failing evaluators'
+ * reasons joined) as a non-writer may see it: when any part of it is an
+ * evaluator that could not run, it is replaced as a whole, since the parts
+ * are not delimited. The evaluation runs below it carry each verdict.
+ */
+export function changeEvalReasonForViewer(reason: string): string {
+  if (!INFRA_REASON_MARKERS.some((marker) => reason.includes(marker))) return reason;
+  return `One or more evaluators could not run: ${DETAIL_FOR_WRITERS}`;
 }
 
 /**
  * A change as a non-writer may see it: everything the change page shows, less
  * who was emailed about a promotion that waits on a person
- * (`promotionWaiting.userId`). Writers get it unchanged.
+ * (`promotionWaiting.userId`), and with an evaluator's infrastructure failure
+ * kept out of `evalReason`. Writers get it unchanged.
  */
 export type ChangeView = Omit<Change, "promotionWaiting"> & {
   promotionWaiting?: Omit<PromotionWaiting, "userId"> & { userId?: string };
 };
 
 export function changeForViewer(change: Change, canWrite: boolean): ChangeView {
-  if (canWrite || change.promotionWaiting === undefined) return change;
-  const { userId: _userId, ...waiting } = change.promotionWaiting;
-  return { ...change, promotionWaiting: waiting };
+  if (canWrite) return change;
+  const view: ChangeView = { ...change };
+  if (change.evalReason !== undefined) {
+    view.evalReason = changeEvalReasonForViewer(change.evalReason);
+  }
+  if (change.promotionWaiting !== undefined) {
+    const { userId: _userId, ...waiting } = change.promotionWaiting;
+    view.promotionWaiting = waiting;
+  }
+  return view;
 }
 
 /**
