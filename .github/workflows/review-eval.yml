@@ -9,7 +9,15 @@
 # reviewer, not about the pull request. The job fails only when the runner
 # itself cannot run (no credentials, a malformed case).
 #
-# Cost: one gate call and one judge call per case, a few cents a run on Scout.
+# When it runs: once per pull request, when it is marked ready (or opened as
+# ready), and on manual dispatch. Not on every push: each push used to run all
+# 24 cases three times (72 reviews, about $0.25 a run), about $65 a month at
+# our pace, and three rounds of the default model come out identical. To
+# re-measure a PR after more pushes, run it from the Actions tab on its branch.
+#
+# Cost: one round, one gate call and one judge call per case, about $0.08 a
+# run on Scout. Manual runs can still ask for more rounds with `+repeat=N` in
+# the model input.
 #
 # Required repository secrets (already used by ci.yml and pr-preview.yml):
 #   CLOUDFLARE_ACCOUNT_ID
@@ -18,7 +26,9 @@ name: Review eval
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # opened covers a PR opened as ready; a draft is skipped by the job's `if`
+    # and then measured once when it is marked ready.
+    types: [opened, ready_for_review]
     paths:
       - "src/evaluation/**"
       - "src/github/sync.ts"
@@ -78,7 +88,9 @@ jobs:
           JUDGE_MODEL: ${{ inputs.judge_model }}
         run: |
           set -euo pipefail
-          args=(--out review-eval-results.json)
+          # One round by default. `--repeat` comes before `--model`, so a
+          # `+repeat=N` suffix in a manual run's model input still wins.
+          args=(--out review-eval-results.json --repeat 1)
           if [ -n "${MODEL:-}" ]; then args+=(--model "$MODEL"); fi
           if [ -n "${JUDGE_MODEL:-}" ]; then args+=(--judge-model "$JUDGE_MODEL"); fi
           npm run --silent eval:review -- "${args[@]}" | tee review-eval.txt
