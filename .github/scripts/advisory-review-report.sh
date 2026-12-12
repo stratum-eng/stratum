@@ -94,9 +94,18 @@ run_state() {
   fi
 }
 
+# Every page of open issues, so an alert is found however many issues are open.
+# Lowest number first, so every run picks the same alert.
+open_alerts() {
+  gh api --paginate "repos/${repo}/issues?state=open&per_page=100" \
+    --jq ".[] | select(.pull_request == null and .title == \"${alert_title}\" and .user.login == \"github-actions[bot]\") | .number" \
+    | sort -n
+}
+
 open_alert_number() {
-  gh api "repos/${repo}/issues?state=open&per_page=100" \
-    --jq "[.[] | select(.pull_request == null and .title == \"${alert_title}\" and .user.login == \"github-actions[bot]\")][0].number // empty"
+  local all
+  all=$(open_alerts) || return 1
+  printf '%s\n' "$all" | sed '/^$/d' | head -n 1
 }
 
 streak() {
@@ -120,7 +129,10 @@ streak() {
   fi
 
   # Walk back through the runs before this one that got as far as the review
-  # job (skipped runs, such as bot-sent events, never reached it). A cancelled
+  # job. A run whose review job was skipped (a draft, a fork, a bot-sent event)
+  # has every job skipped, so GitHub records the run itself as skipped and the
+  # conclusion filter below never lists it; only event=pull_request runs are
+  # read, so dispatched runs don't count either. A cancelled
   # run counts too, since a review that hit the job timeout ends cancelled; its
   # report job still ran the note step, and one cancelled before that reads as
   # reviewed, which can only delay an alert. A run the cap skipped neither
@@ -178,8 +190,7 @@ It is advisory, so every one of those PRs stayed green with nothing reviewed. Wh
   # still misses each other leaves a duplicate for a person to close.
   sleep "${DEDUPE_WAIT:-10}"
   local open_ones keep
-  open_ones=$(gh api "repos/${repo}/issues?state=open&per_page=100" \
-    --jq "[.[] | select(.pull_request == null and .title == \"${alert_title}\" and .user.login == \"github-actions[bot]\") | .number] | sort | .[]") || open_ones=""
+  open_ones=$(open_alerts) || open_ones=""
   keep=$(printf '%s\n' "$open_ones" | head -n 1)
   for number in $open_ones; do
     [ "$number" = "$keep" ] && continue
