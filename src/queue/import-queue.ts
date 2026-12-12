@@ -357,172 +357,16 @@ async function processImportJob(
       return;
     }
 
-    // Clone finished — surface the phase transition so the progress UI moves
-    // off "cloning" while the project entry and snapshot are written.
-    await updateImportStatus(
-      env.DB,
-      namespace,
-      slug,
-      "processing",
-      logger,
-      "Repository cloned, finalizing import",
-    );
-
-    // Fail closed on git submodules (#258). The raw import above (Artifacts
-    // cloning the source directly) preserves a gitlink entry byte-for-byte, but
-    // every later consumer of this repo's tree -- squash merges, the repo
-    // browser, the sandbox evaluator -- goes through isomorphic-git/MemoryFS,
-    // which silently drops a gitlink on checkout (see scanForSubmoduleContent's
-    // doc comment). This is the last point the imported repo is still
-    // disposable, so reject here rather than completing an import a later merge
-    // could then silently corrupt. A failure to even run the scan does not
-    // block the import -- it is the same best-effort read
-    // `writeSnapshotFromRepo` performs moments later, and an infra hiccup here
-    // should not be indistinguishable from a real rejection -- but it is said
-    // out loud, because "did not scan" and "scanned, found nothing" are not
-    // the same state and only one of them leaves the guard unenforced.
-    const submoduleReport = await readSubmoduleReport(
-      env,
-      importResult.data.remote,
-      branch,
-      logger,
-    );
-    // The scan is a tree walk (a full clone on fallback), a phase long enough
-    // for a cancellation to land inside it -- and the rejection branch below
-    // returns before the next checkpoint, so without this the user who hit
-    // cancel gets told their repo was refused for submodules instead of that
-    // it was cancelled. Every other phase boundary in this job checks here for
-    // the same reason.
-    if (await checkAndHandleCancellation(env, namespace, slug)) {
-      await recordImportCancelled(env.DB, namespace, slug, logger);
-      msg.ack();
-      return;
-    }
-
-    if (submoduleReport === null) {
-      logger.warn(
-        "Submodule guard skipped: could not read the imported tree; import proceeds unscanned",
-        { namespace, slug, remote: importResult.data.remote },
-      );
-    } else if (submoduleReport.gitlinkPaths.length > 0 || submoduleReport.hasGitmodules) {
-      const error = submoduleUnsupportedError(submoduleReport);
-      logger.warn("Rejecting import: repository contains unsupported submodule content", {
-        namespace,
-        slug,
-        gitlinkPaths: submoduleReport.gitlinkPaths,
-        hasGitmodules: submoduleReport.hasGitmodules,
-      });
-      await handleImportFailure(env, {
-        importId,
-        namespace,
-        slug,
-        githubUrl,
-        branch,
-        error,
-        startedAt,
-        // Same as every other failure path: without the initiator the user who
-        // started this import is never told why it stopped.
-        ...(initiatedBy !== undefined ? { initiatedBy } : {}),
-      });
-      await updateImportStatus(env.DB, namespace, slug, "failed", logger, error.message);
-      msg.ack();
-      return;
-    }
-    // Built here, persisted below. `importCompleted: true` must not reach KV
-    // until every way this run can still end in a non-terminal-success state
-    // has been ruled out, or a cancelled or failed import leaves behind a
-    // project entry claiming it completed.
-    const updatedProject: ProjectEntry = {
-      ...project,
+    await finishImport(env, {
+      importId,
+      project,
       remote: importResult.data.remote,
-      importCompleted: true,
-    };
-
-    // Final cancellation check before completing
-    if (await checkAndHandleCancellation(env, namespace, slug)) {
-      await recordImportCancelled(env.DB, namespace, slug, logger);
-      msg.ack();
-      return;
-    }
-
-    // Measure the import proper — the clone — before the snapshot walk below,
-    // so the recorded duration keeps the meaning it had.
-    const duration = Date.now() - startedAt;
-
-    // Snapshot + file count, before the terminal status flip. See
-    // finalizeImportSnapshot for why the ordering matters.
-    await finalizeImportSnapshot(
-      env,
-      {
-        remote: updatedProject.remote,
-        namespace,
-        slug,
-        defaultBranch: projectDefaultBranch(updatedProject),
-      },
-      logger,
-    );
-
-    // Re-check: the snapshot walk clones the repo, so it is long enough for a
-    // cancel to land inside it. Writing "completed" without re-checking would
-    // silently overwrite that cancellation.
-    if (await checkAndHandleCancellation(env, namespace, slug)) {
-      await recordImportCancelled(env.DB, namespace, slug, logger);
-      msg.ack();
-      return;
-    }
-
-    const setResult = await setProject(env.STATE, updatedProject, logger);
-    if (!setResult.success) {
-      const error = new Error(setResult.error.message);
-      await handleImportFailure(env, {
-        importId,
-        namespace,
-        slug,
-        githubUrl,
-        branch,
-        error,
-        startedAt,
-        ...(initiatedBy !== undefined ? { initiatedBy } : {}),
-      });
-
-      await updateImportStatus(
-        env.DB,
-        namespace,
-        slug,
-        "failed",
-        logger,
-        `Failed to update project: ${setResult.error.message}`,
-      );
-      msg.ack();
-      return;
-    }
-
-    // Mark import as complete
-    await updateImportStatus(
-      env.DB,
-      namespace,
-      slug,
-      "completed",
-      logger,
-      "Import completed successfully",
-    );
-
-    await recordImportCompleted(env.DB, namespace, slug, duration, logger);
-
-    await emitEvent(
-      env.DB,
-      env.EVENTS_QUEUE,
-      {
-        type: "project.imported",
-        project: updatedProject.name,
-        sourceUrl: msg.body.sourceUrl ?? githubUrl,
-      },
-      { type: "system" },
-      logger,
-      updatedProject.id,
-    );
-
-    logger.info("Import completed successfully", { importId, namespace, slug, duration });
+      githubUrl,
+      sourceUrl: msg.body.sourceUrl ?? githubUrl,
+      branch,
+      startedAt,
+      ...(initiatedBy !== undefined ? { initiatedBy } : {}),
+    });
     msg.ack();
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
@@ -561,6 +405,202 @@ async function processImportJob(
     // Users can retry via the "Retry Import" button on the project page.
     msg.ack();
   }
+}
+
+/** What {@link finishImport} ended in. */
+export type FinishImportOutcome = "completed" | "cancelled" | "failed";
+
+/** What {@link finishImport} needs: the import, and the repo Artifacts made for it. */
+export interface FinishImportInput {
+  importId: string;
+  project: ProjectEntry;
+  /** The Artifacts remote of the imported repo. */
+  remote: string;
+  githubUrl: string;
+  /** The URL the import was asked for, as the `project.imported` event names it. */
+  sourceUrl: string;
+  branch: string;
+  /** When the import started, in milliseconds since the epoch. */
+  startedAt: number;
+  initiatedBy?: string;
+}
+
+/**
+ * Everything an import does once Artifacts holds the repo: the submodule
+ * guard, the snapshot, the project entry marked `importCompleted`, the
+ * terminal status, the metric and the `project.imported` event.
+ *
+ * Shared by the queue job, which runs it right after its own import call
+ * returns, and by the `cf.artifacts.repo.imported` event (SI-150), which runs
+ * it for an import whose call gave up waiting (the two-minute timeout) while
+ * Artifacts went on to finish it. The caller decides that the import is its
+ * to finish; every write here re-reads nothing it was not given, so a caller
+ * must hold the import (the queue message, or the event's claim on the row).
+ * A thrown error is the caller's to record, as the queue job's catch does.
+ */
+export async function finishImport(
+  env: Env,
+  input: FinishImportInput,
+): Promise<FinishImportOutcome> {
+  const { importId, project, remote, githubUrl, sourceUrl, branch, startedAt, initiatedBy } = input;
+  const { namespace, slug } = project;
+  // Clone finished — surface the phase transition so the progress UI moves
+  // off "cloning" while the project entry and snapshot are written.
+  await updateImportStatus(
+    env.DB,
+    namespace,
+    slug,
+    "processing",
+    logger,
+    "Repository cloned, finalizing import",
+  );
+
+  // Fail closed on git submodules (#258). The raw import above (Artifacts
+  // cloning the source directly) preserves a gitlink entry byte-for-byte, but
+  // every later consumer of this repo's tree -- squash merges, the repo
+  // browser, the sandbox evaluator -- goes through isomorphic-git/MemoryFS,
+  // which silently drops a gitlink on checkout (see scanForSubmoduleContent's
+  // doc comment). This is the last point the imported repo is still
+  // disposable, so reject here rather than completing an import a later merge
+  // could then silently corrupt. A failure to even run the scan does not
+  // block the import -- it is the same best-effort read
+  // `writeSnapshotFromRepo` performs moments later, and an infra hiccup here
+  // should not be indistinguishable from a real rejection -- but it is said
+  // out loud, because "did not scan" and "scanned, found nothing" are not
+  // the same state and only one of them leaves the guard unenforced.
+  const submoduleReport = await readSubmoduleReport(env, remote, branch, logger);
+  // The scan is a tree walk (a full clone on fallback), a phase long enough
+  // for a cancellation to land inside it -- and the rejection branch below
+  // returns before the next checkpoint, so without this the user who hit
+  // cancel gets told their repo was refused for submodules instead of that
+  // it was cancelled. Every other phase boundary in this job checks here for
+  // the same reason.
+  if (await checkAndHandleCancellation(env, namespace, slug)) {
+    await recordImportCancelled(env.DB, namespace, slug, logger);
+    return "cancelled";
+  }
+
+  if (submoduleReport === null) {
+    logger.warn(
+      "Submodule guard skipped: could not read the imported tree; import proceeds unscanned",
+      { namespace, slug, remote },
+    );
+  } else if (submoduleReport.gitlinkPaths.length > 0 || submoduleReport.hasGitmodules) {
+    const error = submoduleUnsupportedError(submoduleReport);
+    logger.warn("Rejecting import: repository contains unsupported submodule content", {
+      namespace,
+      slug,
+      gitlinkPaths: submoduleReport.gitlinkPaths,
+      hasGitmodules: submoduleReport.hasGitmodules,
+    });
+    await handleImportFailure(env, {
+      importId,
+      namespace,
+      slug,
+      githubUrl,
+      branch,
+      error,
+      startedAt,
+      // Same as every other failure path: without the initiator the user who
+      // started this import is never told why it stopped.
+      ...(initiatedBy !== undefined ? { initiatedBy } : {}),
+    });
+    await updateImportStatus(env.DB, namespace, slug, "failed", logger, error.message);
+    return "failed";
+  }
+  // Built here, persisted below. `importCompleted: true` must not reach KV
+  // until every way this run can still end in a non-terminal-success state
+  // has been ruled out, or a cancelled or failed import leaves behind a
+  // project entry claiming it completed.
+  const updatedProject: ProjectEntry = {
+    ...project,
+    remote,
+    importCompleted: true,
+  };
+
+  // Final cancellation check before completing
+  if (await checkAndHandleCancellation(env, namespace, slug)) {
+    await recordImportCancelled(env.DB, namespace, slug, logger);
+    return "cancelled";
+  }
+
+  // Measure the import proper — the clone — before the snapshot walk below,
+  // so the recorded duration keeps the meaning it had.
+  const duration = Date.now() - startedAt;
+
+  // Snapshot + file count, before the terminal status flip. See
+  // finalizeImportSnapshot for why the ordering matters.
+  await finalizeImportSnapshot(
+    env,
+    {
+      remote: updatedProject.remote,
+      namespace,
+      slug,
+      defaultBranch: projectDefaultBranch(updatedProject),
+    },
+    logger,
+  );
+
+  // Re-check: the snapshot walk clones the repo, so it is long enough for a
+  // cancel to land inside it. Writing "completed" without re-checking would
+  // silently overwrite that cancellation.
+  if (await checkAndHandleCancellation(env, namespace, slug)) {
+    await recordImportCancelled(env.DB, namespace, slug, logger);
+    return "cancelled";
+  }
+
+  const setResult = await setProject(env.STATE, updatedProject, logger);
+  if (!setResult.success) {
+    const error = new Error(setResult.error.message);
+    await handleImportFailure(env, {
+      importId,
+      namespace,
+      slug,
+      githubUrl,
+      branch,
+      error,
+      startedAt,
+      ...(initiatedBy !== undefined ? { initiatedBy } : {}),
+    });
+
+    await updateImportStatus(
+      env.DB,
+      namespace,
+      slug,
+      "failed",
+      logger,
+      `Failed to update project: ${setResult.error.message}`,
+    );
+    return "failed";
+  }
+
+  // Mark import as complete
+  await updateImportStatus(
+    env.DB,
+    namespace,
+    slug,
+    "completed",
+    logger,
+    "Import completed successfully",
+  );
+
+  await recordImportCompleted(env.DB, namespace, slug, duration, logger);
+
+  await emitEvent(
+    env.DB,
+    env.EVENTS_QUEUE,
+    {
+      type: "project.imported",
+      project: updatedProject.name,
+      sourceUrl,
+    },
+    { type: "system" },
+    logger,
+    updatedProject.id,
+  );
+
+  logger.info("Import completed successfully", { importId, namespace, slug, duration });
+  return "completed";
 }
 
 /**
