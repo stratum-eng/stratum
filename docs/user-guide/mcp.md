@@ -506,8 +506,8 @@ holds GitHub's latest `main`: the update merges what the project has.
   `evaluating` until it leaves `evaluating`, then promote it. A change that was
   already promoted keeps its old revision on the pull request until you
   promote it again.
-- **`up_to_date`:** nothing was merged. Any open change not yet evaluated at
-  the workspace's head is evaluated now, so if an earlier update answered
+- **`up_to_date`:** nothing was merged. Any open change not yet evaluated
+  against the project's current tip is evaluated now, so if an earlier update answered
   `evaluationsIncomplete: true` or listed a change as `skipped`, calling it
   again finishes the job.
 - **A conflict:** refused with `WORKSPACE_UPDATE_CONFLICT`, and nothing is
@@ -533,8 +533,8 @@ them alike. With an **agent token**, or an OAuth connection
   `get_file`, `get_activity`), `stratum_create_workspace`, `stratum_commit`,
   `stratum_workspace_remote` (the credential then pushes as the agent),
   `stratum_update_workspace` (which evaluates the workspace's open changes
-  again; it only does so when the project's default branch has moved, so it
-  is not a way to re-run gates at will),
+  again, but only those not yet evaluated against the project's current tip,
+  so it is not a way to re-run gates at will),
   `stratum_create_change`, `stratum_update_change`, `stratum_promote_change`,
   `stratum_comment_change`,
   `stratum_list_change_comments`, `stratum_list_checks`, `stratum_create_issue`,

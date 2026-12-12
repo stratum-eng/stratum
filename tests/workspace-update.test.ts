@@ -280,12 +280,12 @@ async function putChange(
   id: string,
   workspace: string,
   status: string,
-  headSha: string | null = null,
+  baseSha: string | null = null,
 ): Promise<void> {
   await env.DB.prepare(
-    "INSERT INTO changes (id, project, project_id, workspace, status, created_at, workspace_head_sha) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO changes (id, project, project_id, workspace, status, created_at, base_sha) VALUES (?, ?, ?, ?, ?, ?, ?)",
   )
-    .bind(id, "@owner/mine", PROJECT_ID, workspace, status, new Date().toISOString(), headSha)
+    .bind(id, "@owner/mine", PROJECT_ID, workspace, status, new Date().toISOString(), baseSha)
     .run();
 }
 
@@ -420,9 +420,10 @@ describe("POST /api/workspaces/:ns/:slug/workspaces/:name/update", () => {
     expect(sent).toHaveLength(0);
   });
 
-  it("when up to date, evaluates only the changes not yet evaluated at the head", async () => {
-    // Evaluated at the current head: left alone.
-    await putChange("chg_current", "ws", "accepted", "a".repeat(40));
+  it("when up to date, evaluates only the changes not yet evaluated against the project tip", async () => {
+    // Evaluated against the current tip: left alone, however its workspace
+    // has moved since, so an update is no way to re-run gates at will.
+    await putChange("chg_current", "ws", "accepted", "c".repeat(40));
     // Left behind by an earlier update that moved the head but never started
     // its evaluation: picked up now.
     await putChange("chg_behind", "ws", "accepted", "e".repeat(40));

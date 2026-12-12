@@ -4181,7 +4181,7 @@ paths:
         would; each is listed in `evaluations`. A promoted change goes back to
         `evaluating`; once it is accepted, promote it again to push the new
         revision to its pull request. An `up_to_date` update evaluates any open
-        change not yet evaluated at the workspace's head, so calling it again
+        change not yet evaluated against the project's tip, so calling it again
         finishes an update whose answer had `evaluationsIncomplete: true`.
 
         On a conflict nothing is written: 409 `WORKSPACE_UPDATE_CONFLICT`, with

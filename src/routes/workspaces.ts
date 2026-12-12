@@ -443,10 +443,12 @@ interface UpdateEvaluation {
 /**
  * Start a fresh evaluation run for each open change on a workspace, from its
  * current head: the run a push and `stratum_evaluate_change` would start.
- * `onlyStaleAgainst` keeps only the changes whose last evaluated revision is
- * not that head and that are not already evaluating, so an update that finds
- * the workspace up to date still finishes what an earlier update could not
- * (a lost listing, a push that timed out after it landed, a failed dispatch).
+ * `onlyBehind` keeps only the changes not yet evaluated against that project
+ * tip (their recorded base is another commit) and not already evaluating, so
+ * an update that finds the workspace up to date still finishes what an earlier
+ * update could not (a lost listing, a push that timed out after it landed, a
+ * failed dispatch). It never re-runs the gates of a change already evaluated
+ * against the current tip, so an update is no way to re-evaluate at will.
  *
  * `listed: false` means the open changes could not be read at all, and the
  * caller should say so rather than report that there was nothing to evaluate.
@@ -458,7 +460,7 @@ async function reevaluateOpenChanges(
     project: { id: string; namespace: string; slug: string };
     workspace: string;
     requestedBy: string;
-    onlyStaleAgainst?: string;
+    onlyBehind?: string;
   },
 ): Promise<{ listed: boolean; evaluations: UpdateEvaluation[] }> {
   const open = await listOpenChangesForWorkspace(
@@ -475,15 +477,11 @@ async function reevaluateOpenChanges(
     logger.error("Could not list the workspace's open changes for an update", open.error);
     return { listed: false, evaluations: [] };
   }
-  const head = args.onlyStaleAgainst;
+  const tip = args.onlyBehind;
   const changes =
-    head === undefined
+    tip === undefined
       ? open.data
-      : open.data.filter(
-          (change) =>
-            change.status !== "evaluating" &&
-            (change.workspaceHeadSha ?? change.evaluatedSha) !== head,
-        );
+      : open.data.filter((change) => change.status !== "evaluating" && change.baseSha !== tip);
   const evaluations: UpdateEvaluation[] = [];
   const waitUntil = getWaitUntil(c);
   for (const change of changes) {
@@ -703,12 +701,12 @@ app.post("/:namespace/:slug/workspaces/:name/update", async (c) => {
   if (result.status === "up-to-date") {
     // Nothing merged, but an earlier update may have moved the head without
     // starting its evaluations: start them now for any change not yet
-    // evaluated at this head.
+    // evaluated against this project tip.
     const caughtUp = await reevaluateOpenChanges(c, logger, {
       project,
       workspace: workspace.name,
       requestedBy: ownerId,
-      onlyStaleAgainst: result.head,
+      onlyBehind: result.projectTip,
     });
     return ok({
       workspace: workspace.name,

@@ -413,8 +413,8 @@ curl -X POST https://stratum.example.com/api/workspaces/@acme/billing/workspaces
   the change's base moved.
 - **Finishing an interrupted update:** when the open changes could not be read
   the answer says `evaluationsIncomplete: true`. An `up_to_date` update still
-  evaluates any open change not yet evaluated at the workspace's head, so
-  calling it again finishes the job.
+  evaluates any open change not yet evaluated against the project's current
+  tip, so calling it again finishes the job.
 - **Conflicts:** `409 WORKSPACE_UPDATE_CONFLICT` and nothing is written. The
   clashing paths are in `conflicts` (and `reasons`); it is empty when git can't
   name them file by file, or the histories share no commit. To resolve: make each
