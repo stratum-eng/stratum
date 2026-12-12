@@ -32,9 +32,10 @@ export const BRANCH_MENU_LIMIT = 10;
  * this UI (AGENTS.md), and no `<select>` plus a "Switch" button
  * (DESIGN.md, "Pickers").
  *
- * The listing comes in the remote's order with the default branch first; past
- * {@link BRANCH_MENU_LIMIT} it shows that many and links to the branches page,
- * keeping the branch on screen in the list either way.
+ * The listing comes newest-committed first (SI-128; the route orders it with
+ * `orderBranchesByRecency`, falling back to name order when dates can't be
+ * read); past {@link BRANCH_MENU_LIMIT} the menu shows that many and links to
+ * the branches page, keeping the branch on screen in the list either way.
  */
 export const BranchSwitcher: FC<BranchSwitcherProps> = ({
   action,

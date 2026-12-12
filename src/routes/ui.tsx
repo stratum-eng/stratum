@@ -40,6 +40,11 @@ import {
 } from "../storage/artifacts-reads";
 import { recordAudit } from "../storage/audit";
 import {
+  kvTipDateStore,
+  nativeTipDateReader,
+  orderBranchesByRecency,
+} from "../storage/branch-recency";
+import {
   countChangesByState,
   listChangeAuthors,
   listChangePage,
@@ -2300,17 +2305,44 @@ async function loadSwitcherBranchNames(
   readToken: string | null,
   defaultBranch: string,
   logger: Logger,
+  recency?: SwitcherRecency,
 ): Promise<string[]> {
-  const branches = await loadSwitcherBranches(remote, readToken, defaultBranch, logger);
+  const branches = await loadSwitcherBranches(remote, readToken, defaultBranch, logger, recency);
   return branches.map((branch) => branch.name);
 }
 
-/** {@link loadSwitcherBranchNames}, keeping each branch's tip oid. */
+/** What the switcher needs to list branches newest-committed first (SI-128). */
+type SwitcherRecency = {
+  kv: Env["STATE"];
+  artifacts: Env["ARTIFACTS"];
+  projectId: string;
+  waitUntil: ((promise: Promise<unknown>) => void) | undefined;
+};
+
+function switcherRecency(
+  c: Context<{ Bindings: Env }>,
+  project: ProjectEntry,
+): SwitcherRecency | undefined {
+  if (!project.id) return undefined;
+  return {
+    kv: c.env.STATE,
+    artifacts: c.env.ARTIFACTS,
+    projectId: project.id,
+    waitUntil: getWaitUntil(c),
+  };
+}
+
+/**
+ * {@link loadSwitcherBranchNames}, keeping each branch's tip oid. With
+ * `recency`, the branches come newest-committed first (see
+ * `orderBranchesByRecency`); without it, in name order.
+ */
 async function loadSwitcherBranches(
   remote: string,
   readToken: string | null,
   defaultBranch: string,
   logger: Logger,
+  recency?: SwitcherRecency,
 ): Promise<Array<{ name: string; oid: string }>> {
   if (readToken === null) return [];
   const result = await listRepoBranches(remote, readToken, logger, defaultBranch);
@@ -2318,7 +2350,13 @@ async function loadSwitcherBranches(
     logger.warn("Failed to list branches for the switcher", { error: result.error });
     return [];
   }
-  return result.data.branches;
+  if (recency === undefined) return result.data.branches;
+  return orderBranchesByRecency(
+    result.data.branches,
+    kvTipDateStore(recency.kv, recency.projectId, logger),
+    nativeTipDateReader(recency.artifacts, remote, logger),
+    recency.waitUntil,
+  );
 }
 
 type RepoPageData = {
@@ -3323,6 +3361,7 @@ app.get("/:namespace/:slug/blob/*", async (c) => {
     readToken.data,
     defaultBranch,
     logger,
+    switcherRecency(c, project),
   );
   const canWrite = await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId);
   return c.html(
@@ -3473,7 +3512,13 @@ app.get("/:namespace/:slug", async (c) => {
   // advertisement (two subrequests) on the product's busiest page. A reader who
   // wants the full list is one click away on /branches.
   const switcherBranches = readTokenLoaded
-    ? await loadSwitcherBranches(project.remote, readToken, defaultBranch, logger)
+    ? await loadSwitcherBranches(
+        project.remote,
+        readToken,
+        defaultBranch,
+        logger,
+        switcherRecency(c, project),
+      )
     : null;
   const branchNames = switcherBranches?.map((b) => b.name) ?? [defaultBranch];
 
