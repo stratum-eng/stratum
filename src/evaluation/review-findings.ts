@@ -162,6 +162,54 @@ export function blocks(finding: ReviewFinding): boolean {
   );
 }
 
+/**
+ * Words a finding uses when it says a file stops early or does not parse
+ * (SI-106): truncated, unterminated, unclosed, an unexpected end, invalid
+ * JSON, a file that is malformed. Validity words count only next to a format
+ * or the file itself, so "invalid input is accepted" is not one.
+ */
+const CUT_FILE_CLAIMS: readonly RegExp[] = [
+  /\b(?:truncat\w*|unterminated|cut (?:off|short)|ends? (?:abruptly|early|prematurely)|unexpected end|end of (?:input|file|stream)|eof|unclosed|never closed|missing (?:a |an |the )?(?:closing|terminating|final) (?:brace|bracket|quote|tag|delimiter|paren\w*))\b/i,
+  /\b(?:invalid|malformed|incomplete|unparseable|not valid|not well-formed)\s+(?:json|yaml|yml|toml|xml|csv|syntax|data file)\b/i,
+  /\b(?:json|yaml|yml|toml|xml|csv|file|document|array|object)\s+(?:is|was|would be|becomes|appears|looks)\s+(?:\w+\s+)?(?:invalid|malformed|incomplete|unparseable|not valid|not well-formed)\b/i,
+  /\b(?:json|yaml|yml|toml|xml|csv)\s+(?:parse|syntax)\s+error\b/i,
+];
+
+/** A diff path as a finding may name it: no `a/` or `b/` prefix, no `./`. */
+function bareDiffPath(path: string): string {
+  return path
+    .trim()
+    .replace(/^(?:[ab]\/)/, "")
+    .replace(/^\.\//, "");
+}
+
+/**
+ * Split one part's findings into those kept and those dropped because they
+ * judge a file the part showed only some of (SI-106). A file longer than one
+ * call's window is split across parts, so a part can end in the middle of a
+ * JSON array or a function; the model reading it sees text that stops and
+ * calls the file truncated or invalid. It never saw the whole file, so the
+ * claim is about the split, not the change, and is dropped. Findings on files
+ * the part showed whole, and findings on a cut file about anything else, are
+ * kept.
+ */
+export function dropCutFileClaims(
+  findings: readonly ReviewFinding[],
+  cutFiles: readonly string[],
+): { kept: ReviewFinding[]; dropped: ReviewFinding[] } {
+  if (cutFiles.length === 0) return { kept: [...findings], dropped: [] };
+  const cut = new Set(cutFiles.map(bareDiffPath));
+  const kept: ReviewFinding[] = [];
+  const dropped: ReviewFinding[] = [];
+  for (const finding of findings) {
+    const text = `${finding.title} ${finding.body}`;
+    const claim = CUT_FILE_CLAIMS.some((pattern) => pattern.test(text));
+    if (claim && cut.has(bareDiffPath(finding.file))) dropped.push(finding);
+    else kept.push(finding);
+  }
+  return { kept, dropped };
+}
+
 /** Most severe first, then most confident, then by place in the diff. */
 export function sortFindings(findings: readonly ReviewFinding[]): ReviewFinding[] {
   return [...findings].sort(

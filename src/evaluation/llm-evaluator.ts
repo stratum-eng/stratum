@@ -55,6 +55,7 @@ import {
   type ReviewFinding,
   VERDICT_SCHEMA,
   blocks,
+  dropCutFileClaims,
   formatFinding,
   parseVerdict,
   sortFindings,
@@ -588,6 +589,21 @@ export class LLMEvaluator implements Evaluator {
         );
         outcomes.push(...wave);
         if (wave.some((outcome) => outcome.kind !== "verdict")) break;
+      }
+
+      // A part that showed only some of a file cannot say the file is cut
+      // short or does not parse (SI-106): it judged the whole from a window.
+      // Such findings are dropped before anything reads the verdicts.
+      for (const [index, outcome] of outcomes.entries()) {
+        if (outcome.kind !== "verdict") continue;
+        const screened = withoutCutFileClaims(outcome, plan.parts[index]?.cut ?? [], threshold);
+        if (screened.dropped > 0) {
+          logger.info("Dropped findings that judged a file cut for length", {
+            part: index + 1,
+            dropped: screened.dropped,
+          });
+          outcomes[index] = screened.outcome;
+        }
       }
 
       const costs = combineCosts(outcomes);
@@ -1340,6 +1356,33 @@ function files(n: number): string {
   return n === 1 ? "1 file" : `${n} files`;
 }
 
+/**
+ * A part's verdict without the findings that call a file it showed only some
+ * of truncated or invalid (SI-106). When one of those was what failed the
+ * part and nothing it kept blocks, the part passes and its score is raised to
+ * the threshold: the low score was for the dropped finding.
+ */
+function withoutCutFileClaims(
+  outcome: Extract<PartOutcome, { kind: "verdict" }>,
+  cut: readonly string[],
+  threshold: number,
+): { outcome: Extract<PartOutcome, { kind: "verdict" }>; dropped: number } {
+  if (cut.length === 0 || outcome.shape !== "findings") return { outcome, dropped: 0 };
+  const { kept, dropped } = dropCutFileClaims(outcome.findings, cut);
+  if (dropped.length === 0) return { outcome, dropped: 0 };
+  const passed = !kept.some(blocks);
+  const freed = !outcome.passed && passed && dropped.some(blocks);
+  return {
+    outcome: {
+      ...outcome,
+      findings: kept,
+      passed,
+      score: freed ? Math.max(outcome.score, threshold) : outcome.score,
+    },
+    dropped: dropped.length,
+  };
+}
+
 /** The scope note a part's prompt carries when it is not the diff as given. */
 function partScope(plan: ReviewPlan, index: number): string {
   const part = plan.parts[index];
@@ -1351,6 +1394,12 @@ function partScope(plan: ReviewPlan, index: number): string {
     );
   }
   if (part) lines.push(`Files in this part: ${listNames(part.files, NAMES_IN_PROMPT)}`);
+  if (part && part.cut.length > 0) {
+    lines.push(
+      `Cut for length: this part shows only some lines of ${listNames(part.cut, NAMES_IN_PROMPT)}; the rest is in another part or was not sent.`,
+      "Never report one of these files as truncated, unterminated, incomplete or invalid (an unclosed JSON array, a missing closing brace) because its text starts or stops at this part's edge.",
+    );
+  }
   if (plan.skipped.length > 0) {
     lines.push(
       `Left out of review as generated, vendored or ignored: ${listNames(plan.skipped, 20)}`,

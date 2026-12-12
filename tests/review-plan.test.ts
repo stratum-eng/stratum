@@ -311,7 +311,7 @@ describe("planReview", () => {
     const diff = joinDiff(fileDiff("src/b.ts", 5), fileDiff("src/a.ts", 5));
     const plan = planReview(diff, opts);
     expect(plan.passthrough).toBe(true);
-    expect(plan.parts).toEqual([{ text: diff, files: ["src/b.ts", "src/a.ts"] }]);
+    expect(plan.parts).toEqual([{ text: diff, files: ["src/b.ts", "src/a.ts"], cut: [] }]);
     expect(plan.reviewed).toEqual(["src/b.ts", "src/a.ts"]);
   });
 

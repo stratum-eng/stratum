@@ -456,6 +456,13 @@ export interface ReviewPart {
   text: string;
   /** Labels of the files (or file fragments) in this part, in order. */
   files: string[];
+  /**
+   * Paths of the files this part shows only some of, because their diff was
+   * longer than one call's window and was split across parts (SI-106). The
+   * model is told, and a finding that calls one of them truncated or invalid
+   * is dropped: it judged the whole file from a window of it.
+   */
+  cut: string[];
 }
 
 export interface ReviewPlan {
@@ -505,7 +512,7 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
   // Nothing left out and it fits one call: send the diff exactly as given.
   if (skipped.length === 0 && diff.length <= window) {
     return {
-      parts: [{ text: diff, files: kept.map(sectionLabel) }],
+      parts: [{ text: diff, files: kept.map(sectionLabel), cut: [] }],
       passthrough: true,
       reviewed: kept.map(sectionLabel),
       partial: [],
@@ -524,7 +531,7 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
     .sort((a, b) => a.tier - b.tier || a.index - b.index)
     .map(({ section }) => section);
 
-  const parts: { pieces: string[]; len: number; files: string[] }[] = [];
+  const parts: { pieces: string[]; len: number; files: string[]; cut: string[] }[] = [];
   const reviewed: string[] = [];
   const partial: string[] = [];
   const unreviewed: string[] = [];
@@ -544,12 +551,14 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
       );
       const cost = target ? (target.pieces.length > 0 ? 1 : 0) + piece.length : piece.length;
       if (used + cost > budget) break;
+      const cut = pieces.length > 1 ? [label] : [];
       if (target) {
         target.len += cost;
         target.pieces.push(piece);
         target.files.push(pieceLabel);
+        for (const path of cut) if (!target.cut.includes(path)) target.cut.push(path);
       } else if (parts.length < maxParts) {
-        parts.push({ pieces: [piece], len: piece.length, files: [pieceLabel] });
+        parts.push({ pieces: [piece], len: piece.length, files: [pieceLabel], cut });
       } else {
         break;
       }
@@ -562,7 +571,7 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
   }
 
   return {
-    parts: parts.map((p) => ({ text: p.pieces.join("\n"), files: p.files })),
+    parts: parts.map((p) => ({ text: p.pieces.join("\n"), files: p.files, cut: p.cut })),
     passthrough: false,
     reviewed,
     partial,
