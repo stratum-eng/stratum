@@ -21,10 +21,12 @@
  * production migrations applied.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DeployTree } from "../src/deploy/native-tree";
 import {
   type DeployFilesReader,
   type DeployQueueMessage,
   type DeployRunnerDeps,
+  type NativeDeployTreeReader,
   runDeployMessage,
 } from "../src/deploy/runner";
 import type { DeployFetch } from "../src/deploy/targets/index";
@@ -320,6 +322,78 @@ describe("the happy path", () => {
       "deployment.requested",
       "deployment.succeeded",
     ]);
+  });
+});
+
+describe("the native tree read (SI-44)", () => {
+  function nativeTree(files: Map<string, Uint8Array>, limit?: [string, string]) {
+    const tree = new DeployTree(files);
+    if (limit) tree.limitFailures.set(limit[0], limit[1]);
+    return vi.fn<NativeDeployTreeReader>(async () => ok(tree));
+  }
+
+  it("publishes from the native read without cloning or minting a token", async () => {
+    await storeSecrets({ VERCEL_TOKEN, VERCEL_PROJECT_ID: VERCEL_PROJECT });
+    const readFiles = readsTree(tree());
+    const readNativeTree = nativeTree(tree());
+    const createToken = vi.fn(async () => ({ plaintext: "repo-token" }));
+    const env = makeEnv({
+      ARTIFACTS: { get: async () => ({ createToken }) },
+    } as unknown as Partial<Env>);
+
+    await run(MERGE_MESSAGE, { readFiles, readNativeTree }, env);
+
+    expect(onlyRow().status).toBe("succeeded");
+    expect(readFiles).not.toHaveBeenCalled();
+    expect(createToken).not.toHaveBeenCalled();
+    // Pinned to the merge commit, asking for the policy and CI files.
+    const [, remote, commit, configPaths] = readNativeTree.mock.calls[0] ?? [];
+    expect([remote, commit]).toEqual([REMOTE, SHA]);
+    expect(configPaths).toEqual([
+      ".stratum/policy.yaml",
+      "stratum.config.json",
+      ".stratum/ci.yaml",
+    ]);
+  });
+
+  it("finds each deploy's dir from the policy it reads", async () => {
+    const readNativeTree = nativeTree(tree());
+    await run(MERGE_MESSAGE, { readNativeTree });
+    const dirsFor = readNativeTree.mock.calls[0]?.[4];
+    const policy = new TextEncoder().encode(`${VERCEL_POLICY}    dir: dist
+  - name: docs
+    target: vercel
+    secrets: [VERCEL_TOKEN, VERCEL_PROJECT_ID]
+`);
+    expect(dirsFor?.(new Map([[".stratum/policy.yaml", policy]]))).toEqual(["dist", undefined]);
+  });
+
+  it("fails a deploy whose dir crossed a limit, before any secret or provider call", async () => {
+    await storeSecrets({ VERCEL_TOKEN, VERCEL_PROJECT_ID: VERCEL_PROJECT });
+    const fetch = vercelAccepts();
+    const reason =
+      "too many files: more than 2000 under the repository, over the 2000-file deploy limit";
+
+    await run(MERGE_MESSAGE, { readNativeTree: nativeTree(tree(), ["", reason]), fetch });
+
+    const row = onlyRow();
+    expect(row.status).toBe("failed");
+    expect(row.reason).toBe(reason);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the clone when the native read fails", async () => {
+    await storeSecrets({ VERCEL_TOKEN, VERCEL_PROJECT_ID: VERCEL_PROJECT });
+    const readFiles = readsTree(tree());
+    const readNativeTree = vi.fn<NativeDeployTreeReader>(async () => ({
+      success: false as const,
+      error: new AppError("binding down", "EXTERNAL_SERVICE_ERROR", 502),
+    }));
+
+    await run(MERGE_MESSAGE, { readFiles, readNativeTree });
+
+    expect(onlyRow().status).toBe("succeeded");
+    expect(readFiles).toHaveBeenCalledWith(REMOTE, "repo-token", logger, SHA, "main");
   });
 });
 
