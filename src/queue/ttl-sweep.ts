@@ -60,7 +60,10 @@ export async function runTtlSweep(
         // check and the delete; a change that slipped in puts the entry back
         // and keeps the repository.
         await env.STATE.delete(key.name);
-        if (await hasLiveChange(env.DB, workspace)) {
+        // A failed check is treated as a live change: the entry goes back
+        // rather than leave the repository with no record to find it by.
+        const stillNeeded = await hasLiveChange(env.DB, workspace).catch(() => true);
+        if (stillNeeded) {
           await env.STATE.put(key.name, raw);
           logger.info("Kept a workspace a change was opened from during the sweep", {
             workspaceId,

@@ -119,6 +119,16 @@ describe("runTtlSweep", () => {
     expect(kv.store.has(`workspace:${PROJECT}:ws-stuck`)).toBe(true);
   });
 
+  it("puts the entry back when the second check fails", async () => {
+    const { env, kv, deleted, addWorkspace } = setup([], (raw) =>
+      raw.exec("ALTER TABLE changes RENAME TO changes_gone"),
+    );
+    addWorkspace("ws-d1-down");
+    expect(await runTtlSweep(env, logger)).toEqual({ deleted: 0 });
+    expect(deleted).toEqual([]);
+    expect(kv.store.has(`workspace:${PROJECT}:ws-d1-down`)).toBe(true);
+  });
+
   it("counts a repository that is already gone as deleted", async () => {
     const { env, kv, addWorkspace } = setup([], undefined, async () => {
       throw new Error("Repository not found");
