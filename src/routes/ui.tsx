@@ -1962,6 +1962,13 @@ app.get("/changes/:id", async (c) => {
         ...(change.mergedAt !== undefined ? { mergedAt: change.mergedAt } : {}),
         ...(change.githubPrUrl !== undefined ? { githubPrUrl: change.githubPrUrl } : {}),
         ...(change.githubPrNumber !== undefined ? { githubPrNumber: change.githubPrNumber } : {}),
+        ...(change.githubPrOpenedAs !== undefined
+          ? { githubPrOpenedAs: change.githubPrOpenedAs }
+          : {}),
+        ...(change.githubPrAuthor !== undefined ? { githubPrAuthor: change.githubPrAuthor } : {}),
+        ...(change.githubPrOpenedAsAppBecause !== undefined
+          ? { githubPrOpenedAsAppBecause: change.githubPrOpenedAsAppBecause }
+          : {}),
         ...(change.githubPrState !== undefined ? { githubPrState: change.githubPrState } : {}),
         ...(change.githubPrDraft !== undefined ? { githubPrDraft: change.githubPrDraft } : {}),
         ...(change.evaluatedSha !== undefined ? { evaluatedSha: change.evaluatedSha } : {}),

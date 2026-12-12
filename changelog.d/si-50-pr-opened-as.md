@@ -1,0 +1,2 @@
+### Added
+- **The change page says who a promoted pull request was opened as (SI-50).** Under the link to the pull request, a promoted change shows "Opened as @handle" when it went out under the promoter's GitHub account, or "Opened as the Stratum app" with the reason when it fell back, for example because the promoter's GitHub connection had expired. Promotion now records this on the change (migration 099); a change promoted earlier shows nothing.

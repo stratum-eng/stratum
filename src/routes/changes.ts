@@ -115,6 +115,12 @@ import {
 } from "../utils/response";
 import { startedAfter } from "../utils/run-order";
 
+/** Who a promoted pull request was opened as, as recorded on the change (SI-50). */
+type PrOpener = Pick<
+  GithubPrLink,
+  "githubPrOpenedAs" | "githubPrAuthor" | "githubPrOpenedAsAppBecause"
+>;
+
 /** The author's login in a pull request GitHub returned, when it names one. */
 function githubLoginOf(pr: unknown): string | undefined {
   if (typeof pr !== "object" || pr === null) return undefined;
@@ -3735,7 +3741,8 @@ async function promoteToGitHub(
 
   const promotedAt = new Date().toISOString();
 
-  const prLink: GithubPrLink = {
+  // Where the pull request is; who opened it is recorded beside it below.
+  const prLink: Omit<GithubPrLink, keyof PrOpener> = {
     githubOwner: repo.owner,
     githubRepo: repo.repo,
     githubBranch: branch,
@@ -3750,11 +3757,28 @@ async function promoteToGitHub(
     // evaluatedSha have no pinned revision to record here).
     ...(publishedSha !== undefined ? { githubHeadSha: publishedSha } : {}),
   };
+  // Who GitHub says the author is, which on a reused pull request is whoever
+  // opened it the first time and not who was chosen just now.
+  const prAuthorLogin = githubLoginOf(result.pr);
+  const openedAs = result.reused ? undefined : author.kind;
+  // Recorded for the change page (SI-50) only when this call opened the pull
+  // request: a reused one keeps what its first promotion recorded. Nulls clear
+  // what an earlier pull request of this change left behind.
+  const opener: PrOpener =
+    openedAs === undefined
+      ? {}
+      : {
+          githubPrOpenedAs: openedAs,
+          githubPrAuthor: prAuthorLogin ?? null,
+          githubPrOpenedAsAppBecause:
+            author.kind === "app" && author.reason !== "not_configured" ? author.reason : null,
+        };
   const updateResult = await updateChangeStatus(c.env.DB, logger, id, "promoted", {
     ...(change.evalScore !== undefined ? { evalScore: change.evalScore } : {}),
     ...(change.evalPassed !== undefined ? { evalPassed: change.evalPassed } : {}),
     ...(change.evalReason !== undefined ? { evalReason: change.evalReason } : {}),
     ...prLink,
+    ...opener,
     promotedAt,
     // The agent itself when one promoted, not its owner: this is the record of
     // who published the change.
@@ -3768,7 +3792,7 @@ async function promoteToGitHub(
         branch,
         prNumber: pr.number,
         prUrl: pr.html_url,
-        link: prLink,
+        link: { ...prLink, ...opener },
       });
     }
     logger.error("Failed to update change status to promoted", updateResult.error);
@@ -3777,10 +3801,6 @@ async function promoteToGitHub(
 
   await reportVerdictOnPromotion(c, logger, { ...change, ...prLink }, project);
 
-  // Who GitHub says the author is, which on a reused pull request is whoever
-  // opened it the first time and not who was chosen just now.
-  const prAuthorLogin = githubLoginOf(result.pr);
-  const openedAs = result.reused ? undefined : author.kind;
   logger.info("Change promoted to GitHub PR", {
     changeId: id,
     prNumber: pr.number,

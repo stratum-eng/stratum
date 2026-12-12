@@ -7,6 +7,7 @@ import {
   reviewOutcome,
 } from "../../evaluation/advisory";
 import type { ExternalPullRequestView } from "../../github/mirror-pulls";
+import type { AppAuthorReason } from "../../services/github-pr-author";
 import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
 import type { ChangeOverlap } from "../../storage/change-overlap";
 import type { ChangeComment, ChangeReview } from "../../storage/change-reviews";
@@ -22,6 +23,7 @@ import { Timestamp } from "../components/timestamp";
 import { checkStatusLabel, describeReviewCost, evaluatorLabel, formatReviewUsd } from "../format";
 import { Layout } from "../layout";
 import { renderMarkdown } from "../markdown";
+import { pullRequestOpenerText } from "../status-labels";
 
 /** The change page's "waiting on a person to promote" state (SI-54). */
 export type ChangeDetailPromotionWaiting = NonNullable<
@@ -48,6 +50,10 @@ interface ChangeDetailProps {
     githubPrState?: string;
     /** Whether the pull request is a draft; absent when not known. */
     githubPrDraft?: boolean;
+    /** Who the pull request was opened as on GitHub, and why the app (SI-50). */
+    githubPrOpenedAs?: "user" | "app";
+    githubPrAuthor?: string;
+    githubPrOpenedAsAppBecause?: AppAuthorReason;
     /** The workspace commit the verdict is for. */
     evaluatedSha?: string;
     /** Username of the person the change belongs to. */
@@ -572,6 +578,8 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   // from it, not promoted to it.
   const fromGithub = change.status === "external" || externalPullRequest !== null;
   const githubPrNumber = change.githubPrNumber ?? externalPullRequest?.number;
+  // Who the promoted pull request went out as (SI-50); nothing when unrecorded.
+  const prOpener = pullRequestOpenerText(change);
   // Offered while the pull request is a draft, and also when that is not known
   // (promoted before the flag was recorded): the action finds nothing to do on
   // one that is already ready.
@@ -735,6 +743,11 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                 </a>
                 {change.githubPrDraft === true && ", still as a draft"}. Review and merging happen
                 there, and Stratum reports this evaluation on the pull request.
+              </p>
+            )}
+            {hasGithubPr && !fromGithub && prOpener !== undefined && (
+              <p class="change-pr-opener" data-pr-opener>
+                {prOpener}
               </p>
             )}
             {hasGithubPr &&

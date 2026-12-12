@@ -49,6 +49,8 @@ export const CHANGE_PAGE_CSS = `/* Diff file header (diff view) */
 
 /* Change page on a phone (SI-24): every row wraps rather than widening the page. */
 .change-meta { overflow-wrap: anywhere; }
+/* Who a promoted pull request went out as (SI-50): a meta line under the sentence that links it. */
+.change-pr-opener { margin-top: calc(-1 * var(--space-2)); font-size: var(--text-sm); color: var(--text-muted); overflow-wrap: anywhere; }
 .comment-meta, .review-actions { flex-wrap: wrap; }
 .review-item { flex-direction: column; align-items: stretch; gap: 0; }
 .review-actions .review-comment-form { flex-basis: 100%; min-width: 0; }
