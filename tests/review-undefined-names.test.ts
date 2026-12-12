@@ -53,7 +53,10 @@ const MODULE = [
 describe("undefinedNameClaim", () => {
   it("reads the name a finding calls undefined", () => {
     expect(undefinedNameClaim(PR_723)).toBe("logger");
-    expect(undefinedNameClaim(finding("finishImport uses an undefined logger"))).toBe("logger");
+    expect(undefinedNameClaim(finding("finishImport uses an undefined variable logger"))).toBe(
+      "logger",
+    );
+    expect(undefinedNameClaim(finding("Calls unresolved `retryLater`"))).toBe("retryLater");
     expect(undefinedNameClaim(finding("Build breaks", "Cannot find name 'parseThing'."))).toBe(
       "parseThing",
     );
@@ -69,7 +72,7 @@ describe("undefinedNameClaim", () => {
       undefined,
     );
     expect(undefinedNameClaim(finding("Reads an undefined options.logger"))).toBe(undefined);
-    expect(undefinedNameClaim(finding("Uses an undefined logger."))).toBe("logger");
+    expect(undefinedNameClaim(finding("References an undefined logger."))).toBe("logger");
   });
 
   it("ignores findings about behavior, not names", () => {
@@ -80,6 +83,11 @@ describe("undefinedNameClaim", () => {
       undefined,
     );
     expect(undefinedNameClaim(finding("Passes an undefined value to the writer"))).toBe(undefined);
+    expect(undefinedNameClaim(finding("Passes an undefined config to the worker"))).toBe(undefined);
+    expect(undefinedNameClaim(finding("finishImport uses an undefined logger"))).toBe(undefined);
+    expect(undefinedNameClaim(finding("`config` is not defined when the variable is unset"))).toBe(
+      undefined,
+    );
     expect(undefinedNameClaim(finding("Race between two writers"))).toBe(undefined);
   });
 });
@@ -157,6 +165,21 @@ describe("declaresName", () => {
     });
   });
 
+  it("does not count an ambient declaration for a runtime claim", () => {
+    expect(declaresName("declare const logger: Logger;", "logger")).toBe(false);
+    expect(declaresName("declare const logger: Logger;", "logger", "", { types: true })).toBe(true);
+  });
+
+  it("does not count a const declared after a top-level use", () => {
+    const later = "logger.info('start');\nconst logger = make();\n";
+    expect(declaresName(later, "logger", "", { line: 1 })).toBe(false);
+    const inFunction = "function run() {\n  logger.info('start');\n}\nconst logger = make();\n";
+    expect(declaresName(inFunction, "logger", "", { line: 2 })).toBe(true);
+    const hoisted = "logger();\nfunction logger() {}\n";
+    expect(declaresName(hoisted, "logger", "", { line: 1 })).toBe(true);
+    expect(declaresName("run()\ndef run():\n    pass\n", "run", "a.py", { line: 1 })).toBe(false);
+  });
+
   it("counts nothing when the source does not read cleanly", () => {
     expect(declaresName("const logger = make();\nfunction f() {", "logger")).toBe(false);
     expect(declaresName("function f() {\nx = 1];\nconst logger = 1;\n[}", "logger")).toBe(false);
@@ -186,6 +209,12 @@ describe("dropUndefinedNameClaims", () => {
     });
     const unreadable = new Map([["src/queue/import-queue.ts", null]]);
     expect(dropUndefinedNameClaims([PR_723], unreadable).kept).toEqual([PR_723]);
+  });
+
+  it("caps the files to read by distinct file, not by path spelling", () => {
+    const a = { ...PR_723, file: "b/src/a.ts" };
+    const b = { ...PR_723, file: "src/b.ts" };
+    expect(undefinedNameClaimPaths([a, b], 1)).toEqual(["b/src/a.ts", "src/a.ts"]);
   });
 
   it("reads a path the diff prefixed with b/", () => {

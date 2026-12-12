@@ -640,7 +640,8 @@ export class LLMEvaluator implements Evaluator {
       if (context?.files) {
         const claimed = undefinedNameClaimPaths(
           outcomes.flatMap((outcome) => (outcome.kind === "verdict" ? outcome.findings : [])),
-        ).slice(0, MAX_CLAIM_READS);
+          MAX_CLAIM_READS,
+        );
         const texts =
           claimed.length > 0 ? await readClaimedFiles(context.files, claimed, logger) : undefined;
         if (texts) {

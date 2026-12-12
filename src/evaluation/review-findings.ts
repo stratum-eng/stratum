@@ -321,6 +321,12 @@ const IDENT = "[A-Za-z_$][\\w$]*";
 /** After a captured name: the whole identifier, not the object of a member expression (`options.logger`). */
 const NOT_MEMBER = "(?![\\w$]|\\.[A-Za-z_$])";
 
+/** A word that says the thing is a binding, not a value. */
+const KIND = "(?:variable|identifier|name|symbol|function|constant|binding)";
+
+/** "`config` is not defined when the variable is unset" is about a value, not a name. */
+const NOT_CONDITIONAL = "(?!\\s+(?:when|if|unless|until|for)\\b)";
+
 /**
  * The phrasings of a finding that says a name is not defined where the diff
  * uses it (SI-158), each capturing the name: "references an undefined
@@ -331,8 +337,15 @@ const NOT_MEMBER = "(?![\\w$]|\\.[A-Za-z_$])";
  */
 const UNDEFINED_NAME_PATTERNS: readonly RegExp[] = [
   new RegExp(`\\bcannot find name\\s+['"\`]?(${IDENT})${NOT_MEMBER}`, "i"),
+  // "references an undefined logger": referencing is about a binding.
   new RegExp(
-    `\\b(?:references?|referencing|uses?|using|calls?|calling|reads?|passes|passing)\\s+(?:an?\\s+|the\\s+)?(?:undefined|undeclared|unresolved)\\s+(?:(?:variable|identifier|name|symbol|function|constant|binding)\\s+)?\`?(${IDENT})${NOT_MEMBER}\`?`,
+    `\\b(?:references?|referencing)\\s+(?:an?\\s+|the\\s+)?(?:undefined|undeclared|unresolved)\\s+(?:${KIND}\\s+)?\`?(${IDENT})${NOT_MEMBER}\`?`,
+    "i",
+  ),
+  // Other verbs need a word that names a binding: "passes an undefined config"
+  // is about a value, "uses undeclared variable x" about a name.
+  new RegExp(
+    `\\b(?:uses?|using|calls?|calling|reads?|passes|passing)\\s+(?:an?\\s+|the\\s+)?(?:(?:undeclared|unresolved)\\s+(?:${KIND}\\s+)?|undefined\\s+${KIND}\\s+)\`?(${IDENT})${NOT_MEMBER}\`?`,
     "i",
   ),
   new RegExp(
@@ -340,7 +353,7 @@ const UNDEFINED_NAME_PATTERNS: readonly RegExp[] = [
     "i",
   ),
   new RegExp(
-    `\`?(?<![\\w$.])(${IDENT})\`?\\s+is\\s+(?:not defined|undeclared|never (?:defined|declared|imported))\\b`,
+    `\`?(?<![\\w$.])(${IDENT})\`?\\s+is\\s+(?:not defined|undeclared|never (?:defined|declared|imported))\\b${NOT_CONDITIONAL}`,
     "i",
   ),
   new RegExp(
@@ -403,18 +416,26 @@ export function declaresName(
   text: string,
   name: string,
   path = "",
-  { types = false }: { types?: boolean } = {},
+  { types = false, line }: { types?: boolean; line?: number } = {},
 ): boolean {
   const python = /\.pyi?$/i.test(plainPath(path));
-  const scanned = scanSource(
-    text,
-    python ? "python" : /\.go$/i.test(plainPath(path)) ? "go" : "js",
-  );
+  const lang = python ? "python" : /\.go$/i.test(plainPath(path)) ? "go" : "js";
+  const scanned = scanSource(text, lang);
   if (scanned === undefined) return false;
   const { code, depth } = scanned;
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const after = "(?![\\w$])";
-  const lead = `${python ? "^" : "^[ \\t]*"}(?:export\\s+(?:default\\s+)?)?(?:declare\\s+)?(?:async\\s+)?`;
+  // An ambient `declare` emits no runtime binding, so it answers only a claim about a type.
+  const lead = `${python ? "^" : "^[ \\t]*"}(?:export\\s+(?:default\\s+)?)?${types ? "(?:declare\\s+)?" : ""}(?:async\\s+)?`;
+  // A use at the top level runs as the module loads, so it needs the binding
+  // to exist already: a later `const`, `let` or `class` (or, in Python, any
+  // later binding) is not yet defined there. A use inside a function body
+  // runs later and sees every top-level binding.
+  const useAt = line === undefined || lang === "go" ? undefined : topLevelUse(code, depth, line);
+  const tooLate = (match: RegExpExecArray, kind: string): boolean =>
+    useAt !== undefined &&
+    match.index > useAt &&
+    (python || /^(?:const|let|class|abstract|enum)/.test(kind));
   const atTop = (match: RegExpExecArray): boolean =>
     depth[match.index] === 0 && (python || startsStatement(code, match.index));
   const each = (pattern: RegExp, test: (match: RegExpExecArray) => boolean): boolean => {
@@ -426,17 +447,18 @@ export function declaresName(
   if (
     each(
       new RegExp(
-        `${lead}(?:const|let|var|function\\s*\\*?|class|abstract\\s+class|enum|namespace|def|func${types ? "|interface|type" : ""})\\s+${n}${after}`,
+        `${lead}(const|let|var|function\\s*\\*?|class|abstract\\s+class|enum|namespace|def|func${types ? "|interface|type" : ""})\\s+${n}${after}`,
         "gm",
       ),
-      () => true,
+      (match) => !tooLate(match, match[1] ?? ""),
     )
   ) {
     return true;
   }
   // Top-level destructuring: the local bindings of the pattern, then `=`.
   if (
-    each(new RegExp(`${lead}(?:const|let|var)\\s*(?=[{[])`, "gm"), (match) => {
+    each(new RegExp(`${lead}(const|let|var)\\s*(?=[{[])`, "gm"), (match) => {
+      if (tooLate(match, match[1] ?? "")) return false;
       const open = match.index + match[0].length;
       const close = closingBracket(code, open);
       if (close === undefined || !/^\s*=/.test(code.slice(close + 1))) return false;
@@ -447,11 +469,17 @@ export function declaresName(
   }
   if (python) {
     return (
-      each(/^from[ \t]+\S+[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)/gm, (match) =>
-        importedNames((match[1] ?? "").replace(/[()]/g, "")).includes(name),
+      each(
+        /^from[ \t]+\S+[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)/gm,
+        (match) =>
+          !tooLate(match, "import") &&
+          importedNames((match[1] ?? "").replace(/[()]/g, "")).includes(name),
       ) ||
-      each(/^import[ \t]+([^\n]*)/gm, (match) =>
-        splitTopLevel(match[1] ?? "").some((part) => pythonModuleBinding(part) === name),
+      each(
+        /^import[ \t]+([^\n]*)/gm,
+        (match) =>
+          !tooLate(match, "import") &&
+          splitTopLevel(match[1] ?? "").some((part) => pythonModuleBinding(part) === name),
       )
     );
   }
@@ -557,6 +585,22 @@ function closingBracket(text: string, open: number): number | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Where the code on `line` (1-based) starts, when that line is at the top
+ * level of the file; undefined when it is inside a function, a block or any
+ * other bracket, or past the end of the file.
+ */
+function topLevelUse(code: string, depth: readonly number[], line: number): number | undefined {
+  let at = 0;
+  for (let n = 1; n < line; n++) {
+    const next = code.indexOf("\n", at);
+    if (next < 0) return undefined;
+    at = next + 1;
+  }
+  while (at < code.length && (code[at] === " " || code[at] === "\t")) at++;
+  return at < code.length && code[at] !== "\n" && depth[at] === 0 ? at : undefined;
 }
 
 /** Words after which what follows is an expression, not a statement. */
@@ -774,7 +818,7 @@ export function dropUndefinedNameClaims(
     if (
       name !== undefined &&
       typeof text === "string" &&
-      declaresName(text, name, finding.file, { types: aboutTypes(finding) })
+      declaresName(text, name, finding.file, { types: aboutTypes(finding), line: finding.line })
     ) {
       dropped.push(finding);
     } else {
@@ -797,16 +841,25 @@ function aboutTypes(finding: ReviewFinding): boolean {
   );
 }
 
-/** The paths to read for {@link dropUndefinedNameClaims}: each cited file, with and without a diff prefix. */
-export function undefinedNameClaimPaths(findings: readonly ReviewFinding[]): string[] {
+/**
+ * The paths to read for {@link dropUndefinedNameClaims}: each cited file,
+ * with and without a diff prefix, for at most `maxFiles` distinct files.
+ */
+export function undefinedNameClaimPaths(
+  findings: readonly ReviewFinding[],
+  maxFiles = Number.POSITIVE_INFINITY,
+): string[] {
   const paths = new Set<string>();
+  const files = new Set<string>();
   for (const finding of findings) {
     if (undefinedNameClaim(finding) === undefined) continue;
     const plain = plainPath(finding.file);
-    if (plain === "") continue;
-    paths.add(plain);
     const unprefixed = plain.replace(/^[ab]\//, "");
-    if (unprefixed !== plain && unprefixed !== "") paths.add(unprefixed);
+    if (unprefixed === "") continue;
+    if (!files.has(unprefixed) && files.size >= maxFiles) continue;
+    files.add(unprefixed);
+    paths.add(plain);
+    paths.add(unprefixed);
   }
   return [...paths];
 }
