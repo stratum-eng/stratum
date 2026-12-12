@@ -12,8 +12,9 @@
  *
  * Four entry points, one per workflow step:
  *
- *   - `gate`: working hours, the off switches (the `WORKSHOP` repository
- *     variable and an open `workshop-pause` Stratum issue), the release block,
+ *   - `gate`: working hours, the on switch (the `WORKSHOP` repository
+ *     variable, which must be exactly `on`; a hand-started dry run needs none),
+ *     the off switch (an open `workshop-pause` Stratum issue), the release block,
  *     today's scoreboard issue and how many tasks today has started.
  *   - `mergePass`: for each workshop pull request, mark it ready once every
  *     check is green (and start the Claude Code review, which a ready-for-review
@@ -1121,7 +1122,14 @@ export async function gate({ github, context, core }) {
     return core.summary.write();
   };
 
-  if (process.env.WORKSHOP_SWITCH === "off") return stop("the WORKSHOP repository variable is off");
+  // Off by default: a run goes on only when the repository variable is exactly
+  // "on". A dry run started by hand plans with it off too, since it starts and
+  // merges nothing.
+  const planOnly =
+    context.eventName === "workflow_dispatch" && process.env.WORKSHOP_DRY_RUN === "true";
+  if (process.env.WORKSHOP_SWITCH !== "on" && !planOnly) {
+    return stop('the WORKSHOP repository variable is not "on" (the workshop is off by default)');
+  }
   if (context.eventName === "schedule" && !inWorkingHours(now)) {
     return stop(`outside working hours (${hour}:${String(minute).padStart(2, "0")} Central)`);
   }

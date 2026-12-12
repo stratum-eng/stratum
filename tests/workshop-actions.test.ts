@@ -2046,10 +2046,44 @@ describe("the gate's token checks", () => {
     return { outputs, core, context, github: {} };
   }
 
+  it("is off unless the WORKSHOP variable is exactly on, except for a hand-started dry run", async () => {
+    vi.stubEnv("STRATUM_API_TOKEN", "stratum_user_ok");
+    const fetchImpl = vi.fn(async () => {
+      throw new Error("past the switch");
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    for (const [value, eventName, dryRun] of [
+      ["", "schedule", "false"],
+      ["off", "schedule", "false"],
+      ["On", "workflow_dispatch", "false"],
+      ["yes", "workflow_dispatch", "false"],
+      ["", "schedule", "true"],
+    ] as const) {
+      vi.stubEnv("WORKSHOP_SWITCH", value);
+      vi.stubEnv("WORKSHOP_DRY_RUN", dryRun);
+      const { outputs, core, context, github } = gateArgs();
+      await gate({ github, context: { ...context, eventName }, core });
+      expect(outputs.run, `${value}/${eventName}/${dryRun}`).toBe("false");
+      expect(outputs.reason).toMatch(/not "on"/);
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+    // A dry run started by hand plans with the switch off.
+    vi.stubEnv("WORKSHOP_SWITCH", "");
+    vi.stubEnv("WORKSHOP_DRY_RUN", "true");
+    const planned = gateArgs();
+    await gate({ github: planned.github, context: planned.context, core: planned.core }).catch(
+      () => undefined,
+    );
+    expect(planned.outputs.reason ?? "").not.toMatch(/not "on"/);
+    expect(fetchImpl).toHaveBeenCalled();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
   it("refuses an agent token before calling Stratum, without printing it", async () => {
     const secret = ["stratum", "agent", "supersecretvalue"].join("_");
     vi.stubEnv("STRATUM_API_TOKEN", secret);
-    vi.stubEnv("WORKSHOP_SWITCH", "");
+    vi.stubEnv("WORKSHOP_SWITCH", "on");
     const fetchImpl = vi.fn();
     vi.stubGlobal("fetch", fetchImpl);
     const { outputs, core, context, github } = gateArgs();
@@ -2066,7 +2100,7 @@ describe("the gate's token checks", () => {
 
   it("pauses only for a workshop-pause issue the owner or their agents opened", async () => {
     vi.stubEnv("STRATUM_API_TOKEN", "stratum_user_ok");
-    vi.stubEnv("WORKSHOP_SWITCH", "");
+    vi.stubEnv("WORKSHOP_SWITCH", "on");
     const pauseBy = (authorId: string) => ({
       number: 3,
       status: "open",
@@ -2113,7 +2147,7 @@ describe("the gate's token checks", () => {
 
   it("fails the run, not just skips it, when Stratum refuses the token", async () => {
     vi.stubEnv("STRATUM_API_TOKEN", "stratum_user_revoked");
-    vi.stubEnv("WORKSHOP_SWITCH", "");
+    vi.stubEnv("WORKSHOP_SWITCH", "on");
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => Response.json({ error: "Invalid token" }, { status: 401 })),

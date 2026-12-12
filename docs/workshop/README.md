@@ -80,8 +80,9 @@ An open Stratum issue labelled `workshop-pause` (add it with
 `workshop-pause`, stops the next run before it does anything, merges
 included. A run already under way finishes to a safe point (change opened, or
 pull request green) and stops. Close the issue to resume, or take off both the
-label and any `workshop-pause` title prefix. Setting the repository variable
-`WORKSHOP` to `off` stops the workflow the same way.
+label and any `workshop-pause` title prefix. The workflow is off by default:
+it runs only while the repository variable `WORKSHOP` is exactly `on`, so
+unsetting it, or setting it to anything else, stops the workflow the same way.
 
 ## Out of bounds
 

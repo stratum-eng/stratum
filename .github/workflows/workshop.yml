@@ -26,8 +26,10 @@
 # claude-review.yml; usage, not money, is the limit here) and STRATUM_API_TOKEN (a
 # Stratum API token, read-write, limited to the @stratum/stratum project).
 #
-# Off: set the repository variable WORKSHOP to `off`, or open a Stratum issue titled
-# "workshop-pause: <reason>" (the agents' own kill switch).
+# Off by default. On: set the repository variable WORKSHOP to `on` (exactly);
+# unset or any other value keeps it off. A dry run started by hand plans with it
+# off. Pause: open a Stratum issue titled "workshop-pause: <reason>" (the agents'
+# own kill switch).
 name: Workshop
 
 on:

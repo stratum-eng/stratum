@@ -27,7 +27,7 @@ reads as 0, so a typo stops work rather than lifting a cap:
 
 | Variable | Default | What |
 | --- | --- | --- |
-| `WORKSHOP` | on | `off` stops every run at the gate |
+| `WORKSHOP` | unset (off) | Exactly `on` lets scheduled and hand-started runs go on. Unset or any other value stops them at the gate; a hand-started dry run still plans |
 | `WORKSHOP_SLOTS` | 1 | Agent jobs per run (the ramp's slots). The work job's `max-parallel` is 2, so going past 2 also needs a workflow change |
 | `WORKSHOP_DAILY_TASKS` | 2 | New tasks the workshop may start in a Central-time day. Resuming or reviewing an existing task doesn't count |
 | `WORKSHOP_FOREMAN_MAX_TURNS`, `WORKSHOP_FOREMAN_BUDGET_USD` | 60, 3 | Caps on one foreman run |
@@ -39,7 +39,9 @@ reads as 0, so a typo stops work rather than lifting a cap:
   one `workshop-pause`), as the token's owner or one of their agents; a pause
   issue anyone else opens is ignored. The next run stops at the gate, merges
   included. Close it to resume.
-- **Off:** set the repository variable `WORKSHOP` to `off`.
+- **Off:** unset the repository variable `WORKSHOP`, or set it to anything but
+  `on`. This is the default, so the workshop does nothing until someone sets it
+  to `on`.
 - **Now:** cancel the running workflow run in the Actions tab. A role run
   stopped mid-task resumes from the issue, the change and the pull request next
   time.
