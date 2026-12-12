@@ -64,6 +64,7 @@ import { sanitizeReviewConfig } from "../src/evaluation/review-guidance";
 import { hmacSha256Hex } from "../src/evaluation/signing-secret";
 import { AGENT_REVIEW_VOICE, parseFindingLine } from "../src/github/inline-review";
 import {
+  AGENT_REVIEW_CLAIM_LEASE_MS,
   agentReviewProjectRefusal,
   applyAgentReviewReport,
   getAgentReview,
@@ -550,6 +551,58 @@ describe("running a review request", () => {
     const statuses = [a, b].map((r) => (r.success ? r.data.status : "error")).sort();
     expect(statuses).toEqual(["dispatched", "skipped"]);
     expect(mocks.submitReviewJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a pending review to the delivery that holds it, until its lease runs out", async () => {
+    mocks.submitReviewJob.mockRejectedValueOnce(new Error("network connection lost"));
+    await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW).catch(
+      () => undefined,
+    );
+    mocks.submitReviewJob.mockClear();
+    // Another delivery is working on it right now.
+    await db
+      .prepare(
+        "UPDATE agent_reviews SET claim_token = 'held', claimed_at = ? WHERE change_id = 'chg_1'",
+      )
+      .bind(NOW.toISOString())
+      .run();
+    const blocked = await runAgentReview(
+      env,
+      logger,
+      { changeId: "chg_1", evaluatedSha: SHA },
+      NOW,
+    );
+    expect(blocked).toMatchObject({ data: { status: "skipped" } });
+    expect(mocks.submitReviewJob).not.toHaveBeenCalled();
+    // That delivery stopped without releasing it: once the lease is over, it can be taken up.
+    const afterLease = new Date(NOW.getTime() + AGENT_REVIEW_CLAIM_LEASE_MS + 1000);
+    const taken = await runAgentReview(
+      env,
+      logger,
+      { changeId: "chg_1", evaluatedSha: SHA },
+      afterLease,
+    );
+    expect(taken).toMatchObject({ data: { status: "dispatched" } });
+    expect(mocks.submitReviewJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("records the model it dispatches when it resumes a pending review", async () => {
+    mocks.submitReviewJob.mockRejectedValueOnce(new Error("network connection lost"));
+    await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW).catch(
+      () => undefined,
+    );
+    // Recorded under a model the policy no longer picks.
+    await db
+      .prepare(
+        "UPDATE agent_reviews SET model = 'gpt-6.2-sol', effort = 'high', escalated_by = 'x' WHERE change_id = 'chg_1'",
+      )
+      .run();
+    const retry = await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
+    expect(retry).toMatchObject({ data: { status: "dispatched", model: "gpt-6.1-terra" } });
+    const row = await db
+      .prepare("SELECT model, escalated_by FROM agent_reviews WHERE change_id = 'chg_1'")
+      .first<{ model: string; escalated_by: string | null }>();
+    expect(row).toEqual({ model: "gpt-6.1-terra", escalated_by: null });
   });
 
   it("does not take up a pending review past its deadline", async () => {

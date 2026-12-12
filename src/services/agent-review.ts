@@ -188,7 +188,16 @@ export interface AgentReviewRow {
   report_token?: string | null;
   /** Set by each delivery that takes up a pending review, so only one of two can claim it. */
   claim_token?: string | null;
+  /** When the claim was taken; another delivery may take it once the lease has run out. */
+  claimed_at?: string | null;
 }
+
+/**
+ * How long a delivery holds a pending review before another may take it up.
+ * Longer than a dispatch takes (reads, a policy load, a diff and one request
+ * to the executor), so a slow delivery is never overtaken while it works.
+ */
+export const AGENT_REVIEW_CLAIM_LEASE_MS = 5 * 60 * 1000;
 
 export function newAgentReviewId(): string {
   return `arv_${crypto.randomUUID().replace(/-/g, "")}`;
@@ -208,15 +217,14 @@ async function insertReview(
     | "cost_usd"
     | "completed_at"
     | "report_token"
-    | "claim_token"
   > & { summary?: string },
 ): Promise<boolean> {
   const result = await db
     .prepare(
       `INSERT OR IGNORE INTO agent_reviews
          (id, change_id, project_id, evaluated_sha, pr_head_sha, model, effort, escalated_by,
-          status, summary, deadline_at, created_at, completed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          status, summary, deadline_at, created_at, completed_at, claim_token, claimed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       row.id,
@@ -232,6 +240,8 @@ async function insertReview(
       row.deadline_at,
       row.created_at,
       row.status === "pending" || row.status === "dispatched" ? null : row.created_at,
+      row.claim_token ?? null,
+      row.claimed_at ?? null,
     )
     .run();
   return (result.meta?.changes ?? 0) > 0;
@@ -398,15 +408,31 @@ export async function runAgentReview(
   const timeoutSeconds = settings.timeoutMinutes * 60;
   const deadline = new Date(now.getTime() + reviewJobAllowanceMs(timeoutSeconds)).toISOString();
   let reviewId: string;
+  // A delivery holds the row by its claim token while it works on it. Another
+  // delivery may take it only when no one holds it (released after a failure)
+  // or the holder's lease has run out (it stopped without releasing), so a
+  // revision is never handed to the executor twice at once.
+  const claimToken = crypto.randomUUID();
+  const claimedAt = now.toISOString();
   if (existing) {
-    // Claim the pending row before dispatching it: of two deliveries that
-    // both read it, only the one whose compare-and-set lands goes on, so a
-    // revision is never handed to the executor twice at once.
+    // Resumed with this delivery's model choice, so the row prices the report
+    // with the model the executor is actually given.
     const claimed = await env.DB.prepare(
-      `UPDATE agent_reviews SET deadline_at = ?, claim_token = ?
-        WHERE id = ? AND status = 'pending' AND claim_token IS ?`,
+      `UPDATE agent_reviews
+          SET deadline_at = ?, claim_token = ?, claimed_at = ?, model = ?, effort = ?, escalated_by = ?
+        WHERE id = ? AND status = 'pending'
+          AND (claim_token IS NULL OR claimed_at IS NULL OR claimed_at < ?)`,
     )
-      .bind(deadline, crypto.randomUUID(), existing.id, existing.claim_token ?? null)
+      .bind(
+        deadline,
+        claimToken,
+        claimedAt,
+        choice.model,
+        choice.effort,
+        choice.escalatedBy ?? null,
+        existing.id,
+        new Date(now.getTime() - AGENT_REVIEW_CLAIM_LEASE_MS).toISOString(),
+      )
       .run()
       .then((result) => (result.meta?.changes ?? 0) > 0)
       .catch(() => null);
@@ -427,6 +453,8 @@ export async function runAgentReview(
       status: "pending",
       deadline_at: deadline,
       created_at: now.toISOString(),
+      claim_token: claimToken,
+      claimed_at: claimedAt,
     }).catch((error: unknown) => {
       logger.warn("Agent review could not be recorded", {
         changeId: change.id,
@@ -438,108 +466,122 @@ export async function runAgentReview(
     if (!inserted) return skip("this revision already has an agent review");
   }
 
-  // Until the executor takes the job the row stays `pending`, so a failure
-  // from here on (a thrown budget read, a refusal that could not be written)
-  // is retried and the next delivery picks the same row up again.
-  const notRun = async (status: "errored" | "refused", reason: string) => {
-    try {
-      await markNotRun(env.DB, reviewId, status, reason, now);
-    } catch (error) {
-      return transient(
-        `the review could not be marked ${status}: ${error instanceof Error ? error.message : String(error)}`,
+  // Released in `finally` if the executor never took the job.
+  let handedOff = false;
+  try {
+    // Until the executor takes the job the row stays `pending`, so a failure
+    // from here on (a thrown budget read, a refusal that could not be written)
+    // is retried and the next delivery picks the same row up again.
+    const notRun = async (status: "errored" | "refused", reason: string) => {
+      try {
+        await markNotRun(env.DB, reviewId, status, reason, now);
+      } catch (error) {
+        return transient(
+          `the review could not be marked ${status}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      logger.warn("Agent review not run", { changeId: change.id, reviewId, reason });
+      return ok<AgentReviewJobOutcome>({ status: "refused", reviewId, reason });
+    };
+
+    // The operator's budgets, the same ones Stratum Review spends against,
+    // checked for the most this review could cost.
+    const budgetConfig = reviewBudgetConfig(env, logger);
+    const subject = {
+      projectId: project.id,
+      namespace: project.namespace,
+      projectName: projectDisplayName(project),
+    };
+    const estimate = usdForUsage(
+      agentPriceKey(choice.model),
+      worstCaseUsage(settings.maxInputTokens),
+      budgetConfig.prices,
+    );
+    const decision = await checkReviewBudget(env.DB, logger, budgetConfig, subject, estimate, now);
+    if (!decision.admitted) return notRun("refused", decision.reason);
+
+    const executor = ciExecutorConfig(env);
+    if (executor.status !== "configured") return notRun("refused", executor.reason);
+    const callbackUrl = reviewCallbackUrl(env);
+    if (callbackUrl === null) {
+      return notRun(
+        "refused",
+        "this instance has no public URL to give the CI executor; the operator must set APP_URL",
       );
     }
-    logger.warn("Agent review not run", { changeId: change.id, reviewId, reason });
-    return ok<AgentReviewJobOutcome>({ status: "refused", reviewId, reason });
-  };
+    const headTreeSha = diffResult.data.workspaceTreeOid;
+    if (!headTreeSha) return notRun("errored", "the evaluated revision has no recorded tree id");
 
-  // The operator's budgets, the same ones Stratum Review spends against,
-  // checked for the most this review could cost.
-  const budgetConfig = reviewBudgetConfig(env, logger);
-  const subject = {
-    projectId: project.id,
-    namespace: project.namespace,
-    projectName: projectDisplayName(project),
-  };
-  const estimate = usdForUsage(
-    agentPriceKey(choice.model),
-    worstCaseUsage(settings.maxInputTokens),
-    budgetConfig.prices,
-  );
-  const decision = await checkReviewBudget(env.DB, logger, budgetConfig, subject, estimate, now);
-  if (!decision.admitted) return notRun("refused", decision.reason);
+    // Read scope, minted per job, sent only inside the signed request, and used
+    // by the executor outside the container to fetch the base commit.
+    const repoToken = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
+    if (!repoToken.success) return notRun("errored", "a read token could not be minted");
+    const origin = new URL(callbackUrl).origin;
+    const repository = repositorySpec(project.remote, repoToken.data, now);
 
-  const executor = ciExecutorConfig(env);
-  if (executor.status !== "configured") return notRun("refused", executor.reason);
-  const callbackUrl = reviewCallbackUrl(env);
-  if (callbackUrl === null) {
-    return notRun(
-      "refused",
-      "this instance has no public URL to give the CI executor; the operator must set APP_URL",
-    );
-  }
-  const headTreeSha = diffResult.data.workspaceTreeOid;
-  if (!headTreeSha) return notRun("errored", "the evaluated revision has no recorded tree id");
+    const failure = await submitReviewJob(executor, logger, {
+      event: "review.requested",
+      reviewId,
+      changeId: change.id,
+      project: projectDisplayName(project),
+      projectId: project.id,
+      baseSha: diffResult.data.mergeBaseOid,
+      headSha: message.evaluatedSha,
+      headTreeSha,
+      diff,
+      callbackUrl,
+      deadline,
+      job: {
+        profile: "review",
+        origin: "project",
+        timeoutSeconds,
+        allowHosts: [],
+        repository,
+        logUrl: `${origin}/${stripAt(project.namespace)}/${project.slug}/changes/${encodeURIComponent(change.id)}`,
+        model: choice.model,
+        effort: choice.effort,
+        brief: AGENT_REVIEW_BRIEF,
+        context: agentReviewContext(change),
+        notes: settings.notes,
+        maxInputTokens: settings.maxInputTokens,
+        maxRequests: settings.maxRequests,
+      },
+    });
+    if (failure !== null) return notRun("errored", failure);
+    handedOff = true;
 
-  // Read scope, minted per job, sent only inside the signed request, and used
-  // by the executor outside the container to fetch the base commit.
-  const repoToken = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
-  if (!repoToken.success) return notRun("errored", "a read token could not be minted");
-  const origin = new URL(callbackUrl).origin;
-  const repository = repositorySpec(project.remote, repoToken.data, now);
+    // The executor has it. A failed write here leaves the row `pending`, which
+    // a report still finishes; returning success keeps it from being sent twice.
+    await env.DB.prepare(
+      "UPDATE agent_reviews SET status = 'dispatched', deadline_at = ? WHERE id = ? AND status = 'pending'",
+    )
+      .bind(deadline, reviewId)
+      .run()
+      .catch((error: unknown) => {
+        logger.warn("Agent review dispatched but not marked so", {
+          reviewId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
 
-  const failure = await submitReviewJob(executor, logger, {
-    event: "review.requested",
-    reviewId,
-    changeId: change.id,
-    project: projectDisplayName(project),
-    projectId: project.id,
-    baseSha: diffResult.data.mergeBaseOid,
-    headSha: message.evaluatedSha,
-    headTreeSha,
-    diff,
-    callbackUrl,
-    deadline,
-    job: {
-      profile: "review",
-      origin: "project",
-      timeoutSeconds,
-      allowHosts: [],
-      repository,
-      logUrl: `${origin}/${stripAt(project.namespace)}/${project.slug}/changes/${encodeURIComponent(change.id)}`,
+    logger.info("Agent review dispatched", {
+      changeId: change.id,
+      reviewId,
       model: choice.model,
       effort: choice.effort,
-      brief: AGENT_REVIEW_BRIEF,
-      context: agentReviewContext(change),
-      notes: settings.notes,
-      maxInputTokens: settings.maxInputTokens,
-      maxRequests: settings.maxRequests,
-    },
-  });
-  if (failure !== null) return notRun("errored", failure);
-
-  // The executor has it. A failed write here leaves the row `pending`, which
-  // a report still finishes; returning success keeps it from being sent twice.
-  await env.DB.prepare(
-    "UPDATE agent_reviews SET status = 'dispatched', deadline_at = ? WHERE id = ? AND status = 'pending'",
-  )
-    .bind(deadline, reviewId)
-    .run()
-    .catch((error: unknown) => {
-      logger.warn("Agent review dispatched but not marked so", {
-        reviewId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      ...(choice.escalatedBy !== undefined ? { escalatedBy: choice.escalatedBy } : {}),
     });
-
-  logger.info("Agent review dispatched", {
-    changeId: change.id,
-    reviewId,
-    model: choice.model,
-    effort: choice.effort,
-    ...(choice.escalatedBy !== undefined ? { escalatedBy: choice.escalatedBy } : {}),
-  });
-  return ok({ status: "dispatched", reviewId, model: choice.model });
+    return ok({ status: "dispatched", reviewId, model: choice.model });
+  } finally {
+    if (!handedOff) {
+      await env.DB.prepare(
+        "UPDATE agent_reviews SET claim_token = NULL WHERE id = ? AND claim_token = ? AND status = 'pending'",
+      )
+        .bind(reviewId, claimToken)
+        .run()
+        .catch(() => undefined);
+    }
+  }
 }
 
 // --------------------------------------------------------------------- report
