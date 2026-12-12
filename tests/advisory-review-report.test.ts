@@ -128,6 +128,22 @@ describe("the advisory review streak", () => {
     expect(readFileSync(join(dir, "calls"), "utf8")).toContain("runs page 2");
   });
 
+  it("reads past a page that held only skipped runs", () => {
+    // Drafts, forks and bot-sent events: GitHub lists them as skipped runs.
+    page(1, [
+      [990, "passed-over"],
+      [989, "passed-over"],
+    ]);
+    page(2, [
+      [900, "completed"],
+      [899, "completed"],
+    ]);
+    steps(900, [NOTE]);
+    steps(899, [NOTE]);
+    run({ RUNS_PER_PAGE: "2" });
+    expect(opened()).toBe(true);
+  });
+
   it("leaves the streak undecided, opening nothing, after the last page", () => {
     page(1, [[990, "completed"]]);
     page(2, [[989, "completed"]]);

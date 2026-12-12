@@ -158,13 +158,17 @@ streak() {
   local page=1 rows missed=0 links="" decided=""
   while [ -z "$decided" ] && [ "$page" -le "$MAX_PAGES" ]; do
     if ! rows=$(gh api "repos/${repo}/actions/workflows/${WORKFLOW_FILE}/runs?event=pull_request&per_page=${RUNS_PER_PAGE}&page=${page}" \
-      --jq ".workflow_runs[] | select(.id != ${GITHUB_RUN_ID} and (.status != \"completed\" or .conclusion == \"success\" or .conclusion == \"failure\" or .conclusion == \"cancelled\")) | \"\\(.id) \\(.status)\""); then
+      --jq ".workflow_runs[] | select(.id != ${GITHUB_RUN_ID}) | if (.status != \"completed\" or .conclusion == \"success\" or .conclusion == \"failure\" or .conclusion == \"cancelled\") then \"\\(.id) \\(.status)\" else \"\\(.id) passed-over\" end"); then
       echo "::warning::Could not list earlier ${WORKFLOW_FILE} runs, so the failure streak is unknown this time."
       return 0
     fi
+    # Every run on the page gives a line (a skipped one says "passed-over"), so
+    # an empty answer means the listing really has ended, not that a page held
+    # only skipped runs.
     [ -z "$rows" ] && { decided=end; break; }
     while read -r id status; do
       [ -z "$id" ] && continue
+      [ "$status" = "passed-over" ] && continue
       case "$(run_state "$id" "$status")" in
         missed)
           missed=$((missed + 1))
