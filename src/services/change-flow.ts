@@ -18,6 +18,7 @@ import { ADVISORY_WOULD_FAIL, advisoryResult } from "../evaluation/advisory";
 import { diffFilePaths } from "../evaluation/diff-lines";
 import { DEFAULT_TOTAL_BUDGET_MS, llmReviewDeadlineMs, llmTimeoutMs } from "../evaluation/limits";
 import { resolveLlmProvider } from "../evaluation/llm-byok";
+import { operatorGateway } from "../evaluation/llm-provider";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
 import type { SandboxRepoAccess } from "../evaluation/sandbox-evaluator";
 import type {
@@ -315,14 +316,7 @@ export async function buildEvaluators(
               // Through the operator's AI Gateway when one is named, so
               // Cloudflare's own logs, prices and spend policies see
               // exactly the calls the budgets count (SI-60).
-              ...(env.REVIEW_AI_GATEWAY_ID?.trim()
-                ? {
-                    gateway: {
-                      id: env.REVIEW_AI_GATEWAY_ID.trim(),
-                      metadata: { stratum_project: project.id },
-                    },
-                  }
-                : {}),
+              ...operatorGateway(env.REVIEW_AI_GATEWAY_ID, { stratum_project: project.id }),
               // One affinity id per project keeps its reviews on one
               // model instance, where the shared prefix (system prompt
               // and policy context) can come from the prompt cache:

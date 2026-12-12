@@ -377,7 +377,7 @@ other rates in force. JSON that does not parse leaves the built-in table in
 force.
 
 To have Cloudflare see the same calls, name an AI Gateway in your account in
-`REVIEW_AI_GATEWAY_ID`: review calls are then routed through it, tagged with
+`REVIEW_AI_GATEWAY_ID`: review calls and the daily reviewer canary are then routed through it, tagged with
 `stratum_project` metadata, so its logs, cost analytics and any spend policy
 you put on it cover exactly what the budgets count. With the gateway, your
 account id in `CLOUDFLARE_ACCOUNT_ID` and a token with **Account Analytics
