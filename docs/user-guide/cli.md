@@ -210,7 +210,9 @@ stratum workspace list acme/billing
 stratum workspace delete acme/billing fix-retries
 ```
 
-A workspace that is more than 30 days old is cleaned up overnight, along with
+`stratum workspace delete` is refused while a change from the workspace is
+still open (anything but merged, rejected or reverted), and each delete is
+recorded in the audit log. A workspace that is more than 30 days old is cleaned up overnight, along with
 its git remote, once no change from it is still in progress: every change from
 it must be merged, rejected or reverted. A workspace with an open, evaluating,
 accepted or promoted change is kept however old it is.

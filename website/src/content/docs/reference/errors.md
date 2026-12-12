@@ -268,6 +268,17 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   closing its pull request). `rejectedChangeId` names that change. A `git push`
   to it is refused in-protocol with the same words. Reads still work for its
   writers; start a new workspace to continue the work.
+- `WORKSPACE_HAS_OPEN_CHANGE` — `409` from a workspace delete while a change
+  from the workspace is not merged, rejected or reverted. `changeId` names it.
+  Nothing was deleted.
+- `WORKSPACE_DELETE_UNAVAILABLE` — `503` from a workspace delete: the
+  open-change check or the repository delete failed, and the workspace was
+  kept. Retry after `Retry-After` seconds.
+- `WORKSPACE_DELETE_INCOMPLETE` — `500` from a workspace delete that stopped
+  partway and could not put the workspace's record back. The repository is
+  kept; an operator restores the record.
+- `WORKSPACE_DELETED` — `409` from creating a change on a workspace that was
+  deleted while the change was being opened. The change (`changeId`) was closed.
 - `SUBMODULES_UNSUPPORTED` — a gitlink entry (any depth) and/or a root-level
   `.gitmodules` file was found on import, or in the workspace a change is being
   created from — a gated push and `POST /api/projects/{name}/changes` alike,

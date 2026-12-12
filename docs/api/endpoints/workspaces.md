@@ -225,3 +225,42 @@ curl -X POST https://stratum.example.com/api/workspaces/@acme/billing/workspaces
   the workspace, the expiry and the kind of credential that minted it. A refused
   use of an expired or revoked credential is recorded as `auth.failed` with
   method `workspace_git_token`. The secret itself is never logged or stored.
+
+## Delete a Workspace
+`DELETE /api/workspaces/{namespace}/{slug}/workspaces/{name}`
+
+Deletes the workspace and its git repository. Backs the MCP tool
+`stratum_delete_workspace`; see
+[Deleting a workspace](../../user-guide/mcp.md#deleting-a-workspace).
+
+```bash
+curl -X DELETE https://stratum.example.com/api/workspaces/@acme/billing/workspaces/fix-retries \
+  -H "Authorization: Bearer $STRATUM_TOKEN"
+# → 200 {"deleted":true,"workspace":"fix-retries"}
+# again → 200 {"deleted":false,"alreadyDeleted":true,"workspace":"fix-retries"}
+```
+
+- **Who may delete:** someone who can push to the workspace (its creator or a
+  project admin), with a write credential; agent tokens may. A read-only
+  credential gets `403 TOKEN_SCOPE_INSUFFICIENT`. A workspace the caller may not
+  write is a `404`, and so is any workspace in a project the caller cannot
+  write, whether or not it exists.
+- **Idempotent:** for a writer of the project, a workspace that is already gone
+  answers `200` with `deleted: false` and `alreadyDeleted: true`.
+- **Open changes:** refused with `409 WORKSPACE_HAS_OPEN_CHANGE`, naming the
+  change in `changeId`, while any change from the workspace is not merged,
+  rejected or reverted. Nothing is deleted.
+- **`503 WORKSPACE_DELETE_UNAVAILABLE`:** the open-change check could not run, or
+  the repository could not be deleted; the workspace is kept. Retry after
+  `Retry-After` seconds.
+- **`500 WORKSPACE_DELETE_INCOMPLETE`:** the delete stopped partway and the
+  workspace's record could not be put back; the repository is kept.
+- **Opening a change at the same moment:** a change opened from the workspace
+  while it is being deleted is closed and refused with `409 WORKSPACE_DELETED`.
+- **Audit:** each delete is recorded as `workspace.deleted`, with the workspace's
+  name and creation time. If that row cannot be written after the delete went
+  through, the answer adds `auditRecorded: false`.
+
+The older `DELETE /api/workspaces/{name}?projectId={id}` (used by
+`stratum workspace delete`) applies the same rules, except that a workspace
+that does not exist is a `404`.

@@ -916,6 +916,9 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   // SI-132: authorizes through canWriteProject and canWriteWorkspace with the
   // request's binding, and merges only that project's own default branch.
   "POST /api/workspaces/:namespace/:slug/workspaces/:name/update",
+  // SI-154: authorizes through canWriteProject and canWriteWorkspace with the
+  // request's binding, so a token bound to another project gets a 404.
+  "DELETE /api/workspaces/:namespace/:slug/workspaces/:name",
   "PUT /api/projects/:namespace/:slug/secrets/:name",
   // Push mirror (#417): every route authorizes through mirror.ts `requireAdmin`
   // (isProjectAdmin with the request's binding).

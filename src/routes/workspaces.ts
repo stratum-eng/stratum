@@ -51,7 +51,7 @@ import {
   updateWorkspaceFromProject,
   withDiffBuildSlot,
 } from "../storage/git-ops";
-import { forkArtifactsRepo } from "../storage/rpc-dispose";
+import { artifactsRepoExists, forkArtifactsRepo } from "../storage/rpc-dispose";
 import {
   deleteWorkspace,
   getProjectById,
@@ -67,7 +67,7 @@ import {
   type MintingCredential,
   mintWorkspaceGitCredential,
 } from "../storage/workspace-git-credentials";
-import type { Env } from "../types";
+import type { Env, ProjectEntry, WorkspaceEntry } from "../types";
 import { getArtifactsRepoName, projectDefaultBranch } from "../types";
 import {
   canWriteProject,
@@ -1630,6 +1630,274 @@ app.post("/:name/merge", (c) => {
   );
 });
 
+/**
+ * A repository delete that failed only because the repository is already gone
+ * (the outcome we wanted). Same test as the nightly sweep and account deletion.
+ */
+function repositoryAlreadyGone(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /not[ _-]?found|404|does not exist|no such/i.test(message);
+}
+
+type OpenChangeCheck =
+  | { kind: "none" }
+  | { kind: "open"; changeId: string }
+  | { kind: "unreadable" };
+
+async function openChangeOn(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+  project: ProjectEntry,
+  workspaceName: string,
+): Promise<OpenChangeCheck> {
+  const open = await listOpenChangesForWorkspace(
+    c.env.DB,
+    logger,
+    { id: project.id, displayName: `${project.namespace}/${project.slug}` },
+    workspaceName,
+    1,
+  );
+  if (!open.success) return { kind: "unreadable" };
+  const first = open.data[0];
+  return first ? { kind: "open", changeId: first.id } : { kind: "none" };
+}
+
+function openChangeRefusal(workspaceName: string, changeId: string): Response {
+  // The code leads the message too: an MCP client passes on only the text.
+  return new Response(
+    JSON.stringify({
+      error: `WORKSPACE_HAS_OPEN_CHANGE: workspace '${workspaceName}' still has an open change (${changeId}). Merge or reject it first, then delete the workspace.`,
+      code: "WORKSPACE_HAS_OPEN_CHANGE",
+      changeId,
+    }),
+    { status: 409, headers: { "Content-Type": "application/json" } },
+  );
+}
+
+function openChangeUnreadable(): Response {
+  return new Response(
+    JSON.stringify({
+      error:
+        "WORKSPACE_DELETE_UNAVAILABLE: Stratum could not check the workspace for open changes, so nothing was deleted. Try again in a minute.",
+      code: "WORKSPACE_DELETE_UNAVAILABLE",
+    }),
+    { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "60" } },
+  );
+}
+
+/**
+ * Delete a workspace the caller has already been authorized to write (SI-154).
+ *
+ * Refused while any change from the workspace is still open (not merged,
+ * rejected or reverted): its pull request and evaluations read from the
+ * workspace's repository. The order follows the nightly sweep (SI-146): the
+ * entry goes first, since a change is opened by reading it, then the check
+ * runs again, so a change opened in between puts the entry back. A
+ * repository delete that fails for any reason but "already gone" also puts
+ * the entry back, so no repository is left without a record to find it by.
+ */
+async function removeWorkspace(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+  project: ProjectEntry,
+  workspace: WorkspaceEntry,
+): Promise<Response> {
+  const workspaceName = workspace.name;
+  /**
+   * Put the entry back after a delete that stopped partway. Answers with the
+   * refusal the caller meant to give, or, when the entry could not be put
+   * back, with a 500 that says so: the repository is still there, but the
+   * workspace no longer lists until an operator restores its record.
+   */
+  const restoreThen = async (why: string, refusal: Response): Promise<Response> => {
+    const put = await setWorkspace(c.env.STATE, project.id, workspace, logger);
+    if (put.success) return refusal;
+    logger.error("Could not put a workspace entry back after a stopped delete", put.error, {
+      workspaceName,
+      projectId: project.id,
+      remote: workspace.remote,
+      why,
+    });
+    return c.json(
+      {
+        error: `WORKSPACE_DELETE_INCOMPLETE: the delete of workspace '${workspaceName}' stopped (${why}) and its record could not be put back. Its repository was kept; ask an operator to restore the workspace.`,
+        code: "WORKSPACE_DELETE_INCOMPLETE",
+      },
+      500,
+    );
+  };
+
+  const before = await openChangeOn(c, logger, project, workspaceName);
+  if (before.kind === "unreadable") return openChangeUnreadable();
+  if (before.kind === "open") return openChangeRefusal(workspaceName, before.changeId);
+
+  const removed = await deleteWorkspace(c.env.STATE, project.id, workspaceName, logger);
+  if (!removed.success) {
+    logger.error("Failed to delete workspace", removed.error);
+    return internalError("Internal error");
+  }
+
+  const after = await openChangeOn(c, logger, project, workspaceName);
+  if (after.kind !== "none") {
+    return after.kind === "open"
+      ? restoreThen(
+          "a change was opened during the delete",
+          openChangeRefusal(workspaceName, after.changeId),
+        )
+      : restoreThen("the open-change check failed", openChangeUnreadable());
+  }
+
+  // Delete the Artifacts fork by its remote-derived repo name (the workspace name
+  // is NOT the Artifacts repo id). If the remote isn't a recognizable Artifacts
+  // host, skip the delete rather than blindly deleting a bare name.
+  const artifactsRepoName = artifactsRepoNameFromRemote(workspace.remote);
+  if (artifactsRepoName) {
+    try {
+      await c.env.ARTIFACTS.delete(artifactsRepoName);
+    } catch (error) {
+      // A failure can still have deleted the repository (a timeout after the
+      // delete went through), so look before putting the entry back: an entry
+      // whose repository is gone is not kept.
+      if (
+        !repositoryAlreadyGone(error) &&
+        (await artifactsRepoExists(c.env.ARTIFACTS, artifactsRepoName))
+      ) {
+        logger.warn(`[workspaces] Failed to delete Artifacts repo "${artifactsRepoName}"`, {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return restoreThen(
+          "the repository could not be deleted",
+          new Response(
+            JSON.stringify({
+              error:
+                "WORKSPACE_DELETE_UNAVAILABLE: Stratum could not delete the workspace's repository, so the workspace was kept. Try again in a minute.",
+              code: "WORKSPACE_DELETE_UNAVAILABLE",
+            }),
+            { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "60" } },
+          ),
+        );
+      }
+    }
+  } else {
+    logger.warn("[workspaces] Skipping Artifacts delete — remote is not an Artifacts host", {
+      workspaceName,
+      remote: workspace.remote,
+    });
+  }
+
+  const agentId = c.get("agentId");
+  // The delete has happened by now and cannot be taken back, so a failed audit
+  // write does not turn it into an error. It is logged with everything the row
+  // would hold, and the answer says the row is missing.
+  const audited = await recordAudit(c.env.DB, logger, {
+    action: "workspace.deleted",
+    actorType: agentId !== undefined ? "agent" : "user",
+    actorId: agentId ?? c.get("userId") ?? c.get("agentOwnerId"),
+    subject: workspaceName,
+    project,
+    detail: {
+      workspace: workspaceName,
+      createdAt: workspace.createdAt,
+      repositoryDeleted: artifactsRepoName !== null,
+      ...(c.get("oauthClientId") !== undefined ? { oauthClientId: c.get("oauthClientId") } : {}),
+    },
+  });
+
+  if (!audited.success) {
+    logger.error("Workspace deleted without its audit row", audited.error, {
+      workspaceName,
+      projectId: project.id,
+      actorType: agentId !== undefined ? "agent" : "user",
+      actorId: agentId ?? c.get("userId") ?? c.get("agentOwnerId"),
+      createdAt: workspace.createdAt,
+    });
+  }
+
+  logger.info("Workspace deleted", { workspaceName, projectId: project.id });
+  return ok({
+    deleted: true,
+    workspace: workspaceName,
+    ...(audited.success ? {} : { auditRecorded: false }),
+  });
+}
+
+// DELETE /workspaces/:namespace/:slug/workspaces/:name (SI-154)
+//
+// The route behind the MCP tool `stratum_delete_workspace`. Same write rule as
+// a commit or a push: project write and workspace write (its creator or a
+// project admin). Idempotent for a writer of the project: a workspace that is
+// already gone answers 200 with `deleted: false`. Anyone else gets the same 404
+// for a missing workspace as for one they may not touch.
+app.delete("/:namespace/:slug/workspaces/:name", async (c) => {
+  const logger = createLogger({
+    requestId: crypto.randomUUID(),
+    userId: c.get("userId"),
+    path: c.req.path,
+    method: c.req.method,
+  });
+
+  const userId = c.get("userId");
+  const agentOwnerId = c.get("agentOwnerId");
+  if (!userId && !agentOwnerId) return unauthorized("Authentication required");
+
+  // The middleware already refuses a read-only credential on a DELETE; repeated
+  // because a delete should not rest on one check.
+  if (c.get("tokenScope") === "read") {
+    return c.json(
+      {
+        error: "A read-only credential cannot delete a workspace",
+        code: "TOKEN_SCOPE_INSUFFICIENT",
+      },
+      403,
+    );
+  }
+
+  const { namespace, slug, name: workspaceName } = c.req.param();
+  if (!isValidSlug(workspaceName)) return badRequest("invalid workspace name");
+
+  const projectResult = await getProjectByPath(c.env.STATE, namespace, slug, logger);
+  if (!projectResult.success) {
+    if (projectResult.error.code !== "NOT_FOUND") {
+      logger.error("Failed to get project", projectResult.error);
+    }
+    return notFound("Project", `${namespace}/${slug}`);
+  }
+  const project = projectResult.data;
+  const binding = credentialBindingFrom(c);
+
+  // A 404, as on the commit and remote-credential routes, so the endpoint never
+  // confirms that a private project exists.
+  if (!(await canWriteProject(c.env.DB, project, binding, userId, agentOwnerId))) {
+    return notFound("Project", `${namespace}/${slug}`);
+  }
+
+  const workspaceResult = await getWorkspace(c.env.STATE, project.id, workspaceName, logger);
+  if (!workspaceResult.success) {
+    if (workspaceResult.error.code === "NOT_FOUND") {
+      // Already gone. A writer of the project can list its workspaces anyway,
+      // so saying so reveals nothing, and a retry after a lost answer succeeds.
+      return ok({ deleted: false, alreadyDeleted: true, workspace: workspaceName });
+    }
+    logger.error("Failed to get workspace", workspaceResult.error);
+    return internalError("Internal error");
+  }
+  const workspace = workspaceResult.data;
+
+  if (!(await canWriteWorkspace(c.env.DB, project, workspace, binding, userId, agentOwnerId))) {
+    logger.warn("Delete denied — insufficient workspace write access", {
+      workspaceName,
+      projectId: project.id,
+    });
+    return notFound("Workspace", workspaceName);
+  }
+
+  if (await isTargetDeleting(c.env, project, logger)) {
+    return c.json({ error: "Project is being deleted", code: "TARGET_DELETING" }, 409);
+  }
+
+  return removeWorkspace(c, logger, project, workspace);
+});
+
 // DELETE /workspaces/:name - Delete a workspace
 app.delete("/:name", async (c) => {
   const logger = createLogger({
@@ -1702,31 +1970,7 @@ app.delete("/:name", async (c) => {
     return notFound("Workspace", workspaceName);
   }
 
-  // Delete the Artifacts fork by its remote-derived repo name (the workspace name
-  // is NOT the Artifacts repo id). If the remote isn't a recognizable Artifacts
-  // host, skip the delete rather than blindly deleting a bare name.
-  const artifactsRepoName = artifactsRepoNameFromRemote(workspace.remote);
-  if (artifactsRepoName) {
-    await c.env.ARTIFACTS.delete(artifactsRepoName).catch((err: unknown) => {
-      logger.warn(`[workspaces] Failed to delete Artifacts repo "${artifactsRepoName}"`, {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    });
-  } else {
-    logger.warn("[workspaces] Skipping Artifacts delete — remote is not an Artifacts host", {
-      workspaceName,
-      remote: workspace.remote,
-    });
-  }
-
-  const deleteResult = await deleteWorkspace(c.env.STATE, projectId, workspaceName, logger);
-  if (!deleteResult.success) {
-    logger.error("Failed to delete workspace", deleteResult.error);
-    return internalError("Internal error");
-  }
-
-  logger.info("Workspace deleted", { workspaceName, projectId });
-  return ok({ deleted: true, workspace: workspaceName });
+  return removeWorkspace(c, logger, project, workspace);
 });
 
 export { app as workspacesRouter };
