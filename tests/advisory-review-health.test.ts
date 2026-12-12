@@ -6,6 +6,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { advisoryResult, outcomeToStore } from "../src/evaluation/advisory";
+import { AI_LIMIT_REACHED_REASON } from "../src/evaluation/ai-limit";
 import { numberDiffLines } from "../src/evaluation/diff-lines";
 import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import { WorkersAiProvider } from "../src/evaluation/llm-provider";
@@ -15,6 +16,7 @@ import {
   CANARY_SOUND_DIFF,
   CANARY_UNSOUND_DIFF,
   EVALUATION_HEALTH_ALERT_TITLE,
+  SPEND_LIMIT_CAUSE,
   countUnfinishedAdvisoryReviews,
   runEvaluationHealthCheck,
   unfinishedReviewCause,
@@ -290,6 +292,48 @@ describe("the health check alerts on advisory reviews that didn't finish", () =>
     raw.prepare("DELETE FROM eval_runs").run();
     const healthy = await runEvaluationHealthCheck(env, logger, NOW);
     expect(healthy).toMatchObject({ findings: [], alert: { status: "closed", number: 1 } });
+  });
+});
+
+describe("the health check and the AI Gateway spend limit", () => {
+  const limited = (advisory: (r: string, p?: boolean, e?: Partial<EvalResult>) => EvalResult) =>
+    advisory(AI_LIMIT_REACHED_REASON, false, { incomplete: { unreviewed: [] } });
+
+  it("reads a spend-limit reason as its own cause", () => {
+    expect(unfinishedReviewCause(AI_LIMIT_REACHED_REASON)).toBe("limit");
+  });
+
+  it("raises one plain finding for every refusal in the day, not one per review", async () => {
+    const { env, run, reviewed, advisory } = makeEnv();
+    for (let i = 0; i < 12; i++) run(limited(advisory));
+    for (let i = 0; i < 3; i++) run(reviewed());
+    const { findings } = await countUnfinishedAdvisoryReviews(env, logger, NOW);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatch(
+      new RegExp(`^${SPEND_LIMIT_CAUSE}: 12 advisory AI reviews were not run`),
+    );
+    expect(findings[0]).not.toContain("provider error");
+
+    const first = await runEvaluationHealthCheck(env, logger, NOW);
+    expect(first.alert).toEqual({ status: "opened", number: 1 });
+    run(limited(advisory));
+    const again = await runEvaluationHealthCheck(env, logger, NOW);
+    expect(again.alert).toMatchObject({ number: 1 });
+    const open = await listIssues(env.DB, logger, project.name, "open", { projectId: project.id });
+    expect(open.success && open.data).toHaveLength(1);
+    expect(open.success && open.data[0]?.body).toContain(SPEND_LIMIT_CAUSE);
+  });
+
+  it("names the limit beside a reviewer that is also failing", async () => {
+    const { env, run, timedOut, advisory } = makeEnv();
+    for (let i = 0; i < ADVISORY_UNFINISHED_MIN_COUNT; i++) run(timedOut());
+    run(limited(advisory));
+    const { findings } = await countUnfinishedAdvisoryReviews(env, logger, NOW);
+    expect(findings).toHaveLength(2);
+    expect(findings[0]).toContain(`${ADVISORY_UNFINISHED_MIN_COUNT} ran out of time`);
+    expect(findings[1]).toMatch(
+      new RegExp(`^${SPEND_LIMIT_CAUSE}: 1 advisory AI review was not run`),
+    );
   });
 });
 

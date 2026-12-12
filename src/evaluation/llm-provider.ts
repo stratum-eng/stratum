@@ -2,6 +2,7 @@ import type { AiBinding } from "../types";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
+import { AiLimitReachedError, isAiSpendLimitRefusal } from "./ai-limit";
 import { LLM_MAX_OUTPUT_TOKENS } from "./limits";
 
 /**
@@ -149,11 +150,28 @@ export class LlmProviderResponseError extends AppError {
 
 function transportError(error: unknown): AppError {
   const message = error instanceof Error ? error.message : String(error);
+  // The AI Gateway's spend limit: fixed words, and the caller does not retry.
+  if (isAiSpendLimitRefusal(undefined, message)) return new AiLimitReachedError();
   return new ExternalServiceError(
     "LLM",
     message,
     error instanceof Error ? error : undefined,
   ) as AppError;
+}
+
+/** Bytes of a refusal's body read to tell a spend limit from a rate limit. */
+const REFUSAL_BODY_BYTES = 4096;
+
+/** Whether a non-2xx answer is the AI Gateway's spend limit refusing the call. */
+async function isSpendLimitResponse(response: Response): Promise<boolean> {
+  if (response.status === 402) return true;
+  if (response.status !== 403 && response.status !== 429) return false;
+  try {
+    const text = (await response.text()).slice(0, REFUSAL_BODY_BYTES);
+    return isAiSpendLimitRefusal(response.status, text);
+  } catch {
+    return false;
+  }
 }
 
 /** How long any provider gets before the gate gives up on it. */
@@ -305,8 +323,14 @@ export class WorkersAiProvider implements LlmProvider {
       // once more without it, inside what is left of the same timeout, and let
       // the evaluator validate the answer as it always has.
       const remainingMs = timeoutMs - (Date.now() - started);
-      if (!jsonSchema || !isJsonModeRefusal(error) || remainingMs <= 0) {
-        return err(transportError(error));
+      const failure = transportError(error);
+      if (
+        failure instanceof AiLimitReachedError ||
+        !jsonSchema ||
+        !isJsonModeRefusal(error) ||
+        remainingMs <= 0
+      ) {
+        return err(failure);
       }
       try {
         raw = await withTimeout(call(request), remainingMs, "Workers AI");
@@ -519,6 +543,9 @@ abstract class HttpLlmProvider implements LlmProvider {
       }
 
       if (!response.ok) {
+        // The AI Gateway's spend limit is read from the status and, for a 403
+        // or 429, the body's wording. The body is only matched, never kept.
+        if (await isSpendLimitResponse(response)) return err(new AiLimitReachedError());
         // The status, never the body: an error body can echo the API key that
         // failed, and this message becomes a user-visible evaluation reason.
         return err(
