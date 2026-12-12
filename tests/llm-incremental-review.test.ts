@@ -267,3 +267,128 @@ describe("withoutLine", () => {
     expect(withoutLine("src/b.ts:3 is wrong")).toBe("src/b.ts:3 is wrong");
   });
 });
+
+describe("a follow-up keeps only what is new (SI-145)", () => {
+  const finding = (over: Record<string, unknown>) => ({
+    file: "src/b.ts",
+    line: 1,
+    severity: "minor",
+    category: "docs",
+    title: "Wording",
+    body: "Could be clearer.",
+    confidence: 0.9,
+    ...over,
+  });
+
+  it("drops a minor finding on a line the new commits did not change, keeps a major one", async () => {
+    const { p } = provider({
+      score: 0.9,
+      summary: "Mostly fine.",
+      findings: [
+        finding({ file: "src/a.ts", title: "Old wording" }),
+        finding({ title: "New wording" }),
+        finding({ file: "src/a.ts", severity: "major", category: "correctness", title: "Bug" }),
+      ],
+    });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental([], []),
+    });
+    if (!result.success) throw result.error;
+    const issues = (result.data.issues ?? []).join("\n");
+    expect(issues).toContain("New wording");
+    expect(issues).toContain("Bug");
+    expect(issues).not.toContain("Old wording");
+  });
+
+  it("drops a new finding that repeats an earlier one", async () => {
+    const earlier = "[minor] src/b.ts:2 Wording: Was unclear. (docs, confidence 0.8)";
+    const { p } = provider({
+      score: 0.9,
+      summary: "Same as before.",
+      findings: [finding({ title: "Wording again" })],
+    });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental([earlier], []),
+    });
+    if (!result.success) throw result.error;
+    const issues = result.data.issues ?? [];
+    expect(issues.filter((issue) => issue.includes("Wording"))).toEqual([
+      "[minor] src/b.ts Wording: Was unclear. (docs, confidence 0.8)",
+    ]);
+  });
+
+  it("does not let a resolved earlier finding hide a different one near it", async () => {
+    const earlier =
+      "[major] src/b.ts:1 Off by one: Reads past the end. (correctness, confidence 0.9)";
+    const { p } = provider({
+      score: 0.4,
+      summary: "Fixed one, found another.",
+      resolved: [1],
+      findings: [finding({ severity: "major", category: "correctness", title: "Null deref" })],
+    });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental([earlier]),
+    });
+    if (!result.success) throw result.error;
+    expect((result.data.issues ?? []).join("\n")).toContain("Null deref");
+    expect((result.data.review?.blocking ?? []).join("\n")).toContain("Null deref");
+  });
+
+  it("matches an earlier finding whose title holds a colon", async () => {
+    const earlier = "[minor] src/b.ts Retry: handle timeout: Waits forever. (docs, confidence 0.8)";
+    const { p } = provider({
+      score: 0.9,
+      summary: "Same again.",
+      findings: [finding({ line: undefined, title: "Retry: handle timeout" })],
+    });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental([earlier], []),
+    });
+    if (!result.success) throw result.error;
+    expect((result.data.issues ?? []).filter((i) => i.includes("Retry"))).toEqual([earlier]);
+  });
+
+  it("keeps every finding of a first review, wherever it is", async () => {
+    const { p } = provider({
+      score: 0.9,
+      summary: "Fine.",
+      findings: [finding({ file: "src/a.ts", title: "Old wording" })],
+    });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger);
+    if (!result.success) throw result.error;
+    expect((result.data.issues ?? []).join("\n")).toContain("Old wording");
+  });
+
+  it("carries the earlier findings forward when the commits only merged the project", async () => {
+    const { p } = provider({ score: 0.9, passed: true, reason: "x", issues: [] });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: {
+        ...incremental(["[nit] src/b.ts Name (style, confidence 0.9)"], []),
+        diff: "",
+      },
+    });
+    if (!result.success) throw result.error;
+    expect(p.run).not.toHaveBeenCalled();
+    expect(result.data.passed).toBe(true);
+    expect(result.data.reason).toBe(
+      "No AI review needed: the new commits only merge the project's default branch, so the change is what the last review read. 1 of 1 earlier finding is still open.",
+    );
+    expect(result.data.review?.findings).toEqual(["[nit] src/b.ts Name (style, confidence 0.9)"]);
+  });
+});
+
+describe("changedLinesByFile", () => {
+  it("counts a deleted file's removals under its old path", async () => {
+    const { changedLinesByFile } = await import("../src/evaluation/review-findings");
+    const diff = [
+      "diff --git a/docs/old.md b/docs/old.md",
+      "deleted file mode 100644",
+      "--- a/docs/old.md",
+      "+++ /dev/null",
+      "@@ -1,2 +0,0 @@",
+      "-one",
+      "-two",
+    ].join("\n");
+    expect(changedLinesByFile(diff).get("docs/old.md")?.size).toBeGreaterThan(0);
+  });
+});

@@ -108,12 +108,52 @@ describe("buildReviewDelta", () => {
     });
   });
 
-  it("reviews the whole change when the project was merged in since the review", async () => {
+  it("across a catch-up merge, answers only the change's own new files (SI-145)", async () => {
     const { artifacts, oid } = await workspace([
       FORK,
       REVIEWED,
-      // The project moved on; the workspace merged it, so its fork point is now
-      // the project's commit, which the reviewed commit does not reach.
+      // The project moved on: a new LICENSE and an edit to README.md.
+      {
+        label: "main2",
+        tree: { ...FORK.tree, "README.md": "hello again\n", LICENSE: "x\n" },
+        parents: ["fork"],
+      },
+      {
+        label: "merge",
+        tree: { ...REVIEWED.tree, "README.md": "hello again\n", LICENSE: "x\n" },
+        parents: ["reviewed", "main2"],
+      },
+      // Then a one-line fix of the change's own file.
+      {
+        label: "fix",
+        tree: {
+          "README.md": "hello again\n",
+          LICENSE: "x\n",
+          src: { "a.ts": "export const a = 1;\n", "b.ts": "export const b = 3;\n" },
+        },
+        parents: ["merge"],
+      },
+    ]);
+    const delta = await buildReviewDelta(artifacts, WORKSPACE, logger, {
+      reviewedSha: oid("reviewed"),
+      tipSha: oid("fix"),
+      forkPointSha: oid("main2"),
+    });
+    expect(delta.kind).toBe("delta");
+    if (delta.kind !== "delta") return;
+    expect(delta.acrossMerge).toBe(true);
+    // The merge and the fix are the change's; the project's commit is not.
+    expect(delta.commits).toBe(2);
+    expect(delta.diff).toContain("+export const b = 3;");
+    // What came in from the project is left out.
+    expect(delta.diff).not.toContain("LICENSE");
+    expect(delta.diff).not.toContain("README.md");
+  });
+
+  it("across a catch-up merge alone, the delta is empty", async () => {
+    const { artifacts, oid } = await workspace([
+      FORK,
+      REVIEWED,
       { label: "main2", tree: { ...FORK.tree, LICENSE: "x\n" }, parents: ["fork"] },
       {
         label: "merge",
@@ -126,10 +166,51 @@ describe("buildReviewDelta", () => {
       tipSha: oid("merge"),
       forkPointSha: oid("main2"),
     });
-    expect(delta).toEqual({
-      kind: "full",
-      why: "the project's commits entered the change since the last review",
+    expect(delta).toEqual({ kind: "delta", diff: "", commits: 1, acrossMerge: true });
+  });
+
+  it("across a merge, keeps a file an earlier finding names even when put back as the project has it", async () => {
+    const { artifacts, oid } = await workspace([
+      FORK,
+      REVIEWED,
+      { label: "main2", tree: { ...FORK.tree, LICENSE: "x\n" }, parents: ["fork"] },
+      {
+        label: "merge",
+        tree: { ...REVIEWED.tree, LICENSE: "x\n" },
+        parents: ["reviewed", "main2"],
+      },
+      // The fix removes src/b.ts again: the change no longer touches it.
+      {
+        label: "fix",
+        tree: { ...FORK.tree, LICENSE: "x\n" },
+        parents: ["merge"],
+      },
+    ]);
+    const args = { reviewedSha: oid("reviewed"), tipSha: oid("fix"), forkPointSha: oid("main2") };
+    const without = await buildReviewDelta(artifacts, WORKSPACE, logger, args);
+    expect(without.kind === "delta" && without.diff).toBe("");
+    const withFinding = await buildReviewDelta(artifacts, WORKSPACE, logger, {
+      ...args,
+      findingPaths: ["src/b.ts"],
     });
+    expect(withFinding.kind).toBe("delta");
+    if (withFinding.kind !== "delta") return;
+    expect(withFinding.diff).toContain("-export const b = 2;");
+    expect(withFinding.diff).not.toContain("LICENSE");
+  });
+
+  it("reviews the whole change when the new fork point is not in its history", async () => {
+    const { artifacts, oid } = await workspace([
+      FORK,
+      REVIEWED,
+      { label: "fix", tree: { ...REVIEWED.tree, "NOTES.md": "n\n" }, parents: ["reviewed"] },
+    ]);
+    const delta = await buildReviewDelta(artifacts, WORKSPACE, logger, {
+      reviewedSha: oid("reviewed"),
+      tipSha: oid("fix"),
+      forkPointSha: "d".repeat(40),
+    });
+    expect(delta).toEqual({ kind: "full", why: "the new fork point is beyond the history read" });
   });
 
   it("reviews the whole change for a re-run on the same tip", async () => {

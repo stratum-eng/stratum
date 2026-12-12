@@ -33,7 +33,7 @@ import {
   type ReviewCheckResult,
   parseCheckIssue,
 } from "../evaluation/review-checks";
-import type { EvalResult } from "../evaluation/types";
+import type { EvalResult, InlineReviewSetting } from "../evaluation/types";
 import { requestAgentReview } from "../services/agent-review";
 import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
@@ -56,7 +56,7 @@ export interface EvaluatorRunReport {
   /** What the evaluator found, most severe first for the `llm` gate (SI-30). */
   issues?: string[];
   /** False when the policy turned inline review comments off (SI-62). */
-  inlineReview?: false;
+  inlineReview?: InlineReviewSetting;
   /** What an AI review came to (SI-114), when known; read before the reason. */
   outcome?: StoredReviewOutcome;
 }
@@ -80,7 +80,7 @@ export function buildEvaluationReport(
       passed: boolean;
       reason: string;
       issues?: string[];
-      inlineReview?: false;
+      inlineReview?: InlineReviewSetting;
       incomplete?: EvalResult["incomplete"];
       advisory?: EvalResult["advisory"];
       pending?: EvalResult["pending"];
@@ -98,7 +98,7 @@ export function buildEvaluationReport(
         passed: result.passed,
         reason: result.reason,
         ...(result.issues && result.issues.length > 0 ? { issues: result.issues } : {}),
-        ...(result.inlineReview === false ? { inlineReview: false as const } : {}),
+        ...(result.inlineReview !== undefined ? { inlineReview: result.inlineReview } : {}),
         ...(outcome !== null ? { outcome } : {}),
       };
     }),
@@ -131,7 +131,7 @@ export function latestEvaluationReport(
     passed: boolean;
     reason: string;
     issues?: string[];
-    inlineReview?: false;
+    inlineReview?: InlineReviewSetting;
     outcome?: StoredReviewOutcome;
     ranAt: string;
     roundId?: string;
@@ -157,7 +157,7 @@ export function latestEvaluationReport(
         passed,
         reason,
         ...(issues && issues.length > 0 ? { issues } : {}),
-        ...(inlineReview === false ? { inlineReview: false as const } : {}),
+        ...(inlineReview !== undefined ? { inlineReview } : {}),
         ...(outcome !== undefined ? { outcome } : {}),
       })),
   };

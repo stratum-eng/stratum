@@ -3,7 +3,7 @@ import {
   type StoredReviewOutcome,
   outcomeToStore,
 } from "../evaluation/advisory";
-import type { EvalResult, ReviewCoverage } from "../evaluation/types";
+import type { EvalResult, InlineReviewSetting, ReviewCoverage } from "../evaluation/types";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
@@ -39,7 +39,7 @@ export interface EvalRun {
    * False when the policy this run was evaluated under turned inline review
    * comments off (`review.inlineComments: false`, SI-62). Absent means on.
    */
-  inlineReview?: false;
+  inlineReview?: InlineReviewSetting;
   /** What an AI review came to (SI-114); `llm` rows written since migration 095. */
   outcome?: StoredReviewOutcome;
 }
@@ -103,8 +103,9 @@ export function parseOutcome(value: string | null | undefined): StoredReviewOutc
  * run so a report rebuilt from storage, on promotion, honours the policy the
  * verdict was reached under without loading it again.
  */
-export function evalRunInlineReviewColumn(result: EvalResult): 0 | null {
-  return result.inlineReview === false ? 0 : null;
+export function evalRunInlineReviewColumn(result: EvalResult): 0 | 2 | null {
+  if (result.inlineReview === false) return 0;
+  return result.inlineReview === "all" ? 2 : null;
 }
 
 /**
@@ -214,6 +215,7 @@ function rowToEvalRun(row: EvalRunRow): EvalRun {
   const review = parseReview(row.review);
   if (review !== undefined) run.review = review;
   if (row.inline_review === 0) run.inlineReview = false;
+  else if (row.inline_review === 2) run.inlineReview = "all";
   const outcome = parseOutcome(row.outcome);
   if (outcome !== undefined) run.outcome = outcome;
   if (row.issues !== null) {
@@ -286,7 +288,7 @@ export async function recordEvalRuns(
       if (result.issues !== undefined) run.issues = result.issues;
       withEvalRunCost(run, result);
       if (result.review !== undefined) run.review = result.review;
-      if (result.inlineReview === false) run.inlineReview = false;
+      if (result.inlineReview !== undefined) run.inlineReview = result.inlineReview;
       withEvalRunOutcome(run, evaluatorType, result);
       runs.push(run);
 

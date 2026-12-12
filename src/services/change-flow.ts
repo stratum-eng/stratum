@@ -540,9 +540,15 @@ export function combineVerdict(
 ): { evalRuns: EvaluationRun[]; evalResult: EvalResult } {
   // The policy's inline review setting (SI-62) rides on the `llm` run, so it is
   // stored with the verdict and a report rebuilt from storage honours it.
-  if (policy.review?.inlineComments === false) {
+  const inlineReview =
+    policy.review?.inlineComments === false
+      ? false
+      : policy.review?.inlineMinorFindings === true
+        ? ("all" as const)
+        : undefined;
+  if (inlineReview !== undefined) {
     for (const run of evalRuns) {
-      if (run.evaluatorType === "llm") run.result = { ...run.result, inlineReview: false };
+      if (run.evaluatorType === "llm") run.result = { ...run.result, inlineReview };
     }
   }
 

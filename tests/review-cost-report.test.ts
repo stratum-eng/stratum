@@ -203,6 +203,28 @@ describe("reportBody", () => {
     expect(body).toContain("No platform-paid AI review called a model this week.");
     expect(body).not.toContain("| Model |");
   });
+
+  it("counts reviews per change, full and incremental (SI-145)", () => {
+    const scoped = (change: string, scope: string | null): ReviewCostRow => ({
+      usd_micros: 2_000,
+      llm_tokens: 1_000,
+      llm_model: null,
+      has_review: 1,
+      change_id: change,
+      scope,
+    });
+    const summary = summarizeReviewCosts([
+      scoped("chg_a", "full"),
+      scoped("chg_a", "incremental"),
+      scoped("chg_a", "incremental"),
+      scoped("chg_b", "full"),
+      scoped("chg_b", null),
+    ]);
+    expect(summary.scopes).toEqual({ full: 2, incremental: 2, changes: 2 });
+    expect(reportBody(summary)).toContain(
+      "- **Reviews per change:** 2.5 over 2 changes; 2 read the whole change, 2 only the new commits",
+    );
+  });
 });
 
 describe("readReviewCosts", () => {
