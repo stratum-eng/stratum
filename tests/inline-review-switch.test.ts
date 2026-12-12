@@ -208,3 +208,45 @@ describe("postInlineReview with the switch off", () => {
     for (const call of Object.values(client)) expect(call).not.toHaveBeenCalled();
   });
 });
+
+describe("review.inlineMinorFindings keeps minor findings inline (SI-145)", () => {
+  const passes: Evaluator = {
+    evaluate: async () => ({ success: true, data: { score: 1, passed: true, reason: "ok" } }),
+  };
+
+  it("is read as true only, with a note for anything else", () => {
+    expect(sanitizeReviewConfig({ inlineMinorFindings: true }, logger)).toEqual({
+      inlineMinorFindings: true,
+    });
+    expect(sanitizeReviewConfig({ inlineMinorFindings: false }, logger)).toBeUndefined();
+    expect(sanitizeReviewConfig({ inlineMinorFindings: "yes" }, logger)?.notes).toEqual([
+      "'review.inlineMinorFindings' is not true or false, so minor findings stay in the summary.",
+    ]);
+  });
+
+  it('rides on the llm run as "all", unless inline comments are off', async () => {
+    const on = await runEvaluation(
+      [{ type: "llm", evaluator: passes }],
+      "diff",
+      { evaluators: [{ type: "llm" }], review: { inlineMinorFindings: true } },
+      logger,
+    );
+    expect(on.evalRuns[0]?.result.inlineReview).toBe("all");
+    const off = await runEvaluation(
+      [{ type: "llm", evaluator: passes }],
+      "diff",
+      {
+        evaluators: [{ type: "llm" }],
+        review: { inlineComments: false, inlineMinorFindings: true },
+      },
+      logger,
+    );
+    expect(off.evalRuns[0]?.result.inlineReview).toBe(false);
+  });
+
+  it("is stored as 2 and read back", () => {
+    expect(
+      evalRunInlineReviewColumn({ score: 1, passed: true, reason: "", inlineReview: "all" }),
+    ).toBe(2);
+  });
+});

@@ -250,7 +250,12 @@ describe("review every push (SI-36)", () => {
 
     // Second push: one commit with the fix. Only it is reviewed.
     vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt(TIP_2, FULL_2));
-    vi.mocked(buildReviewDelta).mockResolvedValue({ kind: "delta", diff: DELTA, commits: 1 });
+    vi.mocked(buildReviewDelta).mockResolvedValue({
+      kind: "delta",
+      diff: DELTA,
+      commits: 1,
+      acrossMerge: false,
+    });
     answers.push({
       score: 0.95,
       passed: true,
@@ -312,7 +317,12 @@ describe("review every push (SI-36)", () => {
     await evaluate(first.id, first.evalRunId);
 
     vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt(TIP_2, FULL_2));
-    vi.mocked(buildReviewDelta).mockResolvedValue({ kind: "delta", diff: DELTA, commits: 1 });
+    vi.mocked(buildReviewDelta).mockResolvedValue({
+      kind: "delta",
+      diff: DELTA,
+      commits: 1,
+      acrossMerge: false,
+    });
     // A verdict that cannot be read fails closed.
     answers.push({ verdict: "looks good" });
     const again = await makeApp().fetch(json("POST", `/api/changes/${first.id}/evaluate`), env);
@@ -340,7 +350,12 @@ describe("review every push (SI-36)", () => {
     const { id } = ((await created.json()) as { change: { id: string } }).change;
 
     vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt(TIP_2, FULL_2));
-    vi.mocked(buildReviewDelta).mockResolvedValue({ kind: "delta", diff: DELTA, commits: 1 });
+    vi.mocked(buildReviewDelta).mockResolvedValue({
+      kind: "delta",
+      diff: DELTA,
+      commits: 1,
+      acrossMerge: false,
+    });
     answers.push({ score: 0.9, passed: true, reason: "Fixed.", resolved: [1] });
     const again = await makeApp().fetch(json("POST", `/api/changes/${id}/evaluate`), inline);
     expect(again.status).toBe(200);
@@ -367,7 +382,12 @@ describe("review every push (SI-36)", () => {
     await evaluate(first.id, first.evalRunId);
 
     vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt(TIP_2, FULL_2));
-    vi.mocked(buildReviewDelta).mockResolvedValue({ kind: "delta", diff: DELTA, commits: 1 });
+    vi.mocked(buildReviewDelta).mockResolvedValue({
+      kind: "delta",
+      diff: DELTA,
+      commits: 1,
+      acrossMerge: false,
+    });
     answers.push({ score: 0.9, passed: true, reason: "Fine." });
     const again = await makeApp().fetch(json("POST", `/api/changes/${first.id}/evaluate`), env);
     const second = ((await again.json()) as { change: { evalRunId: string } }).change;
