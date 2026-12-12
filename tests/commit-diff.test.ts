@@ -166,6 +166,7 @@ describe("a whole git diff in one commit", () => {
     expect(stale.success).toBe(false);
     if (stale.success) return;
     expect(stale.error.statusCode).toBe(409);
+    expect(stale.error.code).toBe("STALE_BASE");
     expect(stale.error.message).toContain(head);
   });
 
@@ -291,6 +292,17 @@ describe("refusals that name the cause", () => {
     }
   });
 
+  it("refuses a no-newline marker on a new line that is not the file's last", async () => {
+    const { fs } = await seed({ "f.txt": { bytes: "a\nb\nc\n" } });
+    const result = await commitDiff(
+      fs,
+      diffFor("f.txt", "@@ -1,2 +1,2 @@\n-a\n+A\n\\ No newline at end of file\n b\n"),
+    );
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.message).toContain("does not reach the end of the file");
+  });
+
   it("refuses a binary change sent without its data", () => {
     expect(() =>
       parseGitDiff(
@@ -322,6 +334,13 @@ describe("paths, symlinks and submodules", () => {
     );
     expect(diffs[0]?.newPath).toBe("a\u0001b");
     expect(diffPathProblem(diffs)).toContain("control character");
+  });
+
+  it("reads a quoted path that holds a character outside the BMP", () => {
+    const diffs = parseGitDiff(
+      'diff --git "a/x\u{1F600}y \\"q\\"" "b/x\u{1F600}y \\"q\\""\nnew file mode 100644\nindex 0000000..e69de29\n',
+    );
+    expect(diffs[0]?.newPath).toBe('x\u{1F600}y "q"');
   });
 
   it("refuses a diff that makes a symlink", async () => {
@@ -398,6 +417,23 @@ describe("stratum_commit diff over MCP", () => {
       base: "abc1234",
       sha256: "f".repeat(64),
     });
+  });
+
+  it("refuses a diff sent with other entries", async () => {
+    const commitToWorkspace = vi.fn();
+    const tool = buildTools({ commitToWorkspace } as unknown as StratumClient).find(
+      (t) => t.name === "stratum_commit",
+    );
+    const result = await tool?.handler({
+      workspace: "ws",
+      project_id: "p",
+      message: "m",
+      files: { "a.txt": "x" },
+      diff: "diff --git a/f b/f\n",
+      base: "abc1234",
+    });
+    expect(result?.isError).toBe(true);
+    expect(commitToWorkspace).not.toHaveBeenCalled();
   });
 
   it("refuses a diff without a base", async () => {

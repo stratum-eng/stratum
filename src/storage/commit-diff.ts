@@ -103,8 +103,7 @@ function readPathToken(text: string, start: number, stop?: string): { path: stri
   const bytes: number[] = [];
   let i = start + 1;
   while (i < text.length && text[i] !== '"') {
-    const ch = text[i] as string;
-    if (ch === "\\") {
+    if (text[i] === "\\") {
       const next = text[i + 1] ?? "";
       if (/[0-7]/.test(next)) {
         bytes.push(Number.parseInt(text.slice(i + 1, i + 4), 8));
@@ -117,8 +116,11 @@ function readPathToken(text: string, start: number, stop?: string): { path: stri
       i += 2;
       continue;
     }
-    bytes.push(...new TextEncoder().encode(ch));
-    i++;
+    // Whole code points, so a character outside the BMP (two UTF-16 units)
+    // is encoded as itself, not as two broken halves.
+    const whole = String.fromCodePoint(text.codePointAt(i) as number);
+    bytes.push(...new TextEncoder().encode(whole));
+    i += whole.length;
   }
   if (text[i] !== '"') throw new Error("a quoted path is not closed");
   return {
@@ -745,7 +747,7 @@ export async function checkDiffBase(
   return err(
     new AppError(
       `the diff was made against ${base}, but the workspace head is commit ${read.data.head} (tree ${read.data.tree}). Diff against the workspace head, or pass the tree id an earlier commit's landed reported, and send it again`,
-      "INVALID_INPUT",
+      "STALE_BASE",
       409,
     ),
   );

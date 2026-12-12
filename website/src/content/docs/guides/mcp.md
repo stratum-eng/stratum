@@ -350,11 +350,12 @@ in one commit. Send `diff` alone, with `files: {}` and none of `patch`,
 so a diff that drifted on the way or was made against another version is
 refused instead of landing a different file.
 
-`base` is the commit the diff was made against, 7 to 40 hex digits. It has to
-be the workspace's head: a stale base is refused with `409 STALE_BASE`, naming
-both. After an earlier commit through this tool your local commit ids differ
-from the workspace's, so for the next commit diff against your previous local
-commit and pass the `landed.tree` the earlier commit reported as `base`.
+`base` is the commit id or tree id the diff was made against, 7 to 40 hex
+digits. It has to name the workspace's head commit or that commit's tree: a
+stale base is refused with `409 STALE_BASE`, naming both. After an earlier
+commit through this tool your local commit ids differ from the workspace's, so
+for the next commit diff against your previous local commit and pass the
+`landed.tree` the earlier commit reported as `base`.
 `sha256` is optional and is the hash of the diff text exactly as sent: a
 mismatch is refused as "the diff arrived changed in transit".
 

@@ -319,6 +319,11 @@ export function applyHunks(path: string, text: string, hunks: readonly Hunk[]): 
         `${where(path, index, hunk)}, line ${hunk.oldLineNumbers[hunk.oldLines.length - 1]} of the diff: the hunk marks its last old line "\\ No newline at end of file", but that line is not the last line of the file in the workspace. Re-read the file and diff again`,
       );
     }
+    if (hunk.newNoNewline && !reachesEnd) {
+      throw new HunkError(
+        `${where(path, index, hunk)}: the hunk marks its last new line "\\ No newline at end of file", but the hunk does not reach the end of the file, so that line cannot be the file's last. Re-read the file and diff again`,
+      );
+    }
     if (reachesEnd && hunk.oldLines.length > 0) {
       if (hunk.oldNoNewline && file.eofNewline) {
         throw new HunkError(

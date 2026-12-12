@@ -864,9 +864,10 @@ async function commitDiff(
   const { fs, dir, diffs, workspaceName } = input;
   const baseResult = await checkDiffBase(fs, dir, input.base, logger);
   if (!baseResult.success) {
-    if (baseResult.error.statusCode === 409) {
+    if (baseResult.error.code === "STALE_BASE") {
       return c.json({ error: baseResult.error.message, code: "STALE_BASE" }, 409);
     }
+    if (baseResult.error.code === "INVALID_INPUT") return badRequest(baseResult.error.message);
     return internalError(baseResult.error.message);
   }
   const staged = await stageCommitDiff(fs, dir, diffs, logger);
