@@ -1,9 +1,28 @@
+import { TERMINAL_CHANGE_STATUSES } from "../storage/change-evaluation";
 import type { Env } from "../types";
 import type { WorkspaceEntry } from "../types";
 import type { Logger } from "../utils/logger";
 import { createLogger } from "../utils/logger";
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Whether a change still needs `workspace`. `changes.workspace` holds the bare
+ * workspace name, not the `<projectId>:<name>` of the KV key, and a change
+ * that is evaluating, accepted or promoted still needs its workspace: only a
+ * merged, rejected or reverted change lets it go. A row with no project id
+ * (written before the column existed) counts too, so the check errs toward
+ * keeping a workspace.
+ */
+async function hasLiveChange(db: D1Database, workspace: WorkspaceEntry): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) as count FROM changes WHERE workspace = ? AND (project_id = ? OR project_id IS NULL) AND status NOT IN (${TERMINAL_CHANGE_STATUSES.map(() => "?").join(", ")})`,
+    )
+    .bind(workspace.name, workspace.parent, ...TERMINAL_CHANGE_STATUSES)
+    .first<{ count: number }>();
+  return (row?.count ?? 0) !== 0;
+}
 
 export async function runTtlSweep(
   env: Env,
@@ -33,22 +52,44 @@ export async function runTtlSweep(
 
         const workspaceId = key.name.replace(/^workspace:/, "");
 
-        const queryResult = await env.DB.prepare(
-          "SELECT COUNT(*) as count FROM changes WHERE workspace = ? AND status = ?",
-        )
-          .bind(workspaceId, "open")
-          .first<{ count: number }>();
+        if (await hasLiveChange(env.DB, workspace)) continue;
 
-        if ((queryResult?.count ?? 0) !== 0) continue;
+        // The KV entry goes first: a change is opened from a workspace by
+        // reading it, so once it is gone no new change can start from this
+        // one. Checking again after that closes the gap between the first
+        // check and the delete; a change that slipped in puts the entry back
+        // and keeps the repository.
+        await env.STATE.delete(key.name);
+        // A failed check is treated as a live change: the entry goes back
+        // rather than leave the repository with no record to find it by.
+        const stillNeeded = await hasLiveChange(env.DB, workspace).catch(() => true);
+        if (stillNeeded) {
+          await env.STATE.put(key.name, raw);
+          logger.info("Kept a workspace a change was opened from during the sweep", {
+            workspaceId,
+            workspace: workspace.name,
+          });
+          continue;
+        }
 
         try {
           await env.ARTIFACTS.delete(workspace.name);
           logger.debug("Deleted artifact", { workspace: workspace.name });
-        } catch {
-          // Missing artifact — proceed with KV cleanup
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          // A repository that is already gone is what we wanted. Any other
+          // failure puts the entry back, so tomorrow's sweep can find the
+          // repository and try again instead of leaving it with no record.
+          if (!/not[ _-]?found|404|does not exist|no such/i.test(message)) {
+            await env.STATE.put(key.name, raw);
+            logger.warn("Could not delete an expired workspace's repository; kept it", {
+              workspaceId,
+              workspace: workspace.name,
+              error: message,
+            });
+            continue;
+          }
         }
-
-        await env.STATE.delete(key.name);
         deleted++;
         logger.info("Deleted expired workspace", {
           workspaceId,

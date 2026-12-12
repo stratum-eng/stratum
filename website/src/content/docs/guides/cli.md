@@ -214,6 +214,11 @@ stratum workspace list acme/billing
 stratum workspace delete acme/billing fix-retries
 ```
 
+A workspace that is more than 30 days old is cleaned up overnight, along with
+its git remote, once no change from it is still in progress: every change from
+it must be merged, rejected or reverted. A workspace with an open, evaluating,
+accepted or promoted change is kept however old it is.
+
 `stratum commit` bridges a **local git checkout** to a workspace: it reads the
 changes currently *staged* in your local repository (the index version, not the
 working tree) and commits them to the workspace in one commit. Added and
