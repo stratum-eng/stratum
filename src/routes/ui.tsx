@@ -3350,7 +3350,7 @@ app.get("/:namespace/:slug/raw/*", async (c) => {
   // Set through the context, not on a new Response: the security middleware
   // already put the app's HTML policy on this context, and these replace it.
   const headers = rawFileHeaders(filePath, read.data.data, {
-    crossOrigin: project.visibility === "public",
+    publicProject: project.visibility === "public",
   });
   for (const [name, value] of Object.entries(headers)) c.header(name, value);
   // Never backed by a SharedArrayBuffer: read from a Blob.

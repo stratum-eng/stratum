@@ -16,8 +16,18 @@
 /** The largest file the raw route serves; larger files answer 413. */
 export const MAX_RAW_FILE_BYTES = 10 * 1024 * 1024;
 
-/** How long a browser may reuse a raw file. Never a shared cache: access is per person. */
+/**
+ * How long a browser may reuse a public project's raw file. Never a shared
+ * cache, so a project made private stops being served within this window.
+ */
 export const RAW_FILE_CACHE_CONTROL = "private, max-age=300";
+
+/**
+ * A private project's raw file is never stored: a browser cache is keyed by URL,
+ * not by who is signed in, so a stored copy would serve the next account on the
+ * same browser (or anyone after sign-out) without the access check.
+ */
+export const PRIVATE_RAW_FILE_CACHE_CONTROL = "private, no-store";
 
 /** The policy every raw response carries: the bytes are not a document. */
 export const RAW_FILE_CSP = "default-src 'none'; sandbox";
@@ -120,13 +130,13 @@ function attachmentDisposition(path: string): string {
 /**
  * The headers a raw file is served with. A raster image whose bytes match its
  * extension is served inline as its image type; anything else is a download.
- * `crossOrigin` is false for a private project's file, so another site can't
- * embed it in a page its signed-in viewer opens.
+ * A private project's file (`publicProject: false`) is never stored by the
+ * browser, and another site can't embed it in a page its signed-in viewer opens.
  */
 export function rawFileHeaders(
   path: string,
   bytes: Uint8Array,
-  options: { crossOrigin: boolean },
+  options: { publicProject: boolean },
 ): Record<string, string> {
   const format = rasterFormatOfPath(path);
   const inline = format !== undefined && hasSignature(format, bytes);
@@ -135,8 +145,10 @@ export function rawFileHeaders(
     ...(inline ? {} : { "Content-Disposition": attachmentDisposition(path) }),
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": RAW_FILE_CSP,
-    "Cache-Control": RAW_FILE_CACHE_CONTROL,
-    ...(options.crossOrigin ? {} : { "Cross-Origin-Resource-Policy": "same-origin" }),
+    "Cache-Control": options.publicProject
+      ? RAW_FILE_CACHE_CONTROL
+      : PRIVATE_RAW_FILE_CACHE_CONTROL,
+    ...(options.publicProject ? {} : { "Cross-Origin-Resource-Policy": "same-origin" }),
   };
 }
 

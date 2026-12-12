@@ -278,20 +278,20 @@ describe("rawFileHeaders", () => {
     ];
     for (const [path, bytes, type] of cases) {
       expect(
-        rawFileHeaders(path, new Uint8Array(bytes), { crossOrigin: true })["Content-Type"],
+        rawFileHeaders(path, new Uint8Array(bytes), { publicProject: true })["Content-Type"],
         path,
       ).toBe(type);
     }
     // A HEIC is an ISO-BMFF file too, but not one a browser shows: a download.
     const heic = new Uint8Array([0, 0, 0, 0x18, ...ascii("ftyp"), ...ascii("heic"), 0, 0, 0, 0]);
-    expect(rawFileHeaders("c.avif", heic, { crossOrigin: true })["Content-Type"]).toBe(
+    expect(rawFileHeaders("c.avif", heic, { publicProject: true })["Content-Type"]).toBe(
       "application/octet-stream",
     );
   });
 
   it("keeps quotes, slashes and line breaks out of the download's file name", () => {
     const headers = rawFileHeaders('dir/a"b\r\nX-Evil: 1;.html', new Uint8Array(), {
-      crossOrigin: true,
+      publicProject: true,
     });
     const disposition = headers["Content-Disposition"] ?? "";
     expect(disposition.startsWith('attachment; filename="a_b__X-Evil__1_.html"; ')).toBe(true);
@@ -299,17 +299,16 @@ describe("rawFileHeaders", () => {
     expect(disposition).toContain("filename*=UTF-8''a%22b%0D%0AX-Evil%3A%201%3B.html");
   });
 
-  it("keeps a private project's file from being embedded by another site", () => {
-    expect(
-      rawFileHeaders("a.png", new Uint8Array(), { crossOrigin: false })[
-        "Cross-Origin-Resource-Policy"
-      ],
-    ).toBe("same-origin");
-    expect(
-      rawFileHeaders("a.png", new Uint8Array(), { crossOrigin: true })[
-        "Cross-Origin-Resource-Policy"
-      ],
-    ).toBeUndefined();
+  it("never stores a private project's file, and keeps another site from embedding it", () => {
+    const privateHeaders = rawFileHeaders("a.png", PNG, { publicProject: false });
+    // A browser cache is keyed by URL, not by account: a stored copy would
+    // reach the next person signed in on the same browser.
+    expect(privateHeaders["Cache-Control"]).toBe("private, no-store");
+    expect(privateHeaders["Cross-Origin-Resource-Policy"]).toBe("same-origin");
+
+    const publicHeaders = rawFileHeaders("a.png", PNG, { publicProject: true });
+    expect(publicHeaders["Cache-Control"]).toBe("private, max-age=300");
+    expect(publicHeaders["Cross-Origin-Resource-Policy"]).toBeUndefined();
   });
 
   it("treats only raster extensions as images", () => {
