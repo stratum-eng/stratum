@@ -16,6 +16,7 @@ import { sweepStuckEvaluations } from "./services/evaluation-run";
 import { sweepPromotionReminders } from "./services/promotion-waiting";
 import { sweepOverdueReviewerJobs } from "./services/review-job";
 import { purgeExpiredAgentSignups } from "./storage/agent-signups";
+import { purgeExpiredUploads } from "./storage/commit-uploads";
 import { purgeExpiredLinkStates } from "./storage/github-app-link-states";
 import { cleanupOldImports } from "./storage/imports";
 import { sweepExpiredAuthorizationCodes } from "./storage/oauth";
@@ -41,6 +42,7 @@ export type ScheduledJob =
   | "deploy-report-sweep"
   | "evaluation-health"
   | "evaluation-queue-wait"
+  | "commit-upload-purge"
   | "review-spend-reconcile"
   | "review-cost-report"
   | "promotion-reminder-sweep"
@@ -124,7 +126,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "deploy-lag-check",
       ];
     case "30 * * * *":
-      return ["evaluation-queue-wait"];
+      return ["evaluation-queue-wait", "commit-upload-purge"];
     case "0 4 * * *":
       return ["backup"];
     case "0 6 * * *":
@@ -169,6 +171,8 @@ const JOB_RUNNERS: JobRunners = {
   "deploy-report-sweep": (env, logger) => sweepOverdueDeployments(env, logger),
   "evaluation-health": (env, logger) => runEvaluationHealthCheck(env, logger),
   "evaluation-queue-wait": (env, logger) => runQueueWaitCheck(env, logger),
+  // Upload parts for large commits (SI-138) live an hour; this deletes the rest.
+  "commit-upload-purge": (env, logger) => purgeExpiredUploads(env.DB, logger),
   "review-spend-reconcile": (env, logger) => reconcileReviewSpend(env, logger),
   "review-cost-report": (env, logger) => reportReviewCost(env, logger),
   "promotion-reminder-sweep": (env, logger) => sweepPromotionReminders(env, logger),

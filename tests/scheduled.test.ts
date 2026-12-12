@@ -27,6 +27,7 @@ const noopRunners: JobRunners = {
   "promotion-reminder-sweep": () => Promise.resolve(),
   "deploy-lag-check": () => Promise.resolve(),
   "evaluation-queue-wait": () => Promise.resolve(),
+  "commit-upload-purge": () => Promise.resolve(),
 };
 
 describe("jobsForCron", () => {
@@ -68,7 +69,7 @@ describe("jobsForCron", () => {
   });
 
   it("runs the evaluation queue-wait check alone on its hourly trigger (SI-122)", () => {
-    expect(jobsForCron("30 * * * *")).toEqual(["evaluation-queue-wait"]);
+    expect(jobsForCron("30 * * * *")).toEqual(["evaluation-queue-wait", "commit-upload-purge"]);
     expect(jobsForCron("*/5 * * * *")).not.toContain("evaluation-queue-wait");
   });
 

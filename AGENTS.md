@@ -51,7 +51,11 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    changed, deleted and renamed file, mode change and binary patch, and refuses a stale base, a
    hash mismatch or a bad hunk by file, hunk and line. Check `landed.tree` against
    `git write-tree`. For the next commit to the same workspace, diff against your previous local
-   commit and pass that `landed.tree` as `base`.
+   commit and pass that `landed.tree` as `base`. A diff over about 256 KB goes in parts: split
+   it (`split -b 900k`), send each part with `stratum_commit_part` and its sha256, then call
+   `stratum_commit` with `upload`, `parts`, the whole diff's `sha256` and `base`. A git bundle
+   (`git bundle create <file> <workspace head>..HEAD`, sent as base64 parts with
+   `kind: "bundle"`) keeps your commits, and lands fast-forward only.
 
    **Before you push, if you changed anything under `docs/user-guide/` or `docs/api/`, run
    `cd website && npm run sync:guides` and commit the regenerated pages** under

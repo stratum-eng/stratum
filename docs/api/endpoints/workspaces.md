@@ -73,6 +73,16 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
   A mismatch is refused as "the diff arrived changed in transit".
 - **`diff` (answer):** with a diff, the `added`, `modified`, `deleted`,
   `renamed` and `modes` it staged.
+- **`upload`:** finishes an upload sent to `commit-parts` (below): the id its
+  first part returned. Sent alone, like `diff`, with **`parts`** (how many were
+  sent) and **`sha256`** (required: of the whole diff text, or of the bundle
+  file). A diff upload also needs `base` and a `message`; a bundle upload lands
+  its own commits, so `message` is ignored, and takes an optional **`ref`**
+  naming the bundle ref to land when there is more than one. A missing or extra
+  part is refused by number; an upload that belongs to someone else, another
+  workspace, or expired is answered `404`. A finished commit deletes the upload.
+- **`bundle` (answer):** with a bundle, the `ref` landed, the `head` it landed
+  on, the `tip`, the number of `commits` and the `changed` paths.
 - **`landed` (answer):** the new tree id, every path whose blob or mode the
   commit changed relative to its parent, and each path the request wrote,
   patched, renamed to or gave a mode that it left as it was. Each comes with
@@ -95,6 +105,36 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
   in all; 10 MiB per file or patch, and per patched result.
 - **Who may commit:** project write access and workspace write access (its
   creator or a project admin). Every other refusal is a `404`.
+
+## Send a Commit Part
+`POST /api/workspaces/{name}/commit-parts`
+
+Stores one part of a large diff or a git bundle, for `POST /commit` to finish
+with `upload`. Backs the MCP tool `stratum_commit_part`. Needs the same write
+access as a commit.
+
+```bash
+curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit-parts \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{ "projectId": "0f1e2d3c-…", "kind": "diff", "part": 1,
+        "data": "diff --git a/src/retry.ts …", "sha256": "4b1d…" }'
+# → 200 {"upload":"upl_3f0c…","kind":"diff","received":[1],"bytes":901120,
+#        "expiresAt":"2026-12-12T19:30:00.000Z"}
+```
+
+- **`kind`:** `diff` (text of `git diff --binary`) or `bundle` (base64 of a
+  git bundle, `base64 -w0 <file>`).
+- **`upload`:** the id the first part's answer gave; leave it out to start.
+- **`part`:** the part's number, 1 to 64. Parts are joined in number order.
+- **`data`:** the part's text, at most 1 MiB.
+- **`sha256`:** of `data` exactly as sent. A mismatch is refused as
+  "arrived changed in transit". The same part sent again with the same sha256
+  is a no-op; with a different one it is refused.
+
+An upload holds at most 25 MB of diff (or a bundle of that size), belongs to
+the caller, project and workspace that started it, and expires an hour after
+its first part. A caller can have at most four uploads open at once.
 
 ## Update a Workspace from the Default Branch
 `POST /api/workspaces/{namespace}/{slug}/workspaces/{name}/update`

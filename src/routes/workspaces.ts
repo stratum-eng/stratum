@@ -12,6 +12,14 @@ import { recordAudit } from "../storage/audit";
 import { beginEvaluationRun, newEvaluationRunId } from "../storage/change-evaluation";
 import { listOpenChangesForWorkspace } from "../storage/changes";
 import {
+  type ParsedBundle,
+  applyBundle,
+  decodeBundleBase64,
+  isBundleError,
+  parseBundle,
+  scanPack,
+} from "../storage/commit-bundle";
+import {
   type FileDiff,
   checkDiffBase,
   diffPathProblem,
@@ -21,6 +29,13 @@ import {
 } from "../storage/commit-diff";
 import { applyCommitEdits, applyCommitModes, applyCommitPatches } from "../storage/commit-edits";
 import { commitLanded } from "../storage/commit-landed";
+import {
+  MAX_UPLOAD_PART_BYTES,
+  deleteUpload,
+  isUploadId,
+  putUploadPart,
+  takeUpload,
+} from "../storage/commit-uploads";
 import { isTargetDeleting } from "../storage/deletion";
 import {
   MAX_FILE_BYTES,
@@ -29,6 +44,7 @@ import {
   cloneRepo,
   commitAndPush,
   freshRepoToken,
+  pushWorkspaceBranch,
   stageWorkspaceTree,
   stagedTreeKey,
   stagedTreeShaKey,
@@ -846,6 +862,179 @@ async function stageCommittedTree(
   }
 }
 
+/** Who owns an upload: the agent when an agent token is calling, else the user. */
+function commitOwner(userId: string | undefined, agentId: string | undefined): string {
+  return agentId ? `agent:${agentId}` : `user:${userId}`;
+}
+
+async function sha256OfBytes(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Check a whole diff's text before any git work: its sha256 when given, that it
+ * parses, the file cap and every path rule. Answers the diffs, or the refusal.
+ */
+async function readDiffText(
+  text: string,
+  sha256: string | undefined,
+): Promise<FileDiff[] | Response> {
+  if (sha256 !== undefined && (await sha256Hex(text)) !== sha256.toLowerCase()) {
+    return badRequest(
+      "the diff arrived changed in transit: its sha256 does not match the one sent. Send the diff exactly as git printed it, and hash that same text",
+    );
+  }
+  let diffs: FileDiff[];
+  try {
+    diffs = parseGitDiff(text, MAX_COMMIT_FILES);
+  } catch (error) {
+    return badRequest(
+      `the diff could not be read: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (diffs.length > MAX_COMMIT_FILES) {
+    return badRequest(`too many files in one commit (max ${MAX_COMMIT_FILES})`);
+  }
+  const diffProblem = diffPathProblem(diffs);
+  if (diffProblem) return badRequest(diffProblem);
+  return diffs;
+}
+
+/**
+ * The rest of a commit that sent a git bundle (SI-138 part 2), once the clone
+ * is in hand: land it fast-forward only, push, and answer with what landed.
+ */
+async function commitBundle(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+  input: {
+    fs: NodeFS;
+    dir: string;
+    bundle: ParsedBundle;
+    checksum: string;
+    ref?: string;
+    project: { id: string };
+    workspace: { remote: string };
+    workspaceName: string;
+    workspaceToken: string;
+    workspaceBranch: string;
+  },
+): Promise<Response> {
+  const { fs, dir, workspaceName } = input;
+  const applied = await applyBundle(
+    fs,
+    dir,
+    {
+      bundle: input.bundle,
+      checksum: input.checksum,
+      branch: input.workspaceBranch,
+      ...(input.ref !== undefined ? { ref: input.ref } : {}),
+    },
+    logger,
+  );
+  if (!applied.success) {
+    logger.warn("Commit bundle refused", { workspaceName, reason: applied.error.message });
+    if (applied.error.code === "INVALID_INPUT") return badRequest(applied.error.message);
+    return internalError(applied.error.message);
+  }
+  const { tip, head, changed } = applied.data;
+  const pushed = await pushWorkspaceBranch(
+    fs,
+    dir,
+    input.workspace.remote,
+    input.workspaceToken,
+    input.workspaceBranch,
+    logger,
+  );
+  if (!pushed.success) {
+    logger.error("Failed to push a bundle", pushed.error);
+    return badRequest(pushed.error.message);
+  }
+  await stageCommittedTree(c, logger, input.project, workspaceName, fs, dir, tip);
+  const landed = await commitLanded(fs, dir, tip, logger, changed, head);
+  logger.info("Bundle committed", { workspaceName, commit: tip, commits: applied.data.commits });
+  return ok({
+    workspace: workspaceName,
+    commit: tip,
+    filesChanged: [],
+    deleted: [],
+    renamed: {},
+    patched: [],
+    modes: {},
+    bundle: applied.data,
+    ...(landed.success ? { landed: landed.data } : {}),
+  });
+}
+
+/** The most a commit-parts request body may hold: one part, JSON-escaped. */
+const MAX_PART_BODY_BYTES = MAX_UPLOAD_PART_BYTES * 6 + 64 * 1024;
+
+// POST /workspaces/:workspaceName/commit-parts - Send one part of a large diff
+// or a git bundle (SI-138 part 2). Finish with POST /:name/commit and `upload`.
+app.post("/:name/commit-parts", async (c) => {
+  const logger = createLogger({
+    requestId: crypto.randomUUID(),
+    userId: c.get("userId"),
+    path: c.req.path,
+    method: c.req.method,
+  });
+  const userId = c.get("userId");
+  const agentId = c.get("agentId");
+  if (!userId && !agentId) return unauthorized("Authentication required");
+  const { name: workspaceName } = c.req.param();
+  if (!isValidSlug(workspaceName)) return badRequest("invalid workspace name");
+
+  const body = await readJsonWithLimit<{
+    projectId?: unknown;
+    upload?: unknown;
+    kind?: unknown;
+    part?: unknown;
+    data?: unknown;
+    sha256?: unknown;
+  }>(c, MAX_PART_BODY_BYTES, logger);
+  if (body instanceof Response) return body;
+  if (!isValidUuid(body.projectId)) return badRequest("projectId must be a UUID");
+  if (body.upload !== undefined && !isUploadId(body.upload)) {
+    return badRequest("upload must be the id the first part's answer gave; leave it out to start");
+  }
+  if (body.kind !== "diff" && body.kind !== "bundle") {
+    return badRequest(
+      'kind must be "diff" (git diff --binary text) or "bundle" (base64 of a git bundle)',
+    );
+  }
+  if (typeof body.part !== "number") return badRequest("part must be the part's number, from 1");
+  if (typeof body.data !== "string") return badRequest("data must be the part's text");
+  if (typeof body.sha256 !== "string")
+    return badRequest("sha256 must be the sha256 of this part's data");
+
+  const authorized = await authorizeCommit(c, logger, body.projectId, workspaceName);
+  if (authorized instanceof Response) return authorized;
+
+  const stored = await putUploadPart(c.env.DB, {
+    uploadId: body.upload ?? null,
+    owner: commitOwner(userId, agentId),
+    projectId: authorized.project.id,
+    workspace: workspaceName,
+    kind: body.kind,
+    part: body.part,
+    data: body.data,
+    sha256: body.sha256,
+    maxTotalBytes:
+      body.kind === "bundle" ? Math.ceil((MAX_COMMIT_BYTES * 4) / 3) + 4 : MAX_COMMIT_BYTES,
+    now: new Date(),
+  });
+  if (!stored.success) {
+    if (stored.error.code === "NOT_FOUND") {
+      return c.json({ error: stored.error.message, code: "NOT_FOUND" }, 404);
+    }
+    if (stored.error.code === "INVALID_INPUT") return badRequest(stored.error.message);
+    logger.error("Failed to store a commit part", stored.error);
+    return internalError(stored.error.message);
+  }
+  return ok(stored.data);
+});
+
 /**
  * The rest of a commit that sent a whole `git diff` (SI-138), once the clone
  * is in hand: refuse a stale base, apply the diff to the index, commit, push,
@@ -925,6 +1114,79 @@ async function commitDiff(
   });
 }
 
+/**
+ * Resolve and authorize a commit's workspace: the workspace by name, its
+ * project from the workspace's own parent id, project write and workspace
+ * write for the caller, and no lock. Every refusal reads as a missing
+ * workspace, so a caller without access learns nothing.
+ */
+async function authorizeCommit(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+  projectId: string,
+  workspaceName: string,
+) {
+  const userId = c.get("userId");
+  const agentOwnerId = c.get("agentOwnerId");
+  const workspaceResult = await getWorkspace(c.env.STATE, projectId, workspaceName, logger);
+  if (!workspaceResult.success) {
+    if (workspaceResult.error.code === "NOT_FOUND") {
+      return notFound("Workspace", workspaceName);
+    }
+    // S5 (#130): a corrupt/unreadable entry answers with the SAME 404 as a
+    // missing one. A distinct 500 was itself the oracle: authorization needs
+    // the workspace's parent id, so a read that fails cannot be authorized at
+    // all — every caller reaching here is unauthenticated for this resource,
+    // and telling them "exists but broken" versus "does not exist" confirms
+    // existence. The failure is not lost, it moves to the log where only
+    // operators see it.
+    logger.error("Failed to get workspace", workspaceResult.error);
+    return notFound("Workspace", workspaceName);
+  }
+  const workspace = workspaceResult.data;
+
+  // Authorization: resolve the project from the workspace's authoritative parent
+  // id (never trust the body's projectId for authz beyond the KV lookup key), and
+  // require BOTH project-level write and workspace-level write (creator or admin).
+  // Any failure collapses to the same 404 as a missing workspace so an
+  // unauthorized caller cannot distinguish "denied" from "does not exist".
+  const projectResult = await getProjectById(c.env.STATE, workspace.parent, logger);
+  if (!projectResult.success) {
+    if (projectResult.error.code === "NOT_FOUND") return notFound("Workspace", workspaceName);
+    // Same 404-on-unreadable rule as the workspace read above: this block's own
+    // contract is that every failure is indistinguishable from "does not exist".
+    logger.error("Failed to resolve project for commit authz", projectResult.error);
+    return notFound("Workspace", workspaceName);
+  }
+  const project = projectResult.data;
+
+  const canWriteProj = await canWriteProject(
+    c.env.DB,
+    project,
+    credentialBindingFrom(c),
+    userId,
+    agentOwnerId,
+  );
+  const canWriteWs = await canWriteWorkspace(
+    c.env.DB,
+    project,
+    workspace,
+    credentialBindingFrom(c),
+    userId,
+    agentOwnerId,
+  );
+  if (!canWriteProj || !canWriteWs) {
+    logger.warn("Commit denied — insufficient workspace write access", {
+      workspaceName,
+      projectId: project.id,
+    });
+    return notFound("Workspace", workspaceName);
+  }
+  const locked = await workspaceLockRefusal(c.env.DB, logger, project, workspaceName);
+  if (locked) return locked;
+  return { workspace, project };
+}
+
 // POST /workspaces/:workspaceName/commit - Commit changes
 // Note: Workspaces are still identified by name since they're scoped by project
 app.post("/:name/commit", async (c) => {
@@ -937,7 +1199,6 @@ app.post("/:name/commit", async (c) => {
 
   const userId = c.get("userId");
   const agentId = c.get("agentId");
-  const agentOwnerId = c.get("agentOwnerId");
   if (!userId && !agentId) return unauthorized("Authentication required");
 
   const { name: workspaceName } = c.req.param();
@@ -961,6 +1222,9 @@ app.post("/:name/commit", async (c) => {
     diff?: unknown;
     base?: unknown;
     sha256?: unknown;
+    upload?: unknown;
+    parts?: unknown;
+    ref?: unknown;
     message?: unknown;
     projectId?: unknown;
   }>(c, MAX_COMMIT_BODY_BYTES, logger);
@@ -989,16 +1253,54 @@ app.post("/:name/commit", async (c) => {
     Object.keys(modes).length > 0;
   // SI-138: `diff` is a whole `git diff --binary <base>` output, sent alone.
   const diffGiven = body.diff !== undefined;
-  if (body.files === undefined && (hasEdits || diffGiven)) body.files = {};
+  // SI-138 part 2: `upload` finishes an upload sent with commit-parts: a large
+  // diff, or a git bundle. The message is checked once the kind is known.
+  const uploadGiven = body.upload !== undefined;
+  if (body.files === undefined && (hasEdits || diffGiven || uploadGiven)) body.files = {};
   if (!isStringRecord(body.files))
     return badRequest("files must be an object of string paths to string contents");
   const files = body.files;
-  if (typeof body.message !== "string" || !body.message.trim())
+  if (uploadGiven && body.message === undefined) body.message = "";
+  if (typeof body.message !== "string" || (!uploadGiven && !body.message.trim()))
     return badRequest("message is required");
   if (!isValidUuid(body.projectId)) return badRequest("projectId must be a UUID");
 
   let diffs: FileDiff[] | null = null;
   let diffBase = "";
+  let uploadId: string | null = null;
+  let uploadParts = 0;
+  if (uploadGiven) {
+    if (diffGiven || Object.keys(files).length > 0 || hasEdits) {
+      return badRequest(
+        "send upload alone: put every change in the uploaded diff or bundle rather than also in diff, files, patch, delete, rename or mode",
+      );
+    }
+    if (!isUploadId(body.upload)) {
+      return badRequest("upload must be the id the first commit-parts call returned");
+    }
+    if (typeof body.parts !== "number" || !Number.isInteger(body.parts) || body.parts < 1) {
+      return badRequest("parts is required with upload: how many parts were sent");
+    }
+    if (typeof body.sha256 !== "string" || !/^[0-9a-fA-F]{64}$/.test(body.sha256)) {
+      return badRequest(
+        "sha256 is required with upload: the sha256 of the whole diff text, or of the bundle file",
+      );
+    }
+    if (
+      body.base !== undefined &&
+      (typeof body.base !== "string" || !/^[0-9a-fA-F]{7,40}$/.test(body.base))
+    ) {
+      return badRequest("base must be a commit id (or tree id), 7 to 40 hex digits");
+    }
+    if (
+      body.ref !== undefined &&
+      (typeof body.ref !== "string" || !body.ref || body.ref.length > 255)
+    ) {
+      return badRequest("ref must be the name of one ref in the bundle");
+    }
+    uploadId = body.upload;
+    uploadParts = body.parts;
+  }
   if (diffGiven) {
     if (typeof body.diff !== "string" || body.diff.length === 0) {
       return badRequest("diff must be the text of `git diff --binary <base>`");
@@ -1028,26 +1330,12 @@ app.post("/:name/commit", async (c) => {
         `commit payload too large (max ${MAX_COMMIT_BYTES} bytes); push over the workspace's git remote instead`,
       );
     }
-    if (
-      typeof body.sha256 === "string" &&
-      (await sha256Hex(body.diff)) !== body.sha256.toLowerCase()
-    ) {
-      return badRequest(
-        "the diff arrived changed in transit: its sha256 does not match the one sent. Send the diff exactly as git printed it, and hash that same text",
-      );
-    }
-    try {
-      diffs = parseGitDiff(body.diff, MAX_COMMIT_FILES);
-    } catch (error) {
-      return badRequest(
-        `the diff could not be read: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    if (diffs.length > MAX_COMMIT_FILES) {
-      return badRequest(`too many files in one commit (max ${MAX_COMMIT_FILES})`);
-    }
-    const diffProblem = diffPathProblem(diffs);
-    if (diffProblem) return badRequest(diffProblem);
+    const read = await readDiffText(
+      body.diff,
+      typeof body.sha256 === "string" ? body.sha256 : undefined,
+    );
+    if (read instanceof Response) return read;
+    diffs = read;
   }
 
   // Bound the payload: the commit clones the repo into a ~128MB isolate, so an
@@ -1134,68 +1422,73 @@ app.post("/:name/commit", async (c) => {
   // A commit has to change something. Refused here, before any git work, as
   // the MCP tool does, rather than spending a token mint and a clone on an
   // empty commit.
-  if (Object.keys(files).length === 0 && !hasEdits && diffs === null) {
+  if (Object.keys(files).length === 0 && !hasEdits && diffs === null && !uploadGiven) {
     return badRequest(
       "give at least one of 'files', 'patch', 'delete', 'rename' or 'mode' with something in it",
     );
   }
 
-  const workspaceResult = await getWorkspace(c.env.STATE, body.projectId, workspaceName, logger);
-  if (!workspaceResult.success) {
-    if (workspaceResult.error.code === "NOT_FOUND") {
-      return notFound("Workspace", workspaceName);
-    }
-    // S5 (#130): a corrupt/unreadable entry answers with the SAME 404 as a
-    // missing one. A distinct 500 was itself the oracle: authorization needs
-    // the workspace's parent id, so a read that fails cannot be authorized at
-    // all — every caller reaching here is unauthenticated for this resource,
-    // and telling them "exists but broken" versus "does not exist" confirms
-    // existence. The failure is not lost, it moves to the log where only
-    // operators see it.
-    logger.error("Failed to get workspace", workspaceResult.error);
-    return notFound("Workspace", workspaceName);
-  }
-  const workspace = workspaceResult.data;
+  const authorized = await authorizeCommit(c, logger, body.projectId, workspaceName);
+  if (authorized instanceof Response) return authorized;
+  const { workspace, project } = authorized;
 
-  // Authorization: resolve the project from the workspace's authoritative parent
-  // id (never trust the body's projectId for authz beyond the KV lookup key), and
-  // require BOTH project-level write and workspace-level write (creator or admin).
-  // Any failure collapses to the same 404 as a missing workspace so an
-  // unauthorized caller cannot distinguish "denied" from "does not exist".
-  const projectResult = await getProjectById(c.env.STATE, workspace.parent, logger);
-  if (!projectResult.success) {
-    if (projectResult.error.code === "NOT_FOUND") return notFound("Workspace", workspaceName);
-    // Same 404-on-unreadable rule as the workspace read above: this block's own
-    // contract is that every failure is indistinguishable from "does not exist".
-    logger.error("Failed to resolve project for commit authz", projectResult.error);
-    return notFound("Workspace", workspaceName);
-  }
-  const project = projectResult.data;
-
-  const canWriteProj = await canWriteProject(
-    c.env.DB,
-    project,
-    credentialBindingFrom(c),
-    userId,
-    agentOwnerId,
-  );
-  const canWriteWs = await canWriteWorkspace(
-    c.env.DB,
-    project,
-    workspace,
-    credentialBindingFrom(c),
-    userId,
-    agentOwnerId,
-  );
-  if (!canWriteProj || !canWriteWs) {
-    logger.warn("Commit denied — insufficient workspace write access", {
-      workspaceName,
+  // SI-138 part 2: join the upload's parts and check them before any git work.
+  let bundleInput: { bundle: ParsedBundle; checksum: string } | null = null;
+  if (uploadId !== null) {
+    const taken = await takeUpload(c.env.DB, {
+      owner: commitOwner(userId, agentId),
       projectId: project.id,
+      workspace: workspaceName,
+      uploadId,
+      parts: uploadParts,
+      now: new Date(),
     });
-    return notFound("Workspace", workspaceName);
+    if (!taken.success) {
+      if (taken.error.code === "NOT_FOUND") {
+        return c.json({ error: taken.error.message, code: "NOT_FOUND" }, 404);
+      }
+      if (taken.error.code === "INVALID_INPUT") return badRequest(taken.error.message);
+      logger.error("Failed to read a commit upload", taken.error);
+      return internalError(taken.error.message);
+    }
+    const expectedSha = (body.sha256 as string).toLowerCase();
+    if (taken.data.kind === "diff") {
+      if (!body.message.trim()) return badRequest("message is required");
+      if (typeof body.base !== "string") {
+        return badRequest(
+          "base is required with a diff upload: the commit id (or tree id) the diff was made against, 7 to 40 hex digits",
+        );
+      }
+      diffBase = body.base;
+      const read = await readDiffText(taken.data.text, expectedSha);
+      if (read instanceof Response) return read;
+      diffs = read;
+    } else {
+      let bytes: Uint8Array;
+      try {
+        bytes = decodeBundleBase64(taken.data.text);
+      } catch (error) {
+        return badRequest(error instanceof Error ? error.message : String(error));
+      }
+      if (bytes.byteLength > MAX_COMMIT_BYTES) {
+        return badRequest(`the bundle is over the ${MAX_COMMIT_BYTES}-byte limit for one commit`);
+      }
+      if ((await sha256OfBytes(bytes)) !== expectedSha) {
+        return badRequest(
+          "the bundle arrived changed in transit: its sha256 does not match the one sent. Hash the bundle file (sha256sum <file>), and send its base64 exactly as split",
+        );
+      }
+      try {
+        const bundle = parseBundle(bytes);
+        const { checksum } = await scanPack(bundle.pack);
+        bundleInput = { bundle, checksum };
+      } catch (error) {
+        if (isBundleError(error))
+          return badRequest(`the bundle could not be read: ${error.message}`);
+        throw error;
+      }
+    }
   }
-  const locked = await workspaceLockRefusal(c.env.DB, logger, project, workspaceName);
-  if (locked) return locked;
 
   // Committing clones then pushes to the workspace fork. Mint a fresh write token.
   const tokenResult = await freshRepoToken(c.env.ARTIFACTS, workspace.remote, "write", logger);
@@ -1222,8 +1515,23 @@ app.post("/:name/commit", async (c) => {
   // promotion then needs approval or a signed-in person, however the commits
   // landed. A diff commit is held to that exactly as files, patch, delete and
   // rename are, so it needs no check of its own here.
+  if (bundleInput !== null) {
+    const landed = await commitBundle(c, logger, {
+      fs,
+      dir,
+      ...bundleInput,
+      ...(typeof body.ref === "string" ? { ref: body.ref } : {}),
+      project,
+      workspace,
+      workspaceName,
+      workspaceToken,
+      workspaceBranch,
+    });
+    if (landed.status === 200 && uploadId !== null) await deleteUpload(c.env.DB, uploadId, logger);
+    return landed;
+  }
   if (diffs !== null) {
-    return commitDiff(c, logger, {
+    const landed = await commitDiff(c, logger, {
       fs,
       dir,
       diffs,
@@ -1235,6 +1543,8 @@ app.post("/:name/commit", async (c) => {
       workspaceToken,
       workspaceBranch,
     });
+    if (landed.status === 200 && uploadId !== null) await deleteUpload(c.env.DB, uploadId, logger);
+    return landed;
   }
   // SI-110: resolve patches against the files as the workspace has them, before
   // anything in the clone changes. Each becomes a full-content write.

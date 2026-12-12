@@ -256,7 +256,8 @@ equivalent.
 |---|---|
 | `stratum_create_workspace` | Fork an isolated workspace; returns its name and git remote. |
 | `stratum_list_workspaces` | List a project's workspaces — all of them; there is no status filter, so workspaces whose changes already merged still appear. |
-| `stratum_commit` | Commit to a workspace in one commit: send a whole `git diff --binary`, or write files (a map of repo-relative paths to **complete file contents**), patch files with a unified diff, delete files, rename files and set the executable bit. Answers with what landed. |
+| `stratum_commit` | Commit to a workspace in one commit: send a whole `git diff --binary`, or write files (a map of repo-relative paths to **complete file contents**), patch files with a unified diff, delete files, rename files and set the executable bit. Finishes an upload of a large diff or a git bundle. Answers with what landed. |
+| `stratum_commit_part` | Send one part of a large diff or a git bundle, to finish with `stratum_commit`. See [Sending a large diff or a git bundle in parts](#sending-a-large-diff-or-a-git-bundle-in-parts). |
 | `stratum_workspace_remote` | The workspace's git remote URL plus a **short-lived push credential** for it, for working in a local checkout. See [Pushing from a local checkout](#pushing-from-a-local-checkout). |
 | `stratum_update_workspace` | Bring a workspace up to date with the project's default branch, on the server, and evaluate its open changes again. See [Bringing a workspace up to date](#bringing-a-workspace-up-to-date). |
 | `stratum_delete_workspace` | Delete a workspace and its git repository once no change from it is open. See [Deleting a workspace](#deleting-a-workspace). |
@@ -374,6 +375,67 @@ protected configuration in a diff needs the same approval as editing it
 directly. The answer adds `diff`, with the `added`, `modified`, `deleted`,
 `renamed` and `modes` it staged, beside `landed`; compare `landed.tree` with
 `git write-tree`.
+
+### Sending a large diff or a git bundle in parts
+
+A diff over about 256 KB is awkward to pass through one tool call, so send it
+in parts with `stratum_commit_part`, then finish with `stratum_commit`:
+
+```bash
+git diff --binary <base> > change.diff
+sha256sum change.diff                 # the sha256 for the finish
+split -b 900k change.diff part.       # part.aa, part.ab, …
+sha256sum part.*                      # one sha256 per part
+```
+
+Send each part numbered from 1, with `kind: "diff"`, its text as `data` and the
+sha256 of that text. Leave `upload` out on the first part: the answer gives the
+upload id to send with every later part. Then finish:
+
+```json
+{
+  "workspace": "fix-retries",
+  "project_id": "0f1e2d3c-…",
+  "message": "Move backoff under retry/ and drop the old shim",
+  "files": {},
+  "upload": "upl_3f0c…",
+  "parts": 3,
+  "sha256": "9f2c…",
+  "base": "f90ff3da5b6cdf8bb8caf54b8498f67fe5a3975e"
+}
+```
+
+The parts are joined in number order, so they can arrive in any order, and a
+missing or extra part is refused by number. A part arriving changed is refused
+when it is sent; parts in the wrong order are caught by the whole diff's
+`sha256`. Sending a part again with the same sha256 is safe; with a different
+one it is refused. One part holds at most 1 MiB, an upload at most 64 parts and
+25 MB, and a caller can have at most four uploads open at once. An upload
+belongs to the caller and workspace that started it and expires an hour after
+its first part. A finished commit deletes it; a refused
+one leaves it, so a fixed `base` can be sent again without resending the parts.
+
+A **git bundle** goes the same way with `kind: "bundle"`: split the bundle's
+base64 (`base64 -w0 change.bundle | split -b 900k - part.`), and finish with
+the `sha256` of the bundle file itself (`sha256sum change.bundle`). A bundle
+keeps your commits, authors and messages as they are, and lands fast-forward
+only: make it on top of the workspace head,
+
+```bash
+git bundle create change.bundle <workspace head>..HEAD
+```
+
+and every prerequisite must already be in the workspace. That suits work whose
+commits all reach the workspace as bundles; after a commit sent another way the
+workspace's commit ids differ from yours, so send a diff instead. A bundle with
+more than one ref needs `ref` naming the one to land (HEAD is taken when it is
+there); the others are ignored. The pack is walked before git reads it, with
+every object held to the 10 MB per-file limit and 32 MB in all, and every new
+tree is checked: `.git` in any spelling (including with trailing dots or
+spaces), `..` and control characters in names, symlinks, submodules and trees
+nested deeper than 64 are refused. The answer adds `bundle`, with the `ref`,
+the `head` it landed on, the `tip`, the number of `commits` and the `changed`
+paths, beside `landed`.
 
 ### Changing a large file with a patch
 
