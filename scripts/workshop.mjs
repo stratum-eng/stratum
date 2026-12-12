@@ -577,6 +577,11 @@ export async function postDispatchedReview({ github, context, core }) {
   if (!reviewed) {
     throw new Error("The review says it didn't review the pull request; failing the run.");
   }
+  // A finding with no text can't be posted, and dropping it would read as a
+  // cleaner review than the one returned, so the run fails instead.
+  if (findings.some((finding) => typeof finding?.body !== "string" || finding.body.trim() === "")) {
+    throw new Error("The review returned a finding with no text; failing the run.");
+  }
   // A finding is model output over code anyone could have written: post nothing
   // shaped like a credential.
   const payload = reviewPayload(
@@ -1312,7 +1317,7 @@ async function reconcileMerged({ github, owner, repo, stratum, core }) {
       const issueNumber = workshopIssueNumber(pr.body);
       if (issueNumber === null) continue;
       const issue = await stratum.get(issueNumber).catch(() => null);
-      const status = parseWorkshopSection(issue?.body)?.status.toLowerCase() ?? "";
+      const status = parseWorkshopSection(issue?.body)?.status?.toLowerCase() ?? "";
       // Claimed (nothing done yet) or merged in this PR (an earlier pass got part way).
       const ours = status.startsWith("claimed") || status === `merged in pr #${pr.number}`;
       if (!issue || issue.status !== "open" || !ours) continue;

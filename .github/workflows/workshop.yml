@@ -273,8 +273,10 @@ jobs:
       # Claude Code runs each shell command in its own process namespace with
       # secrets scrubbed from its environment (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB,
       # set on the job), so a command can't read the Claude token from Claude
-      # Code's process. That needs bubblewrap, installed here while sudo still
-      # works. Without a working sandbox the agent doesn't start.
+      # Code's process. On Linux that variable is what turns the namespace on:
+      # Claude Code starts every Bash command through bubblewrap, and exits
+      # rather than run one without it. Bubblewrap is installed here while sudo
+      # still works, and checked, so a broken sandbox stops the job here.
       - name: Sandbox for the agent's commands
         run: |
           src=$(mktemp -d)
@@ -545,8 +547,10 @@ jobs:
       # Claude Code runs each shell command in its own process namespace with
       # secrets scrubbed from its environment (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB,
       # set on the job), so a command can't read the Claude token from Claude
-      # Code's process. That needs bubblewrap, installed here while sudo still
-      # works. Without a working sandbox the agent doesn't start.
+      # Code's process. On Linux that variable is what turns the namespace on:
+      # Claude Code starts every Bash command through bubblewrap, and exits
+      # rather than run one without it. Bubblewrap is installed here while sudo
+      # still works, and checked, so a broken sandbox stops the job here.
       - name: Sandbox for the agent's commands
         run: |
           src=$(mktemp -d)

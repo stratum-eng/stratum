@@ -800,6 +800,26 @@ describe("the dispatched Claude Code review", () => {
     expect(github.rest.issues.createComment).not.toHaveBeenCalled();
   });
 
+  it("fails the run, posting nothing, when a finding has no text", async () => {
+    for (const finding of [{}, { path: "src/a.ts", line: 3, body: "  " }]) {
+      vi.stubEnv("REVIEW", JSON.stringify({ reviewed: true, findings: [finding] }));
+      vi.stubEnv("PR_NUMBER", "612");
+      vi.stubEnv("HEAD_SHA", SHA);
+      const github = {
+        rest: { issues: { createComment: vi.fn() }, pulls: { createReview: vi.fn() } },
+      };
+      try {
+        await expect(
+          postDispatchedReview({ github, context: { repo: { owner: "o", repo: "r" } }, core: {} }),
+        ).rejects.toThrow(/finding with no text/);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(github.rest.issues.createComment).not.toHaveBeenCalled();
+      expect(github.rest.pulls.createReview).not.toHaveBeenCalled();
+    }
+  });
+
   it("fails the run, posting nothing, when the review says it didn't review", async () => {
     vi.stubEnv(
       "REVIEW",
