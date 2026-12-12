@@ -682,6 +682,10 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           STRATUM_API_TOKEN: ${{ secrets.STRATUM_API_TOKEN }}
+          # Only compared against: the run-level check withholds the agents'
+          # writes if any piece of it shows up in them, split or encoded. This
+          # job runs no model and nothing an agent wrote, only reads their output.
+          WORKSHOP_GUARD_CLAUDE_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           WORKSHOP_SCOREBOARD: ${{ needs.gate.outputs.scoreboard }}
           USAGE_DIR: ${{ runner.temp }}/usage
           # Which usage artifacts this run's plan produces; any other is ignored.

@@ -150,8 +150,15 @@ report adds them up.
   are read.
 - **Nothing shaped like a credential leaves an agent's machine through the
   workshop's own channels.** The "After the agents" job refuses any GitHub write
-  with a field that carries a Claude, Stratum, GitHub or bearer token; the
-  foreman's report and soak ledger have such text replaced with `[redacted]`;
+  with a field that carries a Claude, Stratum, GitHub or bearer token, as
+  written or once decoded (hex, base64, percent-encoding, spelled out one
+  character at a time, or with zero-width characters in it). It then reads the
+  whole run's writes together, so a token split across several writes is seen,
+  and looks for any 12-character piece of the Claude and Stratum tokens it
+  holds only to compare against; if it finds either, it posts none of the run's
+  writes and fails. The foreman's report and soak ledger have such text
+  replaced with `[redacted]`, or are withheld when it is still there once
+  decoded;
   the usage artifact is redacted before upload (anyone signed in to GitHub can
   download this repository's artifacts) and only `.png` screenshots are
   uploaded, only from the designer; and the Stratum relay refuses any call or

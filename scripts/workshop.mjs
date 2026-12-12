@@ -176,13 +176,20 @@ export function workshopIssueNumber(prBody) {
   return match ? Number(match[1]) : null;
 }
 
-/** Replace the issue's `Status:` line inside its `## Workshop` section. */
+/**
+ * Replace the issue's `Status:` line inside its `## Workshop` section, and only
+ * there: the section ends at the next `## ` heading, so a later section's
+ * `Status:` line is never touched.
+ */
 export function withWorkshopStatus(body, status) {
   const match = body.match(/^## Workshop[ \t]*$/m);
   if (!match || match.index === undefined) return body;
   const head = body.slice(0, match.index);
-  const section = body.slice(match.index).replace(/^Status:[ \t]*.+$/m, `Status: ${status}`);
-  return head + section;
+  const rest = body.slice(match.index);
+  const next = rest.slice(match[0].length).search(/^## /m);
+  const end = next === -1 ? rest.length : match[0].length + next;
+  const section = rest.slice(0, end).replace(/^Status:[ \t]*.+$/m, `Status: ${status}`);
+  return head + section + rest.slice(end);
 }
 
 /** An open issue that pauses the workshop: labelled or titled `workshop-pause`. */
@@ -587,7 +594,7 @@ export async function postDispatchedReview({ github, context, core }) {
   const payload = reviewPayload(
     findings.map((finding) =>
       finding && typeof finding === "object"
-        ? { ...finding, body: redactCredentials(String(finding.body ?? "")) }
+        ? { ...finding, body: redactForPosting(String(finding.body ?? "")) }
         : finding,
     ),
     sha,
@@ -660,8 +667,10 @@ export function stratumClient({ token, baseUrl, project, fetchImpl = fetch }) {
   const base = baseUrl.replace(/\/$/, "");
   const root = `${base}/api/projects/${project}/issues`;
   const call = async (method, path, body, url = `${root}${path}`) => {
+    // Redirects are not followed: the token goes to `base` and nowhere else.
     const response = await fetchImpl(url, {
       method,
+      redirect: "manual",
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: "application/json",
@@ -669,6 +678,9 @@ export function stratumClient({ token, baseUrl, project, fetchImpl = fetch }) {
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`Stratum ${method} issues${path} answered with a redirect, which is refused`);
+    }
     if (!response.ok) {
       const text = await response.text().catch(() => "");
       throw new Error(
@@ -719,12 +731,32 @@ export function stratumClient({ token, baseUrl, project, fetchImpl = fetch }) {
 /** Stratum agent tokens start with this; the workshop can't run on one (see gate). */
 export const AGENT_TOKEN_PREFIX = "stratum_agent_";
 
+/**
+ * The Stratum origin the token is sent to, as scripts/release-stratum.ts checks
+ * it: https only, with no user name, password, query or fragment, so a mistyped
+ * or edited STRATUM_URL can't send the token in the clear or somewhere else.
+ */
+export function stratumBase(raw) {
+  const value = (typeof raw === "string" ? raw.trim() : "") || STRATUM_URL_DEFAULT;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("STRATUM_URL is not a valid URL");
+  }
+  if (url.protocol !== "https:") throw new Error("STRATUM_URL must be an https:// URL");
+  if (url.username || url.password)
+    throw new Error("STRATUM_URL must not contain a user name or password");
+  if (url.search || url.hash) throw new Error("STRATUM_URL must not have a query or fragment");
+  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+}
+
 function stratumFromEnv() {
   const token = process.env.STRATUM_API_TOKEN;
   if (!token) return null;
   return stratumClient({
     token,
-    baseUrl: process.env.STRATUM_URL || STRATUM_URL_DEFAULT,
+    baseUrl: stratumBase(process.env.STRATUM_URL),
     project: process.env.STRATUM_PROJECT || STRATUM_PROJECT_DEFAULT,
   });
 }
@@ -1178,9 +1210,12 @@ export async function gate({ github, context, core }) {
     repo,
     state: "open",
     labels: "release-blocked",
-    per_page: 10,
+    per_page: 100,
   });
+  // The endpoint lists pull requests too. A full page of nothing but pull
+  // requests can't show that no issue is labelled, so merges stay off (SI-136).
   const releaseBlocked = blocked.filter((issue) => !issue.pull_request);
+  const blockUnknown = releaseBlocked.length === 0 && blocked.length >= 100;
 
   const board = await scoreboardIssue(stratum, date);
   const started = startedToday(await stratum.comments(board.number), board.authorId);
@@ -1192,7 +1227,7 @@ export async function gate({ github, context, core }) {
 
   setOutputs(core, {
     run: true,
-    merge: releaseBlocked.length === 0 && !dryRun,
+    merge: releaseBlocked.length === 0 && !blockUnknown && !dryRun,
     slots: dryRun ? 0 : slots,
     remaining_new: dryRun ? 0 : remaining,
     scoreboard: board.number,
@@ -1206,7 +1241,9 @@ export async function gate({ github, context, core }) {
       `Slots ${slots}. Tasks started today ${started} of ${dailyCap}.`,
       releaseBlocked.length > 0
         ? `No merges: GitHub issue #${releaseBlocked[0].number} (${releaseBlocked[0].title}) is labelled release-blocked.`
-        : "",
+        : blockUnknown
+          ? "No merges: 100 or more pull requests are labelled release-blocked, so a labelled issue can't be ruled out."
+          : "",
       `Scoreboard: Stratum issue SI-${board.number}.`,
     ]
       .filter(Boolean)
@@ -1565,7 +1602,7 @@ export async function checkPlan({ github, context, core }) {
 
   core.setOutput("matrix", JSON.stringify({ include: accepted }));
   core.setOutput("count", String(accepted.length));
-  const report = typeof plan.report === "string" ? redactCredentials(plan.report) : "";
+  const report = typeof plan.report === "string" ? redactForPosting(plan.report) : "";
   core.summary.addRaw(
     [
       "### Foreman's plan",
@@ -1602,7 +1639,7 @@ export function usageEntries(files) {
       outcome: String(entry?.outcome || "unknown"),
       github: Array.isArray(output.github) ? output.github : [],
       soakLedger:
-        typeof output.soak_ledger === "string" ? redactCredentials(output.soak_ledger) : "",
+        typeof output.soak_ledger === "string" ? redactForPosting(output.soak_ledger) : "",
       usage: usageFromExecution(
         entry?.result && typeof entry.result === "object" && Object.keys(entry.result).length > 0
           ? [{ type: "result", ...entry.result }]
@@ -1652,7 +1689,24 @@ export async function record({ github, context, core }) {
     core.info("No usage files: no agent ran.");
   }
   const entries = usageEntries(files);
-  if (github && context?.repo) {
+  // Each write is checked on its own in applyWrites; this reads the whole run's
+  // together, so a token split across several writes, or encoded, is caught too.
+  // When it finds one, nothing the agents wrote is posted.
+  const withheld = runCarriesCredential(
+    entries.flatMap((entry) => [...writeTexts(entry.github), entry.soakLedger]),
+    [process.env.WORKSHOP_GUARD_CLAUDE_TOKEN, process.env.STRATUM_API_TOKEN],
+  );
+  if (withheld) {
+    const note =
+      "Withheld every GitHub write and the soak ledger from this run: read together, the agents' writes carry something shaped like a credential, or a piece of a workshop secret.";
+    core.error(note);
+    core.summary.addRaw(`### GitHub writes\n\n${note}\n\n`);
+    if (stratum && scoreboard) {
+      await stratum
+        .comment(scoreboard, `${note} · ${process.env.RUN_URL ?? ""}`)
+        .catch((error) => core.warning(`Could not write to the scoreboard: ${error.message}`));
+    }
+  } else if (github && context?.repo) {
     const { owner, repo } = context.repo;
     const writes = await applyWrites({ github, owner, repo, core, entries });
     if (writes.length)
@@ -1673,6 +1727,7 @@ export async function record({ github, context, core }) {
     }
   }
   await core.summary.write();
+  if (withheld) core.setFailed("The agents' writes were withheld: see the summary.");
 }
 
 /** Review bots whose threads an agent may resolve once it has fixed or answered them. */
@@ -1729,14 +1784,150 @@ const text = (value) => (typeof value === "string" ? value.trim().slice(0, MAX_T
 export const CREDENTIAL_PATTERN =
   /(sk-ant-[A-Za-z0-9_-]{8,}|stratum_(?:user|agent|scim)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{20,})/g;
 
-/** Does this text carry something shaped like a credential? */
+// Characters that hide inside a token without showing: soft hyphens, zero-width
+// and direction marks.
+const HIDDEN_CHARACTERS = /[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]+/g;
+// A token spelled out one character at a time: "s k - a n t ...".
+const SPACED_OUT = /(?:[A-Za-z0-9_-][ \t\r\n]+){7,}[A-Za-z0-9_-](?![A-Za-z0-9_-])/g;
+const BASE64_RUN = /[A-Za-z0-9+/_-]{16,}={0,2}/g;
+const HEX_RUN = /(?:[0-9A-Fa-f]{2}){12,}/g;
+const MAX_VIEWS = 400;
+const MAX_VIEW_LENGTH = 1_000_000;
+
+/**
+ * The text as written, plus what it reads as with hidden characters taken out,
+ * with a run spelled out one character at a time joined up, and with its
+ * percent-encoded, hex and base64 runs decoded, two rounds deep (an
+ * encoding of an encoding). A credential check looks at every view, so a token
+ * that was split by spaces or encoded is still seen.
+ */
+export function decodedViews(value) {
+  if (typeof value !== "string" || value === "") return [];
+  const views = [value];
+  const seen = new Set(views);
+  const add = (view) => {
+    if (!view || view.length > MAX_VIEW_LENGTH || seen.has(view) || views.length >= MAX_VIEWS)
+      return;
+    seen.add(view);
+    views.push(view);
+  };
+  for (let round = 0; round < 2; round++) {
+    for (const view of views.slice()) {
+      add(view.replace(HIDDEN_CHARACTERS, ""));
+      add(view.replace(SPACED_OUT, (run) => run.replace(/[ \t\r\n]+/g, "")));
+      try {
+        add(decodeURIComponent(view));
+      } catch {
+        // Not valid percent-encoding: nothing to decode.
+      }
+      for (const run of view.match(HEX_RUN) ?? []) add(Buffer.from(run, "hex").toString("latin1"));
+      for (const run of view.match(BASE64_RUN) ?? []) {
+        add(Buffer.from(run, "base64").toString("latin1"));
+        add(Buffer.from(run, "base64url").toString("latin1"));
+      }
+    }
+  }
+  return views;
+}
+
+/** Does this text carry something shaped like a credential, as written or decoded? */
 export function looksLikeCredential(value) {
-  return typeof value === "string" && new RegExp(CREDENTIAL_PATTERN.source).test(value);
+  const pattern = new RegExp(CREDENTIAL_PATTERN.source);
+  return decodedViews(value).some((view) => pattern.test(view));
 }
 
 /** The text with every credential-shaped run replaced by `[redacted]`. */
 export function redactCredentials(value) {
   return typeof value === "string" ? value.replace(CREDENTIAL_PATTERN, "[redacted]") : value;
+}
+
+/**
+ * Agent text about to be posted: credential-shaped runs redacted, and the whole
+ * text withheld if one is still there once decoded (split by spaces, or encoded),
+ * since that can't be cut out cleanly.
+ */
+export function redactForPosting(value) {
+  if (typeof value !== "string") return value;
+  const redacted = redactCredentials(value);
+  return looksLikeCredential(redacted)
+    ? "[withheld: it held something shaped like a credential once decoded]"
+    : redacted;
+}
+
+/**
+ * The free text of a run's GitHub writes, in order: each write's body or
+ * message, and each inline comment's path and body. Ids and numbers are checked
+ * for their shape in shapeWrite, so they can't carry text.
+ */
+export function writeTexts(writes) {
+  const out = [];
+  for (const write of Array.isArray(writes) ? writes : []) {
+    if (!write || typeof write !== "object") continue;
+    for (const key of ["body", "message"]) {
+      if (typeof write[key] === "string") out.push(write[key]);
+    }
+    for (const comment of Array.isArray(write.comments) ? write.comments : []) {
+      if (typeof comment?.path === "string") out.push(comment.path);
+      if (typeof comment?.body === "string") out.push(comment.body);
+    }
+  }
+  return out;
+}
+
+/** Every string inside a value an agent returned, in order, keys included. */
+export function stringsIn(value, out = [], depth = 0) {
+  if (depth > 8) return out;
+  if (typeof value === "string") out.push(value);
+  else if (typeof value === "number" || typeof value === "boolean") out.push(String(value));
+  else if (Array.isArray(value)) for (const item of value) stringsIn(item, out, depth + 1);
+  else if (value && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) {
+      out.push(key);
+      stringsIn(item, out, depth + 1);
+    }
+  }
+  return out;
+}
+
+const SECRET_PIECE = 12;
+
+/**
+ * Pieces of the secrets the workshop holds, to catch one that was cut into parts:
+ * every 12-character run of each secret's letters and digits, after its first 10
+ * (a token's well-known prefix). A secret too short to cut safely gives none.
+ */
+export function secretPieces(secrets) {
+  const pieces = new Set();
+  for (const secret of secrets) {
+    const plain = typeof secret === "string" ? secret.replace(/[^A-Za-z0-9]/g, "") : "";
+    if (plain.length < SECRET_PIECE * 2) continue;
+    for (let i = 10; i + SECRET_PIECE <= plain.length; i++) {
+      pieces.add(plain.slice(i, i + SECRET_PIECE));
+    }
+  }
+  return [...pieces];
+}
+
+/**
+ * The check across a whole run, not one write at a time: every text the agents
+ * asked to post, joined in order, as written and decoded. True when the joined
+ * text carries something shaped like a credential (so a token split across
+ * several replies is seen), or any 12-character piece of a secret the workshop
+ * holds (so one cut into parts of 12 or more, or spread through ordinary words
+ * in such parts, is seen too). Smaller parts can still get past it, which is
+ * why the agents' token is read-only and the Claude token is kept out of their
+ * reach; this is the last line, not the only one.
+ */
+export function runCarriesCredential(texts, secrets = []) {
+  const joined = texts.filter((t) => typeof t === "string").join("");
+  if (!joined) return false;
+  const views = decodedViews(joined);
+  const pattern = new RegExp(CREDENTIAL_PATTERN.source);
+  if (views.some((view) => pattern.test(view))) return true;
+  const pieces = secretPieces(secrets);
+  if (pieces.length === 0) return false;
+  const plain = views.map((view) => view.replace(/[^A-Za-z0-9]/g, ""));
+  return pieces.some((piece) => plain.some((view) => view.includes(piece)));
 }
 
 /**
@@ -1991,7 +2182,7 @@ async function applyWrites({ github, owner, repo, core, entries }) {
           owner,
           repo,
           issue_number: SOAK_LEDGER_ISSUE,
-          body: redactCredentials(text(entry.soakLedger)),
+          body: redactForPosting(text(entry.soakLedger)),
         });
         lines.push(`Posted the foreman's soak ledger on GitHub issue #${SOAK_LEDGER_ISSUE}.`);
       } catch (error) {
