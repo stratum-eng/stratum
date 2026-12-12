@@ -526,7 +526,8 @@ const CONTINUES_BEFORE = /[,.?:=+\-*/%&|<>)\]}]/;
  * or `var` statement whose declarator list starts at `start`, in code whose
  * comments and strings are blanked: `logger` in `const first = 1, logger =
  * make();`. A declarator counts only at the statement's own bracket depth and
- * outside a type annotation's angle brackets, and must be followed by `=` (or
+ * outside angle brackets (a type annotation's, or an initializer's type
+ * parameters or arguments), and must be followed by `=` (or
  * a type annotation); in a `let` or `var`, a bare name ending the declarator
  * counts too. The statement ends at a `;` or at a line break that does not
  * continue it. A reading, not a parser: anything it cannot place is left out,
@@ -587,6 +588,16 @@ function laterDeclarators(
       names.push(id);
     }
   };
+  // In an initializer, a `<` opens type parameters or arguments, not a
+  // comparison, when it starts the value or directly follows a name:
+  // `<T, U = string>(x: T) => x` and `make<A, B>()`. A comparison written
+  // `a<b` reads as one too, which only leaves a later declarator out.
+  const opensTypeArguments = (k: number): boolean => {
+    if (/[\w$]/.test(code[k - 1] ?? "")) return true;
+    let p = k - 1;
+    while (p >= start && /\s/.test(code[p] as string)) p--;
+    return p < start || /[=(,:?]/.test(code[p] as string);
+  };
   for (let i = start; i < code.length; i++) {
     if (depth[i] !== base) continue;
     const c = code[i];
@@ -594,10 +605,10 @@ function laterDeclarators(
     if (c === "\n" && angle === 0 && endsAt(i)) break;
     if (state === "binding" && c === ":") {
       state = "type";
-    } else if (state === "type" && c === "<") {
+    } else if (c === "<" && (state === "type" || opensTypeArguments(i))) {
       angle++;
-    } else if (state === "type" && c === ">" && code[i - 1] !== "=") {
-      angle = Math.max(0, angle - 1);
+    } else if (c === ">" && angle > 0 && code[i - 1] !== "=") {
+      angle--;
     } else if (state !== "init" && angle === 0 && isAssign(i)) {
       state = "init";
     } else if (c === "," && angle === 0) {

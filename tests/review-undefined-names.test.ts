@@ -186,6 +186,10 @@ describe("declaresName", () => {
     // after the statement has ended.
     expect(declaresName("let a: Map<string, logger>;", "logger")).toBe(false);
     expect(declaresName("const a = f(x, logger);", "logger")).toBe(false);
+    expect(declaresName("const fn = <T, logger = string>(x: T) => x;", "logger")).toBe(false);
+    expect(declaresName("let m = make<A, logger>(), b;", "logger")).toBe(false);
+    expect(declaresName("const m = make<A, B>(), logger = 1;", "logger")).toBe(true);
+    expect(declaresName("const ok = a > b, logger = 1;", "logger")).toBe(true);
     expect(declaresName("const a = 1;\nrun(b), logger = 2;", "logger")).toBe(false);
     expect(declaresName("const a = 1\nfoo, logger = 2", "logger")).toBe(false);
     expect(declaresName("function f() {\n  const a = 1, logger = make();\n}", "logger")).toBe(
