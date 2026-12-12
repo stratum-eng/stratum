@@ -224,7 +224,7 @@ exactly what it enforces over REST.
 
 | Tool | What it does |
 |---|---|
-| `stratum_whoami` | Identify who the connection acts as (calls `GET /api/users/me`). `actingAs: "user"` returns your account; `actingAs: "agent"` returns the agent the connection is bound to and the owner it acts for. A bare agent token gets a 401. `server` says what the instance is running: its release (`version`), the `commit` it was built from (null if unknown), and the Worker Version (`versionId`, `deployedAt`). The tool's description names the commit your tool list came from; a different `server.commit` means the list is out of date and you should reconnect. |
+| `stratum_whoami` | Identify who the connection acts as (calls `GET /api/users/me`). `actingAs: "user"` returns your account; `actingAs: "agent"` returns the agent the connection is bound to and the owner it acts for. A bare agent token gets a 401. `server` says what the instance is running: its release (`version`), the `commit` it was built from (null if unknown), and the Worker Version (`versionId`, `deployedAt`). `toolList` is the tool list the server serves now: its `version`, how many `tools`, and their `names`. The tool's description names the version of your tool list; a different `toolList.version` means your list is out of date and you should reconnect. |
 | `stratum_get_usage` | This account's metered usage against its plan limits for the current period — per-meter consumption, the limit on each, the rate ceilings, and when the period resets. An agent token reports its **owner's** allowance, because that is the account its evaluations are charged to. `organizations` lists what was recorded this period against each organization the account belongs to, for information. |
 | `stratum_list_projects` | List projects in the caller's **own namespace** — org-namespace projects are not included, and an agent (an agent token or a connection bound to an agent) gets an empty list. |
 | `stratum_get_project` | Project metadata — id, namespace, visibility, git remote. |
@@ -760,12 +760,21 @@ agent token.
   connected before a deploy won't see tools or arguments added since, and may
   send a list argument as a string. Argument errors and "Unknown tool" errors
   say so: reconnect the Stratum MCP server, or start a new session, and check the
-  tool list again before deciding something can't be done. To check without
-  waiting for an error: `stratum_whoami`'s description names the commit its
-  tool list came from, and its result reports the server's current
-  `server.commit`; if they differ, reconnect. The handshake's
-  `serverInfo.version` carries the same commit as build metadata
+  tool list again before deciding something can't be done. Those errors also
+  name the server's tool-list version and how many tools it has. To check
+  without waiting for an error: the end of `stratum_whoami`'s description names
+  your tool list's version, and its result's `toolList` reports the version
+  the server serves now, with the count and names of its tools; if the versions
+  differ, reconnect. The version is a fingerprint of every tool's name,
+  description and arguments, so it changes only when the tools do, not on every
+  deploy. The handshake's `instructions` name the same version, and
+  `serverInfo.version` carries the build commit as build metadata
   (`0.6.0+41ee650a2417`).
+- **Some clients reuse a tool list across new sessions.** A new session can
+  start with a list cached before a deploy, without asking this server for one
+  (Stratum issue #116). Nothing the server sends can reach a session that never
+  asks, so check `stratum_whoami` as above when a tool or argument you expect is
+  missing.
 - With an evaluation queue, `stratum_create_change` returns as soon as the
   change exists, in status `evaluating`; the gates run afterwards. Poll
   `stratum_get_change` until the status is `accepted` or `needs_changes` before

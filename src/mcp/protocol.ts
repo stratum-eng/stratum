@@ -14,7 +14,7 @@
  * never asks for the rest.
  */
 import type { ToolDef } from "./tools";
-import { STALE_TOOL_LIST_HINT, toolListing } from "./tools";
+import { staleToolListHint, toolListVersion, toolListing } from "./tools";
 
 /** Protocol revisions this server speaks, newest first.
  *
@@ -155,8 +155,10 @@ export async function handleMessage(
         // distinguish from a bug.
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: SERVER_NAME, version: ctx.serverVersion },
-        instructions:
-          "Stratum's evaluation-gated change flow. Fork a workspace, commit to it, then open a change — that runs the project's policy gates and returns each verdict. Merges are blocked by failing gates, and review verdicts are a human gate that agent credentials are refused.",
+        // The tool-list version rides along so a client that keeps this
+        // handshake's list can be told apart from the server later: compare it
+        // with `toolList.version` from stratum_whoami (Stratum issue #116).
+        instructions: `Stratum's evaluation-gated change flow. Fork a workspace, commit to it, then open a change — that runs the project's policy gates and returns each verdict. Merges are blocked by failing gates, and review verdicts are a human gate that agent credentials are refused. Tool list version ${toolListVersion(ctx.tools)}: if stratum_whoami's \`toolList.version\` differs, reconnect to get the current tools.`,
       });
     }
 
@@ -195,7 +197,7 @@ export async function handleMessage(
         return rpcError(
           id,
           JSON_RPC.METHOD_NOT_FOUND,
-          `Unknown tool '${params.name}'. ${STALE_TOOL_LIST_HINT}`,
+          `Unknown tool '${params.name}'. ${staleToolListHint(toolListVersion(ctx.tools), ctx.tools.length)}`,
         );
       }
       try {

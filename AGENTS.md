@@ -192,7 +192,9 @@ credential with write access; agent tokens are refused.
 connection predates the last deploy**, not that Stratum can't do it: an MCP client keeps the tool
 list it got when it connected. The same goes for a list argument refused as "got a string".
 Reconnect the Stratum MCP server, or start a new session, before deciding it can't be done
-(Stratum issue #80).
+(Stratum issue #80). To check at the start of a session: the end of `stratum_whoami`'s
+description names your list's version, and its result's `toolList.version` is the server's; if
+they differ, your list is stale. Some clients reuse a list across new sessions (issue #116).
 
 If Stratum itself is what is broken (a change will not evaluate, the project will not sync), say
 so to the person you are working for before going around it, and fix Stratum in the same piece of

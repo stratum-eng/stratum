@@ -1,0 +1,2 @@
+### Added
+- **The MCP tool list has a version, so a stale list is easy to spot.** `stratum_whoami` now returns `toolList` (the `version`, count and names of the tools the server serves now), and the end of its description names the version of the list the client holds; if they differ, reconnect. The version is a fingerprint of the tools themselves, so a deploy that changes no tool doesn't change it. Refusals for an unknown tool or argument also name the server's version and tool count, and the `initialize` handshake's instructions carry it.

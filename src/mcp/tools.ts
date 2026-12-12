@@ -187,17 +187,61 @@ function repoNameFromUrl(url: string): string {
 }
 
 const WHOAMI_DESCRIPTION =
-  'Identify who this connection acts as. `actingAs: "user"` means work is recorded as the signed-in user, with no agent provenance. `actingAs: "agent"` means the user bound this connection to an agent when they authorized it: work is recorded as that agent (returned with its id and name) acting for its owner. With a bare agent token this returns a 401; agents holding their own token already know who they are. `server` says what the server is running: `version` (the release), `commit` (the commit it was built from, null if unknown), `versionId` and `deployedAt` (the Worker Version and when it was uploaded). To check whether a commit is live, compare it with `server.commit`.';
+  'Identify who this connection acts as. `actingAs: "user"` means work is recorded as the signed-in user, with no agent provenance. `actingAs: "agent"` means the user bound this connection to an agent when they authorized it: work is recorded as that agent (returned with its id and name) acting for its owner. With a bare agent token this returns a 401; agents holding their own token already know who they are. `server` says what the server is running: `version` (the release), `commit` (the commit it was built from, null if unknown), `versionId` and `deployedAt` (the Worker Version and when it was uploaded). To check whether a commit is live, compare it with `server.commit`. `toolList` is the tool list the server serves now: its `version` (a fingerprint of the names, descriptions and arguments of all the tools), how many `tools`, and their `names`.';
 
 /**
  * What `stratum_whoami`'s description says about the tool list it belongs to.
  * The description is fixed when a client fetches the list and the result is
- * computed on every call, so a commit here that differs from `server.commit` in
- * the result is a tool list older than the server (Stratum issue #80).
+ * computed on every call, so a version here that differs from `toolList.version`
+ * in the result is a tool list older than the server (Stratum issues #80, #116).
+ *
+ * The version is a fingerprint of the tools themselves, not the commit: a deploy
+ * that changes no tool leaves it alone, so a session isn't told to reconnect
+ * after every deploy. The commit stays in the stamp for a reader matching it to
+ * a release.
  */
-export function toolListStamp(commit: string | null): string {
-  if (commit === null) return "";
-  return ` This tool list came from Stratum commit ${commit.slice(0, 12)}: if \`server.commit\` in the result is a different commit, your tool list is older than the server, so reconnect the Stratum MCP server to see new tools and arguments.`;
+export function toolListStamp(commit: string | null, version?: string): string {
+  if (version === undefined) {
+    if (commit === null) return "";
+    return ` This tool list came from Stratum commit ${commit.slice(0, 12)}: if \`server.commit\` in the result is a different commit, your tool list is older than the server, so reconnect the Stratum MCP server to see new tools and arguments.`;
+  }
+  const from = commit === null ? "" : ` (from Stratum commit ${commit.slice(0, 12)})`;
+  return ` This tool list is version ${version}${from}: if \`toolList.version\` in the result is different, your tool list is older than the server, so reconnect the Stratum MCP server (or start a new session) to see new tools and arguments.`;
+}
+
+/**
+ * A fingerprint of the tool list a client is given: every tool's name,
+ * description and JSON Schema, hashed. `stratum_whoami`'s own description is
+ * taken without its stamp, since the stamp carries this value. Not a security
+ * hash: it only has to change when the tools do.
+ */
+export function toolListVersion(tools: ToolDef[]): string {
+  const listing = toolListing(
+    tools.map((t) => (t.name === "stratum_whoami" ? { ...t, description: WHOAMI_DESCRIPTION } : t)),
+  );
+  return cyrb53(JSON.stringify(listing));
+}
+
+/** cyrb53: a fast 53-bit string hash, as 14 hex digits. */
+function cyrb53(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, "0");
+}
+
+/**
+ * The stale-list hint with the server's tool-list version added, so an agent
+ * refused for an unknown tool or argument sees the gap without a second call.
+ */
+export function staleToolListHint(version: string, count: number): string {
+  return `${STALE_TOOL_LIST_HINT} The server's tool list is version ${version}, with ${count} tools; the end of stratum_whoami's description in your list names the version you have.`;
 }
 
 /**
@@ -213,8 +257,10 @@ export function buildTools(
   client: StratumClient,
   build: { commit: string | null } = { commit: null },
 ): ToolDef[] {
-  return [
-    tool("stratum_whoami", `${WHOAMI_DESCRIPTION}${toolListStamp(build.commit)}`, {}, async () => {
+  // Filled in once the list exists, before any handler can run.
+  const list = { version: "", names: [] as string[] };
+  const tools = [
+    tool("stratum_whoami", WHOAMI_DESCRIPTION, {}, async () => {
       const [me, server] = await Promise.all([
         client.me(),
         // Identity is the point of this tool: a failed read of what the
@@ -223,7 +269,10 @@ export function buildTools(
           .deployedBuild()
           .catch(() => null),
       ]);
-      return server === null ? me : { ...me, server };
+      // The tool list this server serves now, to compare with the version in
+      // this tool's description, which the client fixed when it fetched its list.
+      const toolList = { version: list.version, tools: list.names.length, names: list.names };
+      return server === null ? { ...me, toolList } : { ...me, server, toolList };
     }),
     tool(
       "stratum_get_usage",
@@ -1072,6 +1121,27 @@ export function buildTools(
       (a) => client.addTeamMember(a.org, a.team_id, a.user_id),
     ),
   ];
+  list.version = toolListVersion(tools);
+  list.names = tools.map((t) => t.name);
+  const hint = staleToolListHint(list.version, tools.length);
+  return tools.map((t) => ({
+    ...t,
+    description:
+      t.name === "stratum_whoami"
+        ? `${t.description}${toolListStamp(build.commit, list.version)}`
+        : t.description,
+    handler: async (raw: unknown) => {
+      const result = await t.handler(raw);
+      if (!result.isError) return result;
+      return {
+        ...result,
+        content: result.content.map((c) => ({
+          ...c,
+          text: c.text.replace(STALE_TOOL_LIST_HINT, hint),
+        })),
+      };
+    },
+  }));
 }
 
 /** The `tools/list` payload: name, description and JSON Schema per tool. */
