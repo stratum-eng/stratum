@@ -21,7 +21,9 @@
  * Environment:
  *   STRATUM_API_TOKEN   token that may create workspaces, changes and promote
  *                       on the project (required; never printed)
- *   STRATUM_URL         default https://app.usestratum.dev
+ *   STRATUM_URL         default https://app.usestratum.dev; an override must be
+ *                       https with no user name or password in it, and
+ *                       redirects are refused, so the token goes nowhere else
  *   STRATUM_PROJECT     default @stratum/stratum
  *   VERSION             the planned version, e.g. 0.8.1 (required)
  *   PLANNED_SHA         the main commit the release was gated on (required)
@@ -130,11 +132,72 @@ function output(values: Record<string, string>): void {
   for (const line of lines) console.log(line);
 }
 
+const DEFAULT_STRATUM_URL = "https://app.usestratum.dev";
+
+/**
+ * The Stratum origin the token is sent to. An override must be an https URL
+ * with no user name or password, so a misconfigured value cannot send the
+ * token in the clear or carry credentials of its own.
+ */
+export function stratumBase(raw: string | undefined): string {
+  const value = raw?.trim() || DEFAULT_STRATUM_URL;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("STRATUM_URL is not a valid URL");
+  }
+  if (url.protocol !== "https:") throw new Error("STRATUM_URL must be an https:// URL");
+  if (url.username || url.password)
+    throw new Error("STRATUM_URL must not contain a user name or password");
+  if (url.search || url.hash) throw new Error("STRATUM_URL must not have a query or fragment");
+  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+}
+
+export type StratumApi = <T>(method: string, path: string, body?: unknown) => Promise<T>;
+
+/**
+ * Best-effort cleanup when a cut stops before promotion: reject the change it
+ * opened (if any), then delete its workspace, so a retried release leaves
+ * nothing behind. A failure here is reported, never thrown: the run's own
+ * outcome is what matters.
+ */
+export async function discardRelease(
+  api: StratumApi,
+  target: { projectId: string; workspace: string; changeId?: string },
+): Promise<string[]> {
+  const failures: string[] = [];
+  if (target.changeId) {
+    try {
+      await api("POST", `/api/changes/${encodeURIComponent(target.changeId)}/reject`);
+    } catch (error) {
+      failures.push(
+        `could not reject change ${target.changeId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  try {
+    await api(
+      "DELETE",
+      `/api/workspaces/${encodeURIComponent(target.workspace)}?projectId=${encodeURIComponent(target.projectId)}`,
+    );
+  } catch (error) {
+    failures.push(
+      `could not delete workspace ${target.workspace}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return failures;
+}
+
+function reportCleanup(failures: string[]): void {
+  for (const failure of failures) console.log(`::warning::Cleanup: ${failure}`);
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function main(): Promise<void> {
   const token = required("STRATUM_API_TOKEN");
-  const base = (process.env.STRATUM_URL || "https://app.usestratum.dev").replace(/\/+$/, "");
+  const base = stratumBase(process.env.STRATUM_URL);
   const projectRef = process.env.STRATUM_PROJECT || "@stratum/stratum";
   const version = required("VERSION");
   const plannedSha = required("PLANNED_SHA");
@@ -143,9 +206,11 @@ async function main(): Promise<void> {
     throw new Error(`STRATUM_PROJECT must be namespace/slug, not ${projectRef}`);
   const projectPath = `${encodeURIComponent(namespace)}/${encodeURIComponent(slug)}`;
 
-  const api = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+  const api: StratumApi = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+    // Redirects are not followed: the token goes to `base` and nowhere else.
     const response = await fetch(`${base}${path}`, {
       method,
+      redirect: "manual",
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: "application/json",
@@ -153,6 +218,9 @@ async function main(): Promise<void> {
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`${method} ${path} answered with a redirect, which is refused`);
+    }
     const text = await response.text();
     if (!response.ok) {
       throw new Error(`${method} ${path} answered ${response.status}: ${text.slice(0, 500)}`);
@@ -221,6 +289,7 @@ async function main(): Promise<void> {
     );
   }
   if (commit.landed.tree !== expectedTree) {
+    reportCleanup(await discardRelease(api, { projectId, workspace: workspace.workspace }));
     output({ moved: "true" });
     console.log(
       `::notice::The workspace's tree (${commit.landed.tree}) is not the gated release tree (${expectedTree}); Stratum's main may not be at ${plannedSha} yet. Nothing was opened.`,
@@ -242,6 +311,9 @@ async function main(): Promise<void> {
   // reported, must agree too. (`baseSha` is the project's main now, which can
   // have moved on, so it is not the thing to compare.)
   if (created.change.forkPointSha && created.change.forkPointSha !== plannedSha) {
+    reportCleanup(
+      await discardRelease(api, { projectId, workspace: workspace.workspace, changeId }),
+    );
     output({ moved: "true", change: changeId });
     console.log(
       `::notice::Change ${changeId} forked from ${created.change.forkPointSha}, not ${plannedSha}. Nothing was opened.`,
