@@ -405,8 +405,9 @@ missing or extra part is refused by number. A part arriving changed is refused
 when it is sent; parts in the wrong order are caught by the whole diff's
 `sha256`. Sending a part again with the same sha256 is safe; with a different
 one it is refused. One part holds at most 1 MiB, an upload at most 64 parts and
-25 MB, and an upload belongs to the caller and workspace that started it and
-expires an hour after its first part. A finished commit deletes it; a refused
+25 MB, and a caller can have at most four uploads open at once. An upload
+belongs to the caller and workspace that started it and expires an hour after
+its first part. A finished commit deletes it; a refused
 one leaves it, so a fixed `base` can be sent again without resending the parts.
 
 A **git bundle** goes the same way with `kind: "bundle"`: split the bundle's
@@ -425,8 +426,9 @@ workspace's commit ids differ from yours, so send a diff instead. A bundle with
 more than one ref needs `ref` naming the one to land (HEAD is taken when it is
 there); the others are ignored. The pack is walked before git reads it, with
 every object held to the 10 MB per-file limit and 32 MB in all, and every new
-tree is checked: `.git` in any spelling, `..` and control characters in names,
-symlinks and submodules are refused. The answer adds `bundle`, with the `ref`,
+tree is checked: `.git` in any spelling (including with trailing dots or
+spaces), `..` and control characters in names, symlinks, submodules and trees
+nested deeper than 64 are refused. The answer adds `bundle`, with the `ref`,
 the `head` it landed on, the `tip`, the number of `commits` and the `changed`
 paths, beside `landed`.
 

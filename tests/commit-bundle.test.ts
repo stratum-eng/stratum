@@ -202,6 +202,8 @@ describe("landing a bundle", () => {
       git.readCommit({ fs, dir, oid: two }),
     ]);
     expect(landed.commit.tree).toBe(wanted.commit.tree);
+    const { tree } = await git.readTree({ fs: target.fs, dir, oid: landed.commit.tree });
+    expect(tree.find((entry) => entry.path === "run.sh")?.mode).toBe("100755");
   });
 
   it("resolves a thin pack's delta against the workspace's own copy of the file", async () => {

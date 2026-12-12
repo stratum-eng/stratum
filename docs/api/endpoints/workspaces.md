@@ -134,7 +134,7 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit-parts
 
 An upload holds at most 25 MB of diff (or a bundle of that size), belongs to
 the caller, project and workspace that started it, and expires an hour after
-its first part.
+its first part. A caller can have at most four uploads open at once.
 
 ## Update a Workspace from the Default Branch
 `POST /api/workspaces/{namespace}/{slug}/workspaces/{name}/update`
