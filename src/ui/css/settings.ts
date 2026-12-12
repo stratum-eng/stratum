@@ -43,6 +43,16 @@ ul.settings-help { padding-left: 1.25rem; }
 .settings-inline-form .checkbox-label { min-height: var(--control-h); }
 .settings-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 
+/* Storage meter: how much of the repository limit is used (DESIGN.md › Meters). */
+.storage-meter {
+  height: var(--space-2); max-width: 420px; margin: var(--space-2) 0;
+  background: var(--bg-raised); border-radius: var(--radius-sm); overflow: hidden;
+}
+.storage-meter-fill { height: 100%; background: var(--accent-solid); }
+.storage-meter-warning .storage-meter-fill { background: var(--warning-text); }
+.storage-meter-full .storage-meter-fill { background: var(--danger-text); }
+.storage-figure { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+
 /* Danger zone (project + account deletion) */
 .danger-zone { border-color: var(--danger-border); }
 .danger-zone h2, .danger-zone h3 { color: var(--error-text); }

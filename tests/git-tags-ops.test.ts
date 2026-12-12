@@ -1045,7 +1045,8 @@ describe("snapshotRepo clones with tags", () => {
     const result = await snapshotRepo(makeEnv(), project, "2026-08-18T00:00:00Z", logger);
     expect(result.success).toBe(true);
     if (!result.success) return;
-    expect(result.data).toEqual({ status: "skipped", reason: "empty" });
+    // An empty repository still reports its size (SI-68): no objects, 0 bytes.
+    expect(result.data).toEqual({ status: "skipped", reason: "empty", repoBytes: 0 });
   });
 });
 

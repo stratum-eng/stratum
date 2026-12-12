@@ -47,6 +47,27 @@ const TREE_READ_CONCURRENCY = 16;
 export const TREE_TOO_LARGE = "ARTIFACTS_TREE_TOO_LARGE";
 
 /**
+ * Error code for a read Artifacts refused as over its memory limit (SI-68):
+ * a file over its 32 MiB per-file limit, read through the binding.
+ */
+export const FILE_TOO_LARGE = "ARTIFACTS_FILE_TOO_LARGE";
+
+/**
+ * Whether Artifacts refused an operation as over its memory limit. Cloudflare
+ * documents this as `MEMORY_LIMIT`, code 10402
+ * (https://developers.cloudflare.com/artifacts/api/errors/), for the REST API
+ * and the Workers binding alike. Read from the error's own `code` or from the
+ * documented name or number in its message; nothing else is matched.
+ */
+export function isArtifactsMemoryLimit(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 10402 || code === "10402" || code === "MEMORY_LIMIT") return true;
+  const message = (error as { message?: unknown }).message;
+  return typeof message === "string" && /\bMEMORY_LIMIT\b|\b10402\b/.test(message);
+}
+
+/**
  * Releases an RPC stub. `Symbol.dispose` is looked up at runtime because this
  * repo's `lib` (ES2022) does not type it; a runtime without it has nothing to
  * release.
@@ -100,6 +121,9 @@ export async function withArtifactsRepo<T>(
     });
     if (error instanceof TreeTooLargeError) {
       return err(new AppError("Tree too large for a native read", TREE_TOO_LARGE, 502));
+    }
+    if (isArtifactsMemoryLimit(error)) {
+      return err(new AppError("Too large for Stratum's storage to read", FILE_TOO_LARGE, 413));
     }
     return err(
       new ExternalServiceError(
@@ -439,7 +463,8 @@ export async function loadRepoViewPreferNative(
 /**
  * `path`'s text at `branch`, natively, falling back to `readFileFromRepo`'s
  * clone. Keeps its contract: a path that does not resolve to a file is an
- * error with code `FS_ERROR`, which callers read as "not found".
+ * error with code `FS_ERROR`, which callers read as "not found". A file over
+ * Artifacts' memory limit is an error with code {@link FILE_TOO_LARGE}.
  */
 export async function readFileFromRepoPreferNative(
   artifacts: ArtifactsNamespace,
@@ -459,6 +484,9 @@ export async function readFileFromRepoPreferNative(
     }
     return ok(native.data);
   }
+  // Over Artifacts' memory limit (a file over 32 MiB, SI-68): a clone would
+  // have to fetch the same file, so it is not tried.
+  if (native.error.code === FILE_TOO_LARGE) return err(native.error);
   logger.warn("Falling back to a clone to read a file", { remote, path, branch });
   return readFileFromRepo(remote, token, path, logger, branch);
 }

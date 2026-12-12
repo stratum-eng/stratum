@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  FILE_TOO_LARGE,
   MAX_TREE_READS,
   TREE_LISTING_MAX_BYTES,
   TREE_TOO_LARGE,
   getCommitLogPreferNative,
+  isArtifactsMemoryLimit,
   kvTagDetailCache,
   kvTreeListingCache,
   listFilesInRepoPreferNative,
@@ -570,6 +572,30 @@ describe("single-purpose native readers", () => {
     expect(vi.mocked(readFileFromRepo)).not.toHaveBeenCalled();
   });
 
+  it("refuses a file over storage's memory limit without cloning for it (SI-68)", async () => {
+    const { artifacts, repo } = fakeArtifacts({});
+    repo.readFile.mockRejectedValue(
+      Object.assign(new Error("The operation exceeds service memory limits."), {
+        code: 10402,
+      }),
+    );
+
+    for (const result of [
+      await readFileFromRepoPreferNative(artifacts, REMOTE, "tok", "big.bin", logger),
+      await readFileBytesNative(artifacts, REMOTE, "big.bin", logger, "main", 100),
+    ]) {
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.code).toBe(FILE_TOO_LARGE);
+        expect(result.error.statusCode).toBe(413);
+        // Nothing of the binding's own message or the remote reaches the caller.
+        expect(result.error.message).not.toContain("service memory");
+        expect(result.error.message).not.toContain(REMOTE);
+      }
+    }
+    expect(vi.mocked(readFileFromRepo)).not.toHaveBeenCalled();
+  });
+
   it("never reads more history than the 50 commits the clone path returned", async () => {
     const { artifacts, repo } = fakeArtifacts({});
 
@@ -651,5 +677,24 @@ describe("single-purpose native readers", () => {
 
     expect(result).toEqual({ success: true, data: [] });
     expect(vi.mocked(listFilesInRepo)).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("isArtifactsMemoryLimit (SI-68)", () => {
+  it("reads Artifacts' documented MEMORY_LIMIT code from the error or its message", () => {
+    expect(isArtifactsMemoryLimit(Object.assign(new Error("x"), { code: 10402 }))).toBe(true);
+    expect(isArtifactsMemoryLimit(Object.assign(new Error("x"), { code: "MEMORY_LIMIT" }))).toBe(
+      true,
+    );
+    expect(isArtifactsMemoryLimit(new Error("MEMORY_LIMIT: too big"))).toBe(true);
+    expect(isArtifactsMemoryLimit(new Error("failed with code 10402"))).toBe(true);
+  });
+
+  it("does not read any other failure as one", () => {
+    expect(isArtifactsMemoryLimit(new Error("INTERNAL_ERROR"))).toBe(false);
+    expect(isArtifactsMemoryLimit(new Error("timeout after 104020ms"))).toBe(false);
+    expect(isArtifactsMemoryLimit(Object.assign(new Error("x"), { code: 10400 }))).toBe(false);
+    expect(isArtifactsMemoryLimit("MEMORY_LIMIT")).toBe(false);
+    expect(isArtifactsMemoryLimit(null)).toBe(false);
   });
 });

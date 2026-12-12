@@ -7,6 +7,7 @@ vi.mock("../src/storage/git-ops", () => ({
 }));
 
 vi.mock("../src/storage/artifacts-reads", () => ({
+  FILE_TOO_LARGE: "ARTIFACTS_FILE_TOO_LARGE",
   readFileBytesNative: vi.fn(),
 }));
 
@@ -192,5 +193,32 @@ describe("getFileContent, read natively (SI-127)", () => {
       success: true,
       data: { kind: "content", value: "cloned" },
     });
+  });
+});
+
+describe("getFileContent over storage's memory limit (SI-68)", () => {
+  it("shows a file storage refuses to read as too large, and does not clone for it", async () => {
+    const { AppError } = await import("../src/utils/errors");
+    vi.mocked(readFileBytesNative).mockResolvedValueOnce({
+      success: false,
+      error: new AppError(
+        "Too large for Stratum's storage to read",
+        "ARTIFACTS_FILE_TOO_LARGE",
+        413,
+      ),
+    });
+    vi.mocked(readFileFromRepo).mockClear();
+
+    const result = await getFileContent(
+      "remote",
+      "token",
+      "data/huge.bin",
+      defaultLogger,
+      "main",
+      {} as ArtifactsNamespace,
+    );
+
+    expect(result).toEqual({ success: true, data: { kind: "oversize" } });
+    expect(vi.mocked(readFileFromRepo)).not.toHaveBeenCalled();
   });
 });
