@@ -5,6 +5,7 @@
  * prefixes, so anything that needs the real verdict (whether the review was
  * complete, what to show the person who pushed) can still read it.
  */
+import { AI_LIMIT_REACHED_PREFIX } from "./ai-limit";
 import type { EvalResult } from "./types";
 
 export const ADVISORY_WOULD_FAIL = "Advisory, would have failed:";
@@ -39,6 +40,7 @@ export const INCOMPLETE_REVIEW_REASON_PREFIXES = [
   "AI review could not run:",
   "llm evaluator did not finish within",
   "llm evaluator failed:",
+  AI_LIMIT_REACHED_PREFIX,
 ] as const;
 
 /**

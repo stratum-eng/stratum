@@ -314,6 +314,86 @@ export interface ReviewMeter {
   reserve(estimatedInputTokens: number): Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Record a call's usage and release what was held for it (0 usage when it failed). */
   record(usage: ReviewUsage, reservedInputTokens: number): Promise<void>;
+  /** Stop the job's model calls for good, with the reason its report gives. */
+  stop(reason: string): Promise<void>;
+}
+
+/**
+ * What a review's report says when the AI Gateway's spend limit refused a
+ * call. Fixed words: the refusal's own body is never passed on.
+ */
+export const SPEND_LIMIT_REASON =
+  "AI review limit reached: the AI Gateway spend limit refused the call";
+
+/** Words that name spend, a budget or a balance, as Cloudflare's billing refusals use them. */
+const SPEND_WORDS =
+  /insufficient[\w\s]{0,40}?(?:balance|credits?)|unified billing balance|spend(?:ing)? limit|budget (?:limit|exceeded|reached)|over budget|payment error/i;
+/** Gateway billing refusal codes, as `"code": 2052` or `2052:`. */
+const SPEND_CODES = /"code"\s*:\s*(?:2052|2021)\b|\b(?:2052|2021)\s*:/;
+/** Bytes of a refusal's body read to tell a spend limit from a rate limit. */
+const REFUSAL_BODY_BYTES = 4096;
+
+/**
+ * Read the first `limit` bytes of a body without buffering the rest, and hand
+ * back a stream of the whole body (those bytes first) for passing on.
+ */
+async function peekBody(
+  body: ReadableStream<Uint8Array> | null,
+  limit: number,
+): Promise<{ head: Uint8Array; rest: ReadableStream<Uint8Array> }> {
+  if (body === null)
+    return { head: new Uint8Array(0), rest: new Response("").body as ReadableStream<Uint8Array> };
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let done = false;
+  while (total < limit) {
+    const next = await reader.read();
+    if (next.done) {
+      done = true;
+      break;
+    }
+    chunks.push(next.value);
+    total += next.value.byteLength;
+  }
+  const head = new Uint8Array(Math.min(total, limit));
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (offset >= head.length) break;
+    const part = chunk.subarray(0, head.length - offset);
+    head.set(part, offset);
+    offset += part.byteLength;
+  }
+  const rest = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      if (done) controller.close();
+    },
+    async pull(controller) {
+      const next = await reader.read();
+      if (next.done) controller.close();
+      else controller.enqueue(next.value);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  return { head, rest };
+}
+
+/**
+ * Whether the gateway refused a call for its spend limit: a 402, or a 403 or
+ * 429 whose body names spend, a budget or a balance. An ordinary rate limit,
+ * also a 429, names none of those and is passed back to the job as it was.
+ * Cloudflare documents a spend limit as a 429 and its billing refusals as 402
+ * (codes 2052, 2021) or 403 (2049); "Unified billing rate limit exceeded"
+ * (2018) is a rate limit.
+ */
+export function isSpendLimitRefusal(status: number, body: string): boolean {
+  if (status === 402) return true;
+  if (status !== 403 && status !== 429) return false;
+  const text = body.slice(0, REFUSAL_BODY_BYTES);
+  return SPEND_WORDS.test(text) || SPEND_CODES.test(text);
 }
 
 /** A model call carries the conversation so far; Codex's largest are a few MB. */
@@ -542,6 +622,24 @@ export async function handleGatewayEgress(
 
   const out = new Headers(response.headers);
   for (const name of [...HOP_BY_HOP, "set-cookie"]) out.delete(name);
+  if (
+    !response.ok &&
+    (response.status === 402 || response.status === 403 || response.status === 429)
+  ) {
+    release();
+    const peeked = await peekBody(response.body, REFUSAL_BODY_BYTES).catch(() => null);
+    const head = peeked === null ? "" : new TextDecoder().decode(peeked.head);
+    if (isSpendLimitRefusal(response.status, head)) {
+      peeked?.rest.cancel().catch(() => undefined);
+      // A spent budget does not refill: stop the job's calls, and answer with
+      // a 400, which Codex does not retry, where a 429 would be retried.
+      await meter.stop(SPEND_LIMIT_REASON).catch((error: unknown) => {
+        console.error("review: could not stop the meter", String(error));
+      });
+      return modelRefusal(400, SPEND_LIMIT_REASON);
+    }
+    return new Response(peeked?.rest ?? null, { status: response.status, headers: out });
+  }
   if (!response.ok || response.body === null) {
     release();
     return new Response(response.body, { status: response.status, headers: out });
@@ -593,6 +691,7 @@ export class ReviewGatewayProxy extends WorkerEntrypoint<Env, ReviewGatewayProps
     const meter: ReviewMeter = {
       reserve: (estimated) => job.meterReserve(props.maxInputTokens, props.maxRequests, estimated),
       record: (usage, reserved) => job.meterRecord(usage, reserved),
+      stop: (reason) => job.meterStop(reason),
     };
     return handleGatewayEgress(request, props, readReviewToken(this.env), meter, (work) =>
       this.ctx.waitUntil(work),

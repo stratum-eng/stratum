@@ -71,6 +71,7 @@ vi.mock("../src/evaluation", async (importActual) => {
 });
 
 import { loadPolicy } from "../src/evaluation";
+import { AI_LIMIT_REACHED_REASON } from "../src/evaluation/ai-limit";
 import {
   DEFAULT_LLM_TIMEOUT_MS,
   MAX_ASYNC_REVIEW_TIMEOUT_MS,
@@ -306,6 +307,29 @@ describe("reviewer job queue and budget (SI-33 part 5)", () => {
       expect((await llmRows(id))[0]?.outcome).toEqual({ kind: "would_pass", advisory: true });
       const read = await getChange(db, logger, id);
       expect(read.success && read.data.evalScore).toBeCloseTo(0.95);
+    });
+
+    it("completes a job the AI Gateway spend limit refused once, in plain words, and keeps the change green", async () => {
+      bindReviewQueue();
+      const { id } = await evaluated();
+      const [review] = reviewsSentTo(reviewSend);
+      // The binding's error for a gateway spend-limit refusal; never quoted back.
+      aiRun.mockRejectedValue(new Error("AiError: 429: Spend limit exceeded for this gateway"));
+
+      const delivered = await deliver("stratum-reviews", review as RunReviewMessage);
+
+      expect(delivered.ack).toHaveBeenCalled();
+      expect(delivered.retry).not.toHaveBeenCalled();
+      expect(reviewSend).toHaveBeenCalledTimes(1);
+      expect(aiRun).toHaveBeenCalledTimes(1);
+      expect((await jobs())[0]?.status).toBe("done");
+      const [row] = await llmRows(id);
+      expect(row?.outcome).toMatchObject({ kind: "incomplete", advisory: true });
+      expect(row?.passed).toBe(true);
+      expect(row?.reason).toContain(AI_LIMIT_REACHED_REASON);
+      expect(row?.reason).not.toContain("AiError");
+      const read = await getChange(db, logger, id);
+      expect(read.success && read.data.evalPassed).toBe(true);
     });
 
     it("routes the staging reviews queue to the same consumer", async () => {
