@@ -400,8 +400,9 @@ export function undefinedNameClaim(finding: ReviewFinding): string | undefined {
  * Whether `text` declares or imports `name` at the top level of the file,
  * where it is in scope everywhere below: a `const`, `let`, `var`, function,
  * class, interface, type, enum or namespace of that name (optionally
- * `export`ed or `declare`d), a top-level destructuring whose local binding is
- * that name, or an import that binds it locally (JavaScript and TypeScript,
+ * `export`ed or `declare`d), including a later declarator of a multi-binding
+ * statement (`const first = 1, logger = make()`), a top-level destructuring
+ * whose local binding is that name, or an import that binds it locally (JavaScript and TypeScript,
  * plus Python's `def`, `class` and imports and Go's `func` and `var`).
  * Comments and strings are skipped, and a declaration counts only outside
  * every bracket, so a name declared inside a function or block, however it
@@ -420,7 +421,7 @@ export function declaresName(
 ): boolean {
   const python = /\.pyi?$/i.test(plainPath(path));
   const lang = python ? "python" : /\.go$/i.test(plainPath(path)) ? "go" : "js";
-  const scanned = scanSource(text, lang);
+  const scanned = scanSource(text, lang, { jsx: /\.[jt]sx$/i.test(plainPath(path)) });
   if (scanned === undefined) return false;
   const { code, depth } = scanned;
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -470,6 +471,21 @@ export function declaresName(
   ) {
     return true;
   }
+  // Later declarators of a multi-binding statement: `const first = 1, logger = make();`.
+  if (
+    lang === "js" &&
+    each(new RegExp(`${lead}(const|let|var)(?![\\w$])`, "gm"), (match) => {
+      if (tooLate(match, match[1] ?? "")) return false;
+      return laterDeclarators(
+        code,
+        depth,
+        match.index + match[0].length,
+        match[1] === "const",
+      ).includes(name);
+    })
+  ) {
+    return true;
+  }
   if (python) {
     return (
       each(
@@ -498,6 +514,98 @@ export function declaresName(
       (match) => match[1] === undefined && (match[2] === name || match[3] === name),
     )
   );
+}
+
+/** Characters that, ending a line, carry the statement on to the next one. */
+const CONTINUES_AFTER = /[,=([{+\-*/%&|?:<.!~^]/;
+/** Characters that, starting a line, continue the statement from the line before. */
+const CONTINUES_BEFORE = /[,.?:=+\-*/%&|<>)\]}]/;
+
+/**
+ * The names bound by the second and later declarators of the `const`, `let`
+ * or `var` statement whose declarator list starts at `start`, in code whose
+ * comments and strings are blanked: `logger` in `const first = 1, logger =
+ * make();`. A declarator counts only at the statement's own bracket depth and
+ * outside a type annotation's angle brackets, and must be followed by `=` (or
+ * a type annotation); in a `let` or `var`, a bare name ending the declarator
+ * counts too. The statement ends at a `;` or at a line break that does not
+ * continue it. A reading, not a parser: anything it cannot place is left out,
+ * which only keeps a finding.
+ */
+function laterDeclarators(
+  code: string,
+  depth: number[],
+  start: number,
+  needsInit: boolean,
+): string[] {
+  const base = depth[start - 1] ?? 0;
+  const names: string[] = [];
+  let state: "binding" | "type" | "init" = "binding";
+  let angle = 0;
+  const nextCode = (from: number): number => {
+    let k = from;
+    while (k < code.length && /\s/.test(code[k] as string)) k++;
+    return k;
+  };
+  const isAssign = (k: number): boolean =>
+    code[k] === "=" &&
+    code[k + 1] !== "=" &&
+    code[k + 1] !== ">" &&
+    !/[=!<>]/.test(code[k - 1] ?? "");
+  // Whether the statement ends at the line break at `k`.
+  const endsAt = (k: number): boolean => {
+    let p = k - 1;
+    while (p >= start && /[ \t\r]/.test(code[p] as string)) p--;
+    const before = code[p] ?? "";
+    if (CONTINUES_AFTER.test(before)) return false;
+    if (before === ">" && code[p - 1] === "=") return false;
+    const after = code[nextCode(k)];
+    return after === undefined || !CONTINUES_BEFORE.test(after);
+  };
+  const declarator = (from: number): void => {
+    const at = nextCode(from);
+    const c = code[at];
+    if (c === "{" || c === "[") {
+      const close = closingBracket(code, at);
+      if (close !== undefined && isAssign(nextCode(close + 1))) {
+        names.push(...patternNames(code.slice(at, close + 1)));
+      }
+      return;
+    }
+    const id = new RegExp(`^${IDENT}`).exec(code.slice(at, at + 200))?.[0];
+    if (id === undefined) return;
+    const end = at + id.length;
+    const k = nextCode(end);
+    const follow = code[k];
+    const bare =
+      !needsInit &&
+      (follow === undefined ||
+        follow === "," ||
+        follow === ";" ||
+        (code.slice(end, k).includes("\n") && !CONTINUES_BEFORE.test(follow)));
+    if (isAssign(k) || follow === ":" || (follow === "!" && code[k + 1] === ":") || bare) {
+      names.push(id);
+    }
+  };
+  for (let i = start; i < code.length; i++) {
+    if (depth[i] !== base) continue;
+    const c = code[i];
+    if (c === ";") break;
+    if (c === "\n" && angle === 0 && endsAt(i)) break;
+    if (state === "binding" && c === ":") {
+      state = "type";
+    } else if (state === "type" && c === "<") {
+      angle++;
+    } else if (state === "type" && c === ">" && code[i - 1] !== "=") {
+      angle = Math.max(0, angle - 1);
+    } else if (state !== "init" && angle === 0 && isAssign(i)) {
+      state = "init";
+    } else if (c === "," && angle === 0) {
+      declarator(i + 1);
+      state = "binding";
+    }
+  }
+  return names;
 }
 
 /**
@@ -628,6 +736,19 @@ function startsStatement(code: string, index: number): boolean {
   while (j >= 0 && /\s/.test(code[j] as string)) j--;
   if (j < 0) return true;
   const prev = code[j] as string;
+  // `const`, `let`, `var`, `enum` and `import` never continue an expression.
+  // A `function` or `class` after a type alias ending in `>` with no
+  // semicolon (`type Pair = Map<A, B>`) starts a statement too.
+  const word = /^[ \t]*(?:export\s+(?:default\s+)?)?(?:async\s+)?([A-Za-z_$][\w$]*)/.exec(
+    code.slice(index, index + 80),
+  )?.[1];
+  if (prev === ">" && code[j - 1] !== "=") {
+    if (word !== undefined && /^(?:const|let|var|enum|import)$/.test(word)) return true;
+    const lineAt = code.lastIndexOf("\n", j) + 1;
+    if (/^[ \t]*(?:export\s+)?(?:declare\s+)?type\s+[A-Za-z_$]/.test(code.slice(lineAt, j))) {
+      return true;
+    }
+  }
   if (/[=(,:?![&|+\-*/%<>~^.]/.test(prev)) return false;
   if (/[\w$]/.test(prev)) {
     const word = /([A-Za-z_$][\w$]*)$/.exec(code.slice(Math.max(0, j - 20), j + 1))?.[1];
@@ -661,11 +782,15 @@ const REGEX_AFTER_WORDS = new Set([
  * The source with every comment and string blanked to spaces (newlines kept,
  * so offsets and line starts stay put), and the bracket depth at each offset.
  * Undefined when the source does not read cleanly: an unterminated string,
- * comment or template, or brackets that do not balance or pair up.
+ * comment or template, or brackets that do not balance or pair up. With
+ * `jsx` (a .jsx or .tsx file), a quote that does not close on its line is
+ * read as JSX text, such as the apostrophe in `<p>Don't</p>`, not as an
+ * unterminated string.
  */
 function scanSource(
   text: string,
   lang: "js" | "python" | "go",
+  { jsx = false }: { jsx?: boolean } = {},
 ): { code: string; depth: number[] } | undefined {
   const out = text.split("");
   const depth = new Array<number>(text.length).fill(0);
@@ -730,7 +855,14 @@ function scanSource(
     if (c === '"' || c === "'") {
       let j = i + 1;
       while (j < text.length && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
-      if (j >= text.length || text[j] !== c) return undefined;
+      if (j >= text.length || text[j] !== c) {
+        // In JSX a string always closes on its line, so a quote that does
+        // not is text between tags (`<p>Don't</p>`): blank just the quote.
+        if (!jsx) return undefined;
+        blank(i, i + 1);
+        i++;
+        continue;
+      }
       blank(i, j + 1);
       i = j + 1;
       lastCode = c;
