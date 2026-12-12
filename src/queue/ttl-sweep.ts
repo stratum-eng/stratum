@@ -6,6 +6,24 @@ import { createLogger } from "../utils/logger";
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * Whether a change still needs `workspace`. `changes.workspace` holds the bare
+ * workspace name, not the `<projectId>:<name>` of the KV key, and a change
+ * that is evaluating, accepted or promoted still needs its workspace: only a
+ * merged, rejected or reverted change lets it go. A row with no project id
+ * (written before the column existed) counts too, so the check errs toward
+ * keeping a workspace.
+ */
+async function hasLiveChange(db: D1Database, workspace: WorkspaceEntry): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) as count FROM changes WHERE workspace = ? AND (project_id = ? OR project_id IS NULL) AND status NOT IN (${TERMINAL_CHANGE_STATUSES.map(() => "?").join(", ")})`,
+    )
+    .bind(workspace.name, workspace.parent, ...TERMINAL_CHANGE_STATUSES)
+    .first<{ count: number }>();
+  return (row?.count ?? 0) !== 0;
+}
+
 export async function runTtlSweep(
   env: Env,
   logger: Logger = createLogger({ component: "TtlSweep" }),
@@ -34,28 +52,29 @@ export async function runTtlSweep(
 
         const workspaceId = key.name.replace(/^workspace:/, "");
 
-        // `changes.workspace` holds the bare workspace name, not the
-        // `<projectId>:<name>` of the KV key, and a change that is evaluating,
-        // accepted or promoted still needs its workspace: only a merged,
-        // rejected or reverted change lets it go. A row with no project id
-        // (written before the column existed) counts too, so the check errs
-        // toward keeping a workspace.
-        const queryResult = await env.DB.prepare(
-          `SELECT COUNT(*) as count FROM changes WHERE workspace = ? AND (project_id = ? OR project_id IS NULL) AND status NOT IN (${TERMINAL_CHANGE_STATUSES.map(() => "?").join(", ")})`,
-        )
-          .bind(workspace.name, workspace.parent, ...TERMINAL_CHANGE_STATUSES)
-          .first<{ count: number }>();
+        if (await hasLiveChange(env.DB, workspace)) continue;
 
-        if ((queryResult?.count ?? 0) !== 0) continue;
+        // The KV entry goes first: a change is opened from a workspace by
+        // reading it, so once it is gone no new change can start from this
+        // one. Checking again after that closes the gap between the first
+        // check and the delete; a change that slipped in puts the entry back
+        // and keeps the repository.
+        await env.STATE.delete(key.name);
+        if (await hasLiveChange(env.DB, workspace)) {
+          await env.STATE.put(key.name, raw);
+          logger.info("Kept a workspace a change was opened from during the sweep", {
+            workspaceId,
+            workspace: workspace.name,
+          });
+          continue;
+        }
 
         try {
           await env.ARTIFACTS.delete(workspace.name);
           logger.debug("Deleted artifact", { workspace: workspace.name });
         } catch {
-          // Missing artifact — proceed with KV cleanup
+          // Missing artifact: the KV entry is already gone
         }
-
-        await env.STATE.delete(key.name);
         deleted++;
         logger.info("Deleted expired workspace", {
           workspaceId,

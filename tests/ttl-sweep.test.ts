@@ -18,7 +18,10 @@ const logger: Logger = {
 const PROJECT = "proj-1";
 const OLD = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
 
-function setup(changes: { workspace: string; status: string; projectId?: string | null }[]) {
+function setup(
+  changes: { workspace: string; status: string; projectId?: string | null }[],
+  onKvDelete?: (raw: ReturnType<typeof makeSqliteD1>["raw"]) => void,
+) {
   const { db, raw } = makeSqliteD1();
   changes.forEach((c, i) =>
     raw
@@ -28,6 +31,13 @@ function setup(changes: { workspace: string; status: string; projectId?: string 
       .run(`chg_${i}`, c.projectId === undefined ? PROJECT : c.projectId, c.workspace, c.status),
   );
   const kv = makeFakeKV();
+  if (onKvDelete) {
+    const del = kv.delete.bind(kv);
+    kv.delete = async (key: string) => {
+      await del(key);
+      onKvDelete(raw);
+    };
+  }
   const deleted: string[] = [];
   const env = {
     STATE: kv,
@@ -77,6 +87,21 @@ describe("runTtlSweep", () => {
     expect(await runTtlSweep(env, logger)).toEqual({ deleted: 3 });
     expect(deleted.sort()).toEqual(["ws-merged", "ws-none", "ws-rejected"]);
     expect(kv.store.size).toBe(0);
+  });
+
+  it("keeps the workspace when a change is opened between the check and the delete", async () => {
+    const { env, kv, deleted, addWorkspace } = setup([], (raw) =>
+      raw
+        .prepare(
+          "INSERT INTO changes (id, project, project_id, workspace, status) VALUES ('chg_late', '@acme/app', ?, 'ws-race', 'open')",
+        )
+        .run(PROJECT),
+    );
+    addWorkspace("ws-race");
+
+    expect(await runTtlSweep(env, logger)).toEqual({ deleted: 0 });
+    expect(deleted).toEqual([]);
+    expect(kv.store.has(`workspace:${PROJECT}:ws-race`)).toBe(true);
   });
 
   it("leaves a workspace younger than thirty days alone", async () => {
