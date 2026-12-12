@@ -290,6 +290,7 @@ describe("dropCutFileClaims (SI-106)", () => {
     for (const [title, file] of [
       ["Parser reports a missing closing brace for malformed input", "src/big.ts"],
       ["The loader accepts invalid JSON", REPLAY],
+      ["Invalid JSON accepted by endpoint", REPLAY],
     ] as const) {
       const real = at(title, 240, file);
       const cutHere = [{ path: file, edges: [{ side: "stop" as const, line: 240 }] }];

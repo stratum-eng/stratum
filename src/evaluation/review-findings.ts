@@ -222,11 +222,12 @@ function cutFileClaimPatterns(path: string): RegExp[] {
 
 /**
  * A title that says what code does ("Parser reports a missing closing brace",
- * "The loader accepts invalid JSON"), not what the file's text is: such a
- * finding is never read as a cut-file claim, whatever words follow.
+ * "Invalid JSON accepted by endpoint"), not what the file's text is: such a
+ * finding is never read as a cut-file claim, whatever words follow. Verbs
+ * match in any form (accepts, accepted, accepting).
  */
 const BEHAVIOR_TITLE =
-  /\b(?:parser|loader|reader|decoder|validator|accepts?|rejects?|returns?|reports?|throws?|raises?|emits?|produces?|logs?|swallows?|ignores?)\b/i;
+  /\b(?:parser|loader|reader|decoder|validator|endpoint|handler|server|client|request|(?:accept|reject|return|report|throw|thrown|raise|emit|produce|log|swallow|ignore|allow)\w*)\b/i;
 
 /** A path with no `./` in front. */
 function plainPath(path: string): string {
