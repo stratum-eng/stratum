@@ -576,6 +576,14 @@ export interface Env {
    * requires the steps. Unset or empty: no project is paused.
    */
   CI_CHECKS_PAUSED_PROJECTS?: string;
+  /**
+   * Projects the agent reviewer (SI-105) may run for, by `namespace/slug` (a
+   * leading `@` optional) or id, separated by commas or spaces. Unset or empty
+   * means NONE: unlike CI_EXECUTOR_PROJECTS, the reviewer spends the
+   * operator's model budget, so it is off on an instance until listed. A
+   * listed project still needs `review.agent.enabled: true` in its policy.
+   */
+  AGENT_REVIEW_PROJECTS?: string;
   /** Master key for the per-project deploy secret store: provider credentials
    * are AES-GCM encrypted under a key derived from it. Optional because a
    * self-hoster who never deploys never needs one — but a project that HAS
@@ -615,6 +623,17 @@ export interface EvaluateChangeMessage {
   runId: string;
 }
 
+/**
+ * Start the agent reviewer (SI-105) on a promoted change's evaluated revision.
+ * Keyed to the revision: the consumer drops a message whose revision is no
+ * longer the change's, and a revision is reviewed at most once.
+ */
+export interface AgentReviewQueueMessage {
+  type: "change.agent_review";
+  changeId: string;
+  evaluatedSha: string;
+}
+
 /** One reviewer job (SI-33): an AI review that runs after its run's fast gates. */
 export interface RunReviewMessage {
   type: "review.run";
@@ -626,7 +645,10 @@ export interface RunReviewMessage {
 
 /** What the `stratum-evaluations` queue carries. The optional `stratum-reviews`
  * queue carries only {@link RunReviewMessage}. */
-export type EvaluationQueueMessage = EvaluateChangeMessage | RunReviewMessage;
+export type EvaluationQueueMessage =
+  | EvaluateChangeMessage
+  | RunReviewMessage
+  | AgentReviewQueueMessage;
 
 // Import queue message types
 export interface ImportJobMessage {

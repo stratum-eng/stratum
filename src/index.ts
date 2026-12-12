@@ -24,6 +24,7 @@ import type { EventQueueMessage } from "./queue/events";
 import { handleImportQueue } from "./queue/import-queue";
 import { handleMirrorQueue } from "./queue/mirror-queue";
 import { handleReviewQueue } from "./queue/review-queue";
+import { agentReviewCallbackRouter } from "./routes/agent-reviews";
 import { agentSignupRouter } from "./routes/agent-signup";
 import { agentsRouter } from "./routes/agents";
 import { auditRouter, orgAuditRouter } from "./routes/audit";
@@ -304,6 +305,9 @@ app.route("/api/projects", projectsRouter);
 // prefix, like /api/checks: it is outside the surfaces a project- or org-bound
 // token may reach, so one is refused before routing.
 app.route("/api/deploy-reports", deployCallbackRouter);
+// The CI executor's signed report on an agent review (SI-105). Its own prefix
+// for the same reason.
+app.route("/api/agent-reviews", agentReviewCallbackRouter);
 app.route("/api/deployments", deploymentsRouter);
 app.route("/api/workspaces", workspacesRouter);
 // Ahead of usersRouter, which also claims /api/users (#256).
