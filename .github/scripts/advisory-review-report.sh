@@ -35,7 +35,10 @@
 set -euo pipefail
 
 STREAK="${STREAK:-3}"
-RUNS_READ="${RUNS_READ:-30}"
+# Runs read per page, and the most pages read, before the streak is left
+# undecided (100 x 10 = the last 1,000 runs).
+RUNS_PER_PAGE="${RUNS_PER_PAGE:-100}"
+MAX_PAGES="${MAX_PAGES:-10}"
 repo="$GITHUB_REPOSITORY"
 run_url="${GITHUB_SERVER_URL}/${repo}/actions/runs/${GITHUB_RUN_ID}"
 alert_title="Advisory review keeps failing: ${REVIEWER}"
@@ -71,10 +74,12 @@ note() {
   fi
 }
 
-# What a finished run of this workflow came to, from which of its note steps
-# ran: "missed" (NOTE_STEP ran, so the review didn't happen), "capped" (the step
-# named CAP_STEP ran, so the daily cap skipped it), "reviewed" (neither), or
+# What a run of this workflow came to, from which of its note steps ran:
+# "missed" (NOTE_STEP ran, so the review didn't happen), "capped" (the step
+# named CAP_STEP ran, so the daily cap skipped it), "reviewed" (neither, and the
+# run has finished), "pending" (neither yet, and the run is still going), or
 # "unknown" when GitHub didn't answer, which is never read as a review.
+# $1 is the run id, $2 its status ("completed" or not).
 # A note step that ran but failed (its script missing, a comment that didn't
 # post) still ran, and it runs only when the review didn't, so only a skipped
 # or cancelled step counts as not run.
@@ -89,6 +94,8 @@ run_state() {
     echo missed
   elif [ -n "${CAP_STEP:-}" ] && printf '%s\n' "$steps" | grep -qxF "$CAP_STEP"; then
     echo capped
+  elif [ "${2:-completed}" != "completed" ]; then
+    echo pending
   else
     echo reviewed
   fi
@@ -128,39 +135,56 @@ streak() {
     return 0
   fi
 
-  # Walk back through the runs before this one that got as far as the review
-  # job. A run whose review job was skipped (a draft, a fork, a bot-sent event)
-  # has every job skipped, so GitHub records the run itself as skipped and the
-  # conclusion filter below never lists it; only event=pull_request runs are
-  # read, so dispatched runs don't count either. A cancelled
-  # run counts too, since a review that hit the job timeout ends cancelled; its
-  # report job still ran the note step, and one cancelled before that reads as
-  # reviewed, which can only delay an alert. A run the cap skipped neither
-  # breaks nor extends the streak; a run that reviewed ends it. At most
-  # RUNS_READ runs are read.
-  # A lookup GitHub doesn't answer leaves the streak undecided: this run opens
-  # no alert, says so in its log, and the next failing run asks again.
-  local previous missed=0 links=""
-  if ! previous=$(gh api "repos/${repo}/actions/workflows/${WORKFLOW_FILE}/runs?status=completed&event=pull_request&per_page=${RUNS_READ}" \
-    --jq ".workflow_runs[] | select(.id != ${GITHUB_RUN_ID} and (.conclusion == \"success\" or .conclusion == \"failure\" or .conclusion == \"cancelled\")) | .id"); then
-    echo "::warning::Could not list earlier ${WORKFLOW_FILE} runs, so the failure streak is unknown this time."
+  # Walk back through this workflow's other runs, newest first, that got as far
+  # as the review job. A run whose review job was skipped (a draft, a fork, a
+  # bot-sent event) has every job skipped, so GitHub records it as skipped and
+  # it is passed over; only event=pull_request runs are read, so dispatched
+  # runs don't count either. A cancelled run counts too, since a review that
+  # hit the job timeout ends cancelled; its report job still ran the note step,
+  # and one cancelled before that reads as reviewed, which can only delay an
+  # alert.
+  #
+  # Runs still going are read too. Each run notes a miss before it looks at the
+  # streak, so of two runs failing at the same moment, the one that looks
+  # second sees the other's note and counts it; a run still going that hasn't
+  # noted anything yet ("pending") is passed over, like a capped one. A run the
+  # cap skipped neither breaks nor extends the streak; a finished run that
+  # reviewed ends it.
+  #
+  # Pages are read until the streak is decided, up to MAX_PAGES. A lookup GitHub
+  # doesn't answer, or a streak still undecided after the last page, leaves it
+  # undecided: this run opens no alert, says so in its log, and the next
+  # failing run asks again.
+  local page=1 rows missed=0 links="" decided=""
+  while [ -z "$decided" ] && [ "$page" -le "$MAX_PAGES" ]; do
+    if ! rows=$(gh api "repos/${repo}/actions/workflows/${WORKFLOW_FILE}/runs?event=pull_request&per_page=${RUNS_PER_PAGE}&page=${page}" \
+      --jq ".workflow_runs[] | select(.id != ${GITHUB_RUN_ID} and (.status != \"completed\" or .conclusion == \"success\" or .conclusion == \"failure\" or .conclusion == \"cancelled\")) | \"\\(.id) \\(.status)\""); then
+      echo "::warning::Could not list earlier ${WORKFLOW_FILE} runs, so the failure streak is unknown this time."
+      return 0
+    fi
+    [ -z "$rows" ] && { decided=end; break; }
+    while read -r id status; do
+      [ -z "$id" ] && continue
+      case "$(run_state "$id" "$status")" in
+        missed)
+          missed=$((missed + 1))
+          links="${links}"$'\n'"- ${GITHUB_SERVER_URL}/${repo}/actions/runs/${id}"
+          if [ "$missed" -ge "$((STREAK - 1))" ]; then decided=streak; break; fi
+          ;;
+        capped | pending) ;;
+        unknown)
+          echo "::warning::Could not read run ${id}, so the failure streak is unknown this time."
+          return 0
+          ;;
+        *) decided=reviewed; break ;;
+      esac
+    done <<< "$rows"
+    page=$((page + 1))
+  done
+  if [ -z "$decided" ]; then
+    echo "::warning::Read the last $((MAX_PAGES * RUNS_PER_PAGE)) runs without finding a review or ${STREAK} misses in a row, so the failure streak is unknown this time."
     return 0
   fi
-  for id in $previous; do
-    case "$(run_state "$id")" in
-      missed)
-        missed=$((missed + 1))
-        links="${links}"$'\n'"- ${GITHUB_SERVER_URL}/${repo}/actions/runs/${id}"
-        [ "$missed" -ge "$((STREAK - 1))" ] && break
-        ;;
-      capped) ;;
-      unknown)
-        echo "::warning::Could not read run ${id}, so the failure streak is unknown this time."
-        return 0
-        ;;
-      *) break ;;
-    esac
-  done
   echo "Earlier runs without a review, back to the last one that reviewed: ${missed}."
   if [ "$missed" -lt "$((STREAK - 1))" ]; then
     return 0
