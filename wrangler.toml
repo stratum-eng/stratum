@@ -330,8 +330,10 @@ retry_delay = 60
 #                 pruning import jobs that finished outside the retention window
 # "*/5 * * * *" — event outbox sweep (re-enqueue stale pending events) and the
 #                 import stall sweep (move wedged import jobs to a terminal state)
+# "30 * * * *"  — hourly evaluation queue-wait check (SI-122): an ops alert when
+#                 the last hour's runs waited over 10 minutes at the p95
 [triggers]
-crons = ["0 4 * * *", "0 6 * * *", "*/5 * * * *"]
+crons = ["0 4 * * *", "0 6 * * *", "*/5 * * * *", "30 * * * *"]
 
 # Email Sending — configure via: wrangler email sending enable yourdomain.com
 [[send_email]]
@@ -756,7 +758,7 @@ max_retries = 6
 retry_delay = 60
 
 [env.production.triggers]
-crons = ["0 4 * * *", "0 6 * * *", "*/5 * * * *"]
+crons = ["0 4 * * *", "0 6 * * *", "*/5 * * * *", "30 * * * *"]
 
 [[env.production.send_email]]
 name = "EMAIL"

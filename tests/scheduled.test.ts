@@ -26,6 +26,7 @@ const noopRunners: JobRunners = {
   "review-cost-report": () => Promise.resolve(),
   "promotion-reminder-sweep": () => Promise.resolve(),
   "deploy-lag-check": () => Promise.resolve(),
+  "evaluation-queue-wait": () => Promise.resolve(),
 };
 
 describe("jobsForCron", () => {
@@ -64,6 +65,11 @@ describe("jobsForCron", () => {
       "promotion-reminder-sweep",
       "deploy-lag-check",
     ]);
+  });
+
+  it("runs the evaluation queue-wait check alone on its hourly trigger (SI-122)", () => {
+    expect(jobsForCron("30 * * * *")).toEqual(["evaluation-queue-wait"]);
+    expect(jobsForCron("*/5 * * * *")).not.toContain("evaluation-queue-wait");
   });
 
   // #304: a wedged import must reach a terminal state without anyone loading

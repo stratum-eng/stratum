@@ -659,6 +659,71 @@ describe("sweepStuckEvaluations (#412)", () => {
     expect(read.success && read.data.evalReason).toMatch(/never reported back/);
   });
 
+  it("records a never-picked-up run's wait up to the re-dispatch, so a long backlog still shows (SI-122)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await queuedChange(db);
+    backdate(raw, change.id);
+    const before = await getChange(db, logger, change.id);
+    if (!before.success) throw before.error;
+    const send = vi.fn(async () => undefined);
+
+    await sweepStuckEvaluations(envWith(db, { send }), logger, LATER);
+
+    const rows = await db
+      .prepare("SELECT run_id, started_at, wait_ms, source FROM evaluation_queue_waits")
+      .all<{ run_id: string; started_at: string; wait_ms: number; source: string }>();
+    expect(rows.results).toEqual([
+      {
+        run_id: before.data.evalRunId,
+        started_at: LATER.toISOString(),
+        wait_ms: 21 * 60_000,
+        source: "sweep",
+      },
+    ]);
+  });
+
+  it("keeps the wait a consumer recorded when it picked the stuck run up", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await queuedChange(db);
+    backdate(raw, change.id);
+    const before = await getChange(db, logger, change.id);
+    if (!before.success) throw before.error;
+    raw
+      .prepare(
+        "INSERT INTO evaluation_queue_waits (run_id, change_id, requested_at, started_at, wait_ms) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(before.data.evalRunId ?? "", change.id, T0.toISOString(), T0.toISOString(), 1000);
+    const send = vi.fn(async () => undefined);
+
+    await sweepStuckEvaluations(envWith(db, { send }), logger, LATER);
+
+    const rows = await db
+      .prepare("SELECT wait_ms FROM evaluation_queue_waits")
+      .all<{ wait_ms: number }>();
+    expect(rows.results).toEqual([{ wait_ms: 1000 }]);
+  });
+
+  it("does not count a stuck run that started inline as a queue wait", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await queuedChange(db);
+    backdate(raw, change.id);
+    const before = await getChange(db, logger, change.id);
+    if (!before.success) throw before.error;
+    raw
+      .prepare(
+        "INSERT INTO evaluation_queue_waits (run_id, change_id, requested_at, started_at, wait_ms, source) VALUES (?, ?, ?, ?, ?, 'inline')",
+      )
+      .run(before.data.evalRunId ?? "", change.id, T0.toISOString(), T0.toISOString(), 0);
+    const send = vi.fn(async () => undefined);
+
+    await sweepStuckEvaluations(envWith(db, { send }), logger, LATER);
+
+    const rows = await db
+      .prepare("SELECT wait_ms, source FROM evaluation_queue_waits")
+      .all<{ wait_ms: number; source: string }>();
+    expect(rows.results).toEqual([{ wait_ms: 0, source: "inline" }]);
+  });
+
   it("fails a stuck run closed when no evaluation queue is bound", async () => {
     const { db, raw } = makeSqliteD1();
     const change = await queuedChange(db);

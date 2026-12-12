@@ -16,6 +16,9 @@
  *   user meets any of them.
  * - **Failure counts over the last day**, from real runs. Catches what the
  *   canary cannot see, such as runs that never report back.
+ * - **Queue wait** (SI-122): the last day's p50 and p95 wait between a run
+ *   being requested and a consumer picking it up, logged with the result. The
+ *   alert on it runs hourly; see `evaluation-queue-health.ts`.
  * - **Advisory reviews that didn't finish** (SI-104). An advisory review never
  *   fails a change, so one that times out or errors on every run leaves every
  *   change green with nothing reviewed. Its reason starts with the advisory
@@ -37,6 +40,7 @@ import type { EvalPolicy } from "../evaluation/types";
 import { parseOutcome } from "../storage/eval-runs";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
+import { type QueueWaitStats, dailyQueueWaitSummary } from "./evaluation-queue-health";
 import {
   type OpsAlertEnv,
   type OpsAlertOutcome,
@@ -463,11 +467,13 @@ export async function runEvaluationHealthCheck(
 ): Promise<{
   findings: string[];
   canarySkipped: boolean;
+  queueWait: QueueWaitStats | null;
   alert: OpsAlertOutcome | { status: "unchanged"; why: string };
 }> {
   const canary = await runEvaluationCanary(env, logger);
   const counted = await countEvaluationFailures(env, logger, now);
   const advisory = await countUnfinishedAdvisoryReviews(env, logger, now);
+  const queueWait = await dailyQueueWaitSummary(env, logger, now);
   const blocking = [...(canary.skipped ? [] : canary.findings), ...counted.findings];
   const findings = [...blocking, ...advisory.findings];
 
@@ -490,6 +496,13 @@ export async function runEvaluationHealthCheck(
     findings: findings.length,
     canarySkipped: canary.skipped,
     alert: alert.status,
+    ...(queueWait !== null
+      ? {
+          queueWaitRuns: queueWait.runs,
+          queueWaitP50Ms: queueWait.p50Ms,
+          queueWaitP95Ms: queueWait.p95Ms,
+        }
+      : {}),
   });
-  return { findings, canarySkipped: canary.skipped, alert };
+  return { findings, canarySkipped: canary.skipped, queueWait, alert };
 }

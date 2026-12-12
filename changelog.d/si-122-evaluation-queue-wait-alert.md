@@ -1,0 +1,2 @@
+### Added
+- **An alert when evaluations wait too long on the queue.** The queue consumer now records how long each evaluation run waited before it started. When the runs of the last hour waited more than 10 minutes at the 95th percentile, an operational alert opens in `OPS_ALERT_PROJECT` (and mails `OPS_ALERT_EMAIL`), and it closes itself once waits are back under 5 minutes. The daily evaluation health check logs the day's median and 95th-percentile wait.

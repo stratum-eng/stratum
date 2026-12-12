@@ -30,6 +30,7 @@ import { recordChangedPaths } from "../storage/change-overlap";
 import { type UpdateChangeStatusOpts, getChange } from "../storage/changes";
 import { type BillingSubject, type CostSample, recordCosts } from "../storage/costs";
 import type { EvalRun } from "../storage/eval-runs";
+import { recordQueueWait } from "../storage/evaluation-queue-waits";
 import {
   getExternalPullRequestByChange,
   supersedeImportedChange,
@@ -93,6 +94,12 @@ export interface EvaluationRunOptions {
    * inline, as before.
    */
   allowAsyncReview?: boolean;
+  /**
+   * The run was picked up from the evaluation queue, so its wait between being
+   * requested and starting counts toward queue-wait statistics (SI-122).
+   * Inline runs never waited and are recorded as inline.
+   */
+  queued?: boolean;
 }
 
 /**
@@ -142,7 +149,8 @@ export async function runEvaluationJob(
   // How long the run waited between being requested and a consumer picking it
   // up (SI-122): the number that says whether evaluation concurrency is enough.
   const requestedAt = change.evalRequestedAt ? Date.parse(change.evalRequestedAt) : Number.NaN;
-  const queueWaitMs = Number.isNaN(requestedAt) ? undefined : Math.max(0, Date.now() - requestedAt);
+  const pickedUpAt = Date.now();
+  const queueWaitMs = Number.isNaN(requestedAt) ? undefined : Math.max(0, pickedUpAt - requestedAt);
   if (change.status !== "evaluating" || change.evalRunId !== runId) {
     log.info("Evaluation run superseded before it started", {
       status: change.status,
@@ -151,6 +159,18 @@ export async function runEvaluationJob(
     return ok({ status: "superseded" });
   }
   log.info("Evaluation run started", { ...(queueWaitMs !== undefined ? { queueWaitMs } : {}) });
+  // An inline run is recorded too, marked so, only so that the stuck-run sweep
+  // never mistakes it for a run still waiting on the queue; statistics skip it.
+  if (queueWaitMs !== undefined && change.evalRequestedAt) {
+    await recordQueueWait(env.DB, log, {
+      runId,
+      changeId,
+      requestedAt: change.evalRequestedAt,
+      startedAt: new Date(pickedUpAt).toISOString(),
+      waitMs: queueWaitMs,
+      source: options.queued === true ? "queue" : "inline",
+    });
+  }
 
   // A change from a pull request on the mirror is evaluated only at the head
   // that was imported. An import that died after starting its run, or whose
@@ -934,6 +954,25 @@ export async function sweepStuckEvaluations(
   let failed = 0;
   for (const run of stuck.data) {
     const queue = env.EVALUATION_QUEUE;
+    // A run the queue never handed to a consumer is a queue wait of at least
+    // its age, and the re-dispatch below restarts the clock (SI-122). Record
+    // that lower bound for the replaced run, so a backlog past the stuck
+    // threshold still shows in the queue-wait alert. A run that started,
+    // from the queue or inline, already has its row, which this leaves as it
+    // is.
+    if (queue && run.runId && run.requestedAt) {
+      const requestedMs = Date.parse(run.requestedAt);
+      if (!Number.isNaN(requestedMs)) {
+        await recordQueueWait(env.DB, logger, {
+          runId: run.runId,
+          changeId: run.changeId,
+          requestedAt: run.requestedAt,
+          startedAt: now.toISOString(),
+          waitMs: Math.max(0, now.getTime() - requestedMs),
+          source: "sweep",
+        });
+      }
+    }
     if (!queue || run.attempts >= MAX_EVALUATION_REDISPATCHES) {
       await failEvaluationJob(env, logger, {
         changeId: run.changeId,

@@ -178,6 +178,9 @@ export const BACKUP_EXCLUDED_TABLES: readonly string[] = [
   // The files each change's evaluated diff touches (migration 097, SI-59).
   // Derived from the diff: the change's next evaluation writes it again.
   "change_paths",
+  // How long each evaluation run waited on the queue (migration 103, SI-122).
+  // Operational telemetry kept 14 days; nothing to restore.
+  "evaluation_queue_waits",
 ];
 
 const PAGE_SIZE = 500;
