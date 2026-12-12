@@ -1208,6 +1208,11 @@ app.post("/:name/commit", async (c) => {
   }
 
   const { fs, dir } = cloneResult.data;
+  // Protected configuration (.stratum/, .github/) is enforced on the change,
+  // not the commit: the evaluation flags it from the change's diff and
+  // promotion then needs approval or a signed-in person, however the commits
+  // landed. A diff commit is held to that exactly as files, patch, delete and
+  // rename are, so it needs no check of its own here.
   if (diffs !== null) {
     return commitDiff(c, logger, {
       fs,

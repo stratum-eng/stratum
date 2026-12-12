@@ -733,6 +733,13 @@ export async function checkDiffBase(
     logger.error("Failed to read the workspace head for a diff", read.error);
     return err(new ExternalServiceError("Git", "Failed to read the workspace head", read.error));
   }
+  // The route checks this too; held here as well so no caller can pass a
+  // short or empty prefix that matches any head.
+  if (!/^[0-9a-fA-F]{7,40}$/.test(base)) {
+    return err(
+      new AppError("base must be 7 to 40 hex digits of a commit or tree id", "INVALID_INPUT", 422),
+    );
+  }
   const wanted = base.toLowerCase();
   if (read.data.head.startsWith(wanted) || read.data.tree.startsWith(wanted)) return ok(undefined);
   return err(

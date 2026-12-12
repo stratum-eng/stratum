@@ -97,6 +97,13 @@ export function parseHunks(
       const oldDone = hunk.oldLines.length >= hunk.oldCount;
       const newDone = hunk.newLines.length >= hunk.newCount;
       if (line.startsWith("\\")) {
+        // "\ No newline at end of file"; other tools word it differently, so
+        // only the backslash and a space are required, as `git apply` does.
+        if (!line.startsWith("\\ ") || line.length < 12) {
+          throw new HunkError(
+            `${where(path, index, hunk)}, line ${i + lineOffset} of the diff: ${quoteLine(line)} is not a "\\ No newline at end of file" marker`,
+          );
+        }
         if (last === null) {
           throw new HunkError(
             `${where(path, index, hunk)}, line ${i + lineOffset} of the diff: a "\\ No newline at end of file" marker must follow a line of the hunk`,

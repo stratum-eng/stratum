@@ -277,6 +277,20 @@ describe("refusals that name the cause", () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
+  it("refuses a backslash line that is not a no-newline marker", () => {
+    expect(() =>
+      parseGitDiff(diffFor("f.txt", "@@ -1,2 +1,2 @@\n a\n-b\n\\garbage\n+B\n")),
+    ).toThrow(/is not a "\\ No newline at end of file" marker/);
+  });
+
+  it("refuses a base shorter than 7 hex digits, whatever the route checked", async () => {
+    const { fs } = await seed({ "f.txt": { bytes: "a\n" } });
+    for (const base of ["", "a", "abc"]) {
+      const result = await checkDiffBase(fs, "/", base, logger);
+      expect(result.success).toBe(false);
+    }
+  });
+
   it("refuses a binary change sent without its data", () => {
     expect(() =>
       parseGitDiff(
