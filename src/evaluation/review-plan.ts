@@ -510,16 +510,6 @@ export function pieceNewLineRange(piece: string): { first: number; last: number 
   return first !== null && last !== null ? { first, last } : null;
 }
 
-/** Where piece `index` of `count` cuts its file short, by new-side line. */
-function pieceEdges(piece: string, index: number, count: number): CutEdge[] {
-  const range = pieceNewLineRange(piece);
-  if (!range) return [];
-  const edges: CutEdge[] = [];
-  if (index > 0) edges.push({ side: "start", line: range.first });
-  if (index < count - 1) edges.push({ side: "stop", line: range.last });
-  return edges;
-}
-
 export interface ReviewPlan {
   parts: ReviewPart[];
   /**
@@ -596,6 +586,8 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
     const label = sectionLabel(section);
     const pieces = sectionPieces(section, window);
     let placed = 0;
+    /** The part each placed piece went into, by piece index. */
+    const placedIn: number[] = [];
     for (const [i, piece] of pieces.entries()) {
       const pieceLabel = pieces.length > 1 ? `${label} (${i + 1}/${pieces.length})` : label;
       // First fit: a small file goes into the first part with room for it.
@@ -606,27 +598,39 @@ export function planReview(diff: string, options: ReviewPlanOptions): ReviewPlan
       );
       const cost = target ? (target.pieces.length > 0 ? 1 : 0) + piece.length : piece.length;
       if (used + cost > budget) break;
-      const edges = pieces.length > 1 ? pieceEdges(piece, i, pieces.length) : [];
-      const addCut = (cut: CutFile[]) => {
-        if (pieces.length <= 1) return;
-        const known = cut.find((c) => c.path === label);
-        if (known) known.edges.push(...edges);
-        else cut.push({ path: label, edges: [...edges] });
-      };
       if (target) {
         target.len += cost;
         target.pieces.push(piece);
         target.files.push(pieceLabel);
-        addCut(target.cut);
+        placedIn.push(parts.indexOf(target));
       } else if (parts.length < maxParts) {
-        const cut: CutFile[] = [];
-        addCut(cut);
-        parts.push({ pieces: [piece], len: piece.length, files: [pieceLabel], cut });
+        parts.push({ pieces: [piece], len: piece.length, files: [pieceLabel], cut: [] });
+        placedIn.push(parts.length - 1);
       } else {
         break;
       }
       used += cost;
       placed++;
+    }
+    // A part shows only some of a split file. Its view is cut where the
+    // neighbouring piece is in another part, or in no part at all; two
+    // neighbouring pieces in the same part join with no edge between them.
+    if (pieces.length > 1) {
+      placedIn.forEach((partIndex, i) => {
+        const part = parts[partIndex];
+        if (!part) return;
+        const range = pieceNewLineRange(pieces[i] as string);
+        const edges: CutEdge[] = [];
+        if (range && i > 0 && placedIn[i - 1] !== partIndex) {
+          edges.push({ side: "start", line: range.first });
+        }
+        if (range && i < pieces.length - 1 && placedIn[i + 1] !== partIndex) {
+          edges.push({ side: "stop", line: range.last });
+        }
+        const known = part.cut.find((c) => c.path === label);
+        if (known) known.edges.push(...edges);
+        else part.cut.push({ path: label, edges });
+      });
     }
     if (placed === pieces.length) reviewed.push(label);
     else if (placed > 0) partial.push(label);

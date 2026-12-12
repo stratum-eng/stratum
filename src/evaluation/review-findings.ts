@@ -185,7 +185,7 @@ const FORMAT_NAMES: Readonly<Record<string, string>> = {
  *
  * A data file (JSON, YAML, TOML, XML, CSV and the like), which has no behavior
  * of its own to describe, also: "the file is truncated", "invalid JSON",
- * "unexpected end of input", "the document ends abruptly". On a source file
+ * "unexpected end of JSON input", "the document ends abruptly". On a source file
  * those can describe what the code does ("returns unexpected end of input",
  * "writes a truncated file", "accepts invalid JSON"), so they are never read
  * as a claim about its text there.
@@ -214,7 +214,7 @@ function cutFileClaimPatterns(path: string): RegExp[] {
     ),
     new RegExp(`\\b${cut}\\s+${piece}s?\\b`, "i"),
     new RegExp(`\\b${invalid}\\s+${whole}\\b`, "i"),
-    /\bunexpected\s+(?:end of (?:input|file|stream|data)|eof)\b/i,
+    new RegExp(`\\bunexpected\\s+end of (?:${format})\\s+(?:input|data|file)\\b`, "i"),
     new RegExp(`\\b${whole}\\s+(?:ends|stops)\\s+(?:abruptly|early|prematurely|mid)`, "i"),
     new RegExp(`\\b(?:${format})\\s+(?:parse|syntax)\\s+error\\b`, "i"),
   ];

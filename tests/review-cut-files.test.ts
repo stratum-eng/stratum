@@ -149,6 +149,39 @@ describe("planReview marks files split across parts as cut (SI-106)", () => {
     }
   });
 
+  it("puts no edge between two pieces of a file that share a part", () => {
+    // Two hunks far apart in one file, each larger than half the window, so
+    // the file splits into pieces and some pieces land in the same part.
+    const at2 = "@".repeat(2);
+    const hunk = (start: number, lines: number) => [
+      `${at2} -${start},0 +${start},${lines} ${at2}`,
+      ...Array.from({ length: lines }, (_, k) => `+line ${start + k} ${"x".repeat(60)}`),
+    ];
+    const path = "data/two-hunks.json";
+    const diff = `${[
+      `diff --git a/${path} b/${path}`,
+      "index 1111111..2222222 100644",
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      ...hunk(1, 100),
+      ...hunk(1000, 100),
+      ...hunk(5000, 100),
+    ].join("\n")}\n`;
+    const plan = planReview(diff, { windowChars: 15_000, budgetChars: 200_000, maxParts: 12 });
+    const edges = plan.parts.flatMap((p) => p.cut.flatMap((c) => c.edges));
+    const holding = plan.parts.filter((p) => p.cut.length > 0);
+    expect(holding.length).toBeGreaterThan(1);
+    // Every edge sits where the next or previous piece is in another part.
+    for (const part of holding) {
+      for (const edge of part.cut[0]?.edges ?? []) {
+        const shown = part.text.match(new RegExp(`^\\+line ${edge.line} `, "m"));
+        expect(shown).not.toBeNull();
+      }
+    }
+    // A part holding the whole file's pieces back to back has no edges.
+    expect(edges.length).toBeLessThanOrEqual(2 * (holding.length - 1));
+  });
+
   it("marks nothing as cut when the diff fits one call", () => {
     const plan = planReview(`${smallFileDiff("src/a.ts")}\n`, {
       windowChars: 20_000,
@@ -173,7 +206,7 @@ describe("dropCutFileClaims (SI-106)", () => {
       "Unterminated array at end of file",
       "Invalid JSON",
       "Missing closing bracket",
-      "Unexpected end of input",
+      "Unexpected end of JSON input",
       "The JSON is malformed",
     ]) {
       const { kept, dropped } = dropCutFileClaims([at(title, 240)], cut);
@@ -231,6 +264,11 @@ describe("dropCutFileClaims (SI-106)", () => {
     for (const title of ["Unterminated string literal", "Missing closing brace"]) {
       expect(dropCutFileClaims([at(title, 240, source)], sourceCut).dropped).toHaveLength(1);
     }
+  });
+
+  it("keeps a parser's behavior described on a cut data file", () => {
+    const real = at("The parser returns unexpected end of input for an empty record", 240);
+    expect(dropCutFileClaims([real], cut).kept).toEqual([real]);
   });
 
   it("keeps a claim that names no line", () => {
