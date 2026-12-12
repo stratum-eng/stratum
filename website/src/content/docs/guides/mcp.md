@@ -256,7 +256,7 @@ equivalent.
 |---|---|
 | `stratum_create_workspace` | Fork an isolated workspace; returns its name and git remote. |
 | `stratum_list_workspaces` | List a project's workspaces — all of them; there is no status filter, so workspaces whose changes already merged still appear. |
-| `stratum_commit` | Commit to a workspace in one commit: write files (a map of repo-relative paths to **complete file contents**), patch files with a unified diff, delete files, rename files and set the executable bit. Answers with what landed. |
+| `stratum_commit` | Commit to a workspace in one commit: send a whole `git diff --binary`, or write files (a map of repo-relative paths to **complete file contents**), patch files with a unified diff, delete files, rename files and set the executable bit. Answers with what landed. |
 | `stratum_workspace_remote` | The workspace's git remote URL plus a **short-lived push credential** for it, for working in a local checkout. See [Pushing from a local checkout](#pushing-from-a-local-checkout). |
 | `stratum_update_workspace` | Bring a workspace up to date with the project's default branch, on the server, and evaluate its open changes again. See [Bringing a workspace up to date](#bringing-a-workspace-up-to-date). |
 
@@ -318,6 +318,61 @@ the tree with `git rev-parse HEAD^{tree}` in a checkout that should match, to
 confirm the commit is exactly what you meant to send without reading the files
 back. If the read-back fails, the answer has no `landed`: the commit still stands,
 it just isn't verified, so don't resend it; read the files back instead.
+
+### Sending a whole diff
+
+An agent with no git credential can still land a commit of any shape in one
+call: make the commits locally, then send the whole diff from the commit the
+workspace is at.
+
+```bash
+git diff --binary <base> > change.diff
+sha256sum change.diff
+```
+
+```json
+{
+  "workspace": "fix-retries",
+  "project_id": "0f1e2d3c-…",
+  "message": "Move backoff under retry/ and drop the old shim",
+  "files": {},
+  "diff": "diff --git a/src/retry.ts b/src/retry.ts\nindex 3b18e51..b2c4a9f 100644\n…",
+  "base": "f90ff3da5b6cdf8bb8caf54b8498f67fe5a3975e",
+  "sha256": "9f2c…"
+}
+```
+
+Stratum applies it as `git apply` would: changed, new, deleted and renamed
+files, mode changes and binary patches (which is why `--binary` matters), all
+in one commit. Send `diff` alone, with `files: {}` and none of `patch`,
+`delete`, `rename` or `mode`. Each file is checked against the blob ids on its
+`index` line, both the version it started from and the one it should end as,
+so a diff that drifted on the way or was made against another version is
+refused instead of landing a different file.
+
+`base` is the commit id or tree id the diff was made against, 7 to 40 hex
+digits. It has to name the workspace's head commit or that commit's tree: a
+stale base is refused with `409 STALE_BASE`, naming both. After an earlier
+commit through this tool your local commit ids differ from the workspace's, so
+for the next commit diff against your previous local commit and pass the
+`landed.tree` the earlier commit reported as `base`.
+`sha256` is optional and is the hash of the diff text exactly as sent: a
+mismatch is refused as "the diff arrived changed in transit".
+
+A hunk that does not apply is refused by file, hunk number and header, and line
+within the diff, with what was expected and what the file has, and the likely
+cause where it is clear: a missing context line (the hunk's line counts do not
+add up), a trailing-whitespace or CRLF difference, a missing
+`\ No newline at end of file` marker, or context that matches nowhere in the
+file. The same reporting applies to `patch` entries.
+
+Symlinks and submodules are refused, both as something the diff creates and as
+a tracked file it would edit or rename, as is a new file under a tracked file or
+symlink. Paths follow the same rules as everywhere else in the commit, and
+protected configuration in a diff needs the same approval as editing it
+directly. The answer adds `diff`, with the `added`, `modified`, `deleted`,
+`renamed` and `modes` it staged, beside `landed`; compare `landed.tree` with
+`git write-tree`.
 
 ### Changing a large file with a patch
 

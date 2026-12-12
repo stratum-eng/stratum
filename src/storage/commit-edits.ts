@@ -12,13 +12,13 @@
  * string. The working tree follows only so that a write in the same commit
  * can reuse a path a delete or rename just freed.
  */
-import { applyPatch, parsePatch } from "diff";
 import git from "isomorphic-git";
 import { commitPathProblem } from "../utils/commit-paths";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, fromPromise, ok } from "../utils/result";
 import { MAX_FILE_BYTES, type NodeFS } from "./git-ops";
+import { HunkBudget, HunkError, applyHunks, parseHunks, quoteLine } from "./hunks";
 
 export interface CommitEdits {
   /** Repo-relative paths of tracked files to remove. */
@@ -27,13 +27,13 @@ export interface CommitEdits {
   rename?: Record<string, string>;
 }
 
-interface IndexEntry {
+export interface IndexEntry {
   oid: string;
   mode: number;
 }
 
 /** What the index holds at, and around, a set of paths. */
-interface IndexLookup {
+export interface IndexLookup {
   /** The tracked files among the paths, with their blob id and mode. */
   files: Map<string, IndexEntry>;
   /**
@@ -48,7 +48,7 @@ interface IndexLookup {
  * directories on the way to one of the paths, so its cost follows the number
  * of paths, not the size of the repo.
  */
-async function lookUpIndex(
+export async function lookUpIndex(
   fs: NodeFS,
   dir: string,
   paths: readonly string[],
@@ -294,6 +294,7 @@ export async function applyCommitPatches(
   }
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const results: Record<string, string> = {};
+  const budget = new HunkBudget();
   for (const path of paths) {
     const entry = lookup.data.files.get(path);
     if (!entry) {
@@ -315,29 +316,12 @@ export async function applyCommitPatches(
     }
 
     const patchText = patches[path] as string;
-    let parsed: ReturnType<typeof parsePatch>;
+    let patched: string;
     try {
-      parsed = parsePatch(patchText);
+      patched = applyPatchEntry(path, base, patchText, budget);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      return invalid(`the patch for ${path} is not a valid unified diff: ${reason}`);
-    }
-    const [only] = parsed;
-    if (parsed.length !== 1 || !only || only.hunks.length === 0) {
-      return invalid(
-        `the patch for ${path} must hold hunks for exactly one file; send one entry per file`,
-      );
-    }
-    for (const name of [headerName(only.oldFileName), headerName(only.newFileName)]) {
-      if (name !== null && name !== path) {
-        return invalid(`the patch for ${path} names another file (${name}) in its header`);
-      }
-    }
-    const patched = applyPatch(base, only);
-    if (patched === false) {
-      return invalid(
-        `the patch for ${path} does not apply: its context does not match the file in the workspace. Re-read the file and diff against what is there now`,
-      );
+      if (error instanceof HunkError) return invalid(error.message);
+      throw error;
     }
     if (new TextEncoder().encode(patched).byteLength > MAX_FILE_BYTES) {
       return invalid(`patching ${path} would make it larger than the ${MAX_FILE_BYTES}-byte limit`);
@@ -345,4 +329,63 @@ export async function applyCommitPatches(
     results[path] = patched;
   }
   return ok(results);
+}
+
+/**
+ * Apply one `patch` entry (one file's section of a unified diff, headers
+ * optional) to `base`. Throws a HunkError that names the hunk and line on any
+ * problem (SI-138), in place of the diff library's bare parser messages.
+ */
+function applyPatchEntry(
+  path: string,
+  base: string,
+  patchText: string,
+  budget: HunkBudget,
+): string {
+  const lines = patchText.split("\n");
+  // The empty string after the final newline is not a line of the patch.
+  if (patchText.endsWith("\n")) lines.pop();
+  let i = 0;
+  // Optional headers before the first hunk, as `git diff` prints them.
+  while (i < lines.length && !(lines[i] as string).startsWith("@@")) {
+    const line = lines[i] as string;
+    if (line.startsWith("--- ") || line.startsWith("+++ ")) {
+      const name = headerName(line.slice(4));
+      if (name !== null && name !== path) {
+        throw new HunkError(`the patch for ${path} names another file (${name}) in its header`);
+      }
+    } else if (
+      line !== "" &&
+      !line.startsWith("diff --git ") &&
+      !line.startsWith("Index: ") &&
+      !/^=+$/.test(line) &&
+      !line.startsWith("index ") &&
+      !line.startsWith("old mode ") &&
+      !line.startsWith("new mode ")
+    ) {
+      throw new HunkError(
+        `the patch for ${path}, line ${i + 1}: expected a header or the first "@@" hunk header, but found ${quoteLine(line)}. It must hold hunks for exactly one file (one file's section of git diff)`,
+      );
+    }
+    i++;
+  }
+  const { hunks, next } = parseHunks(path, lines, i);
+  if (hunks.length === 0) {
+    throw new HunkError(
+      `the patch for ${path} has no hunks: it must hold hunks for exactly one file (one file's section of git diff)`,
+    );
+  }
+  for (let k = next; k < lines.length; k++) {
+    const line = lines[k] as string;
+    if (line === "") continue;
+    if (line.startsWith("diff --git ") || line.startsWith("--- ") || line.startsWith("Index: ")) {
+      throw new HunkError(
+        `the patch for ${path} must hold hunks for exactly one file; line ${k + 1} starts another file. Send one entry per file, or the whole diff as diff`,
+      );
+    }
+    throw new HunkError(
+      `the patch for ${path}, line ${k + 1}: unexpected ${quoteLine(line)} after the last hunk. Likely cause: a hunk with more lines than its header counts`,
+    );
+  }
+  return applyHunks(path, base, hunks, budget);
 }

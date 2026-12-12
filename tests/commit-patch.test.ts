@@ -8,6 +8,7 @@
  * `commit-input-validation.test.ts` does and prove each refusal comes before
  * any git work.
  */
+import { createHash } from "node:crypto";
 import { createPatch } from "diff";
 import git from "isomorphic-git";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -310,6 +311,55 @@ describe("commit route patch validation", () => {
     expect(res.status).toBe(400);
     expect(await res.text()).toContain(message);
     expect(vi.mocked(cloneRepo)).not.toHaveBeenCalled();
+  });
+
+  const DIFF =
+    "diff --git a/f.txt b/f.txt\nindex 7898192..6178079 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-a\n+b\n";
+
+  it.each([
+    [
+      "a diff with files",
+      { diff: DIFF, base: "abc1234", files: { "a.txt": "x" } },
+      "send diff alone",
+    ],
+    [
+      "a diff with patch",
+      { diff: DIFF, base: "abc1234", patch: { "a.txt": "x" } },
+      "send diff alone",
+    ],
+    ["a diff without a base", { diff: DIFF }, "base is required"],
+    ["a diff with a malformed base", { diff: DIFF, base: "main" }, "base is required"],
+    ["a malformed sha256", { diff: DIFF, base: "abc1234", sha256: "xyz" }, "64 hex"],
+    [
+      "a diff whose sha256 does not match",
+      { diff: DIFF, base: "abc1234", sha256: "0".repeat(64) },
+      "changed in transit",
+    ],
+    ["a diff that is not git output", { diff: "hello\n", base: "abc1234" }, "could not be read"],
+    [
+      "a diff with a broken hunk",
+      { diff: DIFF.replace("@@ -1 +1 @@", "@@ -1,2 +1 @@"), base: "abc1234" },
+      "hunk 1",
+    ],
+    [
+      "a diff path that escapes the repo",
+      {
+        diff: "diff --git a/../x b/../x\nnew file mode 100644\nindex 0000000..e69de29\n",
+        base: "abc1234",
+      },
+      "repo-relative",
+    ],
+  ])("refuses %s before cloning", async (_label, body, message) => {
+    const res = await app.fetch(req(body), await seededEnv());
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain(message);
+    expect(vi.mocked(cloneRepo)).not.toHaveBeenCalled();
+  });
+
+  it("lets a diff with a matching sha256 past validation to the clone", async () => {
+    const sha256 = createHash("sha256").update(DIFF, "utf8").digest("hex");
+    await app.fetch(req({ diff: DIFF, base: "abc1234", sha256 }), await seededEnv());
+    expect(vi.mocked(cloneRepo)).toHaveBeenCalledTimes(1);
   });
 
   it("lets a patch-only commit past validation to the clone", async () => {

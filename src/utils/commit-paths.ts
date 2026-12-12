@@ -59,7 +59,7 @@ export function isGitDirPath(path: string): boolean {
 }
 
 /** Why one path is unusable, or null when it is fine. */
-function pathProblem(path: string, role: string): string | null {
+export function pathProblem(path: string, role: string): string | null {
   if (isTraversalPath(path)) {
     return `${role} path ${JSON.stringify(path)} must be repo-relative (no '..' segment or leading '/')`;
   }

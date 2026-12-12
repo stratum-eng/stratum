@@ -327,6 +327,9 @@ export class StratumClient {
       rename?: Record<string, string>;
       patch?: Record<string, string>;
       mode?: Record<string, string>;
+      diff?: string;
+      base?: string;
+      sha256?: string;
     } = {},
   ) {
     return this.request<{
@@ -337,6 +340,13 @@ export class StratumClient {
       renamed?: Record<string, string>;
       patched?: string[];
       modes?: Record<string, string>;
+      diff?: {
+        added: string[];
+        modified: string[];
+        deleted: string[];
+        renamed: Record<string, string>;
+        modes: Record<string, string>;
+      };
       landed?: {
         tree: string;
         paths: {

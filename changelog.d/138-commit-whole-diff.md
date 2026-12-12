@@ -1,0 +1,5 @@
+### Added
+- **`stratum_commit` takes a whole `git diff --binary` in one call.** Send it as `diff`, with `base` (the workspace head it was made against, or the tree an earlier commit's `landed` reported) and an optional `sha256` of the diff text. Changed, new, deleted and renamed files, mode changes and binary patches land in one commit, each checked against the blob ids on its `index` line. A stale base is refused with `409 STALE_BASE`, a hash mismatch as "the diff arrived changed in transit", and symlinks and submodules are refused. The REST endpoint `POST /api/workspaces/{name}/commit` takes the same fields.
+
+### Changed
+- **A hunk that does not apply now says where and why.** For `patch` entries and the new `diff`, the refusal names the file, the hunk's number and header, and the line within the diff, with what was expected and what the file has, and the likely cause: a missing context line, a trailing-whitespace or CRLF difference, a missing "No newline at end of file" marker, or context that matches nowhere. A whole empty line inside a hunk is read as an empty context line, as `git apply` reads it.

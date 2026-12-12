@@ -11,11 +11,20 @@ import { workspaceLockRefusal } from "../services/workspace-lock";
 import { recordAudit } from "../storage/audit";
 import { beginEvaluationRun, newEvaluationRunId } from "../storage/change-evaluation";
 import { listOpenChangesForWorkspace } from "../storage/changes";
+import {
+  type FileDiff,
+  checkDiffBase,
+  diffPathProblem,
+  parseGitDiff,
+  sha256Hex,
+  stageCommitDiff,
+} from "../storage/commit-diff";
 import { applyCommitEdits, applyCommitModes, applyCommitPatches } from "../storage/commit-edits";
 import { commitLanded } from "../storage/commit-landed";
 import { isTargetDeleting } from "../storage/deletion";
 import {
   MAX_FILE_BYTES,
+  type NodeFS,
   artifactsRepoNameFromRemote,
   cloneRepo,
   commitAndPush,
@@ -771,6 +780,151 @@ app.post("/:namespace/:slug/workspaces/:name/update", async (c) => {
   });
 });
 
+/**
+ * Stage a new workspace commit's tree to R2 and the per-repo Durable Object
+ * for the fetch-free merge path (ADR 004). Best-effort: a staging failure
+ * must not fail the commit.
+ */
+async function stageCommittedTree(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+  project: { id: string },
+  workspaceName: string,
+  fs: NodeFS,
+  dir: string,
+  commit: string,
+): Promise<void> {
+  // Stage the tip tree to R2 for the fetch-free merge path (ADR 004). Best-effort:
+  // a staging failure must not fail the commit — the merge falls back to the cold
+  // path when no staged tree is present.
+  if (c.env.REPO_DO_ENABLED === "true" && c.env.REPO_OBJECTS) {
+    const stageResult = await stageWorkspaceTree(
+      c.env.REPO_OBJECTS,
+      stagedTreeKey(project.id, workspaceName),
+      fs,
+      dir,
+      commit,
+      logger,
+    );
+    if (!stageResult.success) {
+      logger.warn("Failed to stage workspace tree to R2; merge will use cold path", {
+        workspaceName,
+      });
+    } else {
+      // #124: also store the tree under an immutable sha-keyed copy. The
+      // latest-tip key above is overwritten by every commit; the merge path
+      // reads the sha-keyed copy for the change's pinned workspace_head_sha, so
+      // a re-push between evaluation and merge cannot change what gets merged.
+      // Best-effort like the rest of staging: on failure the merge falls back
+      // to the git-based pinned path.
+      await c.env.REPO_OBJECTS.put(
+        stagedTreeShaKey(project.id, workspaceName, commit),
+        stageResult.data.value,
+      ).catch((error) => {
+        logger.warn("Failed to write sha-keyed staged tree; merge will use pinned git path", {
+          workspaceName,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      const repoDo = durableObjectNamespace(c.env, "REPO_DO");
+      if (repoDo) {
+        // Also seed the per-repo DO's local hot index so the batch-merge path reads
+        // staged trees from SQLite (microseconds) instead of R2 (~30ms/change).
+        const stub = repoDo.get(repoDo.idFromName(project.id)) as unknown as {
+          stageTree(workspace: string, value: ArrayBuffer): Promise<void>;
+        };
+        await stub
+          .stageTree(workspaceName, stageResult.data.value.buffer as ArrayBuffer)
+          .catch((error) => {
+            logger.warn("Failed to seed DO hot index; batch merge will skip this change", {
+              workspaceName,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+      }
+    }
+  }
+}
+
+/**
+ * The rest of a commit that sent a whole `git diff` (SI-138), once the clone
+ * is in hand: refuse a stale base, apply the diff to the index, commit, push,
+ * and answer with what landed.
+ */
+async function commitDiff(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+  input: {
+    fs: NodeFS;
+    dir: string;
+    diffs: FileDiff[];
+    base: string;
+    message: string;
+    project: { id: string };
+    workspace: { remote: string };
+    workspaceName: string;
+    workspaceToken: string;
+    workspaceBranch: string;
+  },
+): Promise<Response> {
+  const { fs, dir, diffs, workspaceName } = input;
+  const baseResult = await checkDiffBase(fs, dir, input.base, logger);
+  if (!baseResult.success) {
+    if (baseResult.error.code === "STALE_BASE") {
+      return c.json({ error: baseResult.error.message, code: "STALE_BASE" }, 409);
+    }
+    if (baseResult.error.code === "INVALID_INPUT") return badRequest(baseResult.error.message);
+    return internalError(baseResult.error.message);
+  }
+  const staged = await stageCommitDiff(fs, dir, diffs, logger);
+  if (!staged.success) {
+    logger.warn("Commit diff refused", { workspaceName, reason: staged.error.message });
+    if (staged.error.code === "INVALID_INPUT") return badRequest(staged.error.message);
+    return internalError(staged.error.message);
+  }
+  const commitResult = await commitAndPush(
+    fs,
+    dir,
+    input.workspace.remote,
+    input.workspaceToken,
+    {},
+    input.message,
+    logger,
+    undefined,
+    input.workspaceBranch,
+  );
+  if (!commitResult.success) {
+    logger.error("Failed to commit and push a diff", commitResult.error);
+    return badRequest(commitResult.error.message);
+  }
+  await stageCommittedTree(c, logger, input.project, workspaceName, fs, dir, commitResult.data);
+  const summary = staged.data;
+  const landed = await commitLanded(fs, dir, commitResult.data, logger, [
+    ...summary.added,
+    ...summary.modified,
+    ...summary.deleted,
+    ...Object.keys(summary.renamed),
+    ...Object.values(summary.renamed),
+    ...Object.keys(summary.modes),
+  ]);
+  logger.info("Diff committed", {
+    workspaceName,
+    commit: commitResult.data,
+    files: diffs.length,
+  });
+  return ok({
+    workspace: workspaceName,
+    commit: commitResult.data,
+    filesChanged: [...summary.added, ...summary.modified],
+    deleted: summary.deleted,
+    renamed: summary.renamed,
+    patched: [],
+    modes: summary.modes,
+    diff: summary,
+    ...(landed.success ? { landed: landed.data } : {}),
+  });
+}
+
 // POST /workspaces/:workspaceName/commit - Commit changes
 // Note: Workspaces are still identified by name since they're scoped by project
 app.post("/:name/commit", async (c) => {
@@ -804,6 +958,9 @@ app.post("/:name/commit", async (c) => {
     rename?: unknown;
     patch?: unknown;
     mode?: unknown;
+    diff?: unknown;
+    base?: unknown;
+    sha256?: unknown;
     message?: unknown;
     projectId?: unknown;
   }>(c, MAX_COMMIT_BODY_BYTES, logger);
@@ -830,13 +987,68 @@ app.post("/:name/commit", async (c) => {
     Object.keys(renames).length > 0 ||
     Object.keys(patches).length > 0 ||
     Object.keys(modes).length > 0;
-  if (body.files === undefined && hasEdits) body.files = {};
+  // SI-138: `diff` is a whole `git diff --binary <base>` output, sent alone.
+  const diffGiven = body.diff !== undefined;
+  if (body.files === undefined && (hasEdits || diffGiven)) body.files = {};
   if (!isStringRecord(body.files))
     return badRequest("files must be an object of string paths to string contents");
   const files = body.files;
   if (typeof body.message !== "string" || !body.message.trim())
     return badRequest("message is required");
   if (!isValidUuid(body.projectId)) return badRequest("projectId must be a UUID");
+
+  let diffs: FileDiff[] | null = null;
+  let diffBase = "";
+  if (diffGiven) {
+    if (typeof body.diff !== "string" || body.diff.length === 0) {
+      return badRequest("diff must be the text of `git diff --binary <base>`");
+    }
+    if (Object.keys(files).length > 0 || hasEdits) {
+      return badRequest(
+        "send diff alone: put every change in the diff rather than also in files, patch, delete, rename or mode",
+      );
+    }
+    if (typeof body.base !== "string" || !/^[0-9a-fA-F]{7,40}$/.test(body.base)) {
+      return badRequest(
+        "base is required with diff: the commit id (or tree id) the diff was made against, 7 to 40 hex digits",
+      );
+    }
+    diffBase = body.base;
+    if (
+      body.sha256 !== undefined &&
+      (typeof body.sha256 !== "string" || !/^[0-9a-fA-F]{64}$/.test(body.sha256))
+    ) {
+      return badRequest("sha256 must be 64 hex digits, as sha256sum prints it");
+    }
+    const diffBytes =
+      new TextEncoder().encode(body.diff).byteLength +
+      new TextEncoder().encode(body.message).byteLength;
+    if (diffBytes > MAX_COMMIT_BYTES) {
+      return badRequest(
+        `commit payload too large (max ${MAX_COMMIT_BYTES} bytes); push over the workspace's git remote instead`,
+      );
+    }
+    if (
+      typeof body.sha256 === "string" &&
+      (await sha256Hex(body.diff)) !== body.sha256.toLowerCase()
+    ) {
+      return badRequest(
+        "the diff arrived changed in transit: its sha256 does not match the one sent. Send the diff exactly as git printed it, and hash that same text",
+      );
+    }
+    try {
+      diffs = parseGitDiff(body.diff, MAX_COMMIT_FILES);
+    } catch (error) {
+      return badRequest(
+        `the diff could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (diffs.length > MAX_COMMIT_FILES) {
+      return badRequest(`too many files in one commit (max ${MAX_COMMIT_FILES})`);
+    }
+    const diffProblem = diffPathProblem(diffs);
+    if (diffProblem) return badRequest(diffProblem);
+  }
 
   // Bound the payload: the commit clones the repo into a ~128MB isolate, so an
   // unbounded file map is a memory/CPU DoS lever. Deletes, renames, patches
@@ -922,7 +1134,7 @@ app.post("/:name/commit", async (c) => {
   // A commit has to change something. Refused here, before any git work, as
   // the MCP tool does, rather than spending a token mint and a clone on an
   // empty commit.
-  if (Object.keys(files).length === 0 && !hasEdits) {
+  if (Object.keys(files).length === 0 && !hasEdits && diffs === null) {
     return badRequest(
       "give at least one of 'files', 'patch', 'delete', 'rename' or 'mode' with something in it",
     );
@@ -1005,6 +1217,25 @@ app.post("/:name/commit", async (c) => {
   }
 
   const { fs, dir } = cloneResult.data;
+  // Protected configuration (.stratum/, .github/) is enforced on the change,
+  // not the commit: the evaluation flags it from the change's diff and
+  // promotion then needs approval or a signed-in person, however the commits
+  // landed. A diff commit is held to that exactly as files, patch, delete and
+  // rename are, so it needs no check of its own here.
+  if (diffs !== null) {
+    return commitDiff(c, logger, {
+      fs,
+      dir,
+      diffs,
+      base: diffBase,
+      message: body.message,
+      project,
+      workspace,
+      workspaceName,
+      workspaceToken,
+      workspaceBranch,
+    });
+  }
   // SI-110: resolve patches against the files as the workspace has them, before
   // anything in the clone changes. Each becomes a full-content write.
   const patchResult = await applyCommitPatches(fs, dir, patches, logger);
@@ -1048,56 +1279,7 @@ app.post("/:name/commit", async (c) => {
     return badRequest(commitResult.error.message);
   }
 
-  // Stage the tip tree to R2 for the fetch-free merge path (ADR 004). Best-effort:
-  // a staging failure must not fail the commit — the merge falls back to the cold
-  // path when no staged tree is present.
-  if (c.env.REPO_DO_ENABLED === "true" && c.env.REPO_OBJECTS) {
-    const stageResult = await stageWorkspaceTree(
-      c.env.REPO_OBJECTS,
-      stagedTreeKey(project.id, workspaceName),
-      fs,
-      dir,
-      commitResult.data,
-      logger,
-    );
-    if (!stageResult.success) {
-      logger.warn("Failed to stage workspace tree to R2; merge will use cold path", {
-        workspaceName,
-      });
-    } else {
-      // #124: also store the tree under an immutable sha-keyed copy. The
-      // latest-tip key above is overwritten by every commit; the merge path
-      // reads the sha-keyed copy for the change's pinned workspace_head_sha, so
-      // a re-push between evaluation and merge cannot change what gets merged.
-      // Best-effort like the rest of staging: on failure the merge falls back
-      // to the git-based pinned path.
-      await c.env.REPO_OBJECTS.put(
-        stagedTreeShaKey(project.id, workspaceName, commitResult.data),
-        stageResult.data.value,
-      ).catch((error) => {
-        logger.warn("Failed to write sha-keyed staged tree; merge will use pinned git path", {
-          workspaceName,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-      const repoDo = durableObjectNamespace(c.env, "REPO_DO");
-      if (repoDo) {
-        // Also seed the per-repo DO's local hot index so the batch-merge path reads
-        // staged trees from SQLite (microseconds) instead of R2 (~30ms/change).
-        const stub = repoDo.get(repoDo.idFromName(project.id)) as unknown as {
-          stageTree(workspace: string, value: ArrayBuffer): Promise<void>;
-        };
-        await stub
-          .stageTree(workspaceName, stageResult.data.value.buffer as ArrayBuffer)
-          .catch((error) => {
-            logger.warn("Failed to seed DO hot index; batch merge will skip this change", {
-              workspaceName,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          });
-      }
-    }
-  }
+  await stageCommittedTree(c, logger, project, workspaceName, fs, dir, commitResult.data);
 
   // SI-110: answer with what the commit actually changed, read back from the
   // commit, so a caller can check it against what it meant to send. The

@@ -60,6 +60,19 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
 - **`mode`:** a path to `100755` (executable) or `100644`, for a path the
   commit writes, patches or renames to, or a file already in the workspace.
   Without it a new file is `100644` and an existing one keeps its mode.
+- **`diff`:** the whole output of `git diff --binary <base>`, applied as
+  `git apply` would: changed, new, deleted and renamed files, mode changes and
+  binary patches, in one commit. Sent alone (`files` empty, none of the other
+  four). Each file is checked against the blob ids on its `index` line, before
+  and after. Symlinks and submodules are refused.
+- **`base`:** required with `diff`: the workspace head commit the diff was made
+  against, or that commit's tree id (what an earlier commit's `landed.tree`
+  reported), 7 to 40 hex digits. Anything else is refused with `409` and code
+  `STALE_BASE`, naming the head.
+- **`sha256`:** optional with `diff`: the hex sha256 of the diff text as sent.
+  A mismatch is refused as "the diff arrived changed in transit".
+- **`diff` (answer):** with a diff, the `added`, `modified`, `deleted`,
+  `renamed` and `modes` it staged.
 - **`landed` (answer):** the new tree id, every path whose blob or mode the
   commit changed relative to its parent, and each path the request wrote,
   patched, renamed to or gave a mode that it left as it was. Each comes with
@@ -75,7 +88,9 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
   patch of a path that is not a file in the workspace, a rename onto an
   existing path, a patch whose context does not match or that names another
   file, a patch of a binary file, a mode other than `100644` or `100755`, and a
-  mode for a path that is neither written nor in the workspace.
+  mode for a path that is neither written nor in the workspace. A refused hunk,
+  in `patch` or `diff`, names the file, the hunk's number and header, and the
+  line within the diff, with the likely cause.
 - **Limits:** 2,000 paths per commit, all five kinds counted together; 25 MiB
   in all; 10 MiB per file or patch, and per patched result.
 - **Who may commit:** project write access and workspace write access (its
