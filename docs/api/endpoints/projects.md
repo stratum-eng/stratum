@@ -143,7 +143,11 @@ push has been requested and has not completed.
 The same object is the `mirror` field of
 `GET /api/projects/{namespace}/{slug}/sync/status`, for anyone who can read the
 project. Readers without write access do not get `lastError`, `nextAttemptAt`
-or `attempts`.
+or `attempts`, and the sync status itself leaves out `lastSyncError`,
+`autoSyncEnabled` and the import job's `logs` and `errors` for them: they see
+the state, not the raw failure text. `GET …/import/status` and
+`GET …/import/stream` answer readers the same way, with empty `logs` and
+`errors`.
 
 ### Configure the mirror
 `PUT /api/projects/{namespace}/{slug}/mirror`

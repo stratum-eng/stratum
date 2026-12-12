@@ -580,9 +580,10 @@ describe("deployment list and detail", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { deployments: Array<Record<string, unknown>> };
     expect(body.deployments[0]).toHaveProperty("logTail");
+    expect(body.deployments[0]).toHaveProperty("reason", "Provider rejected the upload");
   });
 
-  it("lists metadata for a public-project reader but withholds the log tail", async () => {
+  it("lists metadata for a public-project reader but withholds the log tail and reason", async () => {
     const list = await call("/api/projects/@owner/site/deployments", { headers: asOutsider });
     const detail = await call("/api/deployments/dep_1", { headers: asOutsider });
 
@@ -590,10 +591,13 @@ describe("deployment list and detail", () => {
     const listBody = (await list.json()) as { deployments: Array<Record<string, unknown>> };
     expect(listBody.deployments[0]).toMatchObject({ id: "dep_1", status: "failed" });
     expect(listBody.deployments[0]).not.toHaveProperty("logTail");
+    // `reason` carries raw failure text: exception messages, secret and env names.
+    expect(listBody.deployments[0]).not.toHaveProperty("reason");
 
     expect(detail.status).toBe(200);
     const detailBody = (await detail.json()) as { deployment: Record<string, unknown> };
     expect(detailBody.deployment).not.toHaveProperty("logTail");
+    expect(detailBody.deployment).not.toHaveProperty("reason");
   });
 
   it("rejects an unknown status filter", async () => {

@@ -757,9 +757,24 @@ describe("Namespace Routes", () => {
       it("still works for legacy projects", async () => {
         await createLegacyProject(env, "legacy-project", "user_test", "public");
 
-        const res = await app.fetch(request("GET", "/p/legacy-project/workspaces"), env);
+        const res = await app.fetch(
+          request("GET", "/p/legacy-project/workspaces", undefined, AUTH_HEADERS),
+          env,
+        );
 
         expect(res.status).toBe(200);
+      });
+
+      it("is not shown to readers of a public project (workspaces are writers-only)", async () => {
+        await createLegacyProject(env, "legacy-project", "user_test", "public");
+
+        const anonymous = await app.fetch(request("GET", "/p/legacy-project/workspaces"), env);
+        expect(anonymous.status).toBe(404);
+        const other = await app.fetch(
+          request("GET", "/p/legacy-project/workspaces", undefined, OTHER_AUTH_HEADERS),
+          env,
+        );
+        expect(other.status).toBe(404);
       });
     });
 

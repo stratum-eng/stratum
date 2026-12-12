@@ -204,6 +204,16 @@ vi.mock("../src/storage/git-ops", () => ({
   ),
 }));
 
+// The submodule guard reads the imported tree natively first (SI-42). Left as
+// is, that read fails, so the guard falls back to the clone mocks above and
+// the tests written against them are unaffected; one test drives it directly.
+vi.mock("../src/storage/native-repo-checks", () => ({
+  scanForSubmoduleContentNative: vi.fn(async () => ({
+    success: false,
+    error: new Error("native reads unavailable in this suite"),
+  })),
+}));
+
 vi.mock("../src/storage/repo-snapshot", () => ({
   SNAPSHOT_COMMIT_LIMIT: 20,
   writeRepoSnapshot: vi.fn(async () => ({ success: true, data: undefined })),
@@ -1280,6 +1290,38 @@ describe("import queue consumer", () => {
     );
     expect(recipients).toContain("userA@example.com");
     expect(recipients).toContain("admin@example.com");
+  });
+
+  it("rejects an import with submodules from the native scan, without cloning (SI-42)", async () => {
+    const { handleImportQueue } = await import("../src/queue/import-queue");
+    const { importFromGitHub, cloneRepo } = await import("../src/storage/git-ops");
+    const { scanForSubmoduleContentNative } = await import("../src/storage/native-repo-checks");
+    vi.mocked(importFromGitHub).mockResolvedValue({
+      success: true,
+      data: {
+        name: "usera__repo",
+        remote: "https://artifacts.example.com/repos/usera__repo",
+        token: "tok_x",
+      },
+    });
+    vi.mocked(scanForSubmoduleContentNative).mockResolvedValueOnce({
+      success: true,
+      data: { gitlinkPaths: ["vendor/lib"], hasGitmodules: false },
+    });
+
+    const env = makeEnv();
+    await seedProject(env, { namespace: "@usera", slug: "repo", projectId: "proj_1" });
+    await seedImportJob({ namespace: "@usera", slug: "repo", projectId: "proj_1" });
+    await handleImportQueue(createMockBatch([createMockMessage(importMessage())]), env);
+
+    expect(mockImportJobs.get("@usera:repo")?.status).toBe("failed");
+    expect(scanForSubmoduleContentNative).toHaveBeenCalledWith(
+      env.ARTIFACTS,
+      "https://artifacts.example.com/repos/usera__repo",
+      expect.any(String),
+      expect.anything(),
+    );
+    expect(cloneRepo).not.toHaveBeenCalled();
   });
 
   it("still sends the admin copy when the message carries no initiator", async () => {

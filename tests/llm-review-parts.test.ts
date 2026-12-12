@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { AI_LIMIT_REACHED_REASON, AiLimitReachedError } from "../src/evaluation/ai-limit";
 import { numberDiffLines } from "../src/evaluation/diff-lines";
 import {
   DEFAULT_LLM_DIFF_WINDOW_CHARS,
@@ -248,6 +249,28 @@ describe("LLMEvaluator — review in parts (SI-34)", () => {
     expect(result.data.issues).toEqual([
       "Not reviewed (no verdict for parts 1, 5 of 5): src/f0.ts, src/f4.ts",
     ]);
+  });
+
+  it("says a spend-limit refusal in plain words, whichever part it stopped, and asks nothing more", async () => {
+    const files = Array.from({ length: 5 }, (_, i) => fileDiff(`src/f${i}.ts`, 200));
+    const { provider } = scriptedProvider((_d, call) =>
+      call === 1
+        ? err(new AiLimitReachedError() as unknown as ExternalServiceError)
+        : verdict(1, true, "ok"),
+    );
+    const result = await new LLMEvaluator(provider).evaluate(
+      joinDiff(...files),
+      policy({ maxDiffChars: 20_000 }),
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.reason).toBe(AI_LIMIT_REACHED_REASON);
+    expect(result.data.incomplete).toBeDefined();
+    // The wave that hit the limit is the last one sent.
+    const calls = (provider.run as ReturnType<typeof vi.fn>).mock.calls.length;
+    expect(calls).toBeLessThanOrEqual(LLM_REVIEW_CONCURRENCY);
   });
 
   it("explains a failing verdict with the part that rejected it, not a lower passing one", async () => {

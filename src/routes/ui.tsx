@@ -57,7 +57,7 @@ import { listComments, listReviews } from "../storage/change-reviews";
 import { getChange, getChangesByIds } from "../storage/changes";
 import { latestChecksForRevision, toCheckRunView } from "../storage/checks";
 import { getChangeCostSummary } from "../storage/costs";
-import { type Deployment, getDeployment, listDeployments } from "../storage/deployments";
+import { getDeployment, listDeployments } from "../storage/deployments";
 import { listEvalRuns } from "../storage/eval-runs";
 import { listProjectEvents } from "../storage/events";
 import { getExternalPullRequestByChange } from "../storage/external-pull-requests";
@@ -169,6 +169,11 @@ import type { AppError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
 import type { Logger } from "../utils/logger";
 import { createLogger } from "../utils/logger";
+import {
+  deploymentForViewer,
+  eventsForViewer,
+  importProgressForViewer,
+} from "../utils/reader-views";
 import { type Result, ok } from "../utils/result";
 import { isValidNamespace, isValidSlug } from "../utils/validation";
 import { importNotice } from "./changes";
@@ -195,20 +200,6 @@ const projectRef = (project: ProjectEntry) => ({
   slug: project.slug,
   ...(project.visibility !== undefined ? { visibility: project.visibility } : {}),
 });
-
-/**
- * Drops `logTail` for anyone who cannot write to the project.
- *
- * It holds a redacted provider payload, and redaction is literal-substring
- * matching a public-project reader should not get to probe. The JSON API strips
- * the same field on the same rule (`toResponse` in routes/deployments.ts); the
- * page never assumes the field is present either way.
- */
-function stripLogTail(deployment: Deployment, canWrite: boolean): Deployment {
-  if (canWrite) return deployment;
-  const { logTail: _logTail, ...rest } = deployment;
-  return rest;
-}
 
 /**
  * The 80% usage warning for the signed-in browser user, or `null`.
@@ -1605,15 +1596,18 @@ app.get("/p/:name", async (c) => {
         lastSyncedAt: project.lastSyncedAt,
         lastSyncedCommit: project.lastSyncedCommit,
         lastSyncStatus: project.lastSyncStatus,
-        lastSyncError: project.lastSyncError,
-        autoSyncEnabled: project.autoSyncEnabled,
+        // Raw upstream failure text and the auto-sync setting are for writers;
+        // the page still says when the project last synced.
+        ...(canWrite
+          ? { lastSyncError: project.lastSyncError, autoSyncEnabled: project.autoSyncEnabled }
+          : {}),
       }}
       files={files}
       filesUnavailable={filesUnavailable}
       log={log}
       readme={readme}
       user={userResult}
-      importProgress={importProgress}
+      importProgress={importProgress && importProgressForViewer(importProgress, canWrite)}
       syncStatus={syncStatus}
       canSync={canSync}
       isOwner={isOwner}
@@ -2049,8 +2043,9 @@ app.get("/p/:name/workspaces", async (c) => {
     return c.html(errorPage(404, `Project '${name}' not found.`, userResult), 404);
   }
 
+  // Writers only, as on the namespaced workspaces page.
   if (
-    !(await canReadProject(
+    !(await canWriteProject(
       c.env.DB,
       projectResult.data,
       credentialBindingFrom(c),
@@ -2140,17 +2135,23 @@ app.get("/:namespace/:slug/activity", async (c) => {
     return c.html(errorPage(404, `Project '${namespace}/${slug}' not found.`, userResult), 404);
   }
 
-  const eventsResult = await listProjectEvents(c.env.DB, logger, project.name);
+  const eventsResult = await listProjectEvents(c.env.DB, logger, project.id);
   if (!eventsResult.success) {
     logger.error("Failed to list project events", eventsResult.error);
     return c.html(errorPage(500, "Error loading activity. Please try again.", userResult), 500);
   }
 
-  const events = eventsResult.data;
+  const canWrite = await canWriteProject(
+    c.env.DB,
+    project,
+    credentialBindingFrom(c),
+    userId,
+    agentOwnerId,
+  );
+  const events = eventsForViewer(eventsResult.data, canWrite);
   const idsOf = (type: "user" | "agent") =>
     events.flatMap((e) => (e.actorType === type && e.actorId !== undefined ? [e.actorId] : []));
-  const [canWrite, actors, changeTitles] = await Promise.all([
-    canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId),
+  const [actors, changeTitles] = await Promise.all([
     resolveActorNames(c.env.DB, logger, { userIds: idsOf("user"), agentIds: idsOf("agent") }),
     changeTitlesById(
       c.env.DB,
@@ -2853,7 +2854,9 @@ app.get("/:namespace/:slug/workspaces", async (c) => {
   }
   const project = projectResult.data;
 
-  if (!(await canReadProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId))) {
+  // Workspaces are in-progress forks, listed only to writers even on a public
+  // project (see the workspaces API route).
+  if (!(await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId))) {
     return c.html(errorPage(404, `Project '${namespace}/${slug}' not found.`, userResult), 404);
   }
 
@@ -2904,7 +2907,9 @@ app.get("/:namespace/:slug/sync", async (c) => {
   }
   const project = projectResult.data;
 
-  if (!(await canReadProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId))) {
+  // The sync page is management: its Sync and Auto-sync forms and the raw
+  // failure text are for writers, as its JSON API is (routes/sync-management).
+  if (!(await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId))) {
     return c.html(errorPage(404, `Project '${namespace}/${slug}' not found.`, userResult), 404);
   }
 
@@ -3060,7 +3065,7 @@ app.get("/:namespace/:slug/deployments", async (c) => {
   return c.html(
     <DeploymentsPage
       project={projectRef(project)}
-      deployments={result.data.map((deployment) => stripLogTail(deployment, canWrite))}
+      deployments={result.data.map((deployment) => deploymentForViewer(deployment, canWrite))}
       canWrite={canWrite}
       user={user}
       changeTitles={await deploymentChangeTitles(c.env.DB, logger, project, result.data)}
@@ -3123,7 +3128,7 @@ app.get("/:namespace/:slug/deployments/:id", async (c) => {
   return c.html(
     <DeploymentDetailPage
       project={projectRef(project)}
-      deployment={stripLogTail(deployment, canWrite)}
+      deployment={deploymentForViewer(deployment, canWrite)}
       canWrite={canWrite}
       user={user}
       names={names.success ? names.data : NO_ACTOR_NAMES}
@@ -3686,15 +3691,18 @@ app.get("/:namespace/:slug", async (c) => {
         lastSyncedAt: project.lastSyncedAt,
         lastSyncedCommit: project.lastSyncedCommit,
         lastSyncStatus: project.lastSyncStatus,
-        lastSyncError: project.lastSyncError,
-        autoSyncEnabled: project.autoSyncEnabled,
+        // Raw upstream failure text and the auto-sync setting are for writers;
+        // the page still says when the project last synced.
+        ...(canWrite
+          ? { lastSyncError: project.lastSyncError, autoSyncEnabled: project.autoSyncEnabled }
+          : {}),
       }}
       files={files}
       filesUnavailable={filesUnavailable}
       log={log}
       readme={readme}
       user={userResult}
-      importProgress={importProgress}
+      importProgress={importProgress && importProgressForViewer(importProgress, canWrite)}
       syncStatus={syncStatus}
       canSync={canSync}
       isOwner={isOwner}

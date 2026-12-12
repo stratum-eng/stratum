@@ -84,6 +84,7 @@ import {
 import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
 import { pushMissingToGitHub } from "../storage/github-push";
+import { rootEntryDiffersNative } from "../storage/native-repo-checks";
 import { recordProvenance } from "../storage/provenance";
 import { pushMirrorMode } from "../storage/push-mirrors";
 import { getProject, getWorkspace } from "../storage/state";
@@ -2846,6 +2847,22 @@ async function promotionNeedsPerson(
   // for reasons that are gone a second later: try again before giving up.
   const compared = await withPromotionCheckRetries(
     async () => {
+      // Native first (SI-42): one `log` and one `readTree` per repository. The
+      // clone below runs only when the read API fails or the remote is not an
+      // Artifacts repo.
+      const native = await rootEntryDiffersNative(
+        env.ARTIFACTS,
+        project.remote,
+        workspaceRemote,
+        logger,
+        GITHUB_CONFIG_DIR,
+        branch,
+      );
+      if (native.success) return native;
+      logger.warn("Falling back to clones to compare .github for a promotion", {
+        changeId: change.id,
+        code: native.error.code,
+      });
       const projectToken = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
       if (!projectToken.success) return projectToken;
       return rootEntryDiffers(

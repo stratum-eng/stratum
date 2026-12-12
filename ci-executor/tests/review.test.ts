@@ -15,7 +15,9 @@ import {
   type ReviewGatewayProps,
   type ReviewMeter,
   type ReviewUsage,
+  SPEND_LIMIT_REASON,
   handleGatewayEgress,
+  isSpendLimitRefusal,
   usageFromEventStream,
   usageOf,
 } from "../src/egress";
@@ -224,10 +226,12 @@ function fakeMeter(limit = { tokens: 1_000, requests: 3 }) {
     pending: 0,
     recorded: [] as ReviewUsage[],
     reservations: [] as number[],
+    stopped: undefined as string | undefined,
   };
   const meter: ReviewMeter = {
     reserve: async (estimated) => {
       state.reservations.push(estimated);
+      if (state.stopped !== undefined) return { ok: false, reason: state.stopped };
       if (state.input + state.pending + estimated > limit.tokens) {
         return { ok: false, reason: "token budget used" };
       }
@@ -242,6 +246,9 @@ function fakeMeter(limit = { tokens: 1_000, requests: 3 }) {
       state.input += usage.inputTokens;
       state.cached += usage.cachedInputTokens;
       state.output += usage.outputTokens;
+    },
+    stop: async (reason) => {
+      state.stopped = reason;
     },
   };
   return { meter, state };
@@ -418,6 +425,80 @@ describe("the review gateway intercept", () => {
     expect(failed.answer.status).toBe(502);
     expect(failed.state.pending).toBe(0);
     expect(failed.state.input).toBe(0);
+  });
+
+  it("stops the review on a gateway spend-limit refusal, with a status Codex does not retry", async () => {
+    const { meter, state } = fakeMeter();
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response('{"error":"Spend limit exceeded for key sk-LEAKED"}', { status: 429 }),
+    );
+    const pending: Promise<unknown>[] = [];
+    const first = await handleGatewayEgress(
+      modelCall(),
+      PROPS,
+      GATEWAY_TOKEN,
+      meter,
+      (p) => pending.push(p),
+      fetchImpl,
+    );
+    await Promise.all(pending);
+    expect(first.status).toBe(400);
+    const text = await first.text();
+    expect(text).toContain(SPEND_LIMIT_REASON);
+    expect(text).not.toContain("sk-LEAKED");
+    expect(state.stopped).toBe(SPEND_LIMIT_REASON);
+    // The call never used anything, and no later call reaches the gateway.
+    expect(state.recorded).toEqual([{ inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }]);
+    const second = await handleGatewayEgress(
+      modelCall(),
+      PROPS,
+      GATEWAY_TOKEN,
+      meter,
+      () => {},
+      fetchImpl,
+    );
+    expect(second.status).toBe(400);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes an ordinary rate limit back to the job unchanged, and keeps the review running", async () => {
+    const { answer, text, state } = await call(
+      modelCall(),
+      new Response("Rate limit exceeded", { status: 429, headers: { "retry-after": "2" } }),
+    );
+    expect(answer.status).toBe(429);
+    expect(text).toBe("Rate limit exceeded");
+    expect(answer.headers.get("retry-after")).toBe("2");
+    expect(state.stopped).toBeUndefined();
+  });
+
+  it("reads only the start of a large refusal, and passes a large rate limit on whole", async () => {
+    let pulled = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(
+          new TextEncoder().encode(pulled === 1 ? "spend limit " : "x".repeat(1024)),
+        );
+      },
+    });
+    const limited = await call(modelCall(), new Response(endless, { status: 429 }));
+    expect(limited.answer.status).toBe(400);
+    expect(pulled).toBeLessThan(20);
+
+    const big = `${"y".repeat(10_000)}end`;
+    const passed = await call(modelCall(), new Response(big, { status: 429 }));
+    expect(passed.answer.status).toBe(429);
+    expect(passed.text).toBe(big);
+  });
+
+  it("tells a spend limit from a rate limit by status and wording", () => {
+    expect(isSpendLimitRefusal(402, "")).toBe(true);
+    expect(isSpendLimitRefusal(403, "Insufficient balance; add money to your gateway")).toBe(true);
+    expect(isSpendLimitRefusal(429, '{"code":2052}')).toBe(true);
+    expect(isSpendLimitRefusal(429, "Unified billing rate limit exceeded")).toBe(false);
+    expect(isSpendLimitRefusal(500, "spend limit")).toBe(false);
   });
 
   it("refuses without a token and never follows a redirect", async () => {
@@ -603,6 +684,24 @@ describe("a review job", () => {
     expect(h.sent[0]?.review?.findings).toBeUndefined();
     expect(h.sent[0]?.review?.capped).toContain("1000000 input tokens");
     expect(h.sent[0]?.summary).toContain("so it was stopped");
+  });
+
+  it("reports a spend-limit stop in its fixed words", async () => {
+    const h = harness();
+    h.container.script("s0", { output: "stratum-review: limit\n", exit: { exitCode: 1 } });
+    await h.begin();
+    await h.storage.put(METER_KEY, {
+      requests: 1,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      capped: SPEND_LIMIT_REASON,
+      stopped: true,
+    });
+    await h.run();
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]?.status).toBe("failed");
+    expect(h.sent[0]?.summary).toBe(`The reviewer gave no answer: ${SPEND_LIMIT_REASON}.`);
   });
 
   it("does not start under a runner that holds no model route", async () => {

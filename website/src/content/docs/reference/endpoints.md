@@ -165,7 +165,11 @@ push has been requested and has not completed.
 The same object is the `mirror` field of
 `GET /api/projects/{namespace}/{slug}/sync/status`, for anyone who can read the
 project. Readers without write access do not get `lastError`, `nextAttemptAt`
-or `attempts`.
+or `attempts`, and the sync status itself leaves out `lastSyncError`,
+`autoSyncEnabled` and the import job's `logs` and `errors` for them: they see
+the state, not the raw failure text. `GET …/import/status` and
+`GET …/import/stream` answer readers the same way, with empty `logs` and
+`errors`.
 
 #### Configure the mirror
 `PUT /api/projects/{namespace}/{slug}/mirror`
@@ -311,6 +315,11 @@ response echoes the `ref` actually read.
 
 ### List Workspaces
 `GET /api/workspaces/{namespace}/{slug}/workspaces`
+
+Needs write access to the project. A workspace is an in-progress fork, so even
+on a public project the list (and each workspace's git remote) is for the
+people who can write to it; anyone else gets `404`, as for a project they
+cannot see.
 
 ### Create Workspace
 `POST /api/workspaces/{namespace}/{slug}/workspaces`
@@ -1364,8 +1373,10 @@ split:
 - **Every secret route refuses agent identities**, even when the agent's owner
   is a project admin. Deploy credentials are the one thing an agent token is
   never trusted with.
-- **`logTail` is served to project writers only.** It carries a redacted
-  provider payload, and redaction is literal-substring matching.
+- **`logTail` and `reason` are served to project writers only.** `logTail`
+  carries a redacted provider payload, and redaction is literal-substring
+  matching. `reason` can hold raw failure text, including the names of missing
+  project secrets. A reader still sees each deployment's `status`.
 
 No route on either router returns a secret value. There is no read path for a
 stored secret anywhere in the API.
@@ -1451,7 +1462,8 @@ project). Newest first.
 | `limit` | Default 50, max 200 |
 | `offset` | Rows to skip |
 
-`logTail` is present only when the caller can write to the project.
+`logTail`, `reason` and `leaseExpiresAt` are present only when the caller can
+write to the project.
 
 Each deployment carries `target` — a static target's name, or `pipeline` for
 one run by the CI executor — and, when set, `version` (what it put live) and

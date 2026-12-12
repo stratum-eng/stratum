@@ -79,6 +79,8 @@ export interface MeterState {
   pendingInputTokens?: number;
   /** Set once a call was refused for the budget: the review stopped at its cap. */
   capped?: string;
+  /** Set once the AI Gateway's spend limit refused a call: no further call is made. */
+  stopped?: true;
 }
 
 /** Where the meter is stored; {@link JobMachine} reads it to report usage. */
@@ -232,6 +234,9 @@ export class ReviewRunner extends ProfileRunner {
         return { ok: false, reason: "this review job is over" };
       }
       const meter = (await this.ctx.storage.get<MeterState>(METER_KEY)) ?? emptyMeter();
+      if (meter.stopped === true) {
+        return { ok: false as const, reason: meter.capped ?? "this review was stopped" };
+      }
       const held = meter.inputTokens + (meter.pendingInputTokens ?? 0);
       let reason: string | undefined;
       if (held + Math.max(0, estimatedInputTokens) > maxInputTokens) {
@@ -251,6 +256,21 @@ export class ReviewRunner extends ProfileRunner {
         (meter.pendingInputTokens ?? 0) + Math.max(0, estimatedInputTokens);
       await this.ctx.storage.put(METER_KEY, meter);
       return { ok: true as const };
+    });
+  }
+
+  /**
+   * Stop the job's model calls for good (the AI Gateway's spend limit refused
+   * one): every later {@link meterReserve} is refused, and the report gives
+   * `reason` as why the review gave no answer.
+   */
+  async meterStop(reason: string): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      if ((await this.ctx.storage.get<string>("jobId")) === undefined) return;
+      const meter = (await this.ctx.storage.get<MeterState>(METER_KEY)) ?? emptyMeter();
+      meter.capped = reason;
+      meter.stopped = true;
+      await this.ctx.storage.put(METER_KEY, meter);
     });
   }
 

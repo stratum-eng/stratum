@@ -44,7 +44,6 @@ import {
 import type { Env } from "../types";
 import { getArtifactsRepoName, projectDefaultBranch } from "../types";
 import {
-  canReadProject,
   canWriteProject,
   canWriteWorkspace,
   credentialBindingFrom,
@@ -206,7 +205,12 @@ app.get("/:namespace/:slug/workspaces", async (c) => {
   }
   const project = projectResult.data;
 
-  if (!(await canReadProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId)))
+  // Workspaces are in-progress forks: work nobody has proposed yet, and
+  // scratch or rejected attempts that stay behind. Even on a public project
+  // they are listed only to the people who can write to it, as the
+  // workspaces' git remotes are (routes/git-http.ts). A reader is answered as
+  // for a project they cannot see, so the list says nothing either way.
+  if (!(await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId)))
     return notFound("Project", `${project.namespace}/${project.slug}`);
 
   const workspacesResult = await listWorkspaces(c.env.STATE, project.id, logger);

@@ -975,7 +975,7 @@ production consumer.
 | `POST /api/projects/{namespace}/{slug}/secrets` | Form-friendly create/replace (`name`, `value` in the body). |
 | `DELETE /api/projects/{namespace}/{slug}/secrets/{name}` | Project admin, agents refused. |
 | `POST /api/projects/{namespace}/{slug}/secrets/{name}/delete` | Form-friendly delete. |
-| `GET /api/projects/{namespace}/{slug}/deployments` | Anyone who can read the project. `logTail` is included only for writers. Filters: `name`, `status`, `limit` (default 50, max 200), `offset`. |
+| `GET /api/projects/{namespace}/{slug}/deployments` | Anyone who can read the project. `logTail` and `reason` are included only for writers. Filters: `name`, `status`, `limit` (default 50, max 200), `offset`. |
 | `GET /api/deployments/{id}` | Anyone who can read the deployment's project; unknown or unreadable ids answer 404 alike. |
 | `POST /api/deployments/{id}/approve` | Project writer, **user identity required**. |
 | `POST /api/deployments/{id}/retry` | Project writer; agents allowed. An agent's retry of a pipeline deployment whose environment requires approval waits for approval. |

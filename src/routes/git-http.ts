@@ -663,22 +663,21 @@ async function authorizeWorkspace(
     return gitNotFound();
   }
 
-  const allowed =
-    scope === "write"
-      ? await canWriteProject(
-          c.env.DB,
-          project,
-          bindingOf(identity),
-          identity?.userId,
-          identity?.agentOwnerId,
-        )
-      : await canReadProject(
-          c.env.DB,
-          project,
-          bindingOf(identity),
-          identity?.userId,
-          identity?.agentOwnerId,
-        );
+  // A workspace is an in-progress fork, not part of the published project: it
+  // holds work nobody has proposed yet, and scratch or rejected attempts that
+  // are never deleted. So reading one needs write access to the project even
+  // when the project is public, the same as pushing to it (which then narrows
+  // to the workspace's creator or an admin, below). Anonymous and non-member
+  // callers are refused as for a private project, so the refusal does not
+  // confirm the workspace exists. What a change proposes is published on the
+  // change page once the change is opened.
+  const allowed = await canWriteProject(
+    c.env.DB,
+    project,
+    bindingOf(identity),
+    identity?.userId,
+    identity?.agentOwnerId,
+  );
   if (!allowed) return refuseGitAccess(identity);
   const scopeRefusal = refuseReadOnlyToken(scope, identity, logger);
   if (scopeRefusal) return scopeRefusal;

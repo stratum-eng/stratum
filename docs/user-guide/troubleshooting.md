@@ -251,6 +251,17 @@ Once a day an instance checks its own evaluation in three ways:
   oversized policy), are named but not counted. For
   timeouts, raise the `llm` entry's `timeoutMs` (a large change is reviewed in
   parts, and each part gets the whole timeout).
+- **The AI Gateway spend limit.** When the gateway refuses a model call for its
+  spend limit (a `402`, or a `403` or `429` whose body names a spend limit, a
+  budget or a balance), the review is recorded as not run with the reason
+  *AI review limit reached: the AI Gateway spend limit refused the call, so
+  nothing was reviewed.* It is not retried, in the call or by the queue, and an
+  advisory review still passes. The check reports these as one finding that
+  starts *AI Gateway spend limit reached*, from the first such review in the
+  day, apart from the counts above. Raise the limit in the AI Gateway
+  dashboard, or wait for it to reset. An ordinary `429` rate limit is not
+  treated this way. The agent reviewer stops at the first such refusal too,
+  and its report says the same.
 
 Set `OPS_ALERT_PROJECT` in the environment's `[vars]` to a project on the
 instance, as `"@namespace/slug"`, and a failed check opens an issue there

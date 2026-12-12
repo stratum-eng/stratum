@@ -11,6 +11,7 @@ import { ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
+import { AI_LIMIT_REACHED_REASON, AiLimitReachedError } from "./ai-limit";
 import { diffFilePaths, numberDiffLines } from "./diff-lines";
 import {
   LLM_REVIEW_CONCURRENCY,
@@ -654,7 +655,11 @@ export class LLMEvaluator implements Evaluator {
           return ok({
             score: 0,
             passed: false,
-            reason: `LLM evaluator error on part ${failedAt + 1} of ${partCount}: ${failed.error.message}`,
+            // The spend limit reads the same however many parts there were.
+            reason:
+              failed.error instanceof AiLimitReachedError
+                ? AI_LIMIT_REACHED_REASON
+                : `LLM evaluator error on part ${failedAt + 1} of ${partCount}: ${failed.error.message}`,
             incomplete,
             ...(issues.length > 0 ? { issues } : {}),
             ...(costs.length > 0 ? { costs } : {}),

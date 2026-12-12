@@ -32,6 +32,7 @@ import {
   reviewOutcome,
   splitAdvisory,
 } from "../evaluation/advisory";
+import { AI_LIMIT_REACHED_PREFIX } from "../evaluation/ai-limit";
 import { LLMEvaluator } from "../evaluation/llm-evaluator";
 import { WorkersAiProvider } from "../evaluation/llm-provider";
 import { type ReviewCase, reviewCase } from "../evaluation/review-eval";
@@ -117,12 +118,17 @@ const ADVISORY_ROWS_READ = 5000;
 /**
  * Why an AI review produced no verdict, from its reason without the advisory
  * prefix: it ran out of time, the provider failed, a usage allowance refused
- * it before it ran, or something else (an oversized policy, one unreadable
- * answer) that is the project's own doing or a one-off.
+ * it before it ran, the AI Gateway's spend limit refused it, or something else
+ * (an oversized policy, one unreadable answer) that is the project's own doing
+ * or a one-off.
  */
-export type UnfinishedReviewCause = "timeout" | "error" | "allowance" | "other";
+export type UnfinishedReviewCause = "timeout" | "error" | "allowance" | "limit" | "other";
+
+/** How a spend-limit refusal reads in the alert, so the operator knows what it is. */
+export const SPEND_LIMIT_CAUSE = "AI Gateway spend limit reached";
 
 export function unfinishedReviewCause(reason: string): UnfinishedReviewCause {
+  if (reason.startsWith(AI_LIMIT_REACHED_PREFIX)) return "limit";
   if (
     /^LLM evaluator failed closed(?: on part \d+ of \d+)?: no verdict within/.test(reason) ||
     reason.startsWith("llm evaluator did not finish within")
@@ -354,6 +360,7 @@ export async function countUnfinishedAdvisoryReviews(
       timeout: 0,
       error: 0,
       allowance: 0,
+      limit: 0,
       other: 0,
     };
     for (const run of runs) {
@@ -368,11 +375,20 @@ export async function countUnfinishedAdvisoryReviews(
       causes[unfinishedReviewCause(rest)]++;
     }
     const troubled = causes.timeout + causes.error;
+    // The spend limit is one finding of its own, from the first refusal: the
+    // whole instance stops reviewing until it is raised or resets, which is
+    // nothing like a reviewer that is failing. It is not counted as trouble.
+    const limited =
+      causes.limit > 0
+        ? [
+            `${SPEND_LIMIT_CAUSE}: ${causes.limit} advisory AI ${causes.limit === 1 ? "review was" : "reviews were"} not run in the last 24 hours because the AI Gateway spend limit refused the model call. Nothing was retried, and those changes stayed green with nothing reviewed. Raise the limit in the AI Gateway dashboard, or wait for it to reset.`,
+          ]
+        : [];
     if (
       troubled < ADVISORY_UNFINISHED_MIN_COUNT ||
       troubled < runs.length * ADVISORY_UNFINISHED_MIN_SHARE
     ) {
-      return { findings: [] };
+      return { findings: limited };
     }
     const why = [
       causes.timeout > 0 ? `${causes.timeout} ran out of time` : "",
@@ -392,6 +408,7 @@ export async function countUnfinishedAdvisoryReviews(
     return {
       findings: [
         `${troubled} of ${runs.length} advisory AI reviews in the last 24 hours ran out of time or hit a provider error (${why}). An advisory review never fails a change, so those changes stayed green with nothing reviewed.${refused}${ownReasons}`,
+        ...limited,
       ],
     };
   } catch (error) {
