@@ -408,7 +408,7 @@ export function buildTools(
     ),
     tool(
       "stratum_commit",
-      "Commit to a workspace: write, patch, delete and rename files, all in one commit. `files` maps repo-relative paths to full new contents (text). `patch` maps the path of an existing text file to a unified diff for it (one file's section of `git diff`; the hunks are required, `---`/`+++` headers optional), applied to the file as the workspace has it now: use it to change a large file without sending all of it. A patch whose context does not match the file is refused; re-read the file and diff again. `delete` lists tracked files to remove. `rename` maps a tracked file's old path to its new path; the file keeps its exact bytes and mode, so a rename works for binary files too. `mode` maps a path to `100755` (executable) or `100644` (not): a path written, patched or renamed here, or a file already in the workspace. Without it a new file is not executable and an existing one keeps its mode. The commit must change something: give at least one entry across the five; `files` is always required, so pass `files: {}` when the commit only patches, deletes, renames or sets modes. A path may appear only once across them: to rename and edit a file, rename it here and write or patch the new path in a second commit. A delete, rename or patch source that is not a file in the workspace, a rename target that already exists, a path inside .git, and a path with a '..' segment or leading '/' are all refused, and nothing is committed. Deleting or renaming protected config (.stratum/, .github/) is handled exactly like editing it: the change needs the same approval or signed-in promotion. Over MCP the whole request is capped at 8 MB (the REST API allows 25 MB), and at 2,000 paths counting all five together. The answer's `landed` is read back from the new commit: its `tree` id and each changed path with its `change` (added, modified, deleted, or unchanged for a path you asked to change that already held those bytes and that mode) and, for a file, its blob `oid`, `size` and `mode`. Compare an `oid` with `git hash-object <file>`, or `tree` with `git rev-parse HEAD^{tree}`, to confirm the commit holds exactly what you sent without reading it back. If the read-back fails the answer has no `landed`: the commit still stands but is unverified, so don't resend it. Needs write access to the workspace (its creator or a project admin).",
+      "Commit to a workspace: write, patch, delete and rename files, all in one commit. For more than a small edit, send `diff`: the whole output of `git diff --binary <base>` from a local checkout, with `base` (the commit it was made against, or the `landed.tree` an earlier commit here reported) and `sha256` (of the diff text, `git diff --binary <base> | sha256sum`). Stratum applies it as `git apply` would, with new, deleted and renamed files, mode changes and binary patches, in one commit, and checks every file against the blob ids on its `index` lines. A stale base, a hash mismatch (\"the diff arrived changed in transit\") or a hunk that does not apply is refused with nothing committed; a bad hunk is named by file, hunk number and header, and line within the diff, with the likely cause. Send `diff` alone, with `files: {}`; symlinks and submodules are refused. Compare `landed.tree` with `git write-tree`. `files` maps repo-relative paths to full new contents (text). `patch` maps the path of an existing text file to a unified diff for it (one file's section of `git diff`; the hunks are required, `---`/`+++` headers optional), applied to the file as the workspace has it now: use it to change a large file without sending all of it. A patch whose context does not match the file is refused; re-read the file and diff again. `delete` lists tracked files to remove. `rename` maps a tracked file's old path to its new path; the file keeps its exact bytes and mode, so a rename works for binary files too. `mode` maps a path to `100755` (executable) or `100644` (not): a path written, patched or renamed here, or a file already in the workspace. Without it a new file is not executable and an existing one keeps its mode. The commit must change something: give at least one entry across the five; `files` is always required, so pass `files: {}` when the commit only patches, deletes, renames or sets modes. A path may appear only once across them: to rename and edit a file, rename it here and write or patch the new path in a second commit. A delete, rename or patch source that is not a file in the workspace, a rename target that already exists, a path inside .git, and a path with a '..' segment or leading '/' are all refused, and nothing is committed. Deleting or renaming protected config (.stratum/, .github/) is handled exactly like editing it: the change needs the same approval or signed-in promotion. Over MCP the whole request is capped at 8 MB (the REST API allows 25 MB), and at 2,000 paths counting all five together. The answer's `landed` is read back from the new commit: its `tree` id and each changed path with its `change` (added, modified, deleted, or unchanged for a path you asked to change that already held those bytes and that mode) and, for a file, its blob `oid`, `size` and `mode`. Compare an `oid` with `git hash-object <file>`, or `tree` with `git rev-parse HEAD^{tree}`, to confirm the commit holds exactly what you sent without reading it back. If the read-back fails the answer has no `landed`: the commit still stands but is unverified, so don't resend it. Needs write access to the workspace (its creator or a project admin).",
       {
         workspace: {
           type: "string",
@@ -443,6 +443,23 @@ export function buildTools(
             'Map of repo-relative path to the file mode it ends up with: "100755" (executable) or "100644"',
           optional: true,
         },
+        diff: {
+          type: "string",
+          description:
+            "The whole output of `git diff --binary <base>`, exactly as git printed it. Send it alone, with files: {}",
+          optional: true,
+        },
+        base: {
+          type: "string",
+          description:
+            "Required with diff: the commit id the diff was made against (or the landed.tree of an earlier commit to this workspace), 7 to 40 hex digits",
+          optional: true,
+        },
+        sha256: {
+          type: "string",
+          description: "With diff: the sha256 of the diff text, as sha256sum prints it",
+          optional: true,
+        },
       },
       (a) => {
         const files = a.files;
@@ -450,6 +467,22 @@ export function buildTools(
         const renames = a.rename ?? {};
         const patches = a.patch ?? {};
         const modes = a.mode ?? {};
+        if (a.diff !== undefined) {
+          if (a.base === undefined) {
+            throw new InvalidArgumentError(
+              "base is required with diff: the commit (or landed tree) the diff was made against",
+            );
+          }
+          return client.commitToWorkspace(a.workspace, a.project_id, files, a.message, {
+            ...(deletes.length > 0 ? { delete: deletes } : {}),
+            ...(Object.keys(renames).length > 0 ? { rename: renames } : {}),
+            ...(Object.keys(patches).length > 0 ? { patch: patches } : {}),
+            ...(Object.keys(modes).length > 0 ? { mode: modes } : {}),
+            diff: a.diff,
+            base: a.base,
+            ...(a.sha256 !== undefined ? { sha256: a.sha256 } : {}),
+          });
+        }
         if (
           Object.keys(files).length === 0 &&
           deletes.length === 0 &&
@@ -458,7 +491,7 @@ export function buildTools(
           Object.keys(modes).length === 0
         ) {
           throw new InvalidArgumentError(
-            "give at least one of 'files', 'patch', 'delete', 'rename' or 'mode' with something in it",
+            "give at least one of 'files', 'patch', 'delete', 'rename', 'mode' or 'diff' with something in it",
           );
         }
         return client.commitToWorkspace(a.workspace, a.project_id, files, a.message, {
