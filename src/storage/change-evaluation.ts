@@ -351,6 +351,8 @@ export interface StuckEvaluation {
   changeId: string;
   runId: string | null;
   attempts: number;
+  /** When the stuck run was requested (`eval_requested_at`), if recorded. */
+  requestedAt: string | null;
 }
 
 /**
@@ -369,17 +371,23 @@ export async function listStuckEvaluations(
   try {
     const rows = await db
       .prepare(
-        `SELECT id, eval_run_id, eval_attempts FROM changes WHERE status = 'evaluating' AND (eval_requested_at IS NULL OR eval_requested_at < ?)
+        `SELECT id, eval_run_id, eval_attempts, eval_requested_at FROM changes WHERE status = 'evaluating' AND (eval_requested_at IS NULL OR eval_requested_at < ?)
            AND NOT EXISTS (SELECT 1 FROM reviewer_jobs WHERE reviewer_jobs.change_id = changes.id AND reviewer_jobs.run_id = changes.eval_run_id AND reviewer_jobs.status IN ('queued', 'running'))
          ORDER BY eval_requested_at ASC LIMIT ?`,
       )
       .bind(args.cutoff, args.limit)
-      .all<{ id: string; eval_run_id: string | null; eval_attempts: number | null }>();
+      .all<{
+        id: string;
+        eval_run_id: string | null;
+        eval_attempts: number | null;
+        eval_requested_at: string | null;
+      }>();
     return ok(
       (rows.results ?? []).map((row) => ({
         changeId: row.id,
         runId: row.eval_run_id,
         attempts: row.eval_attempts ?? 0,
+        requestedAt: row.eval_requested_at,
       })),
     );
   } catch (error) {

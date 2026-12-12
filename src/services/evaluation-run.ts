@@ -950,6 +950,23 @@ export async function sweepStuckEvaluations(
   let failed = 0;
   for (const run of stuck.data) {
     const queue = env.EVALUATION_QUEUE;
+    // A run the queue never handed to a consumer is a queue wait of at least
+    // its age, and the re-dispatch below restarts the clock (SI-122). Record
+    // that lower bound for the replaced run, so a backlog past the stuck
+    // threshold still shows in the queue-wait alert. A run a consumer did
+    // pick up already has its row, which this leaves as it is.
+    if (queue && run.runId && run.requestedAt) {
+      const requestedMs = Date.parse(run.requestedAt);
+      if (!Number.isNaN(requestedMs)) {
+        await recordQueueWait(env.DB, logger, {
+          runId: run.runId,
+          changeId: run.changeId,
+          requestedAt: run.requestedAt,
+          startedAt: now.toISOString(),
+          waitMs: Math.max(0, now.getTime() - requestedMs),
+        });
+      }
+    }
     if (!queue || run.attempts >= MAX_EVALUATION_REDISPATCHES) {
       await failEvaluationJob(env, logger, {
         changeId: run.changeId,

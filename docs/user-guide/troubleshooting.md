@@ -276,7 +276,9 @@ opened.
 ### *Evaluations are waiting too long on the queue* (self-hosting)
 
 With an evaluation queue bound, the queue consumer records how long each run
-waited between being requested and being picked up. Once an hour (the
+waited between being requested and being picked up. A run that waited so long
+that the stuck-run sweep replaced it before any consumer picked it up counts
+too, with its wait up to that point. Once an hour (the
 `30 * * * *` cron trigger) the instance looks at the runs that started in the
 last hour. When at least five did and their 95th-percentile wait (the p95)
 was over 10 minutes, meaning at least one run in twenty waited that long, it

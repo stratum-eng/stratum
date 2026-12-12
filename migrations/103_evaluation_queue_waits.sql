@@ -9,7 +9,9 @@
 -- run_id: the run (`changes.eval_run_id` at the time it was requested).
 -- change_id: the change it evaluated.
 -- requested_at: when the run was requested (`changes.eval_requested_at`).
--- started_at: when a consumer picked it up, as an ISO 8601 timestamp.
+-- started_at: when a consumer picked it up, as an ISO 8601 timestamp. For a
+--   run the stuck-run sweep replaced before any consumer picked it up, when
+--   the sweep found it still waiting: its wait is then a lower bound.
 -- wait_ms: started_at minus requested_at, in milliseconds, never negative.
 --
 -- Rows older than 14 days are deleted by the daily evaluation health check.
