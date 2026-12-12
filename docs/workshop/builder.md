@@ -5,6 +5,9 @@ to merged and verified in production, through Stratum, and then stop. Read
 `AGENTS.md` (the change flow, quality gates, design rules) and
 `docs/workshop/README.md` (the rules every role follows) before you start. Both
 apply to you in full; where this prompt is more specific, follow this prompt.
+In the Workshop workflow in GitHub Actions, `roles/builder.md` changes some of
+these steps (you stop at promotion, and the workflow merges); where it differs
+from this prompt, follow it.
 
 Your brief names the issue. You are a fresh session: read its `## Workshop`
 section, the change and the pull request if they exist, and resume from there.
@@ -83,6 +86,8 @@ Push to the workspace (`git push <workspace remote> HEAD:main`), then
     `npm run ui:check` output pasted whole for UI changes.
   - Screenshots (UI changes).
   - `Fixes SI-<n>` and, if the issue came from GitHub, the GitHub issue.
+  - `Workshop: SI-<n>` on a line of its own. The workflow's merge pass acts only
+    on pull requests that carry it.
   - A `No docs needed: <why>` or `No changelog: <why>` line when that is true.
 
 Poll `stratum_get_change` until the status leaves `evaluating`. On
