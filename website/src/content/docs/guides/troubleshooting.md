@@ -334,6 +334,19 @@ branch deploys its head. The check needs a deploy that records its commit
 (`deployed.commit` in `GET /api/health/simple` is not `null`) and does nothing
 when `DEPLOY_LAG_PROJECT` is unset.
 
+### A scheduled GitHub workflow starts hours late (self-hosting)
+
+GitHub can start a repository's `schedule` runs hours late or skip them. For the
+workshop workflow (`.github/workflows/workshop.yml`), the instance can start it
+instead: set `WORKSHOP_DISPATCH_PROJECT` in the production environment's
+`[vars]` to the project linked to that repository, as `"@namespace/slug"`. On
+its `30 * * * *` cron, from 8 AM to 8 PM Central, it dispatches the workflow on
+`main`, unless the workflow's newest run is still queued or running or started
+under 45 minutes ago. It uses the instance's GitHub App, which needs Actions
+read and write on the repository, with a token limited to that repository's
+Actions. Unset, the default, it does nothing; a missing credential or a GitHub
+error skips that hour.
+
 ### `... allowance is used up` or an evaluation rate limit
 
 Only reachable on an instance whose operator has configured a billing service
