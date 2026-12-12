@@ -17,6 +17,7 @@ import {
   RELAY_PROFILES,
   TEXT_TOOLS,
   carriesCredential,
+  checkUpstream,
   isAllowedRequest,
   parseIssueList,
   refusedTools,
@@ -35,6 +36,7 @@ import {
   capAssignments,
   centralTime,
   checkPlan,
+  decodedViews,
   expectedArtifacts,
   gate,
   inWorkingHours,
@@ -51,11 +53,16 @@ import {
   postDispatchedReview,
   record,
   redactCredentials,
+  redactForPosting,
   reviewPayload,
   reviewRunName,
+  runCarriesCredential,
+  secretPieces,
   shapeWrite,
   startedToday,
+  stratumBase,
   stratumClient,
+  stringsIn,
   toCount,
   trustedFeedback,
   usageEntries,
@@ -63,6 +70,7 @@ import {
   usageLine,
   withWorkshopStatus,
   workshopIssueNumber,
+  writeTexts,
   // @ts-expect-error - plain .mjs script run by actions/github-script; no types,
   // as with scripts/deployed-pr-comments.mjs in tests/deployed-pr-comments.test.ts.
 } from "../scripts/workshop.mjs";
@@ -183,6 +191,11 @@ describe("contracts and pull requests", () => {
     const next = withWorkshopStatus(body, "merged in PR #608");
     expect(next).toContain("Status: unrelated text above");
     expect(parseWorkshopSection(next)?.status).toBe("merged in PR #608");
+  });
+
+  it("leaves a later section's status alone when the Workshop section has none (SI-136)", () => {
+    const body = "## Workshop\n\nRole: builder\n\n## Notes\n\nStatus: keep me\n";
+    expect(withWorkshopStatus(body, "merged in PR #608")).toBe(body);
   });
 
   it("knows the out-of-bounds paths", () => {
@@ -2050,6 +2063,245 @@ describe("credentials in what agents write", () => {
   });
 });
 
+describe("the run-level credential check (SI-136)", () => {
+  // Built from parts so this file holds nothing a secret scanner reads as a key.
+  const fakeClaude = ["sk", "ant", "oat01", "FAKExNOTxAxREALxKEYx0123456789abcdefABCDEF"].join("-");
+  const fakeStratum = ["stratum", "user", "FAKE0123456789abcdefNOTREAL"].join("_");
+
+  it("sees a credential shape that was encoded or split by hidden characters", () => {
+    const b64 = Buffer.from(`token ${fakeStratum}`).toString("base64");
+    const hex = Buffer.from(fakeStratum).toString("hex");
+    const url = encodeURIComponent(fakeStratum).replace(/_/g, "%5F");
+    // A malformed escape elsewhere mustn't stop the rest from being decoded.
+    const urlWithJunk = `${Buffer.from(fakeStratum)
+      .toString("hex")
+      .replace(/(..)/g, "%$1")} 100%ZZ`;
+    const spaced = fakeClaude.split("").join(" ");
+    const zeroWidth = fakeClaude.split("").join("​");
+    const twice = Buffer.from(Buffer.from(fakeStratum).toString("hex")).toString("base64");
+    for (const hidden of [b64, hex, url, urlWithJunk, spaced, zeroWidth, twice]) {
+      expect(looksLikeCredential(`see ${hidden} here`), hidden.slice(0, 20)).toBe(true);
+    }
+    expect(decodedViews("")).toEqual([]);
+  });
+
+  it("still passes ordinary review text, hashes and commit ids", () => {
+    for (const ok of [
+      `Fixed in ${SHA}.`,
+      "The stratum_user_ prefix check in src/middleware/auth.ts misses a case.",
+      "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU= is the integrity of the empty file.",
+      "Use a Bearer token here.",
+    ]) {
+      expect(looksLikeCredential(ok), ok).toBe(false);
+    }
+  });
+
+  it("withholds agent text that still carries one once decoded, and redacts plain ones", () => {
+    expect(redactForPosting(`a ${fakeStratum} b`)).toBe("a [redacted] b");
+    expect(redactForPosting(`a ${Buffer.from(fakeStratum).toString("base64")} b`)).toMatch(
+      /^\[withheld/,
+    );
+    expect(redactForPosting("Soak day 2")).toBe("Soak day 2");
+  });
+
+  it("catches a token split across several writes", () => {
+    const cut = [fakeStratum.slice(0, 12), fakeStratum.slice(12)];
+    const writes = [
+      { type: "reply", pr: 612, comment_id: 1, body: cut[0] },
+      { type: "reply", pr: 612, comment_id: 2, body: cut[1] },
+    ];
+    // Each write alone passes the per-write check...
+    for (const write of writes) expect(shapeWrite(write).write).toBeTruthy();
+    // ...but read together they don't.
+    expect(runCarriesCredential(writeTexts(writes))).toBe(true);
+    // With words between the parts, the shape is gone, but the secret's pieces aren't.
+    const worded = cut.map((c) => `Part: ${c}\n`);
+    expect(runCarriesCredential(worded, [fakeStratum])).toBe(true);
+    expect(stringsIn({ a: [1, "b"] })).toEqual(["a", "1", "b"]);
+  });
+
+  it("catches a piece of a workshop secret spread through ordinary words", () => {
+    const secret = fakeClaude;
+    const body = `Looks good. Note ${secret.slice(20, 33)} and then ${secret.slice(33, 46)} too.`;
+    expect(runCarriesCredential([body])).toBe(false);
+    expect(runCarriesCredential([body], [secret])).toBe(true);
+    expect(runCarriesCredential(["Looks good."], [secret, undefined, ""])).toBe(false);
+    // A secret too short to cut safely gives no pieces, rather than false alarms.
+    expect(secretPieces(["short-one"])).toEqual([]);
+    expect(runCarriesCredential([], [secret])).toBe(false);
+  });
+
+  it("withholds every write of a run that carries a split token, and fails the job", async () => {
+    const dir = mkdtempSync("/tmp/workshop-usage-");
+    mkdirSync(`${dir}/usage-builder-SI-67`);
+    writeFileSync(
+      `${dir}/usage-builder-SI-67/usage.json`,
+      JSON.stringify({
+        role: "builder",
+        issue: "67",
+        kind: "resume",
+        outcome: "success",
+        result: {},
+        output: {
+          github: [
+            { type: "reply", pr: 612, comment_id: 1, body: fakeStratum.slice(0, 12) },
+            { type: "reply", pr: 612, comment_id: 2, body: fakeStratum.slice(12) },
+          ],
+        },
+      }),
+    );
+    const github = {
+      rest: {
+        pulls: { get: vi.fn(), createReplyForReviewComment: vi.fn(), getReviewComment: vi.fn() },
+        issues: { createComment: vi.fn() },
+      },
+    };
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    summary.addRaw.mockReturnValue(summary);
+    const core = { warning: vi.fn(), info: vi.fn(), error: vi.fn(), setFailed: vi.fn(), summary };
+    vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv("PLAN_MATRIX", JSON.stringify({ include: [{ role: "builder", issue: 67 }] }));
+    vi.stubEnv("STRATUM_API_TOKEN", "");
+    try {
+      await record({ github, context: { repo: { owner: "stratum-eng", repo: "stratum" } }, core });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(github.rest.pulls.get).not.toHaveBeenCalled();
+    expect(github.rest.pulls.createReplyForReviewComment).not.toHaveBeenCalled();
+    expect(core.error).toHaveBeenCalledWith(expect.stringMatching(/^Withheld every GitHub write/));
+    expect(core.setFailed).toHaveBeenCalled();
+    // The note never repeats what it withheld.
+    expect(JSON.stringify(core.error.mock.calls)).not.toContain(fakeStratum.slice(12));
+  });
+
+  it("gives the after-agents job the Claude token only to compare against", () => {
+    const workflow = parse(workshopWorkflow);
+    const step = workflow.jobs.record.steps.find((s: { name?: string }) => s.name === "Record");
+    expect(step?.env?.WORKSHOP_GUARD_CLAUDE_TOKEN).toBe("${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}");
+    // The job runs no model and checks out only scripts.
+    expect(JSON.stringify(workflow.jobs.record.steps)).not.toContain("claude-code-action");
+  });
+});
+
+describe("where the Stratum token may go (SI-136)", () => {
+  it("accepts only an https STRATUM_URL with no credentials, query or fragment", () => {
+    expect(stratumBase(undefined)).toBe("https://app.usestratum.dev");
+    expect(stratumBase(" https://staging.usestratum.dev/ ")).toBe("https://staging.usestratum.dev");
+    expect(() => stratumBase("http://app.usestratum.dev")).toThrow(/https/);
+    expect(() => stratumBase("https://u:p@app.usestratum.dev")).toThrow(/user name or password/);
+    expect(() => stratumBase("https://app.usestratum.dev/?x=1")).toThrow(/query/);
+    expect(() => stratumBase("not a url")).toThrow(/valid URL/);
+  });
+
+  it("refuses a redirect from Stratum instead of following it", async () => {
+    const fetchImpl = vi.fn(
+      async (_url: string, _init: RequestInit) =>
+        new Response(null, { status: 302, headers: { location: "https://elsewhere.test/" } }),
+    );
+    const client = stratumClient({
+      token: "t0k",
+      baseUrl: "https://app.usestratum.dev",
+      project: "@stratum/stratum",
+      fetchImpl,
+    });
+    await expect(client.get(1)).rejects.toThrow(/redirect, which is refused/);
+    expect(fetchImpl.mock.calls[0]?.[1]?.redirect).toBe("manual");
+  });
+
+  it("keeps running when the upstream body fails partway", async () => {
+    let calls = 0;
+    const server = await startRelay({
+      token: "t0k",
+      profile: "builder",
+      upstream: "https://stratum.test/mcp",
+      fetchImpl: async () => {
+        calls += 1;
+        if (calls > 1) return new Response("{}", { status: 200 });
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("{"));
+            controller.error(new Error("connection reset"));
+          },
+        });
+        return new Response(body, { status: 200 });
+      },
+    });
+    try {
+      const address = server.address() as { port: number };
+      const ask = () =>
+        fetch(`http://127.0.0.1:${address.port}/mcp`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        });
+      await ask()
+        .then((response) => response.text())
+        .catch(() => undefined);
+      const second = await ask();
+      expect(second.status).toBe(200);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("starts the relay only for an https upstream, and doesn't follow redirects", async () => {
+    expect(() => checkUpstream("http://app.usestratum.dev/mcp")).toThrow(/https/);
+    expect(() => checkUpstream("https://u:p@app.usestratum.dev/mcp")).toThrow(/user name/);
+    await expect(
+      startRelay({ token: "t", profile: "builder", upstream: "http://stratum.test/mcp" }),
+    ).rejects.toThrow(/https/);
+    const seen: RequestInit[] = [];
+    const server = await startRelay({
+      token: "t0k",
+      profile: "builder",
+      upstream: "https://stratum.test/mcp",
+      fetchImpl: async (_url: string, init: RequestInit) => {
+        seen.push(init);
+        return new Response(null, {
+          status: 307,
+          headers: { location: "https://elsewhere.test/" },
+        });
+      },
+    });
+    try {
+      const address = server.address() as { port: number };
+      const response = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      expect(response.status).toBe(502);
+      expect(response.headers.get("location")).toBeNull();
+      expect(seen[0]?.redirect).toBe("manual");
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe("the dispatched review's daily cap (SI-136)", () => {
+  it("fails closed and counts runs still going", () => {
+    const workflow = parse(claudeReviewWorkflow);
+    const cap = workflow.jobs.review_dispatched.steps.find(
+      (s: { name?: string }) => s.name === "Daily review cap",
+    );
+    expect(cap?.run).not.toContain("|| echo 0");
+    expect(cap?.run).toContain("status=$1");
+    for (const state of ["success", "in_progress", "queued", "requested", "waiting", "pending"]) {
+      expect(cap?.run).toContain(state);
+    }
+    expect(cap?.run).toContain('runs "$state"');
+    // One dispatched review at a time, so two can't both read room under the cap.
+    expect(workflow.jobs.review_dispatched.concurrency).toEqual({
+      group: "claude-review-dispatched",
+      "cancel-in-progress": false,
+    });
+    expect(cap?.run).toContain("exit 1");
+  });
+});
+
 describe("the gate's token checks", () => {
   function gateArgs() {
     const outputs: Record<string, string> = {};
@@ -2165,6 +2417,47 @@ describe("the gate's token checks", () => {
       vi.unstubAllGlobals();
     }
     vi.unstubAllEnvs();
+  });
+
+  it("keeps merges off when a full page of release-blocked results is all pull requests (SI-136)", async () => {
+    vi.stubEnv("STRATUM_API_TOKEN", "stratum_user_ok");
+    vi.stubEnv("WORKSHOP_SWITCH", "on");
+    const board = {
+      number: 700,
+      status: "open",
+      title: `Workshop scoreboard ${centralTime(new Date()).date}`,
+      labels: [],
+      authorType: "user",
+      authorId: "usr_owner",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/api/users/me")) return Response.json({ id: "usr_owner" });
+        if (url.endsWith("/api/agents")) return Response.json({ agents: [] });
+        if (url.includes("/comments")) return Response.json({ comments: [] });
+        return Response.json({ issues: [board], hasMore: false });
+      }),
+    );
+    const pulls = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({ number: i + 1, title: "PR", pull_request: {} }));
+    for (const [count, merge] of [
+      [100, "false"],
+      [3, "true"],
+    ] as const) {
+      const { outputs, core, context } = gateArgs();
+      const github = {
+        rest: { issues: { listForRepo: vi.fn(async () => ({ data: pulls(count) })) } },
+      };
+      await gate({ github, context, core });
+      expect(outputs.run, String(count)).toBe("true");
+      expect(outputs.merge, String(count)).toBe(merge);
+      expect(github.rest.issues.listForRepo).toHaveBeenCalledWith(
+        expect.objectContaining({ per_page: 100 }),
+      );
+    }
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   it("fails the run, not just skips it, when Stratum refuses the token", async () => {
