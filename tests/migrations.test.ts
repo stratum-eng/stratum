@@ -115,6 +115,12 @@ describe("migrations", () => {
     for (let n = 1; n < newest; n++) {
       if (!used.has(n)) gaps.push(String(n).padStart(3, "0"));
     }
+    // The gap scan starts at 001, so 000 needs its own check: it would run
+    // first on a fresh database but last on one already migrated.
+    expect(
+      Math.min(...numbers),
+      `migrations/ starts at 001; a 000 file would run first only on a fresh database. ${NEXT_NUMBER_FIX}`,
+    ).toBe(1);
     const filled = FROZEN_GAPS.filter((gap) => used.has(Number(gap)));
     expect(
       filled,
