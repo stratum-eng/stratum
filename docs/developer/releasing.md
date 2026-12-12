@@ -39,10 +39,14 @@ their bullets.
    decision).
 4. **Gates.** It runs `prepare`, then lint, typecheck and test:coverage on that exact tree.
 5. **Ships.** If `main` moved during the gates, it stops and tries again on the next run.
-   Otherwise it opens the PR, checks that only release files changed, and starts **PR
-   Checks** on the release branch (its own PRs start none on their own). When
-   they pass it squash-merges, then starts **Release** (tag and publish) and **CI**
-   (staging, then production).
+   Otherwise `scripts/release-stratum.ts` cuts the release as a Stratum change: it commits
+   only the release files to a fresh workspace, checks the commit's tree matches the gated
+   one (if Stratum's copy of `main` is behind, it stops and the next run tries again),
+   waits for the change to be accepted and promotes it. Main's ruleset requires
+   `stratum/evaluation`, which Stratum posts only on a promoted change, so this is what
+   lets the PR merge (SI-93). Stratum pushes the PR, so **PR Checks** run on it as on any
+   other. When the required checks pass it squash-merges, then starts **Release** (tag and
+   publish) and **CI** (staging, then production).
 
 **What waits for a person:** a release whose notes include `Breaking` or `Removed` entries.
 Autopilot opens that PR with the `release-hold` label and doesn't merge it. Merging it
@@ -53,8 +57,9 @@ publishes as usual, and no release is cut until it's resolved.
 **To preview it:** `gh workflow run release-autopilot.yml -f dry_run=true` plans and runs the
 gates, and opens, merges and publishes nothing.
 
-**It needs** "Allow GitHub Actions to create and approve pull requests" enabled in the
-repository's Actions settings.
+**It needs** the repository secret `STRATUM_API_TOKEN`: a Stratum token that may create
+workspaces and changes on `@stratum/stratum` and promote them. Without it the cut fails and
+opens the `release-blocked` issue.
 
 ### When a release is blocked
 

@@ -3,15 +3,20 @@ name: Release Autopilot
 # Cuts, merges and publishes a release with nobody in the loop, when there are
 # unreleased changes. See "Autopilot" in docs/developer/releasing.md.
 #
-# Everything here uses GITHUB_TOKEN, and two consequences shape the design:
+# The release PR is cut as a Stratum change (SI-93): main's ruleset requires
+# the `stratum/evaluation` status, which Stratum posts only on a PR promoted
+# from a change. `cut` hands the files `release:prepare` wrote to
+# scripts/release-stratum.ts, which commits them to a fresh Stratum workspace,
+# waits for the change's gates and promotes it. Stratum pushes that PR, so PR
+# Checks run on it like any other.
 #
-#   - Events it raises start no workflows, so its PR gets no PR Checks and its
-#     merge does not trigger ci.yml or release.yml. workflow_dispatch is the one
-#     event that still fires, so `cut` dispatches PR Checks on the release
-#     branch and waits for them before merging, then
-#     starts the follow-on workflows the same way. `verify` gates the tree first
-#     so a failing release never opens a PR.
-#   - Actions must be allowed to create pull requests (repository settings).
+# The rest uses GITHUB_TOKEN, whose events start no workflows: its merge does
+# not trigger ci.yml or release.yml, so `cut` starts them with
+# workflow_dispatch, the one event that still fires. `verify` gates the tree
+# first so a failing release never opens a change.
+#
+# Needs the repository secret STRATUM_API_TOKEN: a Stratum token that may
+# create workspaces and changes on @stratum/stratum and promote them.
 #
 # Stop it by setting the repository variable RELEASE_AUTOPILOT to `off`.
 
@@ -89,13 +94,19 @@ jobs:
           fi
 
           # One of our own PRs left open means an earlier run died before merging,
-          # and it is stale by now, so replace it. Anything held or written by a
-          # person is theirs to finish.
-          OPEN="$(gh pr list --state open --json number,headRefName,author,labels \
-            --jq '[.[] | select(.headRefName | startswith("release/"))]')"
+          # and it is stale by now, so replace it. Ours are the release PRs
+          # promoted from a Stratum change (head `stratum/chg_…`), and the
+          # github-actions ones from before SI-93. Anything held or opened by
+          # hand (`npm run release:pr` uses a `release/` branch) is a person's
+          # to finish.
+          # Only branches in this repository count: a fork can name its branch
+          # anything, but pushing a branch here takes write access.
+          OPEN="$(gh pr list --state open --json number,title,headRefName,isCrossRepository,author,labels \
+            --jq '[.[] | select(.isCrossRepository == false) | select((.headRefName | startswith("release/")) or
+              ((.headRefName | startswith("stratum/chg_")) and (.title | startswith("chore(release): v"))))]')"
           if [ "$(jq length <<< "$OPEN")" -gt 0 ]; then
             if [ "$(jq '[.[] | select(
-                  .author.login != "app/github-actions" or
+                  ((.headRefName | startswith("release/")) and .author.login != "app/github-actions") or
                   any(.labels[]; .name == "release-hold"))] | length' <<< "$OPEN")" -gt 0 ]; then
               finish "A held or hand-opened release PR is open, so nothing was cut."
             fi
@@ -183,22 +194,24 @@ jobs:
       actions: write
       issues: write
     steps:
-      # Credentials persist because this job pushes. It installs nothing, so no
-      # third-party code runs alongside them.
+      # It pushes nothing (Stratum pushes the release branch), and it installs
+      # nothing, so no third-party code runs alongside the Stratum token.
       - name: Checkout the planned commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
 
-      - name: Commit and open the PR
+      - name: Cut the release as a Stratum change
         id: pr
         env:
           GH_TOKEN: ${{ github.token }}
+          STRATUM_API_TOKEN: ${{ secrets.STRATUM_API_TOKEN }}
           VERSION: ${{ needs.plan.outputs.version }}
           BUMP: ${{ needs.plan.outputs.bump }}
           HOLD: ${{ needs.plan.outputs.hold }}
@@ -206,6 +219,10 @@ jobs:
           PLANNED_SHA: ${{ needs.plan.outputs.sha }}
         run: |
           set -euo pipefail
+          if [ -z "$STRATUM_API_TOKEN" ]; then
+            echo "::error::The STRATUM_API_TOKEN secret is not set, so the release cannot be cut as a Stratum change."
+            exit 1
+          fi
           # The gates ran on the planned commit, and a merge would combine this
           # release with whatever has landed since. Stop rather than ship a tree
           # nothing has gated. In the seconds left before the merge this can't see,
@@ -218,39 +235,29 @@ jobs:
 
           npm run --silent release:prepare -- --date "$RELEASE_DATE"
 
-          # This commit merges with no review, so it must be exactly what a
-          # release is expected to touch.
-          UNEXPECTED="$(git status --porcelain | cut -c4- | grep -vE '^(CHANGELOG\.md|package\.json|package-lock\.json|src/version\.ts|changelog\.d/.*)$' || true)"
-          if [ -n "$UNEXPECTED" ]; then
-            echo "::error::The release touched unexpected files: $UNEXPECTED"
-            exit 1
-          fi
           if [ "$(node -p "require('./package.json').version")" != "$VERSION" ]; then
             echo "::error::Planned v$VERSION but prepare produced something else"
             exit 1
           fi
 
-          BRANCH="release/v$VERSION"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch --create "$BRANCH"
-          git add -A CHANGELOG.md package.json package-lock.json src/version.ts changelog.d
-          git commit --quiet -m "chore(release): v$VERSION"
-          # Forced because a run that died before opening its PR leaves this branch
-          # behind with no PR to close, and it would otherwise block every later run.
-          git push --quiet --force --set-upstream origin "$BRANCH"
-
           RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          BODY="Autopilot cut **v$VERSION** ($BUMP bump) in [this run]($RUN_URL), which also started PR Checks on this branch."
+          PR_BODY="Autopilot cut **v$VERSION** ($BUMP bump) in [this run]($RUN_URL), as a Stratum change so it carries \`stratum/evaluation\`."
           if [ -n "$HOLD" ]; then
-            BODY="$BODY
+            PR_BODY="$PR_BODY
 
           **Held for a person:** $HOLD. Read the \`CHANGELOG.md\` section in this diff, since it ships verbatim as the release notes. Merging this PR publishes the release."
           fi
-          URL="$(gh pr create --base main --head "$BRANCH" --title "chore(release): v$VERSION" --body "$BODY")"
-          echo "url=$URL" >> "$GITHUB_OUTPUT"
-          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          export PR_BODY
+          # Commits only the release files (it refuses anything else), checks
+          # the commit's tree against this checkout, waits for the change to be
+          # accepted and promotes it. Writes url, number, change and moved.
+          node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/release-stratum.ts
+          URL="$(grep '^url=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2- || true)"
+          if [ -z "$URL" ]; then exit 0; fi
 
+          gh pr ready "$URL"
+          # The commit the checks must pass on, and the only one Merge will take.
+          echo "head=$(gh pr view "$URL" --json headRefOid --jq .headRefOid)" >> "$GITHUB_OUTPUT"
           if [ -n "$HOLD" ]; then
             gh label create release-hold --force --color D93F0B \
               --description "A release that waits for a person to merge it"
@@ -258,47 +265,11 @@ jobs:
             echo "::notice::v$VERSION is held for a person: $HOLD. $URL"
           fi
 
-      # A PR opened with GITHUB_TOKEN starts no PR Checks, so dispatch them on
-      # the release branch. Dispatched checks don't count toward a ruleset's
-      # required checks; they are here so a release never merges red. A held
-      # PR gets them too, for the person who reviews it.
-      - name: Run PR Checks on the release branch
-        id: checks
-        if: steps.pr.outputs.moved != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.plan.outputs.version }}
-          HOLD: ${{ needs.plan.outputs.hold }}
-        run: |
-          set -euo pipefail
-          BRANCH="release/v$VERSION"
-          # Tag the dispatch so the lookup finds this exact run, never an older
-          # one for the same commit.
-          DISPATCH_ID="autopilot-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          gh workflow run pr-checks.yml --ref "$BRANCH" -f dispatch_id="$DISPATCH_ID"
-          RUN_ID=""
-          for attempt in $(seq 1 20); do
-            sleep 6
-            RUN_ID="$(gh run list --workflow pr-checks.yml --branch "$BRANCH" --event workflow_dispatch \
-              --json databaseId,displayTitle |
-              jq -r --arg t "PR Checks [$DISPATCH_ID]" \
-                '[.[] | select(.displayTitle == $t)][0].databaseId // empty')"
-            [ -n "$RUN_ID" ] && break
-          done
-          if [ -z "$RUN_ID" ]; then
-            echo "::error::PR Checks did not start on $BRANCH"
-            exit 1
-          fi
-          echo "PR Checks: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
-          # A person merges a held PR, and the checks are there for them to see.
-          if [ -n "$HOLD" ]; then exit 0; fi
-          gh run watch "$RUN_ID" --exit-status --interval 30 > /dev/null || {
-            echo "::error::PR Checks failed on $BRANCH, so v$VERSION was not merged"
-            exit 1
-          }
-
-      - name: Merge
-        if: needs.plan.outputs.hold == '' && steps.pr.outputs.moved != 'true'
+      # Stratum pushed the PR, so PR Checks ran on it as on any other. Wait for
+      # the required checks before merging, so a release never merges red. A
+      # held PR is a person's to merge.
+      - name: Wait for the required checks
+        if: steps.pr.outputs.url != '' && needs.plan.outputs.hold == ''
         env:
           GH_TOKEN: ${{ github.token }}
           URL: ${{ steps.pr.outputs.url }}
@@ -306,14 +277,44 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           set -euo pipefail
+          # Checks register a little after the push; wait for them to appear.
+          for attempt in $(seq 1 20); do
+            if [ -n "$(gh pr checks "$URL" --required --json name --jq '.[].name' 2>/dev/null || true)" ]; then break; fi
+            sleep 15
+          done
+          gh pr checks "$URL" --required --watch --fail-fast --interval 30 > /dev/null || {
+            echo "::error::A required check failed on $URL, so v$VERSION was not merged"
+            exit 1
+          }
+          # The checks watched are the current head's: if the branch moved while
+          # they ran, they are not the release commit's, so stop.
+          if [ "$(gh pr view "$URL" --json headRefOid --jq .headRefOid)" != "$HEAD_SHA" ]; then
+            echo "::error::$URL moved off $HEAD_SHA while its checks ran, so v$VERSION was not merged"
+            exit 1
+          fi
+
+      - name: Merge
+        if: needs.plan.outputs.hold == '' && steps.pr.outputs.url != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          URL: ${{ steps.pr.outputs.url }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Merge exactly the commit recorded when the PR was cut, the one the
+          # checks passed on: --match-head-commit refuses the merge if the
+          # branch has moved since.
+          if [ -z "$HEAD_SHA" ]; then
+            echo "::error::No head commit was recorded for $URL, so v$VERSION was not merged"
+            exit 1
+          fi
           # GitHub computes mergeability after the PR opens, so an immediate
           # merge can be refused on a PR that is fine a few seconds later.
           for attempt in 1 2 3 4 5 6; do
             # Not --delete-branch: that also switches local branches, which can
             # fail in this shallow checkout after the merge has already happened.
             if gh pr merge "$URL" --squash --match-head-commit "$HEAD_SHA"; then
-              gh api --method DELETE "repos/$GH_REPO/git/refs/heads/release/v$VERSION" ||
-                echo "::warning::Could not delete release/v$VERSION"
               exit 0
             fi
             echo "Merge attempt $attempt refused; retrying"
@@ -326,7 +327,7 @@ jobs:
       # merge starts nothing. ci.yml keeps staging ahead of production and
       # carries the new version to the page footer.
       - name: Start publish and deploy
-        if: needs.plan.outputs.hold == '' && steps.pr.outputs.moved != 'true'
+        if: needs.plan.outputs.hold == '' && steps.pr.outputs.url != ''
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
