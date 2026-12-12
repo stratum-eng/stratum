@@ -20,6 +20,7 @@
  */
 import { createServer } from "node:http";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 /**
  * Credential shapes no agent request may carry to Stratum: an agent that read a
@@ -238,6 +239,24 @@ async function readToken(stream) {
   return Buffer.concat(chunks).toString("utf8").trim();
 }
 
+/**
+ * The Stratum MCP endpoint the token is sent to: https only, with no user name,
+ * password, query or fragment, as scripts/release-stratum.ts checks STRATUM_URL.
+ */
+export function checkUpstream(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("STRATUM_MCP_URL is not a valid URL");
+  }
+  if (url.protocol !== "https:") throw new Error("STRATUM_MCP_URL must be an https:// URL");
+  if (url.username || url.password)
+    throw new Error("STRATUM_MCP_URL must not contain a user name or password");
+  if (url.search || url.hash) throw new Error("STRATUM_MCP_URL must not have a query or fragment");
+  return url.href;
+}
+
 /** Start the relay. Returns the server once it listens. */
 export async function startRelay({
   token,
@@ -248,6 +267,7 @@ export async function startRelay({
   issues = new Set(),
 }) {
   if (!token) throw new Error("no Stratum token on stdin");
+  checkUpstream(upstream);
   const allowed = RELAY_PROFILES[profile];
   if (!allowed) throw new Error(`unknown relay profile "${profile}"`);
   const server = createServer(async (req, res) => {
@@ -273,19 +293,35 @@ export async function startRelay({
           return;
         }
       }
+      // Redirects are not followed: the token goes to `upstream` and nowhere else.
       const response = await fetchImpl(upstream, {
         method: req.method,
+        redirect: "manual",
         headers: upstreamHeaders(req.headers, token),
         ...(body ? { body } : {}),
       });
+      if (response.status >= 300 && response.status < 400) {
+        res
+          .writeHead(502, { "content-type": "text/plain" })
+          .end("Stratum answered with a redirect.\n");
+        return;
+      }
       const headers = {};
       for (const name of FORWARDED_RESPONSE_HEADERS) {
         const value = response.headers.get(name);
         if (value) headers[name] = value;
       }
       res.writeHead(response.status, headers);
-      if (response.body) Readable.fromWeb(response.body).pipe(res);
-      else res.end();
+      if (response.body) {
+        // Awaited, so an error partway through the body ends this response
+        // instead of crashing the relay for the rest of the job.
+        await pipeline(Readable.fromWeb(response.body), res).catch((error) => {
+          process.stderr.write(
+            `relay stream error: ${error instanceof Error ? error.name : "unknown"}\n`,
+          );
+          res.destroy();
+        });
+      } else res.end();
     } catch (error) {
       // Never echo anything that could carry the token.
       res.writeHead(502, { "content-type": "text/plain" }).end("Stratum could not be reached.\n");
