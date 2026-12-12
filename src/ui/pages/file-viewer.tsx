@@ -6,6 +6,7 @@ import type { FileContentResult } from "../file-content";
 import { highlightCode } from "../highlight";
 import { Layout } from "../layout";
 import { renderMarkdown } from "../markdown";
+import { isRasterImagePath, rawFileHref } from "../raw-file";
 import { BranchSwitcher } from "./branches";
 
 const extensionToLanguage: Record<string, string> = {
@@ -138,6 +139,11 @@ export const FileViewerPage: FC<FileViewerPageProps> = ({
   // Switching branches re-requests THIS file on the chosen branch, so each
   // branch in the menu links back to the blob URL rather than to the repo root.
   const blobPath = path.split("/").map(encodeURIComponent).join("/");
+  // The file's own bytes (SI-127): an image shows from them, anything else
+  // that isn't shown as text can be downloaded from them.
+  const rawHref = rawFileHref(`/${namespace}/${slug}`, path, refName);
+  const image =
+    isRasterImagePath(path) && (content.kind === "binary" || content.kind === "oversize");
 
   return (
     <Layout title={`${fileName} · ${project.name}`} user={user}>
@@ -192,9 +198,20 @@ export const FileViewerPage: FC<FileViewerPageProps> = ({
               </pre>
             );
           })()}
-        {content.kind === "binary" && <p class="file-viewer-message">Binary file — not shown.</p>}
-        {content.kind === "oversize" && (
-          <p class="file-viewer-message">File too large to display (&gt; 512 KB).</p>
+        {image && (
+          <div class="file-viewer-image">
+            <img src={rawHref} alt={fileName} decoding="async" />
+          </div>
+        )}
+        {content.kind === "binary" && !image && (
+          <p class="file-viewer-message">
+            Binary file — not shown. <a href={rawHref}>Download</a>
+          </p>
+        )}
+        {content.kind === "oversize" && !image && (
+          <p class="file-viewer-message">
+            File too large to display (&gt; 512 KB). <a href={rawHref}>Download</a>
+          </p>
         )}
       </div>
 

@@ -37,6 +37,7 @@ import {
   kvTagDetailCache,
   kvTreeListingCache,
   loadRepoViewPreferNative,
+  readFileBytesPreferNative,
 } from "../storage/artifacts-reads";
 import { recordAudit } from "../storage/audit";
 import {
@@ -141,6 +142,7 @@ import { SyncPage } from "../ui/pages/sync";
 import { TagsPage } from "../ui/pages/tags";
 import { UsagePage } from "../ui/pages/usage";
 import { WorkspacesPage } from "../ui/pages/workspaces";
+import { MAX_RAW_FILE_BYTES, rawFileHeaders } from "../ui/raw-file";
 import {
   type BindingContext,
   canReadProject,
@@ -3239,6 +3241,71 @@ app.get("/:namespace/:slug/settings", async (c) => {
       user={userResult}
     />,
   );
+});
+
+// GET /:namespace/:slug/raw/* — A file's raw bytes (SI-127), so an image stored
+// in the repo shows in its README. Read exactly as the file viewer reads (same
+// path and ref validation, same authorization, a private project's file is a
+// 404 to anyone who can't read it), and served so that nothing in it can run on
+// this origin: see src/ui/raw-file.ts. Must be before the catch-all.
+app.get("/:namespace/:slug/raw/*", async (c) => {
+  const { namespace, slug } = c.req.param();
+  const filePath = c.req.path.slice(`/${namespace}/${slug}/raw/`.length);
+  const userId = c.get("userId");
+  const agentOwnerId = c.get("agentOwnerId");
+  const logger = createLogger({ path: c.req.path, userId });
+  const notFound = () => c.text("Not found.", 404);
+
+  if (!isValidNamespace(namespace) || !isValidSlug(slug)) return notFound();
+  if (!filePath || !isValidFilePath(filePath)) return notFound();
+
+  const projectResult = await getProjectByPath(c.env.STATE, namespace, slug, logger);
+  if (!projectResult.success) return notFound();
+  const project = projectResult.data;
+  if (!(await canReadProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId))) {
+    return notFound();
+  }
+
+  const readToken = await freshRepoToken(c.env.ARTIFACTS, project.remote, "read", logger);
+  if (!readToken.success) return c.text("Error loading file.", 500);
+
+  // As on the file viewer: `?ref=` is read from the query and resolved to a
+  // branch the repo has, so the wildcard path never carries it.
+  const defaultBranch = projectDefaultBranch(project);
+  const refResolution = await resolveUiRef(
+    c.req.query("ref"),
+    project.remote,
+    readToken.data,
+    defaultBranch,
+    logger,
+  );
+  if (!refResolution.resolved) {
+    return c.text(refResolution.message, refResolution.status);
+  }
+
+  const read = await readFileBytesPreferNative(
+    c.env.ARTIFACTS,
+    project.remote,
+    readToken.data,
+    filePath,
+    logger,
+    refResolution.branch,
+    MAX_RAW_FILE_BYTES,
+  );
+  if (!read.success) return c.text("Error loading file.", 500);
+  if (read.data.kind === "not-found") return notFound();
+  if (read.data.kind === "oversize") {
+    return c.text("This file is too large to serve here (over 10 MB).", 413);
+  }
+
+  // Set through the context, not on a new Response: the security middleware
+  // already put the app's HTML policy on this context, and these replace it.
+  const headers = rawFileHeaders(filePath, read.data.data, {
+    crossOrigin: project.visibility === "public",
+  });
+  for (const [name, value] of Object.entries(headers)) c.header(name, value);
+  // Never backed by a SharedArrayBuffer: read from a Blob or a clone's object store.
+  return c.body(read.data.data as Uint8Array<ArrayBuffer>, 200);
 });
 
 // GET /:namespace/:slug/blob/* — File viewer (must be before /:namespace/:slug catch-all)

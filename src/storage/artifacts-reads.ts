@@ -30,6 +30,7 @@ import {
   getCommitLog,
   listFilesInRepo,
   loadRepoView,
+  readFileBytesFromRepo,
   readFileFromRepo,
 } from "./git-ops";
 
@@ -461,6 +462,43 @@ export async function readFileFromRepoPreferNative(
   }
   logger.warn("Falling back to a clone to read a file", { remote, path, branch });
   return readFileFromRepo(remote, token, path, logger, branch);
+}
+
+/**
+ * A file's raw bytes on `branch`, read natively, falling back to a shallow
+ * clone (SI-127, the raw file route). A file larger than `maxBytes` comes back
+ * as `oversize` without its bytes: natively its size is known before it is
+ * read, so a large blob is never pulled into memory to be refused. A missing
+ * file is `not-found`; any other failure is an error.
+ */
+export async function readFileBytesPreferNative(
+  artifacts: ArtifactsNamespace,
+  remote: string,
+  token: string,
+  path: string,
+  logger: Logger,
+  branch: string,
+  maxBytes: number,
+): Promise<
+  Result<
+    { kind: "bytes"; data: Uint8Array } | { kind: "oversize" } | { kind: "not-found" },
+    AppError
+  >
+> {
+  const native = await withArtifactsRepo(artifacts, remote, logger, async (repo) => {
+    const blob = await repo.readFile({ ref: branch, path });
+    if (blob === null) return { kind: "not-found" as const };
+    if (blob.size > maxBytes) return { kind: "oversize" as const };
+    return { kind: "bytes" as const, data: new Uint8Array(await blob.arrayBuffer()) };
+  });
+  if (native.success) return native;
+  logger.warn("Falling back to a clone to read a file's bytes", { remote, path, branch });
+  const cloned = await readFileBytesFromRepo(remote, token, path, logger, branch);
+  if (!cloned.success) {
+    return cloned.error.code === "FS_ERROR" ? ok({ kind: "not-found" }) : cloned;
+  }
+  if (cloned.data.byteLength > maxBytes) return ok({ kind: "oversize" });
+  return ok({ kind: "bytes", data: cloned.data });
 }
 
 /**

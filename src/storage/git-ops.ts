@@ -3000,6 +3000,23 @@ export async function readFileFromRepo(
   logger: Logger,
   branch = "main",
 ): Promise<Result<string, AppError>> {
+  const bytes = await readFileBytesFromRepo(remote, token, path, logger, branch);
+  return bytes.success ? ok(new TextDecoder().decode(bytes.data)) : bytes;
+}
+
+/**
+ * A file's raw bytes at the tip of `branch`, from a shallow clone: what
+ * {@link readFileFromRepo} reads before it decodes them as text, for a caller
+ * that serves the bytes as they are (the raw file route, SI-127). Errors as
+ * that function's do: `FS_ERROR` only when the trees say the file is absent.
+ */
+export async function readFileBytesFromRepo(
+  remote: string,
+  token: string,
+  path: string,
+  logger: Logger,
+  branch = "main",
+): Promise<Result<Uint8Array, AppError>> {
   logger.debug("Reading file from repo", { remote, path });
 
   // The tip only, and no checked-out files: one blob is read, straight from the
@@ -3039,7 +3056,7 @@ export async function readFileFromRepo(
     return err(new AppError(`Failed to read file: ${path}`, "FS_ERROR", 500));
   }
   logger.info("Successfully read file from repo", { remote, path });
-  return ok(new TextDecoder().decode(blob.data.blob));
+  return ok(blob.data.blob);
 }
 
 export async function listFilesInRepo(
