@@ -254,7 +254,7 @@ describe("tools/list", () => {
       inputSchema: { type: string; properties: Record<string, unknown>; required?: string[] };
     }>;
 
-    expect(tools).toHaveLength(44);
+    expect(tools).toHaveLength(45);
     expect(tools.map((t) => t.name)).toContain("stratum_create_change");
 
     for (const tool of tools) {
