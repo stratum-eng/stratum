@@ -16,6 +16,9 @@
  *   whose finding was not reported again are resolved. A review that failed,
  *   ran out of budget, or read only part of the change resolves nothing,
  *   because a finding it did not repeat may simply be one it did not look for.
+ * - **Small points open no thread (SI-145).** Minor and nit findings are
+ *   listed in the review's body, so a wording point never leaves a thread to
+ *   resolve; `review.inlineMinorFindings: true` keeps them inline.
  * - **Nothing is lost.** A finding whose line is not part of the pull request's
  *   diff at its head (GitHub only takes comments on those lines) is listed in
  *   the review's body instead.
@@ -279,6 +282,8 @@ export function reviewBody(
   unplaced: ReadonlyArray<{ finding: InlineFinding; fingerprint: string }>,
   commitSha: string,
   voice: InlineReviewVoice = STRATUM_REVIEW_VOICE,
+  /** Minor and nit findings listed here instead of as threads (SI-145). */
+  small: ReadonlyArray<{ finding: InlineFinding; fingerprint: string }> = [],
 ): string {
   const lines = [voice.heading, ""];
   if (placed > 0) {
@@ -286,13 +291,11 @@ export function reviewBody(
       `${placed} new ${placed === 1 ? "finding is" : "findings are"} on the lines ${placed === 1 ? "it is" : "they are"} about.`,
     );
   }
-  if (unplaced.length > 0) {
-    if (placed > 0) lines.push("");
-    lines.push(
-      `${unplaced.length === 1 ? "This finding names a line" : "These findings name lines"} this pull request's diff does not show, so ${unplaced.length === 1 ? "it is" : "they are"} listed here:`,
-      "",
-    );
-    for (const { finding } of unplaced.slice(0, MAX_BODY_FINDINGS)) {
+  let listed = 0;
+  const list = (items: ReadonlyArray<{ finding: InlineFinding }>) => {
+    for (const { finding } of items) {
+      if (listed >= MAX_BODY_FINDINGS) break;
+      listed += 1;
       const where =
         finding.line === undefined
           ? finding.path
@@ -304,15 +307,30 @@ export function reviewBody(
         `- **${SEVERITY_LABEL[finding.severity]}** \`${inertText(where, 300).replace(/`/g, "")}\` ${inertText(finding.title, 200)}${body}`,
       );
     }
-    if (unplaced.length > MAX_BODY_FINDINGS) {
-      lines.push("", `_${unplaced.length - MAX_BODY_FINDINGS} more on the change page._`);
-    }
-  }
-  lines.push("", `**Reviewed commit:** \`${commitSha.slice(0, 10)}\``, "", voice.footer);
-  // Every unplaced finding is marked, including any past the listing cap, so
-  // the next review does not list it again.
+  };
   if (unplaced.length > 0) {
-    lines.push("", ...unplaced.map(({ fingerprint }) => marker(fingerprint, voice)));
+    if (lines.length > 2) lines.push("");
+    lines.push(
+      `${unplaced.length === 1 ? "This finding names a line" : "These findings name lines"} this pull request's diff does not show, so ${unplaced.length === 1 ? "it is" : "they are"} listed here:`,
+      "",
+    );
+    list(unplaced);
+  }
+  if (small.length > 0) {
+    if (lines.length > 2) lines.push("");
+    lines.push(
+      `${small.length === 1 ? "A smaller point" : "Smaller points"}, listed here rather than as ${small.length === 1 ? "a thread" : "threads"}: fix ${small.length === 1 ? "it" : "them"} if cheap, no reply needed.`,
+      "",
+    );
+    list(small);
+  }
+  const total = unplaced.length + small.length;
+  if (total > listed) lines.push("", `_${total - listed} more on the change page._`);
+  lines.push("", `**Reviewed commit:** \`${commitSha.slice(0, 10)}\``, "", voice.footer);
+  // Every finding in the body is marked, including any past the listing cap,
+  // so the next review does not list it again.
+  if (total > 0) {
+    lines.push("", ...[...unplaced, ...small].map(({ fingerprint }) => marker(fingerprint, voice)));
   }
   return lines.join("\n");
 }
@@ -378,6 +396,8 @@ export interface PostInlineReviewOpts {
 export interface InlineReviewOutcome {
   posted: number;
   unplaced: number;
+  /** Minor and nit findings listed in the review's summary (SI-145). */
+  listed: number;
   skippedDuplicates: number;
   resolved: number;
   /** Why nothing was posted, when nothing could be. */
@@ -394,6 +414,7 @@ export async function postInlineReview(
   const outcome: InlineReviewOutcome = {
     posted: 0,
     unplaced: 0,
+    listed: 0,
     skippedDuplicates: 0,
     resolved: 0,
   };
@@ -412,6 +433,9 @@ export async function postInlineReview(
   if (runs.some((run) => run.outcome?.kind === "pending")) {
     return { ...outcome, skipped: "review in progress" };
   }
+  // Minor and nit findings go in the review's summary, not as threads (SI-145),
+  // unless the policy keeps them inline (`review.inlineMinorFindings: true`).
+  const smallInline = runs.some((run) => run.inlineReview === "all");
   const perRun = runs.map((run) =>
     (run.issues ?? []).map(parseFindingLine).filter((f): f is InlineFinding => f !== null),
   );
@@ -500,6 +524,7 @@ export async function postInlineReview(
   const current = new Set<string>();
   const inline: Array<{ path: string; line: number; side: "RIGHT"; body: string }> = [];
   const unplaced: Array<{ finding: InlineFinding; fingerprint: string }> = [];
+  const small: Array<{ finding: InlineFinding; fingerprint: string }> = [];
   /** The findings behind `inline`, in case GitHub refuses the anchors. */
   const placedFindings: Array<{ finding: InlineFinding; fingerprint: string }> = [];
   for (const finding of findings) {
@@ -508,6 +533,10 @@ export async function postInlineReview(
     current.add(fingerprint);
     if (posted.has(fingerprint)) {
       outcome.skippedDuplicates += 1;
+      continue;
+    }
+    if (!smallInline && (finding.severity === "minor" || finding.severity === "nit")) {
+      small.push({ finding, fingerprint });
       continue;
     }
     const line = anchorLine(finding, lines.get(finding.path));
@@ -524,19 +553,20 @@ export async function postInlineReview(
     }
   }
 
-  if (inline.length > 0 || unplaced.length > 0) {
+  if (inline.length > 0 || unplaced.length > 0 || small.length > 0) {
     const first = await client.createReview({
       owner,
       repo,
       pull_number: pullNumber,
       commit_id: commitSha,
-      body: reviewBody(inline.length, unplaced, commitSha, voice),
+      body: reviewBody(inline.length, unplaced, commitSha, voice, small),
       event: "COMMENT",
       comments: inline,
     });
     if (first.success) {
       outcome.posted = inline.length;
       outcome.unplaced = unplaced.length;
+      outcome.listed = small.length;
     } else if (first.status === 422 && inline.length > 0) {
       // GitHub refused an anchor (the head moved, or a line it will not take).
       // Post every finding in the body rather than lose them.
@@ -550,12 +580,14 @@ export async function postInlineReview(
         repo,
         pull_number: pullNumber,
         commit_id: commitSha,
-        body: reviewBody(0, everything, commitSha, voice),
+        body: reviewBody(0, everything, commitSha, voice, small),
         event: "COMMENT",
         comments: [],
       });
-      if (retry.success) outcome.unplaced = everything.length;
-      else {
+      if (retry.success) {
+        outcome.unplaced = everything.length;
+        outcome.listed = small.length;
+      } else {
         logger.warn("Failed to post the inline review", { pullNumber, error: retry.error });
         return outcome;
       }

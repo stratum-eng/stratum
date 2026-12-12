@@ -206,7 +206,7 @@ export async function finalizeEvaluationRun(
       if (result.issues !== undefined) run.issues = result.issues;
       withEvalRunCost(run, result);
       if (result.review !== undefined) run.review = result.review;
-      if (result.inlineReview === false) run.inlineReview = false;
+      if (result.inlineReview !== undefined) run.inlineReview = result.inlineReview;
       withEvalRunOutcome(run, evaluatorType, result);
       runs.push(run);
       statements.push(

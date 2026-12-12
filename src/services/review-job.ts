@@ -252,7 +252,7 @@ function storedResult(run: EvalRun): EvalResult {
     reason: run.reason,
     ...(run.issues !== undefined ? { issues: run.issues } : {}),
     ...(run.review !== undefined ? { review: run.review } : {}),
-    ...(run.inlineReview === false ? { inlineReview: false as const } : {}),
+    ...(run.inlineReview !== undefined ? { inlineReview: run.inlineReview } : {}),
     ...(outcome?.advisory ? { advisory: { verdictPassed: outcome.kind === "would_pass" } } : {}),
     ...(outcome?.kind === "incomplete"
       ? { incomplete: { unreviewed: outcome.unreviewed ?? [] } }

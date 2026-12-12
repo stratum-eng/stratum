@@ -9,9 +9,12 @@
  * review re-checked against them (`IncrementalReviewInput`).
  *
  * The whole change is reviewed instead whenever the delta cannot stand for it:
- * the first review, a rebase or a merge from the project since the last review
- * (`buildReviewDelta`), a re-run on the same tip, a failing review that named
- * no finding to re-check, or a delta no smaller than the change itself.
+ * the first review, a rebase since the last review (`buildReviewDelta`), a
+ * re-run on the same tip, a failing review that named no finding to re-check,
+ * or a delta no smaller than the change itself. A catch-up merge of the
+ * project's default branch no longer forces one (SI-145): the delta leaves out
+ * what came in with the project's commits, and a merge that brought nothing of
+ * the change's own carries the earlier findings forward unread.
  *
  * Only the `llm` evaluator reads the delta. The secret scan, diff policy and
  * sandbox still see the whole change, and the spend caps (SI-38) apply to an
@@ -90,6 +93,8 @@ export async function loadPriorReview(
 export interface PlannedIncrementalReview {
   input: IncrementalReviewInput;
   commits: number;
+  /** The project's default branch was merged in since the last review. */
+  acrossMerge: boolean;
 }
 
 /**
@@ -128,8 +133,12 @@ export async function planIncrementalReview(args: {
   if (delta.kind === "full") return full(delta.why);
   // New commits that net to no change (a commit and its revert) leave the
   // model nothing to read, and a failing review's findings nothing to be
-  // checked against; the whole change is what is left to review.
-  if (delta.diff.length === 0) return full("the new commits change no file");
+  // checked against; the whole change is what is left to review. A catch-up
+  // merge that brought nothing of the change's own is different: the change
+  // read last time is the change now, so its findings carry forward unread.
+  if (delta.diff.length === 0 && !delta.acrossMerge) {
+    return full("the new commits change no file");
+  }
   if (delta.diff.length >= args.fullDiff.length) {
     return full("the new commits are no smaller than the change");
   }
@@ -137,6 +146,7 @@ export async function planIncrementalReview(args: {
     reviewedSha: prior.toSha,
     tipSha,
     commits: delta.commits,
+    acrossMerge: delta.acrossMerge,
     deltaChars: delta.diff.length,
     fullChars: args.fullDiff.length,
     priorFindings: prior.findings.length,
@@ -149,6 +159,7 @@ export async function planIncrementalReview(args: {
       priorBlocking: prior.blocking,
     },
     commits: delta.commits,
+    acrossMerge: delta.acrossMerge,
   };
 }
 
@@ -201,8 +212,11 @@ export function stampReviews<T extends { evaluatorType: string; result: EvalResu
       ...(asIncremental ? { fromSha: incremental.input.sinceSha } : {}),
     };
     const rechecked = incremental?.input.priorFindings.length ?? 0;
+    const merged = asIncremental && incremental.acrossMerge;
     const note = asIncremental
       ? ` Reviewed up to ${shortSha(tipSha)}: the ${plural(incremental.commits, "commit", "commits")} since ${shortSha(incremental.input.sinceSha)}${
+          merged ? ", leaving out the project's commits merged in" : ""
+        }${
           rechecked > 0
             ? `, with ${plural(rechecked, "earlier finding", "earlier findings")} re-checked`
             : ""
