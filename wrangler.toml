@@ -523,6 +523,14 @@ ENTITLEMENTS_ENFORCE = "0"
 # DEPLOY_LAG_BRANCH = "main"
 # DEPLOY_LAG_MINUTES = "15"
 #
+# Start the workshop workflow (.github/workflows/workshop.yml) every hour from
+# 8 AM to 8 PM Central, on the "30 * * * *" trigger, because GitHub starts a
+# repository's own scheduled runs hours late. Name the Stratum project linked to
+# the repository; the GitHub App needs Actions read and write on it. It skips a
+# tick while the newest workshop run is still going or started under 45 minutes
+# ago. Unset, the default, it does nothing.
+# WORKSHOP_DISPATCH_PROJECT = "@your-org/your-repo-project"
+#
 # Dollar budgets for AI review this instance pays for (SI-38). They hold whether
 # or not a billing service is configured, and never count a project's own
 # provider key (BYOK). Unset, the defaults below apply, so a named env that does
@@ -853,6 +861,9 @@ OPS_ALERT_PROJECT = "@stratum/stratum"
 # Production is deployed from main of the repository @stratum/stratum mirrors;
 # alert when it trails main with nothing on its way (SI-81).
 DEPLOY_LAG_PROJECT = "@stratum/stratum"
+# Start the workshop hourly, since GitHub runs this repository's schedule hours
+# late (docs/workshop/actions.md). Delete this line to stop it.
+WORKSHOP_DISPATCH_PROJECT = "@stratum/stratum"
 # Stratum's own project reviews itself many times a day; it is held to the
 # monthly AI review budget but not to the $2 per-project daily one (SI-38).
 REVIEW_BUDGET_EXEMPT_NAMESPACES = "@stratum"

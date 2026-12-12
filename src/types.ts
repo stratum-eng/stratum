@@ -271,6 +271,14 @@ export interface Env {
   /** Minutes production may trail that branch before the alert. Default 15. */
   DEPLOY_LAG_MINUTES?: string;
   /**
+   * The Stratum project, as `@namespace/slug`, linked to the GitHub repository
+   * that holds the workshop workflow (`.github/workflows/workshop.yml`). Set,
+   * the hourly cron starts that workflow on `main` within its working hours,
+   * because GitHub's own schedule runs it hours late. Unset, the default, it
+   * does nothing. See `src/services/workshop-dispatch.ts`.
+   */
+  WORKSHOP_DISPATCH_PROJECT?: string;
+  /**
    * The Worker Version this request runs on (`[version_metadata]` in
    * wrangler.toml): its id and upload time, reported by `GET /api/health`.
    * Absent on a deployment that does not declare it. See `src/deployed-build.ts`.

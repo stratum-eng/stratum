@@ -48,10 +48,17 @@ reads as 0, so a typo stops work rather than lifting a cap:
 
 ## What a run does
 
-Hourly at minute 7, from 8 AM to 8 PM Central (the cron covers both CST and
-CDT; the gate drops the hours outside). `workflow_dispatch` runs it any time,
-and its **dry run** option runs the foreman but starts and merges nothing. One
-run at a time: a run that is waiting is replaced by the next, never stacked.
+Hourly from 8 AM to 8 PM Central. GitHub starts this repository's scheduled
+runs hours late or not at all, so Stratum's own Worker starts it instead, at
+half past each hour, with `workflow_dispatch` on `main`
+(`src/services/workshop-dispatch.ts`, on while `WORKSHOP_DISPATCH_PROJECT` is
+set in `wrangler.toml`; delete that line to stop it). It skips an hour while
+the newest workshop run is still going or started under 45 minutes ago, and
+uses a GitHub App token limited to this repository's Actions. The workflow's
+own minute-7 cron is still there, so a late GitHub tick can still start a run
+(the gate drops the hours outside). `workflow_dispatch` runs it any time, and
+its **dry run** option runs the foreman but starts and merges nothing. One run
+at a time: a run that is waiting is replaced by the next, never stacked.
 
 1. **Gate** (`scripts/workshop.mjs`, no model): hours, the off switches, an open
    GitHub issue labelled `release-blocked` (no merges while it is open), today's
