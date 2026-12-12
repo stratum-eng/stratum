@@ -133,6 +133,17 @@ A failed import can be retried with
 `POST …/import/retry` (rate limited like the initial import), and an ongoing
 one cancelled with `POST …/import/cancel`.
 
+**A large import that timed out can still finish on its own.** Stratum waits
+two minutes for the repository to be copied, then marks the import `failed`
+(and a queued import sends its failure email). The copy carries on, though, and
+on instances that receive Artifacts repository events Stratum finishes the
+import when the copy is done: the status moves to `completed` and the project
+opens, with no retry needed. Only an import that ended as `failed` is finished
+this way, and only when it is still the project's newest import and the copied
+branch and source match what was asked for. An import refused for submodule
+content stays refused. Without the events (see the `RepoEventsWorkflow` blocks
+in [Push mirror](/guides/push-mirror/)), retry the import as before.
+
 ## Sync
 
 Keep an imported project in sync with its source repository. Trigger a sync

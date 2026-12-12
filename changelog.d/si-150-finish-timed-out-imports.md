@@ -1,0 +1,2 @@
+### Fixed
+- **A large import that timed out now finishes on its own.** Stratum waits two minutes for a repository to be copied before marking the import failed, but the copy carries on. When Artifacts reports the copy is done, Stratum now finishes the import: the project opens and the status shows `completed`, with no retry. Only the project's newest import is finished this way, and only when the copied branch and source match what was asked for; an import refused for submodule content stays refused.

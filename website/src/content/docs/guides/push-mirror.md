@@ -390,4 +390,7 @@ Repository push events reach Stratum through a Workflow that Cloudflare starts
 for every push in the instance's Artifacts namespace: the
 `[[env.<name>.workflows]]` and `[[env.<name>.triggers.events]]` blocks for
 `RepoEventsWorkflow` in `wrangler.toml`. Without them, a push that bypasses a
-merge reaches GitHub on the next five-minute sweep instead.
+merge reaches GitHub on the next five-minute sweep instead. The same Workflow
+also takes `cf.artifacts.repo.imported`, which finishes an import that timed
+out while Artifacts went on copying the repository (see
+[Importing](/guides/importing/)).
