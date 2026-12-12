@@ -318,6 +318,9 @@ export function dropCutFileClaims(
 /** A JavaScript-style identifier, as a finding quotes one. */
 const IDENT = "[A-Za-z_$][\\w$]*";
 
+/** After a captured name: the whole identifier, not the object of a member expression (`options.logger`). */
+const NOT_MEMBER = "(?![\\w$]|\\.[A-Za-z_$])";
+
 /**
  * The phrasings of a finding that says a name is not defined where the diff
  * uses it (SI-158), each capturing the name: "references an undefined
@@ -327,9 +330,9 @@ const IDENT = "[A-Za-z_$][\\w$]*";
  * misses" describe behavior and match none.
  */
 const UNDEFINED_NAME_PATTERNS: readonly RegExp[] = [
-  new RegExp(`\\bcannot find name\\s+['"\`]?(${IDENT})`, "i"),
+  new RegExp(`\\bcannot find name\\s+['"\`]?(${IDENT})${NOT_MEMBER}`, "i"),
   new RegExp(
-    `\\b(?:references?|referencing|uses?|using|calls?|calling|reads?|passes|passing)\\s+(?:an?\\s+|the\\s+)?(?:undefined|undeclared|unresolved)\\s+(?:(?:variable|identifier|name|symbol|function|constant|binding)\\s+)?\`?(${IDENT})\`?`,
+    `\\b(?:references?|referencing|uses?|using|calls?|calling|reads?|passes|passing)\\s+(?:an?\\s+|the\\s+)?(?:undefined|undeclared|unresolved)\\s+(?:(?:variable|identifier|name|symbol|function|constant|binding)\\s+)?\`?(${IDENT})${NOT_MEMBER}\`?`,
     "i",
   ),
   new RegExp(
@@ -337,10 +340,13 @@ const UNDEFINED_NAME_PATTERNS: readonly RegExp[] = [
     "i",
   ),
   new RegExp(
-    `\`?(${IDENT})\`?\\s+is\\s+(?:not defined|undeclared|never (?:defined|declared|imported))\\b`,
+    `\`?(?<![\\w$.])(${IDENT})\`?\\s+is\\s+(?:not defined|undeclared|never (?:defined|declared|imported))\\b`,
     "i",
   ),
-  new RegExp(`\`?(${IDENT})\`?\\s+is\\s+neither\\b[^.]*\\b(?:defined|declared|imported)\\b`, "i"),
+  new RegExp(
+    `\`?(?<![\\w$.])(${IDENT})\`?\\s+is\\s+neither\\b[^.]*\\b(?:defined|declared|imported)\\b`,
+    "i",
+  ),
 ];
 
 /** Words a pattern can catch in place of a name; never treated as one. */
@@ -393,7 +399,12 @@ export function undefinedNameClaim(finding: ReviewFinding): string | undefined {
  * unterminated string or comment, unbalanced brackets) nothing counts, so it
  * can only keep a finding, never drop a true one.
  */
-export function declaresName(text: string, name: string, path = ""): boolean {
+export function declaresName(
+  text: string,
+  name: string,
+  path = "",
+  { types = false }: { types?: boolean } = {},
+): boolean {
   const python = /\.pyi?$/i.test(plainPath(path));
   const scanned = scanSource(
     text,
@@ -404,7 +415,8 @@ export function declaresName(text: string, name: string, path = ""): boolean {
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const after = "(?![\\w$])";
   const lead = `${python ? "^" : "^[ \\t]*"}(?:export\\s+(?:default\\s+)?)?(?:declare\\s+)?(?:async\\s+)?`;
-  const atTop = (match: RegExpExecArray): boolean => depth[match.index] === 0;
+  const atTop = (match: RegExpExecArray): boolean =>
+    depth[match.index] === 0 && (python || startsStatement(code, match.index));
   const each = (pattern: RegExp, test: (match: RegExpExecArray) => boolean): boolean => {
     for (const match of code.matchAll(pattern)) {
       if (atTop(match) && test(match)) return true;
@@ -414,7 +426,7 @@ export function declaresName(text: string, name: string, path = ""): boolean {
   if (
     each(
       new RegExp(
-        `${lead}(?:const|let|var|function\\s*\\*?|class|abstract\\s+class|interface|type|enum|namespace|def|func)\\s+${n}${after}`,
+        `${lead}(?:const|let|var|function\\s*\\*?|class|abstract\\s+class|enum|namespace|def|func${types ? "|interface|type" : ""})\\s+${n}${after}`,
         "gm",
       ),
       () => true,
@@ -445,19 +457,25 @@ export function declaresName(text: string, name: string, path = ""): boolean {
   }
   return (
     each(
-      /^[ \t]*import\s+(?:type\s+)?(?:([A-Za-z_$][\w$]*)\s*,\s*)?\{([^}]*)\}\s*from\b/gm,
-      (match) => match[1] === name || importedNames(match[2] ?? "").includes(name),
+      /^[ \t]*import\s+(type\s+)?(?:([A-Za-z_$][\w$]*)\s*,\s*)?\{([^}]*)\}\s*from\b/gm,
+      (match) =>
+        (types || match[1] === undefined) &&
+        (match[2] === name || importedNames(match[3] ?? "", types).includes(name)),
     ) ||
     each(
-      /^[ \t]*import\s+(?:type\s+)?(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s*(?:,|from\b)/gm,
-      (match) => match[1] === name,
+      /^[ \t]*import\s+(type\s+)?(?:([A-Za-z_$][\w$]*)\s*,\s*)?(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s*(?:,|from\b)/gm,
+      (match) => (types || match[1] === undefined) && (match[2] === name || match[3] === name),
     )
   );
 }
 
-/** The local names an import list binds: `a`, `type b`, `c as d` bind a, b and d. */
-function importedNames(list: string): string[] {
+/**
+ * The local names an import list binds: `a`, `type b`, `c as d` bind a, b and
+ * d. A `type` specifier binds no runtime value, so it counts only with `types`.
+ */
+function importedNames(list: string, types = false): string[] {
   return splitTopLevel(list).flatMap((part) => {
+    if (!types && /^\s*type\s/.test(part)) return [];
     const words = part
       .trim()
       .replace(/^type\s+/, "")
@@ -541,6 +559,44 @@ function closingBracket(text: string, open: number): number | undefined {
   return undefined;
 }
 
+/** Words after which what follows is an expression, not a statement. */
+const EXPRESSION_AFTER_WORDS = new Set([
+  "return",
+  "yield",
+  "await",
+  "typeof",
+  "void",
+  "new",
+  "delete",
+  "in",
+  "of",
+  "case",
+  "throw",
+  "instanceof",
+  "extends",
+]);
+
+/**
+ * Whether the code at `index` starts a statement rather than continuing an
+ * expression: `const saved =\nfunction logger() {}` is a named function
+ * expression, whose name binds nothing outside it.
+ */
+function startsStatement(code: string, index: number): boolean {
+  let j = index - 1;
+  while (j >= 0 && /\s/.test(code[j] as string)) j--;
+  if (j < 0) return true;
+  const prev = code[j] as string;
+  if (/[=(,:?![&|+\-*/%<>~^.]/.test(prev)) return false;
+  if (/[\w$]/.test(prev)) {
+    const word = /([A-Za-z_$][\w$]*)$/.exec(code.slice(Math.max(0, j - 20), j + 1))?.[1];
+    return word === undefined || !EXPRESSION_AFTER_WORDS.has(word);
+  }
+  return true;
+}
+
+/** The bracket each closing bracket must match. */
+const OPENER: Readonly<Record<string, string>> = { ")": "(", "]": "[", "}": "{" };
+
 /** Words after which a `/` starts a regular expression rather than a division. */
 const REGEX_AFTER_WORDS = new Set([
   "return",
@@ -563,7 +619,7 @@ const REGEX_AFTER_WORDS = new Set([
  * The source with every comment and string blanked to spaces (newlines kept,
  * so offsets and line starts stay put), and the bracket depth at each offset.
  * Undefined when the source does not read cleanly: an unterminated string,
- * comment or template, or brackets that do not balance.
+ * comment or template, or brackets that do not balance or pair up.
  */
 function scanSource(
   text: string,
@@ -571,12 +627,12 @@ function scanSource(
 ): { code: string; depth: number[] } | undefined {
   const out = text.split("");
   const depth = new Array<number>(text.length).fill(0);
-  let level = 0;
+  const stack: string[] = [];
   const templates: number[] = [];
   let lastCode = "";
   const blank = (from: number, to: number): void => {
     for (let k = from; k < to && k < text.length; k++) {
-      depth[k] = level;
+      depth[k] = stack.length;
       if (out[k] !== "\n") out[k] = " ";
     }
   };
@@ -591,8 +647,8 @@ function scanSource(
         return j + 1;
       } else if (lang === "js" && text[j] === "$" && text[j + 1] === "{") {
         blank(from, j + 2);
-        templates.push(level);
-        level++;
+        templates.push(stack.length);
+        stack.push("{");
         return j + 2;
       }
     }
@@ -665,13 +721,12 @@ function scanSource(
         continue;
       }
     }
-    depth[i] = level;
+    depth[i] = stack.length;
     if (c === "(" || c === "[" || c === "{") {
-      level++;
+      stack.push(c);
     } else if (c === ")" || c === "]" || c === "}") {
-      level--;
-      if (level < 0) return undefined;
-      if (c === "}" && templates.length > 0 && templates[templates.length - 1] === level) {
+      if (stack.pop() !== OPENER[c]) return undefined;
+      if (c === "}" && templates.length > 0 && templates[templates.length - 1] === stack.length) {
         templates.pop();
         const resume = template(i + 1);
         if (resume === undefined) return undefined;
@@ -683,7 +738,7 @@ function scanSource(
     if (!/\s/.test(c)) lastCode = c;
     i++;
   }
-  if (level !== 0 || templates.length > 0) return undefined;
+  if (stack.length > 0 || templates.length > 0) return undefined;
   return { code: out.join(""), depth };
 }
 
@@ -716,13 +771,30 @@ export function dropUndefinedNameClaims(
   for (const finding of findings) {
     const name = undefinedNameClaim(finding);
     const text = name === undefined ? undefined : fileText(texts, finding.file);
-    if (name !== undefined && typeof text === "string" && declaresName(text, name, finding.file)) {
+    if (
+      name !== undefined &&
+      typeof text === "string" &&
+      declaresName(text, name, finding.file, { types: aboutTypes(finding) })
+    ) {
       dropped.push(finding);
     } else {
       kept.push(finding);
     }
   }
   return { kept, dropped };
+}
+
+/**
+ * Whether a finding is about a type rather than a runtime value, so a
+ * type-only import or declaration can answer it. A claim about a value at
+ * runtime never is: a type-only binding is erased and defines nothing then.
+ */
+function aboutTypes(finding: ReviewFinding): boolean {
+  const text = `${finding.title} ${finding.body}`;
+  return (
+    /\b(?:type|interface|annotation)s?\b/i.test(text) &&
+    !/\b(?:runtime|run time|ReferenceError|value)\b/i.test(text)
+  );
 }
 
 /** The paths to read for {@link dropUndefinedNameClaims}: each cited file, with and without a diff prefix. */

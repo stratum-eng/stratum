@@ -64,6 +64,14 @@ describe("undefinedNameClaim", () => {
     expect(undefinedNameClaim(finding("Uses undeclared variable `count`"))).toBe("count");
   });
 
+  it("does not read a property of a member expression as a name", () => {
+    expect(undefinedNameClaim(finding("`options.logger` is not defined when called with {}"))).toBe(
+      undefined,
+    );
+    expect(undefinedNameClaim(finding("Reads an undefined options.logger"))).toBe(undefined);
+    expect(undefinedNameClaim(finding("Uses an undefined logger."))).toBe("logger");
+  });
+
   it("ignores findings about behavior, not names", () => {
     expect(undefinedNameClaim(finding("Lookup returns undefined when the key is missing"))).toBe(
       undefined,
@@ -121,8 +129,37 @@ describe("declaresName", () => {
     expect(declaresName("import os.path as p\n", "p", "x.py")).toBe(true);
   });
 
+  it("does not count a named function expression", () => {
+    expect(declaresName("const saved =\nfunction logger() {};\nlogger();", "logger")).toBe(false);
+    expect(declaresName("export default\nclass Store {}", "Store")).toBe(true);
+    expect(declaresName("const a = 1\nfunction logger() {}\n", "logger")).toBe(true);
+  });
+
+  it("counts a type-only binding only for a claim about a type", () => {
+    expect(declaresName("import type { Logger } from './l';", "Logger")).toBe(false);
+    expect(declaresName("import { type Logger } from './l';", "Logger")).toBe(false);
+    expect(declaresName("import type Big from 'big';", "Big")).toBe(false);
+    expect(declaresName("interface Logger {}", "Logger")).toBe(false);
+    expect(declaresName("import type { Logger } from './l';", "Logger", "", { types: true })).toBe(
+      true,
+    );
+    expect(declaresName("interface Logger {}", "Logger", "", { types: true })).toBe(true);
+    expect(declaresName("import factory, * as logger from './l';", "logger")).toBe(true);
+    const typeClaim = finding(
+      "`Logger` is not defined",
+      "The parameter's type annotation uses it.",
+    );
+    const valueClaim = finding("`Logger` is not defined", "new Logger() throws at runtime.");
+    const texts = new Map([["src/queue/import-queue.ts", "import type { Logger } from './l';\n"]]);
+    expect(dropUndefinedNameClaims([typeClaim, valueClaim], texts)).toEqual({
+      kept: [valueClaim],
+      dropped: [typeClaim],
+    });
+  });
+
   it("counts nothing when the source does not read cleanly", () => {
     expect(declaresName("const logger = make();\nfunction f() {", "logger")).toBe(false);
+    expect(declaresName("function f() {\nx = 1];\nconst logger = 1;\n[}", "logger")).toBe(false);
     expect(declaresName("const logger = make();\nconst s = 'open;\n", "logger")).toBe(false);
   });
 
