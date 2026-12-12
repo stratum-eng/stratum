@@ -683,12 +683,30 @@ function wsPushBody(lines: string[], pack = "PACKDATA"): Uint8Array {
 const WS_MAIN_PUSH = wsPushBody([`${OID_X} ${OID_Y} refs/heads/main\0report-status`]);
 
 describe("git smart-HTTP proxy — workspace clone+push (Phase A)", () => {
-  it("anonymous clone of a workspace in a public project → proxied (200)", async () => {
+  it("anonymous clone of a workspace in a public project → 401 challenge, nothing proxied", async () => {
+    // A workspace is an in-progress fork, not part of the published project:
+    // even on a public project only writers may read it.
     const env = makeEnv();
     await seedProject(env, { visibility: "public" });
     await seedWorkspace(env);
     const fetchMock = stubFetch(() => okUpstream());
-    const res = await app.fetch(req(WS_UPLOAD_ADV), env);
+    for (const path of [WS_UPLOAD_ADV, WS_UPLOAD]) {
+      const res = await app.fetch(
+        req(path, path === WS_UPLOAD ? { method: "POST", body: "0000" } : {}),
+        env,
+      );
+      expect(res.status).toBe(401);
+      expect(res.headers.get("WWW-Authenticate")).toBe('Basic realm="Stratum"');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("owner clone of a workspace in a public project → proxied (200)", async () => {
+    const env = makeEnv();
+    await seedProject(env, { visibility: "public" });
+    await seedWorkspace(env);
+    const fetchMock = stubFetch(() => okUpstream());
+    const res = await app.fetch(req(WS_UPLOAD_ADV, { headers: basic(OWNER_TOKEN) }), env);
     expect(res.status).toBe(200);
     const [url] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe(`${WS_REMOTE}/info/refs?service=git-upload-pack`);
@@ -817,7 +835,10 @@ describe("git smart-HTTP proxy — workspace clone+push (Phase A)", () => {
     await seedProject(env, { visibility: "public" });
     await seedWorkspace(env);
     const fetchMock = stubFetch(() => okUpstream());
-    await app.fetch(req(WS_UPLOAD, { method: "POST", body: "0000" }), env);
+    await app.fetch(
+      req(WS_UPLOAD, { method: "POST", body: "0000", headers: basic(OWNER_TOKEN) }),
+      env,
+    );
     const [url] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe(`${WS_REMOTE}/git-upload-pack`);
     expect(vi.mocked(freshRepoToken)).toHaveBeenCalledWith(
@@ -830,16 +851,21 @@ describe("git smart-HTTP proxy — workspace clone+push (Phase A)", () => {
 });
 
 describe("git smart-HTTP proxy — workspace read/write asymmetry & passthrough", () => {
-  it("a reader (non-owner, public project) can clone the workspace but cannot push", async () => {
+  it("a reader (non-owner, public project) can neither clone the workspace nor push", async () => {
     const env = makeEnv();
     await seedProject(env, { visibility: "public" });
     await seedWorkspace(env);
-    stubFetch(() => okUpstream());
-    // canReadProject(public) → true for any caller; canWriteProject(non-owner) → false.
-    const clone = await app.fetch(req(WS_UPLOAD_ADV, { headers: basic(OTHER_TOKEN) }), env);
-    expect(clone.status).toBe(200);
-
+    // canReadProject(public) → true for any caller, but a workspace needs
+    // canWriteProject, which a non-owner lacks; refused as for a private project.
     const fetchMock = stubFetch(() => okUpstream());
+    const clone = await app.fetch(req(WS_UPLOAD_ADV, { headers: basic(OTHER_TOKEN) }), env);
+    expect(clone.status).toBe(404);
+    const fetchRpc = await app.fetch(
+      req(WS_UPLOAD, { method: "POST", body: "0000", headers: basic(OTHER_TOKEN) }),
+      env,
+    );
+    expect(fetchRpc.status).toBe(404);
+
     const push = await app.fetch(
       req(WS_RECV, { method: "POST", body: "PACK", headers: basic(OTHER_TOKEN) }),
       env,

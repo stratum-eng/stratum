@@ -243,7 +243,9 @@ describe("smart-HTTP tag READS pass through the proxy unfiltered", () => {
         }),
     );
     const res = await app.fetch(
-      req("/@owner/repo/workspaces/myws.git/info/refs?service=git-upload-pack"),
+      req("/@owner/repo/workspaces/myws.git/info/refs?service=git-upload-pack", {
+        headers: basic(OWNER_TOKEN),
+      }),
       env,
     );
     expect(await res.text()).toBe(TAG_ADVERTISEMENT);
