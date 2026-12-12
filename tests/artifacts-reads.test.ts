@@ -8,6 +8,7 @@ import {
   kvTreeListingCache,
   listFilesInRepoPreferNative,
   loadRepoViewPreferNative,
+  readFileBytesNative,
   readFileFromRepoPreferNative,
   readRepoViewNative,
 } from "../src/storage/artifacts-reads";
@@ -538,6 +539,35 @@ describe("single-purpose native readers", () => {
 
     expect(result).toEqual({ success: true, data: "cloned" });
     expect(vi.mocked(readFileFromRepo)).toHaveBeenCalledWith(REMOTE, "tok", "a.ts", logger, "dev");
+  });
+
+  it("reads a file's bytes natively, and refuses one over the limit without reading it (SI-127)", async () => {
+    const { artifacts, repo } = fakeArtifacts({ [ROOT]: [entry("README.md", "blob")] });
+
+    const found = await readFileBytesNative(artifacts, REMOTE, "README.md", logger, "main", 100);
+    expect(found).toEqual({
+      success: true,
+      data: { kind: "bytes", data: new TextEncoder().encode("# Hello") },
+    });
+    const missing = await readFileBytesNative(artifacts, REMOTE, "nope", logger, "main", 100);
+    expect(missing).toEqual({ success: true, data: { kind: "not-found" } });
+
+    const big = new Blob(["x".repeat(101)]);
+    const arrayBuffer = vi.spyOn(big, "arrayBuffer");
+    repo.readFile.mockResolvedValueOnce(big);
+    const oversize = await readFileBytesNative(artifacts, REMOTE, "big", logger, "main", 100);
+    expect(oversize).toEqual({ success: true, data: { kind: "oversize", size: 101 } });
+    expect(arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed native read of a file's bytes as an error, with no clone", async () => {
+    const { artifacts, repo } = fakeArtifacts({});
+    repo.readFile.mockRejectedValue(new Error("INTERNAL_ERROR"));
+
+    const read = await readFileBytesNative(artifacts, REMOTE, "a.bin", logger, "dev", 3);
+
+    expect(read.success).toBe(false);
+    expect(vi.mocked(readFileFromRepo)).not.toHaveBeenCalled();
   });
 
   it("never reads more history than the 50 commits the clone path returned", async () => {

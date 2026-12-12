@@ -6,7 +6,14 @@ vi.mock("../src/storage/git-ops", () => ({
   readFileFromRepo: vi.fn(),
 }));
 
+vi.mock("../src/storage/artifacts-reads", () => ({
+  readFileBytesNative: vi.fn(),
+}));
+
+import { readFileBytesNative } from "../src/storage/artifacts-reads";
 import { readFileFromRepo } from "../src/storage/git-ops";
+import type { ArtifactsNamespace } from "../src/types";
+import { MAX_RAW_FILE_BYTES } from "../src/ui/raw-file";
 
 describe("isValidFilePath", () => {
   it("accepts a simple root-level filename", () => {
@@ -113,5 +120,77 @@ describe("getFileContent", () => {
     });
     const result = await getFileContent("remote", "token", "file.ts", defaultLogger);
     expect(result.success).toBe(false);
+  });
+});
+
+describe("getFileContent, read natively (SI-127)", () => {
+  const artifacts = {} as ArtifactsNamespace;
+  const read = (path: string) =>
+    getFileContent("remote", "token", path, defaultLogger, "main", artifacts);
+
+  it("reports a binary file with its size, and reads text as before", async () => {
+    vi.mocked(readFileBytesNative).mockResolvedValueOnce({
+      success: true,
+      data: { kind: "bytes", data: new Uint8Array([0x89, 0x50, 0, 1]) },
+    });
+    expect(await read("a.png")).toEqual({ success: true, data: { kind: "binary", bytes: 4 } });
+
+    vi.mocked(readFileBytesNative).mockResolvedValueOnce({
+      success: true,
+      data: { kind: "bytes", data: new TextEncoder().encode("héllo") },
+    });
+    expect(await read("a.txt")).toEqual({
+      success: true,
+      data: { kind: "content", value: "héllo" },
+    });
+    expect(vi.mocked(readFileBytesNative)).toHaveBeenLastCalledWith(
+      artifacts,
+      "remote",
+      "a.txt",
+      defaultLogger,
+      "main",
+      MAX_RAW_FILE_BYTES,
+    );
+  });
+
+  it("reports a file over the raw limit with its size, never reading it", async () => {
+    vi.mocked(readFileBytesNative).mockResolvedValueOnce({
+      success: true,
+      data: { kind: "oversize", size: 20_000_000 },
+    });
+    expect(await read("big.png")).toEqual({
+      success: true,
+      data: { kind: "oversize", bytes: 20_000_000 },
+    });
+  });
+
+  it("reports text over 512 KB as oversize, with its size", async () => {
+    vi.mocked(readFileBytesNative).mockResolvedValueOnce({
+      success: true,
+      data: { kind: "bytes", data: new Uint8Array(512 * 1024 + 1).fill(0x61) },
+    });
+    expect(await read("big.txt")).toEqual({
+      success: true,
+      data: { kind: "oversize", bytes: 512 * 1024 + 1 },
+    });
+  });
+
+  it("is not-found for a missing file, and falls back to a clone when the native read fails", async () => {
+    vi.mocked(readFileBytesNative).mockResolvedValueOnce({
+      success: true,
+      data: { kind: "not-found" },
+    });
+    expect(await read("nope.ts")).toEqual({ success: true, data: { kind: "not-found" } });
+
+    const { AppError } = await import("../src/utils/errors");
+    vi.mocked(readFileBytesNative).mockResolvedValueOnce({
+      success: false,
+      error: new AppError("down", "EXTERNAL_SERVICE_ERROR", 502),
+    });
+    vi.mocked(readFileFromRepo).mockResolvedValueOnce({ success: true, data: "cloned" });
+    expect(await read("a.ts")).toEqual({
+      success: true,
+      data: { kind: "content", value: "cloned" },
+    });
   });
 });

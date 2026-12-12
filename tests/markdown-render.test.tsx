@@ -115,32 +115,55 @@ describe("renderMarkdown: relative links (README)", () => {
     expect(html).toContain('<a href="/@acme/app">root</a>');
   });
 
-  it("links a repo image to its file instead of showing a broken image", () => {
+  it("shows a repo raster image from the raw route, and links any other repo image to its file (SI-127)", () => {
     const html = renderMarkdown(
-      '![Architecture](docs/arch.png) ![](img/logo.svg) <img src="x.png">',
-      {
-        links: README,
-      },
-    );
-    expect(html).toContain('<a href="/@acme/app/blob/docs/arch.png">Architecture</a>');
-    expect(html).toContain('<a href="/@acme/app/blob/img/logo.svg">logo.svg</a>');
-    expect(html).toContain('<a href="/@acme/app/blob/x.png">x.png</a>');
-    expect(html).not.toContain("<img");
-  });
-
-  it("keeps a badge's own link when its image is in the repo, with no nested link", () => {
-    const html = renderMarkdown(
-      "[![CI](badges/ci.svg)](https://ci.example/run) ![Logo](logo.png)",
+      '![Architecture](docs/arch.png) ![](img/logo.svg) <img src="x.png" width="120"> ![Shot](<../shots/a b.JPG> "Home")',
       {
         links: README,
       },
     );
     expect(html).toContain(
+      '<img src="/@acme/app/raw/docs/arch.png" alt="Architecture" loading="lazy" decoding="async" />',
+    );
+    expect(html).toContain(
+      '<img src="/@acme/app/raw/x.png" alt="" width="120" loading="lazy" decoding="async" />',
+    );
+    expect(html).toContain(
+      '<img src="/@acme/app/raw/shots/a%20b.JPG" alt="Shot" title="Home" loading="lazy" decoding="async" />',
+    );
+    // An SVG is never served inline, so it stays a link to its file page.
+    expect(html).toContain('<a href="/@acme/app/blob/img/logo.svg">logo.svg</a>');
+    expect(html).not.toContain("raw/img/logo.svg");
+  });
+
+  it("serves a repo image from the branch being browsed", () => {
+    const html = renderMarkdown("![Logo](logo.png)", {
+      links: { ...README, ref: "release/2.x" },
+    });
+    expect(html).toContain('src="/@acme/app/raw/logo.png?ref=release%2F2.x"');
+  });
+
+  it("leaves an image hosted elsewhere as written", () => {
+    const html = renderMarkdown("![Badge](https://img.example/b.png)", { links: README });
+    expect(html).toContain('<img src="https://img.example/b.png" alt="Badge" />');
+  });
+
+  it("keeps a badge's own link when its image is in the repo, with no nested link", () => {
+    const html = renderMarkdown(
+      "[![CI](badges/ci.svg)](https://ci.example/run) [![Logo](logo.png)](https://example.com)",
+      {
+        links: README,
+      },
+    );
+    // A repo SVG inside a link is the link's text: a nested link would lose the outer one.
+    expect(html).toContain(
       '<a href="https://ci.example/run" rel="noopener noreferrer" target="_blank">CI</a>',
     );
     expect(html).not.toContain("badges/ci.svg");
-    // A standalone repo image still links to its file.
-    expect(html).toContain('<a href="/@acme/app/blob/logo.png">Logo</a>');
+    // A repo raster image inside a link shows as itself, inside the outer link.
+    expect(html).toContain(
+      '<a href="https://example.com" rel="noopener noreferrer" target="_blank"><img src="/@acme/app/raw/logo.png" alt="Logo" loading="lazy" decoding="async" /></a>',
+    );
   });
 
   it("points a heading link at the repo root to the README's prefixed anchor", () => {
