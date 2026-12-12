@@ -12,7 +12,11 @@
  *   request the push mirror, so a push that did not come through a Stratum
  *   merge still reaches GitHub without waiting for the five-minute sweep.
  * - **A workspace moved:** build the diff for its open change now and store
- *   it, so the change page's first view after a push is a cache hit.
+ *   it, so the change page's first view after a push is a cache hit. When the
+ *   base branch's policy sets `evaluateOnPush: true` (SI-150, off by default),
+ *   start an evaluation of the new revision instead, which builds and stores
+ *   that same diff. A revision already evaluated, or a change already being
+ *   evaluated, is left alone, so a push spends at most one evaluation.
  *
  * - **A project import finished (SI-150):** `cf.artifacts.repo.imported`
  *   finishes an import whose own call stopped waiting (it gives up after two
@@ -27,14 +31,22 @@
  * it. Every action re-reads the current tips natively and is safe to repeat.
  * An event Stratum does not recognise does nothing.
  */
+import { loadPolicy } from "../evaluation";
+import { llmProviderCatalog } from "../evaluation/llm-providers";
 import { requestPushMirror } from "../github/mirror";
 import { finishImport } from "../queue/import-queue";
 import { cacheEvaluatedDiff } from "../services/change-diff";
 import { workspaceDiff } from "../services/change-flow";
+import { dispatchEvaluationRun } from "../services/evaluation-run";
 import { withArtifactsRepo } from "../storage/artifacts-reads";
 import { claimChangeDiffRefresh, readChangeDiffCache } from "../storage/change-diff-cache";
+import {
+  TERMINAL_CHANGE_STATUSES,
+  beginEvaluationRun,
+  newEvaluationRunId,
+} from "../storage/change-evaluation";
 import { listOpenChangesForWorkspace } from "../storage/changes";
-import { artifactsRepoNameFromRemote } from "../storage/git-ops";
+import { artifactsRepoNameFromRemote, freshRepoToken } from "../storage/git-ops";
 import {
   STALLED_THRESHOLD_MS,
   getImportProgress,
@@ -45,6 +57,7 @@ import {
 import { readRepoSnapshot, writeSnapshotFromRepo } from "../storage/repo-snapshot";
 import { getProjectById, getProjectByPath, getWorkspace } from "../storage/state";
 import {
+  type Change,
   type Env,
   type ImportStatus,
   type ProjectEntry,
@@ -85,6 +98,8 @@ export type RepoEventOutcome =
       projectId: string;
       workspace: string;
       diff: "built" | "cached" | "skipped";
+      /** Set when the push started an evaluation (`evaluateOnPush`, SI-150). */
+      evaluation?: "started";
     };
 
 /** Repo names Stratum creates: project `<ns>__<slug>`, or a workspace name. */
@@ -242,6 +257,92 @@ export interface RepoEventDeps {
   requestPushMirror: typeof requestPushMirror;
   readLiveTip: typeof readLiveTip;
   finishImport: typeof finishImport;
+  evaluateOnPushEnabled: typeof evaluateOnPushEnabled;
+  startPushEvaluation: typeof startPushEvaluation;
+}
+
+/**
+ * Whether the project's base branch policy sets `evaluateOnPush: true`. Read
+ * from the base branch, never the change, so a change cannot turn it on for
+ * itself. A policy that cannot be read, or is invalid, counts as off.
+ */
+export async function evaluateOnPushEnabled(
+  env: Env,
+  project: ProjectEntry,
+  logger: Logger,
+): Promise<boolean> {
+  const token = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
+  if (!token.success) return false;
+  try {
+    const policy = await loadPolicy(
+      project.remote,
+      token.data,
+      logger,
+      projectDefaultBranch(project),
+      llmProviderCatalog(env, logger),
+      { artifacts: env.ARTIFACTS },
+    );
+    return policy.configError === undefined && policy.evaluateOnPush === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Start an evaluation of a change on behalf of the person who opened it, the
+ * same way the evaluate route does with a queue bound. False when the change
+ * could not take one (it finished in the meantime).
+ */
+export async function startPushEvaluation(
+  env: Env,
+  logger: Logger,
+  changeId: string,
+  requestedBy: string,
+): Promise<boolean> {
+  const runId = newEvaluationRunId();
+  const begun = await beginEvaluationRun(env.DB, logger, { changeId, runId, requestedBy });
+  if (!begun.success || !begun.data.started) return false;
+  await dispatchEvaluationRun(env, logger, { changeId, runId });
+  logger.info("Evaluation started by a workspace push", { changeId, runId });
+  return true;
+}
+
+/**
+ * Start an evaluation for a push when the project asked for it
+ * (`evaluateOnPush`). Cheap checks come first, so a project that leaves it off
+ * pays one policy read per push to a workspace with an open change, and
+ * nothing more. It skips, and spends nothing, when:
+ * - no evaluation queue is bound (an inline run would hold this step);
+ * - the change is finished, not imported, or already being evaluated;
+ * - the pushed revision is the one already evaluated;
+ * - the event is stale: the workspace's branch has moved past it, so a later
+ *   event covers the newer revision.
+ */
+async function maybeEvaluateOnPush(
+  env: Env,
+  project: ProjectEntry,
+  change: Change,
+  workspaceRemote: string,
+  event: RepoPushedEvent,
+  deps: RepoEventDeps,
+  logger: Logger,
+): Promise<boolean> {
+  if (!env.EVALUATION_QUEUE) return false;
+  if (
+    change.status === "evaluating" ||
+    change.status === "external" ||
+    TERMINAL_CHANGE_STATUSES.includes(change.status)
+  ) {
+    return false;
+  }
+  if (change.evaluatedSha === event.after) return false;
+  const branch = projectDefaultBranch(project);
+  if (event.ref !== `refs/heads/${branch}`) return false;
+  if (!change.createdByUserId) return false;
+  if (!(await deps.evaluateOnPushEnabled(env, project, logger))) return false;
+  const live = await deps.readLiveTip(env, workspaceRemote, branch, logger);
+  if (live !== event.after) return false;
+  return deps.startPushEvaluation(env, logger, change.id, change.createdByUserId);
 }
 
 /**
@@ -330,6 +431,17 @@ async function onWorkspacePushed(
     const open = await listOpenChangesForWorkspace(env.DB, logger, scope, repoName, 1);
     const change = open.success ? open.data[0] : undefined;
     if (!change) continue;
+    if (
+      await maybeEvaluateOnPush(env, project, change, workspace.data.remote, event, deps, logger)
+    ) {
+      return {
+        kind: "workspace",
+        projectId,
+        workspace: repoName,
+        diff: "skipped",
+        evaluation: "started",
+      };
+    }
     // An evaluation builds and stores this same diff itself.
     if (change.status === "evaluating") {
       return { kind: "workspace", projectId, workspace: repoName, diff: "skipped" };
@@ -549,5 +661,7 @@ export function repoEventDeps(): RepoEventDeps {
     requestPushMirror,
     readLiveTip,
     finishImport,
+    evaluateOnPushEnabled,
+    startPushEvaluation,
   };
 }

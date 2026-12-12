@@ -420,3 +420,18 @@ describe("the gate against stored checks", () => {
     );
   });
 });
+
+describe("evaluateOnPush (SI-150)", () => {
+  const base = "evaluators:\n  - type: diff\n";
+  it("is on only for a literal true", () => {
+    const on = parsePolicyContent(`${base}evaluateOnPush: true\n`, "yaml", logger);
+    expect(on.status === "ok" && on.policy.evaluateOnPush).toBe(true);
+    for (const value of ["false", '"yes"', "1", "{ on: true }"]) {
+      const off = parsePolicyContent(`${base}evaluateOnPush: ${value}\n`, "yaml", logger);
+      expect(off.status).toBe("ok");
+      expect(off.status === "ok" && off.policy.evaluateOnPush).toBeUndefined();
+    }
+    const absent = parsePolicyContent(base, "yaml", logger);
+    expect(absent.status === "ok" && absent.policy.evaluateOnPush).toBeUndefined();
+  });
+});

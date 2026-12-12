@@ -5,6 +5,7 @@ import {
   handleRepoEvent,
   parseRepoImportedEvent,
   parseRepoPushedEvent,
+  startPushEvaluation,
 } from "../src/events/repo-events";
 import { cacheEvaluatedDiff } from "../src/services/change-diff";
 import { readChangeDiffCache } from "../src/storage/change-diff-cache";
@@ -321,6 +322,99 @@ describe("RepoEventsWorkflow", () => {
     expect(outcome).toEqual({ kind: "ignored", reason: "not an event this handler reads" });
     expect(step.do).toHaveBeenCalledTimes(1);
     expect(step.do.mock.calls[0]?.[1]).toMatchObject({ retries: { limit: 2 } });
+  });
+});
+
+// --- SI-150: evaluate on push ---------------------------------------------------
+
+describe("handleRepoEvent: evaluateOnPush", () => {
+  function evalSetup(
+    opts: { evaluatedSha?: string; status?: string; enabled?: boolean; live?: string | null } = {},
+  ) {
+    const ctx = setup({ changeStatus: opts.status ?? "accepted" });
+    ctx.raw
+      .prepare(
+        "UPDATE changes SET created_by_user_id = 'usr_author', evaluated_sha = ? WHERE id = 'chg_1'",
+      )
+      .run(opts.evaluatedSha ?? B);
+    const send = vi.fn(async () => {});
+    const env = { ...ctx.env, EVALUATION_QUEUE: { send } } as unknown as Env;
+    const evaluateOnPushEnabled = vi.fn(async () => opts.enabled ?? true);
+    const startPushEvaluation = vi.fn(async () => true);
+    ctx.deps.readLiveTip.mockResolvedValue(opts.live === undefined ? A : opts.live);
+    const deps = { ...ctx.deps, evaluateOnPushEnabled, startPushEvaluation };
+    return { ...ctx, env, send, deps };
+  }
+
+  it("starts an evaluation of the pushed revision for the change's author when the policy asks", async () => {
+    const { env, deps } = evalSetup();
+    const outcome = await handleRepoEvent(env, pushed("fix-retries"), deps, logger);
+    expect(outcome).toEqual({
+      kind: "workspace",
+      projectId: "proj-1",
+      workspace: "fix-retries",
+      diff: "skipped",
+      evaluation: "started",
+    });
+    expect(deps.startPushEvaluation).toHaveBeenCalledWith(env, logger, "chg_1", "usr_author");
+    // The evaluation builds and stores the diff itself.
+    expect(deps.workspaceDiff).not.toHaveBeenCalled();
+  });
+
+  it("is off unless the base branch's policy turns it on", async () => {
+    const { env, deps } = evalSetup({ enabled: false });
+    const outcome = await handleRepoEvent(env, pushed("fix-retries"), deps, logger);
+    expect(outcome).toMatchObject({ diff: "built" });
+    expect(outcome).not.toHaveProperty("evaluation");
+    expect(deps.startPushEvaluation).not.toHaveBeenCalled();
+  });
+
+  it("spends nothing on a revision already evaluated, or a change already being evaluated", async () => {
+    const same = evalSetup({ evaluatedSha: A });
+    await handleRepoEvent(same.env, pushed("fix-retries"), same.deps, logger);
+    expect(same.deps.startPushEvaluation).not.toHaveBeenCalled();
+    expect(same.deps.evaluateOnPushEnabled).not.toHaveBeenCalled();
+    const running = evalSetup({ status: "evaluating" });
+    await handleRepoEvent(running.env, pushed("fix-retries"), running.deps, logger);
+    expect(running.deps.startPushEvaluation).not.toHaveBeenCalled();
+  });
+
+  it("leaves a stale event to the later push: the workspace has moved past it", async () => {
+    const { env, deps } = evalSetup({ live: B });
+    await handleRepoEvent(env, pushed("fix-retries", "refs/heads/main", A), deps, logger);
+    expect(deps.startPushEvaluation).not.toHaveBeenCalled();
+  });
+
+  it("starts nothing without an evaluation queue", async () => {
+    const ctx = evalSetup();
+    const env = { ...ctx.env, EVALUATION_QUEUE: undefined } as unknown as Env;
+    await handleRepoEvent(env, pushed("fix-retries"), ctx.deps, logger);
+    expect(ctx.deps.startPushEvaluation).not.toHaveBeenCalled();
+    expect(ctx.deps.evaluateOnPushEnabled).not.toHaveBeenCalled();
+  });
+
+  it("begins a run in the author's name and queues it", async () => {
+    const { env, raw, send } = evalSetup();
+    expect(await startPushEvaluation(env, logger, "chg_1", "usr_author")).toBe(true);
+    const row = raw
+      .prepare("SELECT status, eval_requested_by, eval_run_id FROM changes WHERE id = 'chg_1'")
+      .get() as { status: string; eval_requested_by: string; eval_run_id: string };
+    expect(row).toMatchObject({ status: "evaluating", eval_requested_by: "usr_author" });
+    expect(send).toHaveBeenCalledWith({
+      type: "change.evaluate",
+      changeId: "chg_1",
+      runId: row.eval_run_id,
+    });
+  });
+
+  it("does not begin a run on a change that finished in the meantime", async () => {
+    const { env, raw, send } = evalSetup({ status: "merged" });
+    expect(await startPushEvaluation(env, logger, "chg_1", "usr_author")).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(
+      (raw.prepare("SELECT status FROM changes WHERE id = 'chg_1'").get() as { status: string })
+        .status,
+    ).toBe("merged");
   });
 });
 
