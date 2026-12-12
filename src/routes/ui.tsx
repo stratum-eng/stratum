@@ -34,6 +34,7 @@ import {
   revokeApiToken,
 } from "../storage/api-tokens";
 import {
+  FILE_TOO_LARGE,
   kvTagDetailCache,
   kvTreeListingCache,
   loadRepoViewPreferNative,
@@ -79,6 +80,7 @@ import { ownerHasClaims, usernameNamespaceTaken } from "../storage/project-names
 import { listSecretNames } from "../storage/project-secrets";
 import { getProvenance } from "../storage/provenance";
 import { getPushMirror } from "../storage/push-mirrors";
+import { getRepoSize } from "../storage/repo-size";
 import { readRepoSnapshot } from "../storage/repo-snapshot";
 import {
   type RepoViewCacheProject,
@@ -131,7 +133,7 @@ import { FileViewerPage } from "../ui/pages/file-viewer";
 import { HomePage, PUBLIC_PROJECT } from "../ui/pages/home";
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../ui/pages/issues";
 import { NewProjectPage, newProjectError } from "../ui/pages/new-project";
-import { ProjectSettingsPage } from "../ui/pages/project-settings";
+import { ProjectSettingsPage, type RepoSizeView } from "../ui/pages/project-settings";
 import { RepoPage } from "../ui/pages/repo";
 import {
   type FreshCredential,
@@ -3270,6 +3272,19 @@ app.get("/:namespace/:slug/settings", async (c) => {
     }
   }
 
+  // Repository size against the storage limit (SI-68), as the nightly backup
+  // last measured it. A failed read is its own state, not "not measured yet".
+  let repoSize: RepoSizeView;
+  try {
+    const size = await getRepoSize(c.env.DB, project.id);
+    repoSize = size ? { state: "measured", ...size } : { state: "unmeasured" };
+  } catch (error) {
+    logger.warn("Failed to read repository size", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    repoSize = { state: "unavailable" };
+  }
+
   return c.html(
     <ProjectSettingsPage
       project={{
@@ -3277,6 +3292,7 @@ app.get("/:namespace/:slug/settings", async (c) => {
         createdAt: project.createdAt,
         ...(sourceUrl !== undefined ? { sourceUrl } : {}),
       }}
+      repoSize={repoSize}
       isOwner={isOwner}
       canManageSecrets={showSecrets}
       secrets={secretsResult?.success ? secretsResult.data : []}
@@ -3347,7 +3363,14 @@ app.get("/:namespace/:slug/raw/*", async (c) => {
     refResolution.branch,
     MAX_RAW_FILE_BYTES,
   );
-  if (!read.success) return c.text("This file can't be read right now. Try again shortly.", 503);
+  if (!read.success) {
+    // Storage refuses a file over its 32 MiB per-file limit (SI-68): the same
+    // answer as a file over this route's own limit, not "try again".
+    if (read.error.code === FILE_TOO_LARGE) {
+      return c.text("This file is too large to serve here (over 10 MB).", 413);
+    }
+    return c.text("This file can't be read right now. Try again shortly.", 503);
+  }
   if (read.data.kind === "not-found") return notFound();
   if (read.data.kind === "oversize") {
     return c.text("This file is too large to serve here (over 10 MB).", 413);

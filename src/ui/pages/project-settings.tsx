@@ -1,12 +1,27 @@
 import type { FC } from "hono/jsx";
 import type { PushMirrorView } from "../../routes/mirror";
 import type { ResyncNotice } from "../../routes/resync";
+import {
+  REPO_SIZE_WARN_RATIO,
+  artifactsRepoLimitBytes,
+  formatRepoBytes,
+} from "../../services/import-size-check";
 import type { IssueImportRun } from "../../storage/github-issue-import";
 import type { ProjectSecretSummary } from "../../storage/project-secrets";
 import { FieldError, fieldAttrs } from "../components/field-error";
 import { ProjectHeader } from "../components/project-header";
 import { AbsoluteTime, Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
+
+/**
+ * The repository's size against its storage limit (SI-68), as the nightly
+ * backup last measured it. `unmeasured` is no measurement yet; `unavailable`
+ * is a failed read, which must not look like "not measured".
+ */
+export type RepoSizeView =
+  | { state: "measured"; bytes: number; measuredAt: string }
+  | { state: "unmeasured" }
+  | { state: "unavailable" };
 
 interface ProjectSettingsProps {
   project: {
@@ -20,6 +35,8 @@ interface ProjectSettingsProps {
     autoSyncEnabled?: boolean;
   };
   isOwner: boolean;
+  /** Absent on pages rendered without it; shown as not measured yet. */
+  repoSize?: RepoSizeView;
   /**
    * Names and metadata only. There is no read path for a secret value anywhere
    * in the codebase, so the page could not render one even if it wanted to —
@@ -145,9 +162,75 @@ const RunSummary: FC<{ run: IssueImportRun }> = ({ run }) => {
   }
 };
 
+/** Whole percent of the limit used, rounded down so 79.6% never reads as 80%. */
+function percentUsed(bytes: number, limit: number): number {
+  return Math.max(0, Math.floor((bytes / limit) * 100));
+}
+
+/**
+ * The repository size row of the General card: the figure in words, a meter
+ * under it, and when it was measured (DESIGN.md › Meters).
+ */
+const RepoSizeValue: FC<{ size: RepoSizeView; createdAt: string }> = ({ size, createdAt }) => {
+  const limit = artifactsRepoLimitBytes(createdAt);
+  const limitText = formatRepoBytes(limit);
+  if (size.state === "unavailable") {
+    return (
+      <p class="settings-help">
+        The repository size could not be read just now. Reload the page to try again.
+      </p>
+    );
+  }
+  if (size.state === "unmeasured") {
+    return (
+      <p class="settings-help">
+        Not measured yet. The nightly backup measures it; the limit is {limitText}.
+      </p>
+    );
+  }
+  const percent = percentUsed(size.bytes, limit);
+  const full = size.bytes >= limit;
+  const warning = !full && size.bytes >= limit * REPO_SIZE_WARN_RATIO;
+  const meterClass = full
+    ? "storage-meter storage-meter-full"
+    : warning
+      ? "storage-meter storage-meter-warning"
+      : "storage-meter";
+  return (
+    <>
+      <span class="storage-figure">
+        <span>
+          About {formatRepoBytes(size.bytes)} of {limitText}{" "}
+          <span class="text-muted">({percent}%)</span>
+        </span>
+        {full && <span class="badge badge-error">Full</span>}
+        {warning && <span class="badge badge-warning">Nearly full</span>}
+      </span>
+      <div
+        class={meterClass}
+        role="img"
+        aria-label={`Repository storage: about ${formatRepoBytes(size.bytes)} of ${limitText}, ${percent}% used`}
+      >
+        <div
+          class="storage-meter-fill"
+          style={`width: ${Math.min(100, percent)}%`} // design-exception: computed width
+        />
+      </div>
+      <p class="settings-help">
+        {full &&
+          `Storage refuses pushes once the repository reaches ${limitText}. Remove large files from its history, or move them out of the repository, to make room. `}
+        {warning &&
+          `Storage refuses pushes at ${limitText}. Remove large files from its history, or move them out of the repository, before it fills. `}
+        Measured by the nightly backup <Timestamp iso={size.measuredAt} />.
+      </p>
+    </>
+  );
+};
+
 export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   project,
   isOwner,
+  repoSize,
   secrets,
   secretsUnavailable,
   canManageSecrets,
@@ -184,6 +267,13 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
           <dt>Created</dt>
           <dd>
             <Timestamp iso={project.createdAt} />
+          </dd>
+          <dt>Repository size</dt>
+          <dd>
+            <RepoSizeValue
+              size={repoSize ?? { state: "unmeasured" }}
+              createdAt={project.createdAt}
+            />
           </dd>
         </dl>
       </div>

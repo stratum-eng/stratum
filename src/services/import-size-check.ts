@@ -27,6 +27,29 @@ import type { Logger } from "../utils/logger";
 
 /** Storage per Artifacts repository created on or after 2026-09-29. */
 export const ARTIFACTS_REPO_LIMIT_BYTES = 1_000_000_000;
+/** Storage per repository for repositories created before 2026-09-29. */
+export const ARTIFACTS_LEGACY_REPO_LIMIT_BYTES = 10_000_000_000;
+/** Repositories created from this time on hold {@link ARTIFACTS_REPO_LIMIT_BYTES}. */
+export const ARTIFACTS_REPO_LIMIT_SINCE = "2026-09-29T00:00:00.000Z";
+
+/**
+ * The storage limit of a repository created at `createdAt` (an ISO timestamp):
+ * 1 GB from 2026-09-29, 10 GB before. A project's repository is created with
+ * the project, so its creation time stands in for the repository's. An
+ * unreadable time gets the lower limit, the one that warns sooner.
+ *
+ * Only the settings page needs this. Imports keep using
+ * {@link ARTIFACTS_REPO_LIMIT_BYTES}, since every import creates a new
+ * repository; pushes have no Stratum-side size check (Artifacts itself
+ * refuses one over the repository's limit).
+ */
+export function artifactsRepoLimitBytes(createdAt: string): number {
+  const at = Date.parse(createdAt);
+  return Number.isFinite(at) && at < Date.parse(ARTIFACTS_REPO_LIMIT_SINCE)
+    ? ARTIFACTS_LEGACY_REPO_LIMIT_BYTES
+    : ARTIFACTS_REPO_LIMIT_BYTES;
+}
+
 /** Largest single file Artifacts accepts. */
 export const ARTIFACTS_FILE_LIMIT_BYTES = 32 * 1024 * 1024;
 /** Share of the repository limit at which a full-history import is flagged. */

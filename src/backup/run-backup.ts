@@ -2,6 +2,7 @@ import { recordAudit } from "../storage/audit";
 import { RUN_MANIFEST_KEY, pruneRuns, putBlob } from "../storage/backup-store";
 import { BACKUP_TABLES, exportTable } from "../storage/d1-backup";
 import { exportKvIdentity } from "../storage/kv-backup";
+import { recordRepoSize } from "../storage/repo-size";
 import { listProjects } from "../storage/state";
 import type { Env, ProjectEntry } from "../types";
 import type { Logger } from "../utils/logger";
@@ -173,6 +174,27 @@ export async function runBackup(
   }
 }
 
+/**
+ * Record a repository's measured size for project settings (SI-68). Never
+ * throws: a size that fails to save must not fail the repo's backup.
+ */
+async function recordRepoSizeSoftly(
+  env: Env,
+  logger: Logger,
+  projectId: string,
+  bytes: number,
+  measuredAt: string,
+): Promise<void> {
+  try {
+    await recordRepoSize(env.DB, projectId, bytes, measuredAt);
+  } catch (error) {
+    logger.warn("Backup: failed to record repository size", {
+      projectId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 /** Snapshot one repo into the run, recording its outcome in `summary`. Never
  * throws: one repo failing must not abort the run. */
 async function backupRepo(
@@ -191,6 +213,9 @@ async function backupRepo(
       logger.error("Backup: repo snapshot failed", snap.error, { projectId: project.id });
     } else {
       const result: SnapshotResult = snap.data;
+      if (result.repoBytes !== undefined) {
+        await recordRepoSizeSoftly(env, logger, project.id, result.repoBytes, runTs);
+      }
       if (result.status === "skipped") {
         summary.repos.skipped.push({ projectId: project.id, reason: result.reason });
       } else {

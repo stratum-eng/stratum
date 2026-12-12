@@ -403,6 +403,16 @@ colors from the status table. Badges are for state only, never decoration.
 Don't repeat a badge that the current filter already implies (no "Open" on
 every row of the Open filter).
 
+**Meters.** How much of a fixed limit is used (repository storage in project
+settings) is the figure first, in words ("420 MB of 1 GB (42%)"), then a
+`.storage-meter` bar under it: an 8px `bg-raised` track, `sm` radius, at most
+420px wide, filled in `accent-solid`, `warning-text` from 80% (with a "Nearly
+full" warning badge) and `danger-text` at the limit (with a "Full" danger
+badge). The fill's width is the one computed inline style. The bar is
+`role="img"` with an `aria-label` that says the same as the words, so color is
+never the only signal. A figure that is not known yet says when it will be,
+not "0".
+
 **Cards.** `bg-card`, 1px `border`, `md` radius, 20px padding, title in
 `title-card`. Don't nest a card in a card. A card that holds one line of
 text is a row, not a card.

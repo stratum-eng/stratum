@@ -467,6 +467,24 @@ A commit through the API, the CLI or `stratum_commit` takes files and patches
 up to 10 MiB each, and 25 MiB in all (8 MB over MCP). Push a larger file over
 the workspace's git remote instead, which takes files up to 32 MiB.
 
+### A file says it is too large to display or serve
+
+The file page shows text files up to 512 KB and the raw file link serves files
+up to 10 MB. Stratum's storage also refuses to read any file over 32 MiB; such
+a file shows as too large to display, and its raw link answers `413`, rather
+than as an error. Clone the repository to get the file.
+
+### How close is the repository to its storage limit?
+
+Project settings show the repository's size under **General**, against its
+limit: 1 GB for a project created on or after 2026-09-29, 10 GB before. The
+nightly backup measures it from a full copy of the history, so the figure can
+be a day old, says when it was measured, and reads "Not measured yet" until
+the first backup reaches the project. From 80% the row says the repository is
+nearly full. At the limit, storage refuses pushes: remove large files from the
+history, or move them out of the repository. (An import always creates a new
+repository, so it is checked against 1 GB whatever the project's age.)
+
 ## Getting help
 
 Include the machine-readable `code` where there is one, the project path, and

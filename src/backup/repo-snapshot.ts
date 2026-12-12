@@ -71,9 +71,45 @@ export interface RepoSnapshot {
   manifest: RepoManifest;
 }
 
+/**
+ * `repoBytes` is the size of the repository's git objects as the full clone
+ * stored them (packs and loose objects under `.git/objects`), measured before
+ * the walk so a repository skipped as too large or empty still reports it
+ * (SI-68). It is absent when the measurement failed.
+ */
 export type SnapshotResult =
-  | { status: "ok"; snapshot: RepoSnapshot }
-  | { status: "skipped"; reason: string };
+  | { status: "ok"; snapshot: RepoSnapshot; repoBytes?: number }
+  | { status: "skipped"; reason: string; repoBytes?: number };
+
+/**
+ * The bytes of every file under `<dir>/.git/objects`: the packs a clone
+ * fetched plus any loose objects, which is how the repository is stored and
+ * what counts toward its storage limit, give or take Artifacts' own packing.
+ * `undefined` when the directory cannot be read.
+ */
+export async function repoObjectBytes(fs: NodeFS, dir: string): Promise<number | undefined> {
+  const root = `${dir.replace(/\/+$/, "")}/.git/objects`;
+  const sizeOf = (stat: unknown) => {
+    const size = (stat as { size?: unknown }).size;
+    return typeof size === "number" && Number.isFinite(size) ? size : 0;
+  };
+  try {
+    let total = 0;
+    const pending = [root];
+    while (pending.length > 0) {
+      const path = pending.pop() as string;
+      for (const name of await fs.promises.readdir(path)) {
+        const child = `${path}/${name}`;
+        const stat = await fs.promises.lstat(child);
+        if (stat.isDirectory()) pending.push(child);
+        else if (stat.isFile()) total += sizeOf(stat);
+      }
+    }
+    return total;
+  } catch {
+    return undefined;
+  }
+}
 
 interface WalkResult {
   objects: { oid: string; bytes: Uint8Array }[];
@@ -473,10 +509,15 @@ export async function snapshotRepo(
   });
   if (!clone.success) return err(clone.error);
 
+  // Measured from the clone before the walk, so a repository the walk skips as
+  // too large still reports how big it is (SI-68).
+  const repoBytes = await repoObjectBytes(clone.data.fs, clone.data.dir);
+  const sized = repoBytes !== undefined ? { repoBytes } : {};
+
   const walk = await walkRepoObjects(clone.data.fs, clone.data.dir, maxBytes, logger);
   if (!walk.success) return err(walk.error);
-  if ("empty" in walk.data) return ok({ status: "skipped", reason: "empty" });
-  if ("tooLarge" in walk.data) return ok({ status: "skipped", reason: "too large" });
+  if ("empty" in walk.data) return ok({ status: "skipped", reason: "empty", ...sized });
+  if ("tooLarge" in walk.data) return ok({ status: "skipped", reason: "too large", ...sized });
 
   // Branch refs (#181) come from ONE ref advertisement — 2 subrequests, no
   // extra clone, no object reads, no change to the byte budget.
@@ -521,6 +562,7 @@ export async function snapshotRepo(
 
   return ok({
     status: "ok",
+    ...sized,
     snapshot: buildSnapshot(project, walk.data, capturedAt, branches, {
       ...(listed.success && listed.data.truncated
         ? { branchesTruncatedTotal: listed.data.totalBranchCount }

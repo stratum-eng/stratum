@@ -1,4 +1,4 @@
-import { readFileBytesNative } from "../storage/artifacts-reads";
+import { FILE_TOO_LARGE, readFileBytesNative } from "../storage/artifacts-reads";
 import { readFileFromRepo } from "../storage/git-ops";
 import type { ArtifactsNamespace } from "../types";
 import type { AppError } from "../utils/errors";
@@ -60,6 +60,10 @@ export async function getFileContent(
       if (bytes > MAX_FILE_BYTES) return ok({ kind: "oversize", bytes });
       return ok({ kind: "content", value: new TextDecoder().decode(read.data) });
     }
+    // Storage refused the read as over its memory limit (a file over 32 MiB,
+    // SI-68): shown as too large to display, and not cloned, since a clone
+    // would have to fetch the same file.
+    if (native.error.code === FILE_TOO_LARGE) return ok({ kind: "oversize" });
     logger.warn("Falling back to a clone to read a file", { remote, path, branch });
   }
 
