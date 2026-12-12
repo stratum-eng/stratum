@@ -583,6 +583,9 @@ the code they are about.
   resolves its own threads; resolve them yourself once fixed.
 - **`review.inlineComments: false`** (read from the base branch) puts its
   findings in the review's body instead, opening no thread.
+- **A review that never ends is given up.** One never handed to the CI
+  executor by its deadline, or whose report has not come an hour after it,
+  is marked `errored`, so none shows as waiting forever.
 
 It is **off** unless two things are true:
 

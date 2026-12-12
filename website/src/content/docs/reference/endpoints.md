@@ -1342,6 +1342,7 @@ HMAC-SHA256 of the raw body under `CI_EXECUTOR_SECRET`.
 ```json
 {
   "reviewId": "arv_…",
+  "attemptId": "…",
   "changeId": "chg_…",
   "headSha": "…",
   "status": "passed",
@@ -1358,10 +1359,17 @@ HMAC-SHA256 of the raw body under `CI_EXECUTOR_SECRET`.
   review is looked up, so it does not reveal which ids exist.
 - `400 INVALID_REPORT` — signed, but malformed (including a `usage` without all
   four counts as non-negative integers, or with more `cachedInputTokens` than
-  `inputTokens`), `reviewId` is not the id in the URL, or the body names
-  another change or revision.
+  `inputTokens`), no `attemptId`, `reviewId` is not the id in the URL, or the
+  body names another change or revision.
 - `409 REVIEW_NOT_WAITING` — no review with this id is waiting for a report: it
-  already finished or was never dispatched. Not retryable.
+  already finished or was never dispatched, or the report's `attemptId` is not
+  the review's current dispatch (a late report from an earlier hand-off).
+  Not retryable.
+
+`attemptId` is the id Stratum sent in the dispatch. A review whose hand-off was
+uncertain can be dispatched again once its claim lapses, possibly with another
+model; only the report naming the latest dispatch is applied, so a late one
+cannot finish the review or be priced at the other attempt's model.
 
 A report is accepted while the review is `pending` (recorded, and possibly
 handed to the executor but not yet marked dispatched) or `dispatched`. The

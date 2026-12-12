@@ -72,6 +72,11 @@ export interface ReviewGateway {
 /** What a review job is, beyond what every job is (SI-105). */
 export interface ReviewJob {
   reviewId: string;
+  /**
+   * Stratum's id for this hand-off of the review, sent back in the report so
+   * a late report from an earlier hand-off is not taken for this one.
+   */
+  attemptId?: string;
   projectId: string;
   model: string;
   effort: ReviewEffort;
@@ -629,6 +634,7 @@ export const REVIEW_JOB_ID_PREFIX = "review-";
 
 /** Review ids are log keys and callback path segments too. */
 const REVIEW_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const ATTEMPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MODEL_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const MAX_REVIEW_BRIEF_CHARS = 32_000;
 export const MAX_REVIEW_CONTEXT_CHARS = 24_000;
@@ -664,6 +670,10 @@ function parseReviewDispatch(
   const reviewId = body.reviewId;
   if (typeof reviewId !== "string" || !REVIEW_ID.test(reviewId))
     return refuse("reviewId is required");
+  const attemptId = body.attemptId;
+  if (attemptId !== undefined && (typeof attemptId !== "string" || !ATTEMPT_ID.test(attemptId))) {
+    return refuse("attemptId must be a UUID");
+  }
   const projectId = body.projectId;
   if (typeof projectId !== "string" || !PROJECT_ID.test(projectId)) {
     return refuse("projectId is required");
@@ -740,6 +750,7 @@ function parseReviewDispatch(
       diff: body.diff,
       review: {
         reviewId,
+        ...(attemptId !== undefined ? { attemptId } : {}),
         projectId,
         model,
         effort: effort as ReviewEffort,
