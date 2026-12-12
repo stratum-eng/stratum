@@ -14,9 +14,14 @@
 #
 # Advisory only. The job is not a required check, and the review step is
 # continue-on-error, so an expired token, a usage limit or a model error leaves the
-# PR green. Inline comments come from the Claude GitHub App (claude[bot]), which the
-# action reaches through the id-token exchange below. The one summary comment is posted
-# by the separate `summary` job, the only place with a token that can write to the PR.
+# PR green. So that a review that didn't run is still noticed (SI-104), the `report` job
+# says so on the PR and opens an alert issue after three such runs in a row
+# (.github/scripts/advisory-review-report.sh, checked out from the base branch). It
+# posts only fixed wording chosen from the job's outcome, never error text from the
+# review. Inline comments come from the Claude GitHub App (claude[bot]), which the
+# action reaches through the id-token exchange below. The summary comment, the note and
+# the alert are posted by the `summary` and `report` jobs, which run no model; the job
+# that runs the model has a read-only token.
 #
 # Security: PR text and code are author-controlled input to the model. The reviewer has
 # no shell and can read only the checkout (reads of /proc, temp dirs and Claude's own
@@ -57,6 +62,10 @@ jobs:
     outputs:
       # JSON from the review's --json-schema answer; the summary job posts it.
       result: ${{ steps.review.outputs.structured_output }}
+      # For the report job (SI-104): whether the cap let the review run, and how
+      # the review step ended. Never any of the review's own error text.
+      under_cap: ${{ steps.cap.outputs.under_cap }}
+      outcome: ${{ steps.review.outcome }}
     permissions:
       contents: read
       pull-requests: read
@@ -164,40 +173,6 @@ jobs:
             --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files,Read(//proc/**),Read(//sys/**),Read(//tmp/**),Read(//home/runner/work/_temp/**),Read(~/.claude/**),Read(~/.claude.json),Read(~/.config/**)"
             --json-schema '{"type":"object","additionalProperties":false,"required":["summary"],"properties":{"summary":{"type":"string","maxLength":4000}}}'
 
-      # TEMPORARY, for diagnosis (Dec 10 2026): the action's sanitized log shows only
-      # "is_error: true" when the review fails, not why. This prints the error line
-      # alone from the action's execution file, with anything token-shaped redacted,
-      # and nothing else from the transcript (show_full_output would print every
-      # message and tool result to this public log). Remove once the error is known.
-      - name: Show the review's error
-        if: always() && steps.review.outcome == 'failure'
-        continue-on-error: true
-        env:
-          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
-        run: |
-          file="${EXECUTION_FILE:-$RUNNER_TEMP/claude-execution-output.json}"
-          if [ ! -f "$file" ]; then
-            echo "No execution file, so no error text to show."
-            exit 0
-          fi
-          # The last error result's text, else its errors list, else the error code
-          # on the last assistant message. A corrupt file leaves it empty.
-          error=$(jq -r '
-            ([.[] | select(.type == "result" and .is_error == true)] | last) as $r
-            | ([.[] | select(.type == "assistant" and .error != null)] | last) as $a
-            | (if (($r.result // "") | length) > 0 then $r.result
-               else (($r.errors // []) | map(tostring) | join("; ")) end) as $text
-            | if ($text | length) > 0 then $text else ($a.error // "no error text recorded") end
-          ' "$file" 2>/dev/null) || error=""
-          # Redact the whole text first, then cut it to one line of 300 characters,
-          # so a cut can't leave part of a token unredacted.
-          redacted=$(printf '%s' "$error" | tr '\n\r' '  ' | sed -E \
-            -e 's/(sk-ant-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]+/[redacted]/g' \
-            -e 's/Bearer +[A-Za-z0-9._~+\/=-]+/Bearer [redacted]/g' \
-            -e 's/([Tt]oken|[Kk]ey|[Ss]ecret)[:=] *[A-Za-z0-9._~+\/=-]+/\1=[redacted]/g' \
-            -e 's/[A-Za-z0-9_-]{24,}/[redacted]/g' | cut -c1-300)
-          echo "Claude Code review error: ${redacted:-unreadable execution file}"
-
   # Posts the review's summary as one PR comment. A job of its own so that the only token
   # able to write to the PR never shares a process with the model: it reads the review's
   # JSON answer from the job output (through env, never into the script), redacts anything
@@ -228,3 +203,93 @@ jobs:
             -e 's/[A-Za-z0-9_-]{40,}/[redacted]/g' | head -c 4000)
           printf '### Claude Code review\n\n%s\n' "$redacted" > summary.md
           gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file summary.md
+
+  # SI-104: say on the PR when the review didn't run, and alert on a streak. A job of
+  # its own, after the review, so its write token never shares a process with the
+  # model, and so it still runs when the review job hit its timeout. It posts only a
+  # fixed phrase chosen here from the review job's result and outputs, never text from
+  # the review or the provider (an error line can carry a credential). The report
+  # script comes from the base branch, never from the pull request: a PR must not be
+  # able to change the code that runs with this token.
+  report:
+    needs: review
+    # Not when the review job itself was skipped (drafts, forks, bot senders).
+    if: always() && needs.review.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write # the note on a PR whose review didn't run
+      issues: write # the alert issue after repeated failures
+      actions: read # the streak reads this workflow's earlier runs
+    steps:
+      - name: Work out what happened
+        id: state
+        env:
+          JOB_RESULT: ${{ needs.review.result }}
+          UNDER_CAP: ${{ needs.review.outputs.under_cap }}
+          OUTCOME: ${{ needs.review.outputs.outcome }}
+          HAS_ANSWER: ${{ needs.review.outputs.result != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$UNDER_CAP" = "false" ]; then
+            status=capped; detail="daily cap reached"
+          elif [ "$JOB_RESULT" = "cancelled" ]; then
+            status=failed; detail="timed out or cancelled"
+          elif [ "$JOB_RESULT" = "failure" ] || [ "$OUTCOME" = "failure" ]; then
+            status=failed; detail="the review step failed"
+          elif [ "$OUTCOME" = "success" ] && [ "$HAS_ANSWER" != "true" ]; then
+            status=failed; detail="no answer came back"
+          else
+            status=ran; detail=""
+          fi
+          echo "Review: $status${detail:+ ($detail)}"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "detail=$detail" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the report script from the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .advisory-report
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Note a review that didn't run
+        if: steps.state.outputs.status == 'failed'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: note
+          STATUS: failed
+          REVIEWER: Claude Code review
+          DETAIL: ${{ steps.state.outputs.detail }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .advisory-report/.github/scripts/advisory-review-report.sh
+
+      - name: Note a capped review
+        if: steps.state.outputs.status == 'capped'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: note
+          STATUS: capped
+          REVIEWER: Claude Code review
+          DETAIL: daily cap reached
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .advisory-report/.github/scripts/advisory-review-report.sh
+
+      - name: Alert on repeated failures
+        if: steps.state.outputs.status != 'capped'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: streak
+          STATUS: ${{ steps.state.outputs.status }}
+          REVIEWER: Claude Code review
+          WORKFLOW_FILE: claude-review.yml
+          NOTE_STEP: Note a review that didn't run
+          CAP_STEP: Note a capped review
+          DETAIL: ${{ steps.state.outputs.detail }}
+        run: bash .advisory-report/.github/scripts/advisory-review-report.sh

@@ -1,1 +1,196 @@
-PLACEHOLDER
+#!/usr/bin/env bash
+# Says so when an advisory AI reviewer didn't review a pull request, and raises
+# an alert when it keeps not reviewing (Stratum issue SI-104).
+#
+# Advisory reviewers (today claude-review.yml) never block a PR, so a reviewer
+# that fails on every run looks exactly like one that found nothing: the PR is
+# green and nobody notices. This script, run by the reviewer workflow's report
+# job, does two things:
+#
+#   note    One line in the job summary and one comment on the PR saying the
+#           review didn't run, and why ("timed out", "daily cap reached").
+#   streak  When this run and the STREAK-1 runs before it all didn't review,
+#           opens one GitHub issue naming the reviewer and the reason;
+#           when a run reviews again, closes it.
+#
+# DETAIL is one of a few fixed phrases the workflow picks from the job's own
+# outcome (daily cap reached, timed out or cancelled, the review step failed,
+# no answer came back). It is never the reviewer's or the provider's error
+# text: that text can carry credentials, and these lines are posted on PRs and
+# issues anyone can read.
+#
+# A run "didn't review" when its job ran the step named NOTE_STEP, and the cap
+# skipped it when its job ran the step named CAP_STEP: each runs only then, so
+# the Actions jobs API records the answer for every past run without the
+# workflow keeping any state of its own.
+#
+# Run it from the base branch, never from the pull request's own checkout: it
+# holds a token that can write comments and issues.
+#
+# Inputs (environment): MODE (note|streak), REVIEWER (display name),
+# WORKFLOW_FILE, NOTE_STEP, CAP_STEP, STATUS (ran|failed|capped), DETAIL (one of
+# the fixed phrases above), PR_NUMBER, STREAK (default 3), GH_TOKEN, and
+# GitHub's own GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_SERVER_URL,
+# GITHUB_STEP_SUMMARY.
+set -euo pipefail
+
+STREAK="${STREAK:-3}"
+RUNS_READ="${RUNS_READ:-30}"
+repo="$GITHUB_REPOSITORY"
+run_url="${GITHUB_SERVER_URL}/${repo}/actions/runs/${GITHUB_RUN_ID}"
+alert_title="Advisory review keeps failing: ${REVIEWER}"
+footer=$'\n\n---\n_Posted by the advisory review check (SI-104). Advisory reviews never block a PR._'
+
+# DETAIL must be one of the fixed phrases. Anything else (a caller passing
+# through raw error text by mistake) is replaced, so nothing unvetted is posted.
+reason() {
+  case "${DETAIL:-}" in
+    "daily cap reached" | "timed out or cancelled" | "the review step failed" | "no answer came back") echo "$DETAIL" ;;
+    *) echo "the review step failed" ;;
+  esac
+}
+
+summary_line() {
+  if [ "$STATUS" = "capped" ]; then
+    echo "${REVIEWER} skipped this PR: daily cap reached."
+  else
+    echo "${REVIEWER} didn't review this PR: $(reason)."
+  fi
+}
+
+note() {
+  local line
+  line=$(summary_line)
+  echo "$line"
+  echo "$line" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  if [ -n "${PR_NUMBER:-}" ]; then
+    # Best effort: a comment that fails to post must not fail the job.
+    gh api "repos/${repo}/issues/${PR_NUMBER}/comments" \
+      -f body="${line} ([run](${run_url}))${footer}" > /dev/null \
+      || echo "::warning::Could not comment on PR #${PR_NUMBER}."
+  fi
+}
+
+# What a finished run of this workflow came to, from which of its note steps
+# ran: "missed" (NOTE_STEP ran, so the review didn't happen), "capped" (the step
+# named CAP_STEP ran, so the daily cap skipped it), "reviewed" (neither), or
+# "unknown" when GitHub didn't answer, which is never read as a review.
+# A note step that ran but failed (its script missing, a comment that didn't
+# post) still ran, and it runs only when the review didn't, so only a skipped
+# or cancelled step counts as not run.
+run_state() {
+  local steps
+  if ! steps=$(gh api "repos/${repo}/actions/runs/$1/jobs" \
+    --jq "[.jobs[].steps[] | select(.conclusion == \"success\" or .conclusion == \"failure\") | .name] | join(\"\\n\")"); then
+    echo unknown
+    return 0
+  fi
+  if printf '%s\n' "$steps" | grep -qxF "$NOTE_STEP"; then
+    echo missed
+  elif [ -n "${CAP_STEP:-}" ] && printf '%s\n' "$steps" | grep -qxF "$CAP_STEP"; then
+    echo capped
+  else
+    echo reviewed
+  fi
+}
+
+open_alert_number() {
+  gh api "repos/${repo}/issues?state=open&per_page=100" \
+    --jq "[.[] | select(.pull_request == null and .title == \"${alert_title}\" and .user.login == \"github-actions[bot]\")][0].number // empty"
+}
+
+streak() {
+  # A run the daily cap skipped neither failed nor reviewed: it says nothing
+  # about whether the reviewer works.
+  [ "$STATUS" = "capped" ] && return 0
+  local existing
+  if ! existing=$(open_alert_number); then
+    echo "::warning::Could not list open issues, so the alert state is unknown this time."
+    return 0
+  fi
+
+  if [ "$STATUS" = "ran" ]; then
+    if [ -n "$existing" ]; then
+      gh api "repos/${repo}/issues/${existing}/comments" \
+        -f body="${REVIEWER} reviewed a PR again ([run](${run_url})), so this alert is closed.${footer}" > /dev/null || true
+      gh api -X PATCH "repos/${repo}/issues/${existing}" -f state=closed -f state_reason=completed > /dev/null || true
+      echo "Closed alert #${existing}."
+    fi
+    return 0
+  fi
+
+  # Walk back through the runs before this one that got as far as the review
+  # job (skipped runs, such as bot-sent events, never reached it). A cancelled
+  # run counts too, since a review that hit the job timeout ends cancelled; its
+  # report job still ran the note step, and one cancelled before that reads as
+  # reviewed, which can only delay an alert. A run the cap skipped neither
+  # breaks nor extends the streak; a run that reviewed ends it. At most
+  # RUNS_READ runs are read.
+  # A lookup GitHub doesn't answer leaves the streak undecided: this run opens
+  # no alert, says so in its log, and the next failing run asks again.
+  local previous missed=0 links=""
+  if ! previous=$(gh api "repos/${repo}/actions/workflows/${WORKFLOW_FILE}/runs?status=completed&event=pull_request&per_page=${RUNS_READ}" \
+    --jq ".workflow_runs[] | select(.id != ${GITHUB_RUN_ID} and (.conclusion == \"success\" or .conclusion == \"failure\" or .conclusion == \"cancelled\")) | .id"); then
+    echo "::warning::Could not list earlier ${WORKFLOW_FILE} runs, so the failure streak is unknown this time."
+    return 0
+  fi
+  for id in $previous; do
+    case "$(run_state "$id")" in
+      missed)
+        missed=$((missed + 1))
+        links="${links}"$'\n'"- ${GITHUB_SERVER_URL}/${repo}/actions/runs/${id}"
+        [ "$missed" -ge "$((STREAK - 1))" ] && break
+        ;;
+      capped) ;;
+      unknown)
+        echo "::warning::Could not read run ${id}, so the failure streak is unknown this time."
+        return 0
+        ;;
+      *) break ;;
+    esac
+  done
+  echo "Earlier runs without a review, back to the last one that reviewed: ${missed}."
+  if [ "$missed" -lt "$((STREAK - 1))" ]; then
+    return 0
+  fi
+
+  local cause body
+  cause=$(reason)
+  if [ -n "$existing" ]; then
+    gh api "repos/${repo}/issues/${existing}/comments" \
+      -f body="Still not reviewing ([run](${run_url})): ${cause}.${footer}" > /dev/null || true
+    echo "Alert #${existing} is already open."
+    return 0
+  fi
+  body="${REVIEWER} has not reviewed the last ${STREAK} pull requests it ran on. Latest reason: **${cause}**. The run logs below have the details.
+
+Runs:
+- ${run_url}${links}
+
+It is advisory, so every one of those PRs stayed green with nothing reviewed. Where to look: \`docs/runbooks/ai-review.md\`. This issue closes itself when ${REVIEWER} reviews a PR again.${footer}"
+  gh api "repos/${repo}/issues" -f title="$alert_title" -f body="$body" > /dev/null \
+    || { echo "::warning::Could not open the alert issue."; return 0; }
+  echo "::warning::${alert_title} (${cause}). Opened an alert issue."
+
+  # Two runs on different PRs can both find no alert and both open one. Keep the
+  # oldest and close the rest, so there is one alert to watch. The pause gives
+  # an issue opened at the same moment time to show in the listing; a pair that
+  # still misses each other leaves a duplicate for a person to close.
+  sleep "${DEDUPE_WAIT:-10}"
+  local open_ones keep
+  open_ones=$(gh api "repos/${repo}/issues?state=open&per_page=100" \
+    --jq "[.[] | select(.pull_request == null and .title == \"${alert_title}\" and .user.login == \"github-actions[bot]\") | .number] | sort | .[]") || open_ones=""
+  keep=$(printf '%s\n' "$open_ones" | head -n 1)
+  for number in $open_ones; do
+    [ "$number" = "$keep" ] && continue
+    gh api "repos/${repo}/issues/${number}/comments" -f body="Duplicate of #${keep}.${footer}" > /dev/null || true
+    gh api -X PATCH "repos/${repo}/issues/${number}" -f state=closed -f state_reason=not_planned > /dev/null || true
+    echo "Closed duplicate alert #${number}."
+  done
+}
+
+case "${MODE:-}" in
+  note) note ;;
+  streak) streak ;;
+  *) echo "MODE must be note or streak" >&2; exit 2 ;;
+esac
