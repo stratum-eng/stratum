@@ -224,13 +224,15 @@ export async function putUploadPart(
       .prepare(
         `INSERT OR IGNORE INTO commit_upload_parts
            (upload_id, part, owner, project_id, workspace, kind, sha256, bytes, data, created_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
-          WHERE (SELECT COALESCE(SUM(bytes), 0) FROM commit_upload_parts WHERE upload_id = ?1) + ?8 <= ?11
-            AND (SELECT COUNT(*) FROM commit_upload_parts WHERE upload_id = ?1) < ?12
-            AND (EXISTS (SELECT 1 FROM commit_upload_parts WHERE upload_id = ?1)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE (SELECT COALESCE(SUM(bytes), 0) FROM commit_upload_parts WHERE upload_id = ?) + ? <= ?
+            AND (SELECT COUNT(*) FROM commit_upload_parts WHERE upload_id = ?) < ?
+            AND (EXISTS (SELECT 1 FROM commit_upload_parts WHERE upload_id = ?)
                  OR (SELECT COUNT(DISTINCT upload_id) FROM commit_upload_parts
-                       WHERE owner = ?3 AND created_at >= ?13) < ?14)`,
+                       WHERE owner = ? AND created_at >= ?) < ?)`,
       )
+      // Anonymous placeholders only: the Node floor's SQLite shim can't bind
+      // numbered ones, so values used twice are bound twice.
       .bind(
         uploadId,
         part,
@@ -242,8 +244,13 @@ export async function putUploadPart(
         bytes,
         data,
         createdAt,
+        uploadId,
+        bytes,
         input.maxTotalBytes,
+        uploadId,
         MAX_UPLOAD_PARTS,
+        uploadId,
+        input.owner,
         cutoff,
         MAX_OPEN_UPLOADS,
       )
