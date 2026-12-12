@@ -395,6 +395,24 @@ describe("the native tree read (SI-44)", () => {
     expect(onlyRow().status).toBe("succeeded");
     expect(readFiles).toHaveBeenCalledWith(REMOTE, "repo-token", logger, SHA, "main");
   });
+
+  it("holds the cloned tree to the same limits as the native read", async () => {
+    await storeSecrets({ VERCEL_TOKEN, VERCEL_PROJECT_ID: VERCEL_PROJECT });
+    const fetch = vercelAccepts();
+    const big = tree();
+    big.set("huge.bin", new Uint8Array(10 * 1024 * 1024 + 1));
+    const readNativeTree = vi.fn<NativeDeployTreeReader>(async () => ({
+      success: false as const,
+      error: new AppError("binding down", "EXTERNAL_SERVICE_ERROR", 502),
+    }));
+
+    await run(MERGE_MESSAGE, { readFiles: readsTree(big), readNativeTree, fetch });
+
+    const row = onlyRow();
+    expect(row.status).toBe("failed");
+    expect(row.reason).toContain('"huge.bin" is 10485761 bytes');
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });
 
 describe("operator errors are failures, never 'skipped'", () => {

@@ -62,7 +62,7 @@ import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { DEPLOY_ATTEMPT_DEADLINE_MS } from "./limits";
-import { deployLimitFailure, readDeployTreeNative } from "./native-tree";
+import { deployLimitFailure, deployTreeFromFiles, readDeployTreeNative } from "./native-tree";
 import {
   PIPELINE_FILE,
   type PipelineHost,
@@ -1035,7 +1035,7 @@ async function changeStillDeployable(ctx: RunContext, changeId: string): Promise
  * Natively first (SI-44): only the policy and CI files and the files under each
  * `deploys:` entry's `dir`, never the whole repository. The clone, which holds
  * every file in the Worker, runs only when the native read fails or the remote
- * is not an Artifacts repo.
+ * is not an Artifacts repo, and its tree is narrowed under the same limits.
  */
 async function readTree(
   ctx: RunContext,
@@ -1044,15 +1044,17 @@ async function readTree(
 ): Promise<Result<Map<string, Uint8Array>, AppError>> {
   const { env, logger, project } = ctx;
 
+  const configPaths = [...POLICY_FILES.map((file) => file.path), PIPELINE_FILE];
+  const dirsFor = (config: ReadonlyMap<string, Uint8Array>) =>
+    policyFromTree(config, logger, llmProviderCatalog(env, logger)).deploys.map(
+      (entry) => entry.dir,
+    );
   const native = await ctx.readNativeTree(
     env.ARTIFACTS,
     project.remote,
     commitSha,
-    [...POLICY_FILES.map((file) => file.path), PIPELINE_FILE],
-    (config) =>
-      policyFromTree(config, logger, llmProviderCatalog(env, logger)).deploys.map(
-        (entry) => entry.dir,
-      ),
+    configPaths,
+    dirsFor,
     logger,
   );
   let files: Result<Map<string, Uint8Array>, AppError>;
@@ -1068,13 +1070,16 @@ async function readTree(
     // persisted and an Artifacts token is only good for about an hour.
     const token = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
     if (!token.success) return err(token.error);
-    files = await ctx.readFiles(
+    const cloned = await ctx.readFiles(
       project.remote,
       token.data,
       logger,
       commitSha,
       projectDefaultBranch(project),
     );
+    // Narrowed to what the deploys publish, under the same limits as the
+    // native read, so the fallback judges a deploy exactly as it would.
+    files = cloned.success ? ok(deployTreeFromFiles(cloned.data, configPaths, dirsFor)) : cloned;
   }
 
   const subject = await resolveBillingSubject(env.DB, logger, project);

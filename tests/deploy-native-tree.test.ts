@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES } from "../src/deploy/limits";
 import {
   DeployTree,
+  MAX_DIRS,
   MAX_TREE_BYTES,
   deployDirKey,
   deployLimitFailure,
+  deployTreeFromFiles,
   readDeployTreeNative,
 } from "../src/deploy/native-tree";
 import type { ArtifactsNamespace, ArtifactsTreeEntry } from "../src/types";
@@ -165,6 +167,24 @@ describe("readDeployTreeNative", () => {
     expect(blobReads).toBe(0);
   });
 
+  it("names the directory limit, not the file limit, for a deeply nested dir", async () => {
+    let nested: Node = { "only.txt": "x" };
+    for (let i = 0; i < MAX_DIRS; i++) nested = { [`d${i}`]: nested };
+    const { artifacts } = binding({ dist: nested });
+    const result = await readDeployTreeNative(
+      artifacts,
+      REMOTE,
+      SHA,
+      CONFIG,
+      () => ["dist"],
+      logger,
+    );
+    if (!result.success) throw result.error;
+    expect(deployLimitFailure(result.data, "dist")).toBe(
+      `too many directories: more than ${MAX_DIRS} under "dist", over the ${MAX_DIRS}-directory deploy limit`,
+    );
+  });
+
   it("refuses a file over the per-file limit without reading its bytes", async () => {
     const { artifacts } = binding({ dist: { "big.bin": { size: MAX_FILE_BYTES + 1 } } });
     blobReads = 0;
@@ -269,6 +289,65 @@ describe("readDeployTreeNative", () => {
       logger,
     );
     expect(result.success).toBe(false);
+  });
+});
+
+describe("deployTreeFromFiles (the clone fallback)", () => {
+  const enc = (n: number) => new Uint8Array(n);
+  const config = new Map([[".stratum/policy.yaml", new TextEncoder().encode("p")]]);
+
+  it("keeps the config files and each dir, and drops everything else", () => {
+    const files = new Map([
+      ...config,
+      ["dist/index.html", enc(3)],
+      ["dist/a/b.js", enc(2)],
+      ["src/huge.ts", enc(5)],
+    ]);
+    const tree = deployTreeFromFiles(files, CONFIG, () => ["dist/"]);
+    expect([...tree.keys()].sort()).toEqual([
+      ".stratum/policy.yaml",
+      "dist/a/b.js",
+      "dist/index.html",
+    ]);
+    expect(tree.bytesRead).toBe(5);
+  });
+
+  it("applies the same limits, with the same reasons, as the native read", () => {
+    const many = new Map<string, Uint8Array>();
+    for (let i = 0; i <= MAX_FILES; i++) many.set(`dist/f${i}`, enc(1));
+    expect(
+      deployLimitFailure(
+        deployTreeFromFiles(many, CONFIG, () => ["dist"]),
+        "dist",
+      ),
+    ).toBe(
+      `too many files: more than ${MAX_FILES} under "dist", over the ${MAX_FILES}-file deploy limit`,
+    );
+
+    const deep = `dist/${Array.from({ length: MAX_DIRS }, (_, i) => `d${i}`).join("/")}/x`;
+    const nested = deployTreeFromFiles(new Map([[deep, enc(1)]]), CONFIG, () => ["dist"]);
+    expect(deployLimitFailure(nested, "dist")).toContain("too many directories");
+
+    const big = new Map([["big.bin", enc(MAX_FILE_BYTES + 1)]]);
+    expect(
+      deployLimitFailure(
+        deployTreeFromFiles(big, CONFIG, () => [undefined]),
+        "",
+      ),
+    ).toBe(
+      `"big.bin" is ${MAX_FILE_BYTES + 1} bytes, over the ${MAX_FILE_BYTES}-byte per-file deploy limit`,
+    );
+  });
+
+  it("caps the bytes across every dir at one merge", () => {
+    const files = new Map<string, Uint8Array>();
+    const perDir = Math.floor(MAX_TOTAL_BYTES / MAX_FILE_BYTES);
+    for (const d of ["a", "b", "c"])
+      for (let i = 0; i < perDir; i++) files.set(`${d}/f${i}`, enc(MAX_FILE_BYTES));
+    const tree = deployTreeFromFiles(files, CONFIG, () => ["a", "b", "c"]);
+    expect(deployLimitFailure(tree, "b")).toBeUndefined();
+    expect(deployLimitFailure(tree, "c")).toContain(`over the ${MAX_TREE_BYTES}-byte limit`);
+    expect(tree.has("c/f0")).toBe(false);
   });
 });
 

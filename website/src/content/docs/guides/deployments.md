@@ -907,6 +907,7 @@ deploy.
 | Files per deployment | 2,000 |
 | Total bytes per deployment | 25 MiB |
 | Bytes per file | 10 MiB |
+| Directories per deployment (under `dir`, counting `dir` itself) | 2,000 |
 | Total bytes across every `deploys:` entry at one merge | 50 MiB |
 | Provider HTTP requests per deployment | 2,048 |
 | Stored log tail | 16 KiB |

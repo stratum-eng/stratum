@@ -57,11 +57,17 @@ export function deployLimitFailure(
 }
 
 /**
- * Most `readTree` calls spent listing one `dir`. Every directory in git holds
- * at least one file, so a `dir` with more directories than this also has more
- * files than {@link MAX_FILES}.
+ * Most directories under one `dir`, the `dir` itself included. Listing reads
+ * each directory once, so this bounds the walk the way {@link MAX_FILES} bounds
+ * the files, even for a `dir` that nests directories with few files in them.
  */
-const MAX_DIR_TREE_READS = MAX_FILES;
+export const MAX_DIRS = MAX_FILES;
+
+const tooManyFiles = (dir: string) =>
+  `too many files: more than ${MAX_FILES} under ${where(dir)}, over the ${MAX_FILES}-file deploy limit`;
+const tooManyDirs = (dir: string) =>
+  `too many directories: more than ${MAX_DIRS} under ${where(dir)}, over the ${MAX_DIRS}-directory deploy limit`;
+const where = (dir: string) => (dir === "" ? "the repository" : `"${dir}"`);
 
 /** Reads kept in flight at once. */
 const READ_CONCURRENCY = 8;
@@ -78,13 +84,13 @@ async function listDir(
   repo: ArtifactsRepo,
   rootTree: string,
   dir: string,
-): Promise<{ leaves: Leaf[]; overLimit: boolean }> {
+): Promise<{ leaves: Leaf[]; overLimit: string | null }> {
   let tree = rootTree;
   for (const segment of dir === "" ? [] : dir.split("/")) {
     const entries = await repo.readTree(tree);
     if (!entries) throw new Error(`tree ${tree} is missing`);
     const next = entries.find((entry) => entry.name === segment && entry.type === "tree");
-    if (!next) return { leaves: [], overLimit: false };
+    if (!next) return { leaves: [], overLimit: null };
     tree = next.hash;
   }
 
@@ -97,7 +103,7 @@ async function listDir(
     for (let start = 0; start < level.length; start += READ_CONCURRENCY) {
       const batch = level.slice(start, start + READ_CONCURRENCY);
       treeReads += batch.length;
-      if (treeReads > MAX_DIR_TREE_READS) return { leaves, overLimit: true };
+      if (treeReads > MAX_DIRS) return { leaves, overLimit: tooManyDirs(dir) };
       const listings = await Promise.all(batch.map((item) => repo.readTree(item.hash)));
       for (const [index, entries] of listings.entries()) {
         const at = batch[index]?.prefix ?? "";
@@ -108,13 +114,18 @@ async function listDir(
           else if (entry.type !== "gitlink")
             leaves.push({ path: `${at}${entry.name}`, hash: entry.hash });
         }
-        if (leaves.length > MAX_FILES) return { leaves, overLimit: true };
+        if (leaves.length > MAX_FILES) return { leaves, overLimit: tooManyFiles(dir) };
       }
     }
     level = next;
   }
-  return { leaves, overLimit: false };
+  return { leaves, overLimit: null };
 }
+
+const fileTooBig = (rel: string, size: number) =>
+  `"${rel}" is ${size} bytes, over the ${MAX_FILE_BYTES}-byte per-file deploy limit`;
+const DEPLOY_TOO_BIG = `deploy is more than ${MAX_TOTAL_BYTES} bytes, over the ${MAX_TOTAL_BYTES}-byte total limit`;
+const TREE_TOO_BIG = `the deploys at this commit publish more than ${MAX_TREE_BYTES} bytes together, over the ${MAX_TREE_BYTES}-byte limit for one merge`;
 
 /**
  * Reads the files under `dir` into `tree`, under the deploy limits. Returns the
@@ -131,9 +142,7 @@ async function readDir(
   tree: DeployTree,
 ): Promise<string | null> {
   const { leaves, overLimit } = await listDir(repo, rootTree, dir);
-  if (overLimit) {
-    return `too many files: more than ${MAX_FILES} under ${dir === "" ? "the repository" : `"${dir}"`}, over the ${MAX_FILES}-file deploy limit`;
-  }
+  if (overLimit !== null) return overLimit;
   const prefix = dir === "" ? "" : `${dir}/`;
   let totalBytes = 0;
   for (let start = 0; start < leaves.length; start += READ_CONCURRENCY) {
@@ -144,15 +153,15 @@ async function readDir(
       const leaf = batch[index] as Leaf;
       if (blob === null) throw new Error(`blob for ${leaf.path} is missing`);
       if (blob.size > MAX_FILE_BYTES) {
-        return `"${leaf.path.slice(prefix.length)}" is ${blob.size} bytes, over the ${MAX_FILE_BYTES}-byte per-file deploy limit`;
+        return fileTooBig(leaf.path.slice(prefix.length), blob.size);
       }
       totalBytes += blob.size;
       if (totalBytes > MAX_TOTAL_BYTES) {
-        return `deploy is more than ${MAX_TOTAL_BYTES} bytes, over the ${MAX_TOTAL_BYTES}-byte total limit`;
+        return DEPLOY_TOO_BIG;
       }
       if (!tree.has(leaf.path)) batchNewBytes += blob.size;
       if (tree.bytesRead + batchNewBytes > MAX_TREE_BYTES) {
-        return `the deploys at this commit publish more than ${MAX_TREE_BYTES} bytes together, over the ${MAX_TREE_BYTES}-byte limit for one merge`;
+        return TREE_TOO_BIG;
       }
     }
     const contents = await Promise.all(
@@ -210,4 +219,62 @@ export async function readDeployTreeNative(
     });
     return tree;
   });
+}
+
+/**
+ * The same deploy tree, built from a tree already read in full (the clone
+ * fallback): the files at `configPaths`, then the files under each `dir` that
+ * `dirsFor` finds, held to exactly the limits {@link readDeployTreeNative}
+ * applies, so a deploy is judged the same way whichever read produced it. The
+ * files no deploy publishes are dropped, so the clone's tree can be freed.
+ */
+export function deployTreeFromFiles(
+  files: ReadonlyMap<string, Uint8Array>,
+  configPaths: readonly string[],
+  dirsFor: (config: ReadonlyMap<string, Uint8Array>) => readonly (string | undefined)[],
+): DeployTree {
+  const tree = new DeployTree();
+  for (const path of configPaths) {
+    const bytes = files.get(path);
+    if (bytes !== undefined) tree.set(path, bytes);
+  }
+  const paths = [...files.keys()];
+  for (const dir of new Set(dirsFor(tree).map(deployDirKey))) {
+    const failure = takeDir(files, paths, dir, tree);
+    if (failure !== null) tree.limitFailures.set(dir, failure);
+  }
+  return tree;
+}
+
+/** {@link readDir} for a tree already in memory: the same limits, the same reasons. */
+function takeDir(
+  files: ReadonlyMap<string, Uint8Array>,
+  paths: readonly string[],
+  dir: string,
+  tree: DeployTree,
+): string | null {
+  const prefix = dir === "" ? "" : `${dir}/`;
+  const leaves = paths.filter((path) => path.startsWith(prefix));
+  if (leaves.length > MAX_FILES) return tooManyFiles(dir);
+  const dirs = new Set<string>([prefix]);
+  for (const path of leaves) {
+    for (let at = path.indexOf("/", prefix.length); at !== -1; at = path.indexOf("/", at + 1)) {
+      dirs.add(path.slice(0, at + 1));
+    }
+  }
+  if (dirs.size > MAX_DIRS) return tooManyDirs(dir);
+
+  let totalBytes = 0;
+  let newBytes = 0;
+  for (const path of leaves) {
+    const size = (files.get(path) as Uint8Array).byteLength;
+    if (size > MAX_FILE_BYTES) return fileTooBig(path.slice(prefix.length), size);
+    totalBytes += size;
+    if (totalBytes > MAX_TOTAL_BYTES) return DEPLOY_TOO_BIG;
+    if (!tree.has(path)) newBytes += size;
+    if (tree.bytesRead + newBytes > MAX_TREE_BYTES) return TREE_TOO_BIG;
+  }
+  tree.bytesRead += newBytes;
+  for (const path of leaves) tree.set(path, files.get(path) as Uint8Array);
+  return null;
 }
