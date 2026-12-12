@@ -14,6 +14,7 @@ import { type NodeFS, getDiffBetweenRepos } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
 import {
   DiffReadBudget,
+  MAX_DIFF_BLOB_READS,
   NATIVE_DIFF_UNAVAILABLE,
   compareTrees,
   getDiffBetweenReposNative,
@@ -621,6 +622,18 @@ describe("falling back to the clone path", () => {
       expect(result.success && result.data.diff).toContain("+mine");
     },
   );
+
+  it("clones without reading any blob when the diff needs more reads than the budget (SI-49)", async () => {
+    const many: Record<string, string> = {};
+    for (let i = 0; i <= MAX_DIFF_BLOB_READS; i++) many[`f${i}.txt`] = `${i}\n`;
+    const { artifacts, calls } = await setUp({
+      base: fork,
+      workspace: [...fork, { label: "w0", parents: ["p1"], tree: { ...project, ...many } }],
+    });
+    const native = await getDiffBetweenReposNative(artifacts, BASE, WORKSPACE, logger);
+    expect(!native.success && native.error.code).toBe(NATIVE_DIFF_UNAVAILABLE);
+    expect(calls.readBlob).toBe(0);
+  });
 
   it("clones when the branch has no commits in the binding", async () => {
     const { artifacts } = await setUp({ ...scenario, branch: "trunk" });

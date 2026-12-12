@@ -216,6 +216,35 @@ describe("applyPullRequestClosed", () => {
     const read = await getChange(db, logger, merged.id);
     expect(read.success && read.data.status).toBe("merged");
   });
+
+  it("never brings a reverted change back to merged, but still records the closed PR (SI-49)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 1 });
+    raw.prepare("UPDATE changes SET status = 'reverted' WHERE id = ?").run(change.id);
+
+    expect(await applyPullRequestClosed(db, logger, change, { merged: true })).toBeNull();
+
+    const read = await getChange(db, logger, change.id);
+    expect(read.success && read.data).toMatchObject({
+      status: "reverted",
+      githubPrState: "closed",
+    });
+  });
+
+  it("writes the merged status and the closed PR state in one statement (SI-49)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await promoted(db, raw, { branch: "b", prNumber: 1 });
+    const prepare = vi.spyOn(db, "prepare");
+
+    await applyPullRequestClosed(db, logger, change, { merged: true });
+
+    const writes = prepare.mock.calls
+      .map(([sql]) => sql)
+      .filter((sql) => sql.startsWith("UPDATE changes"));
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toContain("status = 'merged'");
+    expect(writes[0]).toContain("github_pr_state = ?");
+  });
 });
 
 describe("reconcilePromotedChange", () => {
@@ -312,6 +341,40 @@ describe("reconcilePromotedChanges (after a sync)", () => {
     await reconcilePromotedChanges(envWith(db), logger, PROJECT, NOW);
 
     expect(getPullRequest).toHaveBeenCalledTimes(RECONCILE_BATCH_LIMIT);
+  });
+
+  it("pages through a backlog longer than one batch, then starts over (SI-49)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const total = RECONCILE_BATCH_LIMIT + 3;
+    for (let i = 0; i < total; i++) {
+      const minute = String(i % 60).padStart(2, "0");
+      const hour = String(Math.floor(i / 60)).padStart(2, "0");
+      await promoted(db, raw, {
+        branch: `b${i}`,
+        prNumber: i + 1,
+        promotedAt: `2026-12-05T${hour}:${minute}:00.000Z`,
+      });
+    }
+    getPullRequest.mockResolvedValue({ success: true, data: { state: "open", draft: true } });
+    const env = envWith(db);
+    const askedAbout = () => getPullRequest.mock.calls.map(([, , pr]) => pr as number);
+
+    await reconcilePromotedChanges(env, logger, PROJECT, NOW);
+    const first = askedAbout();
+    getPullRequest.mockClear();
+    await reconcilePromotedChanges(env, logger, PROJECT, NOW);
+    const second = askedAbout();
+    getPullRequest.mockClear();
+    await reconcilePromotedChanges(env, logger, PROJECT, NOW);
+    const third = askedAbout();
+
+    expect(first).toHaveLength(RECONCILE_BATCH_LIMIT);
+    // The second pass reaches the three newest, which a fixed oldest-first
+    // window never did.
+    expect(second).toEqual([total - 2, total - 1, total]);
+    expect(new Set([...first, ...second]).size).toBe(total);
+    // A short pass clears the cursor, so the next one starts from the oldest.
+    expect(third).toEqual(first);
   });
 });
 
