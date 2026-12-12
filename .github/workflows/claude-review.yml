@@ -188,7 +188,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          rm -rf .claude .mcp.json CLAUDE.md
+          # In every folder, not just the root: Claude Code also reads a CLAUDE.md
+          # (and .claude/ settings) in a subfolder it opens.
+          find . -path ./.git -prune -o \( -name CLAUDE.md -o -name CLAUDE.local.md -o -name .mcp.json \) -type f -print0 | xargs -0 -r rm -f
+          find . -path ./.git -prune -o -type d -name .claude -print0 | xargs -0 -r rm -rf
           gh api "repos/${GITHUB_REPOSITORY}/contents/AGENTS.md?ref=main" -H 'Accept: application/vnd.github.raw' > AGENTS.md
 
       # The review's inputs, as files in the checkout, the only place it can read

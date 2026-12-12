@@ -208,6 +208,8 @@ describe("contracts and pull requests", () => {
       // Dependency manifests, in any folder: an install script runs in CI.
       "package.json",
       "package-lock.json",
+      "npm-shrinkwrap.json",
+      "website/npm-shrinkwrap.json",
       "website/package.json",
       // Package manager settings can run code during install.
       ".npmrc",
@@ -1287,7 +1289,7 @@ describe("the run's write limit", () => {
         }),
       );
     }
-    const key = ["sk", "ant", "oat01", "AbCdEfGhIjKlMnOp"].join("-");
+    const key = ["sk", "ant", "FAKE", "NOT", "A", "REAL", "KEY", "0000"].join("-");
     mkdirSync(`${dir}/usage-foreman`);
     writeFileSync(
       `${dir}/usage-foreman/usage.json`,
@@ -1366,7 +1368,7 @@ describe("the Stratum relay", () => {
   });
 
   it("passes the MCP headers only in their own shapes, never carrying a credential", () => {
-    const key = ["sk", "ant", "oat01", "AbCdEfGhIjKlMnOp"].join("-");
+    const key = ["sk", "ant", "FAKE", "NOT", "A", "REAL", "KEY", "0000"].join("-");
     expect(
       upstreamHeaders(
         {
@@ -1445,7 +1447,7 @@ describe("the Stratum relay", () => {
 
   it("refuses a request that carries a credential, before it reaches Stratum", async () => {
     expect(RELAY_CREDENTIAL_PATTERN.source).toBe(CREDENTIAL_PATTERN.source);
-    const key = ["sk", "ant", "oat01", "AbCdEfGhIjKlMnOp"].join("-");
+    const key = ["sk", "ant", "FAKE", "NOT", "A", "REAL", "KEY", "0000"].join("-");
     expect(carriesCredential(`{"body":"see ${key}"}`)).toBe(true);
     expect(carriesCredential('{"body":"Use a Bearer token here."}')).toBe(false);
     // JSON escapes reach Stratum decoded, so they're checked decoded.
@@ -1796,7 +1798,7 @@ describe("the relay's issue list", () => {
         listed,
       ),
     ).toEqual([]);
-    const key = ["sk", "ant", "oat01", "AbCdEfGhIjKlMnOp"].join("-");
+    const key = ["sk", "ant", "FAKE", "NOT", "A", "REAL", "KEY", "0000"].join("-");
     for (const name of TEXT_TOOLS.filter((tool: string) => RELAY_PROFILES.builder.includes(tool))) {
       expect(
         refusedTools(
@@ -1972,7 +1974,7 @@ describe("the Stratum client", () => {
 describe("credentials in what agents write", () => {
   // Built from parts so this file holds nothing a secret scanner reads as a key.
   const shapes = [
-    ["sk", "ant", "oat01", "AbCdEfGhIjKlMnOp"].join("-"),
+    ["sk", "ant", "FAKE", "NOT", "A", "REAL", "KEY", "0000"].join("-"),
     ["stratum", "user", "0123456789abcdef"].join("_"),
     ["stratum", "agent", "0123456789abcdef"].join("_"),
     ["ghs", "0123456789abcdefghijABCDEFGHIJ"].join("_"),
@@ -2647,7 +2649,10 @@ describe("the workflow", () => {
     // The PR's own agent settings are replaced with main's before the model runs.
     const names = reading.steps.map((s) => s.name);
     const settings = reading.steps.find((s) => s.name === "Use main's agent settings");
-    expect(settings?.run).toContain("rm -rf .claude .mcp.json CLAUDE.md");
+    // Agent settings are removed in every folder, not just the root.
+    expect(settings?.run).toContain("-name CLAUDE.md");
+    expect(settings?.run).toContain("-name .mcp.json");
+    expect(settings?.run).toContain("-type d -name .claude");
     expect(settings?.run).toContain("AGENTS.md?ref=main");
     expect(names.indexOf("Use main's agent settings")).toBeLessThan(
       names.indexOf("Claude Code review"),

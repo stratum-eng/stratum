@@ -322,8 +322,13 @@ jobs:
           # Only a person counts. Stratum's Mark ready acts as the signed-in
           # person (type User); the workshop, or any other app, is a Bot.
           last=$(printf '%s\n' "$readers" | sed '/^$/d' | tail -n 1)
-          if [ -n "$last" ] && [ "$last" != "User" ]; then
-            echo "::notice::PR #${PR_NUMBER} was marked ready by an app, not a person; no preview."
+          if [ -z "$last" ]; then
+            # Never marked ready: it was opened ready. Then whoever opened it
+            # decides, and it has to be a person. Fails closed if unreadable.
+            last=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.user.type' || true)
+          fi
+          if [ "$last" != "User" ]; then
+            echo "::notice::PR #${PR_NUMBER} was not made ready by a person; no preview."
             echo "allowed=false" >> "$GITHUB_OUTPUT"
           else
             echo "allowed=true" >> "$GITHUB_OUTPUT"

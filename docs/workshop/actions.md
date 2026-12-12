@@ -157,7 +157,9 @@ report adds them up.
   uploaded, only from the designer; and the Stratum relay refuses any call or
   message that carries one, and any MCP header that isn't in its expected
   shape, except a commit's file contents, which Stratum's own secret scan
-  checks (so test fixtures can land). GitHub
+  checks (so test fixtures can land), and the answer to a builder's request
+  for its own workspace's git remote, which carries that one workspace's
+  short-lived push credential (see Known limits). GitHub
   masks secrets in logs, not in what its API posts. These filter known shapes;
   the sandbox and the outbound limit below are what keep the token itself out
   of reach.

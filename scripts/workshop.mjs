@@ -121,6 +121,8 @@ export function toCount(value) {
 export const OUT_OF_BOUNDS_NAMES = [
   "package.json",
   "package-lock.json",
+  // npm prefers it over package-lock.json, so it can repoint a dependency.
+  "npm-shrinkwrap.json",
   "CLAUDE.md",
   ".mcp.json",
   // Package manager settings can run code during install (node-options).
@@ -1241,7 +1243,8 @@ async function unresolvedThreadCount(github, owner, repo, number) {
     if (!threads.pageInfo.hasNextPage) return count;
     cursor = threads.pageInfo.endCursor;
   }
-  return count;
+  // More than 1,000 threads: some went unread, so fail closed (it blocks the merge).
+  return Math.max(count, 1);
 }
 
 /** Mark a merged workshop task merged and close it. Safe to repeat. */
