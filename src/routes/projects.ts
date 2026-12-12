@@ -2088,10 +2088,10 @@ app.get("/:namespace/:slug/provenance", async (c) => {
 
   // Bounded like the activity feed: anyone can read a public project's
   // provenance, so an unbounded `limit` would let one request read every row.
+  // A missing or invalid value gets the default page of 50.
   const limitParam = c.req.query("limit");
   const parsedLimit = limitParam !== undefined ? Number(limitParam) : Number.NaN;
-  const limit =
-    Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : undefined;
+  const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : 50;
 
   // Scope provenance by the canonical project_id (name is the legacy fallback).
   const recordsResult = await listProvenance(c.env.DB, logger, project.name, limit, {
