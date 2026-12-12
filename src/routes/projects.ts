@@ -28,6 +28,7 @@ import { createDeletionJob } from "../storage/deletion-jobs";
 import { listProjectEvents } from "../storage/events";
 import { recordGaugeCharge } from "../storage/gauge-index";
 import {
+  type TagDetailResolver,
   createBranchRef,
   deleteBranchRef,
   freshRepoToken,
@@ -53,6 +54,7 @@ import {
   recoverStalledImport,
   updateImportStatus,
 } from "../storage/imports";
+import { resolveTagDetailsNative } from "../storage/native-repo-checks";
 import { getOrg, getOrgBySlug } from "../storage/orgs";
 import {
   claimNamespace,
@@ -1514,13 +1516,16 @@ app.get("/:namespace/:slug/tags", async (c) => {
 
   const readToken = await freshRepoToken(c.env.ARTIFACTS, project.remote, "read", logger);
   if (!readToken.success) return internalError(readToken.error.message);
-  const tagsResult = await listRepoTags(
-    project.remote,
-    readToken.data,
-    logger,
-    undefined,
-    project.id ? { detailCache: kvTagDetailCache(c.env.STATE, project.id, logger) } : {},
-  );
+  // Tags the cache has not seen are read natively (SI-42); only a tag the
+  // binding cannot describe sends the listing to a clone.
+  const resolveDetails: TagDetailResolver = async (oids) => {
+    const resolved = await resolveTagDetailsNative(c.env.ARTIFACTS, project.remote, oids, logger);
+    return resolved.success ? resolved.data : null;
+  };
+  const tagsResult = await listRepoTags(project.remote, readToken.data, logger, undefined, {
+    resolveDetails,
+    ...(project.id ? { detailCache: kvTagDetailCache(c.env.STATE, project.id, logger) } : {}),
+  });
   if (!tagsResult.success) {
     logger.error("Failed to list tags", tagsResult.error);
     return internalError(tagsResult.error.message);

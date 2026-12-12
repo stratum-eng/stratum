@@ -25,6 +25,7 @@ import {
   recordImportFailed,
   recordImportStarted,
 } from "../storage/metrics";
+import { scanForSubmoduleContentNative } from "../storage/native-repo-checks";
 import { pushMirrorMode } from "../storage/push-mirrors";
 import { writeSnapshotFromRepo } from "../storage/repo-snapshot";
 import { getProjectByPath, setProject } from "../storage/state";
@@ -191,15 +192,16 @@ async function checkAndHandleCancellation(
 
 /**
  * Best-effort read of a just-imported repo's tree for submodule content
- * (#258). Returns `null` when the guard could not run at all -- the read
- * token could not be minted, the clone failed, or the tree walk failed -- so
+ * (#258), read natively with a clone as the fallback (SI-42). Returns `null`
+ * when the guard could not run at all -- the native read failed and then the
+ * read token could not be minted, the clone failed, or its tree walk failed -- so
  * the caller can distinguish "did not scan" from "scanned, found nothing".
  * Each underlying failure is already logged where it happens; what none of
  * those sites can say, and the caller does, is that the submodule guard was
  * therefore skipped for this import.
  *
- * `branch` is the branch that was actually imported, and both the clone and
- * the scan must use it: an imported repo keeps its source branch name
+ * `branch` is the branch that was actually imported, and the native read, the
+ * clone and the scan must all use it: an imported repo keeps its source branch name
  * (master/trunk/...), so hard-coding `main` here would make the scan fail to
  * find its ref on exactly those projects and silently downgrade the guard to
  * "skipped" for every one of them.
@@ -217,6 +219,16 @@ async function readSubmoduleReport(
   // hiccup, which is the opposite of the best-effort contract documented at the
   // call site.
   try {
+    // Native first (SI-42): a `readTree` walk of the imported tip, no clone.
+    // The clone below runs only when the read API fails, the tree is too large
+    // to walk call by call, or the remote is not an Artifacts repo.
+    const native = await scanForSubmoduleContentNative(env.ARTIFACTS, remote, branch, logger);
+    if (native.success) return native.data;
+    logger.warn("Falling back to a clone for the submodule scan", {
+      remote,
+      branch,
+      code: native.error.code,
+    });
     const tokenResult = await freshRepoToken(env.ARTIFACTS, remote, "read", logger);
     if (!tokenResult.success) return null;
     const cloneResult = await cloneRepo(remote, tokenResult.data, logger, { ref: branch });
@@ -364,7 +376,7 @@ async function processImportJob(
     // doc comment). This is the last point the imported repo is still
     // disposable, so reject here rather than completing an import a later merge
     // could then silently corrupt. A failure to even run the scan does not
-    // block the import -- it is the same best-effort clone
+    // block the import -- it is the same best-effort read
     // `writeSnapshotFromRepo` performs moments later, and an infra hiccup here
     // should not be indistinguishable from a real rejection -- but it is said
     // out loud, because "did not scan" and "scanned, found nothing" are not
@@ -375,7 +387,7 @@ async function processImportJob(
       branch,
       logger,
     );
-    // The scan is a full clone plus a tree walk, so it is a phase long enough
+    // The scan is a tree walk (a full clone on fallback), a phase long enough
     // for a cancellation to land inside it -- and the rejection branch below
     // returns before the next checkpoint, so without this the user who hit
     // cancel gets told their repo was refused for submodules instead of that

@@ -5431,70 +5431,137 @@ export const TAG_DETAIL_READ_TIMEOUT_MS = 2_000;
 /** Tag-detail cache reads kept in flight at once while building a listing. */
 const TAG_DETAIL_READ_BATCH = 20;
 
+/** Longest a listing waits for tags to be resolved natively before cloning instead. */
+export const TAG_NATIVE_RESOLVE_TIMEOUT_MS = 10_000;
+
 /**
- * Builds a tag listing from advertised refs and cached details, or returns
- * null when any tag's details are not in `cache`.
+ * Resolves tag ref oids to their details without a clone (SI-42: the Artifacts
+ * binding's native reads). An oid missing from the map could not be resolved
+ * that way; null means the resolver could not run at all.
+ */
+export type TagDetailResolver = (oids: string[]) => Promise<Map<string, TagDetails> | null>;
+
+/**
+ * Builds a tag listing from advertised refs, cached details and, for tags the
+ * cache does not hold, `resolve`. Returns null when any tag is still left
+ * without details, so the caller clones.
  *
  * The advertisement is trusted for names and ref oids only. Whether a tag is
- * annotated, and what it peels to, come from the cache — that is, from a clone
- * that read the object — and not from the remote's `<name>^{}` entries: a
- * remote that left those out would otherwise turn every annotated tag into a
- * lightweight one pointing at its tag object, with nothing to show for it.
+ * annotated, and what it peels to, come from the cache or the resolver — that
+ * is, from something that read the object — and not from the remote's
+ * `<name>^{}` entries: a remote that left those out would otherwise turn every
+ * annotated tag into a lightweight one pointing at its tag object, with
+ * nothing to show for it.
  */
 async function tagsFromAdvertisement(
   names: string[],
   advertised: AdvertisedRefs,
   cache: TagDetailCache | undefined,
-): Promise<RepoTagEntry[] | null> {
-  if (names.length === 0) return [];
-  if (!cache) return null;
-  // In batches, stopping at the first miss: one uncached tag sends the whole
-  // listing to the clone, so reads past it are paid for and thrown away.
-  const entries: RepoTagEntry[] = [];
-  for (let start = 0; start < names.length; start += TAG_DETAIL_READ_BATCH) {
+  resolve: TagDetailResolver | undefined,
+  logger: Logger,
+  remote: string,
+): Promise<{ tags: RepoTagEntry[]; resolvedNatively: number } | null> {
+  if (names.length === 0) return { tags: [], resolvedNatively: 0 };
+  if (!cache && !resolve) return null;
+  const found = new Map<string, TagDetails>();
+  const missing: string[] = [];
+  // In batches. Without a resolver, stop at the first miss: one uncached tag
+  // sends the whole listing to the clone, so reads past it are paid for and
+  // thrown away. With one, read on and resolve every miss together.
+  for (let start = 0; cache && start < names.length; start += TAG_DETAIL_READ_BATCH) {
+    const batchNames = names.slice(start, start + TAG_DETAIL_READ_BATCH);
     // Bounded like the store below: a cache that stalls must not hold the
-    // listing. A batch that does not answer in time counts as a miss, and the
-    // clone can still produce the listing.
+    // listing. A batch that does not answer in time counts as misses.
     const read = await fromPromise(
       withTimeout(
-        Promise.all(
-          names
-            .slice(start, start + TAG_DETAIL_READ_BATCH)
-            .map(async (name): Promise<RepoTagEntry | null> => {
-              const oid = advertised.tags[name] as string;
-              const details = await cache.get(oid);
-              return details === null ? null : { name, oid, ...details, unresolvable: false };
-            }),
-        ),
+        Promise.all(batchNames.map((name) => cache.get(advertised.tags[name] as string))),
         TAG_DETAIL_READ_TIMEOUT_MS,
         "listRepoTags: reading tag details",
       ),
     );
-    if (!read.success) return null;
-    const batch = read.data;
-    for (const entry of batch) {
-      if (entry === null) return null;
-      entries.push(entry);
+    const batch = read.success ? read.data : batchNames.map(() => null);
+    for (const [index, details] of batch.entries()) {
+      const oid = advertised.tags[batchNames[index] as string] as string;
+      if (details !== null) found.set(oid, details);
+      else if (!resolve) return null;
+      else missing.push(oid);
     }
   }
-  return entries;
+  if (!cache) missing.push(...names.map((name) => advertised.tags[name] as string));
+
+  let resolvedNatively = 0;
+  const unique = [...new Set(missing)];
+  if (unique.length > 0 && resolve) {
+    const resolved = await fromPromise(
+      withTimeout(resolve(unique), TAG_NATIVE_RESOLVE_TIMEOUT_MS, "listRepoTags: native resolve"),
+    );
+    if (!resolved.success || resolved.data === null) return null;
+    const answered: [string, TagDetails][] = [];
+    for (const oid of unique) {
+      const details = resolved.data.get(oid);
+      if (details === undefined) {
+        logger.info("A tag could not be read natively; listing tags by cloning", { remote, oid });
+        return null;
+      }
+      found.set(oid, details);
+      answered.push([oid, details]);
+    }
+    resolvedNatively = answered.length;
+    if (cache) await storeTagDetails(cache, answered, logger, remote);
+  }
+
+  const tags: RepoTagEntry[] = [];
+  for (const name of names) {
+    const oid = advertised.tags[name] as string;
+    const details = found.get(oid);
+    if (details === undefined) return null;
+    tags.push({ name, oid, ...details, unresolvable: false });
+  }
+  return { tags, resolvedNatively };
+}
+
+/**
+ * Stores tag details in `cache`, bounded: the listing is already in hand, and a
+ * store that hangs must not hold the response. Whatever is not stored in time is
+ * read again by the next listing.
+ */
+async function storeTagDetails(
+  cache: TagDetailCache,
+  entries: [oid: string, details: TagDetails][],
+  logger: Logger,
+  remote: string,
+): Promise<void> {
+  const stored = await fromPromise(
+    withTimeout(
+      Promise.all(entries.map(([oid, details]) => cache.put(oid, details))),
+      TAG_DETAIL_STORE_TIMEOUT_MS,
+      "listRepoTags: storing tag details",
+    ),
+  );
+  if (!stored.success) {
+    logger.warn("Tag details were not all stored", {
+      remote,
+      error: stored.error instanceof Error ? stored.error.message : String(stored.error),
+    });
+  }
 }
 
 /**
  * Lists the tags in a repository.
  *
  * Tag names and ref oids come from the ref advertisement — one handshake, no
- * object data — and the rest of each entry from `opts.detailCache`. A
- * repository with no tags, or whose tags have all been listed before, is not
- * cloned. Cloning to list tags cost seconds on every request, including for a
- * repository with no tags at all.
+ * object data — and the rest of each entry from `opts.detailCache`, or, for a
+ * tag not listed before, from `opts.resolveDetails` (native reads, SI-42),
+ * whose answers are then cached. A repository with no tags, or whose tags have
+ * all been listed or resolved, is not cloned. Cloning to list tags cost seconds
+ * on every request, including for a repository with no tags at all.
  *
- * A tag that has not been listed before needs its object read, and that takes
- * the clone below: shallow, followed by a tags-only fetch (per-tag
- * `singleBranch` fetches, never a whole-branches pull). A tag whose target
- * lies outside the shallow window is then reported with `unresolvable: true`
- * rather than raising; see `collectRepoTags`. What the clone resolves is
- * stored in the cache, so the next listing does not repeat it.
+ * A tag neither source can describe needs its object read by the clone below:
+ * shallow, followed by a tags-only fetch (per-tag `singleBranch` fetches, never
+ * a whole-branches pull). A tag whose target lies outside the shallow window is
+ * then reported with `unresolvable: true` rather than raising; see
+ * `collectRepoTags`. What the clone resolves is stored in the cache, so the
+ * next listing does not repeat it.
  *
  * Either way the listing is capped at {@link MAX_TAGS}, keeping the
  * highest-sorting names; a remote with more comes back with `truncated: true`
@@ -5509,7 +5576,7 @@ export async function listRepoTags(
   token: string,
   logger: Logger,
   httpClient: HttpClient = http,
-  opts: { detailCache?: TagDetailCache } = {},
+  opts: { detailCache?: TagDetailCache; resolveDetails?: TagDetailResolver } = {},
 ): Promise<Result<ListRepoTagsResult, AppError>> {
   logger.debug("Listing repo tags", { remote });
 
@@ -5521,23 +5588,31 @@ export async function listRepoTags(
   const allNames = Object.keys(advertised.data.tags).sort();
   const advertisedTotal = allNames.length;
   const names = advertisedTotal > MAX_TAGS ? allNames.slice(-MAX_TAGS) : allNames;
-  const fromAdvertisement = await tagsFromAdvertisement(names, advertised.data, opts.detailCache);
+  const fromAdvertisement = await tagsFromAdvertisement(
+    names,
+    advertised.data,
+    opts.detailCache,
+    opts.resolveDetails,
+    logger,
+    remote,
+  );
   if (fromAdvertisement !== null) {
     const capped = advertisedTotal > MAX_TAGS;
     if (capped) {
       logger.warn("Tag listing truncated at MAX_TAGS", {
         remote,
         totalTagCount: advertisedTotal,
-        returnedTagCount: fromAdvertisement.length,
+        returnedTagCount: fromAdvertisement.tags.length,
       });
     }
     logger.info("Successfully listed repo tags", {
       remote,
-      tagCount: fromAdvertisement.length,
+      tagCount: fromAdvertisement.tags.length,
       truncated: capped,
-      source: "advertisement",
+      source: fromAdvertisement.resolvedNatively > 0 ? "native" : "advertisement",
+      resolvedNatively: fromAdvertisement.resolvedNatively,
     });
-    return ok({ tags: fromAdvertisement, truncated: capped, totalTagCount: advertisedTotal });
+    return ok({ tags: fromAdvertisement.tags, truncated: capped, totalTagCount: advertisedTotal });
   }
 
   const cloneResult = await cloneRepo(remote, token, logger, { includeTags: true }, httpClient);
@@ -5551,38 +5626,26 @@ export async function listRepoTags(
     return err(new ExternalServiceError("Git", "Failed to list tags", collected.error));
   }
 
-  const detailCache = opts.detailCache;
-  if (detailCache) {
-    // Bounded: the listing is already in hand, and a store that hangs must not
-    // hold the response. Whatever is not stored in time is read again by the
-    // next listing. A tag that did not resolve is not stored at all, so a later
-    // listing gets another chance at it.
-    const resolved = collected.data.flatMap((tag) =>
-      tag.unresolvable || tag.targetSha === null ? [] : [{ ...tag, targetSha: tag.targetSha }],
+  if (opts.detailCache) {
+    // A tag that did not resolve is not stored at all, so a later listing gets
+    // another chance at it.
+    const resolved = collected.data.flatMap((tag): [string, TagDetails][] =>
+      tag.unresolvable || tag.targetSha === null
+        ? []
+        : [
+            [
+              tag.oid,
+              {
+                annotated: tag.annotated,
+                targetSha: tag.targetSha,
+                ...(tag.message !== undefined ? { message: tag.message } : {}),
+                ...(tag.tagger !== undefined ? { tagger: tag.tagger } : {}),
+                ...(tag.timestamp !== undefined ? { timestamp: tag.timestamp } : {}),
+              },
+            ],
+          ],
     );
-    const stored = await fromPromise(
-      withTimeout(
-        Promise.all(
-          resolved.map((tag) =>
-            detailCache.put(tag.oid, {
-              annotated: tag.annotated,
-              targetSha: tag.targetSha,
-              ...(tag.message !== undefined ? { message: tag.message } : {}),
-              ...(tag.tagger !== undefined ? { tagger: tag.tagger } : {}),
-              ...(tag.timestamp !== undefined ? { timestamp: tag.timestamp } : {}),
-            }),
-          ),
-        ),
-        TAG_DETAIL_STORE_TIMEOUT_MS,
-        "listRepoTags: storing tag details",
-      ),
-    );
-    if (!stored.success) {
-      logger.warn("Tag details were not all stored", {
-        remote,
-        error: stored.error instanceof Error ? stored.error.message : String(stored.error),
-      });
-    }
+    await storeTagDetails(opts.detailCache, resolved, logger, remote);
   }
 
   const truncated = cloneResult.data.tagsTruncated ?? false;
