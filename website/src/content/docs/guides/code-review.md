@@ -575,7 +575,8 @@ a status and never blocks a merge. It runs once per evaluated revision of a
 change that has a pull request: on promotion, and again when a re-evaluated
 revision is promoted. It runs only once the pull request carries that
 revision, and posts only while the pull request's head is still that
-revision, so its comments never land on code that has moved.
+revision (read from GitHub just before it posts), so its comments land on
+the code they are about.
 
 - **Threads stay open.** It reports at most five findings, so a finding
   missing from a later review may only have been crowded out. It never

@@ -884,6 +884,9 @@ async function postAgentFindings(
       return 0;
     }
     const client = new GitHubClient(token.data.token, logger);
+    // Read before the head check, so that check sits right before the post:
+    // GitHub has no conditional create, so the gap can only be kept short.
+    const bodyOnly = !(await inlineCommentsOn(env, logger, project));
     // The stored head lags a push by a webhook; GitHub's own answer decides.
     const pull = await client.getPullRequest(owner, repo, change.githubPrNumber);
     const liveHead = pull.success
@@ -899,7 +902,6 @@ async function postAgentFindings(
       );
       return 0;
     }
-    const bodyOnly = !(await inlineCommentsOn(env, logger, project));
     const outcome = await postInlineReview(
       {
         client,
