@@ -121,7 +121,8 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    `stratum_sync_project` has finished, it merges the project's `main` into the workspace on the
    server (a merge commit, never a rebase) and evaluates the change again; poll
    `stratum_get_change`, and once it is `accepted`, `stratum_promote_change` sends the new
-   revision to the same pull request. It needs no checkout, no push and no token, so it works from
+   revision to the same pull request. It needs no checkout, no push and no git credential (only your
+   usual Stratum connection), so it works from
    an environment without secrets. On a conflict it changes nothing and names the clashing files:
    make each one match `main` with `stratum_commit`, update again, then re-apply your edits to
    those files in a new commit. The steps below are the same thing done by hand in a local

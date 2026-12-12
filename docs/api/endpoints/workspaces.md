@@ -93,8 +93,8 @@ curl -X POST https://stratum.example.com/api/workspaces/@acme/billing/workspaces
   `landed` lists what the update brought into the workspace, in the shape
   `POST /api/workspaces/{name}/commit` uses.
 - **Evaluation:** after a fast-forward or merge, the workspace's open changes
-  (the 5 newest) are evaluated again, the run a push and
-  `POST /api/changes/{id}/evaluate` would start. Each is listed in
+  (the 5 newest) are evaluated again, with the same run that a push followed
+  by `POST /api/changes/{id}/evaluate` starts. Each is listed in
   `evaluations` as `evaluating`, `failed` (started but could not finish; the
   change records why) or `skipped` (could not start); a change not listed was
   not evaluated. Poll each `evaluating` change until it leaves `evaluating`. A
