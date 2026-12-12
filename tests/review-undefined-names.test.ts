@@ -143,31 +143,15 @@ describe("declaresName", () => {
     expect(declaresName("const a = 1\nfunction logger() {}\n", "logger")).toBe(true);
   });
 
-  it("counts a type-only binding only for a claim about a type", () => {
+  it("counts only runtime bindings, never type-only ones", () => {
     expect(declaresName("import type { Logger } from './l';", "Logger")).toBe(false);
     expect(declaresName("import { type Logger } from './l';", "Logger")).toBe(false);
     expect(declaresName("import type Big from 'big';", "Big")).toBe(false);
     expect(declaresName("interface Logger {}", "Logger")).toBe(false);
-    expect(declaresName("import type { Logger } from './l';", "Logger", "", { types: true })).toBe(
-      true,
-    );
-    expect(declaresName("interface Logger {}", "Logger", "", { types: true })).toBe(true);
-    expect(declaresName("import factory, * as logger from './l';", "logger")).toBe(true);
-    const typeClaim = finding(
-      "`Logger` is not defined",
-      "The parameter's type annotation uses it.",
-    );
-    const valueClaim = finding("`Logger` is not defined", "new Logger() throws at runtime.");
-    const texts = new Map([["src/queue/import-queue.ts", "import type { Logger } from './l';\n"]]);
-    expect(dropUndefinedNameClaims([typeClaim, valueClaim], texts)).toEqual({
-      kept: [valueClaim],
-      dropped: [typeClaim],
-    });
-  });
-
-  it("does not count an ambient declaration for a runtime claim", () => {
+    expect(declaresName("type Logger = Console;", "Logger")).toBe(false);
     expect(declaresName("declare const logger: Logger;", "logger")).toBe(false);
-    expect(declaresName("declare const logger: Logger;", "logger", "", { types: true })).toBe(true);
+    expect(declaresName("import { type A, Logger } from './l';", "Logger")).toBe(true);
+    expect(declaresName("import factory, * as logger from './l';", "logger")).toBe(true);
   });
 
   it("does not count a const declared after a top-level use", () => {

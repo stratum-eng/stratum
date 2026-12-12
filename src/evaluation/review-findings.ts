@@ -416,7 +416,7 @@ export function declaresName(
   text: string,
   name: string,
   path = "",
-  { types = false, line }: { types?: boolean; line?: number } = {},
+  { line }: { line?: number } = {},
 ): boolean {
   const python = /\.pyi?$/i.test(plainPath(path));
   const lang = python ? "python" : /\.go$/i.test(plainPath(path)) ? "go" : "js";
@@ -425,8 +425,10 @@ export function declaresName(
   const { code, depth } = scanned;
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const after = "(?![\\w$])";
-  // An ambient `declare` emits no runtime binding, so it answers only a claim about a type.
-  const lead = `${python ? "^" : "^[ \\t]*"}(?:export\\s+(?:default\\s+)?)?${types ? "(?:declare\\s+)?" : ""}(?:async\\s+)?`;
+  // Only runtime bindings count: an ambient `declare`, an interface, a type
+  // alias or a type-only import emits nothing at runtime, so it never
+  // answers a claim that a name is undefined.
+  const lead = `${python ? "^" : "^[ \\t]*"}(?:export\\s+(?:default\\s+)?)?(?:async\\s+)?`;
   // A use at the top level runs as the module loads, so it needs the binding
   // to exist already: a later `const`, `let` or `class` (or, in Python, any
   // later binding) is not yet defined there. A use inside a function body
@@ -447,7 +449,7 @@ export function declaresName(
   if (
     each(
       new RegExp(
-        `${lead}(const|let|var|function\\s*\\*?|class|abstract\\s+class|enum|namespace|def|func${types ? "|interface|type" : ""})\\s+${n}${after}`,
+        `${lead}(const|let|var|function\\s*\\*?|class|abstract\\s+class|enum|namespace|def|func)\\s+${n}${after}`,
         "gm",
       ),
       (match) => !tooLate(match, match[1] ?? ""),
@@ -487,23 +489,23 @@ export function declaresName(
     each(
       /^[ \t]*import\s+(type\s+)?(?:([A-Za-z_$][\w$]*)\s*,\s*)?\{([^}]*)\}\s*from\b/gm,
       (match) =>
-        (types || match[1] === undefined) &&
-        (match[2] === name || importedNames(match[3] ?? "", types).includes(name)),
+        match[1] === undefined &&
+        (match[2] === name || importedNames(match[3] ?? "").includes(name)),
     ) ||
     each(
       /^[ \t]*import\s+(type\s+)?(?:([A-Za-z_$][\w$]*)\s*,\s*)?(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s*(?:,|from\b)/gm,
-      (match) => (types || match[1] === undefined) && (match[2] === name || match[3] === name),
+      (match) => match[1] === undefined && (match[2] === name || match[3] === name),
     )
   );
 }
 
 /**
- * The local names an import list binds: `a`, `type b`, `c as d` bind a, b and
- * d. A `type` specifier binds no runtime value, so it counts only with `types`.
+ * The local runtime names an import list binds: `a` and `c as d` bind a and
+ * d; a `type b` specifier binds no runtime value.
  */
-function importedNames(list: string, types = false): string[] {
+function importedNames(list: string): string[] {
   return splitTopLevel(list).flatMap((part) => {
-    if (!types && /^\s*type\s/.test(part)) return [];
+    if (/^\s*type\s/.test(part)) return [];
     const words = part
       .trim()
       .replace(/^type\s+/, "")
@@ -818,7 +820,7 @@ export function dropUndefinedNameClaims(
     if (
       name !== undefined &&
       typeof text === "string" &&
-      declaresName(text, name, finding.file, { types: aboutTypes(finding), line: finding.line })
+      declaresName(text, name, finding.file, { line: finding.line })
     ) {
       dropped.push(finding);
     } else {
@@ -826,19 +828,6 @@ export function dropUndefinedNameClaims(
     }
   }
   return { kept, dropped };
-}
-
-/**
- * Whether a finding is about a type rather than a runtime value, so a
- * type-only import or declaration can answer it. A claim about a value at
- * runtime never is: a type-only binding is erased and defines nothing then.
- */
-function aboutTypes(finding: ReviewFinding): boolean {
-  const text = `${finding.title} ${finding.body}`;
-  return (
-    /\b(?:type|interface|annotation)s?\b/i.test(text) &&
-    !/\b(?:runtime|run time|ReferenceError|value)\b/i.test(text)
-  );
 }
 
 /**
