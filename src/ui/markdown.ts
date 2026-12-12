@@ -108,6 +108,16 @@ export interface MarkdownOptions {
    * other character is dropped.
    */
   anchorScope?: string;
+  /**
+   * What an image from another site becomes: `"show"` loads it, `"link"`
+   * writes a link to it instead. Loading one makes every viewer's browser
+   * fetch it from that site, which tells the site who looked and when (a
+   * tracking pixel), so text written on the site (a change description, a
+   * comment, an issue) links by default (SI-49). Text that is a file in the
+   * repo (a README or a Markdown file, given `links.dir`) shows them, as
+   * GitHub does. Images stored in the repo always show.
+   */
+  externalImages?: "show" | "link";
 }
 
 /** GitHub's heading slug: lowercase, punctuation dropped, spaces to hyphens. */
@@ -232,6 +242,16 @@ function isExternal(href: string): boolean {
   return /^(https?:)?\/\//i.test(href);
 }
 
+/** The words a linked external image is written as: its alt text, else where it is. */
+function externalImageText(alt: string | undefined, src: string): string {
+  if (alt !== undefined && alt.trim() !== "") return alt;
+  try {
+    return `Image from ${new URL(src, "https://placeholder.invalid").host}`;
+  } catch {
+    return "Image";
+  }
+}
+
 /**
  * Markdown written by people or agents (a README, an issue, a change
  * description, a comment), as HTML that is safe to inject: marked, then
@@ -249,6 +269,8 @@ function isExternal(href: string): boolean {
 export function renderMarkdown(raw: string, options: MarkdownOptions = {}): string {
   const offset = options.headingOffset ?? 0;
   const links = options.links;
+  const linkExternalImages =
+    (options.externalImages ?? (links?.dir !== undefined ? "show" : "link")) === "link";
   const scope = (options.anchorScope ?? "").replace(/[^A-Za-z0-9_-]/g, "");
   // A scope that sanitizes to nothing still turns anchors on, unscoped.
   const anchors = options.anchors === true || options.anchorScope !== undefined;
@@ -307,6 +329,12 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
         }
       },
       image(token) {
+        // An image from another site, in text that links them (see
+        // `externalImages`): inside a link it is its words, in that link;
+        // anywhere else the img transform makes it a link of its own.
+        if (linkExternalImages && linkDepth > 0 && isExternal(token.href.trim())) {
+          return escapeText(externalImageText(token.text, token.href.trim()));
+        }
         // A repo image that is not a raster image becomes a link to its file
         // (see the img transform), but inside a link that would nest anchors
         // and lose the outer destination, so there it is its alt text, inside
@@ -399,7 +427,15 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
           },
         };
       },
-      img: (tagName, attribs) => {
+      img: (tagName, attribs): sanitizeHtml.Tag => {
+        const src = (attribs.src ?? "").trim();
+        if (linkExternalImages && isExternal(src)) {
+          return {
+            tagName: "a",
+            attribs: { href: src, rel: "noopener noreferrer", target: "_blank" },
+            text: externalImageText(attribs.alt, src),
+          };
+        }
         if (links === undefined) return { tagName, attribs };
         const target = resolveRepoUrl(attribs.src ?? "", links);
         if (target?.kind !== "repo" || target.path === "") return { tagName, attribs };

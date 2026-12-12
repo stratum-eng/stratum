@@ -258,6 +258,54 @@ describe("renderMarkdown: text written on the site", () => {
   });
 });
 
+// SI-49: an image from another site in a description or comment made every
+// viewer's browser fetch it, telling that site who looked (a tracking pixel).
+describe("renderMarkdown: images from other sites in text written on the site", () => {
+  it("links one instead of loading it, with or without repo context", () => {
+    for (const options of [{}, { links: { repo: "/@acme/app" } }, { headingOffset: 2 }]) {
+      const html = renderMarkdown("![Screenshot](https://tracker.example/p.png)", options);
+      expect(html).not.toContain("<img");
+      expect(html).toContain(
+        '<a href="https://tracker.example/p.png" rel="noopener noreferrer" target="_blank">Screenshot</a>',
+      );
+    }
+  });
+
+  it("names the site when there is no alt text, and catches raw HTML images too", () => {
+    const html = renderMarkdown('![](https://a.example/x.gif) <img src="//b.example/y.png">');
+    expect(html).not.toContain("<img");
+    expect(html).toContain(">Image from a.example</a>");
+    expect(html).toContain('href="//b.example/y.png"');
+    expect(html).toContain(">Image from b.example</a>");
+  });
+
+  it("keeps a badge's own link, with no image and no nested link", () => {
+    const html = renderMarkdown("[![CI](https://ci.example/badge.svg)](https://ci.example/run)");
+    expect(html).not.toContain("<img");
+    expect(html).toContain(
+      '<a href="https://ci.example/run" rel="noopener noreferrer" target="_blank">CI</a>',
+    );
+    expect(html.match(/<a /g)).toHaveLength(1);
+  });
+
+  it("still shows images stored in the repo, and drops a script-scheme source", () => {
+    const html = renderMarkdown('![Arch](docs/arch.png) <img src="javascript:alert(1)">', {
+      links: { repo: "/@acme/app" },
+    });
+    expect(html).toContain('<img src="/@acme/app/raw/docs/arch.png" alt="Arch"');
+    expect(html).not.toContain("javascript:");
+  });
+
+  it("shows them in a repo file, and when asked to", () => {
+    expect(renderMarkdown("![B](https://img.example/b.png)", { links: README })).toContain(
+      '<img src="https://img.example/b.png" alt="B" />',
+    );
+    expect(renderMarkdown("![B](https://img.example/b.png)", { externalImages: "show" })).toContain(
+      '<img src="https://img.example/b.png" alt="B" />',
+    );
+  });
+});
+
 const project = { name: "app", namespace: "@acme", slug: "app" };
 
 describe("IssueDetailPage renders Markdown (SI-13)", () => {

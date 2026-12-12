@@ -124,6 +124,13 @@ gets a link target, so a `#heading` link jumps to that heading in the same body
 or comment. The body and each comment keep their own targets, so two comments
 with the same heading never point at each other's.
 
+An image hosted on another site shows as a link to it, not as the image: in an
+issue, a comment, a change description or a review. Loading it would make
+every reader's browser fetch it from that site, which tells the site who read
+the page and when. An image stored in the repository still shows in place, and
+a README or other Markdown file in the repository shows images from other sites
+as images.
+
 These are issue comments, and separate from the review threads on a change —
 for line-anchored comments on a diff, see [Code Review](code-review.md).
 
