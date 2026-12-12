@@ -58,11 +58,18 @@ import { DEPLOY_SECRET_KEY_MISSING, loadSecretValues } from "../storage/project-
 import { getProjectById } from "../storage/state";
 import type { Env, ProjectEntry } from "../types";
 import { projectDefaultBranch } from "../types";
-import type { AppError } from "../utils/errors";
+import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { DEPLOY_ATTEMPT_DEADLINE_MS } from "./limits";
 import {
+  DeployTree,
+  deployLimitFailure,
+  deployTreeFromFiles,
+  readDeployTreeNative,
+} from "./native-tree";
+import {
+  PIPELINE_FILE,
   type PipelineHost,
   advancePipeline,
   runPipelineDeployment,
@@ -125,9 +132,18 @@ export type DeployFilesReader = (
   branch: string,
 ) => Promise<Result<Map<string, Uint8Array>, AppError>>;
 
+/**
+ * Reads the deploy tree natively at a pinned commit (SI-44): the policy and CI
+ * files, then the files under each `deploys:` entry's `dir`, under the deploy
+ * limits. `readDeployTreeNative` is the production implementation; when it
+ * fails, the runner falls back to {@link DeployFilesReader}.
+ */
+export type NativeDeployTreeReader = typeof readDeployTreeNative;
+
 /** The seams a test replaces. Every one defaults to the production implementation. */
 export interface DeployRunnerDeps {
   readFiles?: DeployFilesReader;
+  readNativeTree?: NativeDeployTreeReader;
   now?: () => number;
   fetch?: DeployFetch;
   /**
@@ -231,6 +247,7 @@ interface RunContext {
   now: () => number;
   iso: () => string;
   readFiles: DeployFilesReader;
+  readNativeTree: NativeDeployTreeReader;
   fetch: DeployFetch;
   deadlineMs: number;
 }
@@ -276,6 +293,7 @@ export async function runDeployMessage(
     now,
     iso: () => new Date(now()).toISOString(),
     readFiles: deps.readFiles ?? readRepoFiles,
+    readNativeTree: deps.readNativeTree ?? readDeployTreeNative,
     fetch: deps.fetch ?? ((url, init) => fetch(url, init)),
     deadlineMs: deps.deadlineMs ?? DEPLOY_ATTEMPT_DEADLINE_MS,
   };
@@ -887,6 +905,12 @@ async function deployOnce(
   const { env, logger, project } = ctx;
   const target = getDeployTarget(config.target);
 
+  // A `dir` the native read stopped at the deploy limits (SI-44): its files were
+  // never read in full, so it is refused here, with the limit it crossed,
+  // before any secret is decrypted or provider called.
+  const overLimit = deployLimitFailure(files, config.dir);
+  if (overLimit !== undefined) return { status: "failed", reason: overLimit };
+
   // The policy's `secrets:` list is what the author declared; the target's own
   // names are what it actually reads. Loading the union means a policy that
   // omits `VERCEL_TOKEN` still works, while a name the author *did* declare and
@@ -1010,7 +1034,14 @@ async function changeStillDeployable(ctx: RunContext, changeId: string): Promise
   return null;
 }
 
-/** Mint a read token and read the tree at the pinned commit, recording the git cost either way. */
+/**
+ * Read the tree at the pinned commit, recording the git cost either way.
+ *
+ * Natively first (SI-44): only the policy and CI files and the files under each
+ * `deploys:` entry's `dir`, never the whole repository. The clone, which holds
+ * every file in the Worker, runs only when the native read fails or the remote
+ * is not an Artifacts repo, and its tree is narrowed under the same limits.
+ */
 async function readTree(
   ctx: RunContext,
   commitSha: string,
@@ -1018,21 +1049,51 @@ async function readTree(
 ): Promise<Result<Map<string, Uint8Array>, AppError>> {
   const { env, logger, project } = ctx;
 
-  // Read scope: this path never pushes. Minted fresh because no token is
-  // persisted and an Artifacts token is only good for about an hour.
-  const token = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
-  if (!token.success) return err(token.error);
-
-  const files = await ctx.readFiles(
+  const configPaths = [...POLICY_FILES.map((file) => file.path), PIPELINE_FILE];
+  const dirsFor = (config: ReadonlyMap<string, Uint8Array>) =>
+    policyFromTree(config, logger, llmProviderCatalog(env, logger)).deploys.map(
+      (entry) => entry.dir,
+    );
+  const native = await ctx.readNativeTree(
+    env.ARTIFACTS,
     project.remote,
-    token.data,
-    logger,
     commitSha,
-    projectDefaultBranch(project),
+    configPaths,
+    dirsFor,
+    logger,
   );
+  let files: Result<Map<string, Uint8Array>, AppError>;
+  if (native.success) {
+    files = native;
+  } else {
+    logger.warn("Falling back to a clone for the deploy tree", {
+      projectId: project.id,
+      commitSha,
+      code: native.error.code,
+    });
+    // Read scope: this path never pushes. Minted fresh because no token is
+    // persisted and an Artifacts token is only good for about an hour.
+    const token = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
+    if (!token.success) return err(token.error);
+    const cloned = await ctx.readFiles(
+      project.remote,
+      token.data,
+      logger,
+      commitSha,
+      projectDefaultBranch(project),
+    );
+    // Narrowed to what the deploys publish, under the same limits as the
+    // native read, so the fallback judges a deploy exactly as it would.
+    files = cloned.success ? ok(deployTreeFromFiles(cloned.data, configPaths, dirsFor)) : cloned;
+  }
+  // A config file too large to read configures nothing, whichever read found
+  // it: a failure with that reason, not a reason to clone the repository.
+  if (files.success && files.data instanceof DeployTree && files.data.configFailure) {
+    files = err(new AppError(files.data.configFailure, "DEPLOY_CONFIG_TOO_LARGE", 400));
+  }
 
   const subject = await resolveBillingSubject(env.DB, logger, project);
-  // Recorded whether or not the read succeeded: a clone that failed still cost
+  // Recorded whether or not the read succeeded: a read that failed still cost
   // the round trip.
   await recordCosts(
     env.DB,
