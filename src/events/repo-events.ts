@@ -63,12 +63,12 @@ export interface RepoPushedEvent {
 /** The fields of `cf.artifacts.repo.imported` this module reads (SI-150). */
 export interface RepoImportedEvent {
   repoName: string;
-  /** The URL Artifacts imported from, when the event names one. */
-  sourceUrl?: string;
-  /** The branch Artifacts imported, when the event names one. */
-  branch?: string;
+  /** The URL Artifacts imported from. */
+  sourceUrl: string;
+  /** The branch Artifacts imported. */
+  branch: string;
   /** When Artifacts sent the event, in milliseconds since the epoch. */
-  sentAt?: number;
+  sentAt: number;
 }
 
 /** What handling one event did, for the Workflow's log and the tests. */
@@ -123,9 +123,9 @@ const MAX_SOURCE_URL_LENGTH = 2048;
 
 /**
  * The fields of an imported event, or null when the message is not one, or is
- * not shaped the way the documented schema says (version 1). A `sourceUrl`,
- * `branch` or timestamp that is missing or malformed is left out, not fatal:
- * each is only a check the handler makes when it has one.
+ * not shaped the way the documented schema says (version 1). The source URL,
+ * branch and timestamp are required: they are what ties the event to one
+ * import, so an event without them finishes nothing.
  */
 export function parseRepoImportedEvent(message: unknown): RepoImportedEvent | null {
   if (typeof message !== "object" || message === null) return null;
@@ -138,21 +138,16 @@ export function parseRepoImportedEvent(message: unknown): RepoImportedEvent | nu
   if (event.type !== "cf.artifacts.repo.imported") return null;
   const repoName = event.source?.repoName;
   if (typeof repoName !== "string" || !REPO_NAME.test(repoName)) return null;
-  const out: RepoImportedEvent = { repoName };
   const sourceUrl = event.payload?.sourceUrl;
-  if (typeof sourceUrl === "string" && sourceUrl.length <= MAX_SOURCE_URL_LENGTH) {
-    out.sourceUrl = sourceUrl;
-  }
+  if (typeof sourceUrl !== "string" || sourceUrl.length > MAX_SOURCE_URL_LENGTH) return null;
   const branch = event.payload?.branch;
-  if (typeof branch === "string" && branch.length > 0 && branch.length <= MAX_BRANCH_LENGTH) {
-    out.branch = branch;
+  if (typeof branch !== "string" || branch.length === 0 || branch.length > MAX_BRANCH_LENGTH) {
+    return null;
   }
   const sent = event.metadata?.eventTimestamp;
-  if (typeof sent === "string") {
-    const at = Date.parse(sent);
-    if (Number.isFinite(at)) out.sentAt = at;
-  }
-  return out;
+  const sentAt = typeof sent === "string" ? Date.parse(sent) : Number.NaN;
+  if (!Number.isFinite(sentAt)) return null;
+  return { repoName, sourceUrl, branch, sentAt };
 }
 
 /**
@@ -396,8 +391,10 @@ async function importFailureKind(db: D1Database, importId: string): Promise<stri
  * The event only picks the project. Its repo must be the remote Stratum
  * stored, the import row must be the newest and older than the event, the
  * branch and source must match what was asked for, and the repo's branch must
- * be readable now. The row is then claimed by its version, so two deliveries
- * of one event finish it once.
+ * be readable now. Those checks come before anything is written, so a stale
+ * or mismatched event changes nothing. The row is then claimed by its version,
+ * so two deliveries of one event finish it once, and read again after the
+ * claim: if a newer import started in between, the claim is handed back.
  */
 async function onProjectImported(
   env: Env,
@@ -410,33 +407,48 @@ async function onProjectImported(
     return { kind: "ignored", reason: "project import already finished" };
   }
   const { namespace, slug } = project;
-  // A job that died without a word stays `cloning`; the import page marks it
-  // failed after the stall threshold, and so does this, so it can be finished.
-  await recoverStalledImport(env.DB, namespace, slug, STALLED_THRESHOLD_MS, logger);
-  const progress = await getImportProgress(env.DB, namespace, slug, logger);
-  const job = progress.success ? progress.data : null;
+  const newest = async () => {
+    const progress = await getImportProgress(env.DB, namespace, slug, logger);
+    return progress.success ? progress.data : null;
+  };
+  let job = await newest();
   if (!job) return { kind: "ignored", reason: "no import job for this project" };
   if (job.projectId !== project.id) {
     return { kind: "ignored", reason: "import job belongs to another project" };
   }
+  const startedAt = Date.parse(job.startedAt);
+  if (!Number.isFinite(startedAt) || event.sentAt < startedAt) {
+    return { kind: "ignored", reason: "event is not newer than the import job" };
+  }
+  if (event.branch !== job.branch) {
+    return { kind: "ignored", reason: "event names another branch" };
+  }
+  const sent = comparableSourceUrl(event.sourceUrl);
+  if (sent === null || sent !== comparableSourceUrl(job.sourceUrl)) {
+    return { kind: "ignored", reason: "event names another source" };
+  }
   if (IMPORT_RUNNING.includes(job.status)) {
-    return { kind: "import", projectId: project.id, action: "running" };
+    // A job that died without a word stays `cloning`; the import page marks
+    // it failed after the stall threshold, and so does this, now that the
+    // event is known to be about this import, so it can be finished.
+    const recovered = await recoverStalledImport(
+      env.DB,
+      namespace,
+      slug,
+      STALLED_THRESHOLD_MS,
+      logger,
+    );
+    if (!recovered.success || !recovered.data) {
+      return { kind: "import", projectId: project.id, action: "running" };
+    }
+    const before = job.id;
+    job = await newest();
+    if (job?.id !== before) {
+      return { kind: "ignored", reason: "import job changed while reading it" };
+    }
   }
   if (job.status !== "failed") {
     return { kind: "ignored", reason: `import is ${job.status}` };
-  }
-  const startedAt = Date.parse(job.startedAt);
-  if (event.sentAt !== undefined && Number.isFinite(startedAt) && event.sentAt < startedAt) {
-    return { kind: "ignored", reason: "event is older than the import job" };
-  }
-  if (event.branch !== undefined && event.branch !== job.branch) {
-    return { kind: "ignored", reason: "event names another branch" };
-  }
-  if (event.sourceUrl !== undefined) {
-    const sent = comparableSourceUrl(event.sourceUrl);
-    if (sent === null || sent !== comparableSourceUrl(job.sourceUrl)) {
-      return { kind: "ignored", reason: "event names another source" };
-    }
   }
   if ((await importFailureKind(env.DB, job.id)) === "UNSUPPORTED_CONTENT") {
     return { kind: "ignored", reason: "import was refused after the repo was imported" };
@@ -454,6 +466,20 @@ async function onProjectImported(
   );
   if (!claim.success || !claim.data.updated) {
     return { kind: "ignored", reason: "import job changed while finishing it" };
+  }
+  // A retry can start a newer import between the read above and the claim.
+  // Finishing the older one then would mark the project done over it, so the
+  // claim is handed back and the newer import is left to its own job.
+  const after = await newest();
+  if (after?.id !== job.id) {
+    await updateImportProgressById(
+      env.DB,
+      job.id,
+      claim.data.job.version,
+      { status: "failed" },
+      logger,
+    );
+    return { kind: "ignored", reason: "a newer import started while finishing this one" };
   }
   logger.info("Finishing an import Artifacts completed after its job stopped waiting", {
     projectId: project.id,

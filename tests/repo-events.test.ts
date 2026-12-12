@@ -381,10 +381,11 @@ describe("parseRepoImportedEvent", () => {
     });
   });
 
-  it("drops optional fields it cannot use, and refuses other types and bad names", () => {
-    expect(
-      parseRepoImportedEvent(imported("acme__app", { sourceUrl: 7, branch: "" }, "x")),
-    ).toEqual({ repoName: "acme__app" });
+  it("refuses an event without its source, branch or time, other types and bad names", () => {
+    expect(parseRepoImportedEvent(imported("acme__app", { sourceUrl: 7 }))).toBeNull();
+    expect(parseRepoImportedEvent(imported("acme__app", { branch: "" }))).toBeNull();
+    expect(parseRepoImportedEvent(imported("acme__app", { sourceUrl: SOURCE }))).toBeNull();
+    expect(parseRepoImportedEvent(imported("acme__app", undefined, "x"))).toBeNull();
     expect(
       parseRepoImportedEvent({ ...imported("acme__app"), type: "cf.artifacts.repo.created" }),
     ).toBeNull();
@@ -396,7 +397,7 @@ describe("parseRepoImportedEvent", () => {
 describe("comparableSourceUrl", () => {
   it("compares what names the repository", () => {
     expect(comparableSourceUrl("https://GitHub.com/acme/app.git/")).toBe("github.com/acme/app");
-    expect(comparableSourceUrl("https://user:pw@github.com/acme/app?x=1#y")).toBe(
+    expect(comparableSourceUrl("https://someone@github.com/acme/app?x=1#y")).toBe(
       "github.com/acme/app",
     );
     expect(comparableSourceUrl("git@github.com:acme/app.git")).toBeNull();
@@ -428,13 +429,12 @@ describe("handleRepoEvent: a project import (SI-150)", () => {
 
   it("leaves a running import to its job, and a settled one alone", async () => {
     const running = importSetup({ status: "cloning", startedAt: new Date().toISOString() });
-    expect(await handleRepoEvent(running.env, imported("acme__app"), running.deps, logger)).toEqual(
-      {
-        kind: "import",
-        projectId: "proj-1",
-        action: "running",
-      },
-    );
+    const soon = imported("acme__app", undefined, new Date(Date.now() + 60_000).toISOString());
+    expect(await handleRepoEvent(running.env, soon, running.deps, logger)).toEqual({
+      kind: "import",
+      projectId: "proj-1",
+      action: "running",
+    });
     for (const settled of ["completed", "cancelled"]) {
       const s = importSetup({ status: settled });
       const outcome = await handleRepoEvent(s.env, imported("acme__app"), s.deps, logger);
@@ -486,6 +486,33 @@ describe("handleRepoEvent: a project import (SI-150)", () => {
     expect(outcome).toEqual({ kind: "import", projectId: "proj-1", action: "completed" });
   });
 
+  it("leaves a stalled job alone when the event is not about it", async () => {
+    const { env, deps, status } = importSetup({ status: "cloning" });
+    const stale = imported(
+      "acme__app",
+      { sourceUrl: SOURCE, branch: "main" },
+      "2026-12-12T09:00:00.000Z",
+    );
+    expect((await handleRepoEvent(env, stale, deps, logger)).kind).toBe("ignored");
+    expect(status()).toBe("cloning");
+  });
+
+  it("hands the claim back when a newer import starts before it lands", async () => {
+    const { env, deps, raw, status } = importSetup({ status: "failed" }, "TIMEOUT");
+    deps.readLiveTip.mockImplementation(async () => {
+      raw
+        .prepare(
+          "INSERT INTO import_jobs (id, project_id, namespace, slug, status, source_url, branch, started_at, updated_at, version) VALUES ('imp_2', 'proj-1', '@acme', 'app', 'cloning', ?, 'main', '2026-12-12T10:06:00.000Z', '2026-12-12T10:06:00.000Z', 1)",
+        )
+        .run(SOURCE);
+      return A;
+    });
+    const outcome = await handleRepoEvent(env, imported("acme__app"), deps, logger);
+    expect(outcome.kind).toBe("ignored");
+    expect(deps.finishImport).not.toHaveBeenCalled();
+    expect(status()).toBe("failed");
+  });
+
   it("does nothing when the imported branch cannot be read now", async () => {
     const { env, deps, status } = importSetup({ status: "failed" }, "TIMEOUT");
     deps.readLiveTip.mockResolvedValue(null);
@@ -514,7 +541,11 @@ describe("RepoEventsWorkflow: import events", () => {
       sleep: vi.fn(async () => {}),
     };
     const outcome = await workflow.run(
-      { payload: imported("acme__app"), timestamp: new Date(), instanceId: "i" },
+      {
+        payload: imported("acme__app", undefined, new Date(Date.now() + 60_000).toISOString()),
+        timestamp: new Date(),
+        instanceId: "i",
+      },
       step as never,
     );
     expect(outcome).toEqual({ kind: "import", projectId: "proj-1", action: "running" });
