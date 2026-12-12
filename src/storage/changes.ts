@@ -1,4 +1,5 @@
 import type { EvalResult } from "../evaluation/types";
+import type { AppAuthorReason } from "../services/github-pr-author";
 import type { Change, PromotionWaiting } from "../types";
 import { AppError, NotFoundError } from "../utils/errors";
 import { newId } from "../utils/ids";
@@ -45,6 +46,10 @@ interface ChangeRow {
   github_pr_url: string | null;
   github_pr_state: string | null;
   github_pr_draft?: number | null;
+  /** Added by migration 100 (SI-50). */
+  github_pr_opened_as?: string | null;
+  github_pr_author?: string | null;
+  github_pr_opened_as_app_because?: string | null;
   github_head_sha: string | null;
   github_comment_id: number | null;
   promoted_at: string | null;
@@ -99,6 +104,7 @@ function rowToChange(row: ChangeRow): Change {
   if (row.github_pr_url !== null) change.githubPrUrl = row.github_pr_url;
   if (row.github_pr_state !== null) change.githubPrState = row.github_pr_state;
   if (typeof row.github_pr_draft === "number") change.githubPrDraft = row.github_pr_draft === 1;
+  Object.assign(change, prOpenerFromRow(row));
   if (row.github_head_sha !== null) change.githubHeadSha = row.github_head_sha;
   if (row.github_comment_id !== null) change.githubCommentId = row.github_comment_id;
   if (row.promoted_at !== null) change.promotedAt = row.promoted_at;
@@ -122,6 +128,37 @@ const PROMOTION_WAITING_CLEARED = [
   "promotion_reminded_at = NULL",
   "promotion_notice_attempted_at = NULL",
 ] as const;
+
+/** Every reason a promotion records for opening as the app (see AppAuthorReason). */
+const APP_AUTHOR_REASONS: ReadonlySet<string> = new Set<AppAuthorReason>([
+  "not_configured",
+  "not_connected",
+  "connection_expired",
+  "refresh_in_progress",
+  "unavailable",
+  "github_refused",
+]);
+
+/**
+ * Who the pull request was opened as (SI-50), from the row. A value the code
+ * does not know is left out rather than passed to the page as a raw string.
+ */
+function prOpenerFromRow(
+  row: ChangeRow,
+): Pick<Change, "githubPrOpenedAs" | "githubPrAuthor" | "githubPrOpenedAsAppBecause"> {
+  const openedAs = row.github_pr_opened_as;
+  if (openedAs !== "user" && openedAs !== "app") return {};
+  const reason = row.github_pr_opened_as_app_because;
+  return {
+    githubPrOpenedAs: openedAs,
+    ...(typeof row.github_pr_author === "string" && row.github_pr_author !== ""
+      ? { githubPrAuthor: row.github_pr_author }
+      : {}),
+    ...(openedAs === "app" && typeof reason === "string" && APP_AUTHOR_REASONS.has(reason)
+      ? { githubPrOpenedAsAppBecause: reason as AppAuthorReason }
+      : {}),
+  };
+}
 
 function promotionWaitingFromRow(row: ChangeRow): PromotionWaiting | undefined {
   const reason = row.promotion_waiting_reason;
@@ -535,6 +572,10 @@ export interface UpdateChangeStatusOpts {
   githubPrUrl?: string;
   githubPrState?: string;
   githubPrDraft?: boolean;
+  /** Who the pull request was opened as (SI-50). Null clears a stale value. */
+  githubPrOpenedAs?: "user" | "app" | null;
+  githubPrAuthor?: string | null;
+  githubPrOpenedAsAppBecause?: AppAuthorReason | null;
   githubHeadSha?: string;
   promotedAt?: string;
   promotedBy?: string;
@@ -743,6 +784,9 @@ function buildUpdateChangeStatusStatement(
     "github_pr_draft",
     opts?.githubPrDraft !== undefined ? (opts.githubPrDraft ? 1 : 0) : undefined,
   );
+  addOptional("github_pr_opened_as", opts?.githubPrOpenedAs);
+  addOptional("github_pr_author", opts?.githubPrAuthor);
+  addOptional("github_pr_opened_as_app_because", opts?.githubPrOpenedAsAppBecause);
   addOptional("github_head_sha", opts?.githubHeadSha);
   addOptional("promoted_at", opts?.promotedAt);
   addOptional("promoted_by", opts?.promotedBy);
@@ -785,6 +829,9 @@ export type GithubPrLink = Pick<
   | "githubPrUrl"
   | "githubPrState"
   | "githubPrDraft"
+  | "githubPrOpenedAs"
+  | "githubPrAuthor"
+  | "githubPrOpenedAsAppBecause"
   | "githubHeadSha"
 >;
 
@@ -814,6 +861,9 @@ export async function recordGithubPrLink(
       "github_pr_draft",
       link.githubPrDraft !== undefined ? (link.githubPrDraft ? 1 : 0) : undefined,
     ],
+    ["github_pr_opened_as", link.githubPrOpenedAs],
+    ["github_pr_author", link.githubPrAuthor],
+    ["github_pr_opened_as_app_because", link.githubPrOpenedAsAppBecause],
     ["github_head_sha", link.githubHeadSha],
   ];
   const set = columns.filter(([, value]) => value !== undefined);

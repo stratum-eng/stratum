@@ -1022,3 +1022,72 @@ describe("ChangeDetailPage while a blocking AI review runs as a job (SI-33)", ()
     expect(html).not.toContain("AI review has been in progress");
   });
 });
+
+describe("who a promoted pull request was opened as (SI-50)", () => {
+  function page(props: Partial<Parameters<typeof ChangeDetailPage>[0]> = {}): string {
+    return renderToString(
+      <ChangeDetailPage
+        change={{ ...baseChange, status: "accepted" }}
+        evalRuns={[]}
+        provenance={null}
+        user={{ id: "usr_1", email: "a@example.com", username: "ana" }}
+        canReview
+        layerMode
+        nonce="n0nce"
+        {...props}
+      />,
+    );
+  }
+  const promoted = {
+    ...baseChange,
+    status: "promoted",
+    githubPrUrl: "https://github.com/acme/api/pull/42",
+    githubPrNumber: 42,
+    githubPrState: "open",
+  };
+  const openerLine = (html: string) => {
+    const at = html.indexOf("data-pr-opener");
+    if (at === -1) return null;
+    const end = html.indexOf("</p>", at);
+    return html.slice(html.indexOf(">", at) + 1, end).trim();
+  };
+
+  it("names the person's GitHub handle", () => {
+    const html = page({
+      change: { ...promoted, githubPrOpenedAs: "user", githubPrAuthor: "tess" },
+    });
+    expect(openerLine(html)).toBe("Opened as @tess.");
+  });
+
+  it("says it was the Stratum app, and why, when it fell back", () => {
+    const html = page({
+      change: {
+        ...promoted,
+        githubPrOpenedAs: "app",
+        githubPrAuthor: "stratum-eng[bot]",
+        githubPrOpenedAsAppBecause: "connection_expired",
+      },
+    });
+    expect(openerLine(html)).toBe(
+      "Opened as the Stratum app, because the promoter&#39;s GitHub connection had expired.",
+    );
+    // The bot's login is not shown as if it were a person.
+    expect(html).not.toContain("@stratum-eng[bot]");
+  });
+
+  it("gives no reason when the deployment cannot open pull requests as people", () => {
+    const html = page({ change: { ...promoted, githubPrOpenedAs: "app" } });
+    expect(openerLine(html)).toBe("Opened as the Stratum app.");
+  });
+
+  it("says nothing for a change promoted before this was recorded", () => {
+    expect(openerLine(page({ change: promoted }))).toBeNull();
+  });
+
+  it("says nothing for a change imported from a pull request", () => {
+    const html = page({
+      change: { ...promoted, status: "external", githubPrOpenedAs: "user", githubPrAuthor: "tess" },
+    });
+    expect(openerLine(html)).toBeNull();
+  });
+});

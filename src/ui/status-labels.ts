@@ -3,6 +3,7 @@
  * synced project's. Same tones as the change badges (src/ui/change-status.ts,
  * DESIGN.md's status table), so a colour means one thing everywhere.
  */
+import type { AppAuthorReason } from "../services/github-pr-author";
 import type { ChangeTone } from "./change-status";
 
 export interface StatusLabel {
@@ -52,4 +53,47 @@ export function syncStateLabels(facts: SyncFacts): StatusLabel[] {
 /** The most pressing of a project's sync labels. */
 export function syncStateLabel(facts: SyncFacts): StatusLabel {
   return syncStateLabels(facts)[0] as StatusLabel;
+}
+
+/** The end of "Opened as the Stratum app, because …" for each reason a
+ * promotion records (see AppAuthorReason). Never the viewer's "your": the
+ * person reading may not be the one who promoted it. */
+const APP_AUTHOR_REASON_WORDS: Record<AppAuthorReason, string | undefined> = {
+  // The deployment cannot open pull requests as people, so there was no choice.
+  not_configured: undefined,
+  not_connected: "the promoter had not connected a GitHub account",
+  connection_expired: "the promoter's GitHub connection had expired",
+  refresh_in_progress: "the promoter's GitHub connection was being renewed at that moment",
+  unavailable: "the promoter's GitHub connection could not be read at that moment",
+  github_refused: "GitHub would not open it under the promoter's account",
+};
+
+/** Who a promoted pull request was opened as, as recorded on the change. */
+export interface PullRequestOpener {
+  githubPrOpenedAs?: "user" | "app" | undefined;
+  githubPrAuthor?: string | undefined;
+  githubPrOpenedAsAppBecause?: AppAuthorReason | undefined;
+}
+
+/**
+ * The change page's line on who a promoted pull request was opened as (SI-50):
+ * "Opened as @handle." or "Opened as the Stratum app, because …". Undefined
+ * when nothing was recorded, as for a change promoted before it was.
+ */
+export function pullRequestOpenerText(opener: PullRequestOpener): string | undefined {
+  if (opener.githubPrOpenedAs === "user") {
+    return opener.githubPrAuthor !== undefined
+      ? `Opened as @${opener.githubPrAuthor}.`
+      : "Opened under the promoter's GitHub account.";
+  }
+  if (opener.githubPrOpenedAs === "app") {
+    const reason =
+      opener.githubPrOpenedAsAppBecause !== undefined
+        ? APP_AUTHOR_REASON_WORDS[opener.githubPrOpenedAsAppBecause]
+        : undefined;
+    return reason !== undefined
+      ? `Opened as the Stratum app, because ${reason}.`
+      : "Opened as the Stratum app.";
+  }
+  return undefined;
 }

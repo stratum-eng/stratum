@@ -224,6 +224,19 @@ A push to the project URL is rejected in-protocol so the evaluation gate can't
 be bypassed.
 SSH transport is not supported (Workers have no raw TCP listener).
 
+## In what order does the branch menu list branches?
+
+The branch menu on a repository page or file lists the ten branches committed
+to most recently, newest first, and always includes the branch you are
+looking at. **View all branches** opens the full list, in name order.
+
+Stratum reads each branch tip's commit date once and keeps it, so the order
+costs nothing extra on most views. A view that would need more than twenty new
+dates, such as the first one after many branches are pushed at once, lists the
+branches in name order while those dates are read in the background; the next
+view is ordered by date. A view where a date could not be read keeps name
+order too.
+
 ## What do I need to self-host?
 
 Node.js 22.13+ and your own Cloudflare account on the **Workers Paid plan** (the

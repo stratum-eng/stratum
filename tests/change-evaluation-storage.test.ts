@@ -134,6 +134,43 @@ describe("run-keyed evaluation writes (#412)", () => {
     expect(ready.success && ready.data.githubPrNumber).toBe(7);
   });
 
+  it("records who the pull request was opened as, and clears a stale reason (SI-50)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const change = await queuedChange(db);
+    const unrecorded = await getChange(db, logger, change.id);
+    expect(unrecorded.success && unrecorded.data.githubPrOpenedAs).toBeUndefined();
+
+    await recordGithubPrLink(db, logger, change.id, {
+      githubPrNumber: 7,
+      githubPrOpenedAs: "app",
+      githubPrAuthor: "stratum-eng[bot]",
+      githubPrOpenedAsAppBecause: "not_connected",
+    });
+    const app = await getChange(db, logger, change.id);
+    expect(app.success && app.data).toMatchObject({
+      githubPrOpenedAs: "app",
+      githubPrAuthor: "stratum-eng[bot]",
+      githubPrOpenedAsAppBecause: "not_connected",
+    });
+
+    await recordGithubPrLink(db, logger, change.id, {
+      githubPrOpenedAs: "user",
+      githubPrAuthor: "tess",
+      githubPrOpenedAsAppBecause: null,
+    });
+    const person = await getChange(db, logger, change.id);
+    expect(person.success && person.data.githubPrOpenedAs).toBe("user");
+    expect(person.success && person.data.githubPrAuthor).toBe("tess");
+    expect(person.success && person.data).not.toHaveProperty("githubPrOpenedAsAppBecause");
+
+    // A value the code does not know never reaches the page as a raw string.
+    raw.exec(
+      `UPDATE changes SET github_pr_opened_as = 'robot', github_pr_opened_as_app_because = 'x' WHERE id = '${change.id}'`,
+    );
+    const unknown = await getChange(db, logger, change.id);
+    expect(unknown.success && unknown.data).not.toHaveProperty("githubPrOpenedAs");
+  });
+
   it("opens a change with no title or description when none is given", async () => {
     const { db } = makeSqliteD1();
     const change = await queuedChange(db);
