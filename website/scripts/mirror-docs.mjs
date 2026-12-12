@@ -9,12 +9,24 @@
 //
 //   node scripts/mirror-docs.mjs           # write the mirrors
 //   node scripts/mirror-docs.mjs --check   # exit 1 if any mirror is stale
+//
+// tests/docs-mirrors.test.ts imports auditMirrors() and runs the same check in
+// the main test suite, so a stale mirror fails the required Unit Tests check
+// and not only the docs workflow (which is not a required check; PR #683
+// merged a FAQ entry without its mirror and broke main's docs build).
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join, normalize, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPO = "https://github.com/stratum-eng/stratum";
-const DOCS = "../docs";
-const OUT = "src/content/docs";
+// Resolved from this file, not the working directory, so the test suite can
+// import the script from the repository root.
+const ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const DOCS = join(ROOT, "docs");
+const OUT = join(ROOT, "website", "src", "content", "docs");
+
+/** A path as a message should name it: relative to the repository root. */
+const label = (path) => relative(ROOT, path).split("\\").join("/");
 
 /** Pages published as /guides/<slug>/, keyed by their file in docs/user-guide. */
 const GUIDES = [
@@ -314,61 +326,88 @@ async function inventoryAudit(generated) {
   return problems;
 }
 
-const check = process.argv.includes("--check");
-const targets = [
-  ...GUIDES.map(([slug, d]) => [join(DOCS, "user-guide", `${slug}.md`), "docs/user-guide", join(OUT, "guides", `${slug}.md`), d]),
-  ...REFERENCE.map(([slug, d]) => [join(DOCS, "api", `${slug}.md`), "docs/api", join(OUT, "reference", `${slug}.md`), d]),
-];
-
-const outputs = [];
-for (const [srcPath, srcDir, destPath, description] of targets) {
-  // srcPath is website-relative ("../docs/..."); the edit link needs it
-  // relative to the repository root. Normalize separators first: join() emits
-  // backslashes on Windows, which would survive into the URL.
-  const canonicalPath = srcPath.split("\\").join("/").replace(/^\.\.\//, "");
-  outputs.push([destPath, await render(srcPath, srcDir, description, canonicalPath), srcPath]);
-}
-outputs.push([
-  join(OUT, "reference", "endpoints.md"),
-  await renderEndpointsPage(),
-  `${DOCS}/api/endpoints/`,
-]);
-
-const stale = [];
-for (const [destPath, rendered, srcPath] of outputs) {
-  if (check) {
-    const current = await readFile(destPath, "utf8").catch(() => null);
-    if (current !== rendered) stale.push(`${destPath} is out of sync with ${srcPath}`);
-  } else {
-    await writeFile(destPath, rendered);
+/** Every mirror as [destination, rendered contents, source label]. Writes nothing. */
+async function renderAll() {
+  const targets = [
+    ...GUIDES.map(([slug, d]) => [join(DOCS, "user-guide", `${slug}.md`), "docs/user-guide", join(OUT, "guides", `${slug}.md`), d]),
+    ...REFERENCE.map(([slug, d]) => [join(DOCS, "api", `${slug}.md`), "docs/api", join(OUT, "reference", `${slug}.md`), d]),
+  ];
+  const outputs = [];
+  for (const [srcPath, srcDir, destPath, description] of targets) {
+    // The edit link needs the source relative to the repository root, with
+    // forward slashes even on Windows, where join() emits backslashes.
+    outputs.push([destPath, await render(srcPath, srcDir, description, label(srcPath)), label(srcPath)]);
   }
+  outputs.push([
+    join(OUT, "reference", "endpoints.md"),
+    await renderEndpointsPage(),
+    "docs/api/endpoints/",
+  ]);
+  return outputs;
 }
 
-// Run in both modes: writing the mirrors does not make an unmanaged page
-// managed, so `sync:guides` must surface the same problem `--check` does
-// rather than reporting success and leaving it for CI.
-const generated = outputs.map(([destPath]) =>
-  relative(OUT, destPath).split("\\").join("/"),
-);
-const problems = [...(await endpointsAudit()), ...(await inventoryAudit(generated))];
-if (problems.length) {
-  console.error("mirror-docs: every published page must have exactly one source:\n");
-  for (const p of problems) console.error(`  ${p}`);
-  process.exit(1);
+async function inventoryProblems(outputs) {
+  const generated = outputs.map(([destPath]) => relative(OUT, destPath).split("\\").join("/"));
+  return [...(await endpointsAudit()), ...(await inventoryAudit(generated))];
 }
 
-if (check) {
-  if (stale.length) {
-    console.error("mirror-docs: the published mirrors are stale:\n");
-    for (const s of stale) console.error(`  ${s}`);
-    console.error("\nRun `npm run sync:guides` in website/ and commit the result.");
+/**
+ * The `check:guides` comparison, without touching the working tree.
+ *
+ * `stale` lists each committed mirror that differs from what its source renders
+ * to (or is missing); `problems` lists inventory faults: a published page
+ * nothing generates, or an endpoint file that is not registered. Both empty
+ * means `check:guides` passes.
+ */
+export async function auditMirrors() {
+  const outputs = await renderAll();
+  const stale = [];
+  for (const [destPath, rendered, source] of outputs) {
+    const current = await readFile(destPath, "utf8").catch(() => null);
+    if (current !== rendered) stale.push({ page: label(destPath), source });
+  }
+  return { mirrors: outputs.length, stale, problems: await inventoryProblems(outputs) };
+}
+
+// Only touch the working tree when run directly, so the test can import
+// auditMirrors without rewriting the files it is meant to be checking.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const check = process.argv.includes("--check");
+  const outputs = await renderAll();
+
+  const stale = [];
+  for (const [destPath, rendered, source] of outputs) {
+    if (check) {
+      const current = await readFile(destPath, "utf8").catch(() => null);
+      if (current !== rendered) stale.push(`${label(destPath)} is out of sync with ${source}`);
+    } else {
+      await writeFile(destPath, rendered);
+    }
+  }
+
+  // Run in both modes: writing the mirrors does not make an unmanaged page
+  // managed, so `sync:guides` must surface the same problem `--check` does
+  // rather than reporting success and leaving it for CI.
+  const problems = await inventoryProblems(outputs);
+  if (problems.length) {
+    console.error("mirror-docs: every published page must have exactly one source:\n");
+    for (const p of problems) console.error(`  ${p}`);
     process.exit(1);
   }
-  console.log(
-    `mirror-docs: all ${outputs.length} mirrors are in sync; ${SITE_OWNED.size} pages declared site-owned`,
-  );
-} else {
-  console.log(
-    `mirror-docs: wrote ${outputs.length} mirrors into ${OUT}/; ${SITE_OWNED.size} pages declared site-owned`,
-  );
+
+  if (check) {
+    if (stale.length) {
+      console.error("mirror-docs: the published mirrors are stale:\n");
+      for (const s of stale) console.error(`  ${s}`);
+      console.error("\nRun `npm run sync:guides` in website/ and commit the result.");
+      process.exit(1);
+    }
+    console.log(
+      `mirror-docs: all ${outputs.length} mirrors are in sync; ${SITE_OWNED.size} pages declared site-owned`,
+    );
+  } else {
+    console.log(
+      `mirror-docs: wrote ${outputs.length} mirrors into ${label(OUT)}/; ${SITE_OWNED.size} pages declared site-owned`,
+    );
+  }
 }

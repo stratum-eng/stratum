@@ -54,6 +54,17 @@ const FROZEN_DUPLICATES: [string, string[]][] = [
   ["024", ["024_backup_state.sql", "024_change_workspace_head_sha.sql"]],
 ];
 
+// Numbers that were never used, or were abandoned before anything shipped them.
+// Frozen like the 024 pair: a new gap (taking 105 while 101 is free) fails, and
+// so does a file that fills one of these. A backfilled low number is the worse
+// case: production applies it after every migration it already has, while a
+// fresh database applies it in filename order, so the two schemas are built in
+// different orders (SI-134).
+const FROZEN_GAPS = ["006", "061", "062", "064", "066", "073", "076", "078", "079"];
+
+const NEXT_NUMBER_FIX =
+  "Rebuild on fresh main and number the migration one past the newest file in migrations/.";
+
 function applyAllMigrations(): DatabaseSync {
   const db = new DatabaseSync(":memory:");
   for (const [, sql] of migrations) db.exec(sql);
@@ -88,8 +99,38 @@ describe("migrations", () => {
       .filter(([, names]) => names.length > 1)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     // Asserting the exact filename pair (not just "024") means a third file
-    // reusing the 024 slot fails, and any new collision fails too.
-    expect(duplicated).toEqual(FROZEN_DUPLICATES);
+    // reusing the 024 slot fails, and any new collision fails too. Two open
+    // changes can each pass this alone and collide once both land, as two
+    // changes did with 099 (SI-134); the message says how to fix the second.
+    expect(duplicated, `migration numbers must be unique. ${NEXT_NUMBER_FIX}`).toEqual(
+      FROZEN_DUPLICATES,
+    );
+  });
+
+  it("numbers migrations without new gaps or backfilled old ones", () => {
+    const numbers = [...new Set(migrations.map(([name]) => Number(name.slice(0, 3))))];
+    const newest = Math.max(...numbers);
+    const used = new Set(numbers);
+    const gaps: string[] = [];
+    for (let n = 1; n < newest; n++) {
+      if (!used.has(n)) gaps.push(String(n).padStart(3, "0"));
+    }
+    // The gap scan starts at 001, so 000 needs its own check: it would run
+    // first on a fresh database but last on one already migrated.
+    expect(
+      Math.min(...numbers),
+      `migrations/ starts at 001; a 000 file would run first only on a fresh database. ${NEXT_NUMBER_FIX}`,
+    ).toBe(1);
+    const filled = FROZEN_GAPS.filter((gap) => used.has(Number(gap)));
+    expect(
+      filled,
+      `migrations/ reuses a retired number (${filled.join(", ")}). ${NEXT_NUMBER_FIX}`,
+    ).toEqual([]);
+    const newGaps = gaps.filter((gap) => !FROZEN_GAPS.includes(gap));
+    expect(
+      newGaps,
+      `migrations/ skips ${newGaps.join(", ")}, so the newest migration is not one past the one before. ${NEXT_NUMBER_FIX}`,
+    ).toEqual([]);
   });
 
   it("applies cleanly from an empty database, in order", () => {
