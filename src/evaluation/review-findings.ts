@@ -441,8 +441,20 @@ export function declaresName(
     useAt !== undefined &&
     match.index > useAt &&
     (python || /^(?:const|let|class|abstract|enum)/.test(kind));
+  // In a .jsx or .tsx file, JSX text outside any bracket (an element not
+  // wrapped in parentheses) reads as code to this scan. There a declaration
+  // counts only right after a statement plainly ended (`;`, `}` or `)`) or at
+  // the start of the file, which formatted code always gives it and a line of
+  // JSX text almost never does.
+  const afterStatement = (index: number): boolean => {
+    let j = index - 1;
+    while (j >= 0 && /\s/.test(code[j] as string)) j--;
+    return j < 0 || /[;})]/.test(code[j] as string);
+  };
   const atTop = (match: RegExpExecArray): boolean =>
-    depth[match.index] === 0 && (python || startsStatement(code, match.index));
+    depth[match.index] === 0 &&
+    (python || startsStatement(code, match.index)) &&
+    (!jsx || afterStatement(match.index));
   const each = (pattern: RegExp, test: (match: RegExpExecArray) => boolean): boolean => {
     for (const match of code.matchAll(pattern)) {
       if (atTop(match) && test(match)) return true;

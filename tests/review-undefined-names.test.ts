@@ -236,6 +236,8 @@ describe("declaresName", () => {
       false,
     );
     expect(declaresName("const a = 1, logger = make();", "logger", "p.tsx")).toBe(true);
+    const unwrapped = "const view = <div>\nDon't\nconst logger = make()\n</div>;\nlogger.info();";
+    expect(declaresName(unwrapped, "logger", "p.tsx")).toBe(false);
     // Still nothing counts inside the component.
     const inner = "export function P() {\n  const logger = 1;\n  return <p>Don't</p>;\n}";
     expect(declaresName(inner, "logger", "p.tsx")).toBe(false);
