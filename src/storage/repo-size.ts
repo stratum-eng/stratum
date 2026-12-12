@@ -3,7 +3,7 @@
  *
  * Cloudflare Artifacts reports no repository size, so the backup's full clone
  * is the one place it is known. It is stored on the backup's own per-project
- * row (`backup_state`, migration 101) and read by project settings.
+ * row (`backup_state`, migration 102) and read by project settings.
  */
 
 /** A repository size and when it was measured. */
