@@ -72,8 +72,20 @@ export async function runTtlSweep(
         try {
           await env.ARTIFACTS.delete(workspace.name);
           logger.debug("Deleted artifact", { workspace: workspace.name });
-        } catch {
-          // Missing artifact: the KV entry is already gone
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          // A repository that is already gone is what we wanted. Any other
+          // failure puts the entry back, so tomorrow's sweep can find the
+          // repository and try again instead of leaving it with no record.
+          if (!/not[ _-]?found|404|does not exist|no such/i.test(message)) {
+            await env.STATE.put(key.name, raw);
+            logger.warn("Could not delete an expired workspace's repository; kept it", {
+              workspaceId,
+              workspace: workspace.name,
+              error: message,
+            });
+            continue;
+          }
         }
         deleted++;
         logger.info("Deleted expired workspace", {

@@ -21,6 +21,7 @@ const OLD = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
 function setup(
   changes: { workspace: string; status: string; projectId?: string | null }[],
   onKvDelete?: (raw: ReturnType<typeof makeSqliteD1>["raw"]) => void,
+  artifactsDelete?: (name: string) => Promise<void>,
 ) {
   const { db, raw } = makeSqliteD1();
   changes.forEach((c, i) =>
@@ -42,7 +43,12 @@ function setup(
   const env = {
     STATE: kv,
     DB: db,
-    ARTIFACTS: { delete: async (name: string) => void deleted.push(name) },
+    ARTIFACTS: {
+      delete: async (name: string) => {
+        if (artifactsDelete) await artifactsDelete(name);
+        deleted.push(name);
+      },
+    },
   } as unknown as Env;
   const addWorkspace = (name: string, createdAt = OLD) =>
     kv.store.set(
@@ -102,6 +108,24 @@ describe("runTtlSweep", () => {
     expect(await runTtlSweep(env, logger)).toEqual({ deleted: 0 });
     expect(deleted).toEqual([]);
     expect(kv.store.has(`workspace:${PROJECT}:ws-race`)).toBe(true);
+  });
+
+  it("keeps the entry when the repository cannot be deleted, so the next sweep retries", async () => {
+    const { env, kv, addWorkspace } = setup([], undefined, async () => {
+      throw new Error("internal error");
+    });
+    addWorkspace("ws-stuck");
+    expect(await runTtlSweep(env, logger)).toEqual({ deleted: 0 });
+    expect(kv.store.has(`workspace:${PROJECT}:ws-stuck`)).toBe(true);
+  });
+
+  it("counts a repository that is already gone as deleted", async () => {
+    const { env, kv, addWorkspace } = setup([], undefined, async () => {
+      throw new Error("Repository not found");
+    });
+    addWorkspace("ws-gone");
+    expect(await runTtlSweep(env, logger)).toEqual({ deleted: 1 });
+    expect(kv.store.size).toBe(0);
   });
 
   it("leaves a workspace younger than thirty days alone", async () => {
