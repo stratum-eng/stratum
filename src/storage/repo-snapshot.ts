@@ -179,8 +179,17 @@ async function snapshotContentNative(
     return null;
   }
   const { files, commits, readme } = view.data;
+  // A view without a file list is one whose tree walk failed: clone instead
+  // of overwriting the snapshot with no files.
+  if (files === null) {
+    logger.warn("writeSnapshotFromRepo: native read listed no files, falling back to a clone", {
+      namespace: project.namespace,
+      slug: project.slug,
+    });
+    return null;
+  }
   return {
-    files: files ?? [],
+    files,
     commits,
     // A README that exists but did not read is null, as on the clone path.
     ...(readme === null

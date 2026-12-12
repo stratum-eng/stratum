@@ -117,6 +117,23 @@ describe("writeSnapshotFromRepo native read (SI-42)", () => {
     expect(snapshot.readmeTruncated).toBe(true);
   });
 
+  it("falls back to the clone, not an empty snapshot, when the native view has no file list", async () => {
+    vi.resetModules();
+    vi.doMock("../src/storage/artifacts-reads", () => ({
+      readRepoViewNative: async () => ({
+        success: true,
+        data: { headSha: "c".repeat(40), files: null, commits: [], readme: null, complete: false },
+      }),
+    }));
+    const fresh = await import("../src/storage/repo-snapshot");
+    const { store, puts } = kv();
+    const result = await fresh.writeSnapshotFromRepo(store, binding("").artifacts, project, logger);
+    vi.doUnmock("../src/storage/artifacts-reads");
+    expect(result).toBeNull();
+    expect(mockClone).toHaveBeenCalledTimes(1);
+    expect(puts.size).toBe(0);
+  });
+
   it("falls back to the clone when the native read fails", async () => {
     const { artifacts } = binding("# Hello\n", { failLog: true });
     const { store } = kv();
