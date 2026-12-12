@@ -14,6 +14,7 @@ import type { ChangeComment, ChangeReview } from "../../storage/change-reviews";
 import type { CheckRunView, CheckStatus } from "../../storage/checks";
 import type { CostSummaryEntry } from "../../storage/costs";
 import type { PromotionWaitReason } from "../../types";
+import { evalRunForViewer } from "../../utils/reader-views";
 import { type StatusFacts, changeStatusLabel, toneBadgeClass } from "../change-status";
 import { ActorName } from "../components/actor-name";
 import { CommentBlock, type DiffFile, DiffView, LineCommentThreads } from "../components/diff-view";
@@ -531,7 +532,7 @@ const ExternalPullRequestCard: FC<{
 
 export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   change,
-  evalRuns,
+  evalRuns: allEvalRuns,
   provenance,
   checks = [],
   comments = [],
@@ -567,6 +568,11 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     },
     layerMode,
   );
+  // A run's tokens, dollars and model are for writers: a reader of a public
+  // project sees the verdicts without what they cost.
+  const evalRuns = canReview
+    ? allEvalRuns
+    : allEvalRuns.map((run) => evalRunForViewer(run, false) as EvalRunView);
   const rounds = splitEvalRounds(evalRuns);
   const reviewSpend = reviewSpendSummary(evalRuns);
   const latestRanAt = rounds.latest[0]?.ranAt;
@@ -610,7 +616,9 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     change.status === "accepted" ||
     change.status === "promoted" ||
     (change.status === "approved" && change.evalPassed === true);
-  const canPromote = !hasGithubPr && promotable;
+  // Every action here is for project writers: the routes refuse anyone else, so
+  // a reader of a public project is not offered buttons that can only fail.
+  const canPromote = !hasGithubPr && canReview && promotable;
   const canPush =
     hasGithubPr &&
     canReview &&
@@ -619,7 +627,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     change.evaluatedSha !== undefined &&
     !workspaceAheadOfEvaluation;
   const canMerge = !hasGithubPr && canReview && MERGEABLE_STATUSES.includes(change.status);
-  const canReject = !TERMINAL_STATUSES.includes(change.status);
+  const canReject = canReview && !TERMINAL_STATUSES.includes(change.status);
   const hasActions = hasGithubPr || canMerge || canReject;
   // The API refuses an approval while a run is pending (#412) — nothing pins
   // the revision being looked at — so the button is not offered then.
@@ -879,21 +887,22 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                   {/* In layer mode Promote is the next step (SI-86): merging here comes
                     after it, and is not styled as the next step. */}
                   {layerMode && mergeForm}
-                  {(change.status === "open" ||
-                    change.status === "evaluating" ||
-                    change.status === "needs_changes") && (
-                    <form
-                      method="post"
-                      action={`/api/changes/${change.id}/evaluate`}
-                      data-inline-action
-                      data-done-title="Evaluations started"
-                      data-done={EVALUATING_DONE}
-                    >
-                      <button type="submit" class="btn" data-pending="Starting evaluations…">
-                        Run evaluations again
-                      </button>
-                    </form>
-                  )}
+                  {canReview &&
+                    (change.status === "open" ||
+                      change.status === "evaluating" ||
+                      change.status === "needs_changes") && (
+                      <form
+                        method="post"
+                        action={`/api/changes/${change.id}/evaluate`}
+                        data-inline-action
+                        data-done-title="Evaluations started"
+                        data-done={EVALUATING_DONE}
+                      >
+                        <button type="submit" class="btn" data-pending="Starting evaluations…">
+                          Run evaluations again
+                        </button>
+                      </form>
+                    )}
                 </>
               )}
               {canReject && (
@@ -1210,7 +1219,9 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
         )}
       </div>
 
-      {(costs.length > 0 || reviewSpend !== null) && (
+      {/* What a change cost is for the people who run the project, not the
+        readers of a public one (the API leaves it out for them too). */}
+      {canReview && (costs.length > 0 || reviewSpend !== null) && (
         <div class="card">
           <h2>Resource usage</h2>
           <ul class="cost-list">

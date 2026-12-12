@@ -316,11 +316,37 @@ describe("review cost on the change page", () => {
         ]}
         provenance={null}
         user={null}
+        canReview
       />,
     );
     expect(html).toContain('<p class="eval-cost">7,036 tokens · $0.0021</p>');
     // Both rounds were paid for, so both count toward the change's total.
     expect(html).toContain("$0.0031 for AI review across 2 reviews");
+
+    // A reader of a public project (no write access) sees the verdicts, not
+    // what they cost.
+    const readerHtml = renderToString(
+      <ChangeDetailPage
+        change={{
+          id: "chg_1",
+          project: "@acme/api",
+          workspace: "ws",
+          createdAt: "2026-12-06T15:00:00.000Z",
+          status: "accepted",
+        }}
+        evalRuns={[
+          run("evl_old", "2026-12-06T15:00:00.000Z#a", 1_000),
+          run("evl_new", "2026-12-06T16:00:00.000Z#b", 2_100),
+        ]}
+        costs={[{ kind: "llm_tokens", total: 7_036, estimated: false }]}
+        provenance={null}
+        user={null}
+      />,
+    );
+    expect(readerHtml).toContain("No issues.");
+    expect(readerHtml).not.toContain("eval-cost");
+    expect(readerHtml).not.toContain("$0.00");
+    expect(readerHtml).not.toContain("Resource usage");
   });
 
   it("shows no price for a review that has none, such as one on the project's own key", () => {
@@ -346,6 +372,7 @@ describe("review cost on the change page", () => {
         ]}
         provenance={null}
         user={null}
+        canReview
       />,
     );
     expect(html).toContain('<p class="eval-cost">500 tokens</p>');

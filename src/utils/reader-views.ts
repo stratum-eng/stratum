@@ -12,7 +12,7 @@
  */
 import type { Deployment } from "../storage/deployments";
 import type { EventRecord } from "../storage/events";
-import type { ImportProgress } from "../types";
+import type { Change, ImportProgress, PromotionWaiting } from "../types";
 
 /** Event types that describe the project's push-mirror configuration, which
  * only project admins can see or change (routes/mirror.ts). */
@@ -63,4 +63,55 @@ export function deploymentForViewer(deployment: Deployment, canWrite: boolean): 
   if (canWrite) return deployment;
   const { logTail: _logTail, reason: _reason, leaseExpiresAt: _lease, ...rest } = deployment;
   return rest;
+}
+
+/** The fields of an evaluation run that say what it cost and which model ran. */
+type EvalRunCostFields = "llmTokens" | "llmTokensEstimated" | "usdMicros" | "llmModel";
+
+/**
+ * An evaluation run as a non-writer may see it: its verdict, score, reason and
+ * findings, without what it cost (tokens, dollars) or which paid model ran it.
+ * Cost and provider choice are the operator's business, as GitHub keeps
+ * Actions billing private on a public repository. Writers get it unchanged.
+ */
+export function evalRunForViewer<T extends Partial<Record<EvalRunCostFields, unknown>>>(
+  run: T,
+  canWrite: boolean,
+): Omit<T, EvalRunCostFields> | T {
+  if (canWrite) return run;
+  const {
+    llmTokens: _tokens,
+    llmTokensEstimated: _estimated,
+    usdMicros: _usd,
+    llmModel: _model,
+    ...rest
+  } = run;
+  return rest;
+}
+
+/**
+ * A change as a non-writer may see it: everything the change page shows, less
+ * who was emailed about a promotion that waits on a person
+ * (`promotionWaiting.userId`). Writers get it unchanged.
+ */
+export type ChangeView = Omit<Change, "promotionWaiting"> & {
+  promotionWaiting?: Omit<PromotionWaiting, "userId"> & { userId?: string };
+};
+
+export function changeForViewer(change: Change, canWrite: boolean): ChangeView {
+  if (canWrite || change.promotionWaiting === undefined) return change;
+  const { userId: _userId, ...waiting } = change.promotionWaiting;
+  return { ...change, promotionWaiting: waiting };
+}
+
+/**
+ * A mirror pull request as a non-writer may see it: whether closing it on
+ * GitHub failed, without the raw error GitHub's API returned. Writers get it
+ * unchanged.
+ */
+export function externalPullRequestForViewer<
+  T extends { closure: { state: string; error: string | null } },
+>(view: T, canWrite: boolean): T {
+  if (canWrite || view.closure.error === null) return view;
+  return { ...view, closure: { ...view.closure, error: null } };
 }

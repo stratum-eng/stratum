@@ -236,6 +236,22 @@ export interface ProviderOptions {
 }
 
 /**
+ * The `gateway` option for a platform-paid Workers AI call: the operator's AI
+ * Gateway (`REVIEW_AI_GATEWAY_ID`) when one is named, with this metadata on its
+ * log entry, and nothing when none is. Every platform-paid call builds its
+ * option here, so none of them lands on the account's `default` gateway, where
+ * the operator's spend limit and logs do not see it.
+ */
+export function operatorGateway(
+  gatewayId: string | undefined,
+  metadata?: Record<string, string | number | boolean>,
+): Pick<ProviderOptions, "gateway"> {
+  const id = gatewayId?.trim();
+  if (!id) return {};
+  return { gateway: { id, ...(metadata ? { metadata } : {}) } };
+}
+
+/**
  * Bound a call that cannot be cancelled.
  *
  * `AiBinding.run` takes no `AbortSignal`, so unlike the HTTP providers there is

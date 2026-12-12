@@ -357,10 +357,17 @@ export interface CodexRoute {
 }
 
 /**
+ * The AI Gateway eval runs go through: the one production names in
+ * REVIEW_AI_GATEWAY_ID, so its spend limit and logs see eval spend too.
+ * `AI_GATEWAY_ID` overrides it for a run.
+ */
+export const EVAL_AI_GATEWAY_ID = process.env.AI_GATEWAY_ID?.trim() || "stratum-code-review";
+
+/**
  * Find a Cloudflare route that speaks the OpenAI Responses API (the only wire
  * API Codex's custom providers support) for this model on this token: AI
- * Gateway's OpenAI provider path on the account's default gateway, then the
- * REST API's OpenAI-compatible endpoint. Each answer is printed, so a run that
+ * Gateway's OpenAI provider path on the operator's gateway, then the REST
+ * API's OpenAI-compatible endpoint. Each answer is printed, so a run that
  * finds none says why.
  */
 export async function probeCodexRoute(
@@ -369,7 +376,10 @@ export async function probeCodexRoute(
   model: string,
 ): Promise<CodexRoute> {
   const candidates: CodexRoute[] = [
-    { baseUrl: `https://gateway.ai.cloudflare.com/v1/${accountId}/default/openai`, model },
+    {
+      baseUrl: `https://gateway.ai.cloudflare.com/v1/${accountId}/${encodeURIComponent(EVAL_AI_GATEWAY_ID)}/openai`,
+      model,
+    },
     {
       baseUrl: `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/v1`,
       model: `openai/${model}`,

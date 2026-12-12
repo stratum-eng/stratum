@@ -67,18 +67,22 @@ Use a throwaway gateway so production review is never affected:
    AI billed the normal way; record that on SI-60.
 5. Delete `stratum-review-test`.
 
-### 3. Route review calls through `stratum-review`
+### 3. Route review calls through the gateway (done)
 
-Add to `[env.production.vars]` in `wrangler.toml` (an agent can open this
-change once step 1 is done):
+Production and staging both set, in `wrangler.toml`:
 
 ```toml
-REVIEW_AI_GATEWAY_ID = "stratum-review"
+REVIEW_AI_GATEWAY_ID = "stratum-code-review"
 ```
 
-Every platform-paid review call then goes through the gateway, tagged with
-`stratum_project` metadata. Nothing else is routed there: the daily evaluation
-canary and projects on their own provider key are not.
+`stratum-code-review` is the gateway the account owner created and put the
+spend limit on (Dec 12). Every platform-paid model call goes through it: review
+calls tagged with `stratum_project` metadata, and the daily evaluation canary
+tagged `stratum_source: canary`. The review eval suite's Codex route uses it
+too (`AI_GATEWAY_ID` overrides it for a run). Projects on their own provider
+key are not routed there, since that spend is theirs. Before this was set,
+third-party models such as `openai/gpt-5.6-luna` went to the account's
+`default` gateway, outside the limit.
 
 ### 4. Turn on the daily reconciliation
 
