@@ -231,6 +231,11 @@ describe("declaresName", () => {
     expect(declaresName(page, "logger", "src/pages/page.tsx")).toBe(true);
     // A .ts file keeps the strict reading: an unterminated quote counts nothing.
     expect(declaresName(page, "logger", "src/pages/page.ts")).toBe(false);
+    // JSX text is not code: a comma and `=` in it declare nothing.
+    expect(declaresName("const page = <p>Hello, logger = make()</p>;", "logger", "p.tsx")).toBe(
+      false,
+    );
+    expect(declaresName("const a = 1, logger = make();", "logger", "p.tsx")).toBe(true);
     // Still nothing counts inside the component.
     const inner = "export function P() {\n  const logger = 1;\n  return <p>Don't</p>;\n}";
     expect(declaresName(inner, "logger", "p.tsx")).toBe(false);

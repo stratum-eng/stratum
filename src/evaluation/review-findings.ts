@@ -421,7 +421,8 @@ export function declaresName(
 ): boolean {
   const python = /\.pyi?$/i.test(plainPath(path));
   const lang = python ? "python" : /\.go$/i.test(plainPath(path)) ? "go" : "js";
-  const scanned = scanSource(text, lang, { jsx: /\.[jt]sx$/i.test(plainPath(path)) });
+  const jsx = /\.[jt]sx$/i.test(plainPath(path));
+  const scanned = scanSource(text, lang, { jsx });
   if (scanned === undefined) return false;
   const { code, depth } = scanned;
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -481,6 +482,7 @@ export function declaresName(
         depth,
         match.index + match[0].length,
         match[1] === "const",
+        jsx,
       ).includes(name);
     })
   ) {
@@ -530,7 +532,8 @@ const CONTINUES_BEFORE = /[,.?:=+\-*/%&|<>)\]}]/;
  * parameters or arguments), and must be followed by `=` (or
  * a type annotation); in a `let` or `var`, a bare name ending the declarator
  * counts too. The statement ends at a `;` or at a line break that does not
- * continue it. A reading, not a parser: anything it cannot place is left out,
+ * continue it, and with `jsx`, at a `<` in an initializer, which may open an
+ * element whose text would read as code. A reading, not a parser: anything it cannot place is left out,
  * which only keeps a finding.
  */
 function laterDeclarators(
@@ -538,6 +541,7 @@ function laterDeclarators(
   depth: number[],
   start: number,
   needsInit: boolean,
+  jsx = false,
 ): string[] {
   const base = depth[start - 1] ?? 0;
   const names: string[] = [];
@@ -603,6 +607,9 @@ function laterDeclarators(
     const c = code[i];
     if (c === ";") break;
     if (c === "\n" && angle === 0 && endsAt(i)) break;
+    // In a .jsx or .tsx file a `<` in an initializer may open an element,
+    // whose text the scan cannot tell from code: stop at it.
+    if (jsx && state === "init" && c === "<") break;
     if (state === "binding" && c === ":") {
       state = "type";
     } else if (c === "<" && (state === "type" || opensTypeArguments(i))) {
