@@ -11,6 +11,10 @@ on:
         description: Number of the closed PR whose preview to delete
         required: true
         type: number
+  # Daily sweep for previews whose PR closed without a cleanup run (see the
+  # sweep job). Runs main's copy of this file, never a PR's code.
+  schedule:
+    - cron: "17 9 * * *"
 
 concurrency:
   group: pr-preview-${{ github.event.number || inputs.pr_number }}
@@ -281,6 +285,88 @@ jobs:
 
             All resources (Worker, D1 database, evaluation queue, KV namespace) have been destroyed.`
             });
+
+  # =======================================================================
+  # Daily sweep: previews whose PR closed without a cleanup
+  # =======================================================================
+  # GitHub doesn't run pull_request workflows for a PR with a merge conflict,
+  # and that includes the `closed` event, so closing a conflicted PR never
+  # starts the cleanup job above. Six previews were left behind that way
+  # (PR #495, #502, #517, #527, #528, #531). This job finds every preview
+  # resource whose PR is no longer open and dispatches the cleanup for it,
+  # which refuses an open PR again before it deletes anything. A dispatch
+  # made with the workflow token does start a run (the one event it may).
+  sweep:
+    name: Sweep Previews of Closed PRs
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Dispatch the cleanup for each closed PR that still has a preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          CF="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}"
+          # Prints one name per line from every page of a paged list, or fails
+          # on any response that isn't a successful JSON listing, so a broken
+          # read never looks like an empty account.
+          list_names() {
+            local path=$1 field=$2 page=1 resp count
+            while [ "$page" -le 50 ]; do
+              resp=$(curl -sf "${CF}/${path}?per_page=100&page=${page}" \
+                -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}") || return 1
+              echo "$resp" | jq -e '.success == true and (.result | type == "array")' >/dev/null || return 1
+              echo "$resp" | jq -r --arg f "$field" '.result[] | .[$f] // empty'
+              count=$(echo "$resp" | jq -r '.result | length')
+              [ "$count" -lt 100 ] && return 0
+              page=$((page + 1))
+            done
+            return 1
+          }
+          # Each list is read on its own line so a failed read stops the job
+          # (set -e is off inside a `{ ...; } || ...` group).
+          D1=$(list_names d1/database name) || { echo "::error::Could not list D1 databases"; exit 1; }
+          KV=$(list_names storage/kv/namespaces title) || { echo "::error::Could not list KV namespaces"; exit 1; }
+          QUEUES=$(list_names queues queue_name) || { echo "::error::Could not list queues"; exit 1; }
+          {
+            echo "$D1" | sed -nE 's/^stratum-pr-([1-9][0-9]*)$/\1/p'
+            echo "$KV" | sed -nE 's/^stratum-preview-state-pr-([1-9][0-9]*)$/\1/p'
+            echo "$QUEUES" | sed -nE 's/^stratum-evaluations-pr-([1-9][0-9]*)$/\1/p'
+          } > prs.txt
+          # Worker scripts come back in one unpaged list.
+          SCRIPTS=$(curl -sf "${CF}/workers/scripts" -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}") \
+            || { echo "::error::Could not list Worker scripts"; exit 1; }
+          echo "$SCRIPTS" | jq -e '.success == true' >/dev/null || { echo "::error::Could not list Worker scripts"; exit 1; }
+          echo "$SCRIPTS" | jq -r '.result[].id // empty' | sed -nE 's/^stratum-pr-([1-9][0-9]*)$/\1/p' >> prs.txt
+
+          DISPATCHED=0
+          for PR in $(sort -un prs.txt); do
+            if ! STATE=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json state --jq .state 2>/dev/null); then
+              echo "::warning::stratum-pr-$PR has no PR in this repository; left alone"
+              continue
+            fi
+            if [ "$STATE" = "OPEN" ]; then
+              echo "PR #$PR is open; its preview stays"
+              continue
+            fi
+            # A bad day shouldn't fan out into hundreds of runs; the rest
+            # wait for tomorrow's sweep.
+            if [ "$DISPATCHED" -ge 25 ]; then
+              echo "::warning::Dispatched 25 cleanups; leaving the rest for the next sweep"
+              break
+            fi
+            echo "PR #$PR is $STATE and still has a preview; dispatching its cleanup"
+            gh workflow run pr-preview.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" -f pr_number="$PR"
+            DISPATCHED=$((DISPATCHED + 1))
+          done
+          echo "Dispatched $DISPATCHED cleanup run(s)"
 
   # =======================================================================
   # Deploy Preview Environment
@@ -577,7 +663,14 @@ jobs:
           # substitution: that skipped the echo below and left failed deploys
           # with nothing in the log but "exit code 1".
           STATUS=0
-          DEPLOY_OUTPUT=$(npx wrangler deploy --config wrangler.preview.toml 2>&1) || STATUS=$?
+          # --x-provision=false: every resource this Worker binds already
+          # exists by now (the steps above create the D1 database, KV
+          # namespace and queue, and the config names each one). Left on,
+          # wrangler looks the queue up by name and, when Cloudflare's queue
+          # list doesn't show one created seconds earlier, tries to create
+          # it again and fails with "already exists" (every preview since
+          # 2026-12-11 16:30 UTC).
+          DEPLOY_OUTPUT=$(npx wrangler deploy --config wrangler.preview.toml --x-provision=false 2>&1) || STATUS=$?
           echo "$DEPLOY_OUTPUT"
           if [ "$STATUS" -ne 0 ]; then
             echo "::error::wrangler deploy failed (exit $STATUS); its output is above"
