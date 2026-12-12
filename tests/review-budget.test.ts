@@ -338,6 +338,37 @@ describe("recordReviewSpend and checkReviewBudget", () => {
     ]);
   });
 
+  it("still reports the platform crossing when only the project write fails", async () => {
+    const small = config({ monthlyUsd: 1, projectDailyUsd: 10 });
+    await recordReviewSpend(db, logger, small, ORG_PROJECT, 0.4, AT);
+    // The platform upsert lands; the project one (the second upsert) throws.
+    let upserts = 0;
+    const flaky = new Proxy(db, {
+      get(target, key, receiver) {
+        if (key !== "prepare") return Reflect.get(target, key, receiver);
+        return (sql: string) => {
+          if (sql.startsWith("INSERT INTO review_spend")) {
+            upserts += 1;
+            if (upserts === 2) throw new Error("D1_ERROR: simulated failure");
+          }
+          return target.prepare(sql);
+        };
+      },
+    });
+    expect(await recordReviewSpend(flaky, logger, small, ORG_PROJECT, 0.2, AT)).toEqual([
+      { scope: "platform", period: "2026-12", ratio: 0.5, spentUsd: 0.6, capUsd: 1 },
+    ]);
+  });
+
+  it("marks an unreadable ledger, so a caller can retry rather than record a refusal", async () => {
+    const refused = await checkReviewBudget(makeThrowingD1(), logger, config(), ORG_PROJECT, 1, AT);
+    expect(refused).toMatchObject({ admitted: false, unreadable: true });
+    await recordReviewSpend(db, logger, config(), ORG_PROJECT, 1.99, AT);
+    const capped = await checkReviewBudget(db, logger, config(), ORG_PROJECT, 0.02, AT);
+    expect(capped).toMatchObject({ admitted: false });
+    expect("unreadable" in capped).toBe(false);
+  });
+
   it("fails closed on a database error, so an unreadable ledger cannot lift the cap", async () => {
     const broken = makeThrowingD1();
     const refused = await checkReviewBudget(broken, logger, config(), ORG_PROJECT, 1, AT);

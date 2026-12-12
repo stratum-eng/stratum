@@ -469,15 +469,77 @@ describe("running a review request", () => {
   });
 
   it("records an executor refusal as errored", async () => {
-    mocks.submitReviewJob.mockResolvedValueOnce(
-      "the CI executor answered HTTP 400 (this executor runs no reviews)",
-    );
+    mocks.submitReviewJob.mockResolvedValueOnce({
+      reason: "the CI executor answered HTTP 400 (this executor runs no reviews)",
+      retryable: false,
+    });
     const result = await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
     const id = result.success && result.data.status === "refused" ? result.data.reviewId : "";
     expect(await getAgentReview(db, id)).toMatchObject({
       status: "errored",
       summary: expect.stringContaining("no reviews"),
     });
+  });
+
+  it("keeps the review pending and retries when the executor is busy, down or silent", async () => {
+    mocks.submitReviewJob.mockResolvedValueOnce({
+      reason: "the CI executor answered HTTP 503",
+      retryable: true,
+    });
+    const first = await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
+    expect(first).toMatchObject({ success: false, error: { permanent: false } });
+    const row = await db
+      .prepare("SELECT status, claim_token FROM agent_reviews WHERE change_id = 'chg_1'")
+      .first<{ status: string; claim_token: string | null }>();
+    expect(row).toEqual({ status: "pending", claim_token: null });
+    const retry = await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
+    expect(retry).toMatchObject({ data: { status: "dispatched" } });
+  });
+
+  it("retries, rather than records a refusal, when the budget ledger cannot be read", async () => {
+    env = {
+      ...env,
+      REVIEW_BUDGET_PROJECT_DAILY_USD: "5",
+      DB: faultyDb(db, /SELECT usd_micros FROM review_spend/),
+    } as Env;
+    const first = await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
+    expect(first).toMatchObject({ success: false, error: { permanent: false } });
+    expect(mocks.submitReviewJob).not.toHaveBeenCalled();
+    const row = await db
+      .prepare("SELECT status FROM agent_reviews WHERE change_id = 'chg_1'")
+      .first<{ status: string }>();
+    expect(row?.status).toBe("pending");
+  });
+
+  it("does not review a change imported from a pull request on the mirror", async () => {
+    await db
+      .prepare(
+        `INSERT INTO external_pull_requests
+           (project_id, pr_number, change_id, repo_owner, repo_name, author_login, title, head_sha, created_at, updated_at)
+         VALUES ('prj_stratum', 9, 'chg_1', 'stranger', 'stratum', 'stranger', 'x', ?, ?, ?)`,
+      )
+      .bind(SHA, NOW.toISOString(), NOW.toISOString())
+      .run();
+    const result = await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
+    expect(result).toMatchObject({ data: { status: "skipped" } });
+    expect(mocks.submitReviewJob).not.toHaveBeenCalled();
+    const rows = await db.prepare("SELECT COUNT(*) AS n FROM agent_reviews").first<{ n: number }>();
+    expect(rows?.n).toBe(0);
+  });
+
+  it("leaves a review to the delivery that took over its claim", async () => {
+    mocks.submitReviewJob.mockImplementationOnce(async () => {
+      // Another delivery takes the row over while this one waits on the executor.
+      await db
+        .prepare("UPDATE agent_reviews SET claim_token = 'other' WHERE change_id = 'chg_1'")
+        .run();
+      return { reason: "the CI executor answered HTTP 400", retryable: false };
+    });
+    await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
+    const row = await db
+      .prepare("SELECT status, claim_token FROM agent_reviews WHERE change_id = 'chg_1'")
+      .first<{ status: string; claim_token: string | null }>();
+    expect(row).toEqual({ status: "pending", claim_token: "other" });
   });
 
   it("gives the executor an HTTPS callback only, plain HTTP on a loopback host aside", () => {
@@ -525,7 +587,10 @@ describe("running a review request", () => {
   });
 
   it("retries, rather than reporting success, when a refusal could not be recorded", async () => {
-    mocks.submitReviewJob.mockResolvedValue("the CI executor answered HTTP 400");
+    mocks.submitReviewJob.mockResolvedValue({
+      reason: "the CI executor answered HTTP 400",
+      retryable: false,
+    });
     env = {
       ...env,
       DB: faultyDb(db, /UPDATE agent_reviews SET status = \?, summary = \?/),

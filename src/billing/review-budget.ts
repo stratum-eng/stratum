@@ -334,7 +334,13 @@ export interface ReviewBudgetSubject {
 
 export type BudgetDecision =
   | { admitted: true }
-  | { admitted: false; scope: "platform" | "project"; reason: string };
+  | {
+      admitted: false;
+      scope: "platform" | "project";
+      reason: string;
+      /** The ledger could not be read: a refusal to retry, not a cap that was reached. */
+      unreadable?: true;
+    };
 
 async function readSpendMicros(db: D1Database, scope: string, period: string): Promise<number> {
   const row = await db
@@ -411,6 +417,7 @@ export async function checkReviewBudget(
     return {
       admitted: false,
       scope: "platform",
+      unreadable: true,
       reason:
         "AI review was not run: the AI review budget could not be checked just now. A person needs to review this change, or re-run the evaluation to try again.",
     };
@@ -482,8 +489,12 @@ export async function recordReviewSpend(
   if (!Number.isFinite(usd) || usd <= 0) return [];
   const micros = spendMicros(usd);
   const updatedAt = at.toISOString();
+  // Each total that was written is kept, so a failed project write still
+  // reports the platform crossing the platform write made (a later write
+  // starts above the threshold and could not report it again).
+  let platformTotal: number | null = null;
   try {
-    const platformTotal = await addSpend(db, PLATFORM_SCOPE, monthPeriod(at), micros, updatedAt);
+    platformTotal = await addSpend(db, PLATFORM_SCOPE, monthPeriod(at), micros, updatedAt);
     const projectTotal = await addSpend(
       db,
       projectScope(subject.projectId),
@@ -498,7 +509,9 @@ export async function recordReviewSpend(
       error instanceof Error ? error : new Error(String(error)),
       { project: subject.projectName, usd },
     );
-    return [];
+    return platformTotal === null
+      ? []
+      : spendCrossings(config, subject, micros, platformTotal, null, at);
   }
 }
 

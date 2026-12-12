@@ -580,7 +580,7 @@ and these settings:
   or spaces. Unset or empty means none. `APP_URL` must be the instance's
   `https://` address: the executor reports each review there, and a plain
   `http://` address is refused (except `localhost` for local development).
-  Migration `100_agent_reviews.sql` records each review.
+  Migration `101_agent_reviews.sql` records each review.
 
 ## Reference
 

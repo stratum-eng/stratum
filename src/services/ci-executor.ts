@@ -468,16 +468,27 @@ export function reviewJobAllowanceMs(timeoutSeconds: number): number {
   return timeoutSeconds * 1000 + CI_QUEUE_ALLOWANCE_MS + CI_REPORT_ALLOWANCE_MS;
 }
 
+/** Why the executor did not take a job, and whether trying again could help. */
+export interface ExecutorSubmitFailure {
+  reason: string;
+  /**
+   * No answer, a timeout, a 429 or a 5xx: the executor may be busy, down, or
+   * may even have taken the job. Only a definite 4xx refusal is final.
+   */
+  retryable: boolean;
+}
+
 /**
  * Submit one review job. Returns `null` when the executor accepted it
- * (running or queued), or why it did not — a reason safe to store and show.
+ * (running or queued), or why it did not (a reason safe to store and show)
+ * and whether that is worth retrying.
  */
 export async function submitReviewJob(
   config: Extract<CiExecutorConfig, { status: "configured" }>,
   logger: Logger,
   dispatch: ReviewJobDispatch,
-): Promise<string | null> {
-  return postExecutorJob(config, logger, dispatch, dispatch.reviewId);
+): Promise<ExecutorSubmitFailure | null> {
+  return postExecutorJobDetailed(config, logger, dispatch, dispatch.reviewId);
 }
 
 /**
@@ -490,6 +501,16 @@ async function postExecutorJob(
   dispatch: { event: string },
   ref: string,
 ): Promise<string | null> {
+  const failure = await postExecutorJobDetailed(config, logger, dispatch, ref);
+  return failure === null ? null : failure.reason;
+}
+
+async function postExecutorJobDetailed(
+  config: Extract<CiExecutorConfig, { status: "configured" }>,
+  logger: Logger,
+  dispatch: { event: string },
+  ref: string,
+): Promise<ExecutorSubmitFailure | null> {
   const body = JSON.stringify(dispatch);
   const signature = await hmacSha256Hex(config.secret, body);
   const sent = await sendWithTimeout(
@@ -513,9 +534,13 @@ async function postExecutorJob(
       ref,
       error: sent.detail,
     });
-    return sent.failure === "timeout"
-      ? `the CI executor did not answer within ${EXECUTOR_REQUEST_TIMEOUT_MS}ms`
-      : "the CI executor could not be reached";
+    return {
+      reason:
+        sent.failure === "timeout"
+          ? `the CI executor did not answer within ${EXECUTOR_REQUEST_TIMEOUT_MS}ms`
+          : "the CI executor could not be reached",
+      retryable: true,
+    };
   }
   const { response } = sent;
   if (response.ok) return null;
@@ -533,11 +558,18 @@ async function postExecutorJob(
     detail = "";
   }
   if (response.status === 429) {
-    return dispatch.event === "deploy.requested"
-      ? `the CI executor is at capacity${detail ? ` (${detail})` : ""}; retry the deployment once running jobs have finished`
-      : `the CI executor is at capacity${detail ? ` (${detail})` : ""}; re-run the check once running jobs have finished`;
+    return {
+      reason:
+        dispatch.event === "deploy.requested"
+          ? `the CI executor is at capacity${detail ? ` (${detail})` : ""}; retry the deployment once running jobs have finished`
+          : `the CI executor is at capacity${detail ? ` (${detail})` : ""}; re-run the check once running jobs have finished`,
+      retryable: true,
+    };
   }
-  return `the CI executor answered HTTP ${response.status}${detail ? ` (${detail})` : ""}`;
+  return {
+    reason: `the CI executor answered HTTP ${response.status}${detail ? ` (${detail})` : ""}`,
+    retryable: response.status >= 500,
+  };
 }
 
 /** What the executor signs a log request over. The path binds it to one check run. */

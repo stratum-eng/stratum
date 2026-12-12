@@ -52,6 +52,7 @@ import { GitHubClient } from "../github/client";
 import { AGENT_REVIEW_VOICE, postInlineReview } from "../github/inline-review";
 import { resolveGitHubRepo } from "../github/sync";
 import { getChange } from "../storage/changes";
+import { getExternalPullRequestByChange } from "../storage/external-pull-requests";
 import { freshRepoToken } from "../storage/git-ops";
 import { projectPrincipal } from "../storage/github-installations";
 import { getDiffBetweenReposPreferNative } from "../storage/native-diff";
@@ -247,18 +248,21 @@ async function insertReview(
   return (result.meta?.changes ?? 0) > 0;
 }
 
+/** Only the delivery holding the claim may finish a pending review. */
 async function markNotRun(
   db: D1Database,
   reviewId: string,
+  claimToken: string,
   status: "errored" | "refused",
   summary: string,
   at: Date,
 ): Promise<void> {
   await db
     .prepare(
-      "UPDATE agent_reviews SET status = ?, summary = ?, completed_at = ? WHERE id = ? AND status = 'pending'",
+      `UPDATE agent_reviews SET status = ?, summary = ?, completed_at = ?
+        WHERE id = ? AND status = 'pending' AND claim_token = ?`,
     )
-    .bind(status, summary.slice(0, MAX_SUMMARY_LENGTH), at.toISOString(), reviewId)
+    .bind(status, summary.slice(0, MAX_SUMMARY_LENGTH), at.toISOString(), reviewId, claimToken)
     .run();
 }
 
@@ -331,6 +335,14 @@ export async function runAgentReview(
   }
   if (change.evaluatedSha !== message.evaluatedSha) return skip("the change has a newer revision");
   if (change.githubPrNumber === undefined) return skip("the change has no pull request");
+  // A change imported from a pull request on the mirror runs only the CI
+  // profile (#420): its code is a stranger's, so it never gets the review
+  // profile's model route. A failed lookup is retried, never assumed safe.
+  const external = await getExternalPullRequestByChange(env.DB, logger, change.id);
+  if (!external.success) return transient(external.error.message);
+  if (external.data !== null) {
+    return skip("the change came from an imported pull request, which runs CI only");
+  }
   // A revision already reviewed costs one read here, not a policy load and a diff.
   // A `pending` row is one an earlier delivery recorded and never handed to
   // the executor (it failed or stopped in between): this delivery takes it up.
@@ -474,7 +486,7 @@ export async function runAgentReview(
     // is retried and the next delivery picks the same row up again.
     const notRun = async (status: "errored" | "refused", reason: string) => {
       try {
-        await markNotRun(env.DB, reviewId, status, reason, now);
+        await markNotRun(env.DB, reviewId, claimToken, status, reason, now);
       } catch (error) {
         return transient(
           `the review could not be marked ${status}: ${error instanceof Error ? error.message : String(error)}`,
@@ -498,24 +510,29 @@ export async function runAgentReview(
       budgetConfig.prices,
     );
     const decision = await checkReviewBudget(env.DB, logger, budgetConfig, subject, estimate, now);
-    if (!decision.admitted) return notRun("refused", decision.reason);
+    // A ledger that could not be read is retried; only a reached cap is a refusal.
+    if (!decision.admitted && decision.unreadable) {
+      return transient("the AI review budget could not be checked");
+    }
+    if (!decision.admitted) return await notRun("refused", decision.reason);
 
     const executor = ciExecutorConfig(env);
-    if (executor.status !== "configured") return notRun("refused", executor.reason);
+    if (executor.status !== "configured") return await notRun("refused", executor.reason);
     const callbackUrl = reviewCallbackUrl(env);
     if (callbackUrl === null) {
-      return notRun(
+      return await notRun(
         "refused",
         "this instance has no public URL to give the CI executor; the operator must set APP_URL",
       );
     }
     const headTreeSha = diffResult.data.workspaceTreeOid;
-    if (!headTreeSha) return notRun("errored", "the evaluated revision has no recorded tree id");
+    if (!headTreeSha)
+      return await notRun("errored", "the evaluated revision has no recorded tree id");
 
     // Read scope, minted per job, sent only inside the signed request, and used
     // by the executor outside the container to fetch the base commit.
     const repoToken = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
-    if (!repoToken.success) return notRun("errored", "a read token could not be minted");
+    if (!repoToken.success) return await notRun("errored", "a read token could not be minted");
     const origin = new URL(callbackUrl).origin;
     const repository = repositorySpec(project.remote, repoToken.data, now);
 
@@ -547,15 +564,20 @@ export async function runAgentReview(
         maxRequests: settings.maxRequests,
       },
     });
-    if (failure !== null) return notRun("errored", failure);
+    // A busy, unreachable or silent executor is retried with the row still
+    // pending; only a definite refusal is final.
+    if (failure !== null && failure.retryable) {
+      return transient(`the review could not be handed to the CI executor: ${failure.reason}`);
+    }
+    if (failure !== null) return await notRun("errored", failure.reason);
     handedOff = true;
 
     // The executor has it. A failed write here leaves the row `pending`, which
     // a report still finishes; returning success keeps it from being sent twice.
     await env.DB.prepare(
-      "UPDATE agent_reviews SET status = 'dispatched', deadline_at = ? WHERE id = ? AND status = 'pending'",
+      "UPDATE agent_reviews SET status = 'dispatched', deadline_at = ? WHERE id = ? AND status = 'pending' AND claim_token = ?",
     )
-      .bind(deadline, reviewId)
+      .bind(deadline, reviewId, claimToken)
       .run()
       .catch((error: unknown) => {
         logger.warn("Agent review dispatched but not marked so", {
