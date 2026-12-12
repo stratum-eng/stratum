@@ -54,7 +54,10 @@ function makeEnv(overrides: Partial<Env> = {}) {
 }
 
 /** A fake GitHub: the newest workshop run, and the dispatch answer. */
-function fakeGitHub(newest?: { status: string; created_at: string }, dispatchStatus = 204) {
+function fakeGitHub(
+  newest?: { status: string; created_at: string; run_started_at?: string },
+  dispatchStatus = 204,
+) {
   const calls: Array<{ method: string; path: string; body?: string }> = [];
   const doFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -149,6 +152,11 @@ describe("dispatchWorkshop", () => {
       [{ status: "queued", created_at: at(1) }, "a workshop run is still queued or running"],
       [
         { status: "completed", created_at: at(44) },
+        "a workshop run started less than 45 minutes ago",
+      ],
+      [
+        // Waited in the queue: created long ago, but began work 20 minutes ago.
+        { status: "completed", created_at: at(80), run_started_at: at(20) },
         "a workshop run started less than 45 minutes ago",
       ],
     ] as const) {

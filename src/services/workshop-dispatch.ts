@@ -102,7 +102,7 @@ async function resolveProject(
 }
 
 interface RunsBody {
-  workflow_runs?: Array<{ status?: unknown; created_at?: unknown }>;
+  workflow_runs?: Array<{ status?: unknown; created_at?: unknown; run_started_at?: unknown }>;
 }
 
 /**
@@ -163,8 +163,12 @@ export async function dispatchWorkshop(
       if (newest.status !== "completed") {
         return { status: "skipped", why: "a workshop run is still queued or running" };
       }
-      const started =
-        typeof newest.created_at === "string" ? Date.parse(newest.created_at) : Number.NaN;
+      // When it began work, which for a run that waited in the queue is later
+      // than when it was created: the later of the two counts.
+      const times = [newest.run_started_at, newest.created_at]
+        .map((value) => (typeof value === "string" ? Date.parse(value) : Number.NaN))
+        .filter((value) => Number.isFinite(value));
+      const started = times.length > 0 ? Math.max(...times) : Number.NaN;
       if (Number.isFinite(started) && now.getTime() - started < MIN_GAP_MS) {
         return { status: "skipped", why: "a workshop run started less than 45 minutes ago" };
       }
