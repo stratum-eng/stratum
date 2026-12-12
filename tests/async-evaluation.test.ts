@@ -12,6 +12,7 @@ import { changesRouter } from "../src/routes/changes";
 import { reviewsRouter } from "../src/routes/reviews";
 import { getChange } from "../src/storage/changes";
 import type { Env, EvaluationQueueMessage, MessageBatch } from "../src/types";
+import { AppError } from "../src/utils/errors";
 import type { Logger } from "../src/utils/logger";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -197,6 +198,25 @@ describe("asynchronous evaluation (#412)", () => {
     };
     return { id: body.change.id, runId: body.change.evalRunId };
   }
+
+  it("closes the change and dispatches nothing when its workspace was deleted meanwhile (SI-154)", async () => {
+    vi.mocked(getWorkspace)
+      .mockResolvedValueOnce({ success: true, data: workspace })
+      .mockResolvedValueOnce({
+        success: false,
+        error: new AppError("Workspace 'ws' not found", "NOT_FOUND", 404),
+      });
+    const res = await makeApp().fetch(
+      json("POST", "/api/projects/@owner%2Frepo/changes", { workspace: "ws" }),
+      env,
+    );
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { code: string; changeId: string };
+    expect(body.code).toBe("WORKSPACE_DELETED");
+    expect(send).not.toHaveBeenCalled();
+    const stored = await getChange(db, logger, body.changeId);
+    expect(stored.success && stored.data.status).toBe("rejected");
+  });
 
   it("returns 202 without running evaluators, so a hanging evaluator cannot block creation", async () => {
     // If creation awaited this, the request would never resolve.

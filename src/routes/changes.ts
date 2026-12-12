@@ -672,6 +672,37 @@ async function createChangeRoute(c: Context<{ Bindings: Env }>, projectName: str
     }
     return badRequest(message);
   }
+  // A workspace deleted while this change was being opened (SI-154). The delete
+  // removes the workspace's entry and then looks for open changes; this route
+  // writes the change and then reads the entry again. Whichever runs second
+  // sees the other, so either the delete finds this change and keeps the
+  // workspace, or this finds the workspace gone and closes the change before
+  // anything is dispatched for it.
+  const stillThere = await getWorkspace(c.env.STATE, project.id, body.workspace, logger);
+  if (!stillThere.success && stillThere.error.code === "NOT_FOUND") {
+    const closed = await updateChangeStatus(c.env.DB, logger, outcome.data.change.id, "rejected");
+    if (!closed.success) {
+      logger.error("Could not close a change whose workspace was deleted", closed.error, {
+        changeId: outcome.data.change.id,
+      });
+      return c.json(
+        {
+          error: `WORKSPACE_DELETED: workspace '${body.workspace}' was deleted while the change was being opened, and change ${outcome.data.change.id} could not be closed. Reject it.`,
+          code: "WORKSPACE_DELETED",
+          changeId: outcome.data.change.id,
+        },
+        500,
+      );
+    }
+    return c.json(
+      {
+        error: `WORKSPACE_DELETED: workspace '${body.workspace}' was deleted while the change was being opened, so change ${outcome.data.change.id} was closed.`,
+        code: "WORKSPACE_DELETED",
+        changeId: outcome.data.change.id,
+      },
+      409,
+    );
+  }
   if (outcome.data.mode === "evaluated") {
     const { change: updatedChange, evalResult, evalRuns: recordedRuns } = outcome.data;
     return created({ change: updatedChange, eval: evalResult, evalRuns: recordedRuns });

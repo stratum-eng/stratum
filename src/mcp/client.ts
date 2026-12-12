@@ -301,6 +301,13 @@ export class StratumClient {
     );
   }
 
+  async deleteWorkspace(ref: ProjectRef, workspace: string) {
+    return this.request<{ deleted: boolean; alreadyDeleted?: boolean; workspace: string }>(
+      "DELETE",
+      `/api/workspaces/${encodeURIComponent(ref.namespace)}/${encodeURIComponent(ref.slug)}/workspaces/${encodeURIComponent(workspace)}`,
+    );
+  }
+
   async updateWorkspace(ref: ProjectRef, workspace: string) {
     return this.request<{
       workspace: string;

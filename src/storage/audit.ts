@@ -33,6 +33,9 @@ export type AuditAction =
   // or an update that stopped on a conflict. Records the heads before and
   // after, the project tip and which changes were evaluated again.
   | "workspace.updated"
+  // A workspace deleted by a writer (SI-154), with its repository. Records the
+  // workspace's name and creation time; refusals (an open change) write nothing.
+  | "workspace.deleted"
   | "agent.created"
   | "agent.revoked"
   | "agent_signup.requested"

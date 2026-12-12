@@ -41,3 +41,24 @@ export async function forkArtifactsRepo(
     disposeRpc(repo);
   }
 }
+
+/**
+ * Whether the Artifacts repo `name` exists: true when `get` returns a handle
+ * (released here), false when it returns nothing or throws a "not found".
+ * Any other failure answers true, so a caller deciding whether to keep a
+ * record of the repo keeps it when it cannot tell (SI-154).
+ */
+export async function artifactsRepoExists(
+  artifacts: ArtifactsNamespace,
+  name: string,
+): Promise<boolean> {
+  try {
+    const handle = await artifacts.get(name);
+    if (handle == null) return false;
+    disposeRpc(handle);
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return !/not[ _-]?found|404|does not exist|no such/i.test(message);
+  }
+}

@@ -4316,6 +4316,69 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /api/workspaces/{namespace}/{slug}/workspaces/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+      - name: name
+        in: path
+        required: true
+        schema: { type: string }
+        description: Workspace name
+    delete:
+      operationId: deleteProjectWorkspace
+      tags: [workspaces]
+      summary: Delete a workspace and its repository
+      description: |
+        Deletes the workspace and its git repository. Backs the
+        `stratum_delete_workspace` MCP tool. Needs project write access and
+        workspace write access (its creator or a project admin) with a write
+        credential; agent tokens may call it. A read-only credential gets 403
+        `TOKEN_SCOPE_INSUFFICIENT`; every other refusal is a 404.
+
+        Idempotent: for a writer of the project, a workspace that is already
+        gone answers 200 with `deleted: false` and `alreadyDeleted: true`.
+        Refused with 409 `WORKSPACE_HAS_OPEN_CHANGE` while a change from the
+        workspace is not merged, rejected or reverted. 503
+        `WORKSPACE_DELETE_UNAVAILABLE` means the open-change check or the
+        repository delete failed and the workspace was kept. Audited as
+        `workspace.deleted`.
+      responses:
+        "200":
+          description: Deleted, or already gone
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+                  alreadyDeleted: { type: boolean, description: "Present and true when the workspace was already gone" }
+                  auditRecorded: { type: boolean, description: "Present and false when the delete happened but its audit row could not be written" }
+                  workspace: { type: string }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: A change from the workspace is still open (`WORKSPACE_HAS_OPEN_CHANGE`, with `changeId`), or the project is being deleted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The delete stopped partway and the workspace's record could not be put back (`WORKSPACE_DELETE_INCOMPLETE`); the repository was kept
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: The open-change check or the repository delete failed; the workspace was kept
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /api/workspaces/{name}/commit:
     parameters:
       - name: name
@@ -4452,7 +4515,7 @@ paths:
       operationId: deleteWorkspace
       tags: [workspaces]
       summary: Delete a workspace
-      description: Requires project write access AND workspace write access (creator or admin). Also deletes the backing Artifacts fork.
+      description: Requires project write access AND workspace write access (creator or admin). Also deletes the backing Artifacts fork. Refused with 409 WORKSPACE_HAS_OPEN_CHANGE while a change from the workspace is not merged, rejected or reverted; 503 WORKSPACE_DELETE_UNAVAILABLE when that check or the repository delete fails (the workspace is kept). Audited as `workspace.deleted`.
       parameters:
         - name: projectId
           in: query
@@ -4472,8 +4535,25 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: A change from the workspace is still open (`WORKSPACE_HAS_OPEN_CHANGE`, with `changeId`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The delete stopped partway and the workspace's record could not be put back (`WORKSPACE_DELETE_INCOMPLETE`); the repository was kept
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: The open-change check or the repository delete failed; the workspace was kept
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/orgs:
     post:

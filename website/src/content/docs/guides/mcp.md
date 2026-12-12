@@ -132,7 +132,7 @@ instance advertises itself with nothing to configure.
 | Scope | Grants |
 |---|---|
 | `mcp:read` | Read projects, files, branches, changes and their comments, evaluations, import and sync status, issues, and the organizations and teams you belong to. Exactly a read-only API token. |
-| `mcp:write` | The above, plus creating and importing projects, syncing them, workspaces, commits, changes, re-evaluation, comments, merges, reviews, GitHub promotion, issue management, and organization, member and team management. Exactly a read-write API token. |
+| `mcp:write` | The above, plus creating and importing projects, syncing them, workspaces (creating, updating and deleting them), commits, changes, re-evaluation, comments, merges, reviews, GitHub promotion, issue management, and organization, member and team management. Exactly a read-write API token. |
 
 A client that asks for no scope gets `mcp:read`. Most clients ask for more: the
 `401` challenge names `mcp:read mcp:write` as what full use of the endpoint
@@ -259,6 +259,7 @@ equivalent.
 | `stratum_commit` | Commit to a workspace in one commit: send a whole `git diff --binary`, or write files (a map of repo-relative paths to **complete file contents**), patch files with a unified diff, delete files, rename files and set the executable bit. Answers with what landed. |
 | `stratum_workspace_remote` | The workspace's git remote URL plus a **short-lived push credential** for it, for working in a local checkout. See [Pushing from a local checkout](#pushing-from-a-local-checkout). |
 | `stratum_update_workspace` | Bring a workspace up to date with the project's default branch, on the server, and evaluate its open changes again. See [Bringing a workspace up to date](#bringing-a-workspace-up-to-date). |
+| `stratum_delete_workspace` | Delete a workspace and its git repository once no change from it is open. See [Deleting a workspace](#deleting-a-workspace). |
 
 `stratum_commit` takes the `project_id` from `stratum_get_project`, not the
 `namespace/slug` reference. Beside `files` it takes `patch`, a map of a tracked
@@ -582,6 +583,40 @@ ref. It needs the same access as a push to the workspace (its creator or a
 project admin), and each update is recorded in the audit log as
 `workspace.updated`.
 
+### Deleting a workspace
+
+Once a workspace's change has merged, been rejected or been reverted, or the workspace was
+only a scratch or test copy, `stratum_delete_workspace` removes it and its git
+repository:
+
+```json
+{ "project": "@acme/billing", "workspace": "fix-retries" }
+```
+
+- **Deleted:** the answer is `{"deleted": true, "workspace": "fix-retries"}`.
+  Commits in it that never reached the project are gone with it; this cannot
+  be undone.
+- **Already gone:** `{"deleted": false, "alreadyDeleted": true, …}`, not an
+  error, so calling it again after a lost answer is safe.
+- **`WORKSPACE_HAS_OPEN_CHANGE`:** a change from the workspace is still open
+  (anything but merged, rejected or reverted), and nothing was deleted. The
+  error names the change: merge or reject it first.
+- **`WORKSPACE_DELETE_UNAVAILABLE`:** Stratum could not check for open changes
+  or could not delete the repository, and kept the workspace. Call it again in
+  a minute.
+- **`WORKSPACE_DELETE_INCOMPLETE`:** the delete stopped partway and the
+  workspace's record could not be put back. Its repository is kept, but the
+  workspace no longer lists; ask an operator to restore it.
+
+A change opened from a workspace at the moment it is deleted is closed and
+refused with `WORKSPACE_DELETED`, so no change is left pointing at a deleted
+workspace.
+
+It needs the same access as a push to the workspace (its creator or a project
+admin) and a write grant; agent tokens may call it. Each delete is recorded in
+the audit log as `workspace.deleted`. Workspaces left behind are still cleaned
+up overnight once they are 30 days old and have no open change.
+
 ## What an agent token can — and cannot — do
 
 The server accepts either token kind, but the API behind it does not treat
@@ -594,6 +629,7 @@ them alike. With an **agent token**, or an OAuth connection
   `stratum_update_workspace` (which evaluates the workspace's open changes
   again, but only those not yet evaluated against the project's current tip,
   so it is not a way to re-run gates at will),
+  `stratum_delete_workspace` (for a workspace the agent or its owner created),
   `stratum_create_change`, `stratum_update_change`, `stratum_promote_change`,
   `stratum_comment_change`,
   `stratum_list_change_comments`, `stratum_list_checks`, `stratum_create_issue`,
