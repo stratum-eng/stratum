@@ -302,10 +302,12 @@ opens an issue titled *Evaluations are waiting too long on the queue* in
 `OPS_ALERT_PROJECT` and mails `OPS_ALERT_EMAIL`, as above. The issue gives the
 hour's p50, p95 and longest wait. It closes itself once an hour's p95 is under
 5 minutes, or an hour passes with no run started. While it stays open, each
-hour still over 10 minutes adds its numbers to the issue as a comment; an hour
-between 5 and 10 minutes leaves it as it is. The daily evaluation health check
-also logs the last day's p50 and p95 (`queueWaitP50Ms`, `queueWaitP95Ms`), and
-each run's `Evaluation run started` log line carries its own `queueWaitMs`.
+hour that again has at least five runs and a p95 over 10 minutes adds its
+numbers to the issue as a comment. An hour with fewer runs that is not under
+5 minutes, or one between 5 and 10 minutes, leaves it as it is. The daily
+evaluation health check also logs the last day's p50 and p95
+(`queueWaitP50Ms`, `queueWaitP95Ms`), and each run's `Evaluation run started`
+log line carries its own `queueWaitMs`.
 
 The usual cause is too few consumer slots for the volume: `max_concurrency` on
 the `stratum-evaluations` consumer in `wrangler.toml`. Raise it only with the
