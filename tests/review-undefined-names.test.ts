@@ -154,11 +154,13 @@ describe("declaresName", () => {
     expect(declaresName("import factory, * as logger from './l';", "logger")).toBe(true);
   });
 
-  it("does not count a const declared after a top-level use", () => {
+  it("does not count a const declared below the use", () => {
     const later = "logger.info('start');\nconst logger = make();\n";
     expect(declaresName(later, "logger", "", { line: 1 })).toBe(false);
-    const inFunction = "function run() {\n  logger.info('start');\n}\nconst logger = make();\n";
-    expect(declaresName(inFunction, "logger", "", { line: 2 })).toBe(true);
+    const inBlock = "if (ready) {\n  logger.info('start');\n}\nconst logger = make();\n";
+    expect(declaresName(inBlock, "logger", "", { line: 2 })).toBe(false);
+    const above = "const logger = make();\nfunction run() {\n  logger.info('start');\n}\n";
+    expect(declaresName(above, "logger", "", { line: 3 })).toBe(true);
     const hoisted = "logger();\nfunction logger() {}\n";
     expect(declaresName(hoisted, "logger", "", { line: 1 })).toBe(true);
     expect(declaresName("run()\ndef run():\n    pass\n", "run", "a.py", { line: 1 })).toBe(false);

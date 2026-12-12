@@ -429,11 +429,12 @@ export function declaresName(
   // alias or a type-only import emits nothing at runtime, so it never
   // answers a claim that a name is undefined.
   const lead = `${python ? "^" : "^[ \\t]*"}(?:export\\s+(?:default\\s+)?)?(?:async\\s+)?`;
-  // A use at the top level runs as the module loads, so it needs the binding
-  // to exist already: a later `const`, `let` or `class` (or, in Python, any
-  // later binding) is not yet defined there. A use inside a function body
-  // runs later and sees every top-level binding.
-  const useAt = line === undefined || lang === "go" ? undefined : topLevelUse(code, depth, line);
+  // A `const`, `let` or `class` (in Python, any binding) declared below the
+  // use may not exist yet when the use runs: at the top level, or in a block
+  // that runs as the module loads, it is still in its temporal dead zone. A
+  // use inside a function that runs later would be fine, but telling the two
+  // apart takes more than a scan, so a later declaration never counts.
+  const useAt = line === undefined || lang === "go" ? undefined : lineStart(code, line);
   const tooLate = (match: RegExpExecArray, kind: string): boolean =>
     useAt !== undefined &&
     match.index > useAt &&
@@ -589,20 +590,15 @@ function closingBracket(text: string, open: number): number | undefined {
   return undefined;
 }
 
-/**
- * Where the code on `line` (1-based) starts, when that line is at the top
- * level of the file; undefined when it is inside a function, a block or any
- * other bracket, or past the end of the file.
- */
-function topLevelUse(code: string, depth: readonly number[], line: number): number | undefined {
+/** The offset where `line` (1-based) starts, or undefined past the end of the file. */
+function lineStart(code: string, line: number): number | undefined {
   let at = 0;
   for (let n = 1; n < line; n++) {
     const next = code.indexOf("\n", at);
     if (next < 0) return undefined;
     at = next + 1;
   }
-  while (at < code.length && (code[at] === " " || code[at] === "\t")) at++;
-  return at < code.length && code[at] !== "\n" && depth[at] === 0 ? at : undefined;
+  return at;
 }
 
 /** Words after which what follows is an expression, not a statement. */
