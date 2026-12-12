@@ -13,6 +13,13 @@
 included only for callers who can write to the project. Everyone else clones
 from `https://<host>/<namespace>/<slug>.git`.
 
+## Provenance
+`GET /api/projects/{namespace}/{slug}/provenance`
+
+The merged changes' provenance records (agent, model, prompt hash, evaluation
+score), newest first, for anyone who can read the project. `limit` is a
+positive integer up to 200; a missing or invalid value returns 50.
+
 ## Import from GitHub
 `POST /api/projects/{namespace}/{slug}/import`
 
