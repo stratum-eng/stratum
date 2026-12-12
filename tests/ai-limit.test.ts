@@ -124,6 +124,23 @@ describe("HTTP providers and the spend limit", () => {
     expect(result.error.message).not.toContain("sk-LEAKED");
   });
 
+  it("reads no more of a refusal's body than it needs to match", async () => {
+    let pulled = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(
+          new TextEncoder().encode(pulled === 1 ? "spend limit " : "x".repeat(1024)),
+        );
+        if (pulled > 10_000) controller.close();
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status: 429 })));
+    const result = await provider().run("m", []);
+    expect(!result.success && result.error).toBeInstanceOf(AiLimitReachedError);
+    expect(pulled).toBeLessThan(20);
+  });
+
   it("keeps an ordinary 429 the status-only error it was", async () => {
     respond(429, "Too Many Requests");
     const result = await provider().run("m", []);

@@ -162,13 +162,45 @@ function transportError(error: unknown): AppError {
 /** Bytes of a refusal's body read to tell a spend limit from a rate limit. */
 const REFUSAL_BODY_BYTES = 4096;
 
+/**
+ * The first {@link REFUSAL_BODY_BYTES} of a refusal's body, read no further: a
+ * large error body is never buffered whole. The rest is cancelled.
+ */
+async function refusalHead(response: Response): Promise<string> {
+  const body = response.body;
+  if (body === null || body === undefined) {
+    return (await response.text()).slice(0, REFUSAL_BODY_BYTES);
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < REFUSAL_BODY_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.cancel().catch(() => undefined);
+  }
+  const head = new Uint8Array(Math.min(total, REFUSAL_BODY_BYTES));
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (offset >= head.length) break;
+    const part = chunk.subarray(0, head.length - offset);
+    head.set(part, offset);
+    offset += part.byteLength;
+  }
+  return new TextDecoder().decode(head);
+}
+
 /** Whether a non-2xx answer is the AI Gateway's spend limit refusing the call. */
 async function isSpendLimitResponse(response: Response): Promise<boolean> {
   if (response.status === 402) return true;
   if (response.status !== 403 && response.status !== 429) return false;
   try {
-    const text = (await response.text()).slice(0, REFUSAL_BODY_BYTES);
-    return isAiSpendLimitRefusal(response.status, text);
+    return isAiSpendLimitRefusal(response.status, await refusalHead(response));
   } catch {
     return false;
   }

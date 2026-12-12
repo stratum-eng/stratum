@@ -334,6 +334,54 @@ const SPEND_CODES = /"code"\s*:\s*(?:2052|2021)\b|\b(?:2052|2021)\s*:/;
 const REFUSAL_BODY_BYTES = 4096;
 
 /**
+ * Read the first `limit` bytes of a body without buffering the rest, and hand
+ * back a stream of the whole body (those bytes first) for passing on.
+ */
+async function peekBody(
+  body: ReadableStream<Uint8Array> | null,
+  limit: number,
+): Promise<{ head: Uint8Array; rest: ReadableStream<Uint8Array> }> {
+  if (body === null)
+    return { head: new Uint8Array(0), rest: new Response("").body as ReadableStream<Uint8Array> };
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let done = false;
+  while (total < limit) {
+    const next = await reader.read();
+    if (next.done) {
+      done = true;
+      break;
+    }
+    chunks.push(next.value);
+    total += next.value.byteLength;
+  }
+  const head = new Uint8Array(Math.min(total, limit));
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (offset >= head.length) break;
+    const part = chunk.subarray(0, head.length - offset);
+    head.set(part, offset);
+    offset += part.byteLength;
+  }
+  const rest = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      if (done) controller.close();
+    },
+    async pull(controller) {
+      const next = await reader.read();
+      if (next.done) controller.close();
+      else controller.enqueue(next.value);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  return { head, rest };
+}
+
+/**
  * Whether the gateway refused a call for its spend limit: a 402, or a 403 or
  * 429 whose body names spend, a budget or a balance. An ordinary rate limit,
  * also a 429, names none of those and is passed back to the job as it was.
@@ -579,8 +627,10 @@ export async function handleGatewayEgress(
     (response.status === 402 || response.status === 403 || response.status === 429)
   ) {
     release();
-    const body = await response.text().catch(() => "");
-    if (isSpendLimitRefusal(response.status, body)) {
+    const peeked = await peekBody(response.body, REFUSAL_BODY_BYTES).catch(() => null);
+    const head = peeked === null ? "" : new TextDecoder().decode(peeked.head);
+    if (isSpendLimitRefusal(response.status, head)) {
+      peeked?.rest.cancel().catch(() => undefined);
       // A spent budget does not refill: stop the job's calls, and answer with
       // a 400, which Codex does not retry, where a 429 would be retried.
       await meter.stop(SPEND_LIMIT_REASON).catch((error: unknown) => {
@@ -588,7 +638,7 @@ export async function handleGatewayEgress(
       });
       return modelRefusal(400, SPEND_LIMIT_REASON);
     }
-    return new Response(body, { status: response.status, headers: out });
+    return new Response(peeked?.rest ?? null, { status: response.status, headers: out });
   }
   if (!response.ok || response.body === null) {
     release();

@@ -473,6 +473,26 @@ describe("the review gateway intercept", () => {
     expect(state.stopped).toBeUndefined();
   });
 
+  it("reads only the start of a large refusal, and passes a large rate limit on whole", async () => {
+    let pulled = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(
+          new TextEncoder().encode(pulled === 1 ? "spend limit " : "x".repeat(1024)),
+        );
+      },
+    });
+    const limited = await call(modelCall(), new Response(endless, { status: 429 }));
+    expect(limited.answer.status).toBe(400);
+    expect(pulled).toBeLessThan(20);
+
+    const big = `${"y".repeat(10_000)}end`;
+    const passed = await call(modelCall(), new Response(big, { status: 429 }));
+    expect(passed.answer.status).toBe(429);
+    expect(passed.text).toBe(big);
+  });
+
   it("tells a spend limit from a rate limit by status and wording", () => {
     expect(isSpendLimitRefusal(402, "")).toBe(true);
     expect(isSpendLimitRefusal(403, "Insufficient balance; add money to your gateway")).toBe(true);
