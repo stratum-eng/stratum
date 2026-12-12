@@ -1,0 +1,213 @@
+/**
+ * The deploy runner's tree, read natively and only as far as it is used
+ * (SI-44).
+ *
+ * A post-merge deploy used to clone the whole repository into the Worker
+ * (`readRepoFiles`) and hold every file in memory, though it reads only three
+ * things from it: the policy file, the CI file (for a `deploy:` pipeline,
+ * which the CI executor checks out for itself) and the files under each
+ * `deploys:` entry's `dir`. A repository over about 100 MB could not deploy at
+ * all, however small the directory it publishes.
+ *
+ * This reads those three things through the Artifacts binding at the pinned
+ * commit. Each `dir` is read under the deploy limits (`src/deploy/limits.ts`):
+ * the walk stops as soon as a limit is crossed, and the failure is recorded on
+ * the tree for that `dir`, so a large repository never reaches memory and the
+ * deploy that would have published it fails with a reason, as it did before.
+ */
+import { withNativeRepo } from "../storage/native-reads";
+import type { ArtifactsNamespace, ArtifactsRepo } from "../types";
+import type { AppError } from "../utils/errors";
+import type { Logger } from "../utils/logger";
+import type { Result } from "../utils/result";
+import { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES } from "./limits";
+
+/**
+ * A deploy tree: repo-relative path → raw bytes, holding only the files the
+ * runner reads, plus the deploy limit each `dir` crossed while it was read.
+ *
+ * A `Map` so every consumer of the clone-read tree takes it unchanged.
+ */
+export class DeployTree extends Map<string, Uint8Array> {
+  /** Keyed by {@link deployDirKey}: why that `dir` cannot be published. */
+  readonly limitFailures = new Map<string, string>();
+  /** Bytes read into this tree so far, across every `dir`. */
+  bytesRead = 0;
+}
+
+/**
+ * Most bytes read into one deploy tree, across all its `dir`s. Each `dir` is
+ * held to {@link MAX_TOTAL_BYTES} on its own, but a policy may declare up to 16
+ * deploys, and they are all read before any runs: without a bound on the sum,
+ * 16 different directories just under the limit would not fit in the Worker.
+ */
+export const MAX_TREE_BYTES = 2 * MAX_TOTAL_BYTES;
+
+/** The key a `dir` is recorded under: trailing slashes dropped, "" for the whole tree. */
+export function deployDirKey(dir: string | undefined): string {
+  return (dir ?? "").replace(/\/+$/, "");
+}
+
+/** The deploy limit `dir` crossed while it was read, if any. */
+export function deployLimitFailure(
+  files: ReadonlyMap<string, Uint8Array>,
+  dir: string | undefined,
+): string | undefined {
+  return files instanceof DeployTree ? files.limitFailures.get(deployDirKey(dir)) : undefined;
+}
+
+/**
+ * Most `readTree` calls spent listing one `dir`. Every directory in git holds
+ * at least one file, so a `dir` with more directories than this also has more
+ * files than {@link MAX_FILES}.
+ */
+const MAX_DIR_TREE_READS = MAX_FILES;
+
+/** Reads kept in flight at once. */
+const READ_CONCURRENCY = 8;
+
+type Leaf = { path: string; hash: string };
+
+/**
+ * The files under `dir` at `rootTree`, as repo-relative paths. A `dir` that does
+ * not resolve to a directory has no files, and the deploy's own `dir` check then
+ * says so. Stops at {@link MAX_FILES} + 1, which is enough to know the limit is
+ * crossed.
+ */
+async function listDir(
+  repo: ArtifactsRepo,
+  rootTree: string,
+  dir: string,
+): Promise<{ leaves: Leaf[]; overLimit: boolean }> {
+  let tree = rootTree;
+  for (const segment of dir === "" ? [] : dir.split("/")) {
+    const entries = await repo.readTree(tree);
+    if (!entries) throw new Error(`tree ${tree} is missing`);
+    const next = entries.find((entry) => entry.name === segment && entry.type === "tree");
+    if (!next) return { leaves: [], overLimit: false };
+    tree = next.hash;
+  }
+
+  const prefix = dir === "" ? "" : `${dir}/`;
+  const leaves: Leaf[] = [];
+  let level: { hash: string; prefix: string }[] = [{ hash: tree, prefix }];
+  let treeReads = 0;
+  while (level.length > 0) {
+    const next: { hash: string; prefix: string }[] = [];
+    for (let start = 0; start < level.length; start += READ_CONCURRENCY) {
+      const batch = level.slice(start, start + READ_CONCURRENCY);
+      treeReads += batch.length;
+      if (treeReads > MAX_DIR_TREE_READS) return { leaves, overLimit: true };
+      const listings = await Promise.all(batch.map((item) => repo.readTree(item.hash)));
+      for (const [index, entries] of listings.entries()) {
+        const at = batch[index]?.prefix ?? "";
+        if (!entries) throw new Error(`tree under ${at || "/"} is missing`);
+        for (const entry of entries) {
+          if (entry.type === "tree") next.push({ hash: entry.hash, prefix: `${at}${entry.name}/` });
+          // A submodule has no content here, as in a clone's checkout.
+          else if (entry.type !== "gitlink")
+            leaves.push({ path: `${at}${entry.name}`, hash: entry.hash });
+        }
+        if (leaves.length > MAX_FILES) return { leaves, overLimit: true };
+      }
+    }
+    level = next;
+  }
+  return { leaves, overLimit: false };
+}
+
+/**
+ * Reads the files under `dir` into `tree`, under the deploy limits. Returns the
+ * reason the limits refuse it, or null when every file was read.
+ *
+ * Each blob's size is checked before its bytes are read, so a file over the
+ * per-file limit is never pulled into memory. The reasons use the same words as
+ * `enforceLimits`, which still runs on what is published.
+ */
+async function readDir(
+  repo: ArtifactsRepo,
+  rootTree: string,
+  dir: string,
+  tree: DeployTree,
+): Promise<string | null> {
+  const { leaves, overLimit } = await listDir(repo, rootTree, dir);
+  if (overLimit) {
+    return `too many files: more than ${MAX_FILES} under ${dir === "" ? "the repository" : `"${dir}"`}, over the ${MAX_FILES}-file deploy limit`;
+  }
+  const prefix = dir === "" ? "" : `${dir}/`;
+  let totalBytes = 0;
+  for (let start = 0; start < leaves.length; start += READ_CONCURRENCY) {
+    const batch = leaves.slice(start, start + READ_CONCURRENCY);
+    const blobs = await Promise.all(batch.map((leaf) => repo.readBlob(leaf.hash)));
+    let batchNewBytes = 0;
+    for (const [index, blob] of blobs.entries()) {
+      const leaf = batch[index] as Leaf;
+      if (blob === null) throw new Error(`blob for ${leaf.path} is missing`);
+      if (blob.size > MAX_FILE_BYTES) {
+        return `"${leaf.path.slice(prefix.length)}" is ${blob.size} bytes, over the ${MAX_FILE_BYTES}-byte per-file deploy limit`;
+      }
+      totalBytes += blob.size;
+      if (totalBytes > MAX_TOTAL_BYTES) {
+        return `deploy is more than ${MAX_TOTAL_BYTES} bytes, over the ${MAX_TOTAL_BYTES}-byte total limit`;
+      }
+      if (!tree.has(leaf.path)) batchNewBytes += blob.size;
+      if (tree.bytesRead + batchNewBytes > MAX_TREE_BYTES) {
+        return `the deploys at this commit publish more than ${MAX_TREE_BYTES} bytes together, over the ${MAX_TREE_BYTES}-byte limit for one merge`;
+      }
+    }
+    const contents = await Promise.all(
+      blobs.map(async (blob) => new Uint8Array(await (blob as Blob).arrayBuffer())),
+    );
+    tree.bytesRead += batchNewBytes;
+    for (const [index, bytes] of contents.entries()) tree.set((batch[index] as Leaf).path, bytes);
+  }
+  return null;
+}
+
+/** Largest config file (policy or CI file) read into the tree. */
+const MAX_CONFIG_BYTES = 1024 * 1024;
+
+/**
+ * The deploy tree at `commitSha`, read natively: the files at `configPaths`,
+ * then the files under each `dir` that `dirsFor` finds in them.
+ *
+ * Fails, so the caller clones instead, when the binding fails, the commit is
+ * not in the repository, or a tree or blob it names is missing. A `dir` over
+ * the deploy limits is not a failure: it is recorded on the tree.
+ */
+export async function readDeployTreeNative(
+  artifacts: ArtifactsNamespace,
+  remote: string,
+  commitSha: string,
+  configPaths: readonly string[],
+  dirsFor: (config: ReadonlyMap<string, Uint8Array>) => readonly (string | undefined)[],
+  logger: Logger,
+): Promise<Result<DeployTree, AppError>> {
+  return withNativeRepo(artifacts, remote, logger, async (repo) => {
+    const commit = await repo.readCommit(commitSha);
+    if (!commit || commit.hash !== commitSha) throw new Error(`commit ${commitSha} is missing`);
+
+    const tree = new DeployTree();
+    for (const path of configPaths) {
+      const blob = await repo.readFile({ ref: commitSha, path });
+      if (blob === null) continue;
+      if (blob.size > MAX_CONFIG_BYTES)
+        throw new Error(`${path} is over ${MAX_CONFIG_BYTES} bytes`);
+      tree.set(path, new Uint8Array(await blob.arrayBuffer()));
+    }
+
+    const dirs = [...new Set(dirsFor(tree).map(deployDirKey))];
+    for (const dir of dirs) {
+      const failure = await readDir(repo, commit.treeHash, dir, tree);
+      if (failure !== null) tree.limitFailures.set(dir, failure);
+    }
+    logger.info("Read the deploy tree natively", {
+      remote,
+      commitSha,
+      fileCount: tree.size,
+      dirs: dirs.length,
+      overLimit: tree.limitFailures.size,
+    });
+    return tree;
+  });
+}

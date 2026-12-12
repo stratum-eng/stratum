@@ -898,13 +898,16 @@ Deployments also emit events you can subscribe to with a project webhook:
 Every limit is checked **before the first provider request goes out** — a
 deploy that uploaded half a tree and then failed would leave the site in a
 state nobody asked for. Limits are applied to the tree *after* `dir` narrowing,
-so they judge the bytes actually being uploaded.
+so they judge the bytes actually being uploaded. Only the files under `dir` are
+read at all, so the size of the rest of the repository does not count against a
+deploy.
 
 | Limit | Value |
 |---|---|
 | Files per deployment | 2,000 |
 | Total bytes per deployment | 25 MiB |
 | Bytes per file | 10 MiB |
+| Total bytes across every `deploys:` entry at one merge | 50 MiB |
 | Provider HTTP requests per deployment | 2,048 |
 | Stored log tail | 16 KiB |
 | Deployment lease / queue visibility timeout | 15 minutes |
@@ -912,8 +915,10 @@ so they judge the bytes actually being uploaded.
 | Secrets named per deploy entry | 16 |
 | `deploys:` entries per policy file | 16 |
 
-Exceeding one is a `failed` deployment naming the number, e.g. `too many files:
-2431 exceeds the 2000-file deploy limit`. An empty selection is also a failure
+Exceeding one is a `failed` deployment naming the limit, e.g. `too many files:
+more than 2000 under "dist", over the 2000-file deploy limit`. Reading stops as
+soon as a limit is crossed, so the message gives the limit rather than the exact
+count. An empty selection is also a failure
 (`no files found under "dist" at this commit — check the deploy's "dir"`), not
 a silent no-op.
 
