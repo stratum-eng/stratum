@@ -94,3 +94,41 @@ for an agent-created change the excluded author is the agent's owning user.
 
 ## List Reviews
 `GET /api/changes/{id}/reviews`
+
+## Report an agent review (CI executor callback)
+`POST /api/agent-reviews/{id}`
+
+Called by the instance's CI executor when an [agent review](../../user-guide/code-review.md#the-agent-reviewer-advisory)
+ends, not by API clients. There is no bearer token: the request is
+authenticated by `X-Stratum-Signature`, `sha256=` followed by the hex
+HMAC-SHA256 of the raw body under `CI_EXECUTOR_SECRET`.
+
+```json
+{
+  "reviewId": "arv_…",
+  "changeId": "chg_…",
+  "headSha": "…",
+  "status": "passed",
+  "sequence": 1,
+  "summary": "Reviewed: 1 finding.",
+  "findings": [
+    { "file": "src/a.ts", "line": 12, "endLine": 14, "severity": "major", "summary": "…" }
+  ],
+  "usage": { "requests": 21, "inputTokens": 466000, "cachedInputTokens": 420000, "outputTokens": 4000 }
+}
+```
+
+- `401 INVALID_SIGNATURE` — missing or wrong signature. Checked before the
+  review is looked up, so it does not reveal which ids exist.
+- `400 INVALID_REPORT` — signed, but malformed (including a `usage` without all
+  four counts as non-negative integers), `reviewId` is not the id in the URL,
+  or the body names another change or revision.
+- `409 REVIEW_NOT_WAITING` — no review with this id is waiting for a report: it
+  already finished or was never dispatched. Not retryable.
+
+The cost, priced from `usage`, is recorded against the instance's AI review
+budgets whatever the status, in the same write that finishes the review, so a
+retried report records it once. `sequence` counts the executor's reports for the
+job; Stratum applies the first one that arrives. Only a `passed` review's
+findings are posted, and only while the change is still on the reviewed
+revision.

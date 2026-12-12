@@ -35,6 +35,7 @@
  * Object meter, which is the billing service's, and these caps must hold
  * without it.
  */
+import { AGENT_MODEL_PRICES } from "../evaluation/agent-review";
 import type {
   LlmProvider,
   LlmResponse,
@@ -110,6 +111,8 @@ export const DEFAULT_MODEL_PRICES: Readonly<Record<string, ModelPrice>> = Object
   // rates on Cloudflare's model page (Dec 6, 2026): the review eval's pick
   // for the reviewer, so the caps count it at its own price, not the fallback.
   "openai/gpt-5.6-luna": { inputPerMTok: 0.2, outputPerMTok: 1.2 },
+  // The agent reviewer's models (SI-105), through the same Unified Billing.
+  ...AGENT_MODEL_PRICES,
 });
 
 /**
@@ -331,7 +334,13 @@ export interface ReviewBudgetSubject {
 
 export type BudgetDecision =
   | { admitted: true }
-  | { admitted: false; scope: "platform" | "project"; reason: string };
+  | {
+      admitted: false;
+      scope: "platform" | "project";
+      reason: string;
+      /** The ledger could not be read: a refusal to retry, not a cap that was reached. */
+      unreadable?: true;
+    };
 
 async function readSpendMicros(db: D1Database, scope: string, period: string): Promise<number> {
   const row = await db
@@ -408,6 +417,7 @@ export async function checkReviewBudget(
     return {
       admitted: false,
       scope: "platform",
+      unreadable: true,
       reason:
         "AI review was not run: the AI review budget could not be checked just now. A person needs to review this change, or re-run the evaluation to try again.",
     };
@@ -477,55 +487,113 @@ export async function recordReviewSpend(
   at: Date = new Date(),
 ): Promise<BudgetCrossing[]> {
   if (!Number.isFinite(usd) || usd <= 0) return [];
-  // At least one micro-dollar: a call is never free, and rounding a tiny call
-  // to zero would let a flood of them go uncounted.
-  const micros = Math.max(1, Math.round(usd * MICROS_PER_USD));
+  const micros = spendMicros(usd);
   const updatedAt = at.toISOString();
-  const ratios = config.alertRatio < 1 ? [config.alertRatio, 1] : [1];
-  const found: BudgetCrossing[] = [];
+  // Each total that was written is kept, so a failed project write still
+  // reports the platform crossing the platform write made (a later write
+  // starts above the threshold and could not report it again).
+  let platformTotal: number | null = null;
   try {
-    const month = monthPeriod(at);
-    const platformTotal = await addSpend(db, PLATFORM_SCOPE, month, micros, updatedAt);
-    if (platformTotal !== null) {
-      found.push(
-        ...crossings(
-          "platform",
-          month,
-          config.monthlyUsd,
-          ratios,
-          platformTotal - micros,
-          platformTotal,
-        ),
-      );
-    }
-    const day = dayPeriod(at);
+    platformTotal = await addSpend(db, PLATFORM_SCOPE, monthPeriod(at), micros, updatedAt);
     const projectTotal = await addSpend(
       db,
       projectScope(subject.projectId),
-      day,
+      dayPeriod(at),
       micros,
       updatedAt,
     );
-    if (projectTotal !== null && dailyCapApplies(config, subject)) {
-      found.push(
-        ...crossings(
-          "project",
-          day,
-          config.projectDailyUsd,
-          ratios,
-          projectTotal - micros,
-          projectTotal,
-        ),
-      );
-    }
+    return spendCrossings(config, subject, micros, platformTotal, projectTotal, at);
   } catch (error) {
     logger.error(
       "Review spend could not be recorded",
       error instanceof Error ? error : new Error(String(error)),
       { project: subject.projectName, usd },
     );
+    return platformTotal === null
+      ? []
+      : spendCrossings(config, subject, micros, platformTotal, null, at);
+  }
+}
+
+/** At least one micro-dollar: a call is never free, and rounding a tiny call to zero would let a flood of them go uncounted. */
+function spendMicros(usd: number): number {
+  return Math.max(1, Math.round(usd * MICROS_PER_USD));
+}
+
+/**
+ * The thresholds a recorded spend crossed, from the totals its upserts
+ * returned (null when one did not run).
+ */
+export function spendCrossings(
+  config: ReviewBudgetConfig,
+  subject: ReviewBudgetSubject,
+  micros: number,
+  platformTotal: number | null,
+  projectTotal: number | null,
+  at: Date,
+): BudgetCrossing[] {
+  const ratios = config.alertRatio < 1 ? [config.alertRatio, 1] : [1];
+  const found: BudgetCrossing[] = [];
+  if (platformTotal !== null) {
+    found.push(
+      ...crossings(
+        "platform",
+        monthPeriod(at),
+        config.monthlyUsd,
+        ratios,
+        platformTotal - micros,
+        platformTotal,
+      ),
+    );
+  }
+  if (projectTotal !== null && dailyCapApplies(config, subject)) {
+    found.push(
+      ...crossings(
+        "project",
+        dayPeriod(at),
+        config.projectDailyUsd,
+        ratios,
+        projectTotal - micros,
+        projectTotal,
+      ),
+    );
   }
   return found;
+}
+
+/**
+ * The two spend upserts (the platform's month, the project's day) for a cost
+ * that must be recorded in the same D1 batch as the write that earned it.
+ * Each runs only when `guard`, an SQL condition with its binds, holds inside
+ * that batch, so a write that changed nothing records nothing. Each returns
+ * its new total as `usd_micros`, or no row when the guard did not hold.
+ * Null for a zero or invalid cost: nothing to record.
+ */
+export function guardedSpendStatements(
+  db: D1Database,
+  subject: Pick<ReviewBudgetSubject, "projectId">,
+  usd: number,
+  at: Date,
+  guard: { sql: string; binds: unknown[] },
+): { micros: number; platform: D1PreparedStatement; project: D1PreparedStatement } | null {
+  if (!Number.isFinite(usd) || usd <= 0) return null;
+  const micros = spendMicros(usd);
+  const updatedAt = at.toISOString();
+  const upsert = (scope: string, period: string) =>
+    db
+      .prepare(
+        `INSERT INTO review_spend (scope, period, usd_micros, updated_at)
+           SELECT ?, ?, ?, ? WHERE ${guard.sql}
+           ON CONFLICT(scope, period) DO UPDATE SET
+             usd_micros = usd_micros + excluded.usd_micros, updated_at = excluded.updated_at
+           RETURNING usd_micros`,
+      )
+      .bind(scope, period, micros, updatedAt, ...guard.binds);
+  return {
+    micros,
+    platform: upsert(PLATFORM_SCOPE, monthPeriod(at)),
+    project: upsert(projectScope(subject.projectId), dayPeriod(at)),
+  };
 }
 
 function percentOf(ratio: number): string {

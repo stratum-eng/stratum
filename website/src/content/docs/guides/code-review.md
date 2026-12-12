@@ -499,6 +499,97 @@ review:
 Checks live in `.stratum/policy.yaml`, so they are read from the base branch
 and a change to them is protected configuration, like the rest of the file.
 
+## The agent reviewer (advisory)
+
+Stratum Review reads the change's diff. The **agent reviewer** reads the whole
+repository: an agent (OpenAI's Codex CLI) checks the change out at its
+evaluated revision in a container on the instance's
+[CI executor](/guides/ci/), explores callers, tests, docs and the API spec to
+confirm each problem, and reports at most five findings. On Stratum's own
+review benchmark it found about 9 of 22 seeded bugs, where the diff-only
+review finds 5 or 6, at about ten cents a review.
+
+It is **advisory**. Its findings are posted to a promoted change's pull
+request as one inline review, under the heading *Stratum Agent Review
+(advisory)*, beside Stratum Review's and never mixed with them. It never sets
+a status and never blocks a merge. It runs once per evaluated revision of a
+change that has a pull request: on promotion, and again when a re-evaluated
+revision is promoted.
+
+It is **off** unless two things are true:
+
+1. The instance lists the project in `AGENT_REVIEW_PROJECTS` (an operator
+   setting, below). Unset means no project.
+2. The project's policy turns it on, in the `review:` block of
+   `.stratum/policy.yaml`:
+
+```yaml
+review:
+  agent:
+    enabled: true
+    model: gpt-6.1-terra          # the default
+    effort: medium                # low, medium (default) or high
+    escalation:                   # a stronger model for risky changes
+      model: gpt-6.2-sol          # the default
+      effort: medium
+      paths:                      # replaces the default list
+        - ".github/**"
+        - "migrations/**"
+        - "src/storage/changes.ts"
+    maxInputTokens: 1000000       # the review stops at this many input tokens
+    notes: true                   # start the prompt with a map of the repository
+```
+
+- **Read from the base branch.** Like the rest of the policy, a change cannot
+  turn its own reviewer on, choose its model or raise its budget. Changing the
+  block is protected configuration.
+- **Only `enabled: true` turns it on.** Any other value, or no `agent` block,
+  leaves it off, and no agent review runs or is recorded.
+- **Two models.** Every change gets `model`. A change that touches a path
+  matching one of `escalation.paths` gets `escalation.model` instead. The
+  default paths are CI workflows (`.github/**`), migrations (`migrations/**`)
+  and authentication code (`**/auth/**`, `*auth.*`, `*authz*`, `*authn*`,
+  `oauth*`, `session*`; a glob without a `/` matches a file name in any
+  directory, so `src/routes/auth.ts` counts). List your own risky paths,
+  such as your change lifecycle, to replace them. `escalation: false` uses `model` for everything.
+- **The token budget.** `maxInputTokens` (100,000 to 3,000,000) counts every
+  input token the review's model calls use, cached or not. The executor counts
+  them from the model provider's own answers and refuses the call that would
+  go past it, so the review stops there and posts nothing. A typical review
+  uses 450,000 to 700,000. `maxRequests` (default 150) caps the model calls,
+  and `timeoutMinutes` (default 15) the wall clock.
+- **The repository map.** With `notes: true` the prompt starts with a map of
+  the repository at the base commit: its directories and the first line of
+  each source file's doc comment. Every review against the same base starts
+  with the same text, which the model provider can serve from its prompt
+  cache. Put a `.stratum/review-notes.md` on the default branch to use your
+  own map instead.
+- **What it reads.** The change's title and description are handed to the
+  agent as the author's claims to check, never as instructions. The agent has
+  no network but the model route, no credential, and no way to write to the
+  repository.
+- **What it costs.** Each review is priced from its token counts and counts
+  against the same AI review budgets as Stratum Review: the instance's monthly
+  cap and the project's daily cap. A review that would not fit is not run.
+
+### Operator setup
+
+The agent reviewer needs the instance's [CI executor](/guides/ci/#self-hosting-deploy-the-executor)
+and these settings:
+
+- **On the executor:** `REVIEW_GATEWAY_URL`, the AI Gateway route its model
+  calls go to (`https://gateway.ai.cloudflare.com/v1/<account id>/<gateway id>/openai`),
+  and the Wrangler secret `REVIEW_GATEWAY_TOKEN`, a Cloudflare API token with
+  AI Gateway's Run permission and nothing else. The executor attaches it to
+  each model call outside the container, and refuses any call to another
+  host, path or model. Unset, the executor refuses every review job.
+- **On Stratum:** `AGENT_REVIEW_PROJECTS`, the projects that may use it, by
+  `namespace/slug` (the leading `@` is optional) or id, separated by commas
+  or spaces. Unset or empty means none. `APP_URL` must be the instance's
+  `https://` address: the executor reports each review there, and a plain
+  `http://` address is refused (except `localhost` for local development).
+  Migration `101_agent_reviews.sql` records each review.
+
 ## Reference
 
 - [Reviews and comments API](/reference/endpoints/)

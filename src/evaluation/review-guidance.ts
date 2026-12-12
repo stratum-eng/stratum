@@ -21,6 +21,7 @@
  * of failing the policy closed.
  */
 import type { Logger } from "../utils/logger";
+import { type AgentReviewSettings, sanitizeAgentReviewConfig } from "./agent-review";
 import {
   MAX_REVIEW_CHECKS,
   MAX_REVIEW_CHECK_INSTRUCTION_CHARS,
@@ -80,6 +81,12 @@ export interface ReviewGuidance {
    */
   budgetUsd?: number;
   /**
+   * `review.agent`: the agent reviewer's settings (SI-105). Not guidance to
+   * the model either. Present only when the block is; off unless it says
+   * `enabled: true`.
+   */
+  agent?: AgentReviewSettings;
+  /**
    * What was dropped or shortened, in words the change's author can act on.
    * Shown with the review's findings, because guidance the maintainers wrote
    * and the reviewer never saw should not disappear silently.
@@ -102,8 +109,8 @@ function chars(n: number): string {
 /**
  * Validate a policy file's `review:` block.
  *
- * A whitelist: `instructions`, `pathInstructions`, `checks`, `inlineComments`
- * and `budgetUsd` are the only keys read, and each value is rebuilt. Returns undefined when there is nothing usable
+ * A whitelist: `instructions`, `pathInstructions`, `checks`, `inlineComments`,
+ * `budgetUsd` and `agent` are the only keys read, and each value is rebuilt. Returns undefined when there is nothing usable
  * and nothing to say about it.
  */
 export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidance | undefined {
@@ -122,7 +129,8 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
       key !== "pathInstructions" &&
       key !== "checks" &&
       key !== "inlineComments" &&
-      key !== "budgetUsd"
+      key !== "budgetUsd" &&
+      key !== "agent"
     ) {
       logger.warn("Ignoring unknown policy field", { field: `review.${key}` });
       notes.push(`Policy field 'review.${key}' is not recognised, so it was ignored.`);
@@ -220,6 +228,9 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
       "'review.budgetUsd' is not a number of dollars, so no per-review budget applies; the instance's budgets still do.",
     );
   }
+
+  const agent = sanitizeAgentReviewConfig(source.agent, logger, notes);
+  if (agent !== undefined) out.agent = agent;
 
   if (notes.length > 0) out.notes = notes;
   return Object.keys(out).length > 0 ? out : undefined;

@@ -2208,6 +2208,83 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /api/agent-reviews/{reviewId}:
+    parameters:
+      - name: reviewId
+        in: path
+        required: true
+        schema: { type: string, pattern: "^arv_[0-9a-f]{32}$" }
+        description: The review id handed to the CI executor in its review dispatch
+    post:
+      operationId: reportAgentReview
+      tags: [reviews]
+      summary: Report an agent review's outcome (CI executor callback)
+      description: |
+        Called by the instance's CI executor when an agent review's job ends
+        (SI-105), not by an API client. The request carries no bearer token and
+        no session; it is authenticated by the `X-Stratum-Signature` header, the
+        HMAC-SHA256 of the raw request body under the instance's
+        `CI_EXECUTOR_SECRET`.
+
+        One report finishes one dispatched review. Its cost is recorded against
+        the instance's AI review budgets, and a passed review's findings are
+        posted to the change's pull request as an advisory inline review. A
+        finished review cannot be reported again.
+      security: []
+      parameters:
+        - name: X-Stratum-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: "^sha256=[0-9a-f]{64}$"
+          description: "`sha256=` followed by the hex HMAC-SHA256 of the raw request body"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentReviewReport" }
+      responses:
+        "200":
+          description: The review was finished with the reported outcome
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [applied, status, posted]
+                properties:
+                  applied: { type: boolean }
+                  status: { type: string, enum: [passed, failed, errored] }
+                  posted:
+                    type: integer
+                    description: Inline comments placed on the pull request
+        "400":
+          description: Signed, but not a valid report, or it names another change or revision (code INVALID_REPORT)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: >
+            Missing or wrong signature (code INVALID_SIGNATURE). The signature
+            is checked before the review is looked up, so the endpoint does not
+            reveal which review ids exist.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: >
+            No review with this id is waiting for a report (code
+            REVIEW_NOT_WAITING): it already finished or was never dispatched.
+            Not retryable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The body is over 128 KB (code PAYLOAD_TOO_LARGE)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /api/deploy-reports/{deploymentId}:
     parameters:
       - name: deploymentId
@@ -8651,6 +8728,56 @@ components:
         createdAt: { type: string, format: date-time }
         startedAt: { type: string, format: date-time }
         completedAt: { type: string, format: date-time }
+
+    AgentReviewReport:
+      type: object
+      description: The body the CI executor POSTs when an agent review's job ends (SI-105)
+      required: [reviewId, changeId, headSha, status, usage]
+      properties:
+        reviewId:
+          type: string
+          description: Must equal the id in the URL, so a signed body is bound to one review
+        changeId: { type: string }
+        headSha:
+          type: string
+          description: The evaluated revision reviewed; must equal the one the review was dispatched for
+        status:
+          type: string
+          enum: [passed, failed, errored]
+          description: >
+            `passed` when the reviewer answered (with findings or none), `failed`
+            when it ran and gave no usable answer (for example it reached its
+            token budget), `errored` when it could not run
+        sequence:
+          type: integer
+          description: Counts the executor's reports for the job; the first to arrive is applied
+        summary: { type: string }
+        findings:
+          type: array
+          maxItems: 25
+          description: Present on a passed review. Checked again by Stratum, which posts the first 5
+          items:
+            type: object
+            required: [file, line, endLine, severity, summary]
+            properties:
+              file: { type: string }
+              line: { type: integer, description: "New-side line; 0 when none" }
+              endLine: { type: integer }
+              severity: { type: string, enum: [blocker, major, minor, nit] }
+              summary: { type: string }
+        usage:
+          type: object
+          description: The review's model calls, as the executor's gateway intercept counted them from the provider's answers
+          required: [requests, inputTokens, cachedInputTokens, outputTokens]
+          properties:
+            requests: { type: integer, minimum: 0 }
+            inputTokens: { type: integer, minimum: 0, description: "All input, cached included" }
+            cachedInputTokens: { type: integer, minimum: 0 }
+            outputTokens: { type: integer, minimum: 0 }
+        capped:
+          type: string
+          description: Set when a model call was refused for the review's budget, saying which limit
+        logTail: { type: string }
 
     DeploymentReport:
       type: object

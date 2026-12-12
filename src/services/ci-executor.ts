@@ -279,6 +279,21 @@ export function ciCheckDeadline(config: CiConfig, now: Date): string {
   ).toISOString();
 }
 
+/** A job's repository credentials: read-only, short-lived, as `makeAuth` in git-ops sends them. */
+export function repositorySpec(
+  repositoryUrl: string,
+  repositoryToken: string,
+  now: Date,
+): CiJobSpec["repository"] {
+  return {
+    url: repositoryUrl,
+    // Artifacts ignores the username.
+    username: "x",
+    password: extractTokenSecret(repositoryToken),
+    expiresAt: repositoryTokenExpiry(repositoryToken, now),
+  };
+}
+
 /** Build the job half of a first-party dispatch from the base branch's config. */
 export function buildCiJobSpec(args: {
   config: CiConfig;
@@ -303,13 +318,7 @@ export function buildCiJobSpec(args: {
     timeoutSeconds: config.timeoutSeconds,
     ...(config.instance !== undefined ? { instance: config.instance } : {}),
     allowHosts: [...config.allowHosts],
-    repository: {
-      url: args.repositoryUrl,
-      // What `makeAuth` in git-ops sends: Artifacts ignores the username.
-      username: "x",
-      password: extractTokenSecret(args.repositoryToken),
-      expiresAt: repositoryTokenExpiry(args.repositoryToken, args.now),
-    },
+    repository: repositorySpec(args.repositoryUrl, args.repositoryToken, args.now),
     logUrls: args.logUrls,
   };
 }
@@ -414,8 +423,82 @@ export async function submitDeployJob(
 }
 
 /**
+ * The body of a review dispatch (SI-105): "review this evaluated revision
+ * with this model, within this budget". Like a CI job it carries the diff and
+ * the tree to rebuild, and a read-only repository token for the base commit.
+ * What it does NOT carry is a host, a command or a model credential: the
+ * executor's review profile runs its own reviewer, reaches only its own AI
+ * Gateway route, and attaches its own token outside the container.
+ */
+export interface ReviewJobDispatch {
+  event: "review.requested";
+  reviewId: string;
+  changeId: string;
+  project: string;
+  projectId: string;
+  baseSha: string;
+  headSha: string;
+  headTreeSha: string;
+  diff: string;
+  /** The executor reports to `<callbackUrl>/<reviewId>`. */
+  callbackUrl: string;
+  /** ISO 8601 instant after which Stratum gives the review up. */
+  deadline: string;
+  job: {
+    profile: "review";
+    /** Only the project's own changes are reviewed: never `external`. */
+    origin: "project";
+    timeoutSeconds: number;
+    allowHosts: [];
+    repository: CiJobSpec["repository"];
+    /** The change's page, which is where a reader goes from the review. */
+    logUrl: string;
+    model: string;
+    effort: "low" | "medium" | "high";
+    brief: string;
+    context: string;
+    notes: boolean;
+    maxInputTokens: number;
+    maxRequests: number;
+  };
+}
+
+/** How long Stratum waits for a review job dispatched now: its limit, a slot's wait, the report. */
+export function reviewJobAllowanceMs(timeoutSeconds: number): number {
+  return timeoutSeconds * 1000 + CI_QUEUE_ALLOWANCE_MS + CI_REPORT_ALLOWANCE_MS;
+}
+
+/** Why the executor did not take a job, and whether trying again could help. */
+export interface ExecutorSubmitFailure {
+  reason: string;
+  /**
+   * No answer, a timeout, a 429 or a 5xx: the executor may be busy, down, or
+   * may even have taken the job. Only a definite 4xx refusal is final.
+   */
+  retryable: boolean;
+  /**
+   * The executor may have taken the job though no acceptance came back (a
+   * timeout or a 5xx). A caller must not send it again straight away.
+   */
+  uncertain?: true;
+}
+
+/**
+ * Submit one review job. Returns `null` when the executor accepted it
+ * (running or queued), or why it did not (a reason safe to store and show)
+ * and whether that is worth retrying.
+ */
+export async function submitReviewJob(
+  config: Extract<CiExecutorConfig, { status: "configured" }>,
+  logger: Logger,
+  dispatch: ReviewJobDispatch,
+): Promise<ExecutorSubmitFailure | null> {
+  return postExecutorJobDetailed(config, logger, dispatch, dispatch.reviewId);
+}
+
+/**
  * Sign a dispatch and POST it to `<executor>/jobs`. `ref` only labels the log
- * line: the change or deployment the job is for.
+ * line: the change, deployment or review the job is for.
  */
 async function postExecutorJob(
   config: Extract<CiExecutorConfig, { status: "configured" }>,
@@ -423,6 +506,16 @@ async function postExecutorJob(
   dispatch: { event: string },
   ref: string,
 ): Promise<string | null> {
+  const failure = await postExecutorJobDetailed(config, logger, dispatch, ref);
+  return failure === null ? null : failure.reason;
+}
+
+async function postExecutorJobDetailed(
+  config: Extract<CiExecutorConfig, { status: "configured" }>,
+  logger: Logger,
+  dispatch: { event: string },
+  ref: string,
+): Promise<ExecutorSubmitFailure | null> {
   const body = JSON.stringify(dispatch);
   const signature = await hmacSha256Hex(config.secret, body);
   const sent = await sendWithTimeout(
@@ -446,9 +539,14 @@ async function postExecutorJob(
       ref,
       error: sent.detail,
     });
-    return sent.failure === "timeout"
-      ? `the CI executor did not answer within ${EXECUTOR_REQUEST_TIMEOUT_MS}ms`
-      : "the CI executor could not be reached";
+    return {
+      reason:
+        sent.failure === "timeout"
+          ? `the CI executor did not answer within ${EXECUTOR_REQUEST_TIMEOUT_MS}ms`
+          : "the CI executor could not be reached",
+      retryable: true,
+      ...(sent.failure === "timeout" ? { uncertain: true as const } : {}),
+    };
   }
   const { response } = sent;
   if (response.ok) return null;
@@ -466,11 +564,19 @@ async function postExecutorJob(
     detail = "";
   }
   if (response.status === 429) {
-    return dispatch.event === "deploy.requested"
-      ? `the CI executor is at capacity${detail ? ` (${detail})` : ""}; retry the deployment once running jobs have finished`
-      : `the CI executor is at capacity${detail ? ` (${detail})` : ""}; re-run the check once running jobs have finished`;
+    return {
+      reason:
+        dispatch.event === "deploy.requested"
+          ? `the CI executor is at capacity${detail ? ` (${detail})` : ""}; retry the deployment once running jobs have finished`
+          : `the CI executor is at capacity${detail ? ` (${detail})` : ""}; re-run the check once running jobs have finished`,
+      retryable: true,
+    };
   }
-  return `the CI executor answered HTTP ${response.status}${detail ? ` (${detail})` : ""}`;
+  return {
+    reason: `the CI executor answered HTTP ${response.status}${detail ? ` (${detail})` : ""}`,
+    retryable: response.status >= 500,
+    ...(response.status >= 500 ? { uncertain: true as const } : {}),
+  };
 }
 
 /** What the executor signs a log request over. The path binds it to one check run. */
