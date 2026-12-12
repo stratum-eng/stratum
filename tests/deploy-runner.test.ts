@@ -396,6 +396,20 @@ describe("the native tree read (SI-44)", () => {
     expect(readFiles).toHaveBeenCalledWith(REMOTE, "repo-token", logger, SHA, "main");
   });
 
+  it("fails the run, without cloning, when a config file is too large to read", async () => {
+    await storeSecrets({ VERCEL_TOKEN, VERCEL_PROJECT_ID: VERCEL_PROJECT });
+    const readFiles = readsTree(tree());
+    const fetch = vercelAccepts();
+    const tooBig = new DeployTree();
+    tooBig.configFailure = ".stratum/policy.yaml is too large";
+    const readNativeTree = vi.fn<NativeDeployTreeReader>(async () => ok(tooBig));
+
+    await run(MERGE_MESSAGE, { readFiles, readNativeTree, fetch });
+
+    expect(readFiles).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("holds the cloned tree to the same limits as the native read", async () => {
     await storeSecrets({ VERCEL_TOKEN, VERCEL_PROJECT_ID: VERCEL_PROJECT });
     const fetch = vercelAccepts();

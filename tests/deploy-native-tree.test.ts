@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES } from "../src/deploy/limits";
 import {
   DeployTree,
+  MAX_CONFIG_BYTES,
   MAX_DIRS,
   MAX_TREE_BYTES,
   deployDirKey,
@@ -185,6 +186,39 @@ describe("readDeployTreeNative", () => {
     );
   });
 
+  it("refuses a wide dir as soon as the directories it lists pass the limit", async () => {
+    const wide: Node = {};
+    for (let i = 0; i < MAX_DIRS; i++) wide[`d${i}`] = { "x.txt": "x" };
+    const { artifacts, readTree } = binding({ dist: wide });
+    const result = await readDeployTreeNative(
+      artifacts,
+      REMOTE,
+      SHA,
+      CONFIG,
+      () => ["dist"],
+      logger,
+    );
+    if (!result.success) throw result.error;
+    expect(deployLimitFailure(result.data, "dist")).toContain("too many directories");
+    // The root, then "dist" itself: none of its 2,000 children is read.
+    expect(readTree).toHaveBeenCalledTimes(2);
+  });
+
+  it("records a config file over its limit and reads no dir", async () => {
+    const { artifacts, readTree } = binding({
+      ".stratum": { "policy.yaml": { size: MAX_CONFIG_BYTES + 1 } },
+      dist: { "index.html": "hi" },
+    });
+    const dirsFor = vi.fn(() => ["dist"]);
+    const result = await readDeployTreeNative(artifacts, REMOTE, SHA, CONFIG, dirsFor, logger);
+    if (!result.success) throw result.error;
+    expect(result.data.configFailure).toBe(
+      `.stratum/policy.yaml is ${MAX_CONFIG_BYTES + 1} bytes, over the ${MAX_CONFIG_BYTES}-byte limit for a config file`,
+    );
+    expect(dirsFor).not.toHaveBeenCalled();
+    expect(readTree).not.toHaveBeenCalled();
+  });
+
   it("refuses a file over the per-file limit without reading its bytes", async () => {
     const { artifacts } = binding({ dist: { "big.bin": { size: MAX_FILE_BYTES + 1 } } });
     blobReads = 0;
@@ -337,6 +371,12 @@ describe("deployTreeFromFiles (the clone fallback)", () => {
     ).toBe(
       `"big.bin" is ${MAX_FILE_BYTES + 1} bytes, over the ${MAX_FILE_BYTES}-byte per-file deploy limit`,
     );
+  });
+
+  it("records a config file over its limit, as the native read does", () => {
+    const files = new Map([[".stratum/ci.yaml", enc(MAX_CONFIG_BYTES + 1)]]);
+    const tree = deployTreeFromFiles(files, CONFIG, () => ["dist"]);
+    expect(tree.configFailure).toContain("over the 1048576-byte limit for a config file");
   });
 
   it("caps the bytes across every dir at one merge", () => {

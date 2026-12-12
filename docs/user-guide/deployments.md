@@ -905,6 +905,7 @@ deploy.
 | Bytes per file | 10 MiB |
 | Directories per deployment (under `dir`, counting `dir` itself) | 2,000 |
 | Total bytes across every `deploys:` entry at one merge | 50 MiB |
+| Policy or CI file read for a deploy | 1 MiB |
 | Provider HTTP requests per deployment | 2,048 |
 | Stored log tail | 16 KiB |
 | Deployment lease / queue visibility timeout | 15 minutes |

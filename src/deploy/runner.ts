@@ -58,11 +58,16 @@ import { DEPLOY_SECRET_KEY_MISSING, loadSecretValues } from "../storage/project-
 import { getProjectById } from "../storage/state";
 import type { Env, ProjectEntry } from "../types";
 import { projectDefaultBranch } from "../types";
-import type { AppError } from "../utils/errors";
+import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { DEPLOY_ATTEMPT_DEADLINE_MS } from "./limits";
-import { deployLimitFailure, deployTreeFromFiles, readDeployTreeNative } from "./native-tree";
+import {
+  DeployTree,
+  deployLimitFailure,
+  deployTreeFromFiles,
+  readDeployTreeNative,
+} from "./native-tree";
 import {
   PIPELINE_FILE,
   type PipelineHost,
@@ -1080,6 +1085,11 @@ async function readTree(
     // Narrowed to what the deploys publish, under the same limits as the
     // native read, so the fallback judges a deploy exactly as it would.
     files = cloned.success ? ok(deployTreeFromFiles(cloned.data, configPaths, dirsFor)) : cloned;
+  }
+  // A config file too large to read configures nothing, whichever read found
+  // it: a failure with that reason, not a reason to clone the repository.
+  if (files.success && files.data instanceof DeployTree && files.data.configFailure) {
+    files = err(new AppError(files.data.configFailure, "DEPLOY_CONFIG_TOO_LARGE", 400));
   }
 
   const subject = await resolveBillingSubject(env.DB, logger, project);

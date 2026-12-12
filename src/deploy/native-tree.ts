@@ -33,7 +33,19 @@ export class DeployTree extends Map<string, Uint8Array> {
   readonly limitFailures = new Map<string, string>();
   /** Bytes read into this tree so far, across every `dir`. */
   bytesRead = 0;
+  /**
+   * Set when a config file is over {@link MAX_CONFIG_BYTES}: no deploy can be
+   * configured from it, so no `dir` is read and the run fails with this reason
+   * rather than cloning the repository to try again.
+   */
+  configFailure?: string;
 }
+
+/** Largest config file (policy or CI file) read into the tree. */
+export const MAX_CONFIG_BYTES = 1024 * 1024;
+
+const configTooBig = (path: string, size: number) =>
+  `${path} is ${size} bytes, over the ${MAX_CONFIG_BYTES}-byte limit for a config file`;
 
 /**
  * Most bytes read into one deploy tree, across all its `dir`s. Each `dir` is
@@ -97,24 +109,27 @@ async function listDir(
   const prefix = dir === "" ? "" : `${dir}/`;
   const leaves: Leaf[] = [];
   let level: { hash: string; prefix: string }[] = [{ hash: tree, prefix }];
-  let treeReads = 0;
+  // Directories found so far, `dir` itself included. Counted as each is found,
+  // not as each is read, so a wide listing is refused before it is queued.
+  let dirsFound = 1;
   while (level.length > 0) {
     const next: { hash: string; prefix: string }[] = [];
     for (let start = 0; start < level.length; start += READ_CONCURRENCY) {
       const batch = level.slice(start, start + READ_CONCURRENCY);
-      treeReads += batch.length;
-      if (treeReads > MAX_DIRS) return { leaves, overLimit: tooManyDirs(dir) };
       const listings = await Promise.all(batch.map((item) => repo.readTree(item.hash)));
       for (const [index, entries] of listings.entries()) {
         const at = batch[index]?.prefix ?? "";
         if (!entries) throw new Error(`tree under ${at || "/"} is missing`);
         for (const entry of entries) {
-          if (entry.type === "tree") next.push({ hash: entry.hash, prefix: `${at}${entry.name}/` });
-          // A submodule has no content here, as in a clone's checkout.
-          else if (entry.type !== "gitlink")
+          if (entry.type === "tree") {
+            if (++dirsFound > MAX_DIRS) return { leaves: [], overLimit: tooManyDirs(dir) };
+            next.push({ hash: entry.hash, prefix: `${at}${entry.name}/` });
+          } else if (entry.type !== "gitlink") {
+            // A submodule (gitlink) has no content here, as in a clone's checkout.
             leaves.push({ path: `${at}${entry.name}`, hash: entry.hash });
+            if (leaves.length > MAX_FILES) return { leaves: [], overLimit: tooManyFiles(dir) };
+          }
         }
-        if (leaves.length > MAX_FILES) return { leaves, overLimit: tooManyFiles(dir) };
       }
     }
     level = next;
@@ -173,16 +188,14 @@ async function readDir(
   return null;
 }
 
-/** Largest config file (policy or CI file) read into the tree. */
-const MAX_CONFIG_BYTES = 1024 * 1024;
-
 /**
  * The deploy tree at `commitSha`, read natively: the files at `configPaths`,
  * then the files under each `dir` that `dirsFor` finds in them.
  *
  * Fails, so the caller clones instead, when the binding fails, the commit is
  * not in the repository, or a tree or blob it names is missing. A `dir` over
- * the deploy limits is not a failure: it is recorded on the tree.
+ * the deploy limits is not a failure: it is recorded on the tree, and so is a
+ * config file over {@link MAX_CONFIG_BYTES} (as `configFailure`).
  */
 export async function readDeployTreeNative(
   artifacts: ArtifactsNamespace,
@@ -200,8 +213,10 @@ export async function readDeployTreeNative(
     for (const path of configPaths) {
       const blob = await repo.readFile({ ref: commitSha, path });
       if (blob === null) continue;
-      if (blob.size > MAX_CONFIG_BYTES)
-        throw new Error(`${path} is over ${MAX_CONFIG_BYTES} bytes`);
+      if (blob.size > MAX_CONFIG_BYTES) {
+        tree.configFailure = configTooBig(path, blob.size);
+        return tree;
+      }
       tree.set(path, new Uint8Array(await blob.arrayBuffer()));
     }
 
@@ -236,7 +251,12 @@ export function deployTreeFromFiles(
   const tree = new DeployTree();
   for (const path of configPaths) {
     const bytes = files.get(path);
-    if (bytes !== undefined) tree.set(path, bytes);
+    if (bytes === undefined) continue;
+    if (bytes.byteLength > MAX_CONFIG_BYTES) {
+      tree.configFailure = configTooBig(path, bytes.byteLength);
+      return tree;
+    }
+    tree.set(path, bytes);
   }
   const paths = [...files.keys()];
   for (const dir of new Set(dirsFor(tree).map(deployDirKey))) {
