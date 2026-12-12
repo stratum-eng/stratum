@@ -294,18 +294,20 @@ With an evaluation queue bound, the queue consumer records how long each run
 waited between being requested and being picked up. A run that waited so long
 that the stuck-run sweep replaced it before any consumer picked it up counts
 too, as if it started when the sweep found it, with its wait up to that point.
-Once an hour (the
-`30 * * * *` cron trigger) the instance looks at the runs that started in the
-last hour. When at least five did and their 95th-percentile wait (the p95)
-was over 10 minutes, meaning at least one run in twenty waited that long, it
-opens an issue titled *Evaluations are waiting too long on the queue* in
-`OPS_ALERT_PROJECT` and mails `OPS_ALERT_EMAIL`, as above. The issue gives the
-hour's p50, p95 and longest wait. It closes itself once an hour's p95 is under
-5 minutes, or an hour passes with no run started. While it stays open, each
-hour that again has at least five runs and a p95 over 10 minutes adds its
-numbers to the issue as a comment. An hour with fewer runs that is not under
-5 minutes, or one between 5 and 10 minutes, leaves it as it is. The daily
-evaluation health check also logs the last day's p50 and p95
+Once an hour (the `30 * * * *` cron trigger) the instance looks at the runs
+that started in the last hour. When at least five did and their
+95th-percentile wait (the p95) was over 10 minutes, it opens an issue titled
+*Evaluations are waiting too long on the queue* in `OPS_ALERT_PROJECT` and
+mails `OPS_ALERT_EMAIL`, as above. The p95 is the wait of the run at the 95%
+mark when the hour's runs are sorted by wait: with 20 runs or more, at least
+one in twenty waited that long; with fewer, the slowest run decides it.
+
+The issue gives the hour's p50, p95 and longest wait. It closes itself once an
+hour's p95 is under 5 minutes, or an hour passes with no run started. While it
+stays open, each hour that again has at least five runs and a p95 over 10
+minutes adds its numbers to the issue as a comment. An hour with fewer runs
+that is not under 5 minutes, or one between 5 and 10 minutes, leaves it as it
+is. The daily evaluation health check also logs the last day's p50 and p95
 (`queueWaitP50Ms`, `queueWaitP95Ms`), and each run's `Evaluation run started`
 log line carries its own `queueWaitMs`.
 
