@@ -56,6 +56,11 @@ export const REPO_PAGE_CSS = `/* File Viewer */
   background: var(--bg-panel);
 }
 .file-viewer-message { padding: 1.5rem; color: var(--text-muted); font-style: italic; font-size: 0.85rem; margin: 0; }
+.file-viewer-message a { color: var(--accent-text); font-style: normal; }
+/* An image file shows as itself, centred on the panel, never wider than it, with its download under it. */
+.file-viewer-image { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); padding: var(--space-6); background: var(--bg-panel); }
+.file-viewer-image img { max-width: 100%; height: auto; }
+.file-viewer-image a { color: var(--accent-text); font-size: var(--text-sm); }
 
 /* Repo page two-column layout */
 .repo-layout {
@@ -130,7 +135,7 @@ export const REPO_PAGE_CSS = `/* File Viewer */
 .markdown-body table { display: block; overflow-x: auto; border-collapse: collapse; font-size: var(--text-sm); margin: var(--space-3) 0; }
 .markdown-body th { background: var(--bg-raised); color: var(--text-primary); font-weight: var(--weight-medium); text-align: left; padding: var(--space-2) var(--space-3); border: 1px solid var(--border-strong); }
 .markdown-body td { padding: var(--space-2) var(--space-3); border: 1px solid var(--border-strong); color: var(--text-body); }
-.markdown-body img { max-width: 100%; border-radius: var(--radius-sm); vertical-align: middle; }
+.markdown-body img { max-width: 100%; height: auto; border-radius: var(--radius-sm); vertical-align: middle; }
 .markdown-body hr { border: none; border-top: 1px solid var(--divider); margin: var(--space-6) 0; }
 .markdown-body details { margin: var(--space-3) 0; }
 .markdown-body summary { cursor: pointer; color: var(--text-muted); }

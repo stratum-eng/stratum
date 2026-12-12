@@ -1,5 +1,6 @@
 import { Marked, Renderer, type Tokens } from "marked";
 import sanitizeHtml from "sanitize-html";
+import { isRasterImagePath, rawFileHref } from "./raw-file";
 
 const ALLOWED_TAGS = [
   "h1",
@@ -306,12 +307,14 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
         }
       },
       image(token) {
-        // A repo image becomes a link to its file (see the img transform), but
-        // inside a link that would nest anchors and lose the outer
-        // destination, so there it is its alt text, inside the outer link.
+        // A repo image that is not a raster image becomes a link to its file
+        // (see the img transform), but inside a link that would nest anchors
+        // and lose the outer destination, so there it is its alt text, inside
+        // the outer link. A raster image shows as itself, link or not.
         if (linkDepth === 0 || links === undefined) return false;
         const target = resolveRepoUrl(token.href, links);
         if (target?.kind !== "repo" || target.path === "") return false;
+        if (isRasterImagePath(target.path)) return false;
         const name = target.path.split("/").pop() ?? target.path;
         return escapeText(token.text.trim() !== "" ? token.text : name);
       },
@@ -333,7 +336,7 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
     allowedTags: ALLOWED_TAGS,
     allowedAttributes: {
       a: ["href", "title", "target", "rel"],
-      img: ["src", "alt", "title", "width", "height"],
+      img: ["src", "alt", "title", "width", "height", "loading", "decoding"],
       input: ["type", "checked", "disabled"],
       code: ["class"],
       pre: ["class"],
@@ -400,9 +403,24 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
         if (links === undefined) return { tagName, attribs };
         const target = resolveRepoUrl(attribs.src ?? "", links);
         if (target?.kind !== "repo" || target.path === "") return { tagName, attribs };
-        // There is no route that serves a file's raw bytes yet, so an image
-        // stored in the repo is shown as a link to the file rather than as a
-        // broken image.
+        // A raster image stored in the repo is served by the raw route
+        // (SI-127), on the same ref as the text that shows it.
+        if (isRasterImagePath(target.path)) {
+          return {
+            tagName,
+            attribs: {
+              src: rawFileHref(links.repo, target.path, links.ref),
+              alt: attribs.alt ?? "",
+              ...(attribs.title !== undefined ? { title: attribs.title } : {}),
+              ...(attribs.width !== undefined ? { width: attribs.width } : {}),
+              ...(attribs.height !== undefined ? { height: attribs.height } : {}),
+              loading: "lazy",
+              decoding: "async",
+            },
+          };
+        }
+        // Anything else (an SVG, which the raw route only ever downloads, so
+        // it can't run) is shown as a link to the file, not a broken image.
         const name = target.path.split("/").pop() ?? target.path;
         return {
           tagName: "a",

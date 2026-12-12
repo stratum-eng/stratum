@@ -1,15 +1,21 @@
-import { readFileFromRepoPreferNative } from "../storage/artifacts-reads";
+import { readFileBytesNative } from "../storage/artifacts-reads";
 import { readFileFromRepo } from "../storage/git-ops";
 import type { ArtifactsNamespace } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
+import { MAX_RAW_FILE_BYTES } from "./raw-file";
 
+/**
+ * A file as the file page shows it. `bytes` is the file's size where it is
+ * known (a native read; a clone fallback leaves it out), so the page can tell
+ * whether the raw route will serve the file.
+ */
 export type FileContentResult =
   | { kind: "content"; value: string }
-  | { kind: "binary" }
-  | { kind: "oversize" }
+  | { kind: "binary"; bytes?: number }
+  | { kind: "oversize"; bytes?: number }
   | { kind: "not-found" };
 
 const MAX_FILE_BYTES = 512 * 1024;
@@ -34,9 +40,30 @@ export async function getFileContent(
   /** When given, the file is read through the Artifacts read API instead of a clone. */
   artifacts?: ArtifactsNamespace,
 ): Promise<Result<FileContentResult, AppError>> {
-  const readResult = artifacts
-    ? await readFileFromRepoPreferNative(artifacts, remote, token, path, logger, branch)
-    : await readFileFromRepo(remote, token, path, logger, branch);
+  if (artifacts) {
+    // Natively the size is known before the bytes are read, so a file the raw
+    // route would not serve either is never read at all.
+    const native = await readFileBytesNative(
+      artifacts,
+      remote,
+      path,
+      logger,
+      branch,
+      MAX_RAW_FILE_BYTES,
+    );
+    if (native.success) {
+      const read = native.data;
+      if (read.kind === "not-found") return ok({ kind: "not-found" });
+      if (read.kind === "oversize") return ok({ kind: "oversize", bytes: read.size });
+      const bytes = read.data.byteLength;
+      if (read.data.includes(0)) return ok({ kind: "binary", bytes });
+      if (bytes > MAX_FILE_BYTES) return ok({ kind: "oversize", bytes });
+      return ok({ kind: "content", value: new TextDecoder().decode(read.data) });
+    }
+    logger.warn("Falling back to a clone to read a file", { remote, path, branch });
+  }
+
+  const readResult = await readFileFromRepo(remote, token, path, logger, branch);
 
   if (!readResult.success) {
     if (readResult.error.code === "FS_ERROR") {

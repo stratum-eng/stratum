@@ -464,6 +464,38 @@ export async function readFileFromRepoPreferNative(
 }
 
 /**
+ * A file's raw bytes on `branch`, read natively (SI-127: the raw file route and
+ * the file page). A file larger than `maxBytes` comes back as `oversize`, with
+ * its size and without its bytes: its size is known before it is read, so a
+ * large blob is never pulled into memory to be refused. A missing file is
+ * `not-found`. There is deliberately no clone fallback: a clone holds the
+ * whole blob in memory before its size can be checked, so a failed native read
+ * is an error, and a caller that can afford a clone falls back itself.
+ */
+export async function readFileBytesNative(
+  artifacts: ArtifactsNamespace,
+  remote: string,
+  path: string,
+  logger: Logger,
+  branch: string,
+  maxBytes: number,
+): Promise<
+  Result<
+    | { kind: "bytes"; data: Uint8Array }
+    | { kind: "oversize"; size: number }
+    | { kind: "not-found" },
+    AppError
+  >
+> {
+  return withArtifactsRepo(artifacts, remote, logger, async (repo) => {
+    const blob = await repo.readFile({ ref: branch, path });
+    if (blob === null) return { kind: "not-found" as const };
+    if (blob.size > maxBytes) return { kind: "oversize" as const, size: blob.size };
+    return { kind: "bytes" as const, data: new Uint8Array(await blob.arrayBuffer()) };
+  });
+}
+
+/**
  * The most history a native log read returns. The clone path it replaces
  * fetched at most this many commits (its shallow clone depth), so a larger
  * request never returned more; the native API would allow up to 1000.

@@ -102,6 +102,21 @@ curl -X POST https://app.usestratum.dev/api/projects/@you/my-project/import \
   -d '{"url": "https://github.com/your-org/your-repo", "branch": "main"}'
 ```
 
+### Browsing files and READMEs
+
+A project's page shows its README as formatted text, and any Markdown file opens
+the same way. Relative links open the file they name, on the branch you're
+browsing. An image stored in the repository (PNG, JPEG, GIF, WebP or AVIF) shows
+in place, in a README and on its own file page; an SVG shows as a link to its
+file.
+
+Each file's raw bytes are at `/@namespace/project/raw/<path>` (add
+`?ref=<branch>` for another branch), readable by exactly the people who can read
+the project: to anyone else a private project's files are not found. Only those
+image types are shown in the browser. Every other file, HTML and SVG included,
+downloads instead, so nothing in a repository runs on Stratum's site. Files over
+10 MB aren't served there.
+
 ### Choose your level of buy-in: layer mode vs. forge mode
 
 You do not have to leave your current forge to use Stratum. The same codebase

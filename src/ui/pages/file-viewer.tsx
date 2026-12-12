@@ -6,6 +6,7 @@ import type { FileContentResult } from "../file-content";
 import { highlightCode } from "../highlight";
 import { Layout } from "../layout";
 import { renderMarkdown } from "../markdown";
+import { MAX_RAW_FILE_BYTES, isRasterImagePath, rawFileHref } from "../raw-file";
 import { BranchSwitcher } from "./branches";
 
 const extensionToLanguage: Record<string, string> = {
@@ -138,6 +139,13 @@ export const FileViewerPage: FC<FileViewerPageProps> = ({
   // Switching branches re-requests THIS file on the chosen branch, so each
   // branch in the menu links back to the blob URL rather than to the repo root.
   const blobPath = path.split("/").map(encodeURIComponent).join("/");
+  // The file's own bytes (SI-127): an image shows from them, and anything not
+  // shown as text can be downloaded from them, unless it is over the raw
+  // route's limit (a size the page doesn't know is taken as within it).
+  const rawHref = rawFileHref(`/${namespace}/${slug}`, path, refName);
+  const notText = content.kind === "binary" || content.kind === "oversize";
+  const servable = notText && (content.bytes === undefined || content.bytes <= MAX_RAW_FILE_BYTES);
+  const image = servable && isRasterImagePath(path);
 
   return (
     <Layout title={`${fileName} · ${project.name}`} user={user}>
@@ -192,9 +200,34 @@ export const FileViewerPage: FC<FileViewerPageProps> = ({
               </pre>
             );
           })()}
-        {content.kind === "binary" && <p class="file-viewer-message">Binary file — not shown.</p>}
-        {content.kind === "oversize" && (
-          <p class="file-viewer-message">File too large to display (&gt; 512 KB).</p>
+        {image && (
+          <div class="file-viewer-image">
+            <img src={rawHref} alt={fileName} decoding="async" />
+            <a href={rawHref} download={fileName}>
+              Download
+            </a>
+          </div>
+        )}
+        {content.kind === "binary" && !image && servable && (
+          <p class="file-viewer-message">
+            Binary file — not shown.{" "}
+            <a href={rawHref} download={fileName}>
+              Download
+            </a>
+          </p>
+        )}
+        {content.kind === "oversize" && !image && servable && (
+          <p class="file-viewer-message">
+            File too large to display (&gt; 512 KB).{" "}
+            <a href={rawHref} download={fileName}>
+              Download
+            </a>
+          </p>
+        )}
+        {notText && !servable && (
+          <p class="file-viewer-message">
+            File too large to display or download here (over 10 MB).
+          </p>
         )}
       </div>
 
