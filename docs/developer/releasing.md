@@ -41,7 +41,7 @@ their bullets.
 5. **Ships.** If `main` moved during the gates, it stops and tries again on the next run.
    Otherwise `scripts/release-stratum.ts` cuts the release as a Stratum change: it commits
    only the release files to a fresh workspace, checks the commit's tree matches the gated
-   one (if Stratum's copy of `main` is behind, it stops and the next run tries again),
+   one (if Stratum's copy of `main` is behind, it rejects any change it opened, deletes the workspace, and the next run tries again),
    waits for the change to be accepted and promotes it. Main's ruleset requires
    `stratum/evaluation`, which Stratum posts only on a promoted change, so this is what
    lets the PR merge (SI-93). Stratum pushes the PR, so **PR Checks** run on it as on any
