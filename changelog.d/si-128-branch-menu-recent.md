@@ -1,0 +1,2 @@
+### Changed
+- **The branch menu lists the most recently committed branches first (SI-128).** It shows the ten newest, with the branch on screen always included, and "View all branches" still lists the rest. Each branch tip's commit date is read once and kept per project, so a page view costs one cache read. A view that would need more than twenty new dates reads them in the background and keeps name order until they are in, and so does a view where a date could not be read, so the menu never claims the newest ten while one is missing.
