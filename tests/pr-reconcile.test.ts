@@ -376,6 +376,29 @@ describe("reconcilePromotedChanges (after a sync)", () => {
     // A short pass clears the cursor, so the next one starts from the oldest.
     expect(third).toEqual(first);
   });
+
+  it("pages past a full batch of changes with no promotion time (SI-49)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const total = RECONCILE_BATCH_LIMIT + 3;
+    for (let i = 0; i < total; i++) {
+      const change = await promoted(db, raw, { branch: `b${i}`, prNumber: i + 1 });
+      // A re-push can promote a change without stamping promoted_at.
+      raw.prepare("UPDATE changes SET promoted_at = NULL WHERE id = ?").run(change.id);
+    }
+    getPullRequest.mockResolvedValue({ success: true, data: { state: "open", draft: true } });
+    const env = envWith(db);
+    const askedAbout = () => getPullRequest.mock.calls.map(([, , pr]) => pr as number);
+
+    await reconcilePromotedChanges(env, logger, PROJECT, NOW);
+    const first = askedAbout();
+    getPullRequest.mockClear();
+    await reconcilePromotedChanges(env, logger, PROJECT, NOW);
+    const second = askedAbout();
+
+    expect(first).toHaveLength(RECONCILE_BATCH_LIMIT);
+    expect(second).toHaveLength(3);
+    expect(new Set([...first, ...second]).size).toBe(total);
+  });
 });
 
 describe("reconcileOnView", () => {

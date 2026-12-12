@@ -267,9 +267,10 @@ export async function reconcilePromotedChanges(
     );
     if (!listed.success) return 0;
     const last = listed.data.at(-1);
-    if (listed.data.length >= RECONCILE_BATCH_LIMIT && last?.promotedAt !== undefined) {
+    if (listed.data.length >= RECONCILE_BATCH_LIMIT && last !== undefined) {
+      // A change with no promotion time stands at "", as the listing orders it.
       await writeReconcileCursor(env.STATE, logger, project.id, {
-        promotedAt: last.promotedAt,
+        promotedAt: last.promotedAt ?? "",
         id: last.id,
       });
     } else if (cursor !== undefined) {

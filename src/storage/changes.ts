@@ -457,15 +457,18 @@ export async function listPromotedChanges(
   /**
    * List only changes after this one in promotion order (`promoted_at`, then
    * id), so a caller can page through a backlog longer than `limit` (SI-49).
+   * A change with no `promoted_at` (a re-push can promote without one) counts
+   * as `""`: first in order, and still a place a cursor can stand.
    */
   after?: { promotedAt: string; id: string },
 ): Promise<Result<Change[], AppError>> {
   try {
+    const promotedAt = "COALESCE(promoted_at, '')";
     const cursor =
-      after === undefined ? "" : " AND (promoted_at > ? OR (promoted_at = ? AND id > ?))";
+      after === undefined ? "" : ` AND (${promotedAt} > ? OR (${promotedAt} = ? AND id > ?))`;
     const result = await db
       .prepare(
-        `SELECT * FROM changes WHERE status = 'promoted' AND github_pr_number IS NOT NULL AND ${IN_PROJECT}${cursor} ORDER BY promoted_at ASC, id ASC LIMIT ?`,
+        `SELECT * FROM changes WHERE status = 'promoted' AND github_pr_number IS NOT NULL AND ${IN_PROJECT}${cursor} ORDER BY ${promotedAt} ASC, id ASC LIMIT ?`,
       )
       .bind(
         ...inProjectBindings(scope),

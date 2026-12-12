@@ -1,4 +1,4 @@
 ### Fixed
 - **A project that mirrors to GitHub says "Ready to merge".** The Changes list and change page labelled an accepted change "Ready to promote" for every project linked to GitHub, including ones with a push mirror on, where changes merge in Stratum and a promotion is refused.
 - **Promoted changes past the first 50 are checked against GitHub too.** The background check that catches pull requests merged or closed on GitHub asked about the same 50 oldest promoted changes on every pass. It now pages through the rest, so a project with many open pull requests no longer leaves newer ones `promoted` after they close.
-- **A reverted change stays reverted.** A late check of its pull request could mark it merged again. Recording a merged pull request now also writes its closed state in the same step.
+- **A reverted change stays reverted.** A late check of its pull request could mark it merged again. Recording a merged pull request now also writes its closed state in the same step, and a forced merge of a reverted change is refused with `400` instead of landing its code while the change still reads `reverted`.
