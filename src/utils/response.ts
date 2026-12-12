@@ -57,7 +57,7 @@ export function internalError(message: string): Response {
  * logged (with the route's logger when given) and the caller gets the fixed
  * body "Internal error", or `publicMessage`, which must be written here and
  * carry nothing from the failure (an id this service minted, such as a change
- * id, is fine).
+ * id, is fine). An `AppError`'s `code` is kept.
  */
 export function internalErrorFrom(
   detail: unknown,
@@ -71,6 +71,11 @@ export function internalErrorFrom(
     detail instanceof Error ? detail : undefined,
     { detail: message },
   );
+  // An AppError's code is ours, written for callers to branch on: it stays.
+  if (detail instanceof AppError) {
+    const body: ApiError = { error: publicMessage, code: detail.code };
+    return Response.json(body, { status: 500 });
+  }
   return error(publicMessage, 500);
 }
 

@@ -42,6 +42,15 @@ describe("500 bodies", () => {
     expect(await bodyOf(res)).toEqual({ error: "Failed (change chg_1)" });
   });
 
+  it("internalErrorFrom keeps an AppError's code", async () => {
+    const res = internalErrorFrom(
+      new AppError("Artifacts: 503 from https://acct.example", "STORAGE_ERROR", 500),
+      undefined,
+      "Failed (change chg_1)",
+    );
+    expect(await bodyOf(res)).toEqual({ error: "Failed (change chg_1)", code: "STORAGE_ERROR" });
+  });
+
   it("internalError logs its message and sends fixed words", async () => {
     const res = internalError("Failed to list files: storage said https://acct.example/x");
     expect(res.status).toBe(500);
@@ -126,6 +135,37 @@ describe("an evaluator's reason, as a reader sees it", () => {
           "Advisory, would have failed: llm evaluator did not finish within 5000ms: gateway 502",
       }),
     ).toBe("Advisory, would have failed: llm evaluator did not finish within 5000ms.");
+  });
+
+  it("keeps the coverage sentence after a timeout, and nothing past it", () => {
+    expect(
+      evalReasonForViewer({
+        evaluatorType: "llm",
+        reason:
+          "Advisory, would have failed: LLM evaluator failed closed on part 2 of 4: no verdict within 120000ms. Reviewed only up to 15e308a; the commits after it have not been reviewed. 401 from gateway",
+      }),
+    ).toBe(
+      "Advisory, would have failed: LLM evaluator failed closed on part 2 of 4: no verdict within 120000ms. Reviewed only up to 15e308a; the commits after it have not been reviewed.",
+    );
+  });
+
+  it("withholds why an advisory evaluator could not be built, keeping its lead", () => {
+    expect(
+      evalReasonForViewer({
+        evaluatorType: "llm",
+        reason: `Advisory, would have failed: llm unavailable: ${SECRET_DETAIL}`,
+      }),
+    ).toBe(
+      "Advisory, would have failed: llm unavailable: the details are shown to the project's writers.",
+    );
+    expect(
+      evalReasonForViewer({
+        evaluatorType: "webhook",
+        reason: "Advisory, would have failed: Webhook evaluator failed closed: 500 from receiver",
+      }),
+    ).toBe(
+      "Advisory, would have failed: Webhook evaluator failed closed: the details are shown to the project's writers.",
+    );
   });
 
   it("withholds the webhook evaluator's signing-secret failure", () => {

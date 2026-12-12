@@ -98,7 +98,11 @@ const DETAIL_FOR_WRITERS = "the details are shown to the project's writers.";
 
 /** A review that only ran out of time: these words name a duration, nothing internal. */
 const TIMEOUT_REASON =
-  /^(?:LLM evaluator failed closed(?: on part \d+ of \d+)?: no verdict within \d+ms|llm evaluator did not finish within \d+ms)/;
+  /^(?:LLM evaluator failed closed(?: on part \d+ of \d+)?: no verdict within \d+ms|llm evaluator did not finish within \d+ms)\.?/;
+
+/** The sentence an incremental review adds after a timeout: how far it read. */
+const COVERAGE_NOTE =
+  /^\s*(Reviewed (?:only|in full) up to [0-9a-f]{7,40}(?:; the commits after it have not been reviewed)?\.)/;
 
 /** "<evaluator> unavailable: <why>", written when an evaluator could not be built. */
 const UNAVAILABLE_REASON = /^(\S+) unavailable: /;
@@ -124,22 +128,29 @@ export function evalReasonForViewer(run: {
   outcome?: { kind: string };
 }): string {
   const { reason } = run;
+  // An advisory run's reason opens with its own lead ("Advisory, would have
+  // failed: "); the checks below read what follows it and keep the lead.
+  const { rest } = splitAdvisory(reason);
+  const lead = reason.slice(0, reason.length - rest.length);
   if (run.evaluatorType === "llm") {
-    const { rest } = splitAdvisory(reason);
-    const lead = reason.slice(0, reason.length - rest.length);
-    // A timeout is rebuilt from its own matched words, so nothing written
-    // after them (a provider error appended to it) reaches a reader.
+    // A timeout is rebuilt from its own matched words and the coverage
+    // sentence, so nothing else written after them (a provider error appended
+    // to it) reaches a reader.
     const timeout = TIMEOUT_REASON.exec(rest);
-    if (timeout) return `${lead}${timeout[0]}.`;
+    if (timeout) {
+      const head = timeout[0].replace(/\.$/, "");
+      const coverage = COVERAGE_NOTE.exec(rest.slice(timeout[0].length));
+      return `${lead}${head}.${coverage ? ` ${coverage[1]}` : ""}`;
+    }
     const incomplete =
       run.outcome?.kind === "incomplete" ||
       INCOMPLETE_REVIEW_REASON_PREFIXES.some((prefix) => rest.startsWith(prefix));
     if (incomplete) return `${lead}LLM evaluator error: ${DETAIL_FOR_WRITERS}`;
   }
-  const unavailable = UNAVAILABLE_REASON.exec(reason);
-  if (unavailable) return `${unavailable[1]} unavailable: ${DETAIL_FOR_WRITERS}`;
-  const webhook = WEBHOOK_FAILURE_LEADS.find((lead) => reason.startsWith(lead));
-  if (webhook !== undefined) return `${webhook}: ${DETAIL_FOR_WRITERS}`;
+  const unavailable = UNAVAILABLE_REASON.exec(rest);
+  if (unavailable) return `${lead}${unavailable[1]} unavailable: ${DETAIL_FOR_WRITERS}`;
+  const webhook = WEBHOOK_FAILURE_LEADS.find((failure) => rest.startsWith(failure));
+  if (webhook !== undefined) return `${lead}${webhook}: ${DETAIL_FOR_WRITERS}`;
   return reason;
 }
 
