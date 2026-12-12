@@ -325,6 +325,24 @@ describe("escapeMentions", () => {
     expect(escapeMentions(tilde)).toBe(tilde);
   });
 
+  it("leaves a URL's query and fragment alone", () => {
+    const urls = [
+      "See https://example.test/search?assignee=@alice for yours.",
+      "[issues](https://example.test/q?who=@bob#@carol) and www.example.test/?u=@dan",
+    ];
+    for (const line of urls) expect(escapeMentions(line)).toBe(line);
+  });
+
+  it("keeps a code span that runs over a line break whole", () => {
+    const text = "Use `example\n@alice` here, then @bob.";
+    expect(escapeMentions(text)).toBe("Use `example\n@alice` here, then `@bob`.");
+  });
+
+  it("ends a fence only on a line of fence characters alone", () => {
+    const text = "```\n``` @x is still code\n```\nThen @bob.";
+    expect(escapeMentions(text)).toBe("```\n``` @x is still code\n```\nThen `@bob`.");
+  });
+
   it("leaves no bare mention in any released section of the real changelog", () => {
     const bare = /(^|[^A-Za-z0-9_/.@`])@[A-Za-z0-9]/;
     for (const section of parseChangelog(REAL_CHANGELOG).sections) {

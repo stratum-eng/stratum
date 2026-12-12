@@ -550,39 +550,75 @@ const MENTION = /@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9][A-Za-z0-9_-]
  * Markdown with every bare `@name` (and `@org/team`) put in a code span, so
  * GitHub doesn't turn an example like "@x" into a mention of a real account:
  * a release that mentions someone lists them as a contributor and can notify
- * them. Code spans and fenced code blocks are left as they are, and so is an
- * `@` straight after a letter, digit, `/`, `.` or another `@` (an email
- * address, a path or a URL). The release notes credit nobody by mention, so
- * every bare one is an accident.
+ * them. Fenced code blocks and code spans (including ones that run over a line
+ * break) are left as they are, and so is an `@` inside a URL or straight after
+ * a letter, digit, `/`, `.` or another `@` (an email address or a path). The
+ * release notes credit nobody by mention, so every bare one is an accident.
  */
 export function escapeMentions(markdown: string): string {
+  const lines = markdown.split("\n");
+  const out: string[] = [];
+  let prose: string[] = [];
   let fence: string | null = null;
-  return markdown
-    .split("\n")
-    .map((line) => {
-      const opener = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
-      if (fence) {
-        if (opener && opener[0] === fence[0] && opener.length >= fence.length) fence = null;
-        return line;
-      }
-      if (opener) {
-        fence = opener;
-        return line;
-      }
-      // Odd pieces between backtick runs are code spans; even pieces are prose.
-      return line
-        .split(/(`+[^`]*`+)/)
-        .map((piece, index) =>
-          index % 2 === 1
-            ? piece
-            : piece.replace(MENTION, (mention, offset: number, whole: string) => {
-                const before = offset > 0 ? whole[offset - 1] : "";
-                return before && /[A-Za-z0-9_/.@`]/.test(before) ? mention : `\`${mention}\``;
-              }),
-        )
-        .join("");
-    })
-    .join("\n");
+  const flush = () => {
+    if (prose.length > 0) out.push(escapeProse(prose.join("\n")));
+    prose = [];
+  };
+  for (const line of lines) {
+    if (fence) {
+      out.push(line);
+      // A closing fence is the fence characters alone (at least as many).
+      const closer = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      if (closer && closer[0] === fence[0] && closer.length >= fence.length) fence = null;
+      continue;
+    }
+    const opener = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (opener) {
+      flush();
+      fence = opener;
+      out.push(line);
+      continue;
+    }
+    prose.push(line);
+  }
+  flush();
+  return out.join("\n");
+}
+
+/** escapeMentions for text outside fenced blocks: skips code spans, then wraps mentions. */
+function escapeProse(text: string): string {
+  let result = "";
+  let rest = text;
+  while (rest.length > 0) {
+    const tick = rest.indexOf("`");
+    if (tick === -1) return result + wrapMentions(rest);
+    result += wrapMentions(rest.slice(0, tick));
+    const run = /^`+/.exec(rest.slice(tick))?.[0] ?? "`";
+    const after = rest.slice(tick + run.length);
+    // A code span closes at the next run of exactly as many backticks.
+    const closer = new RegExp(`(?<!\`)${run}(?!\`)`).exec(after);
+    if (!closer) {
+      result += run;
+      rest = after;
+      continue;
+    }
+    const span = run + after.slice(0, closer.index + run.length);
+    result += span;
+    rest = rest.slice(tick + span.length);
+  }
+  return result;
+}
+
+function wrapMentions(text: string): string {
+  return text.replace(MENTION, (mention, offset: number, whole: string) => {
+    const before = offset > 0 ? whole[offset - 1] : "";
+    if (before && /[A-Za-z0-9_/.@`]/.test(before)) return mention;
+    // Inside a URL (the run of non-space text around it has a scheme or www.).
+    const start = whole.slice(0, offset).search(/\S*$/);
+    const token = whole.slice(start, offset);
+    if (/[A-Za-z][A-Za-z0-9+.-]*:\/\/|www\./i.test(token)) return mention;
+    return `\`${mention}\``;
+  });
 }
 
 /** Serialise a parsed changelog back to Keep a Changelog markdown, links last. */
