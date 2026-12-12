@@ -213,6 +213,10 @@ curl -X DELETE https://stratum.example.com/api/workspaces/@acme/billing/workspac
 - **`503 WORKSPACE_DELETE_UNAVAILABLE`:** the open-change check could not run, or
   the repository could not be deleted; the workspace is kept. Retry after
   `Retry-After` seconds.
+- **`500 WORKSPACE_DELETE_INCOMPLETE`:** the delete stopped partway and the
+  workspace's record could not be put back; the repository is kept.
+- **Opening a change at the same moment:** a change opened from the workspace
+  while it is being deleted is closed and refused with `409 WORKSPACE_DELETED`.
 - **Audit:** each delete is recorded as `workspace.deleted`, with the workspace's
   name and creation time.
 

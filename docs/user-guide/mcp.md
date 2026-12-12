@@ -581,7 +581,7 @@ project admin), and each update is recorded in the audit log as
 
 ### Deleting a workspace
 
-Once a workspace's change has merged or been rejected, or the workspace was
+Once a workspace's change has merged, been rejected or been reverted, or the workspace was
 only a scratch or test copy, `stratum_delete_workspace` removes it and its git
 repository:
 
@@ -600,6 +600,13 @@ repository:
 - **`WORKSPACE_DELETE_UNAVAILABLE`:** Stratum could not check for open changes
   or could not delete the repository, and kept the workspace. Call it again in
   a minute.
+- **`WORKSPACE_DELETE_INCOMPLETE`:** the delete stopped partway and the
+  workspace's record could not be put back. Its repository is kept, but the
+  workspace no longer lists; ask an operator to restore it.
+
+A change opened from a workspace at the moment it is deleted is closed and
+refused with `WORKSPACE_DELETED`, so no change is left pointing at a deleted
+workspace.
 
 It needs the same access as a push to the workspace (its creator or a project
 admin) and a write grant; agent tokens may call it. Each delete is recorded in

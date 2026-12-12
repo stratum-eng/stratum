@@ -38,6 +38,7 @@ const PROJECT_ID = "0f1e2d3c-4b5a-4978-8765-43210fedcba9";
 let env: Env;
 let raw: ReturnType<typeof makeSqliteD1>["raw"];
 let artifactsDelete: ReturnType<typeof vi.fn>;
+let artifactsGet: ReturnType<typeof vi.fn>;
 let store: Map<string, string>;
 
 function project(): ProjectEntry {
@@ -101,7 +102,12 @@ beforeEach(async () => {
   const kv = makeFakeKV();
   store = kv.store;
   artifactsDelete = vi.fn(async () => {});
-  env = { DB: made.db, STATE: kv, ARTIFACTS: { delete: artifactsDelete } } as unknown as Env;
+  artifactsGet = vi.fn(async () => ({}));
+  env = {
+    DB: made.db,
+    STATE: kv,
+    ARTIFACTS: { delete: artifactsDelete, get: artifactsGet },
+  } as unknown as Env;
 
   for (const [id, username, token] of [
     [OWNER, "owner", OWNER_TOKEN],
@@ -271,6 +277,27 @@ describe("stratum_delete_workspace (SI-154)", () => {
     expect(gone.status).toBe(200);
     expect(store.has(wsKey("ws"))).toBe(false);
     expect(auditRows()).toHaveLength(1);
+  });
+
+  it("deletes the workspace when a failed repository delete in fact went through", async () => {
+    artifactsDelete.mockRejectedValueOnce(new Error("upstream timeout"));
+    artifactsGet.mockRejectedValueOnce(new Error("Repository not found"));
+    const res = await del(OWNER_TOKEN);
+    expect(res.status).toBe(200);
+    expect(store.has(wsKey("ws"))).toBe(false);
+    expect(auditRows()).toHaveLength(1);
+  });
+
+  it("says so when a stopped delete cannot put the workspace's record back", async () => {
+    artifactsDelete.mockRejectedValueOnce(new Error("upstream timeout"));
+    env.STATE.put = vi.fn(async () => {
+      throw new Error("KV write failed");
+    }) as KVNamespace["put"];
+    const res = await del(OWNER_TOKEN);
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as { code: string; error: string };
+    expect(body.code).toBe("WORKSPACE_DELETE_INCOMPLETE");
+    expect(body.error).toContain("repository was kept");
   });
 
   it("refuses rather than deletes when the open-change check cannot run", async () => {

@@ -35,7 +35,7 @@ import {
   updateWorkspaceFromProject,
   withDiffBuildSlot,
 } from "../storage/git-ops";
-import { forkArtifactsRepo } from "../storage/rpc-dispose";
+import { artifactsRepoExists, forkArtifactsRepo } from "../storage/rpc-dispose";
 import {
   deleteWorkspace,
   getProjectById,
@@ -1393,15 +1393,28 @@ async function removeWorkspace(
   workspace: WorkspaceEntry,
 ): Promise<Response> {
   const workspaceName = workspace.name;
-  const restore = async (why: string): Promise<void> => {
+  /**
+   * Put the entry back after a delete that stopped partway. Answers with the
+   * refusal the caller meant to give, or, when the entry could not be put
+   * back, with a 500 that says so: the repository is still there, but the
+   * workspace no longer lists until an operator restores its record.
+   */
+  const restoreThen = async (why: string, refusal: Response): Promise<Response> => {
     const put = await setWorkspace(c.env.STATE, project.id, workspace, logger);
-    if (!put.success) {
-      logger.error("Could not put a workspace entry back after a refused delete", put.error, {
-        workspaceName,
-        projectId: project.id,
-        why,
-      });
-    }
+    if (put.success) return refusal;
+    logger.error("Could not put a workspace entry back after a stopped delete", put.error, {
+      workspaceName,
+      projectId: project.id,
+      remote: workspace.remote,
+      why,
+    });
+    return c.json(
+      {
+        error: `WORKSPACE_DELETE_INCOMPLETE: the delete of workspace '${workspaceName}' stopped (${why}) and its record could not be put back. Its repository was kept; ask an operator to restore the workspace.`,
+        code: "WORKSPACE_DELETE_INCOMPLETE",
+      },
+      500,
+    );
   };
 
   const before = await openChangeOn(c, logger, project, workspaceName);
@@ -1416,10 +1429,12 @@ async function removeWorkspace(
 
   const after = await openChangeOn(c, logger, project, workspaceName);
   if (after.kind !== "none") {
-    await restore(after.kind === "open" ? "change opened during delete" : "recheck failed");
     return after.kind === "open"
-      ? openChangeRefusal(workspaceName, after.changeId)
-      : openChangeUnreadable();
+      ? restoreThen(
+          "a change was opened during the delete",
+          openChangeRefusal(workspaceName, after.changeId),
+        )
+      : restoreThen("the open-change check failed", openChangeUnreadable());
   }
 
   // Delete the Artifacts fork by its remote-derived repo name (the workspace name
@@ -1430,18 +1445,26 @@ async function removeWorkspace(
     try {
       await c.env.ARTIFACTS.delete(artifactsRepoName);
     } catch (error) {
-      if (!repositoryAlreadyGone(error)) {
+      // A failure can still have deleted the repository (a timeout after the
+      // delete went through), so look before putting the entry back: an entry
+      // whose repository is gone is not kept.
+      if (
+        !repositoryAlreadyGone(error) &&
+        (await artifactsRepoExists(c.env.ARTIFACTS, artifactsRepoName))
+      ) {
         logger.warn(`[workspaces] Failed to delete Artifacts repo "${artifactsRepoName}"`, {
           error: error instanceof Error ? error.message : String(error),
         });
-        await restore("repository delete failed");
-        return new Response(
-          JSON.stringify({
-            error:
-              "WORKSPACE_DELETE_UNAVAILABLE: Stratum could not delete the workspace's repository, so the workspace was kept. Try again in a minute.",
-            code: "WORKSPACE_DELETE_UNAVAILABLE",
-          }),
-          { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "60" } },
+        return restoreThen(
+          "the repository could not be deleted",
+          new Response(
+            JSON.stringify({
+              error:
+                "WORKSPACE_DELETE_UNAVAILABLE: Stratum could not delete the workspace's repository, so the workspace was kept. Try again in a minute.",
+              code: "WORKSPACE_DELETE_UNAVAILABLE",
+            }),
+            { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "60" } },
+          ),
         );
       }
     }
