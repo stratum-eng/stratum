@@ -315,6 +315,155 @@ export function dropCutFileClaims(
   return { kept, dropped };
 }
 
+/** A JavaScript-style identifier, as a finding quotes one. */
+const IDENT = "[A-Za-z_$][\\w$]*";
+
+/**
+ * The phrasings of a finding that says a name is not defined where the diff
+ * uses it (SI-158), each capturing the name: "references an undefined
+ * logger", "uses undefined variable `x`", "`x` is not defined", "`x` is
+ * neither a parameter nor defined", "Cannot find name 'x'". Only claims about
+ * a NAME: "returns undefined when..." and "`x` is undefined when the map
+ * misses" describe behavior and match none.
+ */
+const UNDEFINED_NAME_PATTERNS: readonly RegExp[] = [
+  new RegExp(`\\bcannot find name\\s+['"\`]?(${IDENT})`, "i"),
+  new RegExp(
+    `\\b(?:references?|referencing|uses?|using|calls?|calling|reads?|passes|passing)\\s+(?:an?\\s+|the\\s+)?(?:undefined|undeclared|unresolved)\\s+(?:(?:variable|identifier|name|symbol|function|constant|binding)\\s+)?\`?(${IDENT})\`?`,
+    "i",
+  ),
+  new RegExp(
+    `\\b(?:undefined|undeclared|unresolved)\\s+(?:variable|identifier|name|symbol|reference)\\s+\`(${IDENT})\``,
+    "i",
+  ),
+  new RegExp(
+    `\`?(${IDENT})\`?\\s+is\\s+(?:not defined|undeclared|never (?:defined|declared|imported))\\b`,
+    "i",
+  ),
+  new RegExp(`\`?(${IDENT})\`?\\s+is\\s+neither\\b[^.]*\\b(?:defined|declared|imported)\\b`, "i"),
+];
+
+/** Words a pattern can catch in place of a name; never treated as one. */
+const NOT_A_NAME = new Set([
+  "a",
+  "an",
+  "the",
+  "it",
+  "this",
+  "that",
+  "value",
+  "variable",
+  "identifier",
+  "name",
+  "symbol",
+  "reference",
+  "function",
+  "when",
+  "and",
+  "or",
+]);
+
+/**
+ * The name a finding says is not defined, read from its title first and then
+ * its body, or undefined when it makes no such claim.
+ */
+export function undefinedNameClaim(finding: ReviewFinding): string | undefined {
+  for (const text of [finding.title, finding.body]) {
+    for (const pattern of UNDEFINED_NAME_PATTERNS) {
+      const name = pattern.exec(text)?.[1];
+      if (name !== undefined && !NOT_A_NAME.has(name.toLowerCase())) return name;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Whether `text` declares or imports `name` at the top level of the file,
+ * where it is in scope everywhere below: a `const`, `let`, `var`, function,
+ * class, interface, type, enum or namespace of that name starting a line
+ * (optionally `export`ed or `declare`d), a top-level destructuring that binds
+ * it, or an import that brings it in (JavaScript and TypeScript, plus
+ * Python's `def`, `class` and imports and Go's `func` and `var`). A name
+ * declared only inside a function is not counted, so a real out-of-scope use
+ * is still reported. A reading of the source, not a parser: it can miss a
+ * binding, which only keeps a finding, never drops a true one.
+ */
+export function declaresName(text: string, name: string): boolean {
+  const n = name.replace(/\$/g, "\\$");
+  const before = "(?<![\\w$.])";
+  const after = "(?![\\w$])";
+  const lead = "^(?:export\\s+(?:default\\s+)?)?(?:declare\\s+)?(?:async\\s+)?";
+  const patterns = [
+    new RegExp(
+      `${lead}(?:const|let|var|function\\*?|class|abstract\\s+class|interface|type|enum|namespace|def|func)\\s+${n}${after}`,
+      "m",
+    ),
+    new RegExp(
+      `${lead}(?:const|let|var)\\s*[{[][^}\\]]*?${before}${n}${after}[^}\\]]*?[}\\]]\\s*=`,
+      "m",
+    ),
+    new RegExp(
+      `^import\\s+(?:type\\s+)?(?:[\\w$]+\\s*,\\s*)?\\{[^}]*?${before}${n}${after}[^}]*\\}\\s*from\\b`,
+      "m",
+    ),
+    new RegExp(`^import\\s+(?:type\\s+)?(?:\\*\\s+as\\s+)?${n}\\s*(?:,|from\\b)`, "m"),
+    new RegExp(`^from\\s+\\S+\\s+import\\s+[^\\n]*${before}${n}${after}`, "m"),
+  ];
+  return patterns.some((pattern) => pattern.test(text));
+}
+
+/**
+ * Split findings into those kept and those dropped because they call a name
+ * undefined that the cited file, read at the revision under review, declares
+ * or imports (SI-158). The review sees only the changed hunks, so a module's
+ * own `logger`, declared at the top of the file, looks undefined to it. A file
+ * that could not be read, or that does not declare the name, keeps the
+ * finding: a definition the change really removed is still reported.
+ */
+export function dropUndefinedNameClaims(
+  findings: readonly ReviewFinding[],
+  texts: ReadonlyMap<string, string | null>,
+): { kept: ReviewFinding[]; dropped: ReviewFinding[] } {
+  const kept: ReviewFinding[] = [];
+  const dropped: ReviewFinding[] = [];
+  for (const finding of findings) {
+    const name = undefinedNameClaim(finding);
+    const text = name === undefined ? undefined : fileText(texts, finding.file);
+    if (name !== undefined && typeof text === "string" && declaresName(text, name)) {
+      dropped.push(finding);
+    } else {
+      kept.push(finding);
+    }
+  }
+  return { kept, dropped };
+}
+
+/** The paths to read for {@link dropUndefinedNameClaims}: each cited file, with and without a diff prefix. */
+export function undefinedNameClaimPaths(findings: readonly ReviewFinding[]): string[] {
+  const paths = new Set<string>();
+  for (const finding of findings) {
+    if (undefinedNameClaim(finding) === undefined) continue;
+    const plain = plainPath(finding.file);
+    if (plain === "") continue;
+    paths.add(plain);
+    const unprefixed = plain.replace(/^[ab]\//, "");
+    if (unprefixed !== plain && unprefixed !== "") paths.add(unprefixed);
+  }
+  return [...paths];
+}
+
+/** A finding's file text: the path as given, else without a diff prefix. */
+function fileText(
+  texts: ReadonlyMap<string, string | null>,
+  path: string,
+): string | null | undefined {
+  const plain = plainPath(path);
+  const exact = texts.get(plain);
+  if (typeof exact === "string") return exact;
+  const unprefixed = plain.replace(/^[ab]\//, "");
+  return unprefixed === plain ? exact : texts.get(unprefixed);
+}
+
 /** Most severe first, then most confident, then by place in the diff. */
 export function sortFindings(findings: readonly ReviewFinding[]): ReviewFinding[] {
   return [...findings].sort(
