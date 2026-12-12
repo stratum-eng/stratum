@@ -68,6 +68,17 @@ vi.mock("../src/storage/git-ops", async (importActual) => {
   };
 });
 
+// The promotion guard reads `.github` natively first (SI-42). By default that
+// read fails, so the suite exercises the clone-based `rootEntryDiffers` it was
+// written against; the native path's own test is under the promotion guard.
+vi.mock("../src/storage/native-repo-checks", async (importActual) => ({
+  ...(await importActual<typeof import("../src/storage/native-repo-checks")>()),
+  rootEntryDiffersNative: vi.fn(async () => ({
+    success: false,
+    error: new Error("native reads unavailable in this suite"),
+  })),
+}));
+
 // Promote first pushes only what GitHub lacks (SI-95). Most of this suite was
 // written against the full-history push, so by default that first way reports
 // it cannot settle the walk and the route falls back to it; the minimal way's
@@ -287,6 +298,7 @@ import {
   rootEntryDiffers,
 } from "../src/storage/git-ops";
 import { pushMissingToGitHub } from "../src/storage/github-push";
+import { rootEntryDiffersNative } from "../src/storage/native-repo-checks";
 import { packObjects } from "../src/storage/object-loader";
 import { recordProvenance } from "../src/storage/provenance";
 import { getProject, getWorkspace } from "../src/storage/state";
@@ -3300,6 +3312,26 @@ describe("POST /api/changes/:id/github-pr", () => {
       });
       answerGitHub(() => treeOnGitHub(null));
       expect((await promoteAsAgent()).status).toBe(200);
+    });
+
+    it("compares .github with native reads, without cloning, when they work", async () => {
+      vi.mocked(rootEntryDiffersNative).mockResolvedValueOnce(githubDir(false));
+      expect((await promoteAsAgent()).status).toBe(200);
+      expect(rootEntryDiffersNative).toHaveBeenCalledWith(
+        env.ARTIFACTS,
+        expect.any(String),
+        expect.any(String),
+        expect.anything(),
+        ".github",
+        expect.any(String),
+      );
+      expect(rootEntryDiffers).not.toHaveBeenCalled();
+    });
+
+    it("refuses on a native read that finds .github differs", async () => {
+      vi.mocked(rootEntryDiffersNative).mockResolvedValueOnce(githubDir(true));
+      await refusal(await promoteAsAgent());
+      expect(rootEntryDiffers).not.toHaveBeenCalled();
     });
 
     it("is refused when GitHub's tree cannot be read, or comes back truncated", async () => {

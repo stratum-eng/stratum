@@ -703,6 +703,96 @@ describe("listRepoTags", () => {
     expect(result.success && result.data.tags[0]).toMatchObject({ annotated: true, message: "m" });
   });
 
+  it("resolves uncached tags natively and caches them, without cloning", async () => {
+    const tagObject = "b".repeat(40);
+    const commit = "a".repeat(40);
+    const cachedOnly = "c".repeat(40);
+    mockGetRemoteInfo.mockResolvedValue(
+      remoteInfoWithTags({ ann: tagObject, "ann^{}": commit, light: commit, old: cachedOnly }),
+    );
+    const stored = new Map<string, TagDetails>([
+      [cachedOnly, { annotated: false, targetSha: cachedOnly }],
+    ]);
+    const detailCache = {
+      get: vi.fn(async (oid: string) => stored.get(oid) ?? null),
+      put: vi.fn(async (oid: string, details: TagDetails) => {
+        stored.set(oid, details);
+      }),
+    };
+    const resolveDetails = vi.fn(
+      async (oids: string[]) =>
+        new Map<string, TagDetails>(
+          oids.map((oid) => [
+            oid,
+            oid === tagObject
+              ? {
+                  annotated: true,
+                  targetSha: commit,
+                  message: "m",
+                  tagger: "t <t@x>",
+                  timestamp: 1,
+                }
+              : { annotated: false, targetSha: oid },
+          ]),
+        ),
+    );
+
+    const result = await listRepoTags("https://r.example/repo.git", "tok", logger, undefined, {
+      detailCache,
+      resolveDetails,
+    });
+    expect(mockClone).not.toHaveBeenCalled();
+    // Only the misses are resolved, each oid once.
+    expect(resolveDetails).toHaveBeenCalledTimes(1);
+    expect(resolveDetails.mock.calls[0]?.[0].sort()).toEqual([commit, tagObject]);
+    expect(
+      result.success && result.data.tags.map((t) => [t.name, t.annotated, t.targetSha]),
+    ).toEqual([
+      ["ann", true, commit],
+      ["light", false, commit],
+      ["old", false, cachedOnly],
+    ]);
+    expect(stored.get(tagObject)).toMatchObject({ annotated: true, message: "m" });
+    expect(stored.get(commit)).toEqual({ annotated: false, targetSha: commit });
+  });
+
+  it("resolves natively with no cache at all", async () => {
+    const commit = "a".repeat(40);
+    mockGetRemoteInfo.mockResolvedValue(remoteInfoWithTags({ light: commit }));
+    const result = await listRepoTags("https://r.example/repo.git", "tok", logger, undefined, {
+      resolveDetails: async (oids) =>
+        new Map(oids.map((oid) => [oid, { annotated: false, targetSha: oid }])),
+    });
+    expect(mockClone).not.toHaveBeenCalled();
+    expect(result.success && result.data.tags).toEqual([
+      { name: "light", oid: commit, targetSha: commit, annotated: false, unresolvable: false },
+    ]);
+  });
+
+  it("clones when a tag cannot be resolved natively", async () => {
+    mockGetRemoteInfo.mockResolvedValue(
+      remoteInfoWithTags({ ann: "b".repeat(40), light: "a".repeat(40) }),
+    );
+    mockClone.mockRejectedValue(new Error("clone reached"));
+    const result = await listRepoTags("https://r.example/repo.git", "tok", logger, undefined, {
+      detailCache: { get: async () => null, put: async () => {} },
+      resolveDetails: async () =>
+        new Map([["a".repeat(40), { annotated: false, targetSha: "a".repeat(40) }]]),
+    });
+    expect(result.success).toBe(false);
+    expect(mockClone).toHaveBeenCalledTimes(1);
+  });
+
+  it("clones when the native resolver cannot run", async () => {
+    mockGetRemoteInfo.mockResolvedValue(remoteInfoWithTags({ light: "a".repeat(40) }));
+    mockClone.mockRejectedValue(new Error("clone reached"));
+    const result = await listRepoTags("https://r.example/repo.git", "tok", logger, undefined, {
+      resolveDetails: async () => null,
+    });
+    expect(result.success).toBe(false);
+    expect(mockClone).toHaveBeenCalledTimes(1);
+  });
+
   it("clones when there are tags and no cache to describe them", async () => {
     mockGetRemoteInfo.mockResolvedValue(remoteInfoWithTags({ "v1.0.0": "a".repeat(40) }));
     mockClone.mockRejectedValue(new Error("clone reached"));
