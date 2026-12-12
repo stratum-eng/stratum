@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { type ReviewFinding, formatFinding } from "../src/evaluation/review-findings";
 import type { ReviewThreadSummary } from "../src/github/client";
 import {
+  AGENT_REVIEW_VOICE,
   type InlineReviewClient,
   MAX_INLINE_COMMENTS,
   anchorLine,
@@ -461,6 +462,69 @@ describe("postInlineReview", () => {
     );
     const outcome = await run(client, report(issues));
     expect(outcome).toMatchObject({ posted: MAX_INLINE_COMMENTS, unplaced: 3 });
+  });
+
+  it("never resolves the agent reviewer's threads: a missing finding may only be crowded out", async () => {
+    const fp = await findingFingerprint({ path: "src/a.ts", title: "Old finding" });
+    const { client } = fakeGitHub({
+      threads: [
+        {
+          id: "t1",
+          isResolved: false,
+          authorLogin: "stratum-dev",
+          body: `<!-- ${AGENT_REVIEW_VOICE.marker}:${fp} -->`,
+        },
+      ],
+    });
+    const outcome = await postInlineReview(
+      {
+        client,
+        owner: "acme",
+        repo: "api",
+        pullNumber: 12,
+        commitSha: "headsha1234567",
+        evaluation: {
+          score: 1,
+          passed: true,
+          results: [{ evaluatorType: "agent", score: 1, passed: true, reason: "0 findings" }],
+        },
+        summaryCommentId: 999,
+        voice: AGENT_REVIEW_VOICE,
+      },
+      logger,
+    );
+    expect(outcome.resolved).toBe(0);
+    expect(client.resolveReviewThread).not.toHaveBeenCalled();
+  });
+
+  it("puts every finding in the body, opening and resolving no thread, when asked to", async () => {
+    const fp = await findingFingerprint({ path: "src/a.ts", title: "Old finding" });
+    const { client } = fakeGitHub({
+      threads: [
+        {
+          id: "t1",
+          isResolved: false,
+          authorLogin: "stratum-dev",
+          body: `<!-- stratum-finding:${fp} -->`,
+        },
+      ],
+    });
+    const outcome = await postInlineReview(
+      {
+        client,
+        owner: "acme",
+        repo: "api",
+        pullNumber: 12,
+        commitSha: "headsha1234567",
+        evaluation: report([formatFinding(finding({ line: 3 }))], { passed: true }),
+        summaryCommentId: 999,
+        bodyOnly: true,
+      },
+      logger,
+    );
+    expect(outcome).toMatchObject({ posted: 0, unplaced: 1, resolved: 0 });
+    expect(client.createReview.mock.calls[0]?.[0]?.comments).toEqual([]);
+    expect(client.resolveReviewThread).not.toHaveBeenCalled();
   });
 
   it("does nothing when no AI review ran", async () => {

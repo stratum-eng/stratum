@@ -61,6 +61,13 @@ export interface InlineReviewVoice {
   marker: string;
   heading: string;
   footer: string;
+  /**
+   * Whether a complete review resolves this voice's open threads it did not
+   * report again. Stratum Review reports every finding it sees; the agent
+   * reviewer reports at most five, so a thread missing from its next report
+   * may only have been crowded out, and its threads are never auto-resolved.
+   */
+  resolvesFixed: boolean;
 }
 
 export const STRATUM_REVIEW_VOICE: InlineReviewVoice = Object.freeze({
@@ -68,6 +75,7 @@ export const STRATUM_REVIEW_VOICE: InlineReviewVoice = Object.freeze({
   marker: "stratum-finding",
   heading: "### Stratum Review",
   footer: "_These comments do not block the merge; the `stratum/evaluation` status is the gate._",
+  resolvesFixed: true,
 });
 
 export const AGENT_REVIEW_VOICE: InlineReviewVoice = Object.freeze({
@@ -76,6 +84,7 @@ export const AGENT_REVIEW_VOICE: InlineReviewVoice = Object.freeze({
   heading: "### Stratum Agent Review (advisory)",
   footer:
     "_An agent reviewer read the whole repository at this commit. Advisory: these comments do not block the merge; the `stratum/evaluation` status is the gate._",
+  resolvesFixed: false,
 });
 
 /** Inline comments one review may carry; the rest go in its body. */
@@ -391,6 +400,12 @@ export interface PostInlineReviewOpts {
   summaryCommentId: number;
   /** Who the review speaks as. Stratum Review's unless given. */
   voice?: InlineReviewVoice;
+  /**
+   * Every finding goes in the review's body: no thread is opened and none is
+   * resolved. For a reviewer whose project turned inline comments off but
+   * whose findings have nowhere else to appear (the agent reviewer).
+   */
+  bodyOnly?: boolean;
 }
 
 export interface InlineReviewOutcome {
@@ -539,7 +554,7 @@ export async function postInlineReview(
       small.push({ finding, fingerprint });
       continue;
     }
-    const line = anchorLine(finding, lines.get(finding.path));
+    const line = opts.bodyOnly ? null : anchorLine(finding, lines.get(finding.path));
     if (line !== null && inline.length < MAX_INLINE_COMMENTS) {
       inline.push({
         path: finding.path,
@@ -597,7 +612,7 @@ export async function postInlineReview(
     }
   }
 
-  if (complete) {
+  if (complete && voice.resolvesFixed && !opts.bodyOnly) {
     // Only threads we can see: past the first 100, a thread is left as it is.
     const stale = mine.filter(
       (t) => !t.isResolved && markedFingerprints(t.body, voice).every((fp) => !current.has(fp)),

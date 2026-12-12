@@ -335,6 +335,17 @@ export async function runAgentReview(
   }
   if (change.evaluatedSha !== message.evaluatedSha) return skip("the change has a newer revision");
   if (change.githubPrNumber === undefined) return skip("the change has no pull request");
+  // The findings are posted to the pull request, anchored to the reviewed
+  // revision, and told apart from anyone else's by the verdict comment's
+  // author. A review that could post nothing is not run: it would only spend.
+  if (change.githubHeadSha !== message.evaluatedSha) {
+    return skip("the pull request does not carry the evaluated revision yet");
+  }
+  // Written just after the verdict comment is posted, so it may lag this
+  // message by a moment: retried, never dispatched without it.
+  if (change.githubCommentId === undefined) {
+    return transient("the change's verdict comment is not recorded yet");
+  }
   // A change imported from a pull request on the mirror runs only the CI
   // profile (#420): its code is a stranger's, so it never gets the review
   // profile's model route. A failed lookup is retried, never assumed safe.
@@ -669,8 +680,14 @@ function parseReport(raw: string, reviewId: string): AgentReviewReport | string 
   ) {
     return "usage must give requests, inputTokens, cachedInputTokens and outputTokens as non-negative integers";
   }
+  // Cached tokens are a part of the input, so more of them than input is a
+  // report that cannot be right; read as is, it would price everything at
+  // the cache discount.
+  if (usage.cachedInputTokens > usage.inputTokens) {
+    return "usage.cachedInputTokens must not be more than usage.inputTokens";
+  }
   const inputTokens = usage.inputTokens;
-  const cachedInputTokens = Math.min(usage.cachedInputTokens, inputTokens);
+  const cachedInputTokens = usage.cachedInputTokens;
   return {
     changeId: body.changeId,
     headSha: body.headSha,
@@ -826,9 +843,12 @@ export async function applyAgentReviewReport(
 
 /**
  * Post a finished review's findings to the change's pull request, as an
- * inline review in the agent's own voice (see `AGENT_REVIEW_VOICE`). Only for
- * the revision the change is still on: findings about an older revision would
- * land on code that has moved. Returns how many comments were placed.
+ * inline review in the agent's own voice (see `AGENT_REVIEW_VOICE`). Only
+ * while the pull request's head IS the reviewed revision, read from GitHub
+ * just before posting: findings about an older revision would land on code
+ * that has moved. When the base branch's policy turns inline comments off
+ * (`review.inlineComments: false`), or cannot be read, the findings go in the
+ * review's body and no thread is opened. Returns how many were posted.
  */
 async function postAgentFindings(
   env: Env,
@@ -840,10 +860,13 @@ async function postAgentFindings(
 ): Promise<number> {
   try {
     if (change.evaluatedSha !== row.evaluated_sha) return 0;
-    const commitSha = change.githubHeadSha ?? row.pr_head_sha;
+    // The reviewed revision is the commit the findings anchor to: posted only
+    // while the pull request still has it as its head.
+    const commitSha = row.evaluated_sha;
+    if (change.githubHeadSha !== commitSha) return 0;
     // Who Stratum is on GitHub is read from its own verdict comment, as
     // Stratum Review does; without one there is nothing to tell our threads by.
-    if (!change.githubPrNumber || !change.githubCommentId || !commitSha) return 0;
+    if (!change.githubPrNumber || !change.githubCommentId) return 0;
     const projectRepo = resolveGitHubRepo(project);
     if (!projectRepo) return 0;
     const owner = change.githubOwner ?? projectRepo.owner;
@@ -860,9 +883,28 @@ async function postAgentFindings(
       });
       return 0;
     }
+    const client = new GitHubClient(token.data.token, logger);
+    // Read before the head check, so that check sits right before the post:
+    // GitHub has no conditional create, so the gap can only be kept short.
+    const bodyOnly = !(await inlineCommentsOn(env, logger, project));
+    // The stored head lags a push by a webhook; GitHub's own answer decides.
+    const pull = await client.getPullRequest(owner, repo, change.githubPrNumber);
+    const liveHead = pull.success
+      ? (pull.data as { head?: { sha?: unknown } } | null)?.head?.sha
+      : undefined;
+    if (liveHead !== commitSha) {
+      logger.info(
+        "Agent review findings not posted: the pull request is not on the reviewed revision",
+        {
+          reviewId: row.id,
+          ...(pull.success ? {} : { error: pull.error }),
+        },
+      );
+      return 0;
+    }
     const outcome = await postInlineReview(
       {
-        client: new GitHubClient(token.data.token, logger),
+        client,
         owner,
         repo,
         pullNumber: change.githubPrNumber,
@@ -882,15 +924,40 @@ async function postAgentFindings(
         },
         summaryCommentId: change.githubCommentId,
         voice: AGENT_REVIEW_VOICE,
+        bodyOnly,
       },
       logger,
     );
-    return outcome.posted;
+    return outcome.posted + (outcome.unplaced ?? 0) + (outcome.listed ?? 0);
   } catch (error) {
     logger.warn("Posting agent review findings threw", {
       reviewId: row.id,
       error: error instanceof Error ? error.message : String(error),
     });
     return 0;
+  }
+}
+
+/**
+ * Whether the base branch's policy leaves inline comments on. A policy that
+ * cannot be read counts as off: the findings then go in the review's body,
+ * which opens no thread a person would have to close.
+ */
+async function inlineCommentsOn(env: Env, logger: Logger, project: ProjectEntry): Promise<boolean> {
+  const token = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
+  if (!token.success) return false;
+  try {
+    const policy = await loadPolicy(
+      project.remote,
+      token.data,
+      logger,
+      projectDefaultBranch(project),
+      llmProviderCatalog(env, logger),
+      { artifacts: env.ARTIFACTS },
+    );
+    if (policy.configError) return false;
+    return policy.review?.inlineComments !== false;
+  } catch {
+    return false;
   }
 }
