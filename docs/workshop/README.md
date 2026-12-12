@@ -6,27 +6,40 @@ repository keeps itself moving on Stratum (tracker #423): every workshop merge
 is a dogfooding day's evidence, and every time it has to leave Stratum is a
 friction-log entry.
 
-Three prompts run it. Each is written to be pasted whole as an agent's brief:
+Three prompts run it, plus one per role in [`roles/`](roles/) (below). Each is
+written to be pasted whole as an agent's brief:
 
 | Prompt | Role | Runs as |
 | --- | --- | --- |
-| [`foreman.md`](foreman.md) | Intake, triage, contracts, queue, budgets, stop rules, daily ledger. Never writes code. | A fresh session every hour |
+| [`foreman.md`](foreman.md) | Intake, triage, contracts, queue, budgets, stop rules, daily ledger, and the run's plan. Never writes code. | A fresh session every hour |
 | [`builder.md`](builder.md) | One contract end to end: workspace, change, gates, judge, promote, fix, merge, verify | A fresh session per contract |
 | [`judge.md`](judge.md) | Approve or veto one change against its contract, plus the UI checklist on UI changes | A fresh subagent the builder starts, with no tools and none of the builder's history |
 
 ## Who starts what
 
-Scheduled runs can't start agent sessions, so nothing in the loop starts
-itself. An **orchestrator** (the engineering manager's coordinating session)
-does three things:
+The **Workshop workflow** in GitHub Actions (`.github/workflows/workshop.yml`;
+runbook in [`actions.md`](actions.md)) runs the loop every hour from 8 AM to
+8 PM Central, with no chat session involved:
 
-1. Every hour, start a fresh foreman session with `foreman.md`, the current
-   slot count and today's date in the brief.
-2. When a foreman report names a contract as ready for a builder and a slot is
-   free, start a fresh builder session with `builder.md` and the issue number.
-   Attach the owner's standing approval to merge, so the builder's permission
-   checks pass.
-3. Read every report, act on escalations, and turn the workshop on and off.
+1. A **gate** (plain code) checks the hours, the off switches, the release block
+   and the day's task cap.
+2. A **merge pass** (plain code) marks green workshop pull requests ready,
+   starts their Claude Code review, squash-merges the ones whose reviews are done
+   with nothing unresolved, closes their issues and starts the deploy.
+3. A fresh **foreman** runs `foreman.md` and returns a plan: which issue, in
+   which role.
+4. The workflow starts one fresh session per assignment, in its role:
+
+| Role | Prompt | Does |
+| --- | --- | --- |
+| builder | [`roles/builder.md`](roles/builder.md) | One contract through `builder.md`, up to promotion; resumes to fix checks and review findings |
+| designer | [`roles/designer.md`](roles/designer.md) | A builder for contracts that change what people see, held to `docs/design/` |
+| tester | [`roles/tester.md`](roles/tester.md) | A builder for contracts whose work is tests |
+| reviewer | [`roles/reviewer.md`](roles/reviewer.md) | Reviews one ready workshop pull request against its contract; never changes code |
+
+The judge is still a subagent the builder starts before promoting (`judge.md`).
+Agents never mark a pull request ready or merge it: the merge pass, which runs
+no model, does both.
 
 The foreman never starts sessions, and a builder never starts another builder.
 
@@ -50,7 +63,12 @@ Every session starts fresh, so state lives where any session can read it:
   was parked, goes in an issue comment (`stratum_comment_issue`).
 - **The change** in Stratum carries the gate results and the judge's verdict
   (posted as a change comment).
-- **The pull request** on GitHub carries CI and review.
+- **The pull request** on GitHub carries CI and review. Its body's
+  `Workshop: SI-<n>` line ties it to its issue; the merge pass acts only on
+  pull requests that carry one.
+- **The day's scoreboard** is a Stratum issue titled `Workshop scoreboard
+  <date>`: tasks started (the daily cap counts these), merges, and each run's
+  token use. The workflow opens one a day and closes the day before's.
 
 A session that dies mid-task is replaced by a fresh one that resumes from that
 state.
@@ -59,17 +77,25 @@ state.
 
 An open Stratum issue labelled `workshop-pause` (add it with
 `stratum_update_issue` and `add_labels`), or whose title starts with
-`workshop-pause`, stops all new work at the foreman's next run. In-flight builders finish to a safe point (change opened, or
-pull request green) and stop. Close the issue to resume, or take off both the label and any
-`workshop-pause` title prefix.
+`workshop-pause`, stops the next run before it does anything, merges
+included. A run already under way finishes to a safe point (change opened, or
+pull request green) and stops. Close the issue to resume, or take off both the
+label and any `workshop-pause` title prefix. The workflow is off by default:
+it runs only while the repository variable `WORKSHOP` is exactly `on`, so
+unsetting it, or setting it to anything else, stops the workflow the same way.
 
 ## Out of bounds
 
 The workshop never edits `.github/`, `.stratum/`, `wrangler.toml`,
 `migrations/`, `src/billing/`, `src/beta/`, `src/merge/` or the auth middleware
 (`src/middleware/auth.ts`, `csrf.ts`, `org-second-factor.tsx`,
-`org-ip-allowlist.tsx`). Issues that need them go to the engineering
-manager, who runs them as ordinary tasks outside the workshop.
+`org-ip-allowlist.tsx`). Nor its own machinery or what steers the next agent:
+`scripts/`, `docs/workshop/`, `.claude/`, `AGENTS.md`, and any `CLAUDE.md`,
+`.mcp.json`, `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `.npmrc`, `.yarnrc`,
+`.yarnrc.yml` or `bunfig.toml` in any folder (a dependency or package manager
+change runs code during installs in CI). Issues that need them go to the engineering
+manager, who runs them as ordinary tasks outside the workshop. The merge pass
+leaves any pull request that touches them for a person.
 
 ## The rules every role follows
 
