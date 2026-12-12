@@ -1031,7 +1031,7 @@ app.post("/:name/commit", async (c) => {
       );
     }
     try {
-      diffs = parseGitDiff(body.diff);
+      diffs = parseGitDiff(body.diff, MAX_COMMIT_FILES);
     } catch (error) {
       return badRequest(
         `the diff could not be read: ${error instanceof Error ? error.message : String(error)}`,

@@ -30,7 +30,7 @@ import type { Logger } from "../utils/logger";
 import { type Result, err, fromPromise, ok } from "../utils/result";
 import { type IndexEntry, lookUpIndex } from "./commit-edits";
 import { MAX_FILE_BYTES, type NodeFS } from "./git-ops";
-import { type Hunk, HunkError, applyHunks, parseHunks, quoteLine } from "./hunks";
+import { type Hunk, HunkBudget, HunkError, applyHunks, parseHunks, quoteLine } from "./hunks";
 
 /** A `GIT binary patch` block's forward half, still compressed. */
 interface BinaryPatch {
@@ -277,9 +277,11 @@ const KNOWN_MODES = new Set(["100644", "100755", "120000", "160000", "040000"]);
  * Parse a whole `git diff --binary` output. Throws an Error whose message
  * names the line; never returns a partial parse.
  */
-export function parseGitDiff(text: string): FileDiff[] {
+export function parseGitDiff(text: string, maxFiles = Number.POSITIVE_INFINITY): FileDiff[] {
   const lines = text.split("\n");
-  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  // Drop only the empty string after the final newline: a further empty line
+  // can be the last hunk's empty context line with its space stripped.
+  if (text.endsWith("\n")) lines.pop();
   if (lines.length === 0) throw new Error("the diff is empty");
   const diffs: FileDiff[] = [];
   let i = 0;
@@ -290,6 +292,8 @@ export function parseGitDiff(text: string): FileDiff[] {
   }
   while (i < lines.length) {
     const header = lines[i] as string;
+    // Blank lines after the last file are not another file.
+    if (header === "" && lines.slice(i).every((line) => line === "")) break;
     if (!header.startsWith("diff --git ")) {
       throw new Error(
         `line ${i + 1} of the diff: expected the next file's "diff --git" line, but found ${quoteLine(header)}. Likely cause: a hunk with more lines than its header counts, or text pasted between files`,
@@ -360,6 +364,9 @@ export function parseGitDiff(text: string): FileDiff[] {
           i++;
           const parts: Uint8Array[] = [];
           while (i < lines.length && lines[i] !== "") {
+            if ((lines[i] as string).startsWith("diff --git ")) {
+              throw new Error("the binary patch is not ended by an empty line");
+            }
             parts.push(decodeBinaryLine(lines[i] as string));
             i++;
           }
@@ -376,7 +383,13 @@ export function parseGitDiff(text: string): FileDiff[] {
           i++;
           if (/^(literal|delta) \d+$/.test(lines[i] ?? "")) {
             i++;
-            while (i < lines.length && lines[i] !== "") i++;
+            while (i < lines.length && lines[i] !== "") {
+              // Never read the next file's section as reverse data.
+              if ((lines[i] as string).startsWith("diff --git ")) {
+                throw new Error("the reverse binary patch is not ended by an empty line");
+              }
+              i++;
+            }
             i++;
           }
           continue;
@@ -423,7 +436,23 @@ export function parseGitDiff(text: string): FileDiff[] {
     if (file.binary && file.hunks.length > 0) {
       throw new Error(`${where} has both text hunks and a binary patch`);
     }
+    const zero = (oid: string | undefined) => oid === undefined || /^0+$/.test(oid);
+    if (
+      (file.binary || file.hunks.length > 0) &&
+      (file.newOid === undefined ||
+        (!isDeleted && zero(file.newOid)) ||
+        (!isNew && zero(file.oldOid)))
+    ) {
+      throw new Error(
+        `${where} changes content but has no \`index\` line, so its result cannot be checked; send the diff exactly as git printed it`,
+      );
+    }
     diffs.push(file);
+    if (diffs.length > maxFiles) {
+      throw new Error(
+        `the diff changes more than ${maxFiles} files, over the limit for one commit`,
+      );
+    }
   }
   return diffs;
 }
@@ -465,10 +494,13 @@ export function diffPathProblem(diffs: readonly FileDiff[]): string | null {
       after.add(file.newPath);
     }
   }
-  const sorted = [...after].sort();
-  for (let k = 1; k < sorted.length; k++) {
-    if ((sorted[k] as string).startsWith(`${sorted[k - 1]}/`)) {
-      return `the diff leaves ${JSON.stringify(sorted[k - 1])} as a file and also writes ${JSON.stringify(sorted[k])} under it`;
+  for (const path of after) {
+    const segments = path.split("/");
+    for (let j = 1; j < segments.length; j++) {
+      const parent = segments.slice(0, j).join("/");
+      if (after.has(parent)) {
+        return `the diff leaves ${JSON.stringify(parent)} as a file and also writes ${JSON.stringify(path)} under it`;
+      }
     }
   }
   return null;
@@ -494,6 +526,7 @@ export async function stageCommitDiff(
 ): Promise<Result<DiffSummary, AppError>> {
   const pathProblemFound = diffPathProblem(diffs);
   if (pathProblemFound) return invalid(pathProblemFound);
+  const budget = new HunkBudget();
 
   const oldPaths = diffs.flatMap((f) => (f.oldPath === null ? [] : [f.oldPath]));
   const newPaths = diffs.flatMap((f) => (f.newPath === null ? [] : [f.newPath]));
@@ -538,8 +571,21 @@ export async function stageCommitDiff(
         !/^0+$/.test(file.oldOid) &&
         !base.oid.startsWith(file.oldOid)
       ) {
+        const version = `the diff was made from version ${file.oldOid} of ${file.oldPath}, but the workspace has ${shortOid(base.oid)}`;
+        // Say which hunk and line no longer match, when one doesn't.
+        if (file.hunks.length > 0 && base.mode !== SYMLINK && base.mode !== GITLINK) {
+          const text = await readText(fs, dir, base.oid, decoder);
+          if (text !== null) {
+            try {
+              applyHunks(file.oldPath as string, text, file.hunks, budget);
+            } catch (error) {
+              if (!(error instanceof HunkError)) throw error;
+              return invalid(`${error.message} (${version}.)`);
+            }
+          }
+        }
         return invalid(
-          `${where}: the diff was made from version ${file.oldOid} of ${file.oldPath}, but the workspace has ${shortOid(base.oid)}. Re-read the file (or rebuild on the workspace head) and diff again`,
+          `${where}: ${version}. Re-read the file (or rebuild on the workspace head) and diff again`,
         );
       }
       if (file.oldMode !== undefined && Number.parseInt(file.oldMode, 8) !== base.mode) {
@@ -557,7 +603,7 @@ export async function stageCommitDiff(
             `${where}: the file is not UTF-8 text but the diff deletes it with text hunks`,
           );
         try {
-          const left = applyHunks(file.oldPath as string, text, file.hunks);
+          const left = applyHunks(file.oldPath as string, text, file.hunks, budget);
           if (left !== "") {
             return invalid(
               `${where}: the diff deletes the file, but its hunks do not cover all of it; the file in the workspace has more lines than the diff removes`,
@@ -615,7 +661,7 @@ export async function stageCommitDiff(
         );
       }
       try {
-        result = { bytes: new TextEncoder().encode(applyHunks(newPath, text, file.hunks)) };
+        result = { bytes: new TextEncoder().encode(applyHunks(newPath, text, file.hunks, budget)) };
       } catch (error) {
         if (error instanceof HunkError) return invalid(error.message);
         throw error;

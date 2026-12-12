@@ -120,6 +120,14 @@ export function parseHunks(
       // as `git apply` reads it.
       const kind = line === "" ? " " : line[0];
       if (kind !== " " && kind !== "-" && kind !== "+") break;
+      if (
+        ((kind === " " || kind === "-") && hunk.oldNoNewline) ||
+        ((kind === " " || kind === "+") && hunk.newNoNewline)
+      ) {
+        throw new HunkError(
+          `${where(path, index, hunk)}, line ${i + lineOffset} of the diff: ${quoteLine(line)} follows a "\\ No newline at end of file" marker on the same side, but that marker must follow the last line of the file`,
+        );
+      }
       const text = line.slice(1);
       if (kind === " " || kind === "-") {
         if (oldDone) {
@@ -197,7 +205,11 @@ function fromLines({ lines, eofNewline }: TextLines): string {
  */
 export const MAX_LINE_COMPARISONS = 20_000_000;
 
-class Budget {
+/**
+ * The line comparisons left for one request. Callers share one across every
+ * file they apply, so the cap is per request, not per file.
+ */
+export class HunkBudget {
   spent = 0;
   spend(path: string): void {
     this.spent++;
@@ -213,7 +225,7 @@ function matchesAt(
   file: readonly string[],
   at: number,
   want: readonly string[],
-  budget: Budget,
+  budget: HunkBudget,
   path: string,
 ): boolean {
   if (at < 0 || at + want.length > file.length) return false;
@@ -263,9 +275,13 @@ function diagnose(
  * Apply `hunks` to `text`, the file as the workspace has it. Throws a
  * HunkError naming the hunk and line on any mismatch; never applies partly.
  */
-export function applyHunks(path: string, text: string, hunks: readonly Hunk[]): string {
+export function applyHunks(
+  path: string,
+  text: string,
+  hunks: readonly Hunk[],
+  budget: HunkBudget = new HunkBudget(),
+): string {
   const file = toLines(text);
-  const budget = new Budget();
   const out: string[] = [];
   let cursor = 0;
   let eofNewline = file.eofNewline;
@@ -337,7 +353,7 @@ export function applyHunks(path: string, text: string, hunks: readonly Hunk[]): 
       }
     }
     for (let k = cursor; k < at; k++) out.push(file.lines[k] as string);
-    out.push(...hunk.newLines);
+    for (const line of hunk.newLines) out.push(line);
     cursor = end;
     if (reachesEnd) eofNewline = !hunk.newNoNewline;
   }

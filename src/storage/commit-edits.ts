@@ -18,7 +18,7 @@ import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, fromPromise, ok } from "../utils/result";
 import { MAX_FILE_BYTES, type NodeFS } from "./git-ops";
-import { HunkError, applyHunks, parseHunks, quoteLine } from "./hunks";
+import { HunkBudget, HunkError, applyHunks, parseHunks, quoteLine } from "./hunks";
 
 export interface CommitEdits {
   /** Repo-relative paths of tracked files to remove. */
@@ -294,6 +294,7 @@ export async function applyCommitPatches(
   }
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const results: Record<string, string> = {};
+  const budget = new HunkBudget();
   for (const path of paths) {
     const entry = lookup.data.files.get(path);
     if (!entry) {
@@ -317,7 +318,7 @@ export async function applyCommitPatches(
     const patchText = patches[path] as string;
     let patched: string;
     try {
-      patched = applyPatchEntry(path, base, patchText);
+      patched = applyPatchEntry(path, base, patchText, budget);
     } catch (error) {
       if (error instanceof HunkError) return invalid(error.message);
       throw error;
@@ -335,8 +336,15 @@ export async function applyCommitPatches(
  * optional) to `base`. Throws a HunkError that names the hunk and line on any
  * problem (SI-138), in place of the diff library's bare parser messages.
  */
-function applyPatchEntry(path: string, base: string, patchText: string): string {
+function applyPatchEntry(
+  path: string,
+  base: string,
+  patchText: string,
+  budget: HunkBudget,
+): string {
   const lines = patchText.split("\n");
+  // The empty string after the final newline is not a line of the patch.
+  if (patchText.endsWith("\n")) lines.pop();
   let i = 0;
   // Optional headers before the first hunk, as `git diff` prints them.
   while (i < lines.length && !(lines[i] as string).startsWith("@@")) {
@@ -379,5 +387,5 @@ function applyPatchEntry(path: string, base: string, patchText: string): string 
       `the patch for ${path}, line ${k + 1}: unexpected ${quoteLine(line)} after the last hunk. Likely cause: a hunk with more lines than its header counts`,
     );
   }
-  return applyHunks(path, base, hunks);
+  return applyHunks(path, base, hunks, budget);
 }
