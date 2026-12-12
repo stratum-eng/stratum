@@ -3,6 +3,11 @@
 ## List Workspaces
 `GET /api/workspaces/{namespace}/{slug}/workspaces`
 
+Needs write access to the project. A workspace is an in-progress fork, so even
+on a public project the list (and each workspace's git remote) is for the
+people who can write to it; anyone else gets `404`, as for a project they
+cannot see.
+
 ## Create Workspace
 `POST /api/workspaces/{namespace}/{slug}/workspaces`
 
