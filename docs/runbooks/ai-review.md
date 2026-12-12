@@ -1,15 +1,17 @@
 # AI code review on our own pull requests
 
-Three reviewers comment on every ready pull request to this repository. None is a required check
+Two reviewers comment on every ready pull request to this repository. None is a required check
 or a merge gate; their findings are advisory and AGENTS.md says how to read them before merging.
 
 | Reviewer | Where it runs | What it costs |
 |---|---|---|
 | **Stratum Review** | Stratum's own evaluation of the change, and its GitHub review | metered per change (AI Gateway) |
 | **Claude Code review** (`claude[bot]`) | `.github/workflows/claude-review.yml`, once per PR | Jordan's Claude subscription, $0 extra |
-| CodeRabbit | CodeRabbit's GitHub App | subscription, to be cancelled once Claude Code review has proven itself |
 
-PR-Agent ran here until December 2026; see [PR-Agent (retired)](#pr-agent-retired).
+PR-Agent ran here until December 2026; see [PR-Agent (retired)](#pr-agent-retired). CodeRabbit
+reviewed here until its subscription ended on Dec 12, 2026 (Stratum issue #162). Its one custom
+check, "User-facing changes are documented", already runs as Stratum Review's `docs` check
+(`stratum/review/docs`, SI-61), so nothing it checked is left uncovered.
 
 ## Claude Code review
 

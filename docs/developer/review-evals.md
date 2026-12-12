@@ -192,8 +192,8 @@ reviewers saw. Every case sets `shouldPass` by the rule below: only a `major` or
 a change. Four earlier cases with only minor findings (#328 3a1afe0, #495 ca3d78a and d3d04f7, #500
 b3773f1) were marked to fail until Dec 6, so verdict accuracy before then is not comparable.
 
-**Adding a case.** While CodeRabbit and PR-Agent still review this repository, every finding either
-raises on a pull request becomes a case: the diff at the commit the finding was raised on, the finding
+**Adding a case.** While CodeRabbit and PR-Agent reviewed this repository (until December 2026),
+every finding either raised on a pull request became a case: the diff at the commit the finding was raised on, the finding
 anchored at its file and new-side lines, `shouldPass: false` when anything is `major` or worse and
 `true` otherwise. A pull request every reviewer passed cleanly is a clean negative.
 `tests/review-eval.test.ts` checks every case file's shape, and that `shouldPass` follows the rule.

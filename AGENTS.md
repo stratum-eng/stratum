@@ -103,19 +103,17 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    required checks are not enough: the bots are not required checks, and a finding that lands
    after the merge needs a follow-up pull request.
    - **Stratum Review is the one that must have run.** Its review and the `stratum/evaluation`
-     status must be on the current head SHA. Jordan's standing rule: "As long as stratum review
-     ran you can ignore coderabbit."
-   - **Claude Code review and CodeRabbit: wait only while a run is in progress.** Claude Code
-     review is running if
+     status must be on the current head SHA. CodeRabbit no longer reviews this repository (its
+     subscription ended Dec 12, 2026, Stratum issue #162): don't wait for it. Its threads left
+     open on older pull requests still count, like any other finding.
+   - **Claude Code review: wait only while a run is in progress.** It is running if
      `gh api "repos/stratum-eng/stratum/actions/workflows/claude-review.yml/runs?status=in_progress"`
      or the same with `status=queued` lists a run for the pull request's branch (read
-     `workflow_runs`; the `total_count` beside it can be stale). CodeRabbit is running while its
-     summary comment says the review is in progress. If either is capped, rate-limited or out of
-     runs, or finished green without posting a review (Claude Code review's daily cap, its
-     20-minute timeout and an expired token all do this; a finished review always leaves a
-     "Claude Code review" summary comment, "No problems found." when it raised nothing), say so
-     in one comment on the pull request and go ahead. Don't hold the merge for a bot that will
-     not run.
+     `workflow_runs`; the `total_count` beside it can be stale). If it is capped, rate-limited or
+     out of runs, or finished green without posting a review (its daily cap, its 20-minute
+     timeout and an expired token all do this; a finished review always leaves a "Claude Code
+     review" summary comment, "No problems found." when it raised nothing), say so in one
+     comment on the pull request and go ahead. Don't hold the merge for a bot that will not run.
 
    Then read every finding any bot posted (review threads, review bodies and summary comments),
    and fix or answer each real one before you merge. A finding on an older commit still counts

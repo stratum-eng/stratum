@@ -71,19 +71,21 @@ if it was promoted, the pull request. Then do the first that applies:
    finding; after two review rounds, file the minor and nit findings still open
    as one follow-up issue and answer their threads with "tracked in SI-N"
    (Stratum issue #145, and AGENTS.md's review rounds). That resolves
-   CodeRabbit's and Stratum Review's threads; a Claude Code or github-actions
+   Stratum Review's threads (and any CodeRabbit thread left from before it was
+   retired on Dec 12, 2026); a Claude Code or github-actions
    thread still resolves only once the code under it changed, so if one of
    those holds the merge, say in your report that it waits on a person.
    Blocker, major and security findings are always fixed. Then, in your answer's `github` list: a `reply`
    on each thread you don't fix, saying why, and a `resolve` for each review
-   bot's thread you fixed or answered. CodeRabbit's and Stratum Review's threads
-   resolve once fixed or answered; a Claude Code or github-actions finding
+   bot's thread you fixed or answered. Stratum Review's threads, and leftover
+   CodeRabbit ones, resolve once fixed or answered; a Claude Code or github-actions finding
    resolves only once the code under it changed, so answering it isn't enough.
    A thread a person started is theirs to resolve: reply to it, and the workflow
    refuses a `resolve` on it. If one still holds the merge, say so in your
-   report. A CodeRabbit "changes requested" review whose findings are
-   all fixed or answered is stale: Jordan's rule is that CodeRabbit is advisory
-   once Stratum Review ran, so ask for a `dismiss` with a one-line reason. The
+   report. CodeRabbit no longer reviews this repository, but a "changes
+   requested" review it left before Dec 12, 2026 whose findings are all fixed
+   or answered is stale: Jordan's rule is that CodeRabbit is advisory once
+   Stratum Review ran, so ask for a `dismiss` with a one-line reason. The
    workflow dismisses only CodeRabbit's requests for changes; a person's review
    it never touches, so park the task and say so.
 4. **Nothing is wrong and it is waiting** (checks running, review running):

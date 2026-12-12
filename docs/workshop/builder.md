@@ -139,9 +139,10 @@ check (Docs & Changelog, the package suites) must be green too. A
 - **Review.** Read every review and review comment
   (`gh api repos/stratum-eng/stratum/pulls/<n>/reviews` and `.../comments`).
   Fix real findings the same way. Reply on a thread you don't fix, saying why.
-  CodeRabbit's findings are advisory when Stratum's own review ran on the
-  revision; a CodeRabbit "changes requested" review that is stale (its findings
-  are fixed) still blocks the merge, so report it rather than dismissing it.
+  CodeRabbit no longer reviews this repository (retired Dec 12, 2026); don't
+  wait for it. A CodeRabbit "changes requested" review left from before then
+  that is stale (its findings are fixed) still blocks the merge, so report it
+  rather than dismissing it.
 - **Ready means:** every required check green, no unresolved review comment,
   no review requesting changes, and the branch not behind `main` in a way that
   conflicts. Check all four with `gh api` just before you act. Don't assume.
