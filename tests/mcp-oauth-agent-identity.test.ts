@@ -330,7 +330,7 @@ describe("a grant bound to a new agent", () => {
 
     const who = await callTool(tokens.access_token, "stratum_whoami");
     expect(who.error).toBeUndefined();
-    const { server, ...identity } = JSON.parse(toolText(who)) as Record<string, unknown>;
+    const { server, toolList, ...identity } = JSON.parse(toolText(who)) as Record<string, unknown>;
     expect(identity).toEqual({
       actingAs: "agent",
       agent: { id: agentId, name: "Claude Code" },
@@ -343,6 +343,8 @@ describe("a grant bound to a new agent", () => {
       "version",
       "versionId",
     ]);
+    // And the tool list the server serves (SI-116), also public.
+    expect(Object.keys(toolList as object).sort()).toEqual(["names", "tools", "version"]);
     // The agent acts for the owner but is not handed their email.
     expect(toolText(who)).not.toContain("alice@test");
 

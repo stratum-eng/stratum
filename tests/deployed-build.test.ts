@@ -13,7 +13,8 @@ import { deployedBuild } from "../src/deployed-build";
 import { BUILD_COMMIT } from "../src/generated/build-commit";
 import buildCommitSource from "../src/generated/build-commit.ts?raw";
 import type { StratumClient } from "../src/mcp/client";
-import { STALE_TOOL_LIST_HINT, buildTools, toolListStamp } from "../src/mcp/tools";
+import { handleMessage } from "../src/mcp/protocol";
+import { STALE_TOOL_LIST_HINT, buildTools, toolListStamp, toolListVersion } from "../src/mcp/tools";
 import { healthRouter } from "../src/routes/health";
 import { mcpServerVersion } from "../src/routes/mcp";
 import type { Env } from "../src/types";
@@ -156,10 +157,57 @@ describe("telling a stale MCP tool list from the server (SI-80)", () => {
     expect(mcpServerVersion(SHA)).toBe(`${STRATUM_VERSION}+41ee650a2417`);
   });
 
-  it("stamps whoami's description with the commit the tool list came from", () => {
+  it("stamps whoami's description with the tool list's version and commit", () => {
     expect(toolListStamp(null)).toBe("");
-    expect(whoami(SHA).description).toContain("came from Stratum commit 41ee650a2417");
-    expect(whoami(null).description).not.toContain("came from Stratum commit");
+    const version = toolListVersion(buildTools(client, { commit: SHA }));
+    expect(version).toMatch(/^[0-9a-f]{14}$/);
+    expect(whoami(SHA).description).toContain(
+      `This tool list is version ${version} (from Stratum commit 41ee650a2417)`,
+    );
+    expect(whoami(null).description).toContain(`This tool list is version ${version}:`);
+  });
+
+  it("keeps the version across deploys that change no tool, and changes it when a tool changes (SI-116)", () => {
+    const tools = buildTools(client, { commit: SHA });
+    expect(toolListVersion(buildTools(client, { commit: OTHER }))).toBe(toolListVersion(tools));
+    const changed = tools.map((t) =>
+      t.name === "stratum_commit" ? { ...t, description: `${t.description} More.` } : t,
+    );
+    expect(toolListVersion(changed)).not.toBe(toolListVersion(tools));
+    const fewer = tools.filter((t) => t.name !== "stratum_commit_part");
+    expect(toolListVersion(fewer)).not.toBe(toolListVersion(tools));
+  });
+
+  it("returns the tool list the server serves now, to compare with that stamp", async () => {
+    const tools = buildTools(client, { commit: SHA });
+    const result = (await whoami(SHA).handler({})) as { content: Array<{ text: string }> };
+    const body = JSON.parse(result.content[0]?.text ?? "{}") as {
+      toolList: { version: string; tools: number; names: string[] };
+    };
+    expect(body.toolList.version).toBe(toolListVersion(tools));
+    expect(body.toolList.tools).toBe(tools.length);
+    expect(body.toolList.names).toContain("stratum_commit_part");
+  });
+
+  it("names the server's tool-list version when a call is refused for an unknown tool or argument", async () => {
+    const tools = buildTools(client, { commit: SHA });
+    const version = toolListVersion(tools);
+    const bad = (await whoami(SHA).handler({ label: "bug" })) as {
+      content: Array<{ text: string }>;
+    };
+    expect(bad.content[0]?.text).toContain(
+      `tool list is version ${version}, with ${tools.length} tools`,
+    );
+    const unknown = await handleMessage(
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "stratum_teleport" } },
+      { tools, serverVersion: "x" },
+    );
+    expect(JSON.stringify(unknown)).toContain(`tool list is version ${version}`);
+    const init = await handleMessage(
+      { jsonrpc: "2.0", id: 2, method: "initialize", params: {} },
+      { tools, serverVersion: "x" },
+    );
+    expect(JSON.stringify(init)).toContain(`Tool list version ${version}`);
   });
 
   it("returns the server's current commit, to compare with that stamp", async () => {
