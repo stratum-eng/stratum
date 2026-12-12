@@ -1669,7 +1669,18 @@ export async function record({ github, context, core }) {
   // isn't trusted to speak for that job.
   const expected = expectedArtifacts(process.env.PLAN_MATRIX);
   try {
-    for (const name of await readdir(dir)) {
+    const listed = await readdir(dir);
+    // download-artifact puts a lone matching artifact's files straight into the
+    // folder, with no folder of its own, so its name is gone. Take it from the
+    // run's own artifact list instead (the workflow names them), and only when
+    // exactly one usage artifact was uploaded.
+    const folders = new Map(listed.filter((n) => n !== "usage.json").map((n) => [n, n]));
+    if (listed.includes("usage.json")) {
+      const only = await loneUsageArtifact({ github, context, core });
+      if (only && !folders.has(only)) folders.set(only, "");
+      else core.warning("Skipped usage.json: can't tell which agent's artifact it is.");
+    }
+    for (const [name, folder] of folders) {
       try {
         // The folder's name comes from the workflow (the artifact name), the
         // file from the agent's machine: the name says whose writes these are.
@@ -1679,7 +1690,7 @@ export async function record({ github, context, core }) {
           continue;
         }
         expected.delete(name);
-        const file = JSON.parse(await readFile(join(dir, name, "usage.json"), "utf8"));
+        const file = JSON.parse(await readFile(join(dir, folder, "usage.json"), "utf8"));
         files.push({ ...(file && typeof file === "object" ? file : {}), ...who });
       } catch (error) {
         core.warning(`Could not read ${name}: ${error.message}`);
@@ -1764,6 +1775,28 @@ export function artifactOwner(name) {
   if (name === "usage-foreman") return { role: "foreman", issue: "" };
   const match = String(name).match(/^usage-(builder|designer|tester|reviewer)-SI-(\d+)$/);
   return match ? { role: match[1], issue: match[2] } : null;
+}
+
+/**
+ * The name of this run's one usage artifact, from GitHub's list of the run's
+ * artifacts, or null when there isn't exactly one or the list can't be read.
+ */
+export async function loneUsageArtifact({ github, context, core }) {
+  try {
+    const { data } = await github.rest.actions.listWorkflowRunArtifacts({
+      owner: context.repo.owner,
+      repo: context.repo.repo,
+      run_id: context.runId,
+      per_page: 100,
+    });
+    const names = (data?.artifacts ?? [])
+      .map((artifact) => artifact?.name)
+      .filter((name) => typeof name === "string" && name.startsWith("usage-"));
+    return names.length === 1 ? names[0] : null;
+  } catch (error) {
+    core.warning(`Could not list this run's artifacts: ${error.message}`);
+    return null;
+  }
 }
 
 /** GitHub issue that carries the soak ledger (docs/workshop/foreman.md, step 8). */

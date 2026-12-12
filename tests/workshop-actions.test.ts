@@ -2063,6 +2063,66 @@ describe("credentials in what agents write", () => {
   });
 });
 
+describe("a run where the foreman is the only agent", () => {
+  async function recordFlat(artifacts: string[]) {
+    const dir = mkdtempSync("/tmp/workshop-usage-");
+    // download-artifact's layout when only one artifact matches: no folder.
+    writeFileSync(
+      `${dir}/usage.json`,
+      JSON.stringify({
+        role: "foreman",
+        issue: "",
+        output: { assignments: [], report: "r", soak_ledger: "Soak day 3" },
+        result: {},
+      }),
+    );
+    const github = {
+      rest: {
+        actions: {
+          listWorkflowRunArtifacts: vi.fn(async () => ({
+            data: { artifacts: artifacts.map((name) => ({ name })) },
+          })),
+        },
+        pulls: { get: vi.fn() },
+        issues: { createComment: vi.fn(async () => ({ data: {} })) },
+      },
+    };
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    summary.addRaw.mockReturnValue(summary);
+    const core = { warning: vi.fn(), info: vi.fn(), error: vi.fn(), setFailed: vi.fn(), summary };
+    vi.stubEnv("USAGE_DIR", dir);
+    vi.stubEnv("PLAN_MATRIX", JSON.stringify({ include: [] }));
+    vi.stubEnv("STRATUM_API_TOKEN", "");
+    try {
+      await record({
+        github,
+        context: { repo: { owner: "stratum-eng", repo: "stratum" }, runId: 7 },
+        core,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    return { github, core };
+  }
+
+  it("still records the foreman's file when it's the run's only usage artifact", async () => {
+    const { github } = await recordFlat(["usage-foreman", "screenshots-designer"]);
+    expect(github.rest.actions.listWorkflowRunArtifacts).toHaveBeenCalledWith(
+      expect.objectContaining({ run_id: 7 }),
+    );
+    expect(github.rest.issues.createComment).toHaveBeenCalledWith(
+      expect.objectContaining({ issue_number: 423, body: "Soak day 3" }),
+    );
+  });
+
+  it("skips a folderless file when it can't tell whose it is", async () => {
+    const { github, core } = await recordFlat(["usage-foreman", "usage-builder-SI-67"]);
+    expect(github.rest.issues.createComment).not.toHaveBeenCalled();
+    expect(core.warning).toHaveBeenCalledWith(expect.stringMatching(/can't tell which agent/));
+  });
+});
+
 describe("the run-level credential check (SI-136)", () => {
   // Built from parts so this file holds nothing a secret scanner reads as a key.
   const fakeClaude = ["sk", "ant", "oat01", "FAKExNOTxAxREALxKEYx0123456789abcdefABCDEF"].join("-");
