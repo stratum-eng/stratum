@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { createPatch } from "diff";
 import git from "isomorphic-git";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const pushes = vi.hoisted(() => ({ count: 0 }));
 
@@ -360,6 +361,76 @@ describe("commit route patch validation", () => {
     const sha256 = createHash("sha256").update(DIFF, "utf8").digest("hex");
     await app.fetch(req({ diff: DIFF, base: "abc1234", sha256 }), await seededEnv());
     expect(vi.mocked(cloneRepo)).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      "an upload with a diff",
+      { upload: `upl_${"a".repeat(32)}`, parts: 1, sha256: "0".repeat(64), diff: DIFF },
+      "send upload alone",
+    ],
+    [
+      "a malformed upload id",
+      { upload: "upl_x", parts: 1, sha256: "0".repeat(64) },
+      "upload must be",
+    ],
+    [
+      "an upload without parts",
+      { upload: `upl_${"a".repeat(32)}`, sha256: "0".repeat(64) },
+      "parts is required",
+    ],
+    [
+      "an upload without a sha256",
+      { upload: `upl_${"a".repeat(32)}`, parts: 1 },
+      "sha256 is required",
+    ],
+  ])("refuses %s before cloning", async (_label, body, message) => {
+    const res = await app.fetch(req(body), await seededEnv());
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain(message);
+    expect(vi.mocked(cloneRepo)).not.toHaveBeenCalled();
+  });
+
+  function partReq(body: Record<string, unknown>): Request {
+    return new Request("http://localhost/api/workspaces/myws/commit-parts", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${OWNER_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ projectId: PROJECT_ID, kind: "diff", ...body }),
+    });
+  }
+  const hash = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+
+  it("takes a diff in parts and lets the finished upload past validation to the clone", async () => {
+    const env = await seededEnv();
+    (env as unknown as { DB: D1Database }).DB = makeSqliteD1().db;
+    const [one, two] = [DIFF.slice(0, 40), DIFF.slice(40)];
+    const first = await app.fetch(partReq({ part: 1, data: one, sha256: hash(one) }), env);
+    expect(first.status).toBe(200);
+    const { upload } = (await first.json()) as { upload: string };
+    const missing = await app.fetch(
+      req({ upload, parts: 2, sha256: hash(DIFF), base: "abc1234" }),
+      env,
+    );
+    expect(missing.status).toBe(400);
+    expect(await missing.text()).toContain("missing part 2 of 2");
+    const second = await app.fetch(partReq({ upload, part: 2, data: two, sha256: hash(two) }), env);
+    expect(((await second.json()) as { received: number[] }).received).toEqual([1, 2]);
+    const wrong = await app.fetch(
+      req({ upload, parts: 2, sha256: "0".repeat(64), base: "abc1234" }),
+      env,
+    );
+    expect(await wrong.text()).toContain("changed in transit");
+    expect(vi.mocked(cloneRepo)).not.toHaveBeenCalled();
+    await app.fetch(req({ upload, parts: 2, sha256: hash(DIFF), base: "abc1234" }), env);
+    expect(vi.mocked(cloneRepo)).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a part whose data does not match its sha256", async () => {
+    const env = await seededEnv();
+    (env as unknown as { DB: D1Database }).DB = makeSqliteD1().db;
+    const res = await app.fetch(partReq({ part: 1, data: "abc", sha256: hash("abd") }), env);
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("arrived changed in transit");
   });
 
   it("lets a patch-only commit past validation to the clone", async () => {

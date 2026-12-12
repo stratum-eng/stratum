@@ -906,6 +906,9 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   "POST /api/projects/:namespace/:slug/webhooks/:id/regenerate-secret",
   "POST /api/projects/conflicts/:id/resolve",
   "POST /api/workspaces/:name/commit",
+  // SI-138: authorizes through the same authorizeCommit as the commit route
+  // (canWriteProject and canWriteWorkspace with the request's binding).
+  "POST /api/workspaces/:name/commit-parts",
   "POST /api/workspaces/:namespace/:slug/workspaces",
   // #408: authorizes through canWriteProject and canWriteWorkspace with the
   // request's binding, and the credential it mints is bound to that project.
