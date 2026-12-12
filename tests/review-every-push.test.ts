@@ -276,6 +276,7 @@ describe("review every push (SI-36)", () => {
         reviewedSha: TIP_1,
         tipSha: TIP_2,
         forkPointSha: "base-sha",
+        findingPaths: expect.any(Array),
       },
     );
     expect(prompts).toHaveLength(2);

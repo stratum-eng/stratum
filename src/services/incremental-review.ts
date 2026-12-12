@@ -89,6 +89,14 @@ export async function loadPriorReview(
   return latestReview(runs.data) ?? undefined;
 }
 
+/** The files the earlier findings name, as `formatFinding` writes them. */
+function findingPaths(findings: readonly string[]): string[] {
+  return findings.flatMap((finding) => {
+    const match = /^\[(?:blocker|major|minor|nit)\] (\S+?)(?::\d+(?:-\d+)?)? /.exec(finding);
+    return match ? [match[1] as string] : [];
+  });
+}
+
 /** An incremental review to run, and what its reason will say about it. */
 export interface PlannedIncrementalReview {
   input: IncrementalReviewInput;
@@ -129,6 +137,7 @@ export async function planIncrementalReview(args: {
     reviewedSha: prior.toSha,
     tipSha,
     forkPointSha: args.forkPointSha,
+    findingPaths: findingPaths(prior.findings),
   });
   if (delta.kind === "full") return full(delta.why);
   // New commits that net to no change (a commit and its revert) leave the

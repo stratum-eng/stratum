@@ -411,11 +411,22 @@ const DIFF_FILE_HEADER = /^\+\+\+ b\/(.+)$/;
 export function changedLinesByFile(diff: string): Map<string, Set<number>> {
   const out = new Map<string, Set<number>>();
   let file: string | undefined;
+  let oldPath: string | undefined;
   let line: number | undefined;
   for (const text of diff.split("\n")) {
     if (text.startsWith("diff --git ")) {
       file = undefined;
+      oldPath = undefined;
       line = undefined;
+      continue;
+    }
+    if (line === undefined && text.startsWith("--- a/")) {
+      oldPath = plainPath(text.slice("--- a/".length));
+      continue;
+    }
+    if (line === undefined && text === "+++ /dev/null") {
+      // A deleted file: its removals count as changes to its old path.
+      file = oldPath;
       continue;
     }
     const header = line === undefined ? DIFF_FILE_HEADER.exec(text) : null;
@@ -425,7 +436,7 @@ export function changedLinesByFile(diff: string): Map<string, Set<number>> {
     }
     const hunk = HUNK_HEADER.exec(text);
     if (hunk) {
-      line = Number(hunk[1]);
+      line = Math.max(1, Number(hunk[1]));
       continue;
     }
     if (file === undefined || line === undefined) continue;
@@ -445,7 +456,7 @@ export function changedLinesByFile(diff: string): Map<string, Set<number>> {
 
 /** An earlier finding as `formatFinding` wrote it: where it was and its category. */
 const PRIOR_FINDING =
-  /^\[(?:blocker|major|minor|nit)\] (\S+?)(?::(\d+)(?:-(\d+))?)? (.*?)(?:: .*)? \(([^,()]+), confidence [\d.]+\)$/s;
+  /^\[(?:blocker|major|minor|nit)\] (\S+?)(?::(\d+)(?:-\d+)?)? (.*) \(([^,()]+), confidence [\d.]+\)$/s;
 
 /**
  * A follow-up review's new findings, less those that only repeat what the last
@@ -462,15 +473,16 @@ export function dropRepeatedFindings(
   args: { priorFindings: readonly string[]; diff: string },
 ): { kept: ReviewFinding[]; dropped: ReviewFinding[] } {
   const changed = changedLinesByFile(args.diff);
-  const prior = args.priorFindings.flatMap((text) => {
-    const match = PRIOR_FINDING.exec(text);
+  const prior = args.priorFindings.flatMap((line) => {
+    const match = PRIOR_FINDING.exec(line);
     if (!match) return [];
-    const [, file, start, , title, category] = match;
+    const [, file, start, text, category] = match;
     return [
       {
         file: plainPath(file as string),
         line: start === undefined ? undefined : Number(start),
-        title: (title as string).trim().toLowerCase(),
+        // Title and body as one text: a title may hold ": " itself.
+        text: (text as string).trim().toLowerCase(),
         category: (category as string).trim().toLowerCase(),
       },
     ];
@@ -484,8 +496,14 @@ export function dropRepeatedFindings(
         earlier.category === finding.category.trim().toLowerCase() &&
         (earlier.line !== undefined && finding.line !== undefined
           ? Math.abs(earlier.line - finding.line) <= SAME_FINDING_LINE_SLACK
-          : earlier.title === finding.title.trim().toLowerCase()),
+          : sameTitle(earlier.text, finding.title)),
     );
+  // The earlier text is "title" or "title: body"; the new title must be all of
+  // the first, or end where the body starts.
+  const sameTitle = (text: string, title: string) => {
+    const t = title.trim().toLowerCase();
+    return text === t || text.startsWith(`${t}: `);
+  };
   const onChangedLine = (finding: ReviewFinding) => {
     const lines = edgesForPath(changed, finding.file);
     if (lines === undefined) return false;

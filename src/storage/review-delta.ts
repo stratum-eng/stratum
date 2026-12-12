@@ -16,7 +16,9 @@
  * merge, routine since SI-132). The delta then leaves out every file the
  * change itself does not touch at the new tip (its blob equals the new fork
  * point's), since what changed there came from the project, and keeps the
- * files the change touches (SI-145). A file both sides changed is reviewed
+ * files the change touches (SI-145), and any file an earlier finding names, so a
+ * fix that put such a file back as the project has it is still read before the
+ * finding is carried forward. A file both sides changed is reviewed
  * whole from the reviewed commit to the tip, which can show some of the
  * project's lines too; a follow-up drops minor findings on lines it did not
  * change (`dropRepeatedFindings`).
@@ -61,7 +63,13 @@ export async function buildReviewDelta(
   artifacts: ArtifactsNamespace | undefined,
   workspaceRemote: string,
   logger: Logger,
-  args: { reviewedSha: string; tipSha: string; forkPointSha: string },
+  args: {
+    reviewedSha: string;
+    tipSha: string;
+    forkPointSha: string;
+    /** Files the earlier findings name: kept in a delta across a merge. */
+    findingPaths?: readonly string[];
+  },
 ): Promise<ReviewDelta> {
   const { reviewedSha, tipSha } = args;
   if (artifacts === undefined) return { kind: "full", why: "no Artifacts binding" };
@@ -76,7 +84,12 @@ export async function buildReviewDelta(
 
 async function deltaFrom(
   repo: ArtifactsRepo,
-  args: { reviewedSha: string; tipSha: string; forkPointSha: string },
+  args: {
+    reviewedSha: string;
+    tipSha: string;
+    forkPointSha: string;
+    findingPaths?: readonly string[];
+  },
 ): Promise<ReviewDelta> {
   const { reviewedSha, tipSha, forkPointSha } = args;
   const known = new Map<string, ArtifactsCommitMetadata | null>();
@@ -138,7 +151,10 @@ async function deltaFrom(
     const own = await compareTrees(repo, repo, tip.treeHash, forkPoint.treeHash, trees, {
       modeChanges: true,
     });
-    const touched = new Set([...own.base, ...own.workspace].map(([path]) => path));
+    const touched = new Set([
+      ...[...own.base, ...own.workspace].map(([path]) => path),
+      ...(args.findingPaths ?? []),
+    ]);
     base = base.filter(([path]) => touched.has(path));
     workspace = workspace.filter(([path]) => touched.has(path));
   }

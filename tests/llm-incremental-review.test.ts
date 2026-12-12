@@ -317,6 +317,37 @@ describe("a follow-up keeps only what is new (SI-145)", () => {
     ]);
   });
 
+  it("does not let a resolved earlier finding hide a different one near it", async () => {
+    const earlier =
+      "[major] src/b.ts:1 Off by one: Reads past the end. (correctness, confidence 0.9)";
+    const { p } = provider({
+      score: 0.4,
+      summary: "Fixed one, found another.",
+      resolved: [1],
+      findings: [finding({ severity: "major", category: "correctness", title: "Null deref" })],
+    });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental([earlier]),
+    });
+    if (!result.success) throw result.error;
+    expect((result.data.issues ?? []).join("\n")).toContain("Null deref");
+    expect((result.data.review?.blocking ?? []).join("\n")).toContain("Null deref");
+  });
+
+  it("matches an earlier finding whose title holds a colon", async () => {
+    const earlier = "[minor] src/b.ts Retry: handle timeout: Waits forever. (docs, confidence 0.8)";
+    const { p } = provider({
+      score: 0.9,
+      summary: "Same again.",
+      findings: [finding({ line: undefined, title: "Retry: handle timeout" })],
+    });
+    const result = await new LLMEvaluator(p).evaluate(FULL, policy, logger, {
+      incrementalReview: incremental([earlier], []),
+    });
+    if (!result.success) throw result.error;
+    expect((result.data.issues ?? []).filter((i) => i.includes("Retry"))).toEqual([earlier]);
+  });
+
   it("keeps every finding of a first review, wherever it is", async () => {
     const { p } = provider({
       score: 0.9,
@@ -343,5 +374,21 @@ describe("a follow-up keeps only what is new (SI-145)", () => {
       "No AI review needed: the new commits only merge the project's default branch, so the change is what the last review read. 1 of 1 earlier finding is still open.",
     );
     expect(result.data.review?.findings).toEqual(["[nit] src/b.ts Name (style, confidence 0.9)"]);
+  });
+});
+
+describe("changedLinesByFile", () => {
+  it("counts a deleted file's removals under its old path", async () => {
+    const { changedLinesByFile } = await import("../src/evaluation/review-findings");
+    const diff = [
+      "diff --git a/docs/old.md b/docs/old.md",
+      "deleted file mode 100644",
+      "--- a/docs/old.md",
+      "+++ /dev/null",
+      "@@ -1,2 +0,0 @@",
+      "-one",
+      "-two",
+    ].join("\n");
+    expect(changedLinesByFile(diff).get("docs/old.md")?.size).toBeGreaterThan(0);
   });
 });

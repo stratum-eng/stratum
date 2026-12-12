@@ -758,8 +758,10 @@ export class LLMEvaluator implements Evaluator {
       // they are, so the verdict above still stands as the parts gave it.
       let found = verdicts.flatMap((v) => v.findings);
       if (incremental) {
+        // Against the earlier findings still open: one the new commits fixed
+        // must not hide a different problem found near it.
         const { kept, dropped } = dropRepeatedFindings(found, {
-          priorFindings,
+          priorFindings: stillOpen,
           diff: reviewDiff,
         });
         if (dropped.length > 0) {

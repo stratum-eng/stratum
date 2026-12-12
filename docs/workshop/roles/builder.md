@@ -70,8 +70,11 @@ if it was promoted, the pull request. Then do the first that applies:
    fix round for all of them). Never re-evaluate only for a minor or nit
    finding; after two review rounds, file the minor and nit findings still open
    as one follow-up issue and answer their threads with "tracked in SI-N"
-   (Stratum issue #145, and AGENTS.md's review rounds). Blocker, major and
-   security findings are always fixed. Then, in your answer's `github` list: a `reply`
+   (Stratum issue #145, and AGENTS.md's review rounds). That resolves
+   CodeRabbit's and Stratum Review's threads; a Claude Code or github-actions
+   thread still resolves only once the code under it changed, so if one of
+   those holds the merge, say in your report that it waits on a person.
+   Blocker, major and security findings are always fixed. Then, in your answer's `github` list: a `reply`
    on each thread you don't fix, saying why, and a `resolve` for each review
    bot's thread you fixed or answered. CodeRabbit's and Stratum Review's threads
    resolve once fixed or answered; a Claude Code or github-actions finding

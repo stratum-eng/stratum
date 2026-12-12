@@ -169,6 +169,36 @@ describe("buildReviewDelta", () => {
     expect(delta).toEqual({ kind: "delta", diff: "", commits: 1, acrossMerge: true });
   });
 
+  it("across a merge, keeps a file an earlier finding names even when put back as the project has it", async () => {
+    const { artifacts, oid } = await workspace([
+      FORK,
+      REVIEWED,
+      { label: "main2", tree: { ...FORK.tree, LICENSE: "x\n" }, parents: ["fork"] },
+      {
+        label: "merge",
+        tree: { ...REVIEWED.tree, LICENSE: "x\n" },
+        parents: ["reviewed", "main2"],
+      },
+      // The fix removes src/b.ts again: the change no longer touches it.
+      {
+        label: "fix",
+        tree: { ...FORK.tree, LICENSE: "x\n" },
+        parents: ["merge"],
+      },
+    ]);
+    const args = { reviewedSha: oid("reviewed"), tipSha: oid("fix"), forkPointSha: oid("main2") };
+    const without = await buildReviewDelta(artifacts, WORKSPACE, logger, args);
+    expect(without.kind === "delta" && without.diff).toBe("");
+    const withFinding = await buildReviewDelta(artifacts, WORKSPACE, logger, {
+      ...args,
+      findingPaths: ["src/b.ts"],
+    });
+    expect(withFinding.kind).toBe("delta");
+    if (withFinding.kind !== "delta") return;
+    expect(withFinding.diff).toContain("-export const b = 2;");
+    expect(withFinding.diff).not.toContain("LICENSE");
+  });
+
   it("reviews the whole change when the new fork point is not in its history", async () => {
     const { artifacts, oid } = await workspace([
       FORK,
