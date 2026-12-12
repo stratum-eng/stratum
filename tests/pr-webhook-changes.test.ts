@@ -367,8 +367,10 @@ describe("handlePullRequest", () => {
 
     expect(markChangeMerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
       mergedAt: "2026-12-05T18:56:27Z",
+      githubPrState: "closed",
     });
-    expect(recordGithubPrLink).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
+    // The closed state went in the same write as the merge (SI-49).
+    expect(recordGithubPrLink).not.toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
       githubPrState: "closed",
     });
     expect(updateChangeStatus).not.toHaveBeenCalled();
@@ -579,6 +581,7 @@ describe("pull request events for another PR on the change's branch", () => {
     await handlePullRequest(env, prPayload("closed", 42, true), logger);
     expect(markChangeMerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
       mergedAt: "2026-12-05T18:56:27Z",
+      githubPrState: "closed",
     });
 
     await handlePullRequest(env, prPayload("closed", 42, false), logger);
@@ -600,6 +603,7 @@ describe("pull request events for another PR on the change's branch", () => {
     await handlePullRequest(env, prPayload("closed", OTHER_PR, true), logger);
     expect(markChangeMerged).toHaveBeenCalledWith(env.DB, logger, CHANGE.id, {
       mergedAt: "2026-12-05T18:56:27Z",
+      githubPrState: "closed",
     });
 
     await handlePullRequest(env, prPayload("closed", OTHER_PR, false), logger);

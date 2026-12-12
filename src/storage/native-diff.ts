@@ -473,6 +473,11 @@ async function buildNative(
     );
   }
 
+  // Checked before any read is queued: a budget that ran out part way through
+  // would leave the reads already started running for nothing (SI-49).
+  if (compared.base.length + compared.workspace.length > MAX_DIFF_BLOB_READS) {
+    throw new NativeDiffUnavailable(`more than ${MAX_DIFF_BLOB_READS} blob reads`);
+  }
   const blobBudget = new DiffReadBudget(MAX_DIFF_BLOB_READS, "blob");
   const [baseContent, workspaceContent] = await Promise.all([
     readTexts(mergeBaseRepo, compared.base, blobBudget),

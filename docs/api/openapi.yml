@@ -3165,7 +3165,8 @@ paths:
       summary: Merge a change into its project
       description: |
         Users only. The change must be approved, accepted, or promoted (unless
-        forcing, which the project policy must allow). Branch protection,
+        forcing, which the project policy must allow). A `reverted` change is
+        refused with `400`, forced or not. Branch protection,
         stale-base (`requireFreshBase`), and stale-workspace (SEC-2) gates run
         before the merge. A change still `evaluating` is refused with `409`
         `EVALUATION_PENDING`, with or without force, and an `external` change

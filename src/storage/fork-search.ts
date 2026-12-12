@@ -47,8 +47,11 @@ export interface KnownHistory {
  * short side of the merge is reached first. A reader takes the last entry for
  * the change's first commit, so the order has to follow ancestry.
  *
- * Among commits neither of which descends from the other, the given order is
- * kept, so the result is the same on every read.
+ * The guarantee is ancestry order and a deterministic result: each step takes
+ * the earliest-listed commit whose descendants are all placed, so the same
+ * input always gives the same output. It does not keep the input order of
+ * every pair of unrelated commits, which no order can do: placing a parent
+ * late can let an unrelated commit listed after it go first.
  */
 export function newestFirst(
   commits: ChangeCommit[],

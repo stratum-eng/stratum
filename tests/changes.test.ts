@@ -6308,6 +6308,35 @@ describe("POST /api/changes/:id/evaluate — a request for changes during the ru
     expect(mergeWorkspaceIntoProject).not.toHaveBeenCalled();
   });
 
+  it("refuses to merge a reverted change, even forced (SI-49)", async () => {
+    // Evaluated as it is, so nothing else stops the merge first.
+    const pinned = await actual.updateChangeStatus(env.DB, quiet, changeId, "accepted", {
+      evalScore: 1,
+      evalPassed: true,
+      evaluatedSha: "old_sha",
+      evaluatedTreeOid: "old_tree",
+    });
+    if (!pinned.success) throw pinned.error;
+    await env.DB.prepare("UPDATE changes SET status = 'reverted' WHERE id = ?")
+      .bind(changeId)
+      .run();
+    vi.mocked(loadPolicy).mockResolvedValue({
+      ...mockPolicy,
+      merge: { allowForce: true },
+    });
+
+    for (const body of [undefined, { force: true }]) {
+      const merge = await app.fetch(
+        request("POST", `/api/changes/${changeId}/merge`, body, USER_AUTH),
+        env,
+      );
+      expect(merge.status).toBe(400);
+      expect(await merge.text()).toContain("A reverted change cannot be merged again");
+    }
+    expect(mergeWorkspaceIntoProject).not.toHaveBeenCalled();
+    expect(await statusNow()).toBe("reverted");
+  });
+
   it("records the files the evaluated diff touches, for overlap detection (SI-59)", async () => {
     diffAfter();
 

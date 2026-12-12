@@ -34,6 +34,13 @@ requireAll: true
 minScore: 0.5
 `;
 
+const CI_YAML = `steps:
+  - name: lint
+    run: npm run lint
+  - name: test
+    run: npm test
+`;
+
 function binding(
   files: Record<string, string>,
   options: { log?: () => Promise<unknown[]>; readFile?: () => Promise<Blob | null> } = {},
@@ -82,6 +89,38 @@ describe("loadPolicy with native reads", () => {
     });
     const cloned = await loadPolicy(REMOTE, "tok", logger, "main");
     expect(native).toEqual(cloned);
+  });
+
+  it("reads a valid .stratum/ci.yaml natively, as the clone path does (SI-49)", async () => {
+    const files = {
+      ".stratum/policy.yaml": POLICY_YAML,
+      ".stratum/ci.yaml": CI_YAML,
+    };
+    const { artifacts } = binding(files);
+    const native = await loadPolicy(REMOTE, "tok", logger, "main", undefined, { artifacts });
+    expect(native.configError).toBeUndefined();
+    expect(native.ci?.steps.map((step) => step.name)).toEqual(["lint", "test"]);
+    expect(readFileFromRepo).not.toHaveBeenCalled();
+
+    vi.mocked(readFileFromRepo).mockImplementation(async (_remote, _token, path) => {
+      const text = files[path as keyof typeof files];
+      return text === undefined
+        ? err(new AppError("Failed to read file", "FS_ERROR", 404))
+        : ok(text);
+    });
+    const cloned = await loadPolicy(REMOTE, "tok", logger, "main");
+    expect(native.ci).toEqual(cloned.ci);
+  });
+
+  it("fails closed on a malformed .stratum/ci.yaml read natively (SI-49)", async () => {
+    const { artifacts } = binding({
+      ".stratum/policy.yaml": POLICY_YAML,
+      ".stratum/ci.yaml": "steps:\n  - { name: lint, run: x, optinal: true }\n",
+    });
+    const policy = await loadPolicy(REMOTE, "tok", logger, "main", undefined, { artifacts });
+    expect(policy.ci).toBeUndefined();
+    expect(policy.configError).toMatch(/\.stratum\/ci\.yaml is present but invalid/);
+    expect(readFileFromRepo).not.toHaveBeenCalled();
   });
 
   it("falls back to stratum.config.json when there is no policy.yaml", async () => {

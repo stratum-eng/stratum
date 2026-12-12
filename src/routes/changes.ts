@@ -1022,6 +1022,11 @@ app.post("/changes/:id/merge", async (c) => {
     );
   }
 
+  // Not even forced: its merge would land the code while the change stays
+  // `reverted`, which `markChangeMerged` refuses to undo (SI-49).
+  if (change.status === "reverted") {
+    return badRequest("A reverted change cannot be merged again; open a new change");
+  }
   if (!MERGEABLE_STATUSES.includes(change.status) && !force) {
     return badRequest("Change must be approved, accepted, or promoted before merging");
   }

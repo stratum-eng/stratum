@@ -79,7 +79,7 @@ import { listOrgsForUser } from "../storage/orgs";
 import { ownerHasClaims, usernameNamespaceTaken } from "../storage/project-namespace";
 import { listSecretNames } from "../storage/project-secrets";
 import { getProvenance } from "../storage/provenance";
-import { getPushMirror } from "../storage/push-mirrors";
+import { getPushMirror, pushMirrorMode } from "../storage/push-mirrors";
 import { getRepoSize } from "../storage/repo-size";
 import { readRepoSnapshot } from "../storage/repo-snapshot";
 import {
@@ -1665,7 +1665,7 @@ async function renderChangesList(
   ]);
   facts.overlaps = overlaps;
   const now = new Date();
-  const layerMode = githubRepoKey(project) !== null;
+  const layerMode = await promotesToGitHub(c.env, logger, project);
   const views = rows.map((row) => ({ row, view: toChangeRowView(row, facts, { now, layerMode }) }));
   logger.debug("Rendering changes page", { name: project.name, changeCount: rows.length });
   return c.html(
@@ -1687,6 +1687,24 @@ async function renderChangesList(
       usageNotice={await usageBannerFor(c, logger)}
     />,
   );
+}
+
+/**
+ * Whether a project's accepted changes go on to a GitHub pull request, so the
+ * pages say "Ready to promote" rather than "Ready to merge". Only a project
+ * linked to GitHub and not mirroring to it (layer mode) promotes; one with a
+ * push mirror on (forge mode) merges in Stratum, and promoting there answers
+ * 409 PUSH_MIRROR_ENABLED (SI-49). The mirror is read only for a linked
+ * project; a failed read keeps the linked project's label, since this is only
+ * a label and the promote route checks again.
+ */
+export async function promotesToGitHub(
+  env: Pick<Env, "DB">,
+  logger: Logger,
+  project: ProjectEntry,
+): Promise<boolean> {
+  if (githubRepoKey(project) === null) return false;
+  return (await pushMirrorMode(env.DB, logger, project.id)) !== "forge";
 }
 
 // GET /p/:name/changes — Changes list
@@ -2014,7 +2032,7 @@ app.get("/changes/:id", async (c) => {
       overlaps={overlaps.get(change.id) ?? []}
       externalPullRequest={externalPullRequest}
       requireContributorAgreement={requireContributorAgreement}
-      layerMode={githubRepoKey(projectResult.data) !== null}
+      layerMode={await promotesToGitHub(c.env, logger, projectResult.data)}
       {...(importNotice(c.req.query("import")) !== undefined
         ? { importNotice: importNotice(c.req.query("import")) as string }
         : {})}

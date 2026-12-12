@@ -69,8 +69,11 @@ export async function applyPullRequestClosed(
   closed: PullRequestClosed,
 ): Promise<"merged" | "rejected" | null> {
   if (closed.merged) {
+    // The status and the pull request's state in one statement, so a failure
+    // between two writes can't leave a merged change with an open PR (SI-49).
     const merged = await markChangeMerged(db, logger, change.id, {
       ...(closed.mergedAt !== undefined ? { mergedAt: closed.mergedAt } : {}),
+      githubPrState: "closed",
     });
     if (!merged.success) {
       logger.warn("Could not record a merged pull request on its change", {
@@ -79,8 +82,11 @@ export async function applyPullRequestClosed(
       });
       return null;
     }
+    if (merged.data.transitioned) return "merged";
+    // Already merged (or reverted) in Stratum: still record that its pull
+    // request closed.
     await recordGithubPrLink(db, logger, change.id, { githubPrState: "closed" });
-    return merged.data.transitioned ? "merged" : null;
+    return null;
   }
   const closedResult = await markChangeClosedUnmerged(db, logger, change.id);
   if (!closedResult.success) return null;
@@ -185,10 +191,62 @@ async function layerModeClient(
   return { client: new GitHubClient(token.data.token, logger), repo };
 }
 
+/** Where a project's next reconcile pass starts. See {@link reconcilePromotedChanges}. */
+type ReconcileCursor = { promotedAt: string; id: string };
+
+function reconcileCursorKey(projectId: string): string {
+  return `pr_reconcile_cursor:${projectId}`;
+}
+
+async function readReconcileCursor(
+  kv: KVNamespace,
+  logger: Logger,
+  projectId: string,
+): Promise<ReconcileCursor | undefined> {
+  try {
+    const raw = await kv.get(reconcileCursorKey(projectId));
+    if (raw === null) return undefined;
+    const parsed = JSON.parse(raw) as Partial<ReconcileCursor>;
+    if (typeof parsed.promotedAt !== "string" || typeof parsed.id !== "string") return undefined;
+    return { promotedAt: parsed.promotedAt, id: parsed.id };
+  } catch (error) {
+    // A lost cursor only means this pass starts from the oldest again.
+    logger.warn("Could not read the promoted-change reconcile cursor", {
+      projectId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  }
+}
+
+/** Store where the next pass starts, or clear it so the next pass starts over. */
+async function writeReconcileCursor(
+  kv: KVNamespace,
+  logger: Logger,
+  projectId: string,
+  next: ReconcileCursor | undefined,
+): Promise<void> {
+  try {
+    if (next === undefined) await kv.delete(reconcileCursorKey(projectId));
+    else await kv.put(reconcileCursorKey(projectId), JSON.stringify(next));
+  } catch (error) {
+    logger.warn("Could not store the promoted-change reconcile cursor", {
+      projectId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 /**
  * Reconcile up to {@link RECONCILE_BATCH_LIMIT} of a project's promoted
- * changes, oldest promotion first, skipping ones promoted in the last
+ * changes in promotion order, skipping ones promoted in the last
  * {@link RECONCILE_MIN_AGE_MS}.
+ *
+ * A project with more open pull requests than one batch holds is paged
+ * through: a full batch leaves a cursor in KV after its last change, and the
+ * next pass carries on from there, starting over once a pass comes back short.
+ * Without it, the oldest {@link RECONCILE_BATCH_LIMIT} still-open pull requests
+ * were asked about on every pass and newer ones never were (SI-49).
  *
  * @returns how many changes moved to merged or rejected.
  */
@@ -199,13 +257,26 @@ export async function reconcilePromotedChanges(
   now: Date = new Date(),
 ): Promise<number> {
   try {
+    const cursor = await readReconcileCursor(env.STATE, logger, project.id);
     const listed = await listPromotedChanges(
       env.DB,
       logger,
       changeProjectScope(project),
       RECONCILE_BATCH_LIMIT,
+      cursor,
     );
-    if (!listed.success || listed.data.length === 0) return 0;
+    if (!listed.success) return 0;
+    const last = listed.data.at(-1);
+    if (listed.data.length >= RECONCILE_BATCH_LIMIT && last !== undefined) {
+      // A change with no promotion time stands at "", as the listing orders it.
+      await writeReconcileCursor(env.STATE, logger, project.id, {
+        promotedAt: last.promotedAt ?? "",
+        id: last.id,
+      });
+    } else if (cursor !== undefined) {
+      await writeReconcileCursor(env.STATE, logger, project.id, undefined);
+    }
+    if (listed.data.length === 0) return 0;
     const due = listed.data.filter((change) => isDue(change, now));
     if (due.length === 0) return 0;
     const github = await layerModeClient(env, logger, project);

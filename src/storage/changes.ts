@@ -454,13 +454,27 @@ export async function listPromotedChanges(
   logger: Logger,
   scope: ChangeProjectScope,
   limit: number,
+  /**
+   * List only changes after this one in promotion order (`promoted_at`, then
+   * id), so a caller can page through a backlog longer than `limit` (SI-49).
+   * A change with no `promoted_at` (a re-push can promote without one) counts
+   * as `""`: first in order, and still a place a cursor can stand.
+   */
+  after?: { promotedAt: string; id: string },
 ): Promise<Result<Change[], AppError>> {
   try {
+    const promotedAt = "COALESCE(promoted_at, '')";
+    const cursor =
+      after === undefined ? "" : ` AND (${promotedAt} > ? OR (${promotedAt} = ? AND id > ?))`;
     const result = await db
       .prepare(
-        `SELECT * FROM changes WHERE status = 'promoted' AND github_pr_number IS NOT NULL AND ${IN_PROJECT} ORDER BY promoted_at ASC LIMIT ?`,
+        `SELECT * FROM changes WHERE status = 'promoted' AND github_pr_number IS NOT NULL AND ${IN_PROJECT}${cursor} ORDER BY ${promotedAt} ASC, id ASC LIMIT ?`,
       )
-      .bind(...inProjectBindings(scope), limit)
+      .bind(
+        ...inProjectBindings(scope),
+        ...(after === undefined ? [] : [after.promotedAt, after.promotedAt, after.id]),
+        limit,
+      )
       .all<ChangeRow>();
     return ok((result.results ?? []).map(rowToChange));
   } catch (error) {
@@ -1214,7 +1228,14 @@ export async function markChangeMerged(
   db: D1Database,
   logger: Logger,
   id: string,
-  opts?: { evalScore?: number; evalPassed?: boolean; evalReason?: string; mergedAt?: string },
+  opts?: {
+    evalScore?: number;
+    evalPassed?: boolean;
+    evalReason?: string;
+    mergedAt?: string;
+    /** The pull request's state, written in the same statement as the merge (SI-49). */
+    githubPrState?: string;
+  },
 ): Promise<Result<{ transitioned: boolean }, NotFoundError | AppError>> {
   try {
     const existingRow = await db
@@ -1240,10 +1261,15 @@ export async function markChangeMerged(
     );
     addOptional("eval_reason", opts?.evalReason);
     addOptional("merged_at", opts?.mergedAt ?? new Date().toISOString());
+    addOptional("github_pr_state", opts?.githubPrState);
     bindings.push(id);
 
+    // A reverted change stays reverted: a late reconcile or a replayed event
+    // that still sees the old merge must not bring it back (SI-49).
     const result = await db
-      .prepare(`UPDATE changes SET ${assignments.join(", ")} WHERE id = ? AND status != 'merged'`)
+      .prepare(
+        `UPDATE changes SET ${assignments.join(", ")} WHERE id = ? AND status NOT IN ('merged', 'reverted')`,
+      )
       .bind(...bindings)
       .run();
     const transitioned = (result.meta?.changes ?? 0) > 0;
