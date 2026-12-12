@@ -43,6 +43,16 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
 2. **Fork a workspace**: `stratum_create_workspace`. Work in a local git worktree as usual, then
    push it with the remote and short-lived token from `stratum_workspace_remote`
    (`git push <remote> HEAD:main`). That token is a secret: never write it to a file or a commit.
+
+   **No git credential (a channel agent, or Actions)? Send the diff instead** (Stratum issue
+   #138). Make your commits locally, then send the whole `git diff --binary <fork point>` as
+   `stratum_commit`'s `diff`, with `base` set to that fork point and `sha256` to the diff's hash
+   (`git diff --binary <fork point> | sha256sum`), and `files: {}`. One call lands every new,
+   changed, deleted and renamed file, mode change and binary patch, and refuses a stale base, a
+   hash mismatch or a bad hunk by file, hunk and line. Check `landed.tree` against
+   `git write-tree`. For the next commit to the same workspace, diff against your previous local
+   commit and pass that `landed.tree` as `base`.
+
    **Before you push, if you changed anything under `docs/user-guide/` or `docs/api/`, run
    `cd website && npm run sync:guides` and commit the regenerated pages** under
    `website/src/content/docs/`. The docs check fails without them, and each miss costs a full CI

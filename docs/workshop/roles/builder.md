@@ -19,12 +19,14 @@ this file and `builder.md` differ, this file wins.
   which only a push can do: there, get the remote with the shortest expiry
   `stratum_workspace_remote` allows and use it through a credential helper.
   Commit locally as usual, then send each commit with `stratum_commit`, same
-  message: `patch` with each changed tracked text file's section of `git diff`
-  (no fuzz: diff against what the workspace has, and re-read and diff again if a
-  patch is refused), `files` for new files and binary ones, `delete` and
-  `rename` for removals and moves, `mode` for the executable bit. If the tool
-  has no `patch` argument, your tool list is older than the server: send whole
-  files in `files`. Over 8 MB, split the commit.
+  message, as one `diff`: the whole `git diff --binary <base>` output, with
+  `base` (the commit it was made against, or the `landed.tree` the previous
+  commit reported) and `sha256` (`git diff --binary <base> | sha256sum`), and
+  `files: {}`. It lands new, changed, deleted and renamed files, mode changes and
+  binary patches together, and a refusal names the file, hunk and line. If the
+  tool has no `diff` argument, your tool list is older than the server: use
+  `patch` with each changed tracked file's section of `git diff`, `files` for new
+  and binary files, `delete`, `rename` and `mode`. Over 8 MB, split the commit.
 - **Your GitHub token is read-only.** Code reaches GitHub only through Stratum:
   workspace, change, judge, `stratum_promote_change`. Never try another way.
   Anything else you'd write on a pull request (a reply, a resolved thread, a
