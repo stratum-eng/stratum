@@ -31,6 +31,7 @@ import { type DispatchOutcome, dispatchEvaluationRun } from "../services/evaluat
 import { dropRejectedConnection, resolvePrAuthor } from "../services/github-pr-author";
 import { loadPriorReview } from "../services/incremental-review";
 import { changePageUrl, recordPromotionWaiting } from "../services/promotion-waiting";
+import { workspaceLockRefusal } from "../services/workspace-lock";
 import { getCommitLogPreferNative } from "../storage/artifacts-reads";
 import { recordAudit } from "../storage/audit";
 import {
@@ -626,6 +627,9 @@ async function createChangeRoute(c: Context<{ Bindings: Env }>, projectName: str
   if (workspace.parent !== project.id && !legacyParents.has(workspace.parent)) {
     return badRequest(`Workspace '${body.workspace}' does not belong to project '${projectName}'`);
   }
+  // A workspace whose last change was rejected takes no new change (SI-142).
+  const locked = await workspaceLockRefusal(c.env.DB, logger, project, body.workspace);
+  if (locked) return locked;
 
   // With an evaluation queue bound, the change is created in `evaluating` and
   // the evaluators run on the queue consumer, so creation latency no longer

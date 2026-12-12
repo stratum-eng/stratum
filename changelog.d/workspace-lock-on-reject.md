@@ -1,0 +1,2 @@
+### Changed
+- **A workspace is locked once its change is rejected.** When a workspace has no open change and its newest settled change was rejected (by a maintainer, or by closing its pull request), pushes, commits, updates from the project, push credentials and new changes on it are refused with `WORKSPACE_LOCKED`, naming the rejected change. Its writers can still read and clone it; to continue the work, start a new workspace (SI-142).

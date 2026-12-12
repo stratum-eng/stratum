@@ -262,6 +262,12 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   update again, then re-apply your edits.
 - `WORKSPACE_MOVED` — `409` from the same update: a push landed on the
   workspace while it ran, so nothing was changed. Ask again.
+- `WORKSPACE_LOCKED` — `409` from a commit, an update, a remote credential or
+  a new change on a workspace whose work was turned down: it has no open
+  change and its newest settled change was rejected (by a maintainer, or by
+  closing its pull request). `rejectedChangeId` names that change. A `git push`
+  to it is refused in-protocol with the same words. Reads still work for its
+  writers; start a new workspace to continue the work.
 - `SUBMODULES_UNSUPPORTED` — a gitlink entry (any depth) and/or a root-level
   `.gitmodules` file was found on import, or in the workspace a change is being
   created from — a gated push and `POST /api/projects/{name}/changes` alike,

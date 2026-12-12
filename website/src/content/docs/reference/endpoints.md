@@ -332,6 +332,15 @@ on a public project the list (and each workspace's git remote) is for the
 people who can write to it; anyone else gets `404`, as for a project they
 cannot see.
 
+### Locked Workspaces
+
+A workspace whose work was turned down is locked: once it has no open change
+and its newest settled change was rejected (by a maintainer, or by closing its
+pull request), commits, updates, remote credentials and new changes on it are
+refused with `409 WORKSPACE_LOCKED` (with `rejectedChangeId`), and a `git push`
+to it is refused in-protocol with the same words. Its writers can still read
+and clone it. To continue the work, start a new workspace.
+
 ### Create Workspace
 `POST /api/workspaces/{namespace}/{slug}/workspaces`
 
