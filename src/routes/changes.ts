@@ -685,6 +685,14 @@ async function createChangeRoute(c: Context<{ Bindings: Env }>, projectName: str
       logger.error("Could not close a change whose workspace was deleted", closed.error, {
         changeId: outcome.data.change.id,
       });
+      return c.json(
+        {
+          error: `WORKSPACE_DELETED: workspace '${body.workspace}' was deleted while the change was being opened, and change ${outcome.data.change.id} could not be closed. Reject it.`,
+          code: "WORKSPACE_DELETED",
+          changeId: outcome.data.change.id,
+        },
+        500,
+      );
     }
     return c.json(
       {

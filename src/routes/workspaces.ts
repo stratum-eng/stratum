@@ -1476,7 +1476,10 @@ async function removeWorkspace(
   }
 
   const agentId = c.get("agentId");
-  await recordAudit(c.env.DB, logger, {
+  // The delete has happened by now and cannot be taken back, so a failed audit
+  // write does not turn it into an error. It is logged with everything the row
+  // would hold, and the answer says the row is missing.
+  const audited = await recordAudit(c.env.DB, logger, {
     action: "workspace.deleted",
     actorType: agentId !== undefined ? "agent" : "user",
     actorId: agentId ?? c.get("userId") ?? c.get("agentOwnerId"),
@@ -1490,8 +1493,22 @@ async function removeWorkspace(
     },
   });
 
+  if (!audited.success) {
+    logger.error("Workspace deleted without its audit row", audited.error, {
+      workspaceName,
+      projectId: project.id,
+      actorType: agentId !== undefined ? "agent" : "user",
+      actorId: agentId ?? c.get("userId") ?? c.get("agentOwnerId"),
+      createdAt: workspace.createdAt,
+    });
+  }
+
   logger.info("Workspace deleted", { workspaceName, projectId: project.id });
-  return ok({ deleted: true, workspace: workspaceName });
+  return ok({
+    deleted: true,
+    workspace: workspaceName,
+    ...(audited.success ? {} : { auditRecorded: false }),
+  });
 }
 
 // DELETE /workspaces/:namespace/:slug/workspaces/:name (SI-154)

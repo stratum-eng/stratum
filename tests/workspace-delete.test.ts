@@ -300,6 +300,18 @@ describe("stratum_delete_workspace (SI-154)", () => {
     expect(body.error).toContain("repository was kept");
   });
 
+  it("still answers a delete that went through when its audit row cannot be written", async () => {
+    const realPrepare = env.DB.prepare.bind(env.DB);
+    env.DB.prepare = ((sql: string) => {
+      if (sql.includes("INSERT INTO audit_log")) throw new Error("D1 down");
+      return realPrepare(sql);
+    }) as D1Database["prepare"];
+    const res = await del(OWNER_TOKEN);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ deleted: true, workspace: "ws", auditRecorded: false });
+    expect(store.has(wsKey("ws"))).toBe(false);
+  });
+
   it("refuses rather than deletes when the open-change check cannot run", async () => {
     const realPrepare = env.DB.prepare.bind(env.DB);
     env.DB.prepare = ((sql: string) => {
