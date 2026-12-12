@@ -76,11 +76,20 @@ function userMessages(provider: LlmProvider): string[] {
   return calls.map(([, messages]) => messages.find((m) => m.role === "user")?.content ?? "");
 }
 
-/** The highest new-side line number a numbered part shows for an entry of the replay file. */
+/**
+ * The last new-side line of the replay file a part shows, read from its hunk
+ * and continuation headers: a part filled to the window is sent without line
+ * numbers, so they are counted as the model would count them.
+ */
 function lastReplayLine(diff: string): number | undefined {
-  const numbers = [...diff.matchAll(/^(\d+)\t\+ {2}\{"turn"/gm)].map((m) => Number(m[1]));
-  return numbers.length > 0 ? Math.max(...numbers) : undefined;
+  const at = diff.indexOf(`diff --git a/${REPLAY}`);
+  if (at === -1) return undefined;
+  const next = diff.indexOf("\ndiff --git ", at + 1);
+  return pieceNewLineRange(diff.slice(at, next === -1 ? undefined : next))?.last;
 }
+
+/** Whether a part shows the replay file's closing bracket. */
+const showsClosingBracket = (diff: string) => /^(?:\d+\t)?\+\]$/m.test(diff);
 
 /**
  * A provider that, like the model on PR #614, calls the replay file truncated
@@ -96,7 +105,7 @@ function truncationProvider(
       const user = messages.find((m) => m.role === "user")?.content ?? "";
       const diff = user.split("Diff to review:\n")[1] ?? "";
       const last = lastReplayLine(diff);
-      const endsMidFile = last !== undefined && !/^\d+\t\+\]$/m.test(diff);
+      const endsMidFile = last !== undefined && !showsClosingBracket(diff);
       const findings = [
         ...(endsMidFile ? [{ ...finding(REPLAY, "JSON file is truncated"), line: last }] : []),
         ...extra(diff),
@@ -133,8 +142,8 @@ describe("planReview marks files split across parts as cut (SI-106)", () => {
       expect(range).not.toBeNull();
       if (!range) continue;
       const expected = [
-        ...(range.first > 1 ? [range.first] : []),
-        ...(range.last < lastLine ? [range.last] : []),
+        ...(range.first > 1 ? [{ side: "start", line: range.first }] : []),
+        ...(range.last < lastLine ? [{ side: "stop", line: range.last }] : []),
       ];
       expect(part.cut[0]?.edges).toEqual(expected);
     }
@@ -151,7 +160,7 @@ describe("planReview marks files split across parts as cut (SI-106)", () => {
 });
 
 describe("dropCutFileClaims (SI-106)", () => {
-  const cut = [{ path: REPLAY, edges: [240] }];
+  const cut = [{ path: REPLAY, edges: [{ side: "stop" as const, line: 240 }] }];
   const at = (title: string, line: number, file = REPLAY): ReviewFinding => ({
     ...finding(file, title),
     body: "",
@@ -174,10 +183,19 @@ describe("dropCutFileClaims (SI-106)", () => {
         dropped: 1,
       });
     }
-    expect(dropCutFileClaims([at("Truncated file", 238)], cut).dropped).toHaveLength(1);
+    // A few lines inside the edge, or past it where the model thinks the file ends.
+    expect(dropCutFileClaims([at("Truncated file", 231)], cut).dropped).toHaveLength(1);
+    expect(dropCutFileClaims([at("Truncated file", 262)], cut).dropped).toHaveLength(1);
     expect(
       dropCutFileClaims([{ ...at("Truncated file", 200), endLine: 241 }], cut).dropped,
     ).toHaveLength(1);
+    // Too far inside the part, or far past the edge, it is not about the edge.
+    expect(dropCutFileClaims([at("Truncated file", 225)], cut).kept).toHaveLength(1);
+    expect(dropCutFileClaims([at("Truncated file", 400)], cut).kept).toHaveLength(1);
+    // A start edge mirrors it: the first lines shown, or a little before them.
+    const start = [{ path: REPLAY, edges: [{ side: "start" as const, line: 241 }] }];
+    expect(dropCutFileClaims([at("Truncated file", 245)], start).dropped).toHaveLength(1);
+    expect(dropCutFileClaims([at("Truncated file", 300)], start).kept).toHaveLength(1);
   });
 
   it("matches the file however the finding names it", () => {
@@ -189,6 +207,27 @@ describe("dropCutFileClaims (SI-106)", () => {
   it("keeps a claim in the middle of what the part showed", () => {
     const real = at("The parser truncates user input before it is authenticated", 120);
     expect(dropCutFileClaims([real], cut).kept).toEqual([real]);
+  });
+
+  it("keeps behavior that only sounds like a cut file, at the edge of a cut source file", () => {
+    const source = "src/storage/huge-module.ts";
+    const sourceCut = [{ path: source, edges: [{ side: "stop" as const, line: 240 }] }];
+    for (const title of [
+      "The endpoint accepts invalid JSON",
+      "Session token truncation before the comparison",
+      "Unclosed resource when the read throws",
+      "Accepts an invalid object as config",
+    ]) {
+      const real = at(title, 240, source);
+      expect({ title, kept: dropCutFileClaims([real], sourceCut).kept }).toEqual({
+        title,
+        kept: [real],
+      });
+    }
+    // The same window does cut a source file's text short, and says so.
+    for (const title of ["Unterminated string literal", "Missing closing brace"]) {
+      expect(dropCutFileClaims([at(title, 240, source)], sourceCut).dropped).toHaveLength(1);
+    }
   });
 
   it("keeps a claim that names no line", () => {
@@ -234,6 +273,11 @@ describe("LLMEvaluator on a large JSON file split across parts (SI-106)", () => 
     if (!result.success) return;
     expect(result.data.passed).toBe(true);
     expect(result.data.score).toBeGreaterThanOrEqual(0.7);
+    // The model did report it, and the review dropped it.
+    expect(logger.info).toHaveBeenCalledWith(
+      "Dropped findings that judged a file cut for length",
+      expect.objectContaining({ dropped: 1 }),
+    );
     expect((result.data.issues ?? []).join("\n")).not.toContain("truncated");
   });
 
@@ -267,7 +311,7 @@ describe("LLMEvaluator on a large JSON file split across parts (SI-106)", () => 
         const diff = user.split("Diff to review:\n")[1] ?? "";
         const last = lastReplayLine(diff);
         const findings =
-          last !== undefined && !/^\d+\t\+\]$/m.test(diff)
+          last !== undefined && !showsClosingBracket(diff)
             ? [{ ...finding(REPLAY, "JSON file is truncated", "minor"), line: last }]
             : [];
         return ok({
@@ -282,6 +326,31 @@ describe("LLMEvaluator on a large JSON file split across parts (SI-106)", () => 
     if (!result.success) return;
     expect(result.data.passed).toBe(false);
     expect(result.data.score).toBeLessThan(0.7);
+  });
+
+  it("keeps a part's low score when it reports anything besides the dropped claim", async () => {
+    // The model's low score may be for the other finding, so the part is not
+    // raised to the threshold, and the change fails on that score.
+    const provider = truncationProvider((diff) =>
+      lastReplayLine(diff) !== undefined && !showsClosingBracket(diff)
+        ? [
+            {
+              ...finding(REPLAY, "Replay timestamps are not monotonic", "minor"),
+              body: "Turns 3 and 4 share a timestamp.",
+              line: 10,
+            },
+          ]
+        : [],
+    );
+    const diff = `${[smallFileDiff("src/a.ts"), jsonFileDiff(REPLAY, 745)].join("\n")}\n`;
+    const result = await new LLMEvaluator(provider).evaluate(diff, policy(), logger);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.passed).toBe(false);
+    expect(result.data.score).toBeLessThan(0.7);
+    const issues = (result.data.issues ?? []).join("\n");
+    expect(issues).toContain("Replay timestamps are not monotonic");
+    expect(issues).not.toContain("JSON file is truncated");
   });
 
   it("keeps a truncation finding on a JSON file the review saw whole", async () => {

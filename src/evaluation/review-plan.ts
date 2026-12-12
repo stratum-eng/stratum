@@ -470,12 +470,18 @@ export interface ReviewPart {
 export interface CutFile {
   path: string;
   /**
-   * New-side line numbers at which this part's view of the file starts or
-   * stops short of the file's own diff: the first line shown when an earlier
-   * part holds the lines before it, the last line shown when a later part (or
-   * nothing, past the budget) holds the lines after it.
+   * Where this part's view of the file stops short of the file's own diff, by
+   * new-side line: a `start` edge at the first line shown when an earlier part
+   * holds the lines before it, a `stop` edge at the last line shown when a
+   * later part (or nothing, past the budget) holds the lines after it.
    */
-  edges: number[];
+  edges: CutEdge[];
+}
+
+/** One edge of a part's view of a cut file. */
+export interface CutEdge {
+  side: "start" | "stop";
+  line: number;
 }
 
 const PIECE_HUNK_START = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
@@ -505,12 +511,12 @@ export function pieceNewLineRange(piece: string): { first: number; last: number 
 }
 
 /** Where piece `index` of `count` cuts its file short, by new-side line. */
-function pieceEdges(piece: string, index: number, count: number): number[] {
+function pieceEdges(piece: string, index: number, count: number): CutEdge[] {
   const range = pieceNewLineRange(piece);
   if (!range) return [];
-  const edges: number[] = [];
-  if (index > 0) edges.push(range.first);
-  if (index < count - 1) edges.push(range.last);
+  const edges: CutEdge[] = [];
+  if (index > 0) edges.push({ side: "start", line: range.first });
+  if (index < count - 1) edges.push({ side: "stop", line: range.last });
   return edges;
 }
 

@@ -1358,9 +1358,11 @@ function files(n: number): string {
 
 /**
  * A part's verdict without the findings that call a file it showed only some
- * of truncated or invalid (SI-106). When one of those was what failed the
- * part and nothing it kept blocks, the part passes and its score is raised to
- * the threshold: the low score was for the dropped finding.
+ * of truncated or invalid (SI-106). When a dropped finding blocked the part
+ * and the part reported nothing else, the part passes and its score is raised
+ * to the threshold: the low score was for the dropped finding. A part that
+ * still reports any other finding keeps its own score, which the threshold
+ * still judges.
  */
 function withoutCutFileClaims(
   outcome: Extract<PartOutcome, { kind: "verdict" }>,
@@ -1371,7 +1373,9 @@ function withoutCutFileClaims(
   const { kept, dropped } = dropCutFileClaims(outcome.findings, cut);
   if (dropped.length === 0) return { outcome, dropped: 0 };
   const passed = !kept.some(blocks);
-  const freed = !outcome.passed && passed && dropped.some(blocks);
+  // Only a part left with no findings at all is freed: anything it still
+  // reports may be what its low score was for.
+  const freed = !outcome.passed && kept.length === 0 && dropped.some(blocks);
   return {
     outcome: {
       ...outcome,
