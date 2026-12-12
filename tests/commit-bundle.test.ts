@@ -1,0 +1,435 @@
+/**
+ * Landing a git bundle on a workspace branch (SI-138 part 2): fast-forward
+ * only, thin packs resolved against the workspace, every new tree checked, and
+ * the pack walked with size caps before git reads it.
+ */
+import { createHash } from "node:crypto";
+import { deflateSync } from "node:zlib";
+import git from "isomorphic-git";
+import { describe, expect, it } from "vitest";
+import {
+  MAX_BUNDLE_OBJECTS,
+  applyBundle,
+  decodeBundleBase64,
+  parseBundle,
+  scanPack,
+} from "../src/storage/commit-bundle";
+import type { NodeFS } from "../src/storage/git-ops";
+import { MemoryFS } from "../src/storage/memory-fs";
+import { createLogger } from "../src/utils/logger";
+
+const logger = createLogger({ requestId: "test" });
+const author = { name: "T", email: "t@example.com", timestamp: 1767225600, timezoneOffset: 0 };
+const dir = "/";
+const big = `${Array.from({ length: 2000 }, (_, n) => String(n + 1)).join("\n")}\n`;
+const BASE_FILES: Record<string, string> = {
+  "a.txt": "a\n",
+  "keep.txt": "keep\n",
+  "old.txt": "old\n",
+  "run.sh": "#!/bin/sh\n",
+  "big.txt": big,
+};
+
+/** A repo holding the base commit; built the same way, it has the same ids. */
+async function baseRepo(at = author): Promise<{ fs: NodeFS; head: string }> {
+  const fs = new MemoryFS().toNodeFS();
+  await git.init({ fs, dir, defaultBranch: "main" });
+  for (const [path, text] of Object.entries(BASE_FILES)) {
+    await fs.promises.writeFile(`/${path}`, text);
+    await git.add({ fs, dir, filepath: path });
+  }
+  const head = await git.commit({ fs, dir, message: "base", author: at, committer: at });
+  return { fs, head };
+}
+
+async function reachable(fs: NodeFS, commit: string): Promise<Set<string>> {
+  const out = new Set<string>([commit]);
+  const { commit: c } = await git.readCommit({ fs, dir, oid: commit });
+  const walk = async (oid: string) => {
+    out.add(oid);
+    const { tree } = await git.readTree({ fs, dir, oid });
+    for (const entry of tree) {
+      if (entry.type === "tree") await walk(entry.oid);
+      else out.add(entry.oid);
+    }
+  };
+  await walk(c.tree);
+  return out;
+}
+
+/** The objects `commits` add over `base`, as isomorphic-git packs them. */
+async function packOf(fs: NodeFS, base: string, commits: string[]): Promise<Uint8Array> {
+  const have = await reachable(fs, base);
+  const oids = new Set<string>();
+  for (const commit of commits) {
+    for (const oid of await reachable(fs, commit)) if (!have.has(oid)) oids.add(oid);
+  }
+  const { packfile } = await git.packObjects({ fs, dir, oids: [...oids], write: false });
+  return packfile as Uint8Array;
+}
+
+function bundleBytes(header: string, pack: Uint8Array): Uint8Array {
+  const head = new TextEncoder().encode(header);
+  const out = new Uint8Array(head.length + pack.length);
+  out.set(head);
+  out.set(pack, head.length);
+  return out;
+}
+
+function packHeader(type: number, size: number): number[] {
+  let byte = (type << 4) | (size & 15);
+  let rest = Math.floor(size / 16);
+  const out: number[] = [];
+  while (rest > 0) {
+    out.push(byte | 0x80);
+    byte = rest & 0x7f;
+    rest = Math.floor(rest / 128);
+  }
+  out.push(byte);
+  return out;
+}
+
+function varint(n: number): number[] {
+  const out: number[] = [];
+  let rest = n;
+  do {
+    let byte = rest & 0x7f;
+    rest = Math.floor(rest / 128);
+    if (rest > 0) byte |= 0x80;
+    out.push(byte);
+  } while (rest > 0);
+  return out;
+}
+
+/** A pack from raw entries, with its SHA-1 trailer. */
+function buildPack(entries: number[][], count = entries.length): Uint8Array {
+  const body = [
+    0x50,
+    0x41,
+    0x43,
+    0x4b,
+    0,
+    0,
+    0,
+    2,
+    ...[24, 16, 8, 0].map((s) => (count >>> s) & 255),
+  ];
+  for (const entry of entries) body.push(...entry);
+  const bytes = Uint8Array.from(body);
+  const digest = createHash("sha1").update(bytes).digest();
+  return Uint8Array.from([...bytes, ...digest]);
+}
+
+function wholeEntry(type: number, content: Uint8Array): number[] {
+  return [...packHeader(type, content.length), ...deflateSync(content)];
+}
+
+/** A REF_DELTA entry making `target` from `base` (blob id `baseOid`). */
+function refDeltaEntry(baseOid: string, base: Uint8Array, target: Uint8Array): number[] {
+  let common = 0;
+  while (
+    common < base.length &&
+    common < target.length &&
+    common < 0xffff &&
+    base[common] === target[common]
+  )
+    common++;
+  const delta = [...varint(base.length), ...varint(target.length)];
+  if (common > 0) delta.push(0x80 | 0x10 | 0x20, common & 255, common >> 8);
+  for (let i = common; i < target.length; i += 127) {
+    const chunk = target.subarray(i, Math.min(i + 127, target.length));
+    delta.push(chunk.length, ...chunk);
+  }
+  return [
+    ...packHeader(7, delta.length),
+    ...Buffer.from(baseOid, "hex"),
+    ...deflateSync(Uint8Array.from(delta)),
+  ];
+}
+
+describe("landing a bundle", () => {
+  it("lands an edit, a rename, a deletion, a mode change and a binary file, keeping the commits", async () => {
+    const source = await baseRepo();
+    const { fs } = source;
+    await fs.promises.writeFile("/a.txt", "a\nb\n");
+    await git.add({ fs, dir, filepath: "a.txt" });
+    await fs.promises.writeFile("/new.txt", "old\n");
+    await git.add({ fs, dir, filepath: "new.txt" });
+    await git.remove({ fs, dir, filepath: "old.txt" });
+    await git.remove({ fs, dir, filepath: "keep.txt" });
+    await fs.promises.writeFile("/run.sh", "#!/bin/sh\n", { mode: 0o755 });
+    await git.add({ fs, dir, filepath: "run.sh" });
+    await fs.promises.writeFile("/logo.bin", Uint8Array.from([0, 1, 2, 255]));
+    await git.add({ fs, dir, filepath: "logo.bin" });
+    const one = await git.commit({ fs, dir, message: "one", author, committer: author });
+    await fs.promises.writeFile("/a.txt", "a\nb\nc\n");
+    await git.add({ fs, dir, filepath: "a.txt" });
+    const two = await git.commit({ fs, dir, message: "two", author, committer: author });
+
+    const pack = await packOf(fs, source.head, [one, two]);
+    const bytes = bundleBytes(
+      `# v2 git bundle\n-${source.head} base\n${two} refs/heads/main\n\n`,
+      pack,
+    );
+
+    const target = await baseRepo();
+    expect(target.head).toBe(source.head);
+    const result = await applyBundle(
+      target.fs,
+      dir,
+      { bundle: parseBundle(bytes), branch: "main" },
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data).toMatchObject({
+      ref: "refs/heads/main",
+      head: source.head,
+      tip: two,
+      commits: 2,
+    });
+    expect(result.data.changed.sort()).toEqual([
+      "a.txt",
+      "keep.txt",
+      "logo.bin",
+      "new.txt",
+      "old.txt",
+      "run.sh",
+    ]);
+    expect(await git.resolveRef({ fs: target.fs, dir, ref: "refs/heads/main" })).toBe(two);
+    const [landed, wanted] = await Promise.all([
+      git.readCommit({ fs: target.fs, dir, oid: two }),
+      git.readCommit({ fs, dir, oid: two }),
+    ]);
+    expect(landed.commit.tree).toBe(wanted.commit.tree);
+  });
+
+  it("resolves a thin pack's delta against the workspace's own copy of the file", async () => {
+    const source = await baseRepo();
+    const { fs } = source;
+    const edited = big.replace("\n1000\n", "\none thousand\n");
+    await fs.promises.writeFile("/big.txt", edited);
+    await git.add({ fs, dir, filepath: "big.txt" });
+    const tip = await git.commit({ fs, dir, message: "edit", author, committer: author });
+
+    const { commit } = await git.readCommit({ fs, dir, oid: tip });
+    const tree = await git.readObject({ fs, dir, oid: commit.tree, format: "content" });
+    const raw = await git.readObject({ fs, dir, oid: tip, format: "content" });
+    const baseBlob = (
+      await git.readTree({
+        fs,
+        dir,
+        oid: (await git.readCommit({ fs, dir, oid: source.head })).commit.tree,
+      })
+    ).tree.find((e) => e.path === "big.txt")?.oid as string;
+    const pack = buildPack([
+      refDeltaEntry(baseBlob, new TextEncoder().encode(big), new TextEncoder().encode(edited)),
+      wholeEntry(2, tree.object as Uint8Array),
+      wholeEntry(1, raw.object as Uint8Array),
+    ]);
+    const bytes = bundleBytes(`# v2 git bundle\n-${source.head}\n${tip} refs/heads/main\n\n`, pack);
+
+    const target = await baseRepo();
+    const result = await applyBundle(
+      target.fs,
+      dir,
+      { bundle: parseBundle(bytes), branch: "main" },
+      logger,
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.changed).toEqual(["big.txt"]);
+    const blob = await git.readBlob({ fs: target.fs, dir, oid: tip, filepath: "big.txt" });
+    expect(new TextDecoder().decode(blob.blob)).toBe(edited);
+  });
+
+  it("refuses a bundle that does not build on the workspace head", async () => {
+    const other = await baseRepo({ ...author, timestamp: author.timestamp + 60 });
+    await other.fs.promises.writeFile("/a.txt", "z\n");
+    await git.add({ fs: other.fs, dir, filepath: "a.txt" });
+    const tip = await git.commit({ fs: other.fs, dir, message: "z", author, committer: author });
+    const pack = await packOf(other.fs, other.head, [tip]);
+    const bytes = bundleBytes(`# v2 git bundle\n-${other.head}\n${tip} refs/heads/main\n\n`, pack);
+
+    const target = await baseRepo();
+    const result = await applyBundle(
+      target.fs,
+      dir,
+      { bundle: parseBundle(bytes), branch: "main" },
+      logger,
+    );
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.message).toContain(`needs commit ${other.head}`);
+    expect(result.error.message).toContain(`${target.head}..HEAD`);
+    expect(await git.resolveRef({ fs: target.fs, dir, ref: "refs/heads/main" })).toBe(target.head);
+  });
+
+  it("refuses a bundle whose tip is the workspace head", async () => {
+    const target = await baseRepo();
+    const bytes = bundleBytes(
+      `# v2 git bundle\n-${target.head}\n${target.head} refs/heads/main\n\n`,
+      buildPack([]),
+    );
+    const result = await applyBundle(
+      target.fs,
+      dir,
+      { bundle: parseBundle(bytes), branch: "main" },
+      logger,
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.message).toContain("adds nothing");
+  });
+
+  it("asks which ref to land when there are several and none is HEAD", async () => {
+    const target = await baseRepo();
+    const bytes = bundleBytes(
+      `# v2 git bundle\n-${target.head}\n${target.head} refs/heads/a\n${target.head} refs/heads/b\n\n`,
+      buildPack([]),
+    );
+    const result = await applyBundle(
+      target.fs,
+      dir,
+      { bundle: parseBundle(bytes), branch: "main" },
+      logger,
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.message).toContain("name the one to land as ref");
+  });
+
+  /** A bundle whose one commit adds `entries` to the base tree, written raw. */
+  async function treeCommit(
+    entries: (fs: NodeFS) => Promise<{ mode: string; name: string; oid: string }[]>,
+  ) {
+    const source = await baseRepo();
+    const { fs } = source;
+    const { commit: base } = await git.readCommit({ fs, dir, oid: source.head });
+    const { tree } = await git.readTree({ fs, dir, oid: base.tree });
+    const added = await entries(fs);
+    const rows = [
+      ...added.map((e) => ({ mode: e.mode, path: e.name, oid: e.oid })),
+      ...tree.map((e) => ({ mode: e.mode, path: e.path, oid: e.oid })),
+    ];
+    const parts: number[] = [];
+    for (const row of rows) {
+      const mode = row.mode.replace(/^0+/, "");
+      parts.push(
+        ...new TextEncoder().encode(`${mode} ${row.path}\0`),
+        ...Buffer.from(row.oid, "hex"),
+      );
+    }
+    const newTree = await git.writeObject({
+      fs,
+      dir,
+      type: "tree",
+      object: Uint8Array.from(parts),
+      format: "content",
+    });
+    const tip = await git.commit({
+      fs,
+      dir,
+      message: "crafted",
+      author,
+      committer: author,
+      tree: newTree,
+      parent: [source.head],
+      noUpdateBranch: true,
+    });
+    const have = await reachable(fs, source.head);
+    const oids = [tip, newTree, ...added.map((e) => e.oid)].filter((oid) => !have.has(oid));
+    const { packfile } = await git.packObjects({ fs, dir, oids, write: false });
+    return bundleBytes(
+      `# v2 git bundle\n-${source.head}\n${tip} refs/heads/main\n\n`,
+      packfile as Uint8Array,
+    );
+  }
+
+  it("refuses a bundle that adds a symlink", async () => {
+    const bytes = await treeCommit(async (fs) => [
+      {
+        mode: "120000",
+        name: "link",
+        oid: await git.writeBlob({ fs, dir, blob: new TextEncoder().encode("../../etc/passwd") }),
+      },
+    ]);
+    const workspace = await baseRepo();
+    const result = await applyBundle(
+      workspace.fs,
+      dir,
+      { bundle: parseBundle(bytes), branch: "main" },
+      logger,
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.message).toContain("adds a symlink");
+    expect(await git.resolveRef({ fs: workspace.fs, dir, ref: "refs/heads/main" })).toBe(
+      workspace.head,
+    );
+  });
+
+  it("refuses a tree entry that spells .git another way", async () => {
+    for (const name of [".GIT", ".git.", "GIT~1"]) {
+      const bytes = await treeCommit(async (fs) => [
+        {
+          mode: "100644",
+          name,
+          oid: await git.writeBlob({ fs, dir, blob: new TextEncoder().encode("x\n") }),
+        },
+      ]);
+      const workspace = await baseRepo();
+      const result = await applyBundle(
+        workspace.fs,
+        dir,
+        { bundle: parseBundle(bytes), branch: "main" },
+        logger,
+      );
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error.message).toContain(JSON.stringify(name));
+    }
+  });
+});
+
+describe("reading a bundle before git does", () => {
+  it("refuses a pack whose checksum does not match", async () => {
+    const pack = buildPack([wholeEntry(3, new TextEncoder().encode("hi\n"))]);
+    pack[pack.length - 1] = (pack[pack.length - 1] as number) ^ 0xff;
+    await expect(scanPack(pack)).rejects.toThrow(/checksum does not match/);
+  });
+
+  it("refuses an object that inflates past its declared size", async () => {
+    const content = new Uint8Array(4096);
+    const entry = [...packHeader(3, 16), ...deflateSync(content)];
+    await expect(scanPack(buildPack([entry]))).rejects.toThrow(/past its declared size/);
+  });
+
+  it("refuses a pack that claims too many objects", async () => {
+    await expect(scanPack(buildPack([], MAX_BUNDLE_OBJECTS + 1))).rejects.toThrow(/over the/);
+  });
+
+  it("refuses a pack that ends inside its objects", async () => {
+    await expect(scanPack(buildPack([], 2))).rejects.toThrow(/ends after 0 of its 2 objects/);
+  });
+
+  it("reads the header strictly", () => {
+    const pack = buildPack([]);
+    expect(() => parseBundle(bundleBytes("# v9 git bundle\nx refs/heads/main\n\n", pack))).toThrow(
+      /not a git bundle/,
+    );
+    const oid = "a".repeat(40);
+    expect(() =>
+      parseBundle(
+        bundleBytes(`# v3 git bundle\n@object-format=sha256\n${oid} refs/heads/main\n\n`, pack),
+      ),
+    ).toThrow(/does not take/);
+    expect(() => parseBundle(bundleBytes(`# v2 git bundle\n-${oid}\n\n`, pack))).toThrow(
+      /names no ref/,
+    );
+    expect(
+      parseBundle(bundleBytes(`# v3 git bundle\n@object-format=sha1\n${oid} HEAD\n\n`, pack)).refs,
+    ).toEqual([{ name: "HEAD", oid }]);
+  });
+
+  it("refuses base64 that is not base64", () => {
+    expect(() => decodeBundleBase64("not base64!")).toThrow(/not valid base64/);
+    expect(decodeBundleBase64("aGk=\n")).toEqual(new TextEncoder().encode("hi"));
+  });
+});
