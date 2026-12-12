@@ -363,6 +363,28 @@ describe("planReview", () => {
     expect(plan.skipped).toEqual(["website/src/content/docs/a.md", "src/a.ts"]);
   });
 
+  it("leaves out only the policy's globs when the built-in list is off (SI-84)", () => {
+    const diff = joinDiff(
+      fileDiff("dist/app.js", 3),
+      fileDiff("vendor/lib.js", 3),
+      fileDiff("yarn.lock", 3),
+      fileDiff("gen/out.ts", 3),
+    );
+    const off = planReview(diff, { ...opts, defaultIgnore: false });
+    expect(off.skipped).toEqual([]);
+    expect([...off.reviewed].sort()).toEqual([
+      "dist/app.js",
+      "gen/out.ts",
+      "vendor/lib.js",
+      "yarn.lock",
+    ]);
+
+    const replaced = planReview(diff, { ...opts, defaultIgnore: false, ignore: ["gen/"] });
+    expect(replaced.skipped).toEqual(["gen/out.ts"]);
+    expect(replaced.reviewed).toContain("dist/app.js");
+    expect(replaced.reviewed).toContain("yarn.lock");
+  });
+
   it("orders files by relevance, not by path", () => {
     const diff = joinDiff(
       fileDiff("docs/a.md", 100),

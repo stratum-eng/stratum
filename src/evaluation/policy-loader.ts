@@ -794,6 +794,7 @@ const LLM_CONFIG_KEYS = new Set([
   "explore",
   "advisory",
   "ignore",
+  "defaultIgnore",
   "timeoutMs",
   "maxOutputTokens",
   "reasoningEffort",
@@ -981,6 +982,17 @@ export function sanitizeLlmConfig(
   } else if (source.ignore !== undefined) {
     logger.warn("Ignoring llm.ignore that is not a list of globs", {
       submitted: forLog(source.ignore),
+    });
+  }
+
+  // SI-84: only a real `false` turns the built-in skip list off. Anything
+  // else keeps it, so a typo leaves out the usual lockfiles and build output
+  // rather than sending them all to the model.
+  if (source.defaultIgnore === false) {
+    config.defaultIgnore = false;
+  } else if (source.defaultIgnore !== undefined && source.defaultIgnore !== true) {
+    logger.warn("Ignoring llm.defaultIgnore that is not true or false", {
+      submitted: forLog(source.defaultIgnore),
     });
   }
 

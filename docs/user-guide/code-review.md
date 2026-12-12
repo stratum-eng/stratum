@@ -473,6 +473,40 @@ Guidance is sent to the model with every review, so it counts toward the
 review's tokens and, on the hosted instance, its cost. It is used only by a
 policy that has an `llm` evaluator.
 
+### Files the AI review leaves out
+
+By default the AI review leaves out lockfiles (`package-lock.json`,
+`yarn.lock`, `go.sum` and the like), generated files
+(`worker-configuration.d.ts`, `*.min.js`, `*.map`, snapshots, `*.generated.*`,
+protobuf output) and vendored or built code (anything under `vendor/`,
+`node_modules/` or `dist/`). The review names every file it left out, and a
+change made only of such files gets no model call. The `llm` evaluator's
+`ignore` globs add to that list.
+
+Some repositories keep hand-written code under `dist/` or `vendor/`. For them,
+`defaultIgnore: false` turns the built-in list off, so the review leaves out
+only what `ignore` names:
+
+```yaml
+evaluators:
+  # Review everything, generated and vendored files included.
+  - type: llm
+    defaultIgnore: false
+
+  # Or replace the built-in list with your own.
+  - type: llm
+    defaultIgnore: false
+    ignore: ["package-lock.json", "*.min.js", "build/"]
+```
+
+The setting is read from the base branch like the rest of the policy, and it
+applies everywhere the review chooses files: the diff it reads, the repository
+context it gathers with `contextChars`, and what it may read with
+`explore: true`. Only `false` turns the list off; any other value keeps it and
+is ignored. Nothing under `.stratum/` or `.github/` is ever left out, whatever
+the setting. A review that reads lockfiles and build output reads more diff,
+so it costs more and can run past `maxReviewChars` sooner on a large change.
+
 ### Named checks
 
 Guidance steers what the reviewer looks for. A **check** is a question the

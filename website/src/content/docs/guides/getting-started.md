@@ -292,6 +292,8 @@ fixture or a doc that merely shows a policy file's diff is not one.
   whole review reads across its calls, the review's cost ceiling (default eight
   times `maxDiffChars`, clamped to between one and twelve times it and to
   1,000,000); `ignore` lists globs for files the review leaves out (see below);
+  `defaultIgnore: false` turns the built-in list of left-out files off, so only
+  `ignore` decides what is left out (see below);
   `timeoutMs` is how long each call may take (default 30s,
   clamped to 1s–120s; on an instance that runs AI reviews in the background, a
   value of 120s means "as long as the background review's time budget allows") — a model that has not answered by then **fails closed**,
@@ -309,7 +311,12 @@ fixture or a doc that merely shows a policy file's diff is not one.
   snapshots) and vendored or built code (`vendor/`, `node_modules/`, `dist/`),
   plus anything your `ignore` globs match; a glob with no `/` matches the file
   name in any directory, one ending in `/` a directory, and a `**` path
-  segment (`docs/**`, `**/gen/`) crosses directories. Nothing under `.stratum/` or `.github/` is ever left out. The
+  segment (`docs/**`, `**/gen/`) crosses directories. A repository that keeps
+  hand-written code under `dist/` or `vendor/` can set `defaultIgnore: false`
+  to turn the built-in list off: the review then leaves out only what `ignore`
+  names, so `ignore` becomes the project's own list, or, left empty, nothing
+  is left out (see [Files the AI review leaves out](/guides/code-review/#files-the-ai-review-leaves-out)).
+  Only `false` turns the list off. Nothing under `.stratum/` or `.github/` is ever left out. The
   rest is read most important first: `.stratum/`, `.github/`, migrations and
   security-sensitive code, then `src/`, other code, tests, config and docs. A
   file larger than one call is split at hunk boundaries, and each part that

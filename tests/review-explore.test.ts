@@ -208,6 +208,21 @@ describe("ExploreSession", () => {
     expect(asked.flat()).not.toContain("src/api/handler.ts");
   });
 
+  it("reads vendored paths when the policy turns the built-in list off (SI-84)", async () => {
+    const { src } = source({ "vendor/lib.ts": "export const x = 1;\n" });
+    const kept = await new ExploreSession(src).answer([{ tool: "read", path: "vendor/lib.ts" }]);
+    expect(kept).toContain("Not read: the review leaves this path out.");
+    const off = await new ExploreSession(
+      src,
+      DEFAULT_EXPLORE_LIMITS,
+      [],
+      Date.now,
+      undefined,
+      false,
+    ).answer([{ tool: "read", path: "vendor/lib.ts" }]);
+    expect(off).toContain("export const x = 1;");
+  });
+
   it("holds to the request, round and character limits, then asks for the verdict", async () => {
     const { src } = source();
     const limits = { rounds: 2, readsPerRound: 2, reads: 3, charsPerRound: 10_000, chars: 10_000 };
