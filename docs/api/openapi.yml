@@ -7950,6 +7950,24 @@ components:
         githubPrDraft:
           type: boolean
           description: Whether the pull request is still a draft; absent when not known
+        githubPrOpenedAs:
+          type: string
+          enum: [user, app]
+          description: >-
+            Who promotion opened the pull request as: `user` for the promoter's
+            own GitHub account, `app` for the instance's credential. Recorded
+            when a promotion opened the pull request; absent for a change
+            promoted before it was recorded
+        githubPrAuthor:
+          type: string
+          description: The pull request's author login, as GitHub reported it when it opened
+        githubPrOpenedAsAppBecause:
+          type: string
+          enum: [not_connected, connection_expired, refresh_in_progress, unavailable, github_refused]
+          description: >-
+            With `githubPrOpenedAs: app` on an instance where accounts can be
+            connected, why the pull request was not opened as the promoter.
+            Same values as the promote response's `openedAsAppBecause`
         githubHeadSha: { type: string }
         promotedAt: { type: string, format: date-time }
         promotedBy: { type: string }
