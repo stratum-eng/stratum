@@ -58,9 +58,11 @@ import {
   blocks,
   dropCutFileClaims,
   dropRepeatedFindings,
+  dropUndefinedNameClaims,
   formatFinding,
   parseVerdict,
   sortFindings,
+  undefinedNameClaimPaths,
 } from "./review-findings";
 import { GUIDANCE_SYSTEM_RULE, renderReviewGuidance } from "./review-guidance";
 import { type CutFile, type ReviewPlan, planReview } from "./review-plan";
@@ -177,6 +179,9 @@ const SYSTEM_PROMPT = [
   "`category` a short word such as correctness, security, concurrency, docs or tests,",
   "`title` one line, `body` what goes wrong and when, and `confidence` from 0.0 to 1.0.",
   "Report only problems you can point to in the diff. Return an empty findings list when there are none.",
+  "The diff shows only changed lines and a little context, so a name it uses may be declared or imported",
+  "elsewhere in the file: do not report a name as undefined only because its declaration is not shown. Still",
+  "report a name the diff removes the declaration of, or uses outside the function or block that declares it.",
   "Score 1.0 means safe to merge; 0.0 means must not merge.",
   "Respond with ONLY a JSON object and no other text:",
   '{"score": <0.0-1.0>, "summary": "<one or two sentences>", "findings": [{"file": "<path>",',
@@ -625,6 +630,37 @@ export class LLMEvaluator implements Evaluator {
             dropped: screened.dropped,
           });
           outcomes[index] = screened.outcome;
+        }
+      }
+
+      // The review sees only the changed hunks, so a name the file declares
+      // above them (a module's own `logger`) can look undefined (SI-158). A
+      // finding that says so is checked against the file at the reviewed
+      // commit, read here, never sent to the model: no tokens are added.
+      if (context?.files) {
+        const claimed = undefinedNameClaimPaths(
+          outcomes.flatMap((outcome) => (outcome.kind === "verdict" ? outcome.findings : [])),
+          MAX_CLAIM_READS,
+        );
+        const texts =
+          claimed.length > 0 ? await readClaimedFiles(context.files, claimed, logger) : undefined;
+        if (texts) {
+          for (const [index, outcome] of outcomes.entries()) {
+            if (outcome.kind !== "verdict" || outcome.shape !== "findings") continue;
+            const screened = withoutFindings(
+              outcome,
+              dropUndefinedNameClaims(outcome.findings, texts),
+              threshold,
+              UNDEFINED_CLAIMS_ONLY_REASON,
+            );
+            if (screened.dropped > 0) {
+              logger.info("Dropped findings that called a name the file declares undefined", {
+                part: index + 1,
+                dropped: screened.dropped,
+              });
+              outcomes[index] = screened.outcome;
+            }
+          }
         }
       }
 
@@ -1406,6 +1442,73 @@ function files(n: number): string {
 const CUT_CLAIMS_ONLY_REASON =
   "This part reported only that a file cut for length looked truncated or invalid where the part stopped; those findings were dropped.";
 
+/** The reason a part gives when every finding it reported called a declared name undefined. */
+const UNDEFINED_CLAIMS_ONLY_REASON =
+  "This part reported only names as undefined that their file declares or imports outside the diff; those findings were dropped.";
+
+/** Most files read to check undefined-name findings in one review; the rest are kept as they are. */
+const MAX_CLAIM_READS = 20;
+
+/** How long reading the files a finding calls a name undefined in may take (SI-158). */
+const CLAIM_READ_TIMEOUT_MS = 5_000;
+
+/**
+ * The files findings call a name undefined in, read at the reviewed commit,
+ * or undefined when they cannot be read in time. Never throws: without the
+ * files every finding is kept, as before.
+ */
+async function readClaimedFiles(
+  files: ReviewFileSource,
+  paths: readonly string[],
+  logger: Logger,
+): Promise<Map<string, string | null> | undefined> {
+  try {
+    const read = await withDeadline(() => files.readFiles(paths), CLAIM_READ_TIMEOUT_MS);
+    if (read === TIMED_OUT) {
+      logger.warn("Reading files to check undefined-name findings took too long; keeping them");
+      return undefined;
+    }
+    return read;
+  } catch (error) {
+    logger.warn("Files to check undefined-name findings could not be read; keeping them", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  }
+}
+
+/**
+ * A part's verdict without the findings a screen dropped. When a dropped
+ * finding blocked the part and the part reported nothing else, the part
+ * passes and its score is raised to the threshold: the low score was for the
+ * dropped finding. A part that still reports any other finding keeps its own
+ * score, which the threshold still judges.
+ */
+function withoutFindings(
+  outcome: Extract<PartOutcome, { kind: "verdict" }>,
+  { kept, dropped }: { kept: ReviewFinding[]; dropped: ReviewFinding[] },
+  threshold: number,
+  emptiedReason: string,
+): { outcome: Extract<PartOutcome, { kind: "verdict" }>; dropped: number } {
+  if (dropped.length === 0) return { outcome, dropped: 0 };
+  // Only a part left with no findings at all is freed: anything it still
+  // reports may be what its low score was for. Otherwise the part's own
+  // verdict and score stand as the model gave them.
+  const freed = !outcome.passed && kept.length === 0 && dropped.some(blocks);
+  return {
+    outcome: {
+      ...outcome,
+      findings: kept,
+      // With every finding dropped, the model's summary can only restate the
+      // claim that was removed, so it gives way to a neutral one.
+      reason: kept.length === 0 ? emptiedReason : outcome.reason,
+      passed: freed ? true : outcome.passed,
+      score: freed ? Math.max(outcome.score, threshold) : outcome.score,
+    },
+    dropped: dropped.length,
+  };
+}
+
 /**
  * A part's verdict without the findings that call a file it showed only some
  * of truncated or invalid (SI-106). When a dropped finding blocked the part
@@ -1420,24 +1523,12 @@ function withoutCutFileClaims(
   threshold: number,
 ): { outcome: Extract<PartOutcome, { kind: "verdict" }>; dropped: number } {
   if (cut.length === 0 || outcome.shape !== "findings") return { outcome, dropped: 0 };
-  const { kept, dropped } = dropCutFileClaims(outcome.findings, cut);
-  if (dropped.length === 0) return { outcome, dropped: 0 };
-  // Only a part left with no findings at all is freed: anything it still
-  // reports may be what its low score was for. Otherwise the part's own
-  // verdict and score stand as the model gave them.
-  const freed = !outcome.passed && kept.length === 0 && dropped.some(blocks);
-  return {
-    outcome: {
-      ...outcome,
-      findings: kept,
-      // With every finding dropped, the model's summary can only restate the
-      // claim that was removed, so it gives way to a neutral one.
-      reason: kept.length === 0 ? CUT_CLAIMS_ONLY_REASON : outcome.reason,
-      passed: freed ? true : outcome.passed,
-      score: freed ? Math.max(outcome.score, threshold) : outcome.score,
-    },
-    dropped: dropped.length,
-  };
+  return withoutFindings(
+    outcome,
+    dropCutFileClaims(outcome.findings, cut),
+    threshold,
+    CUT_CLAIMS_ONLY_REASON,
+  );
 }
 
 /** The scope note a part's prompt carries when it is not the diff as given. */

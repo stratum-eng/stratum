@@ -322,7 +322,15 @@ fixture or a doc that merely shows a policy file's diff is not one.
   file larger than one call is split at hunk boundaries, and each part that
   holds only some of it is told so: a finding that calls such a file
   truncated, unterminated or invalid JSON at the line where its part stopped
-  is dropped, since the reviewer never saw the whole file. The verdict's reason
+  is dropped, since the reviewer never saw the whole file. The reviewer sees
+  only the changed lines and a little context, so it is told not to call a
+  name undefined just because its declaration is out of view, and a finding
+  that still does is checked against the file at the change's commit: it is
+  dropped when the file declares or imports that name at its top level. The
+  check itself sends nothing more to the model, and a finding about a
+  declaration the change really removed is kept. At most 20
+  files are read for this check in one review; findings in any further file
+  are kept as they are. The verdict's reason
   says which files were reviewed and which were left out. When `maxReviewChars`
   runs out before every file is read, the review **fails**: its reason starts
   "Partial review, a person must review the rest" and names the files nobody

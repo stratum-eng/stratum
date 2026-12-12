@@ -315,6 +315,552 @@ export function dropCutFileClaims(
   return { kept, dropped };
 }
 
+/** A JavaScript-style identifier, as a finding quotes one. */
+const IDENT = "[A-Za-z_$][\\w$]*";
+
+/** After a captured name: the whole identifier, not the object of a member expression (`options.logger`). */
+const NOT_MEMBER = "(?![\\w$]|\\.[A-Za-z_$])";
+
+/** A word that says the thing is a binding, not a value. */
+const KIND = "(?:variable|identifier|name|symbol|function|constant|binding)";
+
+/** "`config` is not defined when the variable is unset" is about a value, not a name. */
+const NOT_CONDITIONAL = "(?!\\s+(?:when|if|unless|until|for)\\b)";
+
+/**
+ * The phrasings of a finding that says a name is not defined where the diff
+ * uses it (SI-158), each capturing the name: "references an undefined
+ * logger", "uses undefined variable `x`", "`x` is not defined", "`x` is
+ * neither a parameter nor defined", "Cannot find name 'x'". Only claims about
+ * a NAME: "returns undefined when..." and "`x` is undefined when the map
+ * misses" describe behavior and match none.
+ */
+const UNDEFINED_NAME_PATTERNS: readonly RegExp[] = [
+  new RegExp(`\\bcannot find name\\s+['"\`]?(${IDENT})${NOT_MEMBER}`, "i"),
+  // "references an undefined logger": referencing is about a binding.
+  new RegExp(
+    `\\b(?:references?|referencing)\\s+(?:an?\\s+|the\\s+)?(?:undefined|undeclared|unresolved)\\s+(?:${KIND}\\s+)?\`?(${IDENT})${NOT_MEMBER}\`?`,
+    "i",
+  ),
+  // Other verbs need a word that names a binding: "passes an undefined config"
+  // is about a value, "uses undeclared variable x" about a name.
+  new RegExp(
+    `\\b(?:uses?|using|calls?|calling|reads?|passes|passing)\\s+(?:an?\\s+|the\\s+)?(?:(?:undeclared|unresolved)\\s+(?:${KIND}\\s+)?|undefined\\s+${KIND}\\s+)\`?(${IDENT})${NOT_MEMBER}\`?`,
+    "i",
+  ),
+  new RegExp(
+    `\\b(?:undefined|undeclared|unresolved)\\s+(?:variable|identifier|name|symbol|reference)\\s+\`(${IDENT})\``,
+    "i",
+  ),
+  new RegExp(
+    `\`?(?<![\\w$.])(${IDENT})\`?\\s+is\\s+(?:not defined|undeclared|never (?:defined|declared|imported))\\b${NOT_CONDITIONAL}`,
+    "i",
+  ),
+  new RegExp(
+    `\`?(?<![\\w$.])(${IDENT})\`?\\s+is\\s+neither\\b[^.]*\\b(?:defined|declared|imported)\\b`,
+    "i",
+  ),
+];
+
+/** Words a pattern can catch in place of a name; never treated as one. */
+const NOT_A_NAME = new Set([
+  "a",
+  "an",
+  "the",
+  "it",
+  "this",
+  "that",
+  "value",
+  "variable",
+  "identifier",
+  "name",
+  "symbol",
+  "reference",
+  "function",
+  "when",
+  "and",
+  "or",
+]);
+
+/**
+ * The name a finding says is not defined, read from its title first and then
+ * its body, or undefined when it makes no such claim.
+ */
+export function undefinedNameClaim(finding: ReviewFinding): string | undefined {
+  for (const text of [finding.title, finding.body]) {
+    for (const pattern of UNDEFINED_NAME_PATTERNS) {
+      const name = pattern.exec(text)?.[1];
+      if (name !== undefined && !NOT_A_NAME.has(name.toLowerCase())) return name;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Whether `text` declares or imports `name` at the top level of the file,
+ * where it is in scope everywhere below: a `const`, `let`, `var`, function,
+ * class, interface, type, enum or namespace of that name (optionally
+ * `export`ed or `declare`d), a top-level destructuring whose local binding is
+ * that name, or an import that binds it locally (JavaScript and TypeScript,
+ * plus Python's `def`, `class` and imports and Go's `func` and `var`).
+ * Comments and strings are skipped, and a declaration counts only outside
+ * every bracket, so a name declared inside a function or block, however it
+ * is indented, is not counted and a real out-of-scope use is still reported.
+ * An alias binds only its new name: `import { logger as log }` and
+ * `const { logger: log } = ctx` do not declare `logger`. A reading of the
+ * source, not a parser: when the source cannot be read cleanly (an
+ * unterminated string or comment, unbalanced brackets) nothing counts, so it
+ * can only keep a finding, never drop a true one.
+ */
+export function declaresName(
+  text: string,
+  name: string,
+  path = "",
+  { line }: { line?: number } = {},
+): boolean {
+  const python = /\.pyi?$/i.test(plainPath(path));
+  const lang = python ? "python" : /\.go$/i.test(plainPath(path)) ? "go" : "js";
+  const scanned = scanSource(text, lang);
+  if (scanned === undefined) return false;
+  const { code, depth } = scanned;
+  const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const after = "(?![\\w$])";
+  // Only runtime bindings count: an ambient `declare`, an interface, a type
+  // alias or a type-only import emits nothing at runtime, so it never
+  // answers a claim that a name is undefined.
+  const lead = `${python ? "^" : "^[ \\t]*"}(?:export\\s+(?:default\\s+)?)?(?:async\\s+)?`;
+  // A `const`, `let` or `class` (in Python, any binding) declared below the
+  // use may not exist yet when the use runs: at the top level, or in a block
+  // that runs as the module loads, it is still in its temporal dead zone. A
+  // use inside a function that runs later would be fine, but telling the two
+  // apart takes more than a scan, so a later declaration never counts.
+  const useAt = line === undefined || lang === "go" ? undefined : lineStart(code, line);
+  const tooLate = (match: RegExpExecArray, kind: string): boolean =>
+    useAt !== undefined &&
+    match.index > useAt &&
+    (python || /^(?:const|let|class|abstract|enum)/.test(kind));
+  const atTop = (match: RegExpExecArray): boolean =>
+    depth[match.index] === 0 && (python || startsStatement(code, match.index));
+  const each = (pattern: RegExp, test: (match: RegExpExecArray) => boolean): boolean => {
+    for (const match of code.matchAll(pattern)) {
+      if (atTop(match) && test(match)) return true;
+    }
+    return false;
+  };
+  if (
+    each(
+      new RegExp(
+        `${lead}(const|let|var|function\\s*\\*?|class|abstract\\s+class|enum|namespace|def|func)\\s+${n}${after}`,
+        "gm",
+      ),
+      (match) => !tooLate(match, match[1] ?? ""),
+    )
+  ) {
+    return true;
+  }
+  // Top-level destructuring: the local bindings of the pattern, then `=`.
+  if (
+    each(new RegExp(`${lead}(const|let|var)\\s*(?=[{[])`, "gm"), (match) => {
+      if (tooLate(match, match[1] ?? "")) return false;
+      const open = match.index + match[0].length;
+      const close = closingBracket(code, open);
+      if (close === undefined || !/^\s*=/.test(code.slice(close + 1))) return false;
+      return patternNames(code.slice(open, close + 1)).includes(name);
+    })
+  ) {
+    return true;
+  }
+  if (python) {
+    return (
+      each(
+        /^from[ \t]+\S+[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)/gm,
+        (match) =>
+          !tooLate(match, "import") &&
+          importedNames((match[1] ?? "").replace(/[()]/g, "")).includes(name),
+      ) ||
+      each(
+        /^import[ \t]+([^\n]*)/gm,
+        (match) =>
+          !tooLate(match, "import") &&
+          splitTopLevel(match[1] ?? "").some((part) => pythonModuleBinding(part) === name),
+      )
+    );
+  }
+  return (
+    each(
+      /^[ \t]*import\s+(type\s+)?(?:([A-Za-z_$][\w$]*)\s*,\s*)?\{([^}]*)\}\s*from\b/gm,
+      (match) =>
+        match[1] === undefined &&
+        (match[2] === name || importedNames(match[3] ?? "").includes(name)),
+    ) ||
+    each(
+      /^[ \t]*import\s+(type\s+)?(?:([A-Za-z_$][\w$]*)\s*,\s*)?(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s*(?:,|from\b)/gm,
+      (match) => match[1] === undefined && (match[2] === name || match[3] === name),
+    )
+  );
+}
+
+/**
+ * The local runtime names an import list binds: `a` and `c as d` bind a and
+ * d; a `type b` specifier binds no runtime value.
+ */
+function importedNames(list: string): string[] {
+  return splitTopLevel(list).flatMap((part) => {
+    if (/^\s*type\s/.test(part)) return [];
+    const words = part
+      .trim()
+      .replace(/^type\s+/, "")
+      .split(/\s+as\s+/);
+    const local = words[words.length - 1]?.trim() ?? "";
+    return new RegExp(`^${IDENT}$`).test(local) ? [local] : [];
+  });
+}
+
+/** The name Python's `import a.b` or `import a.b as c` binds: a, or c. */
+function pythonModuleBinding(part: string): string | undefined {
+  const words = part.trim().split(/\s+as\s+/);
+  const local = words.length > 1 ? words[words.length - 1] : words[0]?.split(".")[0];
+  return local?.trim();
+}
+
+/** The local names a destructuring pattern (`{...}` or `[...]`) binds. */
+function patternNames(pattern: string): string[] {
+  const object = pattern.startsWith("{");
+  return splitTopLevel(pattern.slice(1, -1)).flatMap((element) => {
+    const colon = object ? topLevelIndex(element, ":") : -1;
+    return bindingNames(colon >= 0 ? element.slice(colon + 1) : element);
+  });
+}
+
+/** The names one binding target binds: an identifier (with any default) or a nested pattern. */
+function bindingNames(target: string): string[] {
+  const t = target
+    .trim()
+    .replace(/^\.\.\./, "")
+    .trim();
+  if (t.startsWith("{") || t.startsWith("[")) {
+    const close = closingBracket(t, 0);
+    return close === undefined ? [] : patternNames(t.slice(0, close + 1));
+  }
+  const id = new RegExp(`^(${IDENT})`).exec(t)?.[1];
+  return id === undefined ? [] : [id];
+}
+
+/** `text` split at commas outside brackets. */
+function splitTopLevel(text: string): string[] {
+  const parts: string[] = [];
+  let level = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") level++;
+    else if (c === ")" || c === "]" || c === "}") level--;
+    else if (c === "," && level === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts.filter((part) => part.trim() !== "");
+}
+
+/** The first index of `char` in `text` outside brackets, or -1. */
+function topLevelIndex(text: string, char: string): number {
+  let level = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") level++;
+    else if (c === ")" || c === "]" || c === "}") level--;
+    else if (c === char && level === 0) return i;
+  }
+  return -1;
+}
+
+/** The index of the bracket closing the one at `open`, in text whose strings are blanked. */
+function closingBracket(text: string, open: number): number | undefined {
+  let level = 0;
+  for (let i = open; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[" || c === "{") level++;
+    else if (c === ")" || c === "]" || c === "}") {
+      level--;
+      if (level === 0) return i;
+    }
+  }
+  return undefined;
+}
+
+/** The offset where `line` (1-based) starts, or undefined past the end of the file. */
+function lineStart(code: string, line: number): number | undefined {
+  let at = 0;
+  for (let n = 1; n < line; n++) {
+    const next = code.indexOf("\n", at);
+    if (next < 0) return undefined;
+    at = next + 1;
+  }
+  return at;
+}
+
+/** Words after which what follows is an expression, not a statement. */
+const EXPRESSION_AFTER_WORDS = new Set([
+  "return",
+  "yield",
+  "await",
+  "typeof",
+  "void",
+  "new",
+  "delete",
+  "in",
+  "of",
+  "case",
+  "throw",
+  "instanceof",
+  "extends",
+]);
+
+/**
+ * Whether the code at `index` starts a statement rather than continuing an
+ * expression: `const saved =\nfunction logger() {}` is a named function
+ * expression, whose name binds nothing outside it.
+ */
+function startsStatement(code: string, index: number): boolean {
+  let j = index - 1;
+  while (j >= 0 && /\s/.test(code[j] as string)) j--;
+  if (j < 0) return true;
+  const prev = code[j] as string;
+  if (/[=(,:?![&|+\-*/%<>~^.]/.test(prev)) return false;
+  if (/[\w$]/.test(prev)) {
+    const word = /([A-Za-z_$][\w$]*)$/.exec(code.slice(Math.max(0, j - 20), j + 1))?.[1];
+    return word === undefined || !EXPRESSION_AFTER_WORDS.has(word);
+  }
+  return true;
+}
+
+/** The bracket each closing bracket must match. */
+const OPENER: Readonly<Record<string, string>> = { ")": "(", "]": "[", "}": "{" };
+
+/** Words after which a `/` starts a regular expression rather than a division. */
+const REGEX_AFTER_WORDS = new Set([
+  "return",
+  "typeof",
+  "case",
+  "do",
+  "else",
+  "in",
+  "of",
+  "void",
+  "yield",
+  "await",
+  "delete",
+  "instanceof",
+  "new",
+  "throw",
+]);
+
+/**
+ * The source with every comment and string blanked to spaces (newlines kept,
+ * so offsets and line starts stay put), and the bracket depth at each offset.
+ * Undefined when the source does not read cleanly: an unterminated string,
+ * comment or template, or brackets that do not balance or pair up.
+ */
+function scanSource(
+  text: string,
+  lang: "js" | "python" | "go",
+): { code: string; depth: number[] } | undefined {
+  const out = text.split("");
+  const depth = new Array<number>(text.length).fill(0);
+  const stack: string[] = [];
+  const templates: number[] = [];
+  let lastCode = "";
+  const blank = (from: number, to: number): void => {
+    for (let k = from; k < to && k < text.length; k++) {
+      depth[k] = stack.length;
+      if (out[k] !== "\n") out[k] = " ";
+    }
+  };
+  // Reads a template literal's text from `from` up to its closing backtick
+  // or its next `${`. Returns where code resumes, or undefined when unterminated.
+  const template = (from: number): number | undefined => {
+    for (let j = from; j < text.length; j++) {
+      if (text[j] === "\\") {
+        j++;
+      } else if (text[j] === "`") {
+        blank(from, j + 1);
+        return j + 1;
+      } else if (lang === "js" && text[j] === "$" && text[j + 1] === "{") {
+        blank(from, j + 2);
+        templates.push(stack.length);
+        stack.push("{");
+        return j + 2;
+      }
+    }
+    return undefined;
+  };
+  let i = 0;
+  if (lang === "js" && text.startsWith("#!")) {
+    const end = text.indexOf("\n");
+    blank(0, end < 0 ? text.length : end);
+    i = end < 0 ? text.length : end;
+  }
+  while (i < text.length) {
+    const c = text[i] as string;
+    const next = text[i + 1];
+    if (lang === "python" ? c === "#" : c === "/" && next === "/") {
+      const end = text.indexOf("\n", i);
+      blank(i, end < 0 ? text.length : end);
+      i = end < 0 ? text.length : end;
+      continue;
+    }
+    if (lang !== "python" && c === "/" && next === "*") {
+      const end = text.indexOf("*/", i + 2);
+      if (end < 0) return undefined;
+      blank(i, end + 2);
+      i = end + 2;
+      continue;
+    }
+    if (lang === "python" && (text.startsWith('"""', i) || text.startsWith("'''", i))) {
+      const quote = text.slice(i, i + 3);
+      let j = i + 3;
+      while (j < text.length && !text.startsWith(quote, j)) j += text[j] === "\\" ? 2 : 1;
+      if (j >= text.length) return undefined;
+      blank(i, j + 3);
+      i = j + 3;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
+      if (j >= text.length || text[j] !== c) return undefined;
+      blank(i, j + 1);
+      i = j + 1;
+      lastCode = c;
+      continue;
+    }
+    if (c === "`" && lang !== "python") {
+      const resume = template(i + 1);
+      if (resume === undefined) return undefined;
+      blank(i, i + 1);
+      i = resume;
+      lastCode = "`";
+      continue;
+    }
+    if (lang === "js" && c === "/" && startsRegex(text, i, lastCode)) {
+      let j = i + 1;
+      let inClass = false;
+      while (j < text.length && text[j] !== "\n") {
+        if (text[j] === "\\") j++;
+        else if (text[j] === "[") inClass = true;
+        else if (text[j] === "]") inClass = false;
+        else if (text[j] === "/" && !inClass) break;
+        j++;
+      }
+      if (j < text.length && text[j] === "/") {
+        j++;
+        while (j < text.length && /[a-z]/i.test(text[j] as string)) j++;
+        blank(i, j);
+        i = j;
+        lastCode = "/";
+        continue;
+      }
+    }
+    depth[i] = stack.length;
+    if (c === "(" || c === "[" || c === "{") {
+      stack.push(c);
+    } else if (c === ")" || c === "]" || c === "}") {
+      if (stack.pop() !== OPENER[c]) return undefined;
+      if (c === "}" && templates.length > 0 && templates[templates.length - 1] === stack.length) {
+        templates.pop();
+        const resume = template(i + 1);
+        if (resume === undefined) return undefined;
+        i = resume;
+        lastCode = "`";
+        continue;
+      }
+    }
+    if (!/\s/.test(c)) lastCode = c;
+    i++;
+  }
+  if (stack.length > 0 || templates.length > 0) return undefined;
+  return { code: out.join(""), depth };
+}
+
+/** Whether the `/` at `i` starts a regular expression, judged by the code before it. */
+function startsRegex(text: string, i: number, lastCode: string): boolean {
+  const next = text[i + 1];
+  if (next === "/" || next === "*") return false;
+  if (lastCode === "") return true;
+  if (/[\w$]/.test(lastCode)) {
+    const word = /([A-Za-z_$][\w$]*)\s*$/.exec(text.slice(Math.max(0, i - 20), i))?.[1];
+    return word !== undefined && REGEX_AFTER_WORDS.has(word);
+  }
+  return !/[)\]`'"/]/.test(lastCode);
+}
+
+/**
+ * Split findings into those kept and those dropped because they call a name
+ * undefined that the cited file, read at the revision under review, declares
+ * or imports (SI-158). The review sees only the changed hunks, so a module's
+ * own `logger`, declared at the top of the file, looks undefined to it. A file
+ * that could not be read, or that does not declare the name, keeps the
+ * finding: a definition the change really removed is still reported.
+ */
+export function dropUndefinedNameClaims(
+  findings: readonly ReviewFinding[],
+  texts: ReadonlyMap<string, string | null>,
+): { kept: ReviewFinding[]; dropped: ReviewFinding[] } {
+  const kept: ReviewFinding[] = [];
+  const dropped: ReviewFinding[] = [];
+  for (const finding of findings) {
+    const name = undefinedNameClaim(finding);
+    const text = name === undefined ? undefined : fileText(texts, finding.file);
+    if (
+      name !== undefined &&
+      typeof text === "string" &&
+      declaresName(text, name, finding.file, { line: finding.line })
+    ) {
+      dropped.push(finding);
+    } else {
+      kept.push(finding);
+    }
+  }
+  return { kept, dropped };
+}
+
+/**
+ * The paths to read for {@link dropUndefinedNameClaims}: each cited file,
+ * with and without a diff prefix, for at most `maxFiles` distinct files.
+ */
+export function undefinedNameClaimPaths(
+  findings: readonly ReviewFinding[],
+  maxFiles = Number.POSITIVE_INFINITY,
+): string[] {
+  const paths = new Set<string>();
+  const files = new Set<string>();
+  for (const finding of findings) {
+    if (undefinedNameClaim(finding) === undefined) continue;
+    const plain = plainPath(finding.file);
+    const unprefixed = plain.replace(/^[ab]\//, "");
+    if (unprefixed === "") continue;
+    if (!files.has(unprefixed) && files.size >= maxFiles) continue;
+    files.add(unprefixed);
+    paths.add(plain);
+    paths.add(unprefixed);
+  }
+  return [...paths];
+}
+
+/** A finding's file text: the path as given, else without a diff prefix. */
+function fileText(
+  texts: ReadonlyMap<string, string | null>,
+  path: string,
+): string | null | undefined {
+  const plain = plainPath(path);
+  const exact = texts.get(plain);
+  if (typeof exact === "string") return exact;
+  const unprefixed = plain.replace(/^[ab]\//, "");
+  return unprefixed === plain ? exact : texts.get(unprefixed);
+}
+
 /** Most severe first, then most confident, then by place in the diff. */
 export function sortFindings(findings: readonly ReviewFinding[]): ReviewFinding[] {
   return [...findings].sort(
