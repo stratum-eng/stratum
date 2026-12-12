@@ -255,7 +255,9 @@ rather than report a commit that left them out.
 A workspace is an ordinary smart-HTTP git remote at
 `https://<host>/<namespace>/<slug>/workspaces/<workspace>.git`. git authenticates
 to it with HTTP Basic, and takes a Stratum credential as the password (the
-username is ignored).
+username is ignored). Fetching from it needs write access to the project, as
+pushing does: a workspace is work in progress, not part of the published
+project, so it is not readable by everyone even on a public project.
 
 Your own `read_write` API token works, but it can do everything you can. For an
 agent, or anything else you would rather not hand a full token, mint a

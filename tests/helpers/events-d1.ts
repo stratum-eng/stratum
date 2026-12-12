@@ -64,7 +64,12 @@ export function makeEventsD1(): { db: D1Database; rows: EventRow[] } {
       all: async <T>() => {
         if (!isEventsTable) return { results: [] as T[], success: true, meta: {} };
         let results: EventRow[];
-        if (upper.includes("WHERE PROJECT = ?")) {
+        if (upper.includes("WHERE PROJECT_ID = ?")) {
+          results = rows
+            .filter((r) => r.project_id === bindings[0])
+            .sort((a, b) => b.created_at.localeCompare(a.created_at))
+            .slice(0, bindings[1] as number);
+        } else if (upper.includes("WHERE PROJECT = ?")) {
           results = rows
             .filter((r) => r.project === bindings[0])
             .sort((a, b) => b.created_at.localeCompare(a.created_at))

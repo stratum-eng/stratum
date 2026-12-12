@@ -12,8 +12,10 @@ split:
 - **Every secret route refuses agent identities**, even when the agent's owner
   is a project admin. Deploy credentials are the one thing an agent token is
   never trusted with.
-- **`logTail` is served to project writers only.** It carries a redacted
-  provider payload, and redaction is literal-substring matching.
+- **`logTail` and `reason` are served to project writers only.** `logTail`
+  carries a redacted provider payload, and redaction is literal-substring
+  matching. `reason` can hold raw failure text, including the names of missing
+  project secrets. A reader still sees each deployment's `status`.
 
 No route on either router returns a secret value. There is no read path for a
 stored secret anywhere in the API.
@@ -99,7 +101,8 @@ project). Newest first.
 | `limit` | Default 50, max 200 |
 | `offset` | Rows to skip |
 
-`logTail` is present only when the caller can write to the project.
+`logTail`, `reason` and `leaseExpiresAt` are present only when the caller can
+write to the project.
 
 Each deployment carries `target` — a static target's name, or `pipeline` for
 one run by the CI executor — and, when set, `version` (what it put live) and

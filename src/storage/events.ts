@@ -162,21 +162,32 @@ export async function getEvent(
   }
 }
 
+/**
+ * A project's events, newest first, keyed by the project's globally unique id.
+ *
+ * Never by the `project` NAME column: names are unique only within a
+ * namespace, so `@alice/api` and `@bob/api` share one, and a name lookup
+ * served one project's feed with the other's events — a private project's
+ * issue titles, commit summaries and failure reasons on a public project's
+ * Activity page. Every emitter writes `project_id`; rows from before it was
+ * added (migration 025) have none and are left out, because a NULL row cannot
+ * be told apart from a same-named project's.
+ */
 export async function listProjectEvents(
   db: D1Database,
   logger: Logger,
-  project: string,
+  projectId: string,
   limit = 50,
 ): Promise<Result<EventRecord[], AppError>> {
   try {
     const result = await db
-      .prepare("SELECT * FROM events WHERE project = ? ORDER BY created_at DESC LIMIT ?")
-      .bind(project, limit)
+      .prepare("SELECT * FROM events WHERE project_id = ? ORDER BY created_at DESC LIMIT ?")
+      .bind(projectId, limit)
       .all<EventRow>();
     return ok(result.results.map((row) => rowToEvent(row, logger)));
   } catch (error) {
-    const appError = toAppError(error, "listProjectEvents", { project });
-    logger.error("Failed to list project events", appError, { project });
+    const appError = toAppError(error, "listProjectEvents", { projectId });
+    logger.error("Failed to list project events", appError, { projectId });
     return err(appError);
   }
 }

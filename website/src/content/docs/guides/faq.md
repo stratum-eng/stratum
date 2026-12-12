@@ -220,6 +220,8 @@ Yes, over smart HTTP with your API key as the HTTP Basic password (enter it at
 the prompt or store it with a git credential helper — don't embed it in the
 URL): `git clone https://<host>/@ns/slug.git` for projects (read), and
 `.../@ns/slug/workspaces/<name>.git` for workspaces (read **and** `git push`).
+A workspace is an in-progress fork, so reading one needs write access to the
+project even when the project is public.
 A push to the project URL is rejected in-protocol so the evaluation gate can't
 be bypassed.
 SSH transport is not supported (Workers have no raw TCP listener).

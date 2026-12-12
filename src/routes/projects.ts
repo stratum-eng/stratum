@@ -113,6 +113,7 @@ import type { AppError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
+import { eventsForViewer, importProgressForViewer } from "../utils/reader-views";
 import { readJsonWithLimit } from "../utils/request-body";
 import {
   appError,
@@ -2130,18 +2131,26 @@ app.get("/:namespace/:slug/activity", async (c) => {
   const parsedLimit = limitParam !== undefined ? Number(limitParam) : Number.NaN;
   const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 200) : 50;
 
-  const eventsResult = await listProjectEvents(c.env.DB, logger, project.name, limit);
+  const eventsResult = await listProjectEvents(c.env.DB, logger, project.id, limit);
   if (!eventsResult.success) {
     logger.error("Failed to list project events", eventsResult.error);
     return internalError(eventsResult.error.message);
   }
 
-  logger.info("Activity listed", { namespace, slug, count: eventsResult.data.length });
+  const canWrite = await canWriteProject(
+    c.env.DB,
+    project,
+    credentialBindingFrom(c),
+    userId,
+    agentOwnerId,
+  );
+  const events = eventsForViewer(eventsResult.data, canWrite);
+  logger.info("Activity listed", { namespace, slug, count: events.length });
   return ok({
     namespace,
     slug,
     path: `/${namespace}/${slug}`,
-    events: eventsResult.data.map((event) => ({
+    events: events.map((event) => ({
       id: event.id,
       type: event.type,
       actorType: event.actorType,
@@ -2181,11 +2190,21 @@ app.get("/:namespace/:slug/import/status", async (c) => {
     ))
   )
     return notFound("Project", `${namespace}/${slug}`);
+  // Readers of a public project see the job's state, not its raw logs and
+  // errors, and their GET does not write (recovery is left to writers and the
+  // scheduled sweep).
+  const canWrite = await canWriteProject(
+    c.env.DB,
+    projectResult.data,
+    credentialBindingFrom(c),
+    userId,
+    agentOwnerId,
+  );
 
   const progressResult = await getImportProgress(c.env.DB, namespace, slug, logger);
   if (!progressResult.success) {
     logger.error("Failed to get import progress", progressResult.error);
-    return internalError(progressResult.error.message);
+    return internalError("Failed to get import progress");
   }
 
   if (!progressResult.data) {
@@ -2198,7 +2217,10 @@ app.get("/:namespace/:slug/import/status", async (c) => {
   // included (#304): a cancel that the consumer never finished is the exact
   // state that left projects showing a CANCELLING badge indefinitely, and
   // `recoverStalledImport` already matches it in SQL — only this guard omitted it.
-  if (["cloning", "processing", "syncing", "cancelling"].includes(progressResult.data.status)) {
+  if (
+    canWrite &&
+    ["cloning", "processing", "syncing", "cancelling"].includes(progressResult.data.status)
+  ) {
     const lastUpdatedAt = new Date(progressResult.data.updatedAt).getTime();
     const elapsedMs = Date.now() - lastUpdatedAt;
 
@@ -2229,7 +2251,7 @@ app.get("/:namespace/:slug/import/status", async (c) => {
     }
   }
 
-  return ok(progressResult.data);
+  return ok(importProgressForViewer(progressResult.data, canWrite));
 });
 
 // GET /projects/:namespace/:slug/import/stream - SSE endpoint for real-time updates
@@ -2261,6 +2283,13 @@ app.get("/:namespace/:slug/import/stream", async (c) => {
     ))
   )
     return notFound("Project", `${namespace}/${slug}`);
+  const canWrite = await canWriteProject(
+    c.env.DB,
+    projectResult.data,
+    credentialBindingFrom(c),
+    userId,
+    agentOwnerId,
+  );
 
   // Set up SSE response
   c.header("Content-Type", "text/event-stream");
@@ -2298,7 +2327,8 @@ app.get("/:namespace/:slug/import/stream", async (c) => {
           if (isClosed) return false; // Check again after async
 
           if (progressResult.success && progressResult.data) {
-            const data = `data: ${JSON.stringify(progressResult.data)}\n\n`;
+            const view = importProgressForViewer(progressResult.data, canWrite);
+            const data = `data: ${JSON.stringify(view)}\n\n`;
             controller.enqueue(encoder.encode(data));
 
             // Close stream if import is complete or failed
@@ -2857,11 +2887,18 @@ app.get("/:namespace/:slug/sync/status", async (c) => {
   // Push mirror (#417). Anyone who can read the project sees where it is
   // mirrored and how far the mirror has got; the failure detail and retry
   // schedule are for people who can act on them.
+  const canWrite = await canWriteProject(
+    c.env.DB,
+    project,
+    credentialBindingFrom(c),
+    userId,
+    agentOwnerId,
+  );
   const mirrorResult = await getPushMirror(c.env.DB, logger, project.id);
   let mirror: Partial<PushMirrorView> | null = null;
   if (mirrorResult.success && mirrorResult.data) {
     const view = toPushMirrorView(mirrorResult.data);
-    if (await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId)) {
+    if (canWrite) {
       mirror = view;
     } else {
       const {
@@ -2885,8 +2922,15 @@ app.get("/:namespace/:slug/sync/status", async (c) => {
     lastSyncedAt: project.lastSyncedAt,
     lastSyncedCommit: project.lastSyncedCommit,
     lastSyncStatus: project.lastSyncStatus || "idle",
-    lastSyncError: project.lastSyncError,
-    autoSyncEnabled: project.autoSyncEnabled || false,
+    // The raw failure text (`Sync failed: <upstream message>`) and the
+    // auto-sync setting are for the people who can act on them, like the
+    // mirror's failure detail above. A reader still sees that it failed.
+    ...(canWrite
+      ? {
+          lastSyncError: project.lastSyncError,
+          autoSyncEnabled: project.autoSyncEnabled || false,
+        }
+      : {}),
     hasUpdates: syncStatus?.hasUpdates,
     commitsBehind: syncStatus?.commitsBehind,
     latestCommit: syncStatus?.latestCommit,
@@ -2895,8 +2939,12 @@ app.get("/:namespace/:slug/sync/status", async (c) => {
       ? {
           status: importProgress.status,
           progress: importProgress.progress,
-          logs: importProgress.logs.slice(-5), // Last 5 logs
-          errors: importProgress.errors.length > 0 ? importProgress.errors : undefined,
+          ...(canWrite
+            ? {
+                logs: importProgress.logs.slice(-5), // Last 5 logs
+                errors: importProgress.errors.length > 0 ? importProgress.errors : undefined,
+              }
+            : {}),
         }
       : undefined,
   });

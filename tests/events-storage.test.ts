@@ -74,25 +74,58 @@ describe("events storage", () => {
     expect(result.error.code).toBe("NOT_FOUND");
   });
 
-  it("lists events scoped by project, newest first", async () => {
+  it("lists events scoped by project id, newest first", async () => {
     await insertEvent(db, mockLogger, {
       type: "project.created",
       project: "alpha",
+      projectId: "prj_alpha",
       actorType: "user",
       payload: {},
     });
     await insertEvent(db, mockLogger, {
       type: "project.created",
       project: "beta",
+      projectId: "prj_beta",
       actorType: "user",
       payload: {},
     });
 
-    const result = await listProjectEvents(db, mockLogger, "alpha");
+    const result = await listProjectEvents(db, mockLogger, "prj_alpha");
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.data).toHaveLength(1);
     expect(result.data[0]?.project).toBe("alpha");
+  });
+
+  it("never mixes in a same-named project from another namespace", async () => {
+    // @alice/api (public) and @bob/api (private) share the name "api". The
+    // public feed must not show the private project's events.
+    await insertEvent(db, mockLogger, {
+      type: "issue.created",
+      project: "api",
+      projectId: "prj_alice_api",
+      actorType: "user",
+      payload: { title: "public issue" },
+    });
+    await insertEvent(db, mockLogger, {
+      type: "issue.created",
+      project: "api",
+      projectId: "prj_bob_api",
+      actorType: "user",
+      payload: { title: "private issue" },
+    });
+    // A legacy row from before project_id existed cannot be attributed safely.
+    await insertEvent(db, mockLogger, {
+      type: "issue.created",
+      project: "api",
+      actorType: "user",
+      payload: { title: "legacy issue" },
+    });
+
+    const result = await listProjectEvents(db, mockLogger, "prj_alice_api");
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.map((e) => e.payload.title)).toEqual(["public issue"]);
   });
 
   it("lists recent events across projects", async () => {
