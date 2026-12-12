@@ -64,11 +64,25 @@ function makeApp() {
   return app;
 }
 
+// No change rows and no audit table to speak of: the delete route checks for
+// open changes (SI-154) and records an audit row, both through this stub.
+const NO_ROWS_DB = {
+  prepare: () => {
+    const stmt = {
+      bind: () => stmt,
+      all: async () => ({ results: [] }),
+      first: async () => null,
+      run: async () => ({ success: true }),
+    };
+    return stmt;
+  },
+} as unknown as D1Database;
+
 function makeEnv(): Env {
   return {
     ARTIFACTS: { delete: vi.fn(async () => undefined) } as unknown as Env["ARTIFACTS"],
     STATE: {} as KVNamespace,
-    DB: {} as D1Database,
+    DB: NO_ROWS_DB,
   } as unknown as Env;
 }
 
