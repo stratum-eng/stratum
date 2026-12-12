@@ -7,6 +7,7 @@ import {
   mintFactorsOf,
   orgBlockingCredentialMint,
 } from "../services/org-second-factor";
+import { workspaceLockRefusal } from "../services/workspace-lock";
 import { recordAudit } from "../storage/audit";
 import { beginEvaluationRun, newEvaluationRunId } from "../storage/change-evaluation";
 import { listOpenChangesForWorkspace } from "../storage/changes";
@@ -364,6 +365,9 @@ app.post("/:namespace/:slug/workspaces/:name/remote-credential", async (c) => {
   if (!(await canWriteWorkspace(c.env.DB, project, workspace, binding, userId, agentOwnerId))) {
     return notFound("Workspace", workspaceName);
   }
+  // A locked workspace takes no pushes, so no push credential is minted for it.
+  const locked = await workspaceLockRefusal(c.env.DB, logger, project, workspaceName);
+  if (locked) return locked;
 
   // The org second-factor rule at mint (#428). The credential reaches one
   // project, so only the org that owns it can refuse.
@@ -605,6 +609,8 @@ app.post("/:namespace/:slug/workspaces/:name/update", async (c) => {
   if (!(await canWriteWorkspace(c.env.DB, project, workspace, binding, userId, agentOwnerId))) {
     return notFound("Workspace", workspaceName);
   }
+  const locked = await workspaceLockRefusal(c.env.DB, logger, project, workspaceName);
+  if (locked) return locked;
 
   if (await isTargetDeleting(c.env, project, logger)) {
     return c.json({ error: "Project is being deleted", code: "TARGET_DELETING" }, 409);
@@ -976,6 +982,8 @@ app.post("/:name/commit", async (c) => {
     });
     return notFound("Workspace", workspaceName);
   }
+  const locked = await workspaceLockRefusal(c.env.DB, logger, project, workspaceName);
+  if (locked) return locked;
 
   // Committing clones then pushes to the workspace fork. Mint a fresh write token.
   const tokenResult = await freshRepoToken(c.env.ARTIFACTS, workspace.remote, "write", logger);

@@ -19,6 +19,7 @@ import {
   upstreamErrorSnippet,
   upstreamPushRefusal,
 } from "../services/push-limits";
+import { readWorkspaceLock } from "../services/workspace-lock";
 import { getAgentByToken } from "../storage/agents";
 import { resolveApiToken } from "../storage/api-tokens";
 import { updateChangeStatus } from "../storage/changes";
@@ -1487,6 +1488,17 @@ gitHttpRouter.post("/:namespace/:slug/workspaces/:workspace/git-receive-pack", a
     }
 
     push = { commands: parsed.data.commands, sideband: wantsSideband(parsed.data.capabilities) };
+    // A workspace whose last change was rejected takes no pushes (SI-142),
+    // refused in-protocol so `git push` prints why. A lock that cannot be
+    // read lets the push on (see workspaceLockRefusal).
+    const lock = await readWorkspaceLock(c.env.DB, logger, result.project, result.workspace.name);
+    if (lock.success && lock.data !== null) {
+      logger.warn("Workspace push refused: workspace locked", {
+        workspace: result.workspace.name,
+        rejectedChangeId: lock.data.rejectedChangeId,
+      });
+      return refusePush(push, { reason: "workspace locked", messages: [lock.data.message] });
+    }
     // Over Artifacts' object limit per push (SI-68): refused before it is
     // forwarded, with the limit named.
     const tooManyObjects = objectCountRefusal(packObjectCount(section, parsed.data.packOffset));
