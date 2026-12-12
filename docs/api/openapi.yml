@@ -4233,6 +4233,89 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /api/workspaces/{namespace}/{slug}/workspaces/{name}/update:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+      - name: name
+        in: path
+        required: true
+        schema: { type: string }
+        description: Workspace name
+    post:
+      operationId: updateWorkspace
+      tags: [workspaces]
+      summary: Bring a workspace up to date with the project's default branch
+      description: |
+        Merges the project's current default-branch tip, read on the server from
+        the project's own repository, into the workspace: a merge commit, or a
+        fast-forward when the workspace has no commits of its own. Never a
+        rebase or a force-push. Takes no body: only the project's own default
+        branch can be merged in. Backs the `stratum_update_workspace` MCP tool.
+
+        After a fast-forward or merge, the workspace's open changes (the 5
+        newest) are evaluated again, as a push followed by a re-evaluation
+        would; each is listed in `evaluations`. A promoted change goes back to
+        `evaluating`; once it is accepted, promote it again to push the new
+        revision to its pull request. An `up_to_date` update evaluates any open
+        change not yet evaluated against the project's tip, so calling it again
+        finishes an update whose answer had `evaluationsIncomplete: true`.
+
+        On a conflict nothing is written: 409 `WORKSPACE_UPDATE_CONFLICT`, with
+        the clashing paths in `conflicts` (also in `reasons`). A push that lands
+        on the workspace while the update runs gives 409 `WORKSPACE_MOVED`; ask
+        again. Agent tokens may call it. Needs project write access and
+        workspace write access (its creator or a project admin); every other
+        refusal is a 404. Audited as `workspace.updated`.
+      responses:
+        "200":
+          description: Up to date, fast-forwarded or merged
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  workspace: { type: string }
+                  branch: { type: string, description: "The project's default branch" }
+                  status: { type: string, enum: [up_to_date, fast_forwarded, merged] }
+                  previousHead: { type: string, description: "Absent when up to date" }
+                  head: { type: string }
+                  projectTip: { type: string, description: "The default-branch tip merged in" }
+                  landed:
+                    type: object
+                    description: What the update brought into the workspace, as the commit route reports it
+                  evaluations:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        changeId: { type: string }
+                        status: { type: string, enum: [evaluating, failed, skipped] }
+                        runId: { type: string }
+                        wasPromoted: { type: boolean }
+                        reason: { type: string }
+                  evaluationsIncomplete:
+                    type: boolean
+                    description: The open changes could not be read, so none was evaluated; update again
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: A conflict (nothing changed), the workspace moved while it ran, or the project is being deleted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: Busy building another diff; retry after `Retry-After` seconds
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /api/workspaces/{name}/commit:
     parameters:
       - name: name

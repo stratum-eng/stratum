@@ -301,6 +301,22 @@ export class StratumClient {
     );
   }
 
+  async updateWorkspace(ref: ProjectRef, workspace: string) {
+    return this.request<{
+      workspace: string;
+      branch: string;
+      status: "up_to_date" | "fast_forwarded" | "merged";
+      previousHead?: string;
+      head: string;
+      projectTip: string;
+      landed?: unknown;
+      evaluations: unknown[];
+    }>(
+      "POST",
+      `/api/workspaces/${encodeURIComponent(ref.namespace)}/${encodeURIComponent(ref.slug)}/workspaces/${encodeURIComponent(workspace)}/update`,
+    );
+  }
+
   async commitToWorkspace(
     workspace: string,
     projectId: string,

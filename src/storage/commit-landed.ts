@@ -48,9 +48,14 @@ type Side = { type: string; oid: string; mode: number } | null;
 const toMode = (mode: number) => mode.toString(8).padStart(6, "0");
 
 /**
- * Read back what `commit` changed relative to its first parent. A commit with
- * no parent counts every path as added. Each path in `requested` that the
- * commit left as it was, and that holds a file, is listed as "unchanged".
+ * Read back what `commit` changed relative to its first parent, or relative to
+ * `against` when given. A commit with no parent counts every path as added.
+ * Each path in `requested` that the commit left as it was, and that holds a
+ * file, is listed as "unchanged".
+ *
+ * `against` is for a head that did not grow by one commit: a workspace update
+ * that fast-forwarded (SI-132) moves the head past several commits at once,
+ * and what the caller wants is everything between the old head and the new.
  */
 export async function commitLanded(
   fs: NodeFS,
@@ -58,11 +63,12 @@ export async function commitLanded(
   commit: string,
   logger: Logger,
   requested: readonly string[] = [],
+  against?: string,
 ): Promise<Result<CommitLanded, ExternalServiceError>> {
   const read = await fromPromise(
     (async () => {
       const { commit: object } = await git.readCommit({ fs, dir, oid: commit });
-      const parent = object.parent[0];
+      const parent = against ?? object.parent[0];
       const paths: LandedPath[] = [];
       const blobs: LandedPath[] = [];
       await git.walk({

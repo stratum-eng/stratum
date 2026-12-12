@@ -254,6 +254,7 @@ equivalent.
 | `stratum_list_workspaces` | List a project's workspaces — all of them; there is no status filter, so workspaces whose changes already merged still appear. |
 | `stratum_commit` | Commit to a workspace in one commit: write files (a map of repo-relative paths to **complete file contents**), patch files with a unified diff, delete files, rename files and set the executable bit. Answers with what landed. |
 | `stratum_workspace_remote` | The workspace's git remote URL plus a **short-lived push credential** for it, for working in a local checkout. See [Pushing from a local checkout](#pushing-from-a-local-checkout). |
+| `stratum_update_workspace` | Bring a workspace up to date with the project's default branch, on the server, and evaluate its open changes again. See [Bringing a workspace up to date](#bringing-a-workspace-up-to-date). |
 
 `stratum_commit` takes the `project_id` from `stratum_get_project`, not the
 `namespace/slug` reference. Beside `files` it takes `patch`, a map of a tracked
@@ -477,6 +478,51 @@ review verdicts — and a provider credential must never pass through a model's
 context window. Those actions live in the web UI, where a human consents to them
 in a browser.
 
+### Bringing a workspace up to date
+
+When the project's default branch moves on, a change whose workspace forked
+earlier falls behind. Two things then ask you to bring it up to date: a
+promotion refused because the workspace's `.github/` differs (when the change
+doesn't edit `.github/` itself), and a pull request that conflicts with `main`.
+`stratum_update_workspace` does it on the server, with no local checkout or
+push:
+
+```json
+{ "project": "@acme/billing", "workspace": "fix-retries" }
+```
+
+It merges the project's current default-branch tip into the workspace as a
+merge commit (a fast-forward when the workspace has no commits of its own),
+never a rebase, so nothing is force-pushed and a pull request's review threads
+stay on their commits. Sync the project first (`stratum_sync_project`) so it
+holds GitHub's latest `main`: the update merges what the project has.
+
+- **`fast_forwarded` or `merged`:** the answer has the new `head`, the
+  `projectTip` it merged and `landed`, what came into the workspace. The
+  workspace's open changes, the five newest, are evaluated again, each listed
+  in `evaluations` as `evaluating`, `failed` (it started but could not finish;
+  the change says why) or `skipped` (it could not start). A change that is not
+  listed was not evaluated. Poll `stratum_get_change` for each one that is
+  `evaluating` until it leaves `evaluating`, then promote it. A change that was
+  already promoted keeps its old revision on the pull request until you
+  promote it again.
+- **`up_to_date`:** nothing was merged. Any open change not yet evaluated
+  against the project's current tip is evaluated now, so if an earlier update answered
+  `evaluationsIncomplete: true` or listed a change as `skipped`, calling it
+  again finishes the job.
+- **A conflict:** refused with `WORKSPACE_UPDATE_CONFLICT`, and nothing is
+  written. The error names the clashing files. Make each one match the default
+  branch with `stratum_commit` (read the default branch's copy with
+  `stratum_get_file`), call `stratum_update_workspace` again, then re-apply your
+  edits to those files with a `patch`.
+- **`WORKSPACE_MOVED`:** a push landed on the workspace while it ran. Call it
+  again.
+
+Only the project's own default branch can be merged in, so the tool takes no
+ref. It needs the same access as a push to the workspace (its creator or a
+project admin), and each update is recorded in the audit log as
+`workspace.updated`.
+
 ## What an agent token can — and cannot — do
 
 The server accepts either token kind, but the API behind it does not treat
@@ -486,6 +532,9 @@ them alike. With an **agent token**, or an OAuth connection
 - **Works:** the project reading tools (`get_project`, `list_files`,
   `get_file`, `get_activity`), `stratum_create_workspace`, `stratum_commit`,
   `stratum_workspace_remote` (the credential then pushes as the agent),
+  `stratum_update_workspace` (which evaluates the workspace's open changes
+  again, but only those not yet evaluated against the project's current tip,
+  so it is not a way to re-run gates at will),
   `stratum_create_change`, `stratum_update_change`, `stratum_promote_change`,
   `stratum_comment_change`,
   `stratum_list_change_comments`, `stratum_list_checks`, `stratum_create_issue`,

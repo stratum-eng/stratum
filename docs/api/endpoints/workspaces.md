@@ -67,6 +67,61 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
 - **Who may commit:** project write access and workspace write access (its
   creator or a project admin). Every other refusal is a `404`.
 
+## Update a Workspace from the Default Branch
+`POST /api/workspaces/{namespace}/{slug}/workspaces/{name}/update`
+
+Brings the workspace up to date with the project's default branch, on the
+server. Backs the MCP tool `stratum_update_workspace`. Use it when a promotion
+is refused because the workspace's `.github/` differs and the change doesn't
+edit `.github/`, or when the change's pull request conflicts with `main`. Sync
+the project first so it holds GitHub's latest `main`.
+
+```bash
+curl -X POST https://stratum.example.com/api/workspaces/@acme/billing/workspaces/fix-retries/update \
+  -H "Authorization: Bearer $STRATUM_TOKEN"
+# → 200 {"workspace":"fix-retries","branch":"main","status":"merged",
+#        "previousHead":"…","head":"…","projectTip":"…",
+#        "landed":{"tree":"…","paths":[{"path":".github/workflows/ci.yml","change":"modified",…}]},
+#        "evaluations":[{"changeId":"chg_…","status":"evaluating","runId":"erun_…"}]}
+```
+
+- **What it merges:** the project's own default branch at its current tip, read
+  on the server. It takes no body, so there is no ref or commit for a caller to
+  name. The result is a merge commit (a fast-forward when the workspace has no
+  commits of its own), never a rebase, so nothing is force-pushed.
+- **`status`:** `up_to_date` (nothing merged), `fast_forwarded` or `merged`.
+  `landed` lists what the update brought into the workspace, in the shape
+  `POST /api/workspaces/{name}/commit` uses.
+- **Evaluation:** after a fast-forward or merge, the workspace's open changes
+  (the 5 newest) are evaluated again, with the same run that a push followed
+  by `POST /api/changes/{id}/evaluate` starts. Each is listed in
+  `evaluations` as `evaluating`, `failed` (started but could not finish; the
+  change records why) or `skipped` (could not start); a change not listed was
+  not evaluated. Poll each `evaluating` change until it leaves `evaluating`. A
+  promoted change goes back to `evaluating` too (`wasPromoted: true`); its pull
+  request keeps the old revision until you promote it again once it is
+  accepted. Approvals given before the update are dismissed by that run, since
+  the change's base moved.
+- **Finishing an interrupted update:** when the open changes could not be read
+  the answer says `evaluationsIncomplete: true`. An `up_to_date` update still
+  evaluates any open change not yet evaluated against the project's current
+  tip, so calling it again finishes the job.
+- **Conflicts:** `409 WORKSPACE_UPDATE_CONFLICT` and nothing is written. The
+  clashing paths are in `conflicts` (and `reasons`); it is empty when git can't
+  name them file by file, or the histories share no commit. To resolve: make each
+  clashing file match the default branch with a commit, update again, then
+  re-apply your edits to those files in a new commit.
+- **Other refusals:** `409 WORKSPACE_MOVED` when a push lands on the workspace
+  while the update runs (ask again); `503 DIFF_BUILD_BUSY` with `Retry-After`
+  when the server is building another diff.
+- **Who may update:** project write access and workspace write access (its
+  creator or a project admin), with a write credential; agent tokens may. A
+  read-only credential gets `403 TOKEN_SCOPE_INSUFFICIENT`; every other refusal
+  is a `404`.
+- **Audit:** each update that merged, fast-forwarded or stopped on a conflict
+  is recorded as `workspace.updated`, with the heads before and after, the
+  project tip, and the changes it evaluated again (or the clashing paths).
+
 ## Mint a Workspace Remote Credential
 `POST /api/workspaces/{namespace}/{slug}/workspaces/{name}/remote-credential`
 

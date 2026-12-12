@@ -449,7 +449,9 @@ far, and is refused with `403 TOKEN_SCOPE_INSUFFICIENT` like any other write.
   moment the pull request opened. The whole directory is compared as git
   objects against the project's current default branch, so nothing beneath it
   can differ unnoticed. A workspace that is behind the project can differ
-  through no change of its own; bring it up to date and evaluate again. The
+  through no change of its own; bring it up to date with
+  `POST /api/workspaces/{namespace}/{slug}/workspaces/{name}/update` (MCP:
+  `stratum_update_workspace`), which evaluates it again. The
   same comparison is then made against the base branch **on GitHub**, because
   the project is a copy of the repository as of its last sync and the pull
   request runs on the repository as it is now: a project that has fallen

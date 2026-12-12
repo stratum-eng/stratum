@@ -910,6 +910,9 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   // #408: authorizes through canWriteProject and canWriteWorkspace with the
   // request's binding, and the credential it mints is bound to that project.
   "POST /api/workspaces/:namespace/:slug/workspaces/:name/remote-credential",
+  // SI-132: authorizes through canWriteProject and canWriteWorkspace with the
+  // request's binding, and merges only that project's own default branch.
+  "POST /api/workspaces/:namespace/:slug/workspaces/:name/update",
   "PUT /api/projects/:namespace/:slug/secrets/:name",
   // Push mirror (#417): every route authorizes through mirror.ts `requireAdmin`
   // (isProjectAdmin with the request's binding).

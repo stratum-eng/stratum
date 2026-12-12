@@ -29,6 +29,10 @@ export type AuditAction =
   // workspace, the expiry and which kind of credential minted it; never the
   // secret.
   | "workspace_remote.credential_minted"
+  // A workspace brought up to date with its project's default branch (SI-132),
+  // or an update that stopped on a conflict. Records the heads before and
+  // after, the project tip and which changes were evaluated again.
+  | "workspace.updated"
   | "agent.created"
   | "agent.revoked"
   | "agent_signup.requested"

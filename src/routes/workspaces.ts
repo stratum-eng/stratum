@@ -1,5 +1,6 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { type EventActor, emitEvent } from "../queue/events";
+import { dispatchEvaluationRun } from "../services/evaluation-run";
 import { ARTIFACTS_FILE_LIMIT_BYTES, formatFileBytes } from "../services/import-size-check";
 import {
   credentialMintRefused,
@@ -7,6 +8,8 @@ import {
   orgBlockingCredentialMint,
 } from "../services/org-second-factor";
 import { recordAudit } from "../storage/audit";
+import { beginEvaluationRun, newEvaluationRunId } from "../storage/change-evaluation";
+import { listOpenChangesForWorkspace } from "../storage/changes";
 import { applyCommitEdits, applyCommitModes, applyCommitPatches } from "../storage/commit-edits";
 import { commitLanded } from "../storage/commit-landed";
 import { isTargetDeleting } from "../storage/deletion";
@@ -19,6 +22,8 @@ import {
   stageWorkspaceTree,
   stagedTreeKey,
   stagedTreeShaKey,
+  updateWorkspaceFromProject,
+  withDiffBuildSlot,
 } from "../storage/git-ops";
 import { forkArtifactsRepo } from "../storage/rpc-dispose";
 import {
@@ -47,6 +52,8 @@ import {
 } from "../utils/authz";
 import { commitPathProblem, isStringArray } from "../utils/commit-paths";
 import { durableObjectNamespace } from "../utils/durable-objects";
+import { AppError } from "../utils/errors";
+import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import {
@@ -58,6 +65,7 @@ import {
   ok,
   unauthorized,
 } from "../utils/response";
+import { err } from "../utils/result";
 import { isStringRecord, isValidSlug, isValidUuid } from "../utils/validation";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -412,6 +420,345 @@ app.post("/:namespace/:slug/workspaces/:name/remote-credential", async (c) => {
     201,
     { "Cache-Control": "no-store" },
   );
+});
+
+/** Open changes on one workspace a single update evaluates again, at most. */
+const MAX_UPDATE_REEVALUATIONS = 5;
+
+/** What an update did to one open change on the workspace (SI-132). */
+interface UpdateEvaluation {
+  changeId: string;
+  /**
+   * `evaluating`: a fresh run was started. `failed`: the run started but ran
+   * inline and could not finish, so the change records the failure. `skipped`:
+   * no run could be started.
+   */
+  status: "evaluating" | "failed" | "skipped";
+  runId?: string;
+  /** The change was promoted: its pull request keeps the old revision until it is promoted again. */
+  wasPromoted?: boolean;
+  reason?: string;
+}
+
+/**
+ * Start a fresh evaluation run for each open change on a workspace, from its
+ * current head: the run a push and `stratum_evaluate_change` would start.
+ * `onlyBehind` keeps only the changes not yet evaluated against that project
+ * tip (their recorded base is another commit) and not already evaluating, so
+ * an update that finds the workspace up to date still finishes what an earlier
+ * update could not (a lost listing, a push that timed out after it landed, a
+ * failed dispatch). It never re-runs the gates of a change already evaluated
+ * against the current tip, so an update is no way to re-evaluate at will.
+ *
+ * `listed: false` means the open changes could not be read at all, and the
+ * caller should say so rather than report that there was nothing to evaluate.
+ */
+async function reevaluateOpenChanges(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+  args: {
+    project: { id: string; namespace: string; slug: string };
+    workspace: string;
+    requestedBy: string;
+    onlyBehind?: string;
+  },
+): Promise<{ listed: boolean; evaluations: UpdateEvaluation[] }> {
+  const open = await listOpenChangesForWorkspace(
+    c.env.DB,
+    logger,
+    {
+      id: args.project.id,
+      displayName: `${args.project.namespace}/${args.project.slug}`,
+    },
+    args.workspace,
+    MAX_UPDATE_REEVALUATIONS,
+  );
+  if (!open.success) {
+    logger.error("Could not list the workspace's open changes for an update", open.error);
+    return { listed: false, evaluations: [] };
+  }
+  const tip = args.onlyBehind;
+  const changes =
+    tip === undefined
+      ? open.data
+      : open.data.filter((change) => change.status !== "evaluating" && change.baseSha !== tip);
+  const evaluations: UpdateEvaluation[] = [];
+  const waitUntil = getWaitUntil(c);
+  for (const change of changes) {
+    const runId = newEvaluationRunId();
+    const begun = await beginEvaluationRun(c.env.DB, logger, {
+      changeId: change.id,
+      runId,
+      requestedBy: args.requestedBy,
+    });
+    if (!begun.success || !begun.data.started) {
+      evaluations.push({
+        changeId: change.id,
+        status: "skipped",
+        reason: begun.success
+          ? "The change was closed before it could be evaluated again."
+          : "The evaluation could not be started; call stratum_update_workspace again to retry it.",
+      });
+      continue;
+    }
+    const wasPromoted = change.status === "promoted" ? { wasPromoted: true } : {};
+    const dispatch = dispatchEvaluationRun(
+      c.env,
+      logger,
+      { changeId: change.id, runId },
+      { requestOrigin: new URL(c.req.url).origin, ...(waitUntil ? { waitUntil } : {}) },
+    );
+    // With a queue the send is quick. Without one the run executes inline,
+    // which can take minutes: let it finish after the answer when it can.
+    if (!c.env.EVALUATION_QUEUE && waitUntil) {
+      waitUntil(dispatch);
+      evaluations.push({ changeId: change.id, status: "evaluating", runId, ...wasPromoted });
+      continue;
+    }
+    const outcome = await dispatch;
+    if (outcome.mode === "inline" && !outcome.result.success) {
+      // Failed closed by the dispatcher: the change carries the reason.
+      evaluations.push({
+        changeId: change.id,
+        status: "failed",
+        runId,
+        ...wasPromoted,
+        reason: "The evaluation could not finish; the change records why.",
+      });
+      continue;
+    }
+    evaluations.push({ changeId: change.id, status: "evaluating", runId, ...wasPromoted });
+  }
+  return { listed: true, evaluations };
+}
+
+// POST /api/workspaces/:namespace/:slug/workspaces/:name/update - Bring a
+// workspace up to date with its project's default branch (SI-132).
+//
+// Merges the project's current default-branch tip, read here from the
+// project's own repository, into the workspace as a merge commit (or a
+// fast-forward when the workspace has no commits of its own), pushes it, and
+// evaluates every open change on the workspace again, as a push followed by
+// `stratum_evaluate_change` would. On a conflict nothing is written and the
+// answer names the clashing paths.
+//
+// Takes no body: the only thing an update can bring in is the project's own
+// default branch at its tip, so there is no ref, commit id or path for a
+// caller to supply.
+app.post("/:namespace/:slug/workspaces/:name/update", async (c) => {
+  const logger = createLogger({
+    requestId: crypto.randomUUID(),
+    userId: c.get("userId"),
+    path: c.req.path,
+    method: c.req.method,
+  });
+
+  const userId = c.get("userId");
+  const agentId = c.get("agentId");
+  const agentOwnerId = c.get("agentOwnerId");
+  const ownerId = userId ?? agentOwnerId;
+  if (!ownerId) return unauthorized("Authentication required");
+
+  // The middleware refuses a read-only credential on a POST already; repeated
+  // because an update writes to the workspace and starts evaluations.
+  if (c.get("tokenScope") === "read") {
+    return c.json(
+      {
+        error: "A read-only credential cannot update a workspace",
+        code: "TOKEN_SCOPE_INSUFFICIENT",
+      },
+      403,
+    );
+  }
+
+  const { namespace, slug, name: workspaceName } = c.req.param();
+  if (!isValidSlug(workspaceName)) return badRequest("invalid workspace name");
+
+  const projectResult = await getProjectByPath(c.env.STATE, namespace, slug, logger);
+  if (!projectResult.success) {
+    if (projectResult.error.code !== "NOT_FOUND") {
+      logger.error("Failed to get project", projectResult.error);
+    }
+    return notFound("Project", `${namespace}/${slug}`);
+  }
+  const project = projectResult.data;
+  const binding = credentialBindingFrom(c);
+
+  // Every refusal reads as "not found", as on the commit and remote-credential
+  // routes, so the endpoint never confirms a private project or a workspace.
+  if (!(await canWriteProject(c.env.DB, project, binding, userId, agentOwnerId))) {
+    return notFound("Project", `${namespace}/${slug}`);
+  }
+  const workspaceResult = await getWorkspace(c.env.STATE, project.id, workspaceName, logger);
+  if (!workspaceResult.success) {
+    if (workspaceResult.error.code !== "NOT_FOUND") {
+      logger.error("Failed to get workspace", workspaceResult.error);
+    }
+    return notFound("Workspace", workspaceName);
+  }
+  const workspace = workspaceResult.data;
+  // The rule a push to the workspace applies: its creator or a project admin.
+  if (!(await canWriteWorkspace(c.env.DB, project, workspace, binding, userId, agentOwnerId))) {
+    return notFound("Workspace", workspaceName);
+  }
+
+  if (await isTargetDeleting(c.env, project, logger)) {
+    return c.json({ error: "Project is being deleted", code: "TARGET_DELETING" }, 409);
+  }
+
+  const [workspaceToken, projectToken] = await Promise.all([
+    freshRepoToken(c.env.ARTIFACTS, workspace.remote, "write", logger),
+    freshRepoToken(c.env.ARTIFACTS, project.remote, "read", logger),
+  ]);
+  if (!workspaceToken.success) {
+    logger.error("Failed to mint workspace token", workspaceToken.error);
+    return internalError(workspaceToken.error.message);
+  }
+  if (!projectToken.success) {
+    logger.error("Failed to mint project token", projectToken.error);
+    return internalError(projectToken.error.message);
+  }
+
+  const branch = projectDefaultBranch(project);
+  // The merge clones the workspace into this isolate, as a diff build does, so
+  // it takes the same one-at-a-time slot rather than stacking clones.
+  const updated = await withDiffBuildSlot(
+    logger,
+    () =>
+      updateWorkspaceFromProject(
+        {
+          workspaceRemote: workspace.remote,
+          workspaceToken: workspaceToken.data,
+          projectRemote: project.remote,
+          projectToken: projectToken.data,
+          branch,
+          message: `Merge ${branch} into workspace ${workspace.name}`,
+        },
+        logger,
+      ),
+    () =>
+      err(
+        new AppError(
+          "Stratum is busy building another diff; try the update again in 30 seconds.",
+          "DIFF_BUILD_BUSY",
+          503,
+        ),
+      ),
+  );
+  if (!updated.success) {
+    if (updated.error.code === "DIFF_BUILD_BUSY") {
+      return c.json({ error: updated.error.message, code: updated.error.code }, 503, {
+        "Retry-After": "30",
+      });
+    }
+    if (updated.error.code === "WORKSPACE_MOVED") {
+      // The code leads the message too: an MCP client passes on only the text.
+      return c.json(
+        { error: `WORKSPACE_MOVED: ${updated.error.message}`, code: updated.error.code },
+        409,
+      );
+    }
+    logger.error("Workspace update failed", updated.error, { workspaceName });
+    return internalError(updated.error.message);
+  }
+  const result = updated.data;
+  const actor = {
+    actorType: agentId !== undefined ? ("agent" as const) : ("user" as const),
+    actorId: agentId ?? ownerId,
+  };
+
+  if (result.status === "conflict") {
+    await recordAudit(c.env.DB, logger, {
+      action: "workspace.updated",
+      ...actor,
+      subject: workspace.name,
+      project,
+      detail: {
+        workspace: workspace.name,
+        outcome: "conflict",
+        head: result.head,
+        projectTip: result.projectTip,
+        conflicts: result.conflicts.slice(0, 50),
+      },
+    });
+    const named =
+      result.conflicts.length > 0
+        ? `These files clash: ${result.conflicts.join(", ")}.`
+        : "Git could not name the clashing files (a clash it cannot describe file by file, or histories with no common ancestor).";
+    return c.json(
+      {
+        error: `WORKSPACE_UPDATE_CONFLICT: the workspace could not be merged with ${branch} automatically, so nothing was changed. ${named} Make each clashing file in the workspace match ${branch} with stratum_commit, update again, then re-apply your edits to those files in a new commit.`,
+        code: "WORKSPACE_UPDATE_CONFLICT",
+        reasons: result.conflicts,
+        conflicts: result.conflicts,
+        head: result.head,
+        projectTip: result.projectTip,
+      },
+      409,
+    );
+  }
+
+  if (result.status === "up-to-date") {
+    // Nothing merged, but an earlier update may have moved the head without
+    // starting its evaluations: start them now for any change not yet
+    // evaluated against this project tip.
+    const caughtUp = await reevaluateOpenChanges(c, logger, {
+      project,
+      workspace: workspace.name,
+      requestedBy: ownerId,
+      onlyBehind: result.projectTip,
+    });
+    return ok({
+      workspace: workspace.name,
+      branch,
+      status: "up_to_date",
+      head: result.head,
+      projectTip: result.projectTip,
+      evaluations: caughtUp.evaluations,
+      ...(caughtUp.listed ? {} : { evaluationsIncomplete: true }),
+    });
+  }
+
+  // Evaluate every open change on the workspace again (at most
+  // MAX_UPDATE_REEVALUATIONS, newest first), from the new head. A promoted
+  // change goes back to `evaluating`; promotion waits for its verdict, and an
+  // accepted verdict is promoted again onto the same pull request. Approvals
+  // given for the old base are dismissed by the run, since the diff changed.
+  const reevaluated = await reevaluateOpenChanges(c, logger, {
+    project,
+    workspace: workspace.name,
+    requestedBy: ownerId,
+  });
+  const evaluations = reevaluated.evaluations;
+
+  await recordAudit(c.env.DB, logger, {
+    action: "workspace.updated",
+    ...actor,
+    subject: workspace.name,
+    project,
+    detail: {
+      workspace: workspace.name,
+      outcome: result.status,
+      previousHead: result.previousHead,
+      head: result.head,
+      projectTip: result.projectTip,
+      reevaluated: evaluations.filter((e) => e.status === "evaluating").map((e) => e.changeId),
+    },
+  });
+
+  return ok({
+    workspace: workspace.name,
+    branch,
+    status: result.status === "merged" ? "merged" : "fast_forwarded",
+    previousHead: result.previousHead,
+    head: result.head,
+    projectTip: result.projectTip,
+    ...(result.landed !== undefined ? { landed: result.landed } : {}),
+    evaluations,
+    // The open changes could not be read, so none was evaluated. Updating
+    // again finds the workspace up to date and starts them then.
+    ...(reevaluated.listed ? {} : { evaluationsIncomplete: true }),
+  });
 });
 
 // POST /workspaces/:workspaceName/commit - Commit changes

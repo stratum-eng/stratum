@@ -476,6 +476,39 @@ export async function listPromotedChanges(
 }
 
 /**
+ * The changes still open on one workspace, newest first, for a workspace
+ * update to evaluate again (SI-132). Leaves out a final change (merged,
+ * rejected, reverted) and an external pull request that was never imported,
+ * which no evaluation may run on (#420).
+ */
+export async function listOpenChangesForWorkspace(
+  db: D1Database,
+  logger: Logger,
+  scope: ChangeProjectScope,
+  workspace: string,
+  limit: number,
+): Promise<Result<Change[], AppError>> {
+  try {
+    const result = await db
+      .prepare(
+        `SELECT * FROM changes WHERE workspace = ? AND status NOT IN ('merged', 'rejected', 'reverted', 'external') AND ${IN_PROJECT} ORDER BY created_at DESC LIMIT ?`,
+      )
+      .bind(workspace, ...inProjectBindings(scope), limit)
+      .all<ChangeRow>();
+    return ok((result.results ?? []).map(rowToChange));
+  } catch (error) {
+    const appError = new AppError(
+      error instanceof Error ? error.message : "Failed to list a workspace's changes",
+      "DATABASE_ERROR",
+      500,
+      { operation: "listOpenChangesForWorkspace", projectId: scope.id, workspace },
+    );
+    logger.error("Failed to list a workspace's open changes", appError);
+    return err(appError);
+  }
+}
+
+/**
  * Close a change whose pull request was closed without merging. Refused (no
  * row changed) for a change already merged, rejected or reverted, so a late or
  * replayed event never undoes a merge.
