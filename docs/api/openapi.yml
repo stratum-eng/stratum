@@ -2226,10 +2226,14 @@ paths:
         HMAC-SHA256 of the raw request body under the instance's
         `CI_EXECUTOR_SECRET`.
 
-        One report finishes one dispatched review. Its cost is recorded against
-        the instance's AI review budgets, and a passed review's findings are
-        posted to the change's pull request as an advisory inline review. A
-        finished review cannot be reported again.
+        One report finishes one review. A report is accepted while the review
+        is `pending` (recorded, handed over but not yet marked dispatched) or
+        `dispatched`. The first report to commit wins: it finishes the review
+        and its cost is recorded against the instance's AI review budgets in
+        the same write. A later report for the same review gets a 409 and
+        records no spend; `sequence` does not order reports. A passed review's
+        findings are posted to the change's pull request as an advisory review,
+        only while the pull request's head is the reviewed revision.
       security: []
       parameters:
         - name: X-Stratum-Signature
@@ -2257,9 +2261,13 @@ paths:
                   status: { type: string, enum: [passed, failed, errored] }
                   posted:
                     type: integer
-                    description: Inline comments placed on the pull request
+                    description: Findings posted to the pull request, inline or in the review's body
         "400":
-          description: Signed, but not a valid report, or it names another change or revision (code INVALID_REPORT)
+          description: >
+            Signed, but not a valid report (code INVALID_REPORT): malformed,
+            a `usage` without all four counts as non-negative integers or with
+            more `cachedInputTokens` than `inputTokens`, or it names another
+            change or revision
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

@@ -34,6 +34,7 @@
  * GPT-6.2 Sol found more of the hard change-lifecycle bugs for about $0.26.
  */
 import type { Logger } from "../utils/logger";
+import { diffFilePaths } from "./diff-lines";
 import { compilePathGlob } from "./review-guidance";
 
 export const AGENT_REVIEW_EFFORTS = ["low", "medium", "high"] as const;
@@ -233,9 +234,13 @@ export function sanitizeAgentReviewConfig(
   return out;
 }
 
-/** The paths a unified diff changes, new side, with renames' old paths too. */
+/**
+ * The paths a unified diff changes, new side, with renames' old paths too.
+ * A path git quotes (a backslash, a double quote or a control character in
+ * it) is read from its quoted form, so the escalation globs see it too.
+ */
 export function changedPaths(diff: string): string[] {
-  const paths = new Set<string>();
+  const paths = new Set<string>(diffFilePaths(diff));
   for (const line of diff.split("\n")) {
     const header = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
     if (header) {
@@ -281,19 +286,15 @@ export function agentPriceKey(model: string): string {
   return `openai/${model}`;
 }
 
-/**
- * The share of a review's input the budget check assumes is NOT served from
- * the prompt cache. The eval's reviews ran 9% to 25% uncached; this is the
- * eval harness's own worst-case assumption.
- */
-export const WORST_CASE_UNCACHED_SHARE = 0.3;
 /** Output tokens the budget check assumes: the eval's reviews wrote 2k to 16k. */
 export const WORST_CASE_OUTPUT_TOKENS = 16_000;
 
 /**
  * What the budget check reserves for one review before it starts: the whole
- * input budget, at the worst cache rate the eval saw, plus generous output.
- * The real cost is recorded from the gateway's usage when the review ends.
+ * input budget, all of it at the uncached rate, plus generous output. A review
+ * with a cold prompt cache can really cost that much, so pricing any of it at
+ * the cached rate could admit a review the caps cannot hold (SI-135). The real
+ * cost is recorded from the gateway's usage when the review ends.
  */
 export function worstCaseUsage(maxInputTokens: number): {
   inputTokens: number;
@@ -302,7 +303,7 @@ export function worstCaseUsage(maxInputTokens: number): {
 } {
   return {
     inputTokens: maxInputTokens,
-    cachedInputTokens: Math.round(maxInputTokens * (1 - WORST_CASE_UNCACHED_SHARE)),
+    cachedInputTokens: 0,
     outputTokens: WORST_CASE_OUTPUT_TOKENS,
   };
 }

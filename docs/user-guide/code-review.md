@@ -569,7 +569,15 @@ request as one inline review, under the heading *Stratum Agent Review
 (advisory)*, beside Stratum Review's and never mixed with them. It never sets
 a status and never blocks a merge. It runs once per evaluated revision of a
 change that has a pull request: on promotion, and again when a re-evaluated
-revision is promoted.
+revision is promoted. It runs only once the pull request carries that
+revision, and posts only while the pull request's head is still that
+revision, so its comments never land on code that has moved.
+
+- **Threads stay open.** It reports at most five findings, so a finding
+  missing from a later review may only have been crowded out. It never
+  resolves its own threads; resolve them yourself once fixed.
+- **`review.inlineComments: false`** (read from the base branch) puts its
+  findings in the review's body instead, opening no thread.
 
 It is **off** unless two things are true:
 
@@ -626,6 +634,11 @@ review:
 - **What it costs.** Each review is priced from its token counts and counts
   against the same AI review budgets as Stratum Review: the instance's monthly
   cap and the project's daily cap. A review that would not fit is not run.
+  Before it starts, a review is priced at its whole `maxInputTokens` budget,
+  all at the uncached rate, plus 16,000 output tokens, since a review with a
+  cold prompt cache can really cost that much. At the defaults that is $1.08
+  for GPT-6.1 Terra and $2.16 for GPT-6.2 Sol, so a project whose changes
+  escalate to Sol needs a daily cap above $2.16 or a lower `maxInputTokens`.
 
 ### Operator setup
 

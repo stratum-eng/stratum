@@ -1357,17 +1357,21 @@ HMAC-SHA256 of the raw body under `CI_EXECUTOR_SECRET`.
 - `401 INVALID_SIGNATURE` — missing or wrong signature. Checked before the
   review is looked up, so it does not reveal which ids exist.
 - `400 INVALID_REPORT` — signed, but malformed (including a `usage` without all
-  four counts as non-negative integers), `reviewId` is not the id in the URL,
-  or the body names another change or revision.
+  four counts as non-negative integers, or with more `cachedInputTokens` than
+  `inputTokens`), `reviewId` is not the id in the URL, or the body names
+  another change or revision.
 - `409 REVIEW_NOT_WAITING` — no review with this id is waiting for a report: it
   already finished or was never dispatched. Not retryable.
 
-The cost, priced from `usage`, is recorded against the instance's AI review
-budgets whatever the status, in the same write that finishes the review, so a
-retried report records it once. `sequence` counts the executor's reports for the
-job; Stratum applies the first one that arrives. Only a `passed` review's
-findings are posted, and only while the change is still on the reviewed
-revision.
+A report is accepted while the review is `pending` (recorded, and possibly
+handed to the executor but not yet marked dispatched) or `dispatched`. The
+first report to commit wins: the cost, priced from `usage`, is recorded against
+the instance's AI review budgets whatever the status, in the same write that
+finishes the review. Any later report for that review, a retry included, gets
+`409 REVIEW_NOT_WAITING` and records no spend. `sequence` counts the executor's
+reports for the job but does not order them. Only a `passed` review's findings
+are posted, and only while the change is still on the reviewed revision and the
+pull request's head, read from GitHub just before posting, is that revision.
 
 ## Issues API
 
