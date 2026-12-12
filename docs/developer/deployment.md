@@ -796,6 +796,23 @@ instance sets it to `@stratum/stratum` in `[env.production.vars]`; staging
 leaves it unset. To see which commit is live by hand, `npm run is-live` and the
 `deployed.commit` field of `GET /api/health/simple` answer it.
 
+`WORKSHOP_DISPATCH_PROJECT` starts the workshop workflow
+(`.github/workflows/workshop.yml`, see `docs/workshop/actions.md`) every hour,
+because GitHub starts a repository's own scheduled runs hours late
+(`src/services/workshop-dispatch.ts`). Name the Stratum project, as
+`"@namespace/slug"`, linked to the repository that holds the workflow; the
+instance's GitHub App needs Actions read and write on it. On the `30 * * * *`
+cron, from 8 AM to 8 PM Central, it reads the workflow's newest run and, unless
+that run is still queued or running or started under 45 minutes ago, dispatches
+the workflow on `main` with an App token limited to that repository's Actions.
+It also keeps a KV marker of its own last dispatch, so a cron tick delivered
+twice normally starts one run; KV has no compare-and-set, so in the rare case
+both deliveries read before either writes, the second run queues behind the
+first (the workflow runs one at a time) and plans again within the workshop's
+daily cap. A missing project, credential or GitHub error skips the tick. The
+hosted instance sets it to `@stratum/stratum` in `[env.production.vars]`;
+staging leaves it unset.
+
 `ASYNC_REVIEW` moves an advisory AI review out of the evaluation and into a
 job of its own (`src/services/review-job.ts`). Unset or `"off"`, the default,
 every review runs inside the evaluation, as before. With `"advisory"`, an

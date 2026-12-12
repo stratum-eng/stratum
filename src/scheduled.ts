@@ -16,6 +16,7 @@ import { runQueueWaitCheck } from "./services/evaluation-queue-health";
 import { sweepStuckEvaluations } from "./services/evaluation-run";
 import { sweepPromotionReminders } from "./services/promotion-waiting";
 import { sweepOverdueReviewerJobs } from "./services/review-job";
+import { dispatchWorkshop } from "./services/workshop-dispatch";
 import { purgeExpiredAgentSignups } from "./storage/agent-signups";
 import { purgeExpiredUploads } from "./storage/commit-uploads";
 import { purgeExpiredLinkStates } from "./storage/github-app-link-states";
@@ -47,7 +48,8 @@ export type ScheduledJob =
   | "review-spend-reconcile"
   | "review-cost-report"
   | "promotion-reminder-sweep"
-  | "deploy-lag-check";
+  | "deploy-lag-check"
+  | "workshop-dispatch";
 
 /** How long a finished import job is kept before `import-cleanup` prunes it. */
 const IMPORT_RETENTION_DAYS = 30;
@@ -110,6 +112,11 @@ const IMPORT_RETENTION_DAYS = 30;
  * `deploy-lag-check` (SI-81) is one GitHub compare call, two run-list reads
  * only when production has trailed main past its threshold, and an ops alert
  * when nothing is on its way. Off unless `DEPLOY_LAG_PROJECT` is set.
+ *
+ * `workshop-dispatch` rides the hourly trigger: one read of the workshop
+ * workflow's newest run and at most one dispatch, within the workshop's working
+ * hours, because GitHub starts that repository's own hourly schedule hours late
+ * or not at all. Off unless `WORKSHOP_DISPATCH_PROJECT` is set.
  */
 export function jobsForCron(cron: string): ScheduledJob[] {
   switch (cron) {
@@ -127,7 +134,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "deploy-lag-check",
       ];
     case "30 * * * *":
-      return ["evaluation-queue-wait", "commit-upload-purge"];
+      return ["evaluation-queue-wait", "commit-upload-purge", "workshop-dispatch"];
     case "0 4 * * *":
       return ["backup"];
     case "0 6 * * *":
@@ -180,6 +187,7 @@ const JOB_RUNNERS: JobRunners = {
   "review-cost-report": (env, logger) => reportReviewCost(env, logger),
   "promotion-reminder-sweep": (env, logger) => sweepPromotionReminders(env, logger),
   "deploy-lag-check": (env, logger) => checkDeployLag(env, logger),
+  "workshop-dispatch": (env, logger) => dispatchWorkshop(env, logger),
 };
 
 /**
