@@ -23,6 +23,7 @@ import { purgeExpiredLinkStates } from "./storage/github-app-link-states";
 import { cleanupOldImports } from "./storage/imports";
 import { purgeExpiredMagicLinks } from "./storage/magic-links";
 import { sweepExpiredAuthorizationCodes } from "./storage/oauth";
+import { purgeExpiredRows } from "./storage/retention";
 import { purgeExpiredOidcStates } from "./storage/sso";
 import type { Env } from "./types";
 import type { Logger } from "./utils/logger";
@@ -47,6 +48,7 @@ export type ScheduledJob =
   | "evaluation-queue-wait"
   | "commit-upload-purge"
   | "magic-link-purge"
+  | "retention-purge"
   | "review-spend-reconcile"
   | "review-cost-report"
   | "promotion-reminder-sweep"
@@ -115,6 +117,11 @@ const IMPORT_RETENTION_DAYS = 30;
  * only when production has trailed main past its threshold, and an ops alert
  * when nothing is on its way. Off unless `DEPLOY_LAG_PROJECT` is set.
  *
+ * `retention-purge` (SI-181) rides the 06:00 housekeeping: one bounded DELETE
+ * per table for expired sessions and for events, webhook delivery logs, failed
+ * imports, import metrics and sync history past their retention (see
+ * `RETENTION_RULES`).
+ *
  * `magic-link-purge` (SI-179) rides the hourly trigger too: one indexed
  * DELETE of sign-in links that expired over an hour ago, used or not, since
  * each row keeps the email, username and invite code it was sent for.
@@ -157,6 +164,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "agent-signup-purge",
         "evaluation-health",
         "github-link-state-purge",
+        "retention-purge",
         "review-spend-reconcile",
         "review-cost-report",
       ];
@@ -196,6 +204,9 @@ const JOB_RUNNERS: JobRunners = {
   "commit-upload-purge": (env, logger) => purgeExpiredUploads(env.DB, logger),
   // Sign-in links (SI-179) live minutes and hold an email in plain text.
   "magic-link-purge": (env, logger) => purgeExpiredMagicLinks(env.DB, logger),
+  // Expired sessions, old events, delivery logs and import and sync history
+  // (SI-181), each up to a bounded batch a day.
+  "retention-purge": (env, logger) => purgeExpiredRows(env.DB, logger),
   "review-spend-reconcile": (env, logger) => reconcileReviewSpend(env, logger),
   "review-cost-report": (env, logger) => reportReviewCost(env, logger),
   "promotion-reminder-sweep": (env, logger) => sweepPromotionReminders(env, logger),
