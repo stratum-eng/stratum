@@ -393,6 +393,18 @@ export async function checkReviewBudget(
     }
     if (dailyCapApplies(config, subject) && config.projectDailyUsd !== null) {
       const cap = Math.round(config.projectDailyUsd * MICROS_PER_USD);
+      // A $0 budget pays for nothing, whatever the estimate (even a zero one).
+      if (cap === 0) {
+        logger.info("AI review refused: this instance pays for no review on the project", {
+          project: subject.projectName,
+        });
+        return {
+          admitted: false,
+          scope: "project",
+          reason:
+            "AI review was not run: this instance pays for no AI review on this project (its per-project daily budget is $0). A person needs to review this change, or the project can add its own provider key.",
+        };
+      }
       const spent = await readSpendMicros(db, projectScope(subject.projectId), dayPeriod(at));
       if (spent + estimate > cap) {
         logger.warn("AI review refused: project daily budget used up", {

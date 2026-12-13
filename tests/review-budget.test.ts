@@ -23,6 +23,7 @@ import {
   reviewBudgetConfig,
   usdForUsage,
 } from "../src/billing/review-budget";
+import { advisoryResult } from "../src/evaluation/advisory";
 import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import {
   type CallTicket,
@@ -564,6 +565,90 @@ describe("production price configuration", () => {
       outputPerMTok: 0.85,
     });
     expect(priceFor("@cf/zai-org/glm-5.3", table).cachedInputPerMTok).toBe(0.26);
+  });
+});
+
+describe("a $0 per-project daily budget (SI-174)", () => {
+  const STRATUM_PROJECT: ReviewBudgetSubject = {
+    projectId: "proj_stratum",
+    namespace: "@stratum",
+    projectName: "@stratum/stratum",
+  };
+  const zeroDaily = () =>
+    config({ monthlyUsd: 30, projectDailyUsd: 0, exemptNamespaces: ["stratum"] });
+
+  it("refuses any paid review outside the exempt namespaces, saying why in plain words", async () => {
+    const decision = await checkReviewBudget(db, logger, zeroDaily(), ORG_PROJECT, 0.0001, AT);
+    expect(decision.admitted).toBe(false);
+    if (decision.admitted) return;
+    expect(decision.scope).toBe("project");
+    expect(decision.reason).toContain("pays for no AI review on this project");
+    expect(decision.reason).toContain("own provider key");
+    expect(decision.reason).not.toContain("used up");
+  });
+
+  it("refuses even a zero-cost estimate", async () => {
+    const decision = await checkReviewBudget(db, logger, zeroDaily(), ORG_PROJECT, 0, AT);
+    expect(decision.admitted).toBe(false);
+  });
+
+  it("still admits the exempt namespace, held only to the monthly budget", async () => {
+    const decision = await checkReviewBudget(db, logger, zeroDaily(), STRATUM_PROJECT, 0.05, AT);
+    expect(decision.admitted).toBe(true);
+  });
+
+  it("never calls the model, and an advisory review still passes the change", async () => {
+    const inner = fakeProvider();
+    const evaluator = new LLMEvaluator(
+      new BudgetedLlmProvider(inner, {
+        env,
+        logger,
+        config: zeroDaily(),
+        subject: ORG_PROJECT,
+        now: () => AT,
+      }),
+      "platform",
+    );
+    const policy = {
+      evaluators: [{ type: "llm", model: SCOUT, advisory: true }],
+      requireAll: true,
+    } as EvalPolicy;
+    const result = await evaluator.evaluate("+ const x = 1;\n", policy, logger);
+    if (!result.success) throw result.error;
+    expect(inner.run).not.toHaveBeenCalled();
+    expect(result.data.passed).toBe(false);
+    expect(advisoryResult(result.data).passed).toBe(true);
+  });
+});
+
+describe("deployed review budgets fit the $50 a month running-cost budget (SI-174)", () => {
+  async function sectionVars(section: string): Promise<Record<string, string>> {
+    const { default: toml } = await import("../wrangler.toml?raw");
+    const lines = (toml as string).split("\n");
+    const start = lines.indexOf(section);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const vars: Record<string, string> = {};
+    for (const line of lines.slice(start + 1)) {
+      if (line.startsWith("[")) break;
+      const match = /^(REVIEW_BUDGET_[A-Z_]+) = "([^"]*)"$/.exec(line);
+      if (match?.[1] && match[2] !== undefined) vars[match[1]] = match[2];
+    }
+    return vars;
+  }
+
+  it("caps production and staging review at no more than $50 a month together", async () => {
+    const production = reviewBudgetConfig(await sectionVars("[env.production.vars]"), logger);
+    const staging = reviewBudgetConfig(await sectionVars("[env.staging.vars]"), logger);
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(production.monthlyUsd).not.toBeNull();
+    expect(staging.monthlyUsd).not.toBeNull();
+    expect((production.monthlyUsd ?? 0) + (staging.monthlyUsd ?? 0)).toBeLessThanOrEqual(50);
+  });
+
+  it("gives production projects outside @stratum no paid review", async () => {
+    const production = reviewBudgetConfig(await sectionVars("[env.production.vars]"), logger);
+    expect(production.projectDailyUsd).toBe(0);
+    expect(production.exemptNamespaces).toEqual(["stratum"]);
   });
 });
 
