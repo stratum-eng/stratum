@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DELETED_USER_SENTINEL,
   anonymizeUserContributions,
@@ -282,6 +282,62 @@ describe("deleteAccountCascade", () => {
     expect(result.success && result.data.residuals).toEqual([]);
     // The user row is deleted last — this frees email/username/token_hash/github_id.
     expect(executed.some((s) => s.sql.includes("DELETE FROM users WHERE id = ?"))).toBe(true);
+  });
+});
+
+describe("deleteAccountCascade and PostHog (SI-185)", () => {
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.unstubAllGlobals());
+
+  function posthogEnv(db: D1Database, kv: KVNamespace): Env {
+    return {
+      ...makeEnv(db, kv),
+      POSTHOG_PERSONAL_API_KEY: "phx_test",
+      POSTHOG_PROJECT_ID: "12345",
+    } as Env;
+  }
+
+  it("asks PostHog to delete the person and still completes", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 202 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { db, executed } = makeAccountD1(() => []);
+    const result = await deleteAccountCascade(
+      posthogEnv(db, makeKvStub(2).kv),
+      "usr_1",
+      mockLogger,
+    );
+    expect(result.success && result.data.residuals).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(executed.some((s) => s.sql.includes("DELETE FROM users WHERE id = ?"))).toBe(true);
+  });
+
+  it("retains the user row for a re-drive when PostHog is unreachable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("down", { status: 503 })),
+    );
+    const { db, executed } = makeAccountD1(() => []);
+    const result = await deleteAccountCascade(
+      posthogEnv(db, makeKvStub(2).kv),
+      "usr_1",
+      mockLogger,
+    );
+    expect(result.success && result.data.residuals).toContain("account:posthog-person");
+    expect(executed.some((s) => s.sql.includes("DELETE FROM users WHERE id = ?"))).toBe(false);
+  });
+
+  it("does not hold the erasure back when PostHog refuses the key", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("no", { status: 401 })),
+    );
+    const { db } = makeAccountD1(() => []);
+    const result = await deleteAccountCascade(
+      posthogEnv(db, makeKvStub(2).kv),
+      "usr_1",
+      mockLogger,
+    );
+    expect(result.success && result.data.residuals).toEqual([]);
   });
 });
 

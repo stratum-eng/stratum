@@ -257,7 +257,7 @@ all.
 | Caches of repository content in KV (change diffs, repository views, repository snapshots and merge conflict records; file listings, tag messages and branch dates) | 7 days for the first four, 30 days for the rest. Deleting a project deletes all of them straight away |
 | Workers Logs | Cloudflare's retention for the account's plan; not configured by Stratum |
 | AI Gateway logs (calls through the operator's `REVIEW_AI_GATEWAY_ID` gateway or the account's `default` gateway, and the agent reviewer's calls through `REVIEW_GATEWAY_URL`) | The gateway's own log settings. Stratum sends `cf-aig-collect-log-payload: false` on every call through a gateway, so the logs AI Gateway stores keep the model, token counts, cost, status and duration, but not the request or response (the diff, the files read and the review). The header does not control Logpush: if the operator turns on AI Gateway Logpush, the exported logs can include the encrypted request and response, kept for as long as the destination keeps them |
-| PostHog events | PostHog's retention for the project. Opting out stops future events; it does not delete past ones |
+| PostHog events | PostHog's retention for the project. Opting out stops future events; it does not delete past ones. Deleting an account deletes them when `POSTHOG_PERSONAL_API_KEY` and `POSTHOG_PROJECT_ID` are set |
 
 **Deletion does not reach backups.** A deleted account or project remains in
 backups until those runs age out of `BACKUP_RETENTION` (about two weeks with the
@@ -266,8 +266,19 @@ healthy run is never pruned, so if every run after it fails, that run, and
 anything deleted after it was taken, stays until a later healthy run completes.
 After that, it stays until it ages out of the `BACKUP_RETENTION` window, which
 can span several later healthy runs.
-It also does not delete
-PostHog events or log lines already written.
+
+**Copies outside the live data.** Deleting an account or project clears D1,
+repository storage and KV straight away. These copies outlast it for a window
+Stratum does not shorten:
+
+| Copy | How long it stays after deletion |
+|------|----------------------------------|
+| D1 backups | Until the run ages out of `BACKUP_RETENTION`, as above |
+| D1 Time Travel | Cloudflare keeps 30 days of point-in-time history on Workers Paid (7 on Free); not something Stratum can turn off |
+| Workers Logs | Lines already written stay for the plan's retention (7 days on Workers Paid) |
+| AI Gateway logs | The gateway's own log settings (see the retention table) |
+| Sent email | Cloudflare's Email Service keeps a preview of each sent message, body included, for about seven days when Email preview is on for the sending domain (the default for domains added since July 2026) |
+| PostHog | Deleting an account asks PostHog to delete its person and that person's events when `POSTHOG_PERSONAL_API_KEY` and `POSTHOG_PROJECT_ID` are set; PostHog removes them in the background. Without them, events already sent stay for PostHog's retention. Project deletion deletes nothing in PostHog, whose events name projects only by id |
 
 ## Data residency
 

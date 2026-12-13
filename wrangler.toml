@@ -352,6 +352,7 @@ name = "EMAIL"
 # analytics script is served to anyone.
 # POSTHOG_PUBLIC_KEY = "phc_..."
 POSTHOG_HOST = "https://app.posthog.com"
+# POSTHOG_PROJECT_ID = "12345"  # numeric; with the POSTHOG_PERSONAL_API_KEY secret, account deletion deletes the PostHog person
 # Labels this deployment on every analytics event, so staging traffic can be
 # told apart from production's in one PostHog project. Any string; events from
 # an instance that leaves it unset report `environment: "unknown"`.
@@ -588,6 +589,7 @@ ENTITLEMENTS_ENFORCE = "0"
 
 # Secrets — set via: wrangler secret put <NAME>
 # POSTHOG_API_KEY =  # telemetry sends route patterns only, never concrete paths
+# POSTHOG_PERSONAL_API_KEY =  # optional, person:write scope; with POSTHOG_PROJECT_ID (a var), account deletion deletes the PostHog person
 # GITHUB_CLIENT_ID =
 # GITHUB_CLIENT_SECRET =
 # GITHUB_APP_CLIENT_ID =  # the GitHub App's own client ID (not the login OAuth app's); unset → installations cannot be linked

@@ -1,3 +1,4 @@
+import { deletePostHogPerson } from "../analytics/posthog-person";
 import { usageMeterName } from "../queue/usage-meter";
 import { forgetConnection } from "../services/github-pr-author";
 import type { Env, ProjectEntry, WorkspaceEntry } from "../types";
@@ -1270,6 +1271,13 @@ export async function deleteAccountCascade(
     for (const org of ownedOrgs.results) {
       await resolveOrgOwnership(env, org, userId, residuals, logger);
     }
+
+    // 4b) The account's PostHog person and its events (SI-185), when a personal
+    //     key is configured. A refusal (bad key, wrong project) is logged and
+    //     does not hold the erasure back; a network error or 5xx is a residual
+    //     so the re-drive asks again.
+    const posthog = await deletePostHogPerson(env, userId, logger);
+    if (posthog === "failed") residuals.push("account:posthog-person");
 
     // 5) Audit subject/detail erasure (#425). After every step above, so a row
     //    the cascade itself wrote is covered too; before the users row goes,
