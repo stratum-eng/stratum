@@ -299,6 +299,11 @@ processes and git's own diagnostics can read it until it expires:
 git push "https://stratum:${STRATUM_GIT_TOKEN}@stratum.example.com/@acme/billing/workspaces/fix-retries.git" HEAD:main
 ```
 
+If the workspace's change is already promoted, the push says so in its output,
+for example `remote: Change chg_… is already promoted to pull request #742 by
+@alice at 2026-12-13 01:02 UTC.` A push updates the workspace only: to update
+the pull request, evaluate the change again and promote it again.
+
 A workspace push may update the project's default branch name or the workspace
 branch, plus tags. It lands on the workspace; open a change from it with
 `stratum change create` as usual.

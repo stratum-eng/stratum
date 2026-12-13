@@ -115,7 +115,7 @@ function pushBody(command: string): Uint8Array {
   return out;
 }
 
-async function gitPush(): Promise<Response> {
+async function gitPush(capabilities = "report-status side-band-64k"): Promise<Response> {
   return app.fetch(
     new Request(`${ORIGIN}/@owner/mine/workspaces/ws.git/git-receive-pack`, {
       method: "POST",
@@ -123,9 +123,7 @@ async function gitPush(): Promise<Response> {
         Authorization: `Basic ${btoa(`x:${OWNER_TOKEN}`)}`,
         "Content-Type": "application/x-git-receive-pack-request",
       },
-      body: pushBody(
-        `${"a".repeat(40)} ${"b".repeat(40)} refs/heads/ws\0report-status side-band-64k`,
-      ),
+      body: pushBody(`${"a".repeat(40)} ${"b".repeat(40)} refs/heads/ws\0${capabilities}`),
     }),
     env,
   );
@@ -297,5 +295,46 @@ describe("a workspace with an open change", () => {
     const res = await gitPush();
     expect(await res.text()).not.toContain("workspace locked");
     expect(upstream).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a push to a promoted change's workspace (SI-100)", () => {
+  async function promote(id: string): Promise<void> {
+    await env.DB.prepare(
+      "UPDATE changes SET github_pr_number = 742, promoted_at = '2026-12-13T01:02:00.000Z', promoted_by = ? WHERE id = ?",
+    )
+      .bind(OWNER, id)
+      .run();
+  }
+
+  it("says the change is promoted, by whom and when, and what to do, before upstream's answer", async () => {
+    await putChange("chg_p", "ws", "promoted");
+    await promote("chg_p");
+    const res = await gitPush();
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const text = await res.text();
+    expect(text).toContain(
+      "Change chg_p is already promoted to pull request #742 by @owner at 2026-12-13 01:02 UTC.",
+    );
+    expect(text).toContain("promote it again (stratum_promote_change)");
+    // Sent as side-band progress (band 2), then upstream's body untouched.
+    expect(text.charCodeAt(4)).toBe(2);
+    expect(text.endsWith("000eunpack ok\n0000")).toBe(true);
+  });
+
+  it("says nothing when the newest open change isn't promoted", async () => {
+    await putChange("chg_p", "ws", "promoted");
+    await promote("chg_p");
+    await env.DB.prepare("UPDATE changes SET status = 'merged' WHERE id = 'chg_p'").run();
+    await putChange("chg_open", "ws", "accepted");
+    const res = await gitPush();
+    expect(await res.text()).toBe("000eunpack ok\n0000");
+  });
+
+  it("says nothing without side-band, where git has no channel for it", async () => {
+    await putChange("chg_p", "ws", "promoted");
+    await promote("chg_p");
+    const res = await gitPush("report-status");
+    expect(await res.text()).toBe("000eunpack ok\n0000");
   });
 });

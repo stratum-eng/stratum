@@ -11,6 +11,7 @@ import {
   recordedSecondFactorDenial,
   secondFactorRequiredMessage,
 } from "../services/org-second-factor";
+import { findPromotedChange, promotionNotice } from "../services/promotion-notice";
 import {
   objectCountRefusal,
   packObjectCount,
@@ -51,8 +52,10 @@ import {
   ZERO_OID,
   buildReportStatus,
   checkWorkspacePushPolicy,
+  encodeSideband,
   parseReceivePackRequest,
   parseReportStatus,
+  sanitizeStatusText,
   wantsSideband,
 } from "../utils/git-protocol";
 import { createLogger } from "../utils/logger";
@@ -502,7 +505,34 @@ async function proxyUpstream(
     const value = upstream.headers.get(name);
     if (value) responseHeaders.set(name, value);
   }
+  // Notices go out as side-band progress ahead of upstream's own answer, which
+  // is side-band framed too when the client asked for it; git prints them as
+  // `remote: …` lines. Without side-band there is no channel for them.
+  if (push?.sideband && push.notices && push.notices.length > 0 && upstream.body) {
+    return new Response(withLeadingNotices(push.notices, upstream.body), {
+      status: 200,
+      headers: responseHeaders,
+    });
+  }
   return new Response(upstream.body, { status: 200, headers: responseHeaders });
+}
+
+/** Upstream's body with the notices sent first, as side-band band 2 packets. */
+function withLeadingNotices(
+  notices: readonly string[],
+  body: ReadableStream<Uint8Array>,
+): ReadableStream<Uint8Array> {
+  const lead = encodeSideband(
+    2,
+    new TextEncoder().encode(notices.map((line) => `${sanitizeStatusText(line)}\n`).join("")),
+  );
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
+    start(controller) {
+      controller.enqueue(lead);
+    },
+  });
+  void body.pipeTo(writable).catch(() => undefined);
+  return readable;
 }
 
 /**
@@ -964,6 +994,8 @@ function receivePackResult(body: Uint8Array): Response {
 interface PushContext {
   commands: readonly { ref: string }[];
   sideband: boolean;
+  /** Lines printed as `remote: …` before upstream's answer (side-band only). */
+  notices?: readonly string[];
 }
 
 /** Refuse every ref of a push in-protocol, with the refusal's reason and lines. */
@@ -1507,6 +1539,17 @@ gitHttpRouter.post("/:namespace/:slug/workspaces/:workspace/git-receive-pack", a
         reason: tooManyObjects.reason,
       });
       return refusePush(push, tooManyObjects);
+    }
+    // A push to a promoted change's workspace doesn't move its pull request
+    // (SI-100): say so, so the agent building it knows to promote it again.
+    if (push.sideband) {
+      const promoted = await findPromotedChange(
+        c.env.DB,
+        logger,
+        result.project,
+        result.workspace.name,
+      );
+      if (promoted) push = { ...push, notices: promotionNotice(promoted) };
     }
   }
 
