@@ -40,7 +40,7 @@ import { workspaceDiff } from "../services/change-flow";
 import { dispatchEvaluationRun } from "../services/evaluation-run";
 import { withArtifactsRepo } from "../storage/artifacts-reads";
 import {
-  claimChangeDiffRefresh,
+  claimChangeDiffRefreshFor,
   readChangeDiffCache,
   releaseChangeDiffRefresh,
 } from "../storage/change-diff-cache";
@@ -474,7 +474,14 @@ async function onWorkspacePushed(
     if (await readChangeDiffCache(env.STATE, project.id, branch, event.after, logger)) {
       return { kind: "workspace", projectId, workspace: repoName, diff: "cached" };
     }
-    if (!(await claimChangeDiffRefresh(env.STATE, project.id, branch, event.after, logger))) {
+    const claim = await claimChangeDiffRefreshFor(
+      env.STATE,
+      project.id,
+      branch,
+      event.after,
+      logger,
+    );
+    if (!claim) {
       return { kind: "workspace", projectId, workspace: repoName, diff: "skipped" };
     }
     const diff = await deps.workspaceDiff(env, logger, {
@@ -488,12 +495,12 @@ async function onWorkspacePushed(
         workspace: repoName,
         code: diff.error.code,
       });
-      await releaseChangeDiffRefresh(env.STATE, project.id, branch, event.after, logger);
+      await releaseChangeDiffRefresh(env.STATE, claim, logger);
       return { kind: "workspace", projectId, workspace: repoName, diff: "skipped" };
     }
     await deps.cacheEvaluatedDiff(env.STATE, logger, project, diff.data);
     // The page shares this claim; give it back now the diff is cached (SI-152).
-    await releaseChangeDiffRefresh(env.STATE, project.id, branch, event.after, logger);
+    await releaseChangeDiffRefresh(env.STATE, claim, logger);
     return { kind: "workspace", projectId, workspace: repoName, diff: "built" };
   }
   return { kind: "ignored", reason: "no project or open change uses this repo" };

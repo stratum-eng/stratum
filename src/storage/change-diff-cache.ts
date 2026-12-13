@@ -204,6 +204,15 @@ function claimLocally(kv: KVNamespace, key: string): number | null {
   return installed;
 }
 
+/** A claim from {@link claimChangeDiffRefreshFor}, to give back with {@link releaseChangeDiffRefresh}. */
+export interface ChangeDiffRefreshClaim {
+  key: string;
+  /** Stored as the KV claim's value, so a release removes only its own claim. */
+  token: string;
+  /** This isolate's local claim expiry, for the same reason. */
+  installed: number;
+}
+
 /**
  * Claims the right to recompute the diff to `workspaceOid` in the background
  * for the next {@link REFRESH_CLAIM_TTL_SECONDS}, so a burst of views of a
@@ -219,13 +228,28 @@ export async function claimChangeDiffRefresh(
   workspaceOid: string,
   logger: Logger,
 ): Promise<boolean> {
+  return (await claimChangeDiffRefreshFor(kv, projectId, branch, workspaceOid, logger)) !== null;
+}
+
+/**
+ * {@link claimChangeDiffRefresh}, answering the claim itself so the caller can
+ * give it back once its work is done, or null when the refresh is held.
+ */
+export async function claimChangeDiffRefreshFor(
+  kv: KVNamespace,
+  projectId: string,
+  branch: string,
+  workspaceOid: string,
+  logger: Logger,
+): Promise<ChangeDiffRefreshClaim | null> {
   const key = refreshClaimKey(projectId, branch, workspaceOid);
   const installed = claimLocally(kv, key);
-  if (installed === null) return false;
+  if (installed === null) return null;
   try {
     if ((await kv.get(key)) === null) {
-      await kv.put(key, "1", { expirationTtl: REFRESH_CLAIM_TTL_SECONDS });
-      return true;
+      const token = crypto.randomUUID();
+      await kv.put(key, token, { expirationTtl: REFRESH_CLAIM_TTL_SECONDS });
+      return { key, token, installed };
     }
   } catch (error) {
     logger.warn("KV error claiming change diff refresh", {
@@ -239,30 +263,34 @@ export async function claimChangeDiffRefresh(
   // attempt's claim must stand.
   const claims = localClaims.get(kv);
   if (claims?.get(key) === installed) claims.delete(key);
-  return false;
+  return null;
 }
 
 /**
- * Give back a claim from {@link claimChangeDiffRefresh} once its work is done
- * (SI-152). A push builds the diff under the same claim the change page uses,
- * so holding it for the full minute would keep a page that sees the project
- * move on from starting its own refresh. Best-effort: a claim that can't be
- * deleted lapses on its own.
+ * Give back a claim from {@link claimChangeDiffRefreshFor} once its work is
+ * done (SI-152). A push builds the diff under the same claim the change page
+ * uses, so holding it for the full minute would keep a page that sees the
+ * project move on from starting its own refresh.
+ *
+ * Only this claim goes: the local one if it is still this attempt's, and the
+ * KV one if it still holds this claim's token, so a claim another request
+ * made after this one lapsed stands. KV has no compare-and-delete, so a claim
+ * written between the read and the delete can still go, which costs at most a
+ * duplicate refresh. Best-effort: a claim that can't be deleted lapses on its
+ * own.
  */
 export async function releaseChangeDiffRefresh(
   kv: KVNamespace,
-  projectId: string,
-  branch: string,
-  workspaceOid: string,
+  claim: ChangeDiffRefreshClaim,
   logger: Logger,
 ): Promise<void> {
-  const key = refreshClaimKey(projectId, branch, workspaceOid);
-  localClaims.get(kv)?.delete(key);
+  const claims = localClaims.get(kv);
+  if (claims?.get(claim.key) === claim.installed) claims.delete(claim.key);
   try {
-    await kv.delete(key);
+    if ((await kv.get(claim.key)) === claim.token) await kv.delete(claim.key);
   } catch (error) {
     logger.warn("KV error releasing change diff refresh", {
-      workspaceOid,
+      key: claim.key,
       error: error instanceof Error ? error.message : String(error),
     });
   }
