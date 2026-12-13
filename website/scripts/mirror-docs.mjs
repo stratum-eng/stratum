@@ -30,6 +30,7 @@ const label = (path) => relative(ROOT, path).split("\\").join("/");
 
 /** Pages published as /guides/<slug>/, keyed by their file in docs/user-guide. */
 const GUIDES = [
+  ["quick-start", "For a team invited to the hosted instance: sign in, bring a public GitHub repository in, add a policy, and get a verdict on a real pull request in about 15 minutes."],
   ["getting-started", "From sign-up to a merged, evaluation-gated change — policy, agent identity, and the change flow."],
   ["importing", "Import a repository from GitHub, GitLab, or Bitbucket, track progress, and keep the project in sync with its source."],
   ["push-mirror", "Keep a read-only copy of a project on GitHub: fast-forward-only pushes of the default branch and tags after every merge, the GitHub App permissions it needs, and what happens on divergence."],

@@ -13,6 +13,7 @@ Welcome to Stratum! This guide helps you get started.
 
 ## Sections
 
+- [Quick start for invited teams](quick-start.md) — a first verdict on a GitHub pull request in layer mode, on the hosted instance
 - [Getting Started](getting-started.md) — the whole flow, end to end
 - [Importing from GitHub](importing.md) — import, sync, and what doesn't come across
 - [Mirroring a project to GitHub](push-mirror.md) — a read-only, fast-forward-only copy on GitHub

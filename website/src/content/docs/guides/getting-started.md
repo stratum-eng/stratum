@@ -17,16 +17,18 @@ provenance record of who (or what model) produced it.
 
 ### Hosted
 
-The hosted instance runs at `https://app.usestratum.dev` with **open signup** —
-no invite code or waitlist. (If you hit an invite prompt, you're on an instance
-whose operator has enabled the optional closed-beta gate.)
+The hosted instance runs at `https://app.usestratum.dev`. Sign-up there is
+invite-only for now: sign up with the email address or GitHub account your
+invite names, or join the waitlist the sign-up page links to. Invited teams
+can start with the [quick start for invited teams](/guides/quick-start/). Signing in
+to an account that already exists is not affected.
 
 Sign in with any of:
 
 - **Email magic link** (recommended — no external accounts needed): enter your
   email at `/auth/email` and click the link you receive.
-- **GitHub OAuth** at `/auth/github` — required later if you want bidirectional
-  GitHub sync.
+- **GitHub OAuth** at `/auth/github`. Whichever way you sign in, linking the
+  Stratum GitHub App for GitHub sync later asks you to connect a GitHub account.
 - **Google OAuth** at `/auth/google`.
 - **Single sign-on (SSO)** at `/auth/sso` — if your organization has
   configured OIDC SSO, enter your org's slug or your work email.

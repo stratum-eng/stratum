@@ -26,6 +26,7 @@
    */
   const PAGES = [
     ["/", "Stratum documentation home"],
+    ["/guides/quick-start/", "Quick start for teams invited to the hosted instance"],
     ["/guides/getting-started/", "From zero to a merged, evaluation-gated change"],
     ["/guides/importing/", "Importing a repository from GitHub"],
     ["/guides/push-mirror/", "Mirroring a project to GitHub: a read-only, fast-forward-only copy"],
