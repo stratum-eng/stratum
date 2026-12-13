@@ -27,6 +27,7 @@ workers_dev = false
 
 [observability]
 enabled = true
+redact_query_string = true
 
 [vars]
 # REQUIRED. The origin of the one Stratum instance this executor serves.
@@ -180,6 +181,7 @@ workers_dev = false
 
 [env.production.observability]
 enabled = true
+redact_query_string = true
 
 [env.production.vars]
 STRATUM_ORIGIN = "https://app.usestratum.dev"
@@ -254,6 +256,7 @@ workers_dev = false
 
 [env.staging.observability]
 enabled = true
+redact_query_string = true
 
 [env.staging.vars]
 STRATUM_ORIGIN = "https://staging.app.usestratum.dev"

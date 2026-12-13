@@ -40,7 +40,7 @@ request path. The bindings, as declared for production in `wrangler.toml`:
 | [Workers AI](https://developers.cloudflare.com/workers-ai/) | `AI` | — | Inference for the `llm` evaluator (default model `@cf/meta/llama-4-scout-17b-16e-instruct`) |
 | [Email Sending](https://developers.cloudflare.com/email-service/) | `EMAIL` | sender `noreply@app.usestratum.dev` | Outbound mail: magic links, import alerts, usage notices |
 | Workers Analytics Engine | `ANALYTICS` | dataset `stratum_requests` | Bound, but no code path currently writes to it |
-| Workers Logs and Traces | `[observability]` | — | Application logs (100% sampled) and traces (10% sampled in production) |
+| Workers Logs and Traces | `[observability]` | — | Application logs (100% sampled) and traces (10% sampled in production), with query strings removed from logged URLs |
 
 Staging (`[env.staging]`) is a separate Worker with its own D1 database, KV
 namespace, Artifacts namespace (`stratum-staging`), queues, and backup bucket
@@ -257,8 +257,8 @@ all.
 | Import failures, import metrics and sync history | Deleted after 90 days |
 | Workspaces | Swept by the daily TTL sweep when they expire |
 | Rate-limit counters, OAuth state and policy caches in KV | Short KV TTLs (minutes to a day) |
-| Caches of repository content in KV (change diffs, repository views, repository snapshots and merge conflict records; file listings, tag messages and branch dates) | 7 days for the first four, 30 days for the rest. Deleting a project deletes all of them straight away |
-| Workers Logs | Cloudflare's retention for the account's plan; not configured by Stratum |
+| Caches of repository content in KV (change diffs, repository views, repository snapshots and merge conflict records; file listings, tag messages and branch dates) | 7 days for the first four, 30 days for the rest. Deleting a project deletes all of them straight away, except a conflict record too damaged to read, which is left to its TTL |
+| Workers Logs | Cloudflare's retention for the account's plan; not configured by Stratum. Query strings are removed from logged URLs. Stratum's own log lines cut the file path from file views' request paths, and a file read is not logged at the default level; an error from a git operation can still name the file it failed on. Cloudflare's line for each request keeps the path, which names the project and, for a file view, the file |
 | AI Gateway logs (calls through the operator's `REVIEW_AI_GATEWAY_ID` gateway or the account's `default` gateway, and the agent reviewer's calls through `REVIEW_GATEWAY_URL`) | The gateway's own log settings. Stratum sends `cf-aig-collect-log-payload: false` on every call through a gateway, so the logs AI Gateway stores keep the model, token counts, cost, status and duration, but not the request or response (the diff, the files read and the review). The header does not control Logpush: if the operator turns on AI Gateway Logpush, the exported logs can include the encrypted request and response, kept for as long as the destination keeps them |
 | PostHog events | PostHog's retention for the project. Opting out stops future events; it does not delete past ones |
 
