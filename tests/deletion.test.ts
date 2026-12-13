@@ -18,6 +18,7 @@ import {
   makeKvStub,
   makeRecordingD1,
 } from "./helpers/deletion-stubs";
+import { makeFakeR2 } from "./helpers/fake-r2";
 
 const mockLogger: Logger = {
   trace: vi.fn(),
@@ -69,6 +70,7 @@ function makeEnv(parts: {
   repoDo?: DurableObjectNamespace;
   mergeQueue?: DurableObjectNamespace;
   usageMeter?: DurableObjectNamespace;
+  repoObjects?: R2Bucket;
 }): Env {
   return {
     DB: parts.db,
@@ -77,6 +79,7 @@ function makeEnv(parts: {
     REPO_DO: parts.repoDo,
     MERGE_QUEUE: parts.mergeQueue,
     USAGE_METER: parts.usageMeter,
+    REPO_OBJECTS: parts.repoObjects,
   } as Env;
 }
 
@@ -230,6 +233,41 @@ describe("deleteProjectCascade", () => {
       expect(child).toBeGreaterThanOrEqual(0);
       expect(child).toBeLessThan(issues);
     }
+  });
+
+  it("deletes the project's staged trees from REPO_OBJECTS (SI-186)", async () => {
+    const { db } = makeRecordingD1();
+    const bucket = makeFakeR2();
+    bucket.store.set("repos/proj_1/ws/ws-a", new Uint8Array([1]));
+    bucket.store.set("staged-sha/proj_1/ws-a/abc", new Uint8Array([1]));
+    bucket.store.set("staged-sha/proj_10/ws-a/abc", new Uint8Array([1]));
+
+    const result = await deleteProjectCascade(
+      makeEnv({ db, kv: kvStub.kv, repoObjects: bucket }),
+      makeTarget(),
+      mockLogger,
+    );
+
+    expect(result.success).toBe(true);
+    expect([...bucket.store.keys()]).toEqual(["staged-sha/proj_10/ws-a/abc"]);
+  });
+
+  it("records a residual when the staged trees can't be listed (SI-186)", async () => {
+    const { db } = makeRecordingD1();
+    const bucket = makeFakeR2();
+    bucket.list = async () => {
+      throw new Error("r2 down");
+    };
+
+    const result = await deleteProjectCascade(
+      makeEnv({ db, kv: kvStub.kv, repoObjects: bucket }),
+      makeTarget(),
+      mockLogger,
+    );
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.residuals).toContain("r2:staged-trees:proj_1");
   });
 
   it("chunks child IN-lists at 50 ids", async () => {

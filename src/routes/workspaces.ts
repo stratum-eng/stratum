@@ -43,6 +43,7 @@ import {
   artifactsRepoNameFromRemote,
   cloneRepo,
   commitAndPush,
+  deleteStagedTrees,
   freshRepoToken,
   pushWorkspaceBranch,
   stageWorkspaceTree,
@@ -1806,6 +1807,17 @@ async function removeWorkspace(
     logger.warn("[workspaces] Skipping Artifacts delete — remote is not an Artifacts host", {
       workspaceName,
       remote: workspace.remote,
+    });
+  }
+
+  // The workspace's staged trees (SI-186). Best-effort: they only speed up a
+  // merge, and nothing can merge from a deleted workspace.
+  if (c.env.REPO_OBJECTS) {
+    await deleteStagedTrees(c.env.REPO_OBJECTS, project.id, workspaceName).catch((error) => {
+      logger.warn("Failed to delete a deleted workspace's staged trees", {
+        workspaceName,
+        error: error instanceof Error ? error.message : String(error),
+      });
     });
   }
 

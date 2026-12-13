@@ -1975,6 +1975,55 @@ export function stagedTreeShaKey(projectId: string, workspace: string, sha: stri
   return `${STAGED_TREE_SHA_PREFIX}${projectId}/${workspace}/${sha}`;
 }
 
+/**
+ * Delete the staged trees a project, or one of its workspaces, left in the
+ * `REPO_OBJECTS` bucket (SI-186): the latest-tip tree, the sha-keyed copies, and
+ * copies under the old `repos/<projectId>/ws/<workspace>/sha/` keys. Merges
+ * delete their own; this covers a deleted project or workspace, whose trees
+ * would otherwise stay (the lifecycle rule only reaches `staged-sha/`, and only
+ * where an operator added it). Every prefix ends in `/`, so `proj_1` never
+ * matches `proj_10` and workspace `a` never matches `a-b`.
+ *
+ * Throws when R2 fails; callers decide whether that is a residual.
+ *
+ * @returns How many objects were deleted
+ */
+export async function deleteStagedTrees(
+  bucket: R2Bucket,
+  projectId: string,
+  workspace?: string,
+): Promise<number> {
+  const prefixes =
+    workspace === undefined
+      ? [`repos/${projectId}/`, `${STAGED_TREE_SHA_PREFIX}${projectId}/`]
+      : [
+          `${stagedTreeKey(projectId, workspace)}/`,
+          `${STAGED_TREE_SHA_PREFIX}${projectId}/${workspace}/`,
+        ];
+  // Each pass lists every key before deleting any, so a cursor never has to
+  // survive the deletes of its own page. A tree staged by a commit still in
+  // flight can land after a pass has listed, so the passes repeat until one
+  // finds nothing (at most three; a tree still arriving after that is left
+  // to the bucket's lifecycle rule).
+  if (workspace !== undefined) await bucket.delete(stagedTreeKey(projectId, workspace));
+  let deleted = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    const keys: string[] = [];
+    for (const prefix of prefixes) {
+      let cursor: string | undefined;
+      do {
+        const page = await bucket.list({ prefix, ...(cursor !== undefined ? { cursor } : {}) });
+        for (const object of page.objects) keys.push(object.key);
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor !== undefined);
+    }
+    if (keys.length === 0) break;
+    for (let i = 0; i < keys.length; i += 1000) await bucket.delete(keys.slice(i, i + 1000));
+    deleted += keys.length;
+  }
+  return deleted;
+}
+
 /** Load a workspace's staged tip tree from R2 (see stageWorkspaceTree). */
 export async function loadStagedTree(bucket: R2Bucket, key: string): Promise<StagedTree | null> {
   const obj = await bucket.get(key);
