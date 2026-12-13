@@ -3039,7 +3039,8 @@ export async function readFileFromRepo(
     }
     return err(new AppError(`Failed to read file: ${path}`, "FS_ERROR", 500));
   }
-  logger.info("Successfully read file from repo", { remote, path });
+  // Debug, not info: a line per file view would put every path read into the logs (SI-183).
+  logger.debug("Successfully read file from repo", { remote, path });
   return ok(new TextDecoder().decode(blob.data.blob));
 }
 

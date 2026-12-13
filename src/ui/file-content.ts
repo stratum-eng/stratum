@@ -64,7 +64,8 @@ export async function getFileContent(
     // SI-68): shown as too large to display, and not cloned, since a clone
     // would have to fetch the same file.
     if (native.error.code === FILE_TOO_LARGE) return ok({ kind: "oversize" });
-    logger.warn("Falling back to a clone to read a file", { remote, path, branch });
+    // No file path: this runs on file views, whose paths the logs leave out (SI-183).
+    logger.warn("Falling back to a clone to read a file", { remote, branch });
   }
 
   const readResult = await readFileFromRepo(remote, token, path, logger, branch);

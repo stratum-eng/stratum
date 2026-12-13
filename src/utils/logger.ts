@@ -36,6 +36,12 @@ export function createLogger(context: LoggerContext = {}): Logger {
     typeof context.path === "string" ? { ...context, path: redactLogPath(context.path) } : context;
   const logger = pino({
     level: "info",
+    // The same cut for a request path passed with one line, as in
+    // `logger.warn(msg, { path: c.req.path })`.
+    formatters: {
+      log: (object) =>
+        typeof object.path === "string" ? { ...object, path: redactLogPath(object.path) } : object,
+    },
     base: {
       service: "stratum",
       ...base,
