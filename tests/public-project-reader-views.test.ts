@@ -15,6 +15,7 @@
  */
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
+import { syncManagementRouter } from "../src/routes/sync-management";
 import { insertEvent } from "../src/storage/events";
 import { createImportJob, updateImportProgress } from "../src/storage/imports";
 import { createSession } from "../src/storage/sessions";
@@ -245,6 +246,15 @@ describe("Sync and import status on a public project", () => {
       await get("/api/projects/@alice/api/import/status", cookies.owner)
     ).text();
     expect(imported).toContain(IMPORT_ERROR);
+  });
+
+  it("has one sync status handler, the one with the reader view (SI-140)", () => {
+    // projects.ts serves GET .../sync/status; a second copy in the sync
+    // management router would never run, and editing it would change nothing.
+    const copies = syncManagementRouter.routes.filter(
+      (route) => route.method === "GET" && route.path.endsWith("/sync/status"),
+    );
+    expect(copies).toEqual([]);
   });
 
   it("does not open the sync management page to an outsider", async () => {
