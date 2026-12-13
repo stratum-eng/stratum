@@ -807,3 +807,99 @@ export async function listExternalChangeIds(
     return err(storageError("Failed to look up external changes", error, logger));
   }
 }
+
+/** How many times erasure re-reads a row an import keeps changing. */
+const ERASE_ATTEMPTS = 3;
+
+/**
+ * Take an erased account's email out of every recorded pull request's
+ * `commit_authors` (SI-184). The whole entry goes, name included: a placeholder
+ * address would only put a `Co-authored-by` trailer with a made-up address and
+ * the person's name on the next squash. The commits themselves are not touched.
+ *
+ * The email is matched without regard to case, the way `coAuthorTrailers`
+ * dedupes. `instr` narrows the rows in SQL and the exact match is done on the
+ * parsed list, so an address that only contains this one is left alone. Each
+ * row is rewritten only if `commit_authors` still holds what was read; when an
+ * import changed it in between, the row is read again and the rewrite retried,
+ * and a row still changing after {@link ERASE_ATTEMPTS} tries is an error, so
+ * the cascade records a residual and the re-drive comes back for it.
+ *
+ * @returns How many rows were rewritten
+ */
+export async function eraseCommitAuthorEmail(
+  db: D1Database,
+  logger: Logger,
+  email: string,
+): Promise<Result<number, AppError>> {
+  const needle = email.trim().toLowerCase();
+  if (needle === "") return ok(0);
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT project_id, pr_number, commit_authors FROM external_pull_requests
+          WHERE commit_authors IS NOT NULL AND instr(lower(commit_authors), ?) > 0`,
+      )
+      .bind(needle)
+      .all<{ project_id: string; pr_number: number; commit_authors: string }>();
+    let rewritten = 0;
+    for (const row of rows.results) {
+      let current: string | null = row.commit_authors;
+      let settled = false;
+      for (let attempt = 0; attempt < ERASE_ATTEMPTS && !settled; attempt++) {
+        if (current === null) {
+          settled = true;
+          break;
+        }
+        const authors = parseAuthors(current);
+        const kept = authors.filter((author) => author.email.trim().toLowerCase() !== needle);
+        if (kept.length === authors.length) {
+          settled = true;
+          break;
+        }
+        const result = await db
+          .prepare(
+            `UPDATE external_pull_requests SET commit_authors = ?, updated_at = ?
+              WHERE project_id = ? AND pr_number = ? AND commit_authors = ?`,
+          )
+          .bind(
+            JSON.stringify(kept),
+            new Date().toISOString(),
+            row.project_id,
+            row.pr_number,
+            current,
+          )
+          .run();
+        if ((result.meta?.changes ?? 0) > 0) {
+          rewritten += 1;
+          settled = true;
+          break;
+        }
+        // Changed since it was read (or deleted): read it again.
+        const fresh = await db
+          .prepare(
+            "SELECT commit_authors FROM external_pull_requests WHERE project_id = ? AND pr_number = ?",
+          )
+          .bind(row.project_id, row.pr_number)
+          .first<{ commit_authors: string | null }>();
+        current = fresh?.commit_authors ?? null;
+      }
+      const stillNamed =
+        current !== null &&
+        parseAuthors(current).some((author) => author.email.trim().toLowerCase() === needle);
+      if (!settled && stillNamed) {
+        return err(
+          new AppError(
+            "A pull request's commit authors kept changing during erasure",
+            "CONFLICT",
+            409,
+            { projectId: row.project_id, prNumber: row.pr_number },
+          ),
+        );
+      }
+    }
+    return ok(rewritten);
+  } catch (error) {
+    return err(storageError("Failed to erase a commit author email", error, logger));
+  }
+}

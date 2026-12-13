@@ -1,0 +1,2 @@
+### Fixed
+- **Deleting an account takes its email out of recorded pull request authors.** Stratum records the commit authors of pull requests imported from a GitHub mirror, to credit them when a squash merges. Account deletion now removes the account's entries from those lists in projects it did not own. Commits already in a repository, and history already pushed to a mirror, keep their author name and email; the trust page now says so (SI-184).

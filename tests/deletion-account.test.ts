@@ -181,6 +181,38 @@ describe("deleteAccountCascade", () => {
     );
   });
 
+  it("erases the account's email from mirrored pull requests' commit authors (SI-184)", async () => {
+    const kv = makeKvStub(50);
+    const { db, executed } = makeAccountD1((sql) => {
+      if (sql.includes("SELECT email FROM users WHERE id = ?"))
+        return [{ email: "jane@example.com" }];
+      if (sql.includes("FROM external_pull_requests")) {
+        return [
+          {
+            project_id: "proj_org",
+            pr_number: 7,
+            commit_authors: JSON.stringify([
+              { name: "Jane", email: "jane@example.com" },
+              { name: "Bob", email: "bob@example.com" },
+            ]),
+          },
+        ];
+      }
+      return [];
+    });
+
+    const result = await deleteAccountCascade(makeEnv(db, kv.kv), "usr_1", mockLogger);
+
+    expect(result.success).toBe(true);
+    const rewrite = executed.find((s) =>
+      s.sql.includes("UPDATE external_pull_requests SET commit_authors"),
+    );
+    expect(rewrite?.bindings[0]).toBe(JSON.stringify([{ name: "Bob", email: "bob@example.com" }]));
+    expect(sqlIndex(executed, "UPDATE external_pull_requests SET commit_authors")).toBeLessThan(
+      sqlIndex(executed, "DELETE FROM users WHERE id = ?"),
+    );
+  });
+
   it("RETAINS the user row when a project sub-cascade leaves residuals", async () => {
     // A stranded PII row + a deleted user is the worst outcome; erasure must not
     // delete the user until residuals are clear (a re-drive finishes it).
