@@ -264,6 +264,35 @@ describe("stratum_delete_workspace (SI-154)", () => {
     expect(artifactsDelete).not.toHaveBeenCalled();
   });
 
+  it("marks the workspace in D1 before its entry goes, and clears the mark when it keeps it (SI-147)", async () => {
+    const marks = () => raw.prepare("SELECT workspace_key FROM workspace_deletions").all();
+    let markedAtKvDelete = false;
+    const realDelete = env.STATE.delete.bind(env.STATE);
+    env.STATE.delete = vi.fn(async (key: string) => {
+      markedAtKvDelete = marks().length === 1;
+      await realDelete(key);
+      await addChange("chg_late", "ws", "evaluating");
+    }) as KVNamespace["delete"];
+    const res = await del(OWNER_TOKEN);
+    expect(res.status).toBe(409);
+    expect(markedAtKvDelete).toBe(true);
+    expect(marks()).toEqual([]);
+  });
+
+  it("leaves the mark after a delete, and refuses when the mark can't be written (SI-147)", async () => {
+    const done = await del(OWNER_TOKEN);
+    expect(done.status).toBe(200);
+    expect(raw.prepare("SELECT workspace_key FROM workspace_deletions").all()).toEqual([
+      { workspace_key: wsKey("ws") },
+    ]);
+
+    await env.STATE.put(wsKey("other"), JSON.stringify(workspace("other")));
+    raw.exec("DROP TABLE workspace_deletions");
+    const res = await del(OWNER_TOKEN, "/api/workspaces/@owner/mine/workspaces/other");
+    expect(res.status).toBe(503);
+    expect(store.has(wsKey("other"))).toBe(true);
+  });
+
   it("keeps the workspace when the repository delete fails, and deletes when it is already gone", async () => {
     artifactsDelete.mockRejectedValueOnce(new Error("upstream timeout"));
     const failed = await del(OWNER_TOKEN);

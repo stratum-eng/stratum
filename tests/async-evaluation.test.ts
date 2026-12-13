@@ -78,6 +78,8 @@ vi.mock("../src/evaluation", async (importActual) => {
 import { loadPolicy } from "../src/evaluation";
 import { getDiffBetweenRepos } from "../src/storage/git-ops";
 import { getProject, getWorkspace } from "../src/storage/state";
+import { markWorkspaceDeleting } from "../src/storage/workspace-deletions";
+import { workspaceEntryKey } from "../src/storage/workspace-key";
 
 const AUTH = { Authorization: "Bearer stratum_user_testtoken00000000000000000" };
 
@@ -216,6 +218,37 @@ describe("asynchronous evaluation (#412)", () => {
     expect(send).not.toHaveBeenCalled();
     const stored = await getChange(db, logger, body.changeId);
     expect(stored.success && stored.data.status).toBe("rejected");
+  });
+
+  it("closes the change when a delete marked the workspace, even if its entry still reads back (SI-147)", async () => {
+    // A KV delete can take a minute to reach this location, so the entry is
+    // still found; the mark in D1 is what tells this route a delete started.
+    vi.mocked(getWorkspace).mockResolvedValue({ success: true, data: workspace });
+    await markWorkspaceDeleting(db, workspaceEntryKey(project.id, "ws"), workspace.createdAt);
+    const res = await makeApp().fetch(
+      json("POST", "/api/projects/@owner%2Frepo/changes", { workspace: "ws" }),
+      env,
+    );
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { code: string; changeId: string };
+    expect(body.code).toBe("WORKSPACE_DELETED");
+    expect(send).not.toHaveBeenCalled();
+    const stored = await getChange(db, logger, body.changeId);
+    expect(stored.success && stored.data.status).toBe("rejected");
+  });
+
+  it("ignores a mark left by a deleted workspace of the same name (SI-147)", async () => {
+    vi.mocked(getWorkspace).mockResolvedValue({ success: true, data: workspace });
+    await markWorkspaceDeleting(
+      db,
+      workspaceEntryKey(project.id, "ws"),
+      "2025-06-01T00:00:00.000Z",
+    );
+    const res = await makeApp().fetch(
+      json("POST", "/api/projects/@owner%2Frepo/changes", { workspace: "ws" }),
+      env,
+    );
+    expect(res.status).toBe(202);
   });
 
   it("returns 202 without running evaluators, so a hanging evaluator cannot block creation", async () => {

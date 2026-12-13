@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { runTtlSweep } from "../src/queue/ttl-sweep";
+import { isWorkspaceDeleting, markWorkspaceDeleting } from "../src/storage/workspace-deletions";
 import type { Env } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
@@ -55,7 +56,7 @@ function setup(
       `workspace:${PROJECT}:${name}`,
       JSON.stringify({ name, remote: `https://x/${name}.git`, parent: PROJECT, createdAt }),
     );
-  return { env, kv, deleted, addWorkspace };
+  return { env, kv, deleted, addWorkspace, raw, db };
 }
 
 describe("runTtlSweep", () => {
@@ -136,6 +137,82 @@ describe("runTtlSweep", () => {
     addWorkspace("ws-gone");
     expect(await runTtlSweep(env, logger)).toEqual({ deleted: 1 });
     expect(kv.store.size).toBe(0);
+  });
+
+  describe("deletion mark (SI-147)", () => {
+    const key = (name: string) => `workspace:${PROJECT}:${name}`;
+    const marks = (raw: ReturnType<typeof makeSqliteD1>["raw"]) =>
+      raw.prepare("SELECT workspace_key FROM workspace_deletions").all() as {
+        workspace_key: string;
+      }[];
+
+    it("marks the workspace before its entry goes, and a change opened after the last check sees it", async () => {
+      let markedAtKvDelete = false;
+      let seenByLateChange = false;
+      const holder: { db?: D1Database } = {};
+      const { env, deleted, addWorkspace, raw, db } = setup(
+        [],
+        (r) => {
+          markedAtKvDelete = marks(r).some((m) => m.workspace_key === key("ws-late"));
+        },
+        async () => {
+          // A change written now, after the sweep's second check, is the case
+          // the KV re-read can miss; the mark is what it must find.
+          if (holder.db)
+            seenByLateChange = await isWorkspaceDeleting(holder.db, key("ws-late"), OLD);
+        },
+      );
+      holder.db = db;
+      addWorkspace("ws-late");
+
+      expect(await runTtlSweep(env, logger)).toEqual({ deleted: 1 });
+      expect(deleted).toEqual(["ws-late"]);
+      expect(markedAtKvDelete).toBe(true);
+      expect(seenByLateChange).toBe(true);
+      expect(marks(raw)).toEqual([{ workspace_key: key("ws-late") }]);
+    });
+
+    it("clears the mark when a change opened during the sweep keeps the workspace", async () => {
+      const { env, kv, addWorkspace, raw } = setup([], (r) =>
+        r
+          .prepare(
+            "INSERT INTO changes (id, project, project_id, workspace, status) VALUES ('chg_late', '@acme/app', ?, 'ws-race', 'open')",
+          )
+          .run(PROJECT),
+      );
+      addWorkspace("ws-race");
+      expect(await runTtlSweep(env, logger)).toEqual({ deleted: 0 });
+      expect(kv.store.has(key("ws-race"))).toBe(true);
+      expect(marks(raw)).toEqual([]);
+    });
+
+    it("clears the mark when the repository can't be deleted", async () => {
+      const { env, kv, addWorkspace, raw } = setup([], undefined, async () => {
+        throw new Error("internal error");
+      });
+      addWorkspace("ws-stuck");
+      expect(await runTtlSweep(env, logger)).toEqual({ deleted: 0 });
+      expect(kv.store.has(key("ws-stuck"))).toBe(true);
+      expect(marks(raw)).toEqual([]);
+    });
+
+    it("keeps the workspace, entry and repository when the mark can't be written", async () => {
+      const { env, kv, deleted, addWorkspace, raw } = setup([]);
+      raw.exec("DROP TABLE workspace_deletions");
+      addWorkspace("ws-no-mark");
+      expect(await runTtlSweep(env, logger)).toEqual({ deleted: 0 });
+      expect(deleted).toEqual([]);
+      expect(kv.store.has(key("ws-no-mark"))).toBe(true);
+    });
+
+    it("purges marks older than a day and keeps recent ones", async () => {
+      const { env, raw, db } = setup([]);
+      const now = Date.now();
+      await markWorkspaceDeleting(db, key("old"), OLD, new Date(now - 2 * 24 * 60 * 60 * 1000));
+      await markWorkspaceDeleting(db, key("recent"), OLD, new Date(now - 60 * 60 * 1000));
+      await runTtlSweep(env, logger);
+      expect(marks(raw)).toEqual([{ workspace_key: key("recent") }]);
+    });
   });
 
   it("leaves a workspace younger than thirty days alone", async () => {

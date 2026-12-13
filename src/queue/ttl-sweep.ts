@@ -1,4 +1,9 @@
 import { TERMINAL_CHANGE_STATUSES } from "../storage/change-evaluation";
+import {
+  clearWorkspaceDeleting,
+  markWorkspaceDeleting,
+  purgeOldWorkspaceDeletions,
+} from "../storage/workspace-deletions";
 import type { Env } from "../types";
 import type { WorkspaceEntry } from "../types";
 import type { Logger } from "../utils/logger";
@@ -30,6 +35,14 @@ export async function runTtlSweep(
 ): Promise<{ deleted: number }> {
   logger.info("Starting TTL sweep");
 
+  // Marks from earlier deletes (SI-147) have lapsed; a failed purge only leaves
+  // rows that no longer count.
+  await purgeOldWorkspaceDeletions(env.DB).catch((err) =>
+    logger.warn("Could not purge old workspace deletion marks", {
+      error: err instanceof Error ? err.message : String(err),
+    }),
+  );
+
   let deleted = 0;
   let processed = 0;
   let cursor: string | null = null;
@@ -54,7 +67,23 @@ export async function runTtlSweep(
 
         if (await hasLiveChange(env.DB, workspace)) continue;
 
-        // The KV entry goes first: a change is opened from a workspace by
+        // The workspace is marked in D1 first (SI-147). A change being opened
+        // writes its row and then looks for this mark, and the check below
+        // looks for that row after the mark is written, so one of the two
+        // always sees the other. A mark that can't be written keeps the
+        // workspace until tomorrow's sweep.
+        try {
+          await markWorkspaceDeleting(env.DB, key.name, workspace.createdAt);
+        } catch (err) {
+          logger.warn("Could not mark an expired workspace for deletion; kept it", {
+            workspaceId,
+            workspace: workspace.name,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          continue;
+        }
+
+        // Then the KV entry goes: a change is opened from a workspace by
         // reading it, so once it is gone no new change can start from this
         // one. Checking again after that closes the gap between the first
         // check and the delete; a change that slipped in puts the entry back
@@ -65,6 +94,7 @@ export async function runTtlSweep(
         const stillNeeded = await hasLiveChange(env.DB, workspace).catch(() => true);
         if (stillNeeded) {
           await env.STATE.put(key.name, raw);
+          await clearWorkspaceDeleting(env.DB, key.name, workspace.createdAt);
           logger.info("Kept a workspace a change was opened from during the sweep", {
             workspaceId,
             workspace: workspace.name,
@@ -82,6 +112,7 @@ export async function runTtlSweep(
           // repository and try again instead of leaving it with no record.
           if (!/not[ _-]?found|404|does not exist|no such/i.test(message)) {
             await env.STATE.put(key.name, raw);
+            await clearWorkspaceDeleting(env.DB, key.name, workspace.createdAt);
             logger.warn("Could not delete an expired workspace's repository; kept it", {
               workspaceId,
               workspace: workspace.name,

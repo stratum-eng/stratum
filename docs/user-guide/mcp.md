@@ -673,7 +673,8 @@ workspace.
 It needs the same access as a push to the workspace (its creator or a project
 admin) and a write grant; agent tokens may call it. Each delete is recorded in
 the audit log as `workspace.deleted`. Workspaces left behind are still cleaned
-up overnight once they are 30 days old and have no open change.
+up overnight once they are 30 days old and have no open change; a change opened
+from one at the moment it is cleaned up is closed with `WORKSPACE_DELETED` too.
 
 ## What an agent token can — and cannot — do
 
