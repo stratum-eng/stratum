@@ -67,8 +67,8 @@ project owner, not the operator, decides to send data there.
 |-----------|---------|------------------|-----------------|------------|
 | **Cloudflare** | Hosting, storage, queues, email delivery, inference, logs | Everything above: repositories, database rows, email addresses (to deliver mail), diffs sent to Workers AI or through AI Gateway, application logs | Yes — it is the platform | None; Stratum only runs on Cloudflare |
 | **PostHog** (server-side) | Product analytics | Pseudonymous events: route patterns, status codes, latencies, enums, scores; `distinct_id` is the internal user id (or an owner's id for agent traffic). Stratum never puts its own records into events — no account names, emails, repository paths or URLs, diffs, or file contents. **One exception:** `mcp_request` events for an MCP `initialize` carry `client_name` and `client_version`, copied from the connecting client's self-reported `clientInfo` and truncated to 64 characters each (`src/mcp/outcome.ts`). They are free text chosen by the client, so they can contain anything a client puts there, including a name, email, path, or URL. The same off switches suppress them. The exhaustive list is in the [FAQ](faq.md#what-exactly-is-sent) | Sends to `https://app.posthog.com` when the `POSTHOG_API_KEY` secret is set. Opt-in for new accounts: signup asks, and an account is created opted out unless the box was ticked (`TELEMETRY_CONSENT_AT_SIGNUP = "true"`); accounts created before that keep their setting | Per account: **Settings → Privacy**. Per instance: `STRATUM_TELEMETRY_DISABLED = "true"` in each env's `[vars]`, or leave `POSTHOG_API_KEY` unset |
-| **PostHog** (browser SDK) | Browser analytics | Page views, autocapture, identify — produced by PostHog's SDK | Off: `POSTHOG_PUBLIC_KEY` is commented out in `[env.production.vars]` | Leave `POSTHOG_PUBLIC_KEY` unset (the default) |
-| **GitHub** | Sign-in with GitHub (OAuth) | The OAuth exchange; Stratum reads your GitHub profile and email addresses at sign-in. The GitHub access token is used for that request and is **not stored** | Yes | Don't use GitHub sign-in; self-hosters can leave `GITHUB_CLIENT_ID` unset |
+| **PostHog** (browser SDK) | Browser analytics | Page views, autocapture, identify — produced by PostHog's SDK | On when the repository variable `POSTHOG_PUBLIC_KEY` is set: the production deploy passes it to the Worker with `--var`, and the docs site's deploy does the same. The `[vars]` entry ships commented out, so a self-hosted copy never inherits the hosted project's token | Hosted: unset the repository variable. Self-hosters: leave `POSTHOG_PUBLIC_KEY` unset (the default) |
+| **GitHub** | Sign-in with GitHub (OAuth) | The OAuth exchange; Stratum reads your GitHub profile and email addresses at sign-in. The GitHub access token is used for that request and is **not stored**. The `users` table still has `github_access_token` and `github_refresh_token` columns from an earlier design; no code path writes them, and the hosted instance's rows hold none | Yes | Don't use GitHub sign-in; self-hosters can leave `GITHUB_CLIENT_ID` unset |
 | **Google** | Sign-in with Google (OAuth) | The OAuth exchange; Stratum reads your profile from `userinfo` at sign-in | Yes | Same, with `GOOGLE_CLIENT_ID` |
 | **Google Fonts** | The UI pages link JetBrains Mono from `fonts.googleapis.com` | Your browser's request (IP address, user agent) when it loads the font | Yes | Not configurable today — it is a line in `src/ui/stylesheet.tsx` |
 | **Your organization's IdP** | Org SSO (OIDC) and SCIM provisioning | The OIDC exchange and SCIM user records your IdP pushes | Only for orgs that configure SSO | Don't configure SSO; without `SSO_ENCRYPTION_SECRET` the SSO surface returns 501 |
@@ -82,7 +82,10 @@ here.
 **Email.** All outbound mail goes through Cloudflare's `send_email` binding —
 there is no third-party email provider (no Resend, SendGrid, or SMTP relay) in
 the code. Recipients' email addresses therefore reach Cloudflare, and the
-receiving mail servers.
+receiving mail servers. Cloudflare's Email Service also keeps a preview of each
+sent message, body included, for about seven days when Email preview is on for
+the sending domain, which is the default for domains added since July 2026. A
+magic-link email's body holds the sign-in link, which expires 15 minutes after it was sent.
 
 ### Project-level (the project owner opts in)
 
