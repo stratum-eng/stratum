@@ -347,14 +347,17 @@ sha256sum change.diff
 Stratum applies it as `git apply` would: changed, new, deleted and renamed
 files, mode changes and binary patches (which is why `--binary` matters), all
 in one commit. Send `diff` alone, with `files: {}` and none of `patch`,
-`delete`, `rename` or `mode`. Each file is checked against the blob ids on its
-`index` line, both the version it started from and the one it should end as,
-so a diff that drifted on the way or was made against another version is
-refused instead of landing a different file.
+`delete`, `rename` or `mode`. Each file whose content changes is checked
+against the blob ids on its `index` line, both the version it started from and
+the one it should end as, so a diff that drifted on the way or was made
+against another version is refused instead of landing a different file. A
+mode-only change or a pure rename has no `index` line, so there is nothing to
+check.
 
 `base` is the commit id or tree id the diff was made against, 7 to 40 hex
-digits. It has to name the workspace's head commit or that commit's tree: a
-stale base is refused with `409 STALE_BASE`, naming both. After an earlier
+digits; anything else, such as a branch name, is refused with `400`. It has
+to name the workspace's head commit or that commit's tree: a stale base is
+refused with `409 STALE_BASE`, naming both. After an earlier
 commit through this tool your local commit ids differ from the workspace's, so
 for the next commit diff against your previous local commit and pass the
 `landed.tree` the earlier commit reported as `base`.

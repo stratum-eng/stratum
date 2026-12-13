@@ -63,12 +63,16 @@ curl -X POST https://stratum.example.com/api/workspaces/fix-retries/commit \
 - **`diff`:** the whole output of `git diff --binary <base>`, applied as
   `git apply` would: changed, new, deleted and renamed files, mode changes and
   binary patches, in one commit. Sent alone (`files` empty, none of the other
-  four). Each file is checked against the blob ids on its `index` line, before
-  and after. Symlinks and submodules are refused.
+  four). Each file whose content changes is checked against the blob ids on
+  its `index` line, before and after; a mode-only change or a pure rename has
+  no `index` line, so there is nothing to check. Symlinks and submodules are
+  refused.
 - **`base`:** required with `diff`: the workspace head commit the diff was made
   against, or that commit's tree id (what an earlier commit's `landed.tree`
-  reported), 7 to 40 hex digits. Anything else is refused with `409` and code
-  `STALE_BASE`, naming the head.
+  reported), 7 to 40 hex digits. A base that is not 7 to 40 hex digits (for
+  example `main`) is refused with `400`; a well-formed base that is not the
+  head or its tree is refused with `409` and code `STALE_BASE`, naming the
+  head.
 - **`sha256`:** optional with `diff`: the hex sha256 of the diff text as sent.
   A mismatch is refused as "the diff arrived changed in transit".
 - **`diff` (answer):** with a diff, the `added`, `modified`, `deleted`,
