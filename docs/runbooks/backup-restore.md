@@ -111,6 +111,14 @@ Consequences to plan for *before* you need them:
   retain the old value across a rotation, and treat a restore into a fresh
   instance as needing *both* keys carried over.
 
+The same holds for `WEBHOOK_SECRET_KEY` where it is set: outgoing webhook
+signing secrets sealed under it are backed up sealed. Restoring into an
+instance without that key leaves each webhook whose secret was sealed failing
+every delivery with "The signing secret could not be decrypted on this
+instance; regenerate it." (rows still in plaintext keep working). Carry the key
+over with the other two, or have each affected project regenerate its webhook
+secret.
+
 ## Configuration
 
 | Binding / var | Purpose | Default |

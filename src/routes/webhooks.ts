@@ -265,13 +265,18 @@ app.post("/:namespace/:slug/webhooks", async (c) => {
     );
   }
 
-  const webhookResult = await createWebhook(c.env.DB, logger, {
-    project: project.name,
-    projectId: project.id,
-    url: urlResult.data,
-    events,
-    createdBy: userId,
-  });
+  const webhookResult = await createWebhook(
+    c.env.DB,
+    logger,
+    {
+      project: project.name,
+      projectId: project.id,
+      url: urlResult.data,
+      events,
+      createdBy: userId,
+    },
+    c.env,
+  );
   if (!webhookResult.success) {
     logger.error("Failed to create webhook", webhookResult.error);
     return internalError(webhookResult.error.message);
@@ -420,7 +425,7 @@ app.post("/:namespace/:slug/webhooks/:id/regenerate-secret", async (c) => {
   }
   if (!webhookBelongsToProject(webhookResult.data, project)) return notFound("Webhook", id);
 
-  const secretResult = await regenerateWebhookSecret(c.env.DB, logger, id);
+  const secretResult = await regenerateWebhookSecret(c.env.DB, logger, id, c.env);
   if (!secretResult.success) {
     if (secretResult.error.code === "NOT_FOUND") return notFound("Webhook", id);
     return internalError(secretResult.error.message);

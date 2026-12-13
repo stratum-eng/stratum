@@ -511,6 +511,14 @@ export interface Env {
   BACKUPS?: R2Bucket;
   /** When set, backup blobs are envelope-encrypted at rest with this secret. */
   BACKUP_ENCRYPTION_SECRET?: string;
+  /** When set (32+ characters, e.g. `openssl rand -base64 32`), outbound webhook
+   * signing secrets are stored AES-256-GCM encrypted under a key derived from
+   * it, and decrypted only to sign a delivery (SI-189). Unset: stored in
+   * plaintext, as before. See `src/utils/webhook-secret-box.ts`. */
+  WEBHOOK_SECRET_KEY?: string;
+  /** The previous `WEBHOOK_SECRET_KEY` during a rotation: secrets it sealed
+   * still open, and the daily `webhook-secret-seal` job re-seals them. */
+  WEBHOOK_SECRET_KEY_PREVIOUS?: string;
   /** Number of complete backup runs to retain (default 14). */
   BACKUP_RETENTION?: string;
   /** Max repos snapshotted per backup run; the rest defer to a later run (default 25). */
