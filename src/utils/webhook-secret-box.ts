@@ -56,7 +56,7 @@ async function deriveKey(secret: string): Promise<WebhookKey> {
   const digest = new Uint8Array(
     await crypto.subtle.digest("SHA-256", encoder.encode(`stratum-webhook-key-id\u0000${secret}`)),
   );
-  const id = Array.from(digest.slice(0, 4), (b) => b.toString(16).padStart(2, "0")).join("");
+  const id = Array.from(digest.slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
   const base = await crypto.subtle.importKey("raw", encoder.encode(secret), "HKDF", false, [
     "deriveKey",
   ]);
@@ -161,13 +161,15 @@ export async function openWebhookSecret(
   if (!isSealed(stored)) return stored;
   const keyId = sealedKeyId(stored);
   if (keyId === null) return null;
+  const combined = fromBase64(stored.slice(SEALED_PREFIX.length + keyId.length + 1));
+  if (combined === null || combined.length <= IV_LENGTH) return null;
+  // Every configured key whose id matches gets a try, so two keys that share
+  // an id (vanishingly unlikely at 64 bits) still open their own rows.
   for (const secret of [env.WEBHOOK_SECRET_KEY, env.WEBHOOK_SECRET_KEY_PREVIOUS]) {
     const trimmed = secret?.trim();
     if (!trimmed || trimmed.length < MIN_KEY_LENGTH) continue;
     const candidate = await keyFor(trimmed);
     if (candidate.id !== keyId) continue;
-    const combined = fromBase64(stored.slice(SEALED_PREFIX.length + keyId.length + 1));
-    if (combined === null || combined.length <= IV_LENGTH) return null;
     try {
       const opened = await crypto.subtle.decrypt(
         {
@@ -180,7 +182,7 @@ export async function openWebhookSecret(
       );
       return new TextDecoder().decode(opened);
     } catch {
-      return null;
+      // Not this key (or tampered): try the next matching one.
     }
   }
   return null;
