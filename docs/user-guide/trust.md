@@ -419,8 +419,12 @@ existing resource that has no jurisdiction.
    is not a guarantee.
 
    If you created the `stratum-repo-objects` bucket, give it its retention
-   rule now. Deleting a project or a workspace deletes its staged trees, but
-   without the rule the copies left by rejected changes in a workspace that is
+   rule now. Deleting a project or a workspace also tries to delete its staged
+   trees: for a workspace that is best-effort (a failure is logged and the
+   delete still completes), and for a project a failure is recorded so the
+   deletion re-drive tries again. A commit still in flight during the delete can
+   leave a tree behind (SI-197). Without the rule the copies left by rejected
+   changes in a workspace that is
    still there are kept for ever. The rule and its reasoning are in the
    [staged-tree retention runbook](https://github.com/stratum-eng/stratum/blob/main/docs/runbooks/staged-tree-retention.md);
    for a bucket with a jurisdiction, name it on the command:
@@ -542,8 +546,8 @@ existing resource that has no jurisdiction.
 7. **Deal with everything outside Cloudflare.** Leave `POSTHOG_API_KEY` and
    `POSTHOG_PUBLIC_KEY` unset, or point `POSTHOG_HOST` at PostHog's EU cloud.
    Keep `LLM_PROVIDERS` to providers whose terms suit you, or leave it unset.
-   The UI's font is served by the Worker itself, so pages load nothing from a
-   third party. OAuth sign-in, outbound webhooks, deploy targets, and Git hosts
+   The UI's font is served by the Worker itself, so loading it reaches no third
+   party. OAuth sign-in, outbound webhooks, deploy targets, and Git hosts
    used for import and sync are all subrequests that Regional Services does not
    cover.
 
