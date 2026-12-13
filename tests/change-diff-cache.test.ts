@@ -3,7 +3,9 @@ import {
   CHANGE_DIFF_CACHE_MAX_BYTES,
   type ChangeDiffEntry,
   claimChangeDiffRefresh,
+  claimChangeDiffRefreshFor,
   readChangeDiffCache,
+  releaseChangeDiffRefresh,
   writeChangeDiffCache,
 } from "../src/storage/change-diff-cache";
 import type { Logger } from "../src/utils/logger";
@@ -126,6 +128,28 @@ describe("change diff cache", () => {
     expect(await claimChangeDiffRefresh(kv, "prj_1", "main", "ws1", logger)).toBe(true);
     expect(await claimChangeDiffRefresh(kv, "prj_1", "main", "ws1", logger)).toBe(false);
     expect(await claimChangeDiffRefresh(kv, "prj_1", "main", "ws2", logger)).toBe(true);
+  });
+
+  it("gives a claim back, so the next request can claim at once (SI-152)", async () => {
+    const kv = makeFakeKV();
+    const claim = await claimChangeDiffRefreshFor(kv, "prj_1", "main", "ws1", logger);
+    expect(claim).not.toBeNull();
+    if (claim) await releaseChangeDiffRefresh(kv, claim, logger);
+    expect(await claimChangeDiffRefresh(kv, "prj_1", "main", "ws1", logger)).toBe(true);
+  });
+
+  it("leaves another request's claim when it gives its own back late (SI-152)", async () => {
+    const kv = makeFakeKV();
+    const other = makeFakeKV();
+    const claim = await claimChangeDiffRefreshFor(kv, "prj_1", "main", "ws1", logger);
+    if (!claim) throw new Error("expected a claim");
+    // This claim lapsed and another isolate claimed the same tip.
+    kv.store.delete(claim.key);
+    expect(await claimChangeDiffRefresh(other, "prj_1", "main", "ws1", logger)).toBe(true);
+    for (const [k, v] of other.store) kv.store.set(k, v);
+    await releaseChangeDiffRefresh(kv, claim, logger);
+    expect(kv.store.has(claim.key)).toBe(true);
+    expect(kv.store.get(claim.key)).not.toBe(claim.token);
   });
 
   it("respects a claim another isolate holds in KV", async () => {
