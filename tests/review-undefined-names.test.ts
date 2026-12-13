@@ -245,6 +245,11 @@ describe("declaresName", () => {
     expect(declaresName(page, "logger", "src/pages/page.tsx")).toBe(true);
     // Outside .jsx and .tsx an apostrophe after a word still opens a string.
     expect(declaresName(page, "logger", "src/pages/page.ts")).toBe(false);
+    // Any letter counts, not only ASCII, and a regex holding one is still a regex.
+    expect(
+      declaresName("const p = <p>café's {f('x')}</p>;\nconst logger = 1;", "logger", "p.tsx"),
+    ).toBe(true);
+    expect(declaresName("const re = /Don't }'/;\nconst logger = 1;", "logger", "p.tsx")).toBe(true);
     // A string straight after a word reads as code; unbalanced, nothing counts.
     expect(declaresName("const s = x'(';\nconst logger = 1;", "logger", "p.tsx")).toBe(false);
     expect(

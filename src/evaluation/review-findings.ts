@@ -890,7 +890,7 @@ function scanSource(
       i = j + 3;
       continue;
     }
-    const jsxApostrophe = jsx && c === "'" && /[A-Za-z0-9]/.test(text[i - 1] ?? "");
+    const jsxApostrophe = jsx && c === "'" && /[\p{L}\p{N}]/u.test(text[i - 1] ?? "");
     if ((c === '"' || c === "'") && !jsxApostrophe) {
       let j = i + 1;
       while (j < text.length && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
