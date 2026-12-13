@@ -353,7 +353,9 @@ The whole change is reviewed again instead:
   more than 30 open;
 - when the policy names [named review checks](#named-checks), since they are
   questions about the whole change;
-- when the new commits net to no change, or are no smaller than the change.
+- when the new commits net to no change, or are no smaller than the change;
+- when the history Stratum reads (the last 64 commits or so) can't show whether
+  the default branch was merged in since the last review, rather than guess.
 
 ## When the AI review finishes after the other gates
 
