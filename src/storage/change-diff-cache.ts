@@ -60,6 +60,12 @@ function refreshClaimKey(projectId: string, branch: string, workspaceOid: string
   return `change_diff_refresh:${keySuffix(projectId, branch, workspaceOid)}`;
 }
 
+/** Key prefixes under which this cache keeps one project's entries and claims. */
+export function changeDiffCachePrefixes(projectId: string): string[] {
+  const project = `${encodeURIComponent(projectId)}:`;
+  return [`change_diff:v${CACHE_VERSION}:${project}`, `change_diff_refresh:${project}`];
+}
+
 function isCommit(value: unknown): value is ChangeCommit {
   if (typeof value !== "object" || value === null) return false;
   const c = value as Record<string, unknown>;

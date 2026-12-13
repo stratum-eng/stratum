@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { treeListingCachePrefix } from "../src/storage/artifacts-reads";
+import { changeDiffCachePrefixes } from "../src/storage/change-diff-cache";
 import {
   type DeletionTarget,
   captureDeletionTarget,
   deleteProjectCascade,
   verifyProjectDeleted,
 } from "../src/storage/deletion";
+import { repoViewCachePrefixes } from "../src/storage/repo-view-cache";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import {
@@ -392,6 +395,36 @@ describe("deleteProjectCascade", () => {
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(result.data.residuals).toEqual([]);
+  });
+
+  it("deletes the project's cached code and its merge conflict records (SI-182)", async () => {
+    const { db } = makeRecordingD1();
+    const keep = [
+      "change_diff:v2:proj_2:main:abc",
+      "repo_view:v1:proj_2:main",
+      "tree_files:v1:proj_2:deadbeef",
+    ];
+    const gone = [
+      ...changeDiffCachePrefixes("proj_1").map((p) => `${p}main:abc`),
+      ...repoViewCachePrefixes("proj_1").map((p) => `${p}main`),
+      `${treeListingCachePrefix("proj_1")}deadbeef`,
+    ];
+    for (const key of [...keep, ...gone]) kvStub.store.set(key, "{}");
+    kvStub.store.set("conflict:c1", JSON.stringify({ namespace: "@alice", slug: "api" }));
+    kvStub.store.set("conflict:c2", JSON.stringify({ namespace: "@bob", slug: "api" }));
+    kvStub.store.set("conflict:c3", "not json");
+
+    const result = await deleteProjectCascade(
+      makeEnv({ db, kv: kvStub.kv }),
+      makeTarget(),
+      mockLogger,
+    );
+    expect(result.success && result.data.residuals).toEqual([]);
+    for (const key of gone) expect(kvStub.store.has(key)).toBe(false);
+    expect(kvStub.store.has("conflict:c1")).toBe(false);
+    for (const key of [...keep, "conflict:c2", "conflict:c3"]) {
+      expect(kvStub.store.has(key)).toBe(true);
+    }
   });
 
   it("deletes the KV project entry last", async () => {

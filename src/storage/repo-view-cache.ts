@@ -57,6 +57,12 @@ function refreshClaimKey(projectId: string, branch: string): string {
   return `repo_view_refresh:${keySuffix(projectId, branch)}`;
 }
 
+/** Key prefixes under which this cache keeps one project's entries and claims. */
+export function repoViewCachePrefixes(projectId: string): string[] {
+  const project = `${encodeURIComponent(projectId)}:`;
+  return [`repo_view:v${CACHE_VERSION}:${project}`, `repo_view_refresh:${project}`];
+}
+
 /**
  * The last cached view of `branch`, whatever commit it was taken at.
  *
