@@ -52,13 +52,18 @@ function parseTipDates(raw: string): TipDates {
   return dates;
 }
 
+/** The one KV key under which {@link kvTipDateStore} keeps a project's tip dates. */
+export function tipDateStoreKey(scope: string): string {
+  return `branch_tip_dates:v${TIP_DATES_VERSION}:${encodeURIComponent(scope)}`;
+}
+
 /**
  * A {@link TipDateStore} in KV, one entry per project, scoped by project id so
  * one project's branch tips are never read on another's behalf (the same rule
  * as `kvTreeListingCache`).
  */
 export function kvTipDateStore(kv: KVNamespace, scope: string, logger: Logger): TipDateStore {
-  const key = `branch_tip_dates:v${TIP_DATES_VERSION}:${encodeURIComponent(scope)}`;
+  const key = tipDateStoreKey(scope);
   return {
     async get() {
       let raw: string | null;

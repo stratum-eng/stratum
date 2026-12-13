@@ -172,6 +172,11 @@ const TREE_LISTING_TTL_SECONDS = 30 * 24 * 60 * 60;
 /** Listings bigger than this are not stored; the subtree is re-walked instead. */
 export const TREE_LISTING_MAX_BYTES = 1024 * 1024;
 
+/** The key prefix under which {@link kvTreeListingCache} keeps one scope's listings. */
+export function treeListingCachePrefix(scope: string): string {
+  return `tree_files:v${TREE_LISTING_VERSION}:${encodeURIComponent(scope)}:`;
+}
+
 /**
  * A {@link TreeListingCache} in KV, scoped to `scope` (the project id). Scoped
  * rather than shared across repositories even though equal hashes mean equal
@@ -183,8 +188,7 @@ export function kvTreeListingCache(
   scope: string,
   logger: Logger,
 ): TreeListingCache {
-  const key = (hash: string) =>
-    `tree_files:v${TREE_LISTING_VERSION}:${encodeURIComponent(scope)}:${hash}`;
+  const key = (hash: string) => `${treeListingCachePrefix(scope)}${hash}`;
   return {
     async get(hash) {
       try {
@@ -239,14 +243,18 @@ function parseTagDetails(raw: string): TagDetails | null {
   };
 }
 
+/** The key prefix under which {@link kvTagDetailCache} keeps one scope's tags. */
+export function tagDetailCachePrefix(scope: string): string {
+  return `tag_details:v${TAG_DETAILS_VERSION}:${encodeURIComponent(scope)}:`;
+}
+
 /**
  * A {@link TagDetailCache} in KV, scoped to `scope` (the project id) for the
  * same reason as {@link kvTreeListingCache}: one project's tag messages are
  * never read on another project's behalf.
  */
 export function kvTagDetailCache(kv: KVNamespace, scope: string, logger: Logger): TagDetailCache {
-  const key = (oid: string) =>
-    `tag_details:v${TAG_DETAILS_VERSION}:${encodeURIComponent(scope)}:${oid}`;
+  const key = (oid: string) => `${tagDetailCachePrefix(scope)}${oid}`;
   return {
     async get(oid) {
       try {

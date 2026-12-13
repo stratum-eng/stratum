@@ -60,6 +60,16 @@ function refreshClaimKey(projectId: string, branch: string, workspaceOid: string
   return `change_diff_refresh:${keySuffix(projectId, branch, workspaceOid)}`;
 }
 
+/**
+ * Key prefixes under which this cache keeps one project's entries and claims,
+ * for every version so far, so entries from before a version bump go too.
+ */
+export function changeDiffCachePrefixes(projectId: string): string[] {
+  const project = `${encodeURIComponent(projectId)}:`;
+  const versions = Array.from({ length: CACHE_VERSION }, (_, i) => i + 1);
+  return [...versions.map((v) => `change_diff:v${v}:${project}`), `change_diff_refresh:${project}`];
+}
+
 function isCommit(value: unknown): value is ChangeCommit {
   if (typeof value !== "object" || value === null) return false;
   const c = value as Record<string, unknown>;
