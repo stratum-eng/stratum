@@ -429,6 +429,11 @@ GOOGLE_REDIRECT_URI = "http://localhost:8787/auth/google/callback"
 # stay visible to their owners after it is switched off.
 # BETA_GATE = "1"
 # REFERRAL_SERVICE_URL = "https://your-referral-service.example.com"
+# Invite-only sign-up (SI-172), independent of the beta gate: new accounts only
+# for emails or GitHub logins an admin invited at /api/admin/signup-invites.
+# With the beta gate also on, a valid referral code admits too.
+# SIGNUP_MODE = "invite-only"
+# SIGNUP_WAITLIST_URL = "https://example.com/waitlist"
 
 # --- Usage metering, entitlements, and evaluator BYOK -------------------------
 # Every var in this group must be declared PER ENVIRONMENT: named envs do NOT
@@ -910,6 +915,12 @@ EMAIL_FROM_ADDRESS = "noreply@app.usestratum.dev"
 # the gate ON so the invite path stays exercised end-to-end.
 BETA_GATE = "0"
 REFERRAL_SERVICE_URL = "https://referral.usestratum.dev"
+# Invite-only for now (SI-172): a new account is created only for an email or
+# GitHub login on the invite list, which an admin manages at
+# /api/admin/signup-invites (no deploy needed). Existing accounts, their
+# sessions and tokens are unaffected. Remove both lines to reopen sign-up.
+SIGNUP_MODE = "invite-only"
+SIGNUP_WAITLIST_URL = "https://usestratum.dev"
 # Usage metering / entitlements / BYOK. Declared here as well as at top level
 # because named envs inherit no vars; see the top-level [vars] block for what
 # each one does. BILLING_SERVICE_SECRET is a secret and is set out-of-band with

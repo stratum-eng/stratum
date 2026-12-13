@@ -2,11 +2,13 @@ import { type Context, Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { newAccountTelemetryOptOut } from "../analytics/consent";
+import { inviteOnlySignup } from "../beta/signup-access";
 import { readBodyCapped } from "../services/oidc-discovery";
 import { completeBrowserSignIn } from "../services/second-factor";
 import { deriveUsernameBase, findAvailableUsername, randomHex } from "../services/sso-usernames";
 import { getIdentityByIssuerSubject, upsertIdentity } from "../storage/identities";
 import { ensureOrgMember, getOrg } from "../storage/orgs";
+import { findSignupInvite, markSignupInviteAccepted } from "../storage/signup-invites";
 import {
   OIDC_STATE_TTL_SECONDS,
   type OidcLoginState,
@@ -67,6 +69,9 @@ const ERROR_MESSAGES: Record<string, string> = {
     "This account has been disabled. Contact your organization's administrator to restore access.",
   rate_limited: "Too many sign-in attempts. Please try again in an hour.",
   sso_failed: "Single sign-on failed. Please try again or contact your administrator.",
+  not_invited:
+    "New accounts are invite-only for now, and this address hasn't been invited. " +
+    "Contact your administrator.",
 };
 
 const NO_CONNECTION_MESSAGE = "No SSO configuration found for that organization or email domain.";
@@ -721,7 +726,27 @@ async function resolveSsoUser(
     logger.info("Adopting existing account into SSO", { userId, orgId: connection.orgId });
   } else {
     // JIT creation deliberately bypasses the beta gate: the verified email
-    // domain (DNS-proven org ownership) substitutes for an invite code.
+    // domain (DNS-proven org ownership) substitutes for an invite code. While
+    // sign-up is invite-only (SI-172) it needs an invite like any other new
+    // account; members who already have one sign in as before.
+    let inviteId: string | undefined;
+    if (inviteOnlySignup(env)) {
+      let invite: Awaited<ReturnType<typeof findSignupInvite>>;
+      try {
+        invite = await findSignupInvite(db, { email: claims.email });
+      } catch (error) {
+        logger.error(
+          "Could not read the sign-up invite list",
+          error instanceof Error ? error : undefined,
+        );
+        return { kind: "server_error" };
+      }
+      if (!invite) {
+        logger.warn("Blocked SSO account creation: not invited", { orgId: connection.orgId });
+        return { kind: "redirect", code: "not_invited" };
+      }
+      inviteId = invite.id;
+    }
     const base = deriveUsernameBase(claims.email);
     let username = await findAvailableUsername(db, logger, base);
     // No form stands between the IdP and this account, so there is nobody to
@@ -747,6 +772,7 @@ async function resolveSsoUser(
     } else {
       userId = created.data.user.id;
       logger.info("JIT-created SSO user", { userId, orgId: connection.orgId });
+      if (inviteId !== undefined) await markSignupInviteAccepted(db, inviteId, userId);
     }
   }
 

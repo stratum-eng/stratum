@@ -1,12 +1,48 @@
 import { Hono } from "hono";
 import { telemetryConsentAtSignup } from "../analytics/consent";
 import { betaGateEnabled } from "../beta/gate";
+import { inviteOnlySignup } from "../beta/signup-access";
 import type { Env } from "../types";
 import { AuthShell } from "../ui/components/auth-shell";
 import { TelemetryConsentField } from "../ui/components/telemetry-consent";
 import { inviteFromAuthorizeTarget, pendingOAuthAuthorize } from "../utils/post-login-redirect";
 
 const app = new Hono<{ Bindings: Env }>();
+
+/** Refusals while sign-up is invite-only (SI-172), shared with the OAuth username step. */
+export const INVITE_ONLY_MESSAGES: Record<string, string> = {
+  not_invited: "This address hasn't been invited. Sign-up is invite-only for now.",
+  invite_check_failed: "We couldn't check invites just now. Please try again in a minute.",
+};
+
+/** Where an invite-only instance sends people without an invite, if it names a page. */
+function waitlistUrl(env: Env): string | undefined {
+  const url = env.SIGNUP_WAITLIST_URL;
+  return url?.startsWith("https://") ? url : undefined;
+}
+
+/**
+ * The note on a sign-up page while sign-up is invite-only (SI-172). Invited
+ * people still use the form below it; everyone else is pointed at the
+ * waitlist, or at whoever runs the instance.
+ */
+export function SignupClosedNotice({ env }: { env: Env }) {
+  const waitlist = waitlistUrl(env);
+  return (
+    <p class="auth-shell-lead">
+      Sign-up is invite-only for now. If you've been invited, sign up with the address or GitHub
+      account the invite names.{" "}
+      {waitlist ? (
+        <>
+          Otherwise, <a href={waitlist}>join the waitlist</a> and we'll let you know when there's
+          room.
+        </>
+      ) : (
+        "Otherwise, ask whoever runs this Stratum for an invite."
+      )}
+    </p>
+  );
+}
 
 const ERROR_MESSAGES: Record<string, string> = {
   invalid_email: "Please enter a valid email address.",
@@ -24,6 +60,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   rate_limited: "Too many requests. Please try again later.",
   invite_required: "Stratum is in closed beta — an invite code is required to sign up.",
   invalid_invite: "That invite code isn't valid or has already been used.",
+  ...INVITE_ONLY_MESSAGES,
 };
 
 const SUCCESS_MESSAGES: Record<string, string> = {
@@ -72,8 +109,14 @@ export function UsernameField({
   );
 }
 
-/** The invite code field, shown only while the closed-beta gate is on. */
-export function InviteCodeField({ value }: { value?: string }) {
+/**
+ * The invite code field, shown only while the closed-beta gate is on. Optional
+ * when sign-up is also invite-only, where an invited address needs no code.
+ */
+export function InviteCodeField({
+  value,
+  required = true,
+}: { value?: string; required?: boolean }) {
   return (
     <div class="auth-shell-field">
       <label for="inviteCode">Invite code</label>
@@ -83,13 +126,15 @@ export function InviteCodeField({ value }: { value?: string }) {
         name="inviteCode"
         placeholder="ABCDE12345"
         value={value}
-        required
+        required={required}
         autocomplete="off"
         spellcheck={false}
         aria-describedby="inviteCodeHelp"
       />
       <p class="auth-shell-help" id="inviteCodeHelp">
-        Required during the beta. A referral link fills it in for you.
+        {required
+          ? "Required during the beta. A referral link fills it in for you."
+          : "Not needed if your address or GitHub account was invited."}
       </p>
     </div>
   );
@@ -101,6 +146,7 @@ app.get("/", (c) => {
   const successCode = c.req.query("success");
   const prefillEmail = c.req.query("email") ?? "";
   const betaGate = betaGateEnabled(c.env);
+  const inviteOnly = inviteOnlySignup(c.env);
   const askTelemetryConsent = telemetryConsentAtSignup(c.env);
   // Signing up to connect an editor (#410): the consent screen is where this
   // ends, and an invite the MCP client put on its authorization URL pre-fills.
@@ -162,6 +208,8 @@ app.get("/", (c) => {
               : "The agent-first code forge: agents open changes, evaluations gate them, and you approve what merges."}
           </p>
 
+          {inviteOnly ? <SignupClosedNotice env={c.env} /> : null}
+
           {error && (
             <p class="auth-shell-alert" role="alert">
               {error}
@@ -189,7 +237,7 @@ app.get("/", (c) => {
 
             <UsernameField hint="Your namespace: 3-39 lowercase letters, numbers, and hyphens. It's fixed while you own projects." />
 
-            {betaGate ? <InviteCodeField value={prefillInvite} /> : null}
+            {betaGate ? <InviteCodeField value={prefillInvite} required={!inviteOnly} /> : null}
 
             <div class="auth-shell-check">
               <input type="checkbox" id="rememberMe" name="rememberMe" value="true" checked />
