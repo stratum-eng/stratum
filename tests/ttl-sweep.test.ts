@@ -196,6 +196,18 @@ describe("runTtlSweep", () => {
       expect(marks(raw)).toEqual([]);
     });
 
+    it("clears the mark when the entry can't be removed", async () => {
+      const { env, kv, deleted, addWorkspace, raw } = setup([]);
+      kv.delete = async () => {
+        throw new Error("KV unavailable");
+      };
+      addWorkspace("ws-kv-down");
+      expect(await runTtlSweep(env, logger)).toEqual({ deleted: 0 });
+      expect(deleted).toEqual([]);
+      expect(kv.store.has(key("ws-kv-down"))).toBe(true);
+      expect(marks(raw)).toEqual([]);
+    });
+
     it("keeps the workspace, entry and repository when the mark can't be written", async () => {
       const { env, kv, deleted, addWorkspace, raw } = setup([]);
       raw.exec("DROP TABLE workspace_deletions");
