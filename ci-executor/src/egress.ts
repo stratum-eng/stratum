@@ -601,6 +601,9 @@ export async function handleGatewayEgress(
   headers.set("Content-Type", "application/json");
   // Labels the call in the gateway's own logs; the operator's, not the job's.
   headers.set("cf-aig-metadata", JSON.stringify({ source: "stratum-review", job: props.jobId }));
+  // Keep the request and response (the diff and the files the agent reads)
+  // out of the gateway's logs; its metadata log stays (SI-178).
+  headers.set("cf-aig-collect-log-payload", "false");
 
   let response: Response;
   try {

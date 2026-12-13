@@ -285,6 +285,12 @@ function isJsonModeRefusal(error: unknown): boolean {
 }
 
 /**
+ * AI Gateway's per-request switch for storing request and response bodies in
+ * its logs. `false` keeps the metadata log and drops the bodies.
+ */
+export const GATEWAY_LOG_PAYLOAD_HEADER = "cf-aig-collect-log-payload";
+
+/**
  * The Workers AI binding, and the default. Behaviour here is deliberately
  * identical to what `LLMEvaluator` did inline before the seam existed:
  * a `ReadableStream` is rejected rather than consumed, and a response object
@@ -336,13 +342,21 @@ export class WorkersAiProvider implements LlmProvider {
           ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
         };
     const gateway = this.options.gateway ?? (thirdParty ? { id: "default" } : undefined);
-    const runOptions = {
-      ...(gateway ? { gateway } : {}),
+    const extraHeaders: Record<string, string> = {
       // Workers AI's own prompt-cache routing; a third-party provider caches
       // by prefix on its side and has no use for the header.
       ...(this.options.sessionAffinity && !thirdParty
-        ? { extraHeaders: { "x-session-affinity": this.options.sessionAffinity } }
+        ? { "x-session-affinity": this.options.sessionAffinity }
         : {}),
+      // A gateway logs each call, and by default its log keeps the request
+      // and response: for a review, the diff and the code around it (SI-178).
+      // This keeps the log's metadata (model, tokens, cost, status) and drops
+      // the bodies.
+      ...(gateway ? { [GATEWAY_LOG_PAYLOAD_HEADER]: "false" } : {}),
+    };
+    const runOptions = {
+      ...(gateway ? { gateway } : {}),
+      ...(Object.keys(extraHeaders).length > 0 ? { extraHeaders } : {}),
     };
     const jsonSchema = thirdParty ? undefined : options.jsonSchema;
     const call = (body: Parameters<AiBinding["run"]>[1]) =>

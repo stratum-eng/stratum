@@ -330,6 +330,8 @@ describe("the review gateway intercept", () => {
       source: "stratum-review",
       job: "review-1",
     });
+    // The gateway keeps metadata only, whatever the job sent (SI-178).
+    expect(headers.get("cf-aig-collect-log-payload")).toBe("false");
     expect(init?.redirect).toBe("manual");
     expect(state.requests).toBe(1);
     expect(state.recorded).toEqual([

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import {
   AnthropicProvider,
+  GATEWAY_LOG_PAYLOAD_HEADER,
   type LlmProvider,
   LlmProviderResponseError,
   OpenAiCompatibleProvider,
@@ -93,11 +94,32 @@ describe("WorkersAiProvider", () => {
     expect(run).toHaveBeenLastCalledWith(
       "@cf/model",
       { messages, max_tokens: 3000 },
-      { gateway: { id: "stratum-review", metadata: { stratum_project: "proj_1" } } },
+      {
+        gateway: { id: "stratum-review", metadata: { stratum_project: "proj_1" } },
+        extraHeaders: { "cf-aig-collect-log-payload": "false" },
+      },
     );
 
     await new WorkersAiProvider(ai).run("@cf/model", messages);
     expect(run).toHaveBeenLastCalledWith("@cf/model", { messages, max_tokens: 3000 });
+  });
+
+  it("asks a gateway to keep no request or response bodies in its logs (SI-178)", async () => {
+    const run = vi.fn().mockResolvedValue({ response: "ok" });
+    const ai: AiBinding = { run };
+    const messages = [{ role: "user", content: "hi" }];
+
+    await new WorkersAiProvider(ai, operatorGateway("stratum-code-review")).run(
+      "@cf/model",
+      messages,
+    );
+    expect(run.mock.lastCall?.[2]).toMatchObject({
+      extraHeaders: { [GATEWAY_LOG_PAYLOAD_HEADER]: "false" },
+    });
+
+    // No gateway, nothing to log: no header.
+    await new WorkersAiProvider(ai).run("@cf/model", messages);
+    expect(run.mock.lastCall).toHaveLength(2);
   });
 
   it("sends one session-affinity header, with or without a gateway (SI-38)", async () => {
@@ -124,7 +146,10 @@ describe("WorkersAiProvider", () => {
       { messages, max_tokens: 3000 },
       {
         gateway: { id: "stratum-review" },
-        extraHeaders: { "x-session-affinity": "stratum-review-proj_1" },
+        extraHeaders: {
+          "x-session-affinity": "stratum-review-proj_1",
+          "cf-aig-collect-log-payload": "false",
+        },
       },
     );
   });
@@ -165,7 +190,7 @@ describe("WorkersAiProvider", () => {
         max_output_tokens: 16_000,
         reasoning: { effort: "high" },
       },
-      { gateway: { id: "default" } },
+      { gateway: { id: "default" }, extraHeaders: { "cf-aig-collect-log-payload": "false" } },
     );
     expect(result.success && result.data).toEqual({
       text: '{"score":1}',
@@ -180,7 +205,10 @@ describe("WorkersAiProvider", () => {
     expect(run).toHaveBeenLastCalledWith(
       "openai/gpt-5.6-luna",
       { input: [{ role: "user", content: "hi" }], max_output_tokens: 3000 },
-      { gateway: { id: "stratum-review" } },
+      {
+        gateway: { id: "stratum-review" },
+        extraHeaders: { "cf-aig-collect-log-payload": "false" },
+      },
     );
   });
 
@@ -231,7 +259,7 @@ describe("WorkersAiProvider", () => {
     expect(run).toHaveBeenLastCalledWith(
       "google/gemini-3.7-flash",
       { messages, max_completion_tokens: 3000, reasoning_effort: "low" },
-      { gateway: { id: "default" } },
+      { gateway: { id: "default" }, extraHeaders: { "cf-aig-collect-log-payload": "false" } },
     );
     expect(result.success && result.data.text).toBe('{"score":1}');
   });
@@ -1245,6 +1273,7 @@ describe("operatorGateway", () => {
     await provider.run("openai/gpt-5.6-luna", [{ role: "user", content: "hi" }]);
     expect(ai.run).toHaveBeenCalledWith("openai/gpt-5.6-luna", expect.anything(), {
       gateway: { id: "stratum-code-review" },
+      extraHeaders: { "cf-aig-collect-log-payload": "false" },
     });
   });
 });
