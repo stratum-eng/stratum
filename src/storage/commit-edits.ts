@@ -18,6 +18,7 @@ import { AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, fromPromise, ok } from "../utils/result";
 import { MAX_FILE_BYTES, type NodeFS } from "./git-ops";
+import { readPathToken } from "./git-quoted-path";
 import { HunkBudget, HunkError, applyHunks, parseHunks, quoteLine } from "./hunks";
 
 export interface CommitEdits {
@@ -259,8 +260,11 @@ export async function applyCommitModes(
  * null when the header names none (a bare hunk) or names `/dev/null`.
  */
 function headerName(name: string | undefined): string | null {
-  if (name === undefined || name === "" || name === "/dev/null") return null;
-  const bare = name.split("\t")[0] ?? name;
+  if (name === undefined || name === "") return null;
+  // Quoted the way git quotes a path with unusual characters (spaces are
+  // not among them, so a bare name runs to the tab before any timestamp).
+  const bare = readPathToken(name, 0, "\t").path;
+  if (bare === "/dev/null") return null;
   return bare.startsWith("a/") || bare.startsWith("b/") ? bare.slice(2) : bare;
 }
 
@@ -350,7 +354,15 @@ function applyPatchEntry(
   while (i < lines.length && !(lines[i] as string).startsWith("@@")) {
     const line = lines[i] as string;
     if (line.startsWith("--- ") || line.startsWith("+++ ")) {
-      const name = headerName(line.slice(4));
+      let name: string | null;
+      try {
+        name = headerName(line.slice(4));
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new HunkError(
+          `the patch for ${path}, line ${i + 1}: its header's path cannot be read: ${reason}`,
+        );
+      }
       if (name !== null && name !== path) {
         throw new HunkError(`the patch for ${path} names another file (${name}) in its header`);
       }

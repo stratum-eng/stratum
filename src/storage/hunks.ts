@@ -289,7 +289,39 @@ export function applyHunks(
     // Where the header says the old lines start (0-based). A hunk with no old
     // lines inserts after line oldStart.
     const stated = hunk.oldCount === 0 ? hunk.oldStart : hunk.oldStart - 1;
+    // What the end-of-file newline rules say about placing the hunk at
+    // `place`: null when they hold, else why not. They are part of the
+    // match, so a place whose context matches but whose end-of-file rules
+    // fail does not stop the search from finding a later place that holds.
+    const eofProblem = (place: number): string | null => {
+      const reachesEnd = place + hunk.oldLines.length === file.lines.length;
+      if (hunk.oldNoNewline && !reachesEnd) {
+        return `${where(path, index, hunk)}, line ${hunk.oldLineNumbers[hunk.oldLines.length - 1]} of the diff: the hunk marks its last old line "\\ No newline at end of file", but that line is not the last line of the file in the workspace. Re-read the file and diff again`;
+      }
+      if (hunk.newNoNewline && !reachesEnd) {
+        return `${where(path, index, hunk)}: the hunk marks its last new line "\\ No newline at end of file", but the hunk does not reach the end of the file, so that line cannot be the file's last. Re-read the file and diff again`;
+      }
+      if (reachesEnd && hunk.oldLines.length > 0) {
+        if (hunk.oldNoNewline && file.eofNewline) {
+          return `${where(path, index, hunk)}, line ${hunk.oldLineNumbers[hunk.oldLines.length - 1]} of the diff: the hunk says the file has no newline at its end ("\\ No newline at end of file"), but the file in the workspace ends with one. Likely cause: an extra marker, or the file changed`;
+        }
+        if (!hunk.oldNoNewline && !file.eofNewline) {
+          return `${where(path, index, hunk)}, line ${hunk.oldLineNumbers[hunk.oldLines.length - 1]} of the diff: the file in the workspace has no newline after its last line, but the hunk lacks the "\\ No newline at end of file" marker after it. Likely cause: the marker was dropped; send the diff exactly as git printed it`;
+        }
+      }
+      return null;
+    };
     let at = -1;
+    // The first place whose context matched but whose end-of-file rules
+    // failed, to explain the refusal if no place holds.
+    let eofRefused: string | null = null;
+    const fits = (place: number): boolean => {
+      if (!matchesAt(file.lines, place, hunk.oldLines, budget, path)) return false;
+      const problem = eofProblem(place);
+      if (problem === null) return true;
+      eofRefused ??= problem;
+      return false;
+    };
     const maxStart = file.lines.length - hunk.oldLines.length;
     // Held inside the file, so a header naming line 10^9 costs nothing extra.
     const preferred = Math.min(Math.max(stated, cursor), Math.max(maxStart, cursor));
@@ -298,25 +330,17 @@ export function applyHunks(
       const down = preferred + offset;
       const up = preferred - offset;
       if (down > maxStart && up < cursor) break;
-      if (
-        down >= cursor &&
-        down <= maxStart &&
-        matchesAt(file.lines, down, hunk.oldLines, budget, path)
-      ) {
+      if (down >= cursor && down <= maxStart && fits(down)) {
         at = down;
         break;
       }
-      if (
-        offset > 0 &&
-        up >= cursor &&
-        up <= maxStart &&
-        matchesAt(file.lines, up, hunk.oldLines, budget, path)
-      ) {
+      if (offset > 0 && up >= cursor && up <= maxStart && fits(up)) {
         at = up;
         break;
       }
     }
     if (at < 0) {
+      if (eofRefused !== null) throw new HunkError(eofRefused);
       const clamp = Math.min(preferred, Math.max(file.lines.length - 1, 0));
       throw new HunkError(
         diagnose(path, index, hunk, file, clamp, (want) => {
@@ -329,29 +353,6 @@ export function applyHunks(
     }
     const end = at + hunk.oldLines.length;
     const reachesEnd = end === file.lines.length;
-    // The end-of-file newline has to agree where the hunk reaches it.
-    if (hunk.oldNoNewline && !reachesEnd) {
-      throw new HunkError(
-        `${where(path, index, hunk)}, line ${hunk.oldLineNumbers[hunk.oldLines.length - 1]} of the diff: the hunk marks its last old line "\\ No newline at end of file", but that line is not the last line of the file in the workspace. Re-read the file and diff again`,
-      );
-    }
-    if (hunk.newNoNewline && !reachesEnd) {
-      throw new HunkError(
-        `${where(path, index, hunk)}: the hunk marks its last new line "\\ No newline at end of file", but the hunk does not reach the end of the file, so that line cannot be the file's last. Re-read the file and diff again`,
-      );
-    }
-    if (reachesEnd && hunk.oldLines.length > 0) {
-      if (hunk.oldNoNewline && file.eofNewline) {
-        throw new HunkError(
-          `${where(path, index, hunk)}, line ${hunk.oldLineNumbers[hunk.oldLines.length - 1]} of the diff: the hunk says the file has no newline at its end ("\\ No newline at end of file"), but the file in the workspace ends with one. Likely cause: an extra marker, or the file changed`,
-        );
-      }
-      if (!hunk.oldNoNewline && !file.eofNewline) {
-        throw new HunkError(
-          `${where(path, index, hunk)}, line ${hunk.oldLineNumbers[hunk.oldLines.length - 1]} of the diff: the file in the workspace has no newline after its last line, but the hunk lacks the "\\ No newline at end of file" marker after it. Likely cause: the marker was dropped; send the diff exactly as git printed it`,
-        );
-      }
-    }
     for (let k = cursor; k < at; k++) out.push(file.lines[k] as string);
     for (const line of hunk.newLines) out.push(line);
     cursor = end;

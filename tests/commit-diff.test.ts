@@ -29,6 +29,7 @@ vi.mock("isomorphic-git", async (importOriginal) => {
 import type { StratumClient } from "../src/mcp/client";
 import { buildTools } from "../src/mcp/tools";
 import {
+  applyDelta,
   checkDiffBase,
   diffPathProblem,
   parseGitDiff,
@@ -288,6 +289,53 @@ describe("refusals that name the cause", () => {
     expect(result.success).toBe(true);
     if (!result.success) return;
     expect(await readAt(fs, result.data.commit, "f.txt")).toBe("new\nnew\na\nB\nc\n");
+  });
+
+  it("tries a later place when the first match breaks the end-of-file rules (SI-148)", async () => {
+    // The context first matches at line 1, but the hunk says its last old line
+    // ends the file, so only the copy at line 3 can be it.
+    const { fs } = await seed({ "f.txt": { bytes: "a\nb\na\nb" } });
+    const result = await commitDiff(
+      fs,
+      diffFor(
+        "f.txt",
+        "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n",
+        "a\nb\na\nb",
+        "a\nb\na\nc",
+      ),
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(await readAt(fs, result.data.commit, "f.txt")).toBe("a\nb\na\nc");
+  });
+
+  it("keys the summary by path with no prototype, so __proto__ is a path (SI-148)", async () => {
+    const { fs } = await seed({ "keep.txt": { bytes: "k\n" } });
+    const result = await commitDiff(
+      fs,
+      [
+        "diff --git a/__proto__ b/__proto__",
+        "new file mode 100755",
+        `index 0000000..${oid7("x\n")}`,
+        "--- /dev/null",
+        "+++ b/__proto__",
+        "@@ -0,0 +1 @@",
+        "+x",
+        "",
+      ].join("\n"),
+    );
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(Object.keys(result.data.summary.modes)).toEqual(["__proto__"]);
+    expect(result.data.summary.modes.__proto__).toBe("100755");
+  });
+
+  it("refuses a binary delta that ends inside a copy's declared bytes (SI-148)", () => {
+    // Source and target 4 bytes; a copy that declares an offset byte and a
+    // size byte, followed by the offset alone.
+    expect(() => applyDelta(new Uint8Array(4), Uint8Array.from([4, 4, 0x91, 0]))).toThrow(
+      /truncated/,
+    );
   });
 
   it("stops a hunk search that would spend too much CPU", async () => {
