@@ -90,10 +90,13 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
 
    **If only a person can promote it** (promotion answers `PROMOTION_NEEDS_PERSON` because the
    change edits `.github/` or the merge-protection config, or because GitHub's `.github/` could
-   not be checked), run the full local suite before you hand it over: `npm run typecheck`,
-   `npm run lint`, `npm test` and `npm run precheck`, all passing on the workspace's tip. Every
-   failed CI round on such a change costs a person another promotion, so it should reach them
-   once. One refusal is not a hand-over: if it says the workspace's `.github/` differs and your
+   not be checked), the full local suite must pass first: `npm run typecheck`, `npm run lint`,
+   `npm test` and `npm run precheck`, all on the workspace's tip. When you already know the change
+   needs a person (it edits `.github/` or the merge-protection config), run them **before** you
+   try to promote: the refusal records the change as waiting and emails the person at once, so
+   they may promote it before checks you run afterwards finish. Every failed CI round on such a
+   change costs a person another promotion, so it should reach them once. One refusal is not a
+   hand-over: if it says the workspace's `.github/` differs and your
    change doesn't edit `.github/`, the workspace is behind the project. Bring it up to date with
    `stratum_update_workspace` as step 7 describes (it merges `main` on the server and evaluates
    the change again), then promote again once it is `accepted`. Don't rebuild the change in a new
@@ -125,13 +128,20 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    with "tracked in SI-N" and resolve it, then merge. Blocker and major findings, and anything
    security-related, still get fixed before merge. Stratum Review lists minor and nit findings in
    its review's text ("Smaller points") rather than as threads, so most leave nothing to resolve.
+
+   **A person may promote the change while you are still working on it.** A push to the workspace
+   doesn't move the pull request, so read the change (`stratum_get_change`) before each push; if it
+   is `promoted`, re-evaluate and promote it again after the push (or ask the person to, where
+   only a person can promote it). A push to a promoted change's workspace also says so in its
+   output, as `remote:` lines naming the pull request and who promoted it (Stratum issue #100).
 6. **Follow-up commits go the same way.** To answer review or a failing check, commit the fix to
    the change's workspace, push it, `stratum_evaluate_change`, and once the change is `accepted`
    again, `stratum_promote_change`: that pushes the new revision to the same pull request. A
    promoted change can be re-evaluated (Stratum issue #2), so the fix passes the gates before it is
    published. Promoting again force-pushes the workspace's tip over `stratum/<change id>`, so
    first fetch that branch and base the fix on it: a commit that is on the branch but not in the
-   workspace is removed from the pull request.
+   workspace is removed from the pull request. A change that was never promoted (a first attempt
+   that was refused, say) has no such branch yet; skip this check then.
 7. **When the pull request conflicts with `main`, fix it in place**, not as a new change and pull
    request (Stratum issue #56): a new one loses the review history and runs every gate again. Bring
    the change's workspace up to date with `main`.
@@ -153,7 +163,8 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
       `git fetch <remote> main && git checkout -B <your branch> FETCH_HEAD` (a fetch alone leaves
       the checkout where it was). Then check it holds everything on the pull request:
       `git fetch origin stratum/<change id> && git merge-base --is-ancestor FETCH_HEAD HEAD`. If
-      it doesn't, merge that branch in first, as step 6 says.
+      it doesn't, merge that branch in first, as step 6 says. If the change was never promoted,
+      that branch doesn't exist yet: skip the check.
    3. Merge `main` (`git fetch origin main && git merge FETCH_HEAD`), with `FETCH_HEAD` equal to
       that `lastSyncedCommit`; if GitHub's `main` is ahead of it, sync again first. Resolve the
       conflicts and run the checks you would for any commit.
