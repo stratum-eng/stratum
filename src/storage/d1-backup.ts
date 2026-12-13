@@ -184,6 +184,9 @@ export const BACKUP_EXCLUDED_TABLES: readonly string[] = [
   // Parts of large diffs and bundles on their way into a commit (migration
   // 104, SI-138). They live an hour; a restored part would only expire.
   "commit_upload_parts",
+  // Marks of workspaces being deleted (migration 105, SI-147). Each counts for
+  // 15 minutes while a delete runs; a restored mark would already have lapsed.
+  "workspace_deletions",
 ];
 
 const PAGE_SIZE = 500;

@@ -90,6 +90,8 @@ import { recordProvenance } from "../storage/provenance";
 import { pushMirrorMode } from "../storage/push-mirrors";
 import { getProject, getWorkspace } from "../storage/state";
 import { getProjectSourceUrl } from "../storage/sync";
+import { isWorkspaceDeleting } from "../storage/workspace-deletions";
+import { workspaceEntryKey } from "../storage/workspace-key";
 import type { Change, Env, ProjectEntry, PromotionWaitReason } from "../types";
 import { isBehindProject, projectDefaultBranch } from "../types";
 import {
@@ -672,32 +674,67 @@ async function createChangeRoute(c: Context<{ Bindings: Env }>, projectName: str
     }
     return badRequest(message);
   }
-  // A workspace deleted while this change was being opened (SI-154). The delete
-  // removes the workspace's entry and then looks for open changes; this route
-  // writes the change and then reads the entry again. Whichever runs second
-  // sees the other, so either the delete finds this change and keeps the
-  // workspace, or this finds the workspace gone and closes the change before
-  // anything is dispatched for it.
+  // A workspace deleted while this change was being opened (SI-154, SI-147).
+  // A delete (the nightly sweep or the workspace delete) marks the workspace
+  // in D1, removes its entry and then looks for open changes; this route
+  // writes the change and then looks for the mark. Whichever runs second sees
+  // the other, so either the delete finds this change and keeps the
+  // workspace, or this finds the delete and closes the change before anything
+  // is dispatched for it. The entry is read again too, which catches a delete
+  // in this location sooner; on its own it can't be trusted, since a KV delete
+  // takes up to a minute to reach other locations.
   const stillThere = await getWorkspace(c.env.STATE, project.id, body.workspace, logger);
-  if (!stillThere.success && stillThere.error.code === "NOT_FOUND") {
+  const beingDeleted: boolean | "unknown" = await isWorkspaceDeleting(
+    c.env.DB,
+    workspaceEntryKey(project.id, body.workspace),
+    workspace.createdAt,
+  ).catch((error) => {
+    logger.warn("Could not check whether the workspace is being deleted", {
+      changeId: outcome.data.change.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return "unknown" as const;
+  });
+  const gone = !stillThere.success && stillThere.error.code === "NOT_FOUND";
+  if (beingDeleted !== false || gone) {
+    // An unreadable mark is treated as a delete that may be running: the
+    // change is closed before anything is dispatched, and the caller can open
+    // it again in a moment.
+    const unknown = beingDeleted === "unknown" && !gone;
+    const why = unknown
+      ? `Stratum could not check whether workspace '${body.workspace}' is being deleted`
+      : `workspace '${body.workspace}' was deleted while the change was being opened`;
+    const code = unknown ? "WORKSPACE_CHECK_UNAVAILABLE" : "WORKSPACE_DELETED";
     const closed = await updateChangeStatus(c.env.DB, logger, outcome.data.change.id, "rejected");
     if (!closed.success) {
-      logger.error("Could not close a change whose workspace was deleted", closed.error, {
+      logger.error("Could not close a change opened during a workspace delete", closed.error, {
         changeId: outcome.data.change.id,
+        code,
       });
       return c.json(
         {
-          error: `WORKSPACE_DELETED: workspace '${body.workspace}' was deleted while the change was being opened, and change ${outcome.data.change.id} could not be closed. Reject it.`,
-          code: "WORKSPACE_DELETED",
+          error: `${code}: ${why}, and change ${outcome.data.change.id} could not be closed. Reject it.`,
+          code,
           changeId: outcome.data.change.id,
         },
         500,
       );
     }
+    if (unknown) {
+      return c.json(
+        {
+          error: `${code}: ${why}, so change ${outcome.data.change.id} was closed. Open the change again in a minute.`,
+          code,
+          changeId: outcome.data.change.id,
+        },
+        503,
+        { "Retry-After": "60" },
+      );
+    }
     return c.json(
       {
-        error: `WORKSPACE_DELETED: workspace '${body.workspace}' was deleted while the change was being opened, so change ${outcome.data.change.id} was closed.`,
-        code: "WORKSPACE_DELETED",
+        error: `${code}: ${why}, so change ${outcome.data.change.id} was closed.`,
+        code,
         changeId: outcome.data.change.id,
       },
       409,

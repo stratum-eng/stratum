@@ -3,9 +3,9 @@ import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { artifactsRepoNameFromRemote } from "./git-ops";
+import { WORKSPACE_PREFIX, workspaceEntryKey } from "./workspace-key";
 
 const PROJECT_PREFIX = "project:";
-const WORKSPACE_PREFIX = "workspace:";
 
 // KV get-per-key fan-out must stay well under the Workers ~1000-subrequest cap.
 // An unbounded `Promise.all(keys.map(get))` throws once an instance passes ~1000
@@ -76,7 +76,7 @@ function legacyProjectKey(name: string): string {
 }
 
 function workspaceKey(projectId: string, name: string): string {
-  return `${WORKSPACE_PREFIX}${projectId}:${name}`;
+  return workspaceEntryKey(projectId, name);
 }
 
 // Get project by namespace and slug (new namespace-aware API)

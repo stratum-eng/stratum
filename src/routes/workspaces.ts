@@ -60,6 +60,7 @@ import {
   listWorkspaces,
   setWorkspace,
 } from "../storage/state";
+import { clearWorkspaceDeleting, markWorkspaceDeleting } from "../storage/workspace-deletions";
 import {
   DEFAULT_WORKSPACE_GIT_TTL_MINUTES,
   MAX_WORKSPACE_GIT_TTL_MINUTES,
@@ -67,6 +68,7 @@ import {
   type MintingCredential,
   mintWorkspaceGitCredential,
 } from "../storage/workspace-git-credentials";
+import { workspaceEntryKey } from "../storage/workspace-key";
 import type { Env, ProjectEntry, WorkspaceEntry } from "../types";
 import { getArtifactsRepoName, projectDefaultBranch } from "../types";
 import {
@@ -1709,8 +1711,11 @@ async function removeWorkspace(
    * back, with a 500 that says so: the repository is still there, but the
    * workspace no longer lists until an operator restores its record.
    */
+  // This delete's mark in D1 (SI-147), set once it is written.
+  let attemptId: string | undefined;
   const restoreThen = async (why: string, refusal: Response): Promise<Response> => {
     const put = await setWorkspace(c.env.STATE, project.id, workspace, logger);
+    if (attemptId) await clearWorkspaceDeleting(c.env.DB, attemptId);
     if (put.success) return refusal;
     logger.error("Could not put a workspace entry back after a stopped delete", put.error, {
       workspaceName,
@@ -1731,9 +1736,28 @@ async function removeWorkspace(
   if (before.kind === "unreadable") return openChangeUnreadable();
   if (before.kind === "open") return openChangeRefusal(workspaceName, before.changeId);
 
+  // Marked in D1 before the entry goes (SI-147): a change being opened looks
+  // for this mark after writing its row, so it sees this delete even where the
+  // entry's removal hasn't reached its location yet.
+  try {
+    attemptId = await markWorkspaceDeleting(
+      c.env.DB,
+      workspaceEntryKey(project.id, workspaceName),
+      workspace.createdAt,
+    );
+  } catch (error) {
+    logger.error(
+      "Could not mark a workspace for deletion",
+      error instanceof Error ? error : undefined,
+      { workspaceName, projectId: project.id },
+    );
+    return openChangeUnreadable();
+  }
+
   const removed = await deleteWorkspace(c.env.STATE, project.id, workspaceName, logger);
   if (!removed.success) {
     logger.error("Failed to delete workspace", removed.error);
+    await clearWorkspaceDeleting(c.env.DB, attemptId);
     return internalError("Internal error");
   }
 

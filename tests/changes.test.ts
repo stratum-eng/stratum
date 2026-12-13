@@ -10,6 +10,11 @@ import type { Change, Env } from "../src/types";
 // These suites run against a stub database with no `push_mirrors` table. The
 // layer-mode guards refuse when a project's mirror state cannot be read (#417),
 // so the lookup is answered here: none of these projects has a mirror.
+// This file's DB is a stub; the deletion mark (SI-147) has its own tests.
+vi.mock("../src/storage/workspace-deletions", async (importActual) => ({
+  ...(await importActual<typeof import("../src/storage/workspace-deletions")>()),
+  isWorkspaceDeleting: vi.fn(async () => false),
+}));
 vi.mock("../src/storage/push-mirrors", async (importActual) => ({
   ...(await importActual<typeof import("../src/storage/push-mirrors")>()),
   pushMirrorMode: vi.fn(async () => "layer" as const),

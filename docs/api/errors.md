@@ -274,7 +274,12 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   partway and could not put the workspace's record back. The repository is
   kept; an operator restores the record.
 - `WORKSPACE_DELETED` — `409` from creating a change on a workspace that was
-  deleted while the change was being opened. The change (`changeId`) was closed.
+  deleted, by a workspace delete or the nightly cleanup of workspaces older than
+  30 days, while the change was being opened. The change (`changeId`) was closed.
+- `WORKSPACE_CHECK_UNAVAILABLE` — `503` from creating a change when Stratum
+  could not check whether its workspace is being deleted. The change
+  (`changeId`) was closed so nothing runs against a repository that may be going
+  away; open it again after `Retry-After` seconds.
 - `SUBMODULES_UNSUPPORTED` — a gitlink entry (any depth) and/or a root-level
   `.gitmodules` file was found on import, or in the workspace a change is being
   created from — a gated push and `POST /api/projects/{name}/changes` alike,

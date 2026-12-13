@@ -1,0 +1,2 @@
+### Fixed
+- **A change opened while its workspace is being deleted is always caught.** The nightly cleanup and the workspace delete now record the delete in the database before removing the workspace, and a new change checks that record, so it is closed with `WORKSPACE_DELETED` even when the workspace still showed up in another region for a moment. Before, a change opened at that instant could be left pointing at a deleted workspace (SI-147).
