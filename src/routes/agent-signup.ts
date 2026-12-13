@@ -28,7 +28,7 @@
  */
 import type { Context } from "hono";
 import { Hono } from "hono";
-import { betaGateEnabled, validateInviteCode } from "../beta/gate";
+import { checkSignupAdmission } from "../beta/signup-access";
 import { getAgentSignupEmail } from "../email/templates";
 import {
   type AgentSignup,
@@ -174,18 +174,28 @@ app.post("/", async (c) => {
     return errorResponse(c, 429, "RATE_LIMITED", "Too many signup emails; try again later");
   }
 
-  if (betaGateEnabled(c.env)) {
-    if (!inviteCode) {
-      return errorResponse(
-        c,
-        403,
-        "INVITE_REQUIRED",
-        "Stratum is in closed beta: an inviteCode is required",
-      );
-    }
-    const inviteCheck = await validateInviteCode(c.env, inviteCode, logger);
-    if (!inviteCheck.valid) {
-      return errorResponse(c, 403, "INVALID_INVITE", "That invite code isn't valid or was used");
+  // Checked again when the person approves, where the account is created.
+  const admission = await checkSignupAdmission(c.env, { email }, inviteCode, logger);
+  if (!admission.allowed) {
+    switch (admission.reason) {
+      case "invite_required":
+        return errorResponse(
+          c,
+          403,
+          "INVITE_REQUIRED",
+          "Stratum is in closed beta: an inviteCode is required",
+        );
+      case "invalid_invite":
+        return errorResponse(c, 403, "INVALID_INVITE", "That invite code isn't valid or was used");
+      case "not_invited":
+        return errorResponse(
+          c,
+          403,
+          "NOT_INVITED",
+          "Stratum is invite-only for now, and this address has no invite",
+        );
+      case "invite_check_failed":
+        return errorResponse(c, 503, "SIGNUP_UNAVAILABLE", "Could not check invites; try again");
     }
   }
 
