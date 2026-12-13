@@ -85,25 +85,31 @@ describe("eraseCommitAuthorEmail (SI-184)", () => {
     });
   });
 
-  it("skips a row whose authors changed between the read and the write", async () => {
+  it("reads a row again when an import changed it after the read, keeping the new author", async () => {
     const { db, raw } = makeSqliteD1();
     insert(raw, 1, JSON.stringify([{ name: "Jane", email: "jane@example.com" }]));
     const changed = JSON.stringify([
       { name: "Jane", email: "jane@example.com" },
       { name: "New", email: "new@example.com" },
     ]);
-    // An import lands right after the SELECT: the UPDATE must not overwrite it.
+    // An import lands right after the first SELECT, so the first UPDATE misses.
+    let first = true;
     const racing = {
       prepare(sql: string) {
         const stmt = db.prepare(sql);
-        if (!sql.trimStart().startsWith("SELECT")) return stmt;
+        if (!sql.includes("instr(")) return stmt;
         return {
           bind: (...args: unknown[]) => ({
             all: async <T>() => {
               const rows = await stmt.bind(...args).all<T>();
-              raw
-                .prepare("UPDATE external_pull_requests SET commit_authors = ? WHERE pr_number = 1")
-                .run(changed);
+              if (first) {
+                first = false;
+                raw
+                  .prepare(
+                    "UPDATE external_pull_requests SET commit_authors = ? WHERE pr_number = 1",
+                  )
+                  .run(changed);
+              }
               return rows;
             },
           }),
@@ -113,7 +119,38 @@ describe("eraseCommitAuthorEmail (SI-184)", () => {
 
     const result = await eraseCommitAuthorEmail(racing, logger, "jane@example.com");
 
-    expect(result).toEqual({ success: true, data: 0 });
-    expect(authorsOf(raw, 1)).toEqual(JSON.parse(changed));
+    expect(result).toEqual({ success: true, data: 1 });
+    expect(authorsOf(raw, 1)).toEqual([{ name: "New", email: "new@example.com" }]);
+  });
+
+  it("fails, so the cascade keeps a residual, when a row keeps changing", async () => {
+    const { db, raw } = makeSqliteD1();
+    insert(raw, 1, JSON.stringify([{ name: "Jane", email: "jane@example.com" }]));
+    let n = 0;
+    // Every UPDATE finds the row changed: something rewrites it each time.
+    const busy = {
+      prepare(sql: string) {
+        const stmt = db.prepare(sql);
+        if (!sql.startsWith("UPDATE")) return stmt;
+        return {
+          bind: (...args: unknown[]) => ({
+            run: async () => {
+              n += 1;
+              raw
+                .prepare("UPDATE external_pull_requests SET commit_authors = ? WHERE pr_number = 1")
+                .run(JSON.stringify([{ name: `Jane ${n}`, email: "jane@example.com" }]));
+              return stmt.bind(...args).run();
+            },
+          }),
+        };
+      },
+    } as unknown as D1Database;
+
+    const result = await eraseCommitAuthorEmail(busy, logger, "jane@example.com");
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.code).toBe("CONFLICT");
+    expect(n).toBe(3);
   });
 });
