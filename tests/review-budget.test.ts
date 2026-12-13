@@ -587,6 +587,11 @@ describe("a $0 per-project daily budget (SI-174)", () => {
     expect(decision.reason).not.toContain("used up");
   });
 
+  it("refuses even a zero-cost estimate", async () => {
+    const decision = await checkReviewBudget(db, logger, zeroDaily(), ORG_PROJECT, 0, AT);
+    expect(decision.admitted).toBe(false);
+  });
+
   it("still admits the exempt namespace, held only to the monthly budget", async () => {
     const decision = await checkReviewBudget(db, logger, zeroDaily(), STRATUM_PROJECT, 0.05, AT);
     expect(decision.admitted).toBe(true);
