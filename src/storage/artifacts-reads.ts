@@ -243,14 +243,18 @@ function parseTagDetails(raw: string): TagDetails | null {
   };
 }
 
+/** The key prefix under which {@link kvTagDetailCache} keeps one scope's tags. */
+export function tagDetailCachePrefix(scope: string): string {
+  return `tag_details:v${TAG_DETAILS_VERSION}:${encodeURIComponent(scope)}:`;
+}
+
 /**
  * A {@link TagDetailCache} in KV, scoped to `scope` (the project id) for the
  * same reason as {@link kvTreeListingCache}: one project's tag messages are
  * never read on another project's behalf.
  */
 export function kvTagDetailCache(kv: KVNamespace, scope: string, logger: Logger): TagDetailCache {
-  const key = (oid: string) =>
-    `tag_details:v${TAG_DETAILS_VERSION}:${encodeURIComponent(scope)}:${oid}`;
+  const key = (oid: string) => `${tagDetailCachePrefix(scope)}${oid}`;
   return {
     async get(oid) {
       try {

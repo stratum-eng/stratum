@@ -249,7 +249,7 @@ all.
 | Import job records | Pruned after 30 days by the daily housekeeping cron |
 | Workspaces | Swept by the daily TTL sweep when they expire |
 | Rate-limit counters, OAuth state and policy caches in KV | Short KV TTLs (minutes to a day) |
-| Caches of repository content in KV (change diffs, repository views, file listings, repository snapshots, merge conflict records) | Up to 7 days. Deleting a project deletes its entries straight away |
+| Caches of repository content in KV (change diffs, repository views, repository snapshots and merge conflict records; file listings, tag messages and branch dates) | 7 days for the first four, 30 days for the rest. Deleting a project deletes all of them straight away |
 | Workers Logs | Cloudflare's retention for the account's plan; not configured by Stratum |
 | AI Gateway logs (calls through the operator's `REVIEW_AI_GATEWAY_ID` gateway or the account's `default` gateway, and the agent reviewer's calls through `REVIEW_GATEWAY_URL`) | The gateway's own log settings. Stratum sends `cf-aig-collect-log-payload: false` on every call through a gateway, so the logs AI Gateway stores keep the model, token counts, cost, status and duration, but not the request or response (the diff, the files read and the review). The header does not control Logpush: if the operator turns on AI Gateway Logpush, the exported logs can include the encrypted request and response, kept for as long as the destination keeps them |
 | PostHog events | PostHog's retention for the project. Opting out stops future events; it does not delete past ones |

@@ -57,10 +57,14 @@ function refreshClaimKey(projectId: string, branch: string): string {
   return `repo_view_refresh:${keySuffix(projectId, branch)}`;
 }
 
-/** Key prefixes under which this cache keeps one project's entries and claims. */
+/**
+ * Key prefixes under which this cache keeps one project's entries and claims,
+ * for every version so far, so entries from before a version bump go too.
+ */
 export function repoViewCachePrefixes(projectId: string): string[] {
   const project = `${encodeURIComponent(projectId)}:`;
-  return [`repo_view:v${CACHE_VERSION}:${project}`, `repo_view_refresh:${project}`];
+  const versions = Array.from({ length: CACHE_VERSION }, (_, i) => i + 1);
+  return [...versions.map((v) => `repo_view:v${v}:${project}`), `repo_view_refresh:${project}`];
 }
 
 /**

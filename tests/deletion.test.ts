@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { treeListingCachePrefix } from "../src/storage/artifacts-reads";
+import { tagDetailCachePrefix, treeListingCachePrefix } from "../src/storage/artifacts-reads";
+import { tipDateStoreKey } from "../src/storage/branch-recency";
 import { changeDiffCachePrefixes } from "../src/storage/change-diff-cache";
 import {
   type DeletionTarget,
@@ -400,14 +401,18 @@ describe("deleteProjectCascade", () => {
   it("deletes the project's cached code and its merge conflict records (SI-182)", async () => {
     const { db } = makeRecordingD1();
     const keep = [
-      "change_diff:v2:proj_2:main:abc",
-      "repo_view:v1:proj_2:main",
+      "change_diff:v1:proj_2:main:abc",
+      "repo_view:v2:proj_2:main",
       "tree_files:v1:proj_2:deadbeef",
+      tipDateStoreKey("proj_10"),
     ];
     const gone = [
       ...changeDiffCachePrefixes("proj_1").map((p) => `${p}main:abc`),
       ...repoViewCachePrefixes("proj_1").map((p) => `${p}main`),
       `${treeListingCachePrefix("proj_1")}deadbeef`,
+      `${tagDetailCachePrefix("proj_1")}cafe`,
+      tipDateStoreKey("proj_1"),
+      "repo_view:v1:proj_1:main",
     ];
     for (const key of [...keep, ...gone]) kvStub.store.set(key, "{}");
     kvStub.store.set("conflict:c1", JSON.stringify({ namespace: "@alice", slug: "api" }));

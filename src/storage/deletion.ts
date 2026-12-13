@@ -5,8 +5,9 @@ import { durableObjectNamespace } from "../utils/durable-objects";
 import { type AppError, toAppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
-import { treeListingCachePrefix } from "./artifacts-reads";
+import { tagDetailCachePrefix, treeListingCachePrefix } from "./artifacts-reads";
 import { recordAudit } from "./audit";
+import { tipDateStoreKey } from "./branch-recency";
 import { changeDiffCachePrefixes } from "./change-diff-cache";
 import { findActiveJobForTarget } from "./deletion-jobs";
 import { deleteGaugeCharges } from "./gauge-index";
@@ -465,9 +466,11 @@ async function deleteKvKey(
 
 /**
  * Delete the KV caches that hold a project's code or file names: change diffs,
- * repository views, tree listings (all keyed by project id) and merge conflict
- * records (keyed by a random id, naming the project in the value). A failure
- * is a residual, like any other KV step, so a re-drive tries again.
+ * repository views, tree listings, tag details and branch tip dates (all keyed
+ * by project id) and merge conflict records (keyed by a random id, naming the
+ * project in the value). The repository snapshot is keyed by namespace and slug
+ * and goes later with the project entry. A failure is a residual, like any
+ * other KV step, so a re-drive tries again.
  */
 async function deleteProjectCaches(
   env: Env,
@@ -479,6 +482,7 @@ async function deleteProjectCaches(
     ...changeDiffCachePrefixes(target.projectId),
     ...repoViewCachePrefixes(target.projectId),
     treeListingCachePrefix(target.projectId),
+    tagDetailCachePrefix(target.projectId),
   ];
   for (const prefix of prefixes) {
     let keys: string[];
@@ -492,6 +496,9 @@ async function deleteProjectCaches(
     }
     for (const key of keys) await deleteKvKey(env, key, residuals, logger);
   }
+  // One exact key, not a prefix: `branch_tip_dates:v1:proj_1` is a prefix of
+  // `proj_10`'s key.
+  await deleteKvKey(env, tipDateStoreKey(target.projectId), residuals, logger);
   let conflictKeys: string[];
   try {
     conflictKeys = await listKeysPaginated(env.STATE, CONFLICT_PREFIX);
@@ -633,8 +640,8 @@ export async function deleteProjectCascade(
     // 5) KV last, project entry very last: as long as the entry exists, the
     // project is still resolvable and a re-drive can recapture everything.
     // First the caches that hold the project's code (SI-182): change diffs,
-    // repository views and tree listings, keyed by project id, and merge
-    // conflict records, which name the project inside the value. They expire
+    // repository views, tree listings, tags and branch dates, keyed by project
+    // id, and merge conflict records, which name the project inside the value. They expire
     // within days on their own, but a deleted project's code should not wait.
     await deleteProjectCaches(env, target, residuals, logger);
     let workspaceKeys: string[] = [];
