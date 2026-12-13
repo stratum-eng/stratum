@@ -504,6 +504,12 @@ npx wrangler secret put EMAIL_FROM_ADDRESS
 # Settings → Privacy, and for agents whose owner has.
 npx wrangler secret put POSTHOG_API_KEY
 
+# Optional: lets account deletion delete the account's PostHog person and its
+# events. A PostHog personal API key with the person:write scope, scoped to the
+# one project, plus that project's numeric id as POSTHOG_PROJECT_ID in [vars].
+# Unset, account deletion leaves PostHog alone.
+npx wrangler secret put POSTHOG_PERSONAL_API_KEY
+
 # Backups — encrypts backup blobs at rest (D1 dumps contain secrets).
 # Restore requires this exact value; do not rotate without retaining the old one.
 npx wrangler secret put BACKUP_ENCRYPTION_SECRET

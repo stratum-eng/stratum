@@ -244,6 +244,14 @@ export interface Env {
    */
   POSTHOG_PUBLIC_KEY?: string;
   POSTHOG_HOST?: string;
+  /**
+   * A PostHog personal API key with the `person:write` scope, used only to
+   * delete a deleted account's person and events (SI-185). Optional, with
+   * `POSTHOG_PROJECT_ID`; unset, account deletion leaves PostHog alone.
+   */
+  POSTHOG_PERSONAL_API_KEY?: string;
+  /** The numeric PostHog project id `POSTHOG_PERSONAL_API_KEY` deletes persons in. */
+  POSTHOG_PROJECT_ID?: string;
   STRATUM_TELEMETRY_DISABLED?: string;
   /**
    * `"true"` makes telemetry opt-in for NEW accounts (#257): signup forms show
