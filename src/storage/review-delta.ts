@@ -109,9 +109,18 @@ async function deltaFrom(
   }
 
   // The fork point at or below the reviewed commit means no catch-up merge
-  // since. Walked through the parents already read; a fork point the window
-  // does not reach is not proof either way.
-  const acrossMerge = !reaches(history.parents, reviewedSha, forkPointSha);
+  // since. Walked through the parents already read; a walk that runs into a
+  // commit whose parents were not read proves nothing either way, so the
+  // whole change is reviewed rather than filtered as if `main` had been
+  // merged in (SI-153).
+  const belowReviewed = reachesAmongRead(history.parents, reviewedSha, forkPointSha);
+  if (belowReviewed === null) {
+    return {
+      kind: "full",
+      why: "the fork point is beyond the history read from the reviewed commit",
+    };
+  }
+  const acrossMerge = !belowReviewed;
   // Across a merge, the new fork point must be one of the commits read: it is
   // what tells the change's own files from the project's.
   if (acrossMerge && !reaches(history.parents, tipSha, forkPointSha)) {
@@ -169,6 +178,34 @@ async function deltaFrom(
     workspace: new Map(workspace.map(([path, , mode]) => [path, mode])),
   });
   return { kind: "delta", diff, commits, acrossMerge };
+}
+
+/**
+ * Whether `target` is `from` or one of its ancestors, judged only from the
+ * commits read: true when found, false when every ancestor was read and none
+ * is `target`, null when the walk met a commit whose parents were not read.
+ */
+function reachesAmongRead(
+  parents: ReadonlyMap<string, string[]>,
+  from: string,
+  target: string,
+): boolean | null {
+  const seen = new Set<string>();
+  const stack = [from];
+  let incomplete = false;
+  while (stack.length > 0) {
+    const oid = stack.pop() as string;
+    if (oid === target) return true;
+    if (seen.has(oid)) continue;
+    seen.add(oid);
+    const above = parents.get(oid);
+    if (above === undefined) {
+      incomplete = true;
+      continue;
+    }
+    stack.push(...above);
+  }
+  return incomplete ? null : false;
 }
 
 /** Whether `target` is `from` or one of its ancestors, among the commits read. */

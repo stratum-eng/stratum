@@ -284,6 +284,53 @@ describe("buildReviewDelta", () => {
     expect(delta).toEqual({ kind: "full", why: "the change uses git submodules" });
   });
 
+  it("reviews the whole change when the reviewed commit's path to the fork point is beyond the history read (SI-153)", async () => {
+    // The fork point is an ancestor of the reviewed commit, 70 commits down,
+    // but a merge brings it within the window from the tip. Read from the
+    // reviewed commit alone it looks unreached, which must not pass for a
+    // catch-up merge: the fix puts src/a.ts back as the fork point has it,
+    // and a delta filtered as across a merge would leave that out.
+    const chain: CommitSpec[] = [];
+    let parent = "fork";
+    for (let i = 0; i < 70; i++) {
+      chain.push({
+        label: `c${i}`,
+        tree: {
+          "README.md": "hello\n",
+          src: { "a.ts": "export const a = 2;\n" },
+          [`c${i}.md`]: "c\n",
+        },
+        parents: [parent],
+      });
+      parent = `c${i}`;
+    }
+    const top = {
+      "README.md": "hello\n",
+      src: { "a.ts": "export const a = 2;\n" },
+      "c69.md": "c\n",
+    };
+    const { artifacts, oid } = await workspace([
+      FORK,
+      ...chain,
+      { label: "reviewed", tree: top, parents: ["c69"] },
+      { label: "merge", tree: top, parents: ["reviewed", "fork"] },
+      {
+        label: "fix",
+        tree: { ...top, src: { "a.ts": "export const a = 1;\n" } },
+        parents: ["merge"],
+      },
+    ]);
+    const delta = await buildReviewDelta(artifacts, WORKSPACE, logger, {
+      reviewedSha: oid("reviewed"),
+      tipSha: oid("fix"),
+      forkPointSha: oid("fork"),
+    });
+    expect(delta).toEqual({
+      kind: "full",
+      why: "the fork point is beyond the history read from the reviewed commit",
+    });
+  });
+
   it("reviews the whole change when it cannot count the new commits exactly", async () => {
     // A side branch longer than the history read joins at the tip.
     const side: CommitSpec[] = [];
