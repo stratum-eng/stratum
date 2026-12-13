@@ -206,6 +206,9 @@ describe("declaresName", () => {
     // A string ending a line ends the statement, even though the scan blanks it.
     expect(declaresName('const a = "ready"\nrun(), logger = make();', "logger")).toBe(false);
     expect(declaresName("const a = 1, // first\n  logger = make();", "logger")).toBe(true);
+    expect(declaresName("const a = // first\n  1, logger = make();", "logger")).toBe(true);
+    expect(declaresName("const a = /* a b */\n  1, logger = make();", "logger")).toBe(true);
+    expect(declaresName("const first = a < b, logger = make();", "logger")).toBe(true);
     expect(declaresName("const fn = async <T, logger = string>(x: T) => x;", "logger")).toBe(false);
   });
 
@@ -222,42 +225,26 @@ describe("declaresName", () => {
     expect(declaresName("const f = () =>\nfunction logger() {};", "logger")).toBe(false);
   });
 
-  it("reads .tsx files with apostrophes in JSX text (SI-160)", () => {
+  it("reads JSX files strictly, and never JSX text as a declarator (SI-160)", () => {
+    // An apostrophe in JSX text still leaves the file unread (SI-163), so
+    // nothing in it counts and no JSX text can pass for a declaration.
     const page = [
       'import { createLogger } from "../logger";',
       "const logger = createLogger();",
       "export function Page() {",
-      "  return (",
-      "    <div>",
-      "      <p>Don't worry, it's fine.</p>",
-      "      <p>We're here</p>",
-      '      <a href="/x">{logger.name}</a>',
-      "    </div>",
-      "  );",
+      "  return <p>Don't worry.</p>;",
       "}",
     ].join("\n");
-    expect(declaresName(page, "logger", "src/pages/page.tsx")).toBe(true);
-    // A .ts file keeps the strict reading: an unterminated quote counts nothing.
-    expect(declaresName(page, "logger", "src/pages/page.ts")).toBe(false);
+    expect(declaresName(page, "logger", "src/pages/page.tsx")).toBe(false);
+    expect(
+      declaresName("const view = (\n  <p>Don't; const logger = 1</p>\n);", "logger", "p.tsx"),
+    ).toBe(false);
     // JSX text is not code: a comma and `=` in it declare nothing.
     expect(declaresName("const page = <p>Hello, logger = make()</p>;", "logger", "p.tsx")).toBe(
       false,
     );
     expect(declaresName("const a = 1, logger = make();", "logger", "p.tsx")).toBe(true);
-    // JSX text is never read as top-level code: an unpaired quote outside
-    // every bracket still counts nothing, and inside one the text is nested.
-    for (const text of [
-      "const view = <div>\nDon't\nconst logger = make()\n</div>;\nlogger.info();",
-      "const view = <div>\nDon't;\nconst logger = make()\n</div>;\nlogger.info();",
-      "const view = (\n  <p>Don't; const logger = 1</p>\n);\nlogger.info();",
-    ]) {
-      expect(declaresName(text, "logger", "p.tsx")).toBe(false);
-    }
-    // Semicolon-free code still counts in a .tsx file.
     expect(declaresName("const seed = 1\nconst logger = make()", "logger", "p.tsx")).toBe(true);
-    // Still nothing counts inside the component.
-    const inner = "export function P() {\n  const logger = 1;\n  return <p>Don't</p>;\n}";
-    expect(declaresName(inner, "logger", "p.tsx")).toBe(false);
   });
 
   it("in Python, counts only unindented declarations", () => {

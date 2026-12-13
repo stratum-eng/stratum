@@ -422,9 +422,9 @@ export function declaresName(
   const python = /\.pyi?$/i.test(plainPath(path));
   const lang = python ? "python" : /\.go$/i.test(plainPath(path)) ? "go" : "js";
   const jsx = /\.[jt]sx$/i.test(plainPath(path));
-  const scanned = scanSource(text, lang, { jsx });
+  const scanned = scanSource(text, lang);
   if (scanned === undefined) return false;
-  const { code, depth } = scanned;
+  const { code, depth, comment } = scanned;
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const after = "(?![\\w$])";
   // Only runtime bindings count: an ambient `declare`, an interface, a type
@@ -479,6 +479,7 @@ export function declaresName(
       const kind = match[1] ?? "";
       return laterDeclarators(
         text,
+        comment,
         code,
         depth,
         match.index + match[0].length,
@@ -541,6 +542,7 @@ const CONTINUES_BEFORE = /[,.?:=+\-*/%&|<>)\]}]/;
  */
 function laterDeclarators(
   text: string,
+  comment: readonly boolean[],
   code: string,
   depth: number[],
   start: number,
@@ -566,24 +568,8 @@ function laterDeclarators(
     let p = k - 1;
     // Skip whitespace and comments. A string the scan blanked at the end of
     // the line is a value, so it ends the statement rather than carrying it on.
-    let before = "";
-    while (p >= start) {
-      if (/[ \t\r]/.test(text[p] as string)) {
-        p--;
-        continue;
-      }
-      if (code[p] !== " ") {
-        before = code[p] as string;
-        break;
-      }
-      let q = p;
-      while (q > start && code[q - 1] === " " && !/\s/.test(text[q - 1] as string)) q--;
-      if (!text.startsWith("//", q) && !text.startsWith("/*", q)) {
-        before = "x";
-        break;
-      }
-      p = q - 1;
-    }
+    while (p >= start && (comment[p] === true || /[ \t\r]/.test(text[p] as string))) p--;
+    const before = p < start ? "" : code[p] === " " ? "x" : (code[p] as string);
     if (CONTINUES_AFTER.test(before)) return false;
     if (before === ">" && code[p - 1] === "=") return false;
     const after = code[nextCode(k)];
@@ -824,24 +810,23 @@ const REGEX_AFTER_WORDS = new Set([
  * The source with every comment and string blanked to spaces (newlines kept,
  * so offsets and line starts stay put), and the bracket depth at each offset.
  * Undefined when the source does not read cleanly: an unterminated string,
- * comment or template, or brackets that do not balance or pair up. With
- * `jsx` (a .jsx or .tsx file), a quote inside brackets that does not close
- * on its line is read as JSX text, such as the apostrophe in `<p>Don't</p>`,
- * not as an unterminated string.
+ * comment or template, or brackets that do not balance or pair up.
+ * `comment` marks the offsets that were comments, as against strings.
  */
 function scanSource(
   text: string,
   lang: "js" | "python" | "go",
-  { jsx = false }: { jsx?: boolean } = {},
-): { code: string; depth: number[] } | undefined {
+): { code: string; depth: number[]; comment: boolean[] } | undefined {
   const out = text.split("");
   const depth = new Array<number>(text.length).fill(0);
+  const comment = new Array<boolean>(text.length).fill(false);
   const stack: string[] = [];
   const templates: number[] = [];
   let lastCode = "";
-  const blank = (from: number, to: number): void => {
+  const blank = (from: number, to: number, isComment = false): void => {
     for (let k = from; k < to && k < text.length; k++) {
       depth[k] = stack.length;
+      comment[k] = isComment;
       if (out[k] !== "\n") out[k] = " ";
     }
   };
@@ -866,7 +851,7 @@ function scanSource(
   let i = 0;
   if (lang === "js" && text.startsWith("#!")) {
     const end = text.indexOf("\n");
-    blank(0, end < 0 ? text.length : end);
+    blank(0, end < 0 ? text.length : end, true);
     i = end < 0 ? text.length : end;
   }
   while (i < text.length) {
@@ -874,14 +859,14 @@ function scanSource(
     const next = text[i + 1];
     if (lang === "python" ? c === "#" : c === "/" && next === "/") {
       const end = text.indexOf("\n", i);
-      blank(i, end < 0 ? text.length : end);
+      blank(i, end < 0 ? text.length : end, true);
       i = end < 0 ? text.length : end;
       continue;
     }
     if (lang !== "python" && c === "/" && next === "*") {
       const end = text.indexOf("*/", i + 2);
       if (end < 0) return undefined;
-      blank(i, end + 2);
+      blank(i, end + 2, true);
       i = end + 2;
       continue;
     }
@@ -897,18 +882,7 @@ function scanSource(
     if (c === '"' || c === "'") {
       let j = i + 1;
       while (j < text.length && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
-      if (j >= text.length || text[j] !== c) {
-        // In JSX a string always closes on its line, so a quote that does
-        // not is text between tags (`<p>Don't</p>`): blank just the quote.
-        // Only inside brackets, as formatted JSX always is (`return (...)`),
-        // so whatever else that text holds sits below the top level and can
-        // never read as a top-level declaration. Outside every bracket the
-        // file counts nothing, as before.
-        if (!jsx || stack.length === 0) return undefined;
-        blank(i, i + 1);
-        i++;
-        continue;
-      }
+      if (j >= text.length || text[j] !== c) return undefined;
       blank(i, j + 1);
       i = j + 1;
       lastCode = c;
@@ -959,7 +933,7 @@ function scanSource(
     i++;
   }
   if (stack.length > 0 || templates.length > 0) return undefined;
-  return { code: out.join(""), depth };
+  return { code: out.join(""), depth, comment };
 }
 
 /** Whether the `/` at `i` starts a regular expression, judged by the code before it. */
