@@ -247,6 +247,7 @@ all.
 | Accounts, projects, repositories, changes, issues | Until deleted by the user or owner |
 | Account deletion (`DELETE /api/users/me`) | Deletes the account and its owned projects (including their Artifacts repositories), revokes tokens and sessions, deletes a stored GitHub authorization and asks GitHub to revoke it, and anonymizes contributions to other people's projects and audit log entries. See [Users API](../api/endpoints/users.md#delete-account) |
 | Import job records | Pruned after 30 days by the daily housekeeping cron |
+| Sign-in links (the email, username and invite code they were sent for) | Deleted by an hourly job an hour after they expire, used or not. A link is good for minutes |
 | Workspaces | Swept by the daily TTL sweep when they expire |
 | Rate-limit counters, OAuth state, caches in KV | Short KV TTLs (minutes to a day) |
 | Workers Logs | Cloudflare's retention for the account's plan; not configured by Stratum |

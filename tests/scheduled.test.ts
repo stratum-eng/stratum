@@ -14,6 +14,7 @@ const noopRunners: JobRunners = {
   "project-sync": () => Promise.resolve(),
   "oidc-state-purge": () => Promise.resolve(),
   "agent-signup-purge": () => Promise.resolve(),
+  "magic-link-purge": () => Promise.resolve(),
   "evaluation-health": () => Promise.resolve(),
   "github-link-state-purge": () => Promise.resolve(),
   "import-cleanup": () => Promise.resolve(),
@@ -73,6 +74,7 @@ describe("jobsForCron", () => {
     expect(jobsForCron("30 * * * *")).toEqual([
       "evaluation-queue-wait",
       "commit-upload-purge",
+      "magic-link-purge",
       "workshop-dispatch",
     ]);
     expect(jobsForCron("*/5 * * * *")).not.toContain("evaluation-queue-wait");
