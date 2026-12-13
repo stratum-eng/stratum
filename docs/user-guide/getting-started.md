@@ -322,7 +322,8 @@ fixture or a doc that merely shows a policy file's diff is not one.
   only the changed lines and a little context, so it is told not to call a
   name undefined just because its declaration is out of view, and a finding
   that still does is checked against the file at the change's commit: it is
-  dropped when the file declares or imports that name at its top level. The
+  dropped when the file declares or imports that name at its top level
+  (also as a later name in `const a = 1, logger = make()`). The
   check itself sends nothing more to the model, and a finding about a
   declaration the change really removed is kept. At most 20
   files are read for this check in one review; findings in any further file

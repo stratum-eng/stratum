@@ -400,8 +400,9 @@ export function undefinedNameClaim(finding: ReviewFinding): string | undefined {
  * Whether `text` declares or imports `name` at the top level of the file,
  * where it is in scope everywhere below: a `const`, `let`, `var`, function,
  * class, interface, type, enum or namespace of that name (optionally
- * `export`ed or `declare`d), a top-level destructuring whose local binding is
- * that name, or an import that binds it locally (JavaScript and TypeScript,
+ * `export`ed or `declare`d), including a later declarator of a multi-binding
+ * statement (`const first = 1, logger = make()`), a top-level destructuring
+ * whose local binding is that name, or an import that binds it locally (JavaScript and TypeScript,
  * plus Python's `def`, `class` and imports and Go's `func` and `var`).
  * Comments and strings are skipped, and a declaration counts only outside
  * every bracket, so a name declared inside a function or block, however it
@@ -420,9 +421,10 @@ export function declaresName(
 ): boolean {
   const python = /\.pyi?$/i.test(plainPath(path));
   const lang = python ? "python" : /\.go$/i.test(plainPath(path)) ? "go" : "js";
+  const jsx = /\.[jt]sx$/i.test(plainPath(path));
   const scanned = scanSource(text, lang);
   if (scanned === undefined) return false;
-  const { code, depth } = scanned;
+  const { code, depth, comment } = scanned;
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const after = "(?![\\w$])";
   // Only runtime bindings count: an ambient `declare`, an interface, a type
@@ -435,9 +437,9 @@ export function declaresName(
   // use inside a function that runs later would be fine, but telling the two
   // apart takes more than a scan, so a later declaration never counts.
   const useAt = line === undefined || lang === "go" ? undefined : lineStart(code, line);
-  const tooLate = (match: RegExpExecArray, kind: string): boolean =>
+  const tooLate = (index: number, kind: string): boolean =>
     useAt !== undefined &&
-    match.index > useAt &&
+    index > useAt &&
     (python || /^(?:const|let|class|abstract|enum)/.test(kind));
   const atTop = (match: RegExpExecArray): boolean =>
     depth[match.index] === 0 && (python || startsStatement(code, match.index));
@@ -453,7 +455,7 @@ export function declaresName(
         `${lead}(const|let|var|function\\s*\\*?|class|abstract\\s+class|enum|namespace|def|func)\\s+${n}${after}`,
         "gm",
       ),
-      (match) => !tooLate(match, match[1] ?? ""),
+      (match) => !tooLate(match.index, match[1] ?? ""),
     )
   ) {
     return true;
@@ -461,11 +463,31 @@ export function declaresName(
   // Top-level destructuring: the local bindings of the pattern, then `=`.
   if (
     each(new RegExp(`${lead}(const|let|var)\\s*(?=[{[])`, "gm"), (match) => {
-      if (tooLate(match, match[1] ?? "")) return false;
+      if (tooLate(match.index, match[1] ?? "")) return false;
       const open = match.index + match[0].length;
       const close = closingBracket(code, open);
       if (close === undefined || !/^\s*=/.test(code.slice(close + 1))) return false;
       return patternNames(code.slice(open, close + 1)).includes(name);
+    })
+  ) {
+    return true;
+  }
+  // Later declarators of a multi-binding statement: `const first = 1, logger = make();`.
+  if (
+    lang === "js" &&
+    each(new RegExp(`${lead}(const|let|var)(?![\\w$])`, "gm"), (match) => {
+      const kind = match[1] ?? "";
+      return laterDeclarators(
+        text,
+        comment,
+        code,
+        depth,
+        match.index + match[0].length,
+        kind === "const",
+        jsx,
+      )
+        .filter((binding) => binding.name === name)
+        .some((binding) => !tooLate(binding.at, kind));
     })
   ) {
     return true;
@@ -475,13 +497,13 @@ export function declaresName(
       each(
         /^from[ \t]+\S+[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)/gm,
         (match) =>
-          !tooLate(match, "import") &&
+          !tooLate(match.index, "import") &&
           importedNames((match[1] ?? "").replace(/[()]/g, "")).includes(name),
       ) ||
       each(
         /^import[ \t]+([^\n]*)/gm,
         (match) =>
-          !tooLate(match, "import") &&
+          !tooLate(match.index, "import") &&
           splitTopLevel(match[1] ?? "").some((part) => pythonModuleBinding(part) === name),
       )
     );
@@ -498,6 +520,120 @@ export function declaresName(
       (match) => match[1] === undefined && (match[2] === name || match[3] === name),
     )
   );
+}
+
+/** Characters that, ending a line, carry the statement on to the next one. */
+const CONTINUES_AFTER = /[,=([{+\-*/%&|?:<.!~^]/;
+/** Characters that, starting a line, continue the statement from the line before. */
+const CONTINUES_BEFORE = /[,.?:=+\-*/%&|<>)\]}]/;
+
+/**
+ * The names, with where each is bound, of the second and later declarators of the `const`, `let`
+ * or `var` statement whose declarator list starts at `start`, in code whose
+ * comments and strings are blanked: `logger` in `const first = 1, logger =
+ * make();`. A declarator counts only at the statement's own bracket depth and
+ * outside angle brackets (a type annotation's, or an initializer's type
+ * parameters or arguments), and must be followed by `=` (or
+ * a type annotation); in a `let` or `var`, a bare name ending the declarator
+ * counts too. The statement ends at a `;` or at a line break that does not
+ * continue it, and with `jsx`, at a `<` in an initializer, which may open an
+ * element whose text would read as code. A reading, not a parser: anything it cannot place is left out,
+ * which only keeps a finding.
+ */
+function laterDeclarators(
+  text: string,
+  comment: readonly boolean[],
+  code: string,
+  depth: number[],
+  start: number,
+  needsInit: boolean,
+  jsx = false,
+): { name: string; at: number }[] {
+  const base = depth[start - 1] ?? 0;
+  const names: { name: string; at: number }[] = [];
+  let state: "binding" | "type" | "init" = "binding";
+  let angle = 0;
+  const nextCode = (from: number): number => {
+    let k = from;
+    while (k < code.length && /\s/.test(code[k] as string)) k++;
+    return k;
+  };
+  const isAssign = (k: number): boolean =>
+    code[k] === "=" &&
+    code[k + 1] !== "=" &&
+    code[k + 1] !== ">" &&
+    !/[=!<>]/.test(code[k - 1] ?? "");
+  // Whether the statement ends at the line break at `k`.
+  const endsAt = (k: number): boolean => {
+    let p = k - 1;
+    // Skip whitespace and comments. A string the scan blanked at the end of
+    // the line is a value, so it ends the statement rather than carrying it on.
+    while (p >= start && (comment[p] === true || /[ \t\r]/.test(text[p] as string))) p--;
+    const before = p < start ? "" : code[p] === " " ? "x" : (code[p] as string);
+    if (CONTINUES_AFTER.test(before)) return false;
+    if (before === ">" && code[p - 1] === "=") return false;
+    const after = code[nextCode(k)];
+    return after === undefined || !CONTINUES_BEFORE.test(after);
+  };
+  const declarator = (from: number): void => {
+    const at = nextCode(from);
+    const c = code[at];
+    if (c === "{" || c === "[") {
+      const close = closingBracket(code, at);
+      if (close !== undefined && isAssign(nextCode(close + 1))) {
+        names.push(...patternNames(code.slice(at, close + 1)).map((name) => ({ name, at })));
+      }
+      return;
+    }
+    const id = new RegExp(`^${IDENT}`).exec(code.slice(at, at + 200))?.[0];
+    if (id === undefined) return;
+    const end = at + id.length;
+    const k = nextCode(end);
+    const follow = code[k];
+    const bare =
+      !needsInit &&
+      (follow === undefined ||
+        follow === "," ||
+        follow === ";" ||
+        (code.slice(end, k).includes("\n") && !CONTINUES_BEFORE.test(follow)));
+    if (isAssign(k) || follow === ":" || (follow === "!" && code[k + 1] === ":") || bare) {
+      names.push({ name: id, at });
+    }
+  };
+  // In an initializer, a `<` opens type parameters or arguments, not a
+  // comparison, when it starts the value or directly follows a name:
+  // `<T, U = string>(x: T) => x` and `make<A, B>()`. A comparison written
+  // `a<b` reads as one too, which only leaves a later declarator out.
+  const opensTypeArguments = (k: number): boolean => {
+    if (/[\w$]/.test(code[k - 1] ?? "")) return true;
+    let p = k - 1;
+    while (p >= start && /\s/.test(code[p] as string)) p--;
+    if (p < start || /[=(,:?]/.test(code[p] as string)) return true;
+    // `async <T, U = string>(x: T) => x`
+    return /(?:^|[^\w$])async$/.test(code.slice(Math.max(0, p - 6), p + 1));
+  };
+  for (let i = start; i < code.length; i++) {
+    if (depth[i] !== base) continue;
+    const c = code[i];
+    if (c === ";") break;
+    if (c === "\n" && angle === 0 && endsAt(i)) break;
+    // In a .jsx or .tsx file a `<` in an initializer may open an element,
+    // whose text the scan cannot tell from code: stop at it.
+    if (jsx && state === "init" && c === "<") break;
+    if (state === "binding" && c === ":") {
+      state = "type";
+    } else if (c === "<" && (state === "type" || opensTypeArguments(i))) {
+      angle++;
+    } else if (c === ">" && angle > 0 && code[i - 1] !== "=") {
+      angle--;
+    } else if (state !== "init" && angle === 0 && isAssign(i)) {
+      state = "init";
+    } else if (c === "," && angle === 0) {
+      declarator(i + 1);
+      state = "binding";
+    }
+  }
+  return names;
 }
 
 /**
@@ -628,6 +764,19 @@ function startsStatement(code: string, index: number): boolean {
   while (j >= 0 && /\s/.test(code[j] as string)) j--;
   if (j < 0) return true;
   const prev = code[j] as string;
+  // `const`, `let`, `var`, `enum` and `import` never continue an expression.
+  // A `function` or `class` after a type alias ending in `>` with no
+  // semicolon (`type Pair = Map<A, B>`) starts a statement too.
+  const word = /^[ \t]*(?:export\s+(?:default\s+)?)?(?:async\s+)?([A-Za-z_$][\w$]*)/.exec(
+    code.slice(index, index + 80),
+  )?.[1];
+  if (prev === ">" && code[j - 1] !== "=") {
+    if (word !== undefined && /^(?:const|let|var|enum|import)$/.test(word)) return true;
+    const lineAt = code.lastIndexOf("\n", j) + 1;
+    if (/^[ \t]*(?:export\s+)?(?:declare\s+)?type\s+[A-Za-z_$]/.test(code.slice(lineAt, j))) {
+      return true;
+    }
+  }
   if (/[=(,:?![&|+\-*/%<>~^.]/.test(prev)) return false;
   if (/[\w$]/.test(prev)) {
     const word = /([A-Za-z_$][\w$]*)$/.exec(code.slice(Math.max(0, j - 20), j + 1))?.[1];
@@ -662,19 +811,22 @@ const REGEX_AFTER_WORDS = new Set([
  * so offsets and line starts stay put), and the bracket depth at each offset.
  * Undefined when the source does not read cleanly: an unterminated string,
  * comment or template, or brackets that do not balance or pair up.
+ * `comment` marks the offsets that were comments, as against strings.
  */
 function scanSource(
   text: string,
   lang: "js" | "python" | "go",
-): { code: string; depth: number[] } | undefined {
+): { code: string; depth: number[]; comment: boolean[] } | undefined {
   const out = text.split("");
   const depth = new Array<number>(text.length).fill(0);
+  const comment = new Array<boolean>(text.length).fill(false);
   const stack: string[] = [];
   const templates: number[] = [];
   let lastCode = "";
-  const blank = (from: number, to: number): void => {
+  const blank = (from: number, to: number, isComment = false): void => {
     for (let k = from; k < to && k < text.length; k++) {
       depth[k] = stack.length;
+      comment[k] = isComment;
       if (out[k] !== "\n") out[k] = " ";
     }
   };
@@ -699,7 +851,7 @@ function scanSource(
   let i = 0;
   if (lang === "js" && text.startsWith("#!")) {
     const end = text.indexOf("\n");
-    blank(0, end < 0 ? text.length : end);
+    blank(0, end < 0 ? text.length : end, true);
     i = end < 0 ? text.length : end;
   }
   while (i < text.length) {
@@ -707,14 +859,14 @@ function scanSource(
     const next = text[i + 1];
     if (lang === "python" ? c === "#" : c === "/" && next === "/") {
       const end = text.indexOf("\n", i);
-      blank(i, end < 0 ? text.length : end);
+      blank(i, end < 0 ? text.length : end, true);
       i = end < 0 ? text.length : end;
       continue;
     }
     if (lang !== "python" && c === "/" && next === "*") {
       const end = text.indexOf("*/", i + 2);
       if (end < 0) return undefined;
-      blank(i, end + 2);
+      blank(i, end + 2, true);
       i = end + 2;
       continue;
     }
@@ -781,7 +933,7 @@ function scanSource(
     i++;
   }
   if (stack.length > 0 || templates.length > 0) return undefined;
-  return { code: out.join(""), depth };
+  return { code: out.join(""), depth, comment };
 }
 
 /** Whether the `/` at `i` starts a regular expression, judged by the code before it. */

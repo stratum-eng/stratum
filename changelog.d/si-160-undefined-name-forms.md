@@ -1,0 +1,2 @@
+### Fixed
+- **The AI review's undefined-name check now reads more declarations, so it drops more false "undefined name" findings.** It now counts a later name in a multi-name statement (`const first = 1, logger = make();`) and a declaration on the line after a type alias that ends in `>` with no semicolon. It still never counts a name declared inside a function or block, so a real undefined name is still reported.

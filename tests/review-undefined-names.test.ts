@@ -172,6 +172,81 @@ describe("declaresName", () => {
     expect(declaresName("const logger = make();\nconst s = 'open;\n", "logger")).toBe(false);
   });
 
+  it("counts a later declarator of a multi-binding statement (SI-160)", () => {
+    expect(declaresName("const first = 1, logger = make();", "logger")).toBe(true);
+    expect(declaresName("export const a = f(1, 2),\n  logger = make();", "logger")).toBe(true);
+    expect(declaresName("let a = 1\n  , logger = make()", "logger")).toBe(true);
+    expect(declaresName("let ready, logger;", "logger")).toBe(true);
+    expect(
+      declaresName("const a: Map<string, number> = new Map(), logger = make();", "logger"),
+    ).toBe(true);
+    expect(declaresName("const a = 1, { logger } = ctx;", "logger")).toBe(true);
+    expect(declaresName("const a = 1, { logger: log } = ctx;", "logger")).toBe(false);
+    // Not a declarator: a comma inside a type's angle brackets or a call, or
+    // after the statement has ended.
+    expect(declaresName("let a: Map<string, logger>;", "logger")).toBe(false);
+    expect(declaresName("const a = f(x, logger);", "logger")).toBe(false);
+    expect(declaresName("const fn = <T, logger = string>(x: T) => x;", "logger")).toBe(false);
+    expect(declaresName("let m = make<A, logger>(), b;", "logger")).toBe(false);
+    expect(declaresName("const m = make<A, B>(), logger = 1;", "logger")).toBe(true);
+    expect(declaresName("const ok = a > b, logger = 1;", "logger")).toBe(true);
+    expect(declaresName("const a = 1;\nrun(b), logger = 2;", "logger")).toBe(false);
+    expect(declaresName("const a = 1\nfoo, logger = 2", "logger")).toBe(false);
+    expect(declaresName("function f() {\n  const a = 1, logger = make();\n}", "logger")).toBe(
+      false,
+    );
+    // A const declarator needs an initializer to bind.
+    expect(declaresName("const a = 1, logger;", "logger")).toBe(false);
+    const later = "logger.info('start');\nconst a = 1, logger = make();\n";
+    expect(declaresName(later, "logger", "", { line: 1 })).toBe(false);
+    // The binding's own line decides, not the statement's first line.
+    const inside = "const first = (\n  logger.info()\n), logger = make();\n";
+    expect(declaresName(inside, "logger", "", { line: 2 })).toBe(false);
+    expect(declaresName(inside, "logger", "", { line: 4 })).toBe(true);
+    // A string ending a line ends the statement, even though the scan blanks it.
+    expect(declaresName('const a = "ready"\nrun(), logger = make();', "logger")).toBe(false);
+    expect(declaresName("const a = 1, // first\n  logger = make();", "logger")).toBe(true);
+    expect(declaresName("const a = // first\n  1, logger = make();", "logger")).toBe(true);
+    expect(declaresName("const a = /* a b */\n  1, logger = make();", "logger")).toBe(true);
+    expect(declaresName("const first = a < b, logger = make();", "logger")).toBe(true);
+    expect(declaresName("const fn = async <T, logger = string>(x: T) => x;", "logger")).toBe(false);
+  });
+
+  it("counts a declaration after a line that ends in `>` with no semicolon (SI-160)", () => {
+    expect(declaresName("type Pair = Map<string, number>\nconst logger = make();", "logger")).toBe(
+      true,
+    );
+    expect(declaresName("type Fn = Array<string>\nfunction logger() {}", "logger")).toBe(true);
+    expect(declaresName("export type X = Y<Z>\nimport { logger } from './l';", "logger")).toBe(
+      true,
+    );
+    // A function after a comparison or an arrow still continues the expression.
+    expect(declaresName("const big = a >\nfunction logger() {};", "logger")).toBe(false);
+    expect(declaresName("const f = () =>\nfunction logger() {};", "logger")).toBe(false);
+  });
+
+  it("reads JSX files strictly, and never JSX text as a declarator (SI-160)", () => {
+    // An apostrophe in JSX text still leaves the file unread (SI-163), so
+    // nothing in it counts and no JSX text can pass for a declaration.
+    const page = [
+      'import { createLogger } from "../logger";',
+      "const logger = createLogger();",
+      "export function Page() {",
+      "  return <p>Don't worry.</p>;",
+      "}",
+    ].join("\n");
+    expect(declaresName(page, "logger", "src/pages/page.tsx")).toBe(false);
+    expect(
+      declaresName("const view = (\n  <p>Don't; const logger = 1</p>\n);", "logger", "p.tsx"),
+    ).toBe(false);
+    // JSX text is not code: a comma and `=` in it declare nothing.
+    expect(declaresName("const page = <p>Hello, logger = make()</p>;", "logger", "p.tsx")).toBe(
+      false,
+    );
+    expect(declaresName("const a = 1, logger = make();", "logger", "p.tsx")).toBe(true);
+    expect(declaresName("const seed = 1\nconst logger = make()", "logger", "p.tsx")).toBe(true);
+  });
+
   it("in Python, counts only unindented declarations", () => {
     expect(declaresName("class A:\n    def run(self):\n        pass\n", "run", "a.py")).toBe(false);
     expect(declaresName("def run():\n    pass\n", "run", "a.py")).toBe(true);
