@@ -1,4 +1,5 @@
 import type { FC } from "hono/jsx";
+import { FONT_RELEASE } from "./fonts";
 import { CSS } from "./styles";
 
 /**
@@ -21,31 +22,32 @@ export const CSS_VERSION = fnv1a(CSS);
 /** Versioned stylesheet URL: `/ui.css` serves it `immutable` for this version. */
 export const STYLESHEET_HREF = `/ui.css?v=${CSS_VERSION}`;
 
-const FONT_CSS_HREF =
-  "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap";
+/**
+ * The Latin font file, preloaded: a font in the stylesheet is
+ * only requested once the CSS has been parsed, so the preload lets it download
+ * alongside the stylesheet. The latin-ext file loads only if text needs it.
+ */
+export const FONT_PRELOAD_HREF = `/fonts/jetbrains-mono-latin-v${FONT_RELEASE}.woff2`;
 
 /**
- * Everything a page needs for Stratum's styling, for a `<head>`.
- *
- * The font is linked here rather than `@import`ed from the stylesheet: an
- * import is only discovered once the stylesheet has downloaded, so the browser
- * fetched HTML, then CSS, then the font CSS, then the font, one after another.
- * Linked from the head, with the two font origins pre-connected, the font loads
- * in parallel with the stylesheet.
+ * Everything a page needs for Stratum's styling, for a `<head>`. The font is
+ * served by the Worker itself (SI-191), so a page view reaches no third party.
  */
 export const StylesheetLinks: FC = () => (
   <>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
     <link rel="stylesheet" href={STYLESHEET_HREF} />
-    <link rel="stylesheet" href={FONT_CSS_HREF} />
+    <link
+      rel="preload"
+      href={FONT_PRELOAD_HREF}
+      as="font"
+      type="font/woff2"
+      crossorigin="anonymous"
+    />
   </>
 );
 
 /** {@link StylesheetLinks} as a string, for the few pages built without JSX. */
 export const STYLESHEET_LINKS_HTML = [
-  '<link rel="preconnect" href="https://fonts.googleapis.com">',
-  '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous">',
   `<link rel="stylesheet" href="${STYLESHEET_HREF}">`,
-  `<link rel="stylesheet" href="${FONT_CSS_HREF}">`,
+  `<link rel="preload" href="${FONT_PRELOAD_HREF}" as="font" type="font/woff2" crossorigin="anonymous">`,
 ].join("");

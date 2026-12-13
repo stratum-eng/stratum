@@ -87,6 +87,7 @@ import type {
   MessageBatch,
   SyncJobMessage,
 } from "./types";
+import { fontFileBytes } from "./ui/fonts";
 import { notFoundResponse, serverErrorResponse } from "./ui/pages/error";
 import { CSS } from "./ui/styles";
 import { CSS_VERSION } from "./ui/stylesheet";
@@ -229,6 +230,17 @@ app.get("/ui.css", (c) => {
   return c.text(CSS, 200, {
     "Content-Type": "text/css; charset=UTF-8",
     "Cache-Control": versioned ? "public, max-age=31536000, immutable" : "public, max-age=300",
+  });
+});
+
+// JetBrains Mono, self-hosted (SI-191). Each file name carries the font's
+// release, so its content never changes and is cached for a year.
+app.get("/fonts/:file", (c) => {
+  const bytes = fontFileBytes(c.req.param("file"));
+  if (!bytes) return c.text("Not found", 404);
+  return c.body(bytes, 200, {
+    "Content-Type": "font/woff2",
+    "Cache-Control": "public, max-age=31536000, immutable",
   });
 });
 

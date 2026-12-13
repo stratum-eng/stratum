@@ -74,7 +74,6 @@ project owner, not the operator, decides to send data there.
 | **PostHog** (browser SDK) | Browser analytics | Page views, autocapture, identify — produced by PostHog's SDK | On when the repository variable `POSTHOG_PUBLIC_KEY` is set: the production deploy passes it to the Worker with `--var`, and the docs site's deploy does the same. The `[vars]` entry ships commented out, so a self-hosted copy never inherits the hosted project's token | Hosted: unset the repository variable. Self-hosters: leave `POSTHOG_PUBLIC_KEY` unset (the default) |
 | **GitHub** | Sign-in with GitHub (OAuth) | The OAuth exchange; Stratum reads your GitHub profile and email addresses at sign-in. The GitHub access token is used for that request and is **not stored**. The `users` table still has `github_access_token` and `github_refresh_token` columns from an earlier design; no code path writes them, and the hosted instance's rows hold none | Yes | Don't use GitHub sign-in; self-hosters can leave `GITHUB_CLIENT_ID` unset |
 | **Google** | Sign-in with Google (OAuth) | The OAuth exchange; Stratum reads your profile from `userinfo` at sign-in | Yes | Same, with `GOOGLE_CLIENT_ID` |
-| **Google Fonts** | The UI pages link JetBrains Mono from `fonts.googleapis.com` | Your browser's request (IP address, user agent) when it loads the font | Yes | Not configurable today — it is a line in `src/ui/stylesheet.tsx` |
 | **Your organization's IdP** | Org SSO (OIDC) and SCIM provisioning | The OIDC exchange and SCIM user records your IdP pushes | Only for orgs that configure SSO | Don't configure SSO; without `SSO_ENCRYPTION_SECRET` the SSO surface returns 501 |
 | **Referral service** (first-party) | Invite-code listing on `/profile`; admission when the beta gate is on | User id (listing); user id, email, and invite code (admission) | `REFERRAL_SERVICE_URL` is set; `BETA_GATE = "0"`, so only the listing runs | Unset `REFERRAL_SERVICE_URL` |
 | **Billing service** (first-party) | Plan entitlements | Owner identifiers | Off: `BILLING_SERVICE_URL` is commented out | Leave it unset (the default for self-hosters) |
@@ -547,10 +546,10 @@ existing resource that has no jurisdiction.
 7. **Deal with everything outside Cloudflare.** Leave `POSTHOG_API_KEY` and
    `POSTHOG_PUBLIC_KEY` unset, or point `POSTHOG_HOST` at PostHog's EU cloud.
    Keep `LLM_PROVIDERS` to providers whose terms suit you, or leave it unset.
-   Decide about Google Fonts, which the UI loads from `fonts.googleapis.com` and
-   which is not configurable today. OAuth sign-in, outbound webhooks, deploy
-   targets, and Git hosts used for import and sync are all subrequests that
-   Regional Services does not cover.
+   The UI's font is served by the Worker itself, so pages load nothing from a
+   third party. OAuth sign-in, outbound webhooks, deploy targets, and Git hosts
+   used for import and sync are all subrequests that Regional Services does not
+   cover.
 
 8. **Check it.** Confirm in the Cloudflare dashboard that the D1 database, each
    bucket, the KV namespace, the Artifacts namespace and each queue show the
@@ -703,7 +702,7 @@ and it is listed so a reviewer can see the gap, not as a commitment or a date.
   [EU-only deployment steps](#deploying-eu-only-self-hosted) cover storage,
   Durable Objects and HTTP only); a run-time check that bound storage actually
   carries a jurisdiction; backup purge on account deletion or a documented
-  maximum; self-hosted fonts; and a published log-retention setting.
+  maximum; and a published log-retention setting.
 
 ## See also
 

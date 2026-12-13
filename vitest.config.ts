@@ -1,7 +1,21 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  plugins: [
+    {
+      // wrangler bundles `.woff2` imports as ArrayBuffers (the `[[rules]]`
+      // entry in wrangler.toml); load them the same way under test (SI-191).
+      name: "woff2-as-arraybuffer",
+      enforce: "pre",
+      load(id) {
+        if (!id.endsWith(".woff2")) return null;
+        const base64 = readFileSync(id).toString("base64");
+        return `export default Uint8Array.from(atob(${JSON.stringify(base64)}), (c) => c.charCodeAt(0)).buffer;`;
+      },
+    },
+  ],
   resolve: {
     alias: {
       // The `cloudflare:workers` virtual module only exists inside workerd.
