@@ -84,8 +84,8 @@ On the pull request you'll see:
   is evaluated again.
 - A `stratum/evaluation` commit status. You can make it a required check in
   GitHub's branch protection.
-- The AI review's findings as inline review comments. They never request
-  changes.
+- When the AI review runs (see step 5), its findings as inline review
+  comments. They never request changes.
 
 Review and merge on GitHub as usual. To answer review comments, push the fix to
 the change's workspace, evaluate the change again, and promote it again. The new
