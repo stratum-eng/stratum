@@ -16,6 +16,9 @@ import type { Logger } from "../utils/logger";
 
 const DEFAULT_HOST = "https://app.posthog.com";
 
+/** Long enough for PostHog to queue the deletion; short enough not to stall the cascade. */
+const REQUEST_TIMEOUT_MS = 10_000;
+
 export type PostHogPersonDeletion =
   /** No personal key or project id configured: nothing to do. */
   | "skipped"
@@ -23,7 +26,7 @@ export type PostHogPersonDeletion =
   | "queued"
   /** PostHog refused it (a 4xx other than 408 or 429): retrying will not help, so it is logged. */
   | "refused"
-  /** Network error, timeout, rate limit or 5xx: worth retrying on the next re-drive. */
+  /** Network error, timeout (ours or PostHog's), rate limit or 5xx: worth retrying on the next re-drive. */
   | "failed";
 
 /** Statuses that say "try again later" rather than "this request is wrong". */
@@ -49,6 +52,8 @@ export async function deletePostHogPerson(
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       body: JSON.stringify({ distinct_ids: [distinctId], delete_events: true }),
+      // A stalled connection is a transient failure, not a hung erasure.
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (response.ok) return "queued";
     const outcome = isTransient(response.status) ? "failed" : "refused";

@@ -59,6 +59,16 @@ describe("deletePostHogPerson", () => {
     }
   });
 
+  it("bounds the request with a timeout and calls a timeout failed", async () => {
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await deletePostHogPerson(configured, "usr_1", logger)).toBe("failed");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("calls a 4xx refused and a 5xx or network error failed", async () => {
     vi.stubGlobal(
       "fetch",
