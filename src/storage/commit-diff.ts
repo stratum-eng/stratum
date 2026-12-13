@@ -30,6 +30,7 @@ import type { Logger } from "../utils/logger";
 import { type Result, err, fromPromise, ok } from "../utils/result";
 import { type IndexEntry, lookUpIndex } from "./commit-edits";
 import { MAX_FILE_BYTES, type NodeFS } from "./git-ops";
+import { readPathToken } from "./git-quoted-path";
 import { type Hunk, HunkBudget, HunkError, applyHunks, parseHunks, quoteLine } from "./hunks";
 
 /** A `GIT binary patch` block's forward half, still compressed. */
@@ -75,58 +76,6 @@ function invalid(message: string): Result<never, AppError> {
 export async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-const C_ESCAPES: Record<string, number> = {
-  a: 7,
-  b: 8,
-  t: 9,
-  n: 10,
-  v: 11,
-  f: 12,
-  r: 13,
-  '"': 34,
-  "\\": 92,
-};
-
-/**
- * Read one path token from `text` at `start`: a C-quoted string as git writes
- * a path with unusual characters, or a bare run up to `stop` (or the end).
- * Returns the path and where the token ended.
- */
-function readPathToken(text: string, start: number, stop?: string): { path: string; end: number } {
-  if (text[start] !== '"') {
-    const end = stop === undefined ? text.length : text.indexOf(stop, start);
-    const stopAt = end < 0 ? text.length : end;
-    return { path: text.slice(start, stopAt), end: stopAt };
-  }
-  const bytes: number[] = [];
-  let i = start + 1;
-  while (i < text.length && text[i] !== '"') {
-    if (text[i] === "\\") {
-      const next = text[i + 1] ?? "";
-      if (/[0-7]/.test(next)) {
-        bytes.push(Number.parseInt(text.slice(i + 1, i + 4), 8));
-        i += 4;
-        continue;
-      }
-      const code = C_ESCAPES[next];
-      if (code === undefined) throw new Error(`unknown escape \\${next} in a quoted path`);
-      bytes.push(code);
-      i += 2;
-      continue;
-    }
-    // Whole code points, so a character outside the BMP (two UTF-16 units)
-    // is encoded as itself, not as two broken halves.
-    const whole = String.fromCodePoint(text.codePointAt(i) as number);
-    bytes.push(...new TextEncoder().encode(whole));
-    i += whole.length;
-  }
-  if (text[i] !== '"') throw new Error("a quoted path is not closed");
-  return {
-    path: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(new Uint8Array(bytes)),
-    end: i + 1,
-  };
 }
 
 /** A path from a header, without git's `a/` or `b/` prefix; null for /dev/null. */
@@ -217,7 +166,7 @@ async function inflateCapped(data: Uint8Array, limit: number): Promise<Uint8Arra
 }
 
 /** Apply a git delta (the pack format's copy/insert ops) to `source`. */
-function applyDelta(source: Uint8Array, delta: Uint8Array): Uint8Array {
+export function applyDelta(source: Uint8Array, delta: Uint8Array): Uint8Array {
   let pos = 0;
   const varint = (): number => {
     let value = 0;
@@ -244,11 +193,17 @@ function applyDelta(source: Uint8Array, delta: Uint8Array): Uint8Array {
     if (op & 0x80) {
       let offset = 0;
       let size = 0;
+      // Each set bit declares one byte of the offset or size that follows;
+      // a delta that ends before one is malformed, as `git apply` says.
+      const next = (): number => {
+        if (pos >= delta.length) throw new Error("the delta is truncated");
+        return delta[pos++] as number;
+      };
       for (let bit = 0; bit < 4; bit++) {
-        if (op & (1 << bit)) offset += (delta[pos++] ?? 0) * 2 ** (8 * bit);
+        if (op & (1 << bit)) offset += next() * 2 ** (8 * bit);
       }
       for (let bit = 0; bit < 3; bit++) {
-        if (op & (1 << (4 + bit))) size += (delta[pos++] ?? 0) * 2 ** (8 * bit);
+        if (op & (1 << (4 + bit))) size += next() * 2 ** (8 * bit);
       }
       if (size === 0) size = 0x10000;
       if (offset + size > source.length || at + size > targetSize) {
@@ -545,7 +500,15 @@ export async function stageCommitDiff(
   );
 
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  const summary: DiffSummary = { added: [], modified: [], deleted: [], renamed: {}, modes: {} };
+  // Keyed by path, so no prototype: a root file named `__proto__` is a key
+  // like any other.
+  const summary: DiffSummary = {
+    added: [],
+    modified: [],
+    deleted: [],
+    renamed: Object.create(null) as Record<string, string>,
+    modes: Object.create(null) as Record<string, string>,
+  };
   const removals: string[] = [];
   const writes: { path: string; oid?: string; bytes?: Uint8Array; mode: number }[] = [];
   let resultBytes = 0;

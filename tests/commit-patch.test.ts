@@ -159,6 +159,24 @@ describe("patch entries", () => {
     expect(await readAt(fs, result.data, "f.txt")).toBe("one\nTWO\nthree");
   });
 
+  it("reads a header path git quoted, as git diff prints a non-ASCII name (SI-148)", async () => {
+    const fs = await seed({ "café.txt": "one\n" });
+    const gitDiff = [
+      'diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"',
+      "index 5626abf..d35a5f4 100644",
+      '--- "a/caf\\303\\251.txt"',
+      '+++ "b/caf\\303\\251.txt"',
+      "@@ -1 +1 @@",
+      "-one",
+      "+ONE",
+      "",
+    ].join("\n");
+    const result = await commit(fs, {}, { "café.txt": gitDiff });
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(await readAt(fs, result.data, "café.txt")).toBe("ONE\n");
+  });
+
   it("keeps an executable file executable", async () => {
     const fs = new MemoryFS().toNodeFS();
     await git.init({ fs, dir: "/", defaultBranch: "main" });
