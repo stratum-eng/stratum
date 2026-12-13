@@ -21,10 +21,15 @@ export type PostHogPersonDeletion =
   | "skipped"
   /** PostHog accepted the request. */
   | "queued"
-  /** PostHog refused it (4xx): retrying will not help, so it is logged. */
+  /** PostHog refused it (a 4xx other than 408 or 429): retrying will not help, so it is logged. */
   | "refused"
-  /** Network error or 5xx: worth retrying on the next re-drive. */
+  /** Network error, timeout, rate limit or 5xx: worth retrying on the next re-drive. */
   | "failed";
+
+/** Statuses that say "try again later" rather than "this request is wrong". */
+function isTransient(status: number): boolean {
+  return status >= 500 || status === 408 || status === 429;
+}
 
 export async function deletePostHogPerson(
   env: Pick<Env, "POSTHOG_PERSONAL_API_KEY" | "POSTHOG_PROJECT_ID" | "POSTHOG_HOST">,
@@ -46,7 +51,7 @@ export async function deletePostHogPerson(
       body: JSON.stringify({ distinct_ids: [distinctId], delete_events: true }),
     });
     if (response.ok) return "queued";
-    const outcome = response.status >= 500 ? "failed" : "refused";
+    const outcome = isTransient(response.status) ? "failed" : "refused";
     logger.error("PostHog person deletion was not accepted", undefined, {
       status: response.status,
     });

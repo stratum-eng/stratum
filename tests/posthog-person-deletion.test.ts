@@ -49,6 +49,16 @@ describe("deletePostHogPerson", () => {
     });
   });
 
+  it("calls a rate limit or timeout failed, so the re-drive asks again", async () => {
+    for (const status of [408, 429]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("later", { status })),
+      );
+      expect(await deletePostHogPerson(configured, "usr_1", logger)).toBe("failed");
+    }
+  });
+
   it("calls a 4xx refused and a 5xx or network error failed", async () => {
     vi.stubGlobal(
       "fetch",

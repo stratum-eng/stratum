@@ -1274,8 +1274,8 @@ export async function deleteAccountCascade(
 
     // 4b) The account's PostHog person and its events (SI-185), when a personal
     //     key is configured. A refusal (bad key, wrong project) is logged and
-    //     does not hold the erasure back; a network error or 5xx is a residual
-    //     so the re-drive asks again.
+    //     does not hold the erasure back; a network error, timeout, rate limit
+    //     or 5xx is a residual so the re-drive asks again.
     const posthog = await deletePostHogPerson(env, userId, logger);
     if (posthog === "failed") residuals.push("account:posthog-person");
 
