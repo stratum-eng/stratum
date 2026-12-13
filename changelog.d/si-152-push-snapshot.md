@@ -1,0 +1,2 @@
+### Fixed
+- **A project's file list keeps up with close-together pushes.** After a push, Stratum checks the stored snapshot against the branch's live tip after every write, not just the first, and writes again (three times at most) when an older write landed last or a write failed. The push event now reports a snapshot that couldn't be stored, and a change page can refresh its diff right after a push builds it instead of waiting a minute (SI-152).

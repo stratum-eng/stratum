@@ -91,7 +91,7 @@ describe("writeSnapshotFromRepo native read (SI-42)", () => {
     const { artifacts, logRefs } = binding("# Hello\n");
     const { puts, store } = kv();
     const result = await writeSnapshotFromRepo(store, artifacts, project, logger);
-    expect(result).toEqual({ fileCount: 2 });
+    expect(result).toEqual({ fileCount: 2, persisted: true });
     expect(mockClone).not.toHaveBeenCalled();
     expect(mockToken).not.toHaveBeenCalled();
     expect(logRefs).toEqual(["trunk"]);

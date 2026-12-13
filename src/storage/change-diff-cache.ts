@@ -241,3 +241,29 @@ export async function claimChangeDiffRefresh(
   if (claims?.get(key) === installed) claims.delete(key);
   return false;
 }
+
+/**
+ * Give back a claim from {@link claimChangeDiffRefresh} once its work is done
+ * (SI-152). A push builds the diff under the same claim the change page uses,
+ * so holding it for the full minute would keep a page that sees the project
+ * move on from starting its own refresh. Best-effort: a claim that can't be
+ * deleted lapses on its own.
+ */
+export async function releaseChangeDiffRefresh(
+  kv: KVNamespace,
+  projectId: string,
+  branch: string,
+  workspaceOid: string,
+  logger: Logger,
+): Promise<void> {
+  const key = refreshClaimKey(projectId, branch, workspaceOid);
+  localClaims.get(kv)?.delete(key);
+  try {
+    await kv.delete(key);
+  } catch (error) {
+    logger.warn("KV error releasing change diff refresh", {
+      workspaceOid,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}

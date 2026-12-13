@@ -39,7 +39,11 @@ import { cacheEvaluatedDiff } from "../services/change-diff";
 import { workspaceDiff } from "../services/change-flow";
 import { dispatchEvaluationRun } from "../services/evaluation-run";
 import { withArtifactsRepo } from "../storage/artifacts-reads";
-import { claimChangeDiffRefresh, readChangeDiffCache } from "../storage/change-diff-cache";
+import {
+  claimChangeDiffRefresh,
+  readChangeDiffCache,
+  releaseChangeDiffRefresh,
+} from "../storage/change-diff-cache";
 import {
   TERMINAL_CHANGE_STATUSES,
   beginEvaluationRun,
@@ -361,6 +365,9 @@ export async function readLiveTip(
   return log.success ? (log.data[0]?.hash ?? null) : null;
 }
 
+/** Writes of the project snapshot one push event makes at most (SI-152). */
+const MAX_SNAPSHOT_WRITES = 3;
+
 async function onProjectPushed(
   env: Env,
   project: ProjectEntry,
@@ -383,33 +390,47 @@ async function onProjectPushed(
     slug: project.slug,
     defaultBranch: branch,
   };
-  let snapshot = await deps.writeSnapshotFromRepo(env.STATE, env.ARTIFACTS, target, logger, {
-    cloneFallback: false,
-  });
   // Two pushes close together run two instances with no ordering between
   // them, and KV has no compare-and-swap: the instance that read the older tip
   // can finish last and store the older snapshot. So each instance checks
-  // after its own write that the stored head is the live tip, and writes once
-  // more if not. The instance that finishes last always runs this check, so
-  // the snapshot ends on the newest tip it could read.
-  if (snapshot !== null) {
+  // after every write of its own that the stored head is the live tip, and
+  // writes again if not, a bounded number of times (SI-152): one rewrite
+  // could itself land after a newer instance's check. A KV write that failed
+  // (KV takes one write a second per key) shows up the same way and is
+  // retried by the same loop.
+  let snapshot: Awaited<ReturnType<typeof deps.writeSnapshotFromRepo>> = null;
+  for (let attempt = 1; attempt <= MAX_SNAPSHOT_WRITES; attempt++) {
+    snapshot = await deps.writeSnapshotFromRepo(env.STATE, env.ARTIFACTS, target, logger, {
+      cloneFallback: false,
+    });
+    if (snapshot === null) break;
     const stored = await readRepoSnapshot(env.STATE, project, logger);
     const storedHead = stored.success ? stored.data?.commits[0]?.sha : undefined;
     const live = await deps.readLiveTip(env, project.remote, branch, logger);
-    if (storedHead && live && storedHead !== live) {
-      logger.info("Snapshot behind the live tip after a push; writing it again", {
+    if (!live || storedHead === live) break;
+    if (attempt === MAX_SNAPSHOT_WRITES) {
+      logger.warn("Snapshot still behind the live tip after a push; the next sync heals it", {
         projectId: project.id,
         storedHead,
         live,
       });
-      snapshot = await deps.writeSnapshotFromRepo(env.STATE, env.ARTIFACTS, target, logger, {
-        cloneFallback: false,
-      });
+      break;
     }
+    logger.info("Snapshot behind the live tip after a push; writing it again", {
+      projectId: project.id,
+      storedHead,
+      live,
+      attempt,
+    });
   }
   // A no-op for a project with no push mirror: one UPDATE that matches nothing.
   await deps.requestPushMirror(env, logger, project.id, "repo push event");
-  return { kind: "project", projectId: project.id, snapshot: snapshot !== null, mirror: true };
+  return {
+    kind: "project",
+    projectId: project.id,
+    snapshot: snapshot?.persisted === true,
+    mirror: true,
+  };
 }
 
 async function onWorkspacePushed(
@@ -467,9 +488,12 @@ async function onWorkspacePushed(
         workspace: repoName,
         code: diff.error.code,
       });
+      await releaseChangeDiffRefresh(env.STATE, project.id, branch, event.after, logger);
       return { kind: "workspace", projectId, workspace: repoName, diff: "skipped" };
     }
     await deps.cacheEvaluatedDiff(env.STATE, logger, project, diff.data);
+    // The page shares this claim; give it back now the diff is cached (SI-152).
+    await releaseChangeDiffRefresh(env.STATE, project.id, branch, event.after, logger);
     return { kind: "workspace", projectId, workspace: repoName, diff: "built" };
   }
   return { kind: "ignored", reason: "no project or open change uses this repo" };

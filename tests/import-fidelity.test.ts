@@ -218,7 +218,7 @@ vi.mock("../src/storage/repo-snapshot", () => ({
   SNAPSHOT_COMMIT_LIMIT: 20,
   writeRepoSnapshot: vi.fn(async () => ({ success: true, data: undefined })),
   readRepoSnapshot: vi.fn(async () => ({ success: true, data: null })),
-  writeSnapshotFromRepo: vi.fn(async () => ({ fileCount: 3 })),
+  writeSnapshotFromRepo: vi.fn(async () => ({ fileCount: 3, persisted: true })),
 }));
 
 // ============================================================================
@@ -931,7 +931,7 @@ describe("import route edge paths", () => {
       success: true,
       data: { name: "r", remote: "https://artifacts.example.com/repos/r", token: "t" },
     });
-    vi.mocked(writeSnapshotFromRepo).mockResolvedValue({ fileCount: 5 });
+    vi.mocked(writeSnapshotFromRepo).mockResolvedValue({ fileCount: 5, persisted: true });
 
     const env = makeEnv({ IMPORT_QUEUE: undefined });
     const background: Promise<unknown>[] = [];
@@ -972,7 +972,7 @@ describe("import route edge paths", () => {
       success: true,
       data: { name: "r", remote: "https://artifacts.example.com/repos/r", token: "t" },
     });
-    vi.mocked(writeSnapshotFromRepo).mockResolvedValue({ fileCount: 5 });
+    vi.mocked(writeSnapshotFromRepo).mockResolvedValue({ fileCount: 5, persisted: true });
 
     const env = makeEnv({ IMPORT_QUEUE: undefined });
 
@@ -1128,7 +1128,7 @@ describe("import queue consumer", () => {
       success: true,
       data: { name: "r", remote: "https://artifacts.example.com/repos/r", token: "t" },
     });
-    vi.mocked(writeSnapshotFromRepo).mockResolvedValue({ fileCount: 42 });
+    vi.mocked(writeSnapshotFromRepo).mockResolvedValue({ fileCount: 42, persisted: true });
 
     const env = makeEnv();
     await seedProject(env, { namespace: "@usera", slug: "repo", projectId: "proj_1" });
@@ -1174,7 +1174,7 @@ describe("import queue consumer", () => {
       const key = "@usera:repo";
       const job = mockImportJobs.get(key);
       if (job) mockImportJobs.set(key, { ...job, status: "cancelling" });
-      return { fileCount: 7 };
+      return { fileCount: 7, persisted: true };
     });
 
     const message = createMockMessage(importMessage());
@@ -1663,7 +1663,7 @@ describe("writeSnapshotFromRepo file-count signal (real implementation)", () => 
       project,
       createLogger({ component: "Test" }),
     );
-    expect(result).toEqual({ fileCount: 2 });
+    expect(result).toEqual({ fileCount: 2, persisted: true });
   });
 
   it("returns null on unexpected errors", async () => {

@@ -287,7 +287,7 @@ export async function writeSnapshotFromRepo(
   project: { remote: string; namespace: string; slug: string; defaultBranch?: string },
   logger: Logger,
   opts: { cloneFallback?: boolean } = {},
-): Promise<{ fileCount: number } | null> {
+): Promise<{ fileCount: number; persisted: boolean } | null> {
   try {
     // Imported repos keep the source's default branch name; "main" otherwise.
     const branch = project.defaultBranch ?? "main";
@@ -320,8 +320,9 @@ export async function writeSnapshotFromRepo(
       });
     }
     // The walk succeeded even if the KV write did not — the count is still a
-    // real signal callers can surface as import progress.
-    return { fileCount: files.length };
+    // real signal callers can surface as import progress. `persisted` says
+    // whether the snapshot was stored (SI-152).
+    return { fileCount: files.length, persisted: writeResult.success };
   } catch (error) {
     logger.warn("writeSnapshotFromRepo: unexpected error, skipping snapshot", {
       namespace: project.namespace,

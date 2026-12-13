@@ -8,7 +8,7 @@ import {
   startPushEvaluation,
 } from "../src/events/repo-events";
 import { cacheEvaluatedDiff } from "../src/services/change-diff";
-import { readChangeDiffCache } from "../src/storage/change-diff-cache";
+import { claimChangeDiffRefresh, readChangeDiffCache } from "../src/storage/change-diff-cache";
 import { writeRepoSnapshot } from "../src/storage/repo-snapshot";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
@@ -87,7 +87,7 @@ function setup(opts: { changeStatus?: string; project?: Partial<ProjectEntry> } 
     workspaceDiff: vi.fn(async () => ({ success: true as const, data: diffData(A) })),
     // The real write, so a second event sees the cache.
     cacheEvaluatedDiff: vi.fn(cacheEvaluatedDiff),
-    writeSnapshotFromRepo: vi.fn(async () => ({ fileCount: 3 })),
+    writeSnapshotFromRepo: vi.fn(async () => ({ fileCount: 3, persisted: true })),
     requestPushMirror: vi.fn(async () => {}),
     readLiveTip: vi.fn(async (): Promise<string | null> => null),
     finishImport: vi.fn(async (): Promise<"completed" | "cancelled" | "failed"> => "completed"),
@@ -161,26 +161,53 @@ describe("handleRepoEvent: a project push", () => {
     expect(deps.requestPushMirror).not.toHaveBeenCalled();
   });
 
-  it("writes again when an older instance stored its snapshot after a newer one", async () => {
-    const { env, kv, deps } = setup();
-    // This instance's write landed on the older tip A while the branch is at B.
-    deps.writeSnapshotFromRepo.mockImplementation(async () => {
+  /** A snapshot write that stores `sha` as the head, then answers `persisted`. */
+  function storing(kv: ReturnType<typeof setup>["kv"], sha: string, persisted = true) {
+    return async () => {
       await writeRepoSnapshot(
         kv,
         PROJECT,
         {
           files: [],
-          commits: [{ sha: A, message: "a", author: "x", timestamp: "" }],
+          commits: [{ sha, message: sha.slice(0, 1), author: "x", timestamp: "" }],
           readme: null,
         } as never,
         logger,
       );
-      return { fileCount: 0 };
-    });
+      return { fileCount: 0, persisted };
+    };
+  }
+
+  it("writes again when an older instance stored its snapshot after a newer one", async () => {
+    const { env, kv, deps } = setup();
+    // This instance's first write landed on the older tip A while the branch
+    // is at B; the second reads B.
+    deps.writeSnapshotFromRepo
+      .mockImplementationOnce(storing(kv, A))
+      .mockImplementationOnce(storing(kv, B));
     deps.readLiveTip.mockResolvedValue(B);
     await handleRepoEvent(env, pushed("acme__app", "refs/heads/main", A), deps, logger);
     expect(deps.readLiveTip).toHaveBeenCalledWith(env, PROJECT.remote, "main", logger);
     expect(deps.writeSnapshotFromRepo).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks again after a rewrite, and stops after three writes (SI-152)", async () => {
+    const { env, kv, deps } = setup();
+    // Every write is overtaken: the snapshot keeps landing on A.
+    deps.writeSnapshotFromRepo.mockImplementation(storing(kv, A));
+    deps.readLiveTip.mockResolvedValue(B);
+    const outcome = await handleRepoEvent(env, pushed("acme__app"), deps, logger);
+    expect(deps.writeSnapshotFromRepo).toHaveBeenCalledTimes(3);
+    expect(outcome).toMatchObject({ kind: "project", snapshot: true });
+  });
+
+  it("reports a snapshot KV write that failed, and still requests the mirror (SI-152)", async () => {
+    const { env, kv, deps } = setup();
+    deps.writeSnapshotFromRepo.mockImplementation(storing(kv, B, false));
+    deps.readLiveTip.mockResolvedValue(B);
+    const outcome = await handleRepoEvent(env, pushed("acme__app"), deps, logger);
+    expect(outcome).toMatchObject({ kind: "project", snapshot: false, mirror: true });
+    expect(deps.requestPushMirror).toHaveBeenCalledTimes(1);
   });
 
   it("writes once when the stored snapshot is already the live tip", async () => {
@@ -196,7 +223,7 @@ describe("handleRepoEvent: a project push", () => {
         } as never,
         logger,
       );
-      return { fileCount: 0 };
+      return { fileCount: 0, persisted: true };
     });
     deps.readLiveTip.mockResolvedValue(B);
     await handleRepoEvent(env, pushed("acme__app", "refs/heads/main", A), deps, logger);
@@ -220,6 +247,12 @@ describe("handleRepoEvent: a project push", () => {
 });
 
 describe("handleRepoEvent: a workspace push", () => {
+  it("gives the refresh claim back once the diff is cached, so the page can claim it (SI-152)", async () => {
+    const { env, kv, deps } = setup({ changeStatus: "open" });
+    await handleRepoEvent(env, pushed("fix-retries"), deps, logger);
+    expect(await claimChangeDiffRefresh(kv, "proj-1", "main", A, logger)).toBe(true);
+  });
+
   it("builds and stores the open change's diff, so the page's first view is a hit", async () => {
     const { env, kv, deps } = setup({ changeStatus: "open" });
     const outcome = await handleRepoEvent(env, pushed("fix-retries"), deps, logger);
