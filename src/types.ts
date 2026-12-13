@@ -422,6 +422,14 @@ export interface Env {
   // When BETA_GATE is enabled AND REFERRAL_SERVICE_URL is set, new-account creation
   // requires a valid referral/invite code validated against the cloud referral service.
   BETA_GATE?: string;
+  /**
+   * "invite-only" creates new accounts only for identities on the invite list
+   * (`signup_invites`, managed at `/api/admin/signup-invites`; SI-172).
+   * Unset or anything else: open sign-up. Existing accounts are unaffected.
+   */
+  SIGNUP_MODE?: string;
+  /** An https page an invite-only sign-up page points uninvited people to (a waitlist). */
+  SIGNUP_WAITLIST_URL?: string;
   /** "1" turns off agent-initiated signup (`/api/agent-signup`); on by default. */
   AGENT_SIGNUP_DISABLED?: string;
   REFERRAL_SERVICE_URL?: string;

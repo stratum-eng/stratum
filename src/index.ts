@@ -68,6 +68,7 @@ import { scimRouter } from "./routes/scim";
 import { securitySettingsRouter } from "./routes/security-settings";
 import { sessionRouter } from "./routes/sessions";
 import { signupRouter } from "./routes/signup";
+import { signupInvitesRouter } from "./routes/signup-invites";
 import { ssoRouter } from "./routes/sso";
 import { syncRouter } from "./routes/sync";
 import { syncManagementRouter } from "./routes/sync-management";
@@ -253,6 +254,7 @@ app.route("/api/admin/backup", backupRouter);
 app.route("/api/admin/restore", restoreRouter);
 app.route("/api/admin/deletion-jobs", deletionJobsRouter);
 app.route("/api/admin/backfill-project-id", backfillRouter);
+app.route("/api/admin/signup-invites", signupInvitesRouter);
 
 // Redirects from old /ui/* URLs to new paths (backward compatibility)
 app.get("/ui", (c) => c.redirect("/", 301));

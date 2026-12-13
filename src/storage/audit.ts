@@ -56,6 +56,11 @@ export type AuditAction =
   | "deletion.completed"
   | "deletion.incomplete"
   | "deletion.redrive"
+  // An admin invited an email or GitHub login to sign up while sign-up is
+  // invite-only (SI-172), or withdrew an invite. Records the invite id and
+  // which credential granted admin; never the address itself.
+  | "signup_invite.created"
+  | "signup_invite.deleted"
   | "webhook.project_id_backfilled"
   | "branch.created"
   | "branch.deleted"

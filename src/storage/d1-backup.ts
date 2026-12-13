@@ -135,6 +135,10 @@ export const BACKUP_TABLES: readonly string[] = [
   // contributor agreement — the last of which is a record a project may be
   // asked to produce, and cannot be rebuilt from GitHub.
   "external_pull_requests",
+  // Who may sign up while sign-up is invite-only (migration 106, SI-172). An
+  // admin's decisions; a restore that dropped them would lock out everyone
+  // invited and not yet signed up. No foreign keys, so order is free.
+  "signup_invites",
 ];
 
 /**

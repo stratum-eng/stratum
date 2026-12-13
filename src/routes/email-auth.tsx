@@ -7,7 +7,12 @@ import {
   telemetryConsentGiven,
 } from "../analytics/consent";
 import type { AuthKind } from "../analytics/events";
-import { admitAndDeliverCodes, betaGateEnabled, validateInviteCode } from "../beta/gate";
+import {
+  checkSignupAdmission,
+  claimSignupAdmission,
+  recordSignupAdmission,
+  releaseSignupAdmission,
+} from "../beta/signup-access";
 import { getMagicLinkEmail } from "../email/templates";
 import { enforceSameOrigin } from "../middleware/csrf";
 import { completeBrowserSignIn } from "../services/second-factor";
@@ -295,17 +300,13 @@ app.post("/send-signup", async (c) => {
   const emailHash = hashEmail(email);
   logger.info("Processing signup request", { emailHash, username });
 
-  // Closed-beta gate: require a valid invite code before sending the magic link
-  // (fast feedback). The code is re-checked and consumed at verify time.
-  if (betaGateEnabled(c.env)) {
-    if (!inviteCode) {
-      return emailAuthRedirect(c, "error", "invite_required", "/auth/signup");
-    }
-    const inviteCheck = await validateInviteCode(c.env, inviteCode, logger);
-    if (!inviteCheck.valid) {
-      logger.warn("Invalid invite code at signup", { emailHash });
-      return emailAuthRedirect(c, "error", "invalid_invite", "/auth/signup");
-    }
+  // Invite-only sign-up or the closed-beta gate (SI-172): check before sending
+  // the magic link (fast feedback). It is checked again at verify time, where
+  // the account is created.
+  const admission = await checkSignupAdmission(c.env, { email }, inviteCode, logger);
+  if (!admission.allowed) {
+    logger.warn("Sign-up refused by the invite check", { emailHash, reason: admission.reason });
+    return emailAuthRedirect(c, "error", admission.reason, "/auth/signup");
   }
 
   // Check if email sending is configured
@@ -1012,13 +1013,16 @@ async function createAccountFromSignupLink(
   const { email, username, inviteCode, source, telemetryConsent } = input;
   const emailHash = hashEmail(email);
 
-  // Closed-beta gate: re-validate the invite code before creating the account.
-  if (betaGateEnabled(c.env)) {
-    const inviteCheck = await validateInviteCode(c.env, inviteCode, logger);
-    if (!inviteCheck.valid) {
-      logger.warn("Invite code no longer valid at verification", { emailHash });
-      return { ok: false, code: "invalid_invite", path: "/auth/signup" };
-    }
+  // Invite-only sign-up or the closed-beta gate (SI-172), checked again here,
+  // where the account is created: the invite may have been withdrawn, or the
+  // code used, since the link was sent.
+  const admission = await checkSignupAdmission(c.env, { email }, inviteCode, logger);
+  if (!admission.allowed) {
+    logger.warn("Sign-up refused by the invite check at verification", {
+      emailHash,
+      reason: admission.reason,
+    });
+    return { ok: false, code: admission.reason, path: "/auth/signup" };
   }
 
   // Double-check username is still available (race condition protection)
@@ -1043,10 +1047,16 @@ async function createAccountFromSignupLink(
     return { ok: false, code: "username_taken", path: "/auth/signup" };
   }
 
+  // An invite admits one account: take it now, and give it back if the
+  // account can't be created after all (SI-172).
+  const claim = await claimSignupAdmission(c.env, admission, logger);
+  if (!claim.claimed) return { ok: false, code: claim.reason, path: "/auth/signup" };
+
   // Create new user with selected username
   const createResult = await createUser(c.env.DB, email, logger, username, {
     telemetryOptOut: newAccountTelemetryOptOut(c.env, telemetryConsent),
   });
+  if (!createResult.success) await releaseSignupAdmission(c.env, admission);
   if (!createResult.success && createResult.error.statusCode === 409) {
     logger.warn("Username taken at insert during signup verification", { username });
     return { ok: false, code: "username_taken", path: "/auth/signup" };
@@ -1059,12 +1069,18 @@ async function createAccountFromSignupLink(
   const userId = createResult.data.user.id;
   logger.info("New user created via signup", { userId, emailHash, username, source });
 
-  // Beta program: record the redemption, mint this user's 5 codes, and email
-  // them. Best-effort — never blocks the now-created account, and no longer
-  // delays its first redirect either: scheduled past the response where an
-  // ExecutionContext exists, awaited inline where none does (tests).
-  if (betaGateEnabled(c.env)) {
-    const delivery = admitAndDeliverCodes(c.env, { userId, email, inviteCode, source }, logger);
+  // Mark the invite used, or for a referral code record the redemption, mint
+  // this user's 5 codes and email them. Best-effort — never blocks the
+  // now-created account, and no longer delays its first redirect either:
+  // scheduled past the response where an ExecutionContext exists, awaited
+  // inline where none does (tests).
+  if (admission.inviteId !== undefined || admission.usedCode) {
+    const delivery = recordSignupAdmission(
+      c.env,
+      admission,
+      { userId, email, inviteCode, source },
+      logger,
+    );
     const waitUntil = getWaitUntil(c);
     if (waitUntil) waitUntil(delivery);
     else await delivery;

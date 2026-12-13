@@ -8,7 +8,14 @@ import {
   telemetryConsentGiven,
 } from "../analytics/consent";
 import type { AuthKind } from "../analytics/events";
-import { admitAndDeliverCodes, betaGateEnabled, validateInviteCode } from "../beta/gate";
+import { betaGateEnabled } from "../beta/gate";
+import {
+  checkSignupAdmission,
+  claimSignupAdmission,
+  inviteOnlySignup,
+  recordSignupAdmission,
+  releaseSignupAdmission,
+} from "../beta/signup-access";
 import { enforceSameOrigin } from "../middleware/csrf";
 import { completeBrowserSignIn } from "../services/second-factor";
 import { usernameNamespaceTaken } from "../storage/project-namespace";
@@ -38,7 +45,7 @@ import { getWaitUntil } from "../utils/execution-ctx";
 import { type Logger, createLogger } from "../utils/logger";
 import { consumePostLoginRedirect } from "../utils/post-login-redirect";
 import { sanitizeUsername, validateUsername } from "../utils/username-validation";
-import { InviteCodeField, UsernameField } from "./signup";
+import { INVITE_ONLY_MESSAGES, InviteCodeField, SignupClosedNotice, UsernameField } from "./signup";
 
 export type OAuthProvider = "github" | "google";
 
@@ -69,6 +76,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   invite_required: "Stratum is in closed beta — an invite code is required to sign up.",
   invalid_invite: "That invite code isn't valid or has already been used.",
   signup_failed: "Failed to create account. Please try again.",
+  ...INVITE_ONLY_MESSAGES,
 };
 
 const PROVIDER_LABEL: Record<OAuthProvider, string> = { github: "GitHub", google: "Google" };
@@ -230,7 +238,41 @@ app.get("/", async (c) => {
   const typed = c.req.query("username");
   const username = typed !== undefined ? typed : (record.suggestedUsername ?? "");
   const betaGate = betaGateEnabled(c.env);
+  const inviteOnly = inviteOnlySignup(c.env);
   const providerLabel = PROVIDER_LABEL[record.provider];
+
+  // Invite-only with no code to offer instead (SI-172): an identity that isn't
+  // invited is told so here, not after choosing a name. The POST checks again.
+  if (inviteOnly && !betaGate) {
+    const admission = await checkSignupAdmission(
+      c.env,
+      { email: record.email, githubLogin: record.github?.login },
+      undefined,
+      logger,
+    );
+    if (!admission.allowed) {
+      return c.html(
+        <AuthShell title="Invite-only for now">
+          <h1 class="auth-shell-title">Invite-only for now</h1>
+          <p class="auth-shell-lead">
+            {providerLabel}
+            {record.github ? ` account @${record.github.login}` : ""} with{" "}
+            <strong>{record.email}</strong> hasn't been invited to Stratum.
+          </p>
+          {admission.reason === "invite_check_failed" ? (
+            <p class="auth-shell-alert" role="alert">
+              {INVITE_ONLY_MESSAGES.invite_check_failed}
+            </p>
+          ) : (
+            <SignupClosedNotice env={c.env} />
+          )}
+          <p class="auth-shell-alt">
+            Already have an account? <a href="/auth/login">Sign in</a>
+          </p>
+        </AuthShell>,
+      );
+    }
+  }
 
   return c.html(
     <AuthShell
@@ -258,7 +300,7 @@ app.get("/", async (c) => {
       <form class="auth-shell-form" action={COMPLETE_SIGNUP_PATH} method="post" id="signupForm">
         <UsernameField value={username} autofocus hint={usernameHint(username)} />
 
-        {betaGate ? <InviteCodeField /> : null}
+        {betaGate ? <InviteCodeField required={!inviteOnly} /> : null}
 
         <div class="auth-shell-check">
           <input type="checkbox" id="rememberMe" name="rememberMe" value="true" checked />
@@ -348,15 +390,22 @@ app.post("/", async (c) => {
     return issueSessionAndRedirect(c, existing.data.id, record, rememberMe, logger, "signin");
   }
 
-  // Closed beta: the gate is enforced here rather than in the callback, which is
-  // what lets an OAuth signup present a code at all.
-  if (betaGateEnabled(c.env)) {
-    if (!inviteCode) return formError(c, "invite_required", username);
-    const inviteCheck = await validateInviteCode(c.env, inviteCode, logger);
-    if (!inviteCheck.valid) {
-      logger.warn("Invalid invite code at OAuth signup", { provider: record.provider });
-      return formError(c, "invalid_invite", username);
-    }
+  // Invite-only sign-up or the closed beta (SI-172): enforced here rather than
+  // in the callback, which is what lets an OAuth signup present a code at all.
+  // The email is the provider's verified one, and the GitHub login comes from
+  // GitHub itself.
+  const admission = await checkSignupAdmission(
+    c.env,
+    { email: record.email, githubLogin: record.github?.login },
+    inviteCode,
+    logger,
+  );
+  if (!admission.allowed) {
+    logger.warn("OAuth sign-up refused by the invite check", {
+      provider: record.provider,
+      reason: admission.reason,
+    });
+    return formError(c, admission.reason, username);
   }
 
   const taken = await getUserByUsername(c.env.DB, username, logger);
@@ -369,12 +418,18 @@ app.post("/", async (c) => {
   }
   if (namespaceTaken.data) return formError(c, "username_taken", username);
 
+  // An invite admits one account: take it now, and give it back if the
+  // account can't be created after all (SI-172).
+  const claim = await claimSignupAdmission(c.env, admission, logger);
+  if (!claim.claimed) return formError(c, claim.reason, username);
+
   const created = await createUser(c.env.DB, record.email, logger, username, {
     telemetryOptOut: newAccountTelemetryOptOut(
       c.env,
       telemetryConsentGiven(body[TELEMETRY_CONSENT_FIELD]),
     ),
   });
+  if (!created.success) await releaseSignupAdmission(c.env, admission);
   if (!created.success && created.error.statusCode === 409) {
     return formError(c, "username_taken", username);
   }
@@ -404,12 +459,13 @@ app.post("/", async (c) => {
     if (!linked.success) logger.error("Failed to link GitHub account", linked.error, { userId });
   }
 
-  if (betaGateEnabled(c.env)) {
+  if (admission.inviteId !== undefined || admission.usedCode) {
     // Best-effort and already error-swallowing, so the redirect need not wait
     // on the referral service and the mail provider; inline only where there
     // is no ExecutionContext to hand it to (tests, non-Workers runtimes).
-    const delivery = admitAndDeliverCodes(
+    const delivery = recordSignupAdmission(
       c.env,
+      admission,
       { userId, email: record.email, inviteCode, source: `${record.provider}_oauth` },
       logger,
     );

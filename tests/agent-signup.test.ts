@@ -204,6 +204,62 @@ describe("POST /api/agent-signup", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("sends no sign-up link to an address with no invite (SI-172)", async () => {
+    const closed = makeEnv({ SIGNUP_MODE: "invite-only" });
+    const form = new FormData();
+    form.append("email", "stranger@example.com");
+    form.append("username", "stranger");
+    const res = await app.fetch(
+      new Request(`${ORIGIN}/auth/email/send-signup`, {
+        method: "POST",
+        headers: { Origin: ORIGIN, "CF-Connecting-IP": "203.0.113.7" },
+        body: form,
+      }),
+      closed,
+    );
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toContain("error=not_invited");
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses an address with no invite while sign-up is invite-only (SI-172)", async () => {
+    const closed = makeEnv({ SIGNUP_MODE: "invite-only" });
+    const { status, json } = await requestSignup(BODY, closed);
+    expect(status).toBe(403);
+    expect(json.code).toBe("NOT_INVITED");
+    expect(sent).toHaveLength(0);
+  });
+
+  it("creates the account for an invited address and marks the invite used (SI-172)", async () => {
+    const closed = makeEnv({ SIGNUP_MODE: "invite-only" });
+    raw
+      .prepare(
+        "INSERT INTO signup_invites (id, email, created_at) VALUES ('sinv_1', 'dev@example.com', '2026-12-13T00:00:00Z')",
+      )
+      .run();
+    expect((await requestSignup(BODY, closed)).status).toBe(202);
+    const res = await approve(approvalTokenFromEmail(), closed);
+    expect(res.status).toBeLessThan(400);
+    expect(raw.prepare("SELECT id FROM users WHERE email = 'dev@example.com'").get()).toBeTruthy();
+    const invite = raw.prepare("SELECT accepted_user_id FROM signup_invites").get() as {
+      accepted_user_id: string | null;
+    };
+    expect(invite.accepted_user_id).toMatch(/^usr_/);
+  });
+
+  it("refuses at approval when the invite was withdrawn after the request (SI-172)", async () => {
+    const closed = makeEnv({ SIGNUP_MODE: "invite-only" });
+    raw
+      .prepare(
+        "INSERT INTO signup_invites (id, email, created_at) VALUES ('sinv_1', 'dev@example.com', '2026-12-13T00:00:00Z')",
+      )
+      .run();
+    expect((await requestSignup(BODY, closed)).status).toBe(202);
+    raw.prepare("DELETE FROM signup_invites").run();
+    await approve(approvalTokenFromEmail(), closed);
+    expect(raw.prepare("SELECT id FROM users WHERE email = 'dev@example.com'").get()).toBeFalsy();
+  });
+
   it("is off when AGENT_SIGNUP_DISABLED=1", async () => {
     const off = makeEnv({ AGENT_SIGNUP_DISABLED: "1" });
     const { status, json } = await requestSignup(BODY, off);

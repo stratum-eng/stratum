@@ -1,8 +1,15 @@
 import { type Context, Hono } from "hono";
 import { newAccountTelemetryOptOut } from "../analytics/consent";
+import { inviteOnlySignup } from "../beta/signup-access";
 import { deriveUsernameBase, findAvailableUsername } from "../services/sso-usernames";
 import { recordAudit } from "../storage/audit";
 import { ensureOrgMember } from "../storage/orgs";
+import {
+  claimSignupInvite,
+  findSignupInvite,
+  markSignupInviteAccepted,
+  releaseSignupInvite,
+} from "../storage/signup-invites";
 import {
   type ScimScopedUser,
   type ScimUserFilter,
@@ -501,27 +508,69 @@ app.post("/Users", async (c) => {
   } else {
     // The beta gate is deliberately bypassed here (as in OIDC JIT): SCIM
     // provisioning is authorized by the connection's DNS-verified email
-    // domain, a stronger gate than a referral code.
+    // domain, a stronger gate than a referral code. While sign-up is
+    // invite-only (SI-172) a new account needs an invite here too; existing
+    // accounts are adopted as before.
+    let inviteId: string | undefined;
+    if (inviteOnlySignup(c.env)) {
+      let invite: Awaited<ReturnType<typeof findSignupInvite>>;
+      try {
+        invite = await findSignupInvite(c.env.DB, { email });
+      } catch (error) {
+        logger.error(
+          "Could not read the sign-up invite list",
+          error instanceof Error ? error : undefined,
+        );
+        return scimError(500, "Failed to provision user");
+      }
+      // Taken before the account is created, so an invite admits one account
+      // even when two provisions race.
+      let claimed = false;
+      if (invite) {
+        try {
+          claimed = await claimSignupInvite(c.env.DB, invite.id);
+        } catch (error) {
+          logger.error(
+            "Could not claim a sign-up invite",
+            error instanceof Error ? error : undefined,
+          );
+          return scimError(500, "Failed to provision user");
+        }
+      }
+      if (!invite || !claimed) {
+        return scimError(
+          403,
+          "New accounts are invite-only for now, and this address has no invite",
+        );
+      }
+      inviteId = invite.id;
+    }
     const base = deriveUsernameBase(email);
+    // A lookup that throws after the claim gives the invite back first.
+    const pickUsername = async () => {
+      try {
+        return await findAvailableUsername(c.env.DB, logger, base);
+      } catch (error) {
+        if (inviteId !== undefined) await releaseSignupInvite(c.env.DB, inviteId);
+        throw error;
+      }
+    };
     // An IdP is provisioning this account; the person it is for is not here to
     // ask, so an instance that asks at signup creates it opted out (#257).
     const createOptions = { telemetryOptOut: newAccountTelemetryOptOut(c.env, false) };
-    const created = await createUser(
-      c.env.DB,
-      email,
-      logger,
-      await findAvailableUsername(c.env.DB, logger, base),
-      createOptions,
-    );
+    const created = await createUser(c.env.DB, email, logger, await pickUsername(), createOptions);
     if (created.success) {
       userId = created.data.user.id;
       adopted = false;
+      if (inviteId !== undefined) await markSignupInviteAccepted(c.env.DB, inviteId, userId);
     } else {
       // The insert may have lost the EMAIL race: a concurrent OIDC JIT login
       // or duplicate POST created the account after the existence check above.
       // If the user exists now, fall into the adopt path instead of erroring.
       const raced = await getUserByEmail(c.env.DB, email, logger);
       if (raced.success) {
+        // Adopted, not created: the invite goes back.
+        if (inviteId !== undefined) await releaseSignupInvite(c.env.DB, inviteId);
         if (raced.data.deletingAt) {
           return scimError(409, "A conflicting account already exists", "uniqueness");
         }
@@ -533,12 +582,16 @@ app.post("/Users", async (c) => {
           c.env.DB,
           email,
           logger,
-          await findAvailableUsername(c.env.DB, logger, base),
+          await pickUsername(),
           createOptions,
         );
-        if (!retried.success) return scimError(500, "Failed to provision user");
+        if (!retried.success) {
+          if (inviteId !== undefined) await releaseSignupInvite(c.env.DB, inviteId);
+          return scimError(500, "Failed to provision user");
+        }
         userId = retried.data.user.id;
         adopted = false;
+        if (inviteId !== undefined) await markSignupInviteAccepted(c.env.DB, inviteId, userId);
       }
     }
   }
