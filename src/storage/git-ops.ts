@@ -2000,20 +2000,28 @@ export async function deleteStagedTrees(
           `${stagedTreeKey(projectId, workspace)}/`,
           `${STAGED_TREE_SHA_PREFIX}${projectId}/${workspace}/`,
         ];
-  // Every key is listed before any is deleted, so a cursor never has to
-  // survive the deletes of its own page.
-  const keys: string[] = [];
-  for (const prefix of prefixes) {
-    let cursor: string | undefined;
-    do {
-      const page = await bucket.list({ prefix, ...(cursor !== undefined ? { cursor } : {}) });
-      for (const object of page.objects) keys.push(object.key);
-      cursor = page.truncated ? page.cursor : undefined;
-    } while (cursor !== undefined);
-  }
+  // Each pass lists every key before deleting any, so a cursor never has to
+  // survive the deletes of its own page. A tree staged by a commit still in
+  // flight can land after a pass has listed, so the passes repeat until one
+  // finds nothing (at most three; a tree still arriving after that is left
+  // to the bucket's lifecycle rule).
   if (workspace !== undefined) await bucket.delete(stagedTreeKey(projectId, workspace));
-  for (let i = 0; i < keys.length; i += 1000) await bucket.delete(keys.slice(i, i + 1000));
-  return keys.length;
+  let deleted = 0;
+  for (let pass = 0; pass < 3; pass++) {
+    const keys: string[] = [];
+    for (const prefix of prefixes) {
+      let cursor: string | undefined;
+      do {
+        const page = await bucket.list({ prefix, ...(cursor !== undefined ? { cursor } : {}) });
+        for (const object of page.objects) keys.push(object.key);
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor !== undefined);
+    }
+    if (keys.length === 0) break;
+    for (let i = 0; i < keys.length; i += 1000) await bucket.delete(keys.slice(i, i + 1000));
+    deleted += keys.length;
+  }
+  return deleted;
 }
 
 /** Load a workspace's staged tip tree from R2 (see stageWorkspaceTree). */

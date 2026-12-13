@@ -54,6 +54,25 @@ describe("deleteStagedTrees (SI-186)", () => {
     );
   });
 
+  it("sweeps again for a tree staged after its first listing", async () => {
+    const bucket = makeFakeR2();
+    seed(bucket);
+    const list = bucket.list.bind(bucket);
+    let calls = 0;
+    bucket.list = (async (options: R2ListOptions) => {
+      calls += 1;
+      const page = await list(options);
+      // A commit in flight stages a new tree once the first pass has listed.
+      if (calls === 2) bucket.store.set(stagedTreeShaKey("proj_1", "a", "late"), bytes);
+      return page;
+    }) as typeof bucket.list;
+
+    const deleted = await deleteStagedTrees(bucket, "proj_1");
+
+    expect(deleted).toBe(7);
+    expect(bucket.store.has(stagedTreeShaKey("proj_1", "a", "late"))).toBe(false);
+  });
+
   it("is a no-op on an empty bucket", async () => {
     expect(await deleteStagedTrees(makeFakeR2(), "proj_1")).toBe(0);
     expect(await deleteStagedTrees(makeFakeR2(), "proj_1", "a")).toBe(0);
