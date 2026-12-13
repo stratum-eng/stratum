@@ -654,9 +654,25 @@ export async function recordExternalImport(
             input.changeId,
             kept,
           ),
+        // Only when the statement above recorded this import (same batch, so
+        // the same transaction): a retried or refused write leaves the change
+        // as it was.
         db
-          .prepare("UPDATE changes SET created_by_user_id = ? WHERE id = ? AND status = 'external'")
-          .bind(input.importedBy, input.changeId),
+          .prepare(
+            `UPDATE changes SET created_by_user_id = ? WHERE id = ? AND status = 'external'
+               AND EXISTS (SELECT 1 FROM external_pull_requests
+                            WHERE project_id = ? AND pr_number = ? AND change_id = ?
+                              AND imported_at = ? AND imported_by = ?)`,
+          )
+          .bind(
+            input.importedBy,
+            input.changeId,
+            input.projectId,
+            input.prNumber,
+            input.changeId,
+            now,
+            input.importedBy,
+          ),
       ]);
       if ((recorded?.meta?.changes ?? 0) > 0) return ok(undefined);
       // Nothing written: either no such row (as before, not an error) or an

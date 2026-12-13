@@ -233,6 +233,55 @@ describe("recordExternalImport leaves out accounts being deleted (SI-196)", () =
     expect(authorsOf(raw, 1)).toEqual([bob]);
   });
 
+  it("makes the importer the change's author only when the import is recorded", async () => {
+    const { db, raw } = makeSqliteD1();
+    insert(raw, 1, null);
+    raw
+      .prepare(
+        "INSERT INTO changes (id, project, workspace, status, created_by_user_id) VALUES ('chg_1', 'p', 'w', 'external', 'usr_bot')",
+      )
+      .run();
+    const carol = { name: "Carol", email: "carol@example.com" };
+    addUser(raw, "usr_jane", "jane@example.com", false);
+    addUser(raw, "usr_bob", "bob@example.com", false);
+    addUser(raw, "usr_carol", "carol@example.com", false);
+    const marked = ["usr_jane", "usr_bob", "usr_carol"];
+    let batches = 0;
+    // Each write finds another author's account newly marked for deletion.
+    const racing = {
+      prepare: (sql: string) => db.prepare(sql),
+      batch: async (stmts: D1PreparedStatement[]) => {
+        const id = marked[batches];
+        batches += 1;
+        raw.prepare("UPDATE users SET deleting_at = '2026-01-02' WHERE id = ?").run(id ?? "");
+        return db.batch(stmts);
+      },
+    } as unknown as D1Database;
+
+    const result = await recordExternalImport(racing, logger, importInput([jane, bob, carol]));
+
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.code).toBe("CONFLICT");
+    expect(batches).toBe(3);
+    expect(authorsOf(raw, 1)).toBeNull();
+    const change = raw
+      .prepare("SELECT created_by_user_id FROM changes WHERE id = 'chg_1'")
+      .get() as {
+      created_by_user_id: string;
+    };
+    expect(change.created_by_user_id).toBe("usr_bot");
+
+    const recorded = await recordExternalImport(db, logger, importInput([jane, bob, carol]));
+    expect(recorded).toEqual({ success: true, data: undefined });
+    expect(authorsOf(raw, 1)).toEqual([]);
+    const after = raw
+      .prepare("SELECT created_by_user_id FROM changes WHERE id = 'chg_1'")
+      .get() as {
+      created_by_user_id: string;
+    };
+    expect(after.created_by_user_id).toBe("usr_importer");
+  });
+
   it("is still not an error when the row doesn't match the change", async () => {
     const { db, raw } = makeSqliteD1();
     insert(raw, 1, null);
