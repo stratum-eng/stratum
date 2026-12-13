@@ -4,7 +4,12 @@ import { inviteOnlySignup } from "../beta/signup-access";
 import { deriveUsernameBase, findAvailableUsername } from "../services/sso-usernames";
 import { recordAudit } from "../storage/audit";
 import { ensureOrgMember } from "../storage/orgs";
-import { findSignupInvite, markSignupInviteAccepted } from "../storage/signup-invites";
+import {
+  claimSignupInvite,
+  findSignupInvite,
+  markSignupInviteAccepted,
+  releaseSignupInvite,
+} from "../storage/signup-invites";
 import {
   type ScimScopedUser,
   type ScimUserFilter,
@@ -518,7 +523,21 @@ app.post("/Users", async (c) => {
         );
         return scimError(500, "Failed to provision user");
       }
-      if (!invite) {
+      // Taken before the account is created, so an invite admits one account
+      // even when two provisions race.
+      let claimed = false;
+      if (invite) {
+        try {
+          claimed = await claimSignupInvite(c.env.DB, invite.id);
+        } catch (error) {
+          logger.error(
+            "Could not claim a sign-up invite",
+            error instanceof Error ? error : undefined,
+          );
+          return scimError(500, "Failed to provision user");
+        }
+      }
+      if (!invite || !claimed) {
         return scimError(
           403,
           "New accounts are invite-only for now, and this address has no invite",
@@ -547,6 +566,8 @@ app.post("/Users", async (c) => {
       // If the user exists now, fall into the adopt path instead of erroring.
       const raced = await getUserByEmail(c.env.DB, email, logger);
       if (raced.success) {
+        // Adopted, not created: the invite goes back.
+        if (inviteId !== undefined) await releaseSignupInvite(c.env.DB, inviteId);
         if (raced.data.deletingAt) {
           return scimError(409, "A conflicting account already exists", "uniqueness");
         }
@@ -561,7 +582,10 @@ app.post("/Users", async (c) => {
           await findAvailableUsername(c.env.DB, logger, base),
           createOptions,
         );
-        if (!retried.success) return scimError(500, "Failed to provision user");
+        if (!retried.success) {
+          if (inviteId !== undefined) await releaseSignupInvite(c.env.DB, inviteId);
+          return scimError(500, "Failed to provision user");
+        }
         userId = retried.data.user.id;
         adopted = false;
         if (inviteId !== undefined) await markSignupInviteAccepted(c.env.DB, inviteId, userId);

@@ -131,7 +131,43 @@ export async function deleteSignupInvite(db: D1Database, id: string): Promise<bo
   return (result.meta?.changes ?? 0) > 0;
 }
 
-/** Record the account an invite created. Best effort: the account exists either way. */
+/**
+ * Take an invite for one account, just before that account is created. A
+ * conditional write, so of two sign-ups racing on one invite only one wins.
+ * Answers whether this caller got it. Throws on a failed write, so a caller
+ * can refuse rather than create an account the invite was never charged for.
+ */
+export async function claimSignupInvite(
+  db: D1Database,
+  id: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const result = await db
+    .prepare("UPDATE signup_invites SET accepted_at = ? WHERE id = ? AND accepted_at IS NULL")
+    .bind(now.toISOString(), id)
+    .run();
+  return (result.meta?.changes ?? 0) === 1;
+}
+
+/**
+ * Give a claimed invite back when the account could not be created after
+ * all. Only a claim with no account recorded is released. Best effort: a
+ * claim left behind only means an admin re-invites.
+ */
+export async function releaseSignupInvite(db: D1Database, id: string): Promise<void> {
+  await db
+    .prepare(
+      "UPDATE signup_invites SET accepted_at = NULL WHERE id = ? AND accepted_user_id IS NULL",
+    )
+    .bind(id)
+    .run()
+    .catch(() => undefined);
+}
+
+/**
+ * Record which account a claimed invite created. Best effort: the claim
+ * already keeps the invite from admitting anyone else.
+ */
 export async function markSignupInviteAccepted(
   db: D1Database,
   id: string,
@@ -140,7 +176,7 @@ export async function markSignupInviteAccepted(
 ): Promise<void> {
   await db
     .prepare(
-      "UPDATE signup_invites SET accepted_at = ?, accepted_user_id = ? WHERE id = ? AND accepted_at IS NULL",
+      "UPDATE signup_invites SET accepted_at = COALESCE(accepted_at, ?), accepted_user_id = ? WHERE id = ? AND accepted_user_id IS NULL",
     )
     .bind(now.toISOString(), userId, id)
     .run()

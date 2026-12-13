@@ -1,6 +1,11 @@
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkSignupAdmission, recordSignupAdmission } from "../src/beta/signup-access";
+import {
+  checkSignupAdmission,
+  claimSignupAdmission,
+  recordSignupAdmission,
+  releaseSignupAdmission,
+} from "../src/beta/signup-access";
 import { signupInvitesRouter } from "../src/routes/signup-invites";
 import {
   DuplicateInviteError,
@@ -132,6 +137,52 @@ describe("checkSignupAdmission", () => {
       allowed: false,
       reason: "invalid_invite",
     });
+  });
+
+  it("lets only one of two racing sign-ups take an invite, and takes it back on failure", async () => {
+    const { env } = makeEnv({ SIGNUP_MODE: "invite-only" });
+    const invite = await createSignupInvite(env.DB, { email: "a@example.com" });
+    // Both pass the check before either creates its account.
+    const first = await checkSignupAdmission(env, { email: "a@example.com" }, "", logger);
+    const second = await checkSignupAdmission(env, { email: "a@example.com" }, "", logger);
+    if (!first.allowed || !second.allowed) throw new Error("both should pass the check");
+    expect(await claimSignupAdmission(env, first, logger)).toEqual({ claimed: true });
+    expect(await claimSignupAdmission(env, second, logger)).toEqual({
+      claimed: false,
+      reason: "not_invited",
+    });
+    // The first account couldn't be created after all: the invite is free again.
+    await releaseSignupAdmission(env, first);
+    expect((await findSignupInvite(env.DB, { email: "a@example.com" }))?.id).toBe(invite.id);
+  });
+
+  it("refuses when the claim can't be written", async () => {
+    const { env, raw } = makeEnv({ SIGNUP_MODE: "invite-only" });
+    const invite = await createSignupInvite(env.DB, { email: "a@example.com" });
+    raw.exec("DROP TABLE signup_invites");
+    expect(await claimSignupAdmission(env, { inviteId: invite.id }, logger)).toEqual({
+      claimed: false,
+      reason: "invite_check_failed",
+    });
+  });
+
+  it("keeps a claimed invite once its account is recorded", async () => {
+    const { env, raw } = makeEnv({ SIGNUP_MODE: "invite-only" });
+    const invite = await createSignupInvite(env.DB, { email: "a@example.com" });
+    await claimSignupAdmission(env, { inviteId: invite.id }, logger);
+    await recordSignupAdmission(
+      env,
+      { inviteId: invite.id, usedCode: false },
+      { userId: "usr_1", email: "a@example.com", inviteCode: "", source: "email" },
+      logger,
+    );
+    await releaseSignupAdmission(env, { inviteId: invite.id });
+    const row = raw.prepare("SELECT accepted_at, accepted_user_id FROM signup_invites").get() as {
+      accepted_at: string | null;
+      accepted_user_id: string | null;
+    };
+    expect(row.accepted_user_id).toBe("usr_1");
+    expect(row.accepted_at).not.toBeNull();
   });
 
   it("marks the invite used once the account exists", async () => {

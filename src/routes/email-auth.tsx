@@ -7,7 +7,12 @@ import {
   telemetryConsentGiven,
 } from "../analytics/consent";
 import type { AuthKind } from "../analytics/events";
-import { checkSignupAdmission, recordSignupAdmission } from "../beta/signup-access";
+import {
+  checkSignupAdmission,
+  claimSignupAdmission,
+  recordSignupAdmission,
+  releaseSignupAdmission,
+} from "../beta/signup-access";
 import { getMagicLinkEmail } from "../email/templates";
 import { enforceSameOrigin } from "../middleware/csrf";
 import { completeBrowserSignIn } from "../services/second-factor";
@@ -1042,10 +1047,16 @@ async function createAccountFromSignupLink(
     return { ok: false, code: "username_taken", path: "/auth/signup" };
   }
 
+  // An invite admits one account: take it now, and give it back if the
+  // account can't be created after all (SI-172).
+  const claim = await claimSignupAdmission(c.env, admission, logger);
+  if (!claim.claimed) return { ok: false, code: claim.reason, path: "/auth/signup" };
+
   // Create new user with selected username
   const createResult = await createUser(c.env.DB, email, logger, username, {
     telemetryOptOut: newAccountTelemetryOptOut(c.env, telemetryConsent),
   });
+  if (!createResult.success) await releaseSignupAdmission(c.env, admission);
   if (!createResult.success && createResult.error.statusCode === 409) {
     logger.warn("Username taken at insert during signup verification", { username });
     return { ok: false, code: "username_taken", path: "/auth/signup" };

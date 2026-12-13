@@ -11,8 +11,10 @@ import type { AuthKind } from "../analytics/events";
 import { betaGateEnabled } from "../beta/gate";
 import {
   checkSignupAdmission,
+  claimSignupAdmission,
   inviteOnlySignup,
   recordSignupAdmission,
+  releaseSignupAdmission,
 } from "../beta/signup-access";
 import { enforceSameOrigin } from "../middleware/csrf";
 import { completeBrowserSignIn } from "../services/second-factor";
@@ -416,12 +418,18 @@ app.post("/", async (c) => {
   }
   if (namespaceTaken.data) return formError(c, "username_taken", username);
 
+  // An invite admits one account: take it now, and give it back if the
+  // account can't be created after all (SI-172).
+  const claim = await claimSignupAdmission(c.env, admission, logger);
+  if (!claim.claimed) return formError(c, claim.reason, username);
+
   const created = await createUser(c.env.DB, record.email, logger, username, {
     telemetryOptOut: newAccountTelemetryOptOut(
       c.env,
       telemetryConsentGiven(body[TELEMETRY_CONSENT_FIELD]),
     ),
   });
+  if (!created.success) await releaseSignupAdmission(c.env, admission);
   if (!created.success && created.error.statusCode === 409) {
     return formError(c, "username_taken", username);
   }

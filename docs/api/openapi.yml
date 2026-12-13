@@ -7080,8 +7080,14 @@ paths:
           application/json:
             schema:
               type: object
+              description: Exactly one of email or github.
+              oneOf:
+                - required: [email]
+                  not: { required: [github] }
+                - required: [github]
+                  not: { required: [email] }
               properties:
-                email: { type: string, description: "Exactly one of email or github" }
+                email: { type: string, format: email }
                 github: { type: string, description: "A GitHub login; a leading @ is dropped" }
                 note: { type: string, maxLength: 200 }
       responses:

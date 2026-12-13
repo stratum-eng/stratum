@@ -13,10 +13,17 @@
  * Only account creation is gated. Signing in to an existing account, its
  * sessions and its tokens are unchanged. Every path that creates an account
  * (email and agent sign-up, GitHub and Google sign-up, organization SSO and
- * SCIM) asks {@link checkSignupAdmission} first, and calls
+ * SCIM) asks {@link checkSignupAdmission} first, calls
+ * {@link claimSignupAdmission} right before it creates the account (and
+ * {@link releaseSignupAdmission} if that fails), and calls
  * {@link recordSignupAdmission} once the account exists.
  */
-import { findSignupInvite, markSignupInviteAccepted } from "../storage/signup-invites";
+import {
+  claimSignupInvite,
+  findSignupInvite,
+  markSignupInviteAccepted,
+  releaseSignupInvite,
+} from "../storage/signup-invites";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
 import { admitAndDeliverCodes, betaGateEnabled, validateInviteCode } from "./gate";
@@ -84,7 +91,38 @@ export async function checkSignupAdmission(
 }
 
 /**
- * Once the account exists: mark the invite used, and for a referral code,
+ * Take the invite for this account, right before it is created, so an invite
+ * admits one account even when two sign-ups race (SI-172). Answers false when
+ * another sign-up took it first or the claim could not be written: refuse
+ * then, with `not_invited` or `invite_check_failed`. An admission without an
+ * invite (open sign-up, a referral code) needs no claim.
+ */
+export async function claimSignupAdmission(
+  env: Env,
+  admission: { inviteId?: string },
+  logger: Logger,
+): Promise<{ claimed: true } | { claimed: false; reason: SignupRefusal }> {
+  if (admission.inviteId === undefined) return { claimed: true };
+  try {
+    if (await claimSignupInvite(env.DB, admission.inviteId)) return { claimed: true };
+    logger.warn("Sign-up invite already used", { inviteId: admission.inviteId });
+    return { claimed: false, reason: "not_invited" };
+  } catch (error) {
+    logger.error("Could not claim a sign-up invite", error instanceof Error ? error : undefined);
+    return { claimed: false, reason: "invite_check_failed" };
+  }
+}
+
+/** Give a claimed invite back when its account could not be created. Never throws. */
+export async function releaseSignupAdmission(
+  env: Env,
+  admission: { inviteId?: string },
+): Promise<void> {
+  if (admission.inviteId !== undefined) await releaseSignupInvite(env.DB, admission.inviteId);
+}
+
+/**
+ * Once the account exists: record it on the invite, and for a referral code,
  * record the redemption and mint the new user's codes. Best effort and never
  * throws; the returned promise can be handed to `waitUntil`.
  */

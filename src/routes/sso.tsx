@@ -8,7 +8,12 @@ import { completeBrowserSignIn } from "../services/second-factor";
 import { deriveUsernameBase, findAvailableUsername, randomHex } from "../services/sso-usernames";
 import { getIdentityByIssuerSubject, upsertIdentity } from "../storage/identities";
 import { ensureOrgMember, getOrg } from "../storage/orgs";
-import { findSignupInvite, markSignupInviteAccepted } from "../storage/signup-invites";
+import {
+  claimSignupInvite,
+  findSignupInvite,
+  markSignupInviteAccepted,
+  releaseSignupInvite,
+} from "../storage/signup-invites";
 import {
   OIDC_STATE_TTL_SECONDS,
   type OidcLoginState,
@@ -741,7 +746,21 @@ async function resolveSsoUser(
         );
         return { kind: "server_error" };
       }
-      if (!invite) {
+      // Taken before the account is created, so an invite admits one account
+      // even when two first logins race.
+      let claimed = false;
+      if (invite) {
+        try {
+          claimed = await claimSignupInvite(db, invite.id);
+        } catch (error) {
+          logger.error(
+            "Could not claim a sign-up invite",
+            error instanceof Error ? error : undefined,
+          );
+          return { kind: "server_error" };
+        }
+      }
+      if (!invite || !claimed) {
         logger.warn("Blocked SSO account creation: not invited", { orgId: connection.orgId });
         return { kind: "redirect", code: "not_invited" };
       }
@@ -763,6 +782,8 @@ async function resolveSsoUser(
       // The email UNIQUE race: the racing login created the account — adopt it.
       // Residual: a username-UNIQUE loss on both attempts (double random-suffix
       // collision) lands here too and 500s; the user's retry succeeds.
+      // No account of ours was made, so the invite goes back.
+      if (inviteId !== undefined) await releaseSignupInvite(db, inviteId);
       const raced = await getUserByEmail(db, claims.email, logger);
       if (!raced.success || isDisabled(raced.data)) {
         logger.error("Failed to JIT-create SSO user", created.error);
