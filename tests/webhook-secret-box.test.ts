@@ -68,6 +68,12 @@ describe("webhook secret box", () => {
     expect(await openWebhookSecret(tampered, "wh_1", env)).toBeNull();
     expect(await openWebhookSecret("enc:v1:", "wh_1", env)).toBeNull();
     expect(await openWebhookSecret("enc:v1:deadbeef:!!!", "wh_1", env)).toBeNull();
+    // Malformed payloads under the current key's own id resolve to null too,
+    // so a delivery records a failure rather than throwing.
+    const id = sealedKeyId(stored);
+    expect(await openWebhookSecret(`enc:v1:${id}:!!!`, "wh_1", env)).toBeNull();
+    expect(await openWebhookSecret(`enc:v1:${id}:`, "wh_1", env)).toBeNull();
+    expect(await openWebhookSecret(`enc:v1:${id}:AAAA`, "wh_1", env)).toBeNull();
   });
 
   it("opens with the previous key during a rotation, and only names a key it has", async () => {
