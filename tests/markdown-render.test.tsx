@@ -2,7 +2,7 @@ import { renderToString } from "hono/jsx/dom/server";
 import { describe, expect, it } from "vitest";
 import { ProjectHeader } from "../src/ui/components/project-header";
 import { Layout } from "../src/ui/layout";
-import { headingSlug, renderMarkdown } from "../src/ui/markdown";
+import { headingSlug, renderMarkdown, unnestLinks } from "../src/ui/markdown";
 import { FileViewerPage } from "../src/ui/pages/file-viewer";
 import { IssueDetailPage } from "../src/ui/pages/issues";
 import { CSS } from "../src/ui/styles";
@@ -286,6 +286,24 @@ describe("renderMarkdown: images from other sites in text written on the site", 
       '<a href="https://ci.example/run" rel="noopener noreferrer" target="_blank">CI</a>',
     );
     expect(html.match(/<a /g)).toHaveLength(1);
+  });
+
+  it("keeps a raw HTML badge's own link, with the image's words inside it (SI-156)", () => {
+    const html = renderMarkdown(
+      '<a href="https://ci.example/run"><img src="https://ci.example/badge.svg" alt="CI"></a>',
+    );
+    expect(html).not.toContain("<img");
+    expect(html.match(/<a /g)).toHaveLength(1);
+    expect(html).toContain(
+      '<a href="https://ci.example/run" rel="noopener noreferrer" target="_blank">CI</a>',
+    );
+  });
+
+  it("leaves links that are not nested as they are", () => {
+    expect(unnestLinks('<a href="/a">a</a> and <a href="/b">b</a>')).toBe(
+      '<a href="/a">a</a> and <a href="/b">b</a>',
+    );
+    expect(unnestLinks('<a href="/a">x <a href="/b">y</a> z</a>')).toBe('<a href="/a">x y z</a>');
   });
 
   it("still shows images stored in the repo, and drops a script-scheme source", () => {

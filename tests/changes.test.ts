@@ -6330,9 +6330,10 @@ describe("POST /api/changes/:id/evaluate — a request for changes during the ru
       merge: { allowForce: true },
     });
 
-    for (const body of [undefined, { force: true }]) {
+    // The route reads force from the query string.
+    for (const query of ["", "?force=true"]) {
       const merge = await app.fetch(
-        request("POST", `/api/changes/${changeId}/merge`, body, USER_AUTH),
+        request("POST", `/api/changes/${changeId}/merge${query}`, undefined, USER_AUTH),
         env,
       );
       expect(merge.status).toBe(400);
