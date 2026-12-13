@@ -159,3 +159,38 @@ export async function peekMagicLink(
     return err(new AppError("Failed to read magic link", "DATABASE_ERROR", 500));
   }
 }
+
+/**
+ * How long a sign-in link's row is kept after it expires. A link is good for
+ * minutes, and its row holds the email, the username and any invite code in
+ * plain text, so once it can no longer be used it only needs to outlive a
+ * slow clock (SI-179).
+ */
+export const MAGIC_LINK_RETENTION_SECONDS = 60 * 60;
+
+/**
+ * Delete sign-in links that expired more than `MAGIC_LINK_RETENTION_SECONDS`
+ * ago, used or not. Returns how many went. One indexed DELETE
+ * (`idx_magic_links_expires`).
+ */
+export async function purgeExpiredMagicLinks(
+  db: D1Database,
+  logger: Logger,
+  now: number = Math.floor(Date.now() / 1000),
+): Promise<Result<number, AppError>> {
+  try {
+    const result = await db
+      .prepare("DELETE FROM magic_links WHERE expires_at < ?")
+      .bind(now - MAGIC_LINK_RETENTION_SECONDS)
+      .run();
+    const purged = result.meta?.changes ?? 0;
+    if (purged > 0) logger.info("Purged expired sign-in links", { purged });
+    return ok(purged);
+  } catch (error) {
+    logger.error(
+      "Failed to purge expired sign-in links",
+      error instanceof Error ? error : undefined,
+    );
+    return err(new AppError("Failed to purge expired sign-in links", "DATABASE_ERROR", 500));
+  }
+}

@@ -21,6 +21,7 @@ import { purgeExpiredAgentSignups } from "./storage/agent-signups";
 import { purgeExpiredUploads } from "./storage/commit-uploads";
 import { purgeExpiredLinkStates } from "./storage/github-app-link-states";
 import { cleanupOldImports } from "./storage/imports";
+import { purgeExpiredMagicLinks } from "./storage/magic-links";
 import { sweepExpiredAuthorizationCodes } from "./storage/oauth";
 import { purgeExpiredOidcStates } from "./storage/sso";
 import type { Env } from "./types";
@@ -45,6 +46,7 @@ export type ScheduledJob =
   | "evaluation-health"
   | "evaluation-queue-wait"
   | "commit-upload-purge"
+  | "magic-link-purge"
   | "review-spend-reconcile"
   | "review-cost-report"
   | "promotion-reminder-sweep"
@@ -113,6 +115,10 @@ const IMPORT_RETENTION_DAYS = 30;
  * only when production has trailed main past its threshold, and an ops alert
  * when nothing is on its way. Off unless `DEPLOY_LAG_PROJECT` is set.
  *
+ * `magic-link-purge` (SI-179) rides the hourly trigger too: one indexed
+ * DELETE of sign-in links that expired over an hour ago, used or not, since
+ * each row keeps the email, username and invite code it was sent for.
+ *
  * `workshop-dispatch` rides the hourly trigger: one read of the workshop
  * workflow's newest run and at most one dispatch, within the workshop's working
  * hours, because GitHub starts that repository's own hourly schedule hours late
@@ -134,7 +140,12 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "deploy-lag-check",
       ];
     case "30 * * * *":
-      return ["evaluation-queue-wait", "commit-upload-purge", "workshop-dispatch"];
+      return [
+        "evaluation-queue-wait",
+        "commit-upload-purge",
+        "magic-link-purge",
+        "workshop-dispatch",
+      ];
     case "0 4 * * *":
       return ["backup"];
     case "0 6 * * *":
@@ -183,6 +194,8 @@ const JOB_RUNNERS: JobRunners = {
   "evaluation-queue-wait": (env, logger) => runQueueWaitCheck(env, logger),
   // Upload parts for large commits (SI-138) live an hour; this deletes the rest.
   "commit-upload-purge": (env, logger) => purgeExpiredUploads(env.DB, logger),
+  // Sign-in links (SI-179) live minutes and hold an email in plain text.
+  "magic-link-purge": (env, logger) => purgeExpiredMagicLinks(env.DB, logger),
   "review-spend-reconcile": (env, logger) => reconcileReviewSpend(env, logger),
   "review-cost-report": (env, logger) => reportReviewCost(env, logger),
   "promotion-reminder-sweep": (env, logger) => sweepPromotionReminders(env, logger),
