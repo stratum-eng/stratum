@@ -584,6 +584,12 @@ one account. Someone without an invite sees that sign-up is invite-only, with a
 link to `SIGNUP_WAITLIST_URL` when it is set. With `BETA_GATE` on as well, a
 valid referral code also admits. Remove `SIGNUP_MODE` to reopen sign-up.
 
+Adding an invite sends no email. Tell the person yourself, naming the address or
+GitHub account the invite is for, and send them the
+[quick start for invited teams](../user-guide/quick-start.md)
+(`https://docs.usestratum.dev/guides/quick-start/`) and the install link for the
+instance's GitHub App, which step 2 of that page asks for.
+
 For local `wrangler dev`, put the four secrets in a gitignored `.dev.vars`
 rather than in `wrangler.toml`.
 

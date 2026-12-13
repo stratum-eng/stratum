@@ -174,6 +174,7 @@ export default defineConfig({
         {
           label: "Guides",
           items: [
+            { label: "Quick start for invited teams", slug: "guides/quick-start" },
             { label: "Getting started", slug: "guides/getting-started" },
             { label: "Importing from GitHub", slug: "guides/importing" },
             { label: "Mirroring to GitHub", slug: "guides/push-mirror" },

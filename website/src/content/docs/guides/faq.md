@@ -165,7 +165,7 @@ records roll up into a monthly per-account total you can read at `/settings/usag
 Nothing in a self-hosted instance ever refuses you on the strength of those
 numbers. Allowances, and the enforcement that consults them, are switched on by
 pointing the instance at a billing service; unconfigured — the default — every
-allowance reads as unlimited. The hosted instance has open signup and is free:
+allowance reads as unlimited. The hosted instance is invite-only for now and free:
 plan definitions, checkout and subscription state for a managed offering
 ("Stratum Cloud") are still not built.
 
@@ -547,7 +547,8 @@ still give away are marked *Available*. (`/profile` still redirects there.)
 Codes are issued only on an instance running the optional closed-beta gate, and
 only to accounts that joined through it. If you signed up while signups were
 open, you have no codes and the page says so. The hosted instance
-(`app.usestratum.dev`) has open signup, so most accounts there hold none.
+(`app.usestratum.dev`) admits people from an invite list, not with codes, so
+most accounts there hold none.
 
 Send someone the share link rather than the bare code: it carries `?ref=<code>`,
 which fills the code in for them on the signup form. Each code admits one
