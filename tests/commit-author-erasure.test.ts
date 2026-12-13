@@ -282,6 +282,35 @@ describe("recordExternalImport leaves out accounts being deleted (SI-196)", () =
     expect(after.created_by_user_id).toBe("usr_importer");
   });
 
+  it("still records the import when the account is deleted between the refused write and the retry", async () => {
+    const { db, raw } = makeSqliteD1();
+    insert(raw, 1, null);
+    addUser(raw, "usr_jane", "jane@example.com", false);
+    let batches = 0;
+    const racing = {
+      prepare: (sql: string) => {
+        // The deletion finishes right after the refused write.
+        if (sql.startsWith("SELECT 1 AS found") && batches === 1) {
+          raw.prepare("DELETE FROM users WHERE id = 'usr_jane'").run();
+        }
+        return db.prepare(sql);
+      },
+      batch: async (stmts: D1PreparedStatement[]) => {
+        batches += 1;
+        if (batches === 1) {
+          raw.prepare("UPDATE users SET deleting_at = '2026-01-02' WHERE id = 'usr_jane'").run();
+        }
+        return db.batch(stmts);
+      },
+    } as unknown as D1Database;
+
+    const result = await recordExternalImport(racing, logger, importInput([jane, bob]));
+
+    expect(result).toEqual({ success: true, data: undefined });
+    expect(batches).toBe(2);
+    expect(authorsOf(raw, 1)).toEqual([jane, bob]);
+  });
+
   it("is still not an error when the row doesn't match the change", async () => {
     const { db, raw } = makeSqliteD1();
     insert(raw, 1, null);

@@ -675,9 +675,17 @@ export async function recordExternalImport(
           ),
       ]);
       if ((recorded?.meta?.changes ?? 0) > 0) return ok(undefined);
-      // Nothing written: either no such row (as before, not an error) or an
-      // author's account was marked for deletion after the read above.
-      if ((await emailsBeingErased(db, authors)).size === 0) return ok(undefined);
+      // Nothing written: either there is no such row (as before, not an
+      // error) or an author's account was marked for deletion after the read
+      // above, in which case the next pass filters again. An account deleted
+      // in between is no longer filtered, as for any import after it is gone.
+      const row = await db
+        .prepare(
+          "SELECT 1 AS found FROM external_pull_requests WHERE project_id = ? AND pr_number = ? AND change_id = ?",
+        )
+        .bind(input.projectId, input.prNumber, input.changeId)
+        .first<{ found: number }>();
+      if (row === null) return ok(undefined);
     }
     return err(
       new AppError(
