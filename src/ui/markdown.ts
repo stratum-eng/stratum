@@ -360,7 +360,7 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
   };
   const headingTransforms = Object.fromEntries(HEADINGS.map((tag) => [tag, headingTransform]));
 
-  return sanitizeHtml(html, {
+  const clean = sanitizeHtml(html, {
     allowedTags: ALLOWED_TAGS,
     allowedAttributes: {
       a: ["href", "title", "target", "rel"],
@@ -465,5 +465,32 @@ export function renderMarkdown(raw: string, options: MarkdownOptions = {}): stri
         };
       },
     },
+  });
+  return unnestLinks(clean);
+}
+
+/**
+ * Drop any link inside another link, keeping its contents. HTML has no
+ * nested anchors, so a browser closes the outer one early and its link is
+ * lost. The Markdown renderer avoids them, but raw HTML can make one: an
+ * external `<img>` inside `<a href="...">` becomes a link of its own in the
+ * img transform, which can't see its parent (SI-156). Runs on the
+ * sanitizer's output, where every `<` and `>` outside a tag is escaped, even
+ * inside attribute values, so matching tags with a pattern is safe.
+ */
+export function unnestLinks(html: string): string {
+  let depth = 0;
+  // For each open anchor, whether it was kept, so its closing tag matches.
+  const kept: boolean[] = [];
+  return html.replace(/<(\/?)a(?=[\s>])[^>]*>/g, (tag, closing: string) => {
+    if (closing === "") {
+      const keep = depth === 0;
+      kept.push(keep);
+      depth++;
+      return keep ? tag : "";
+    }
+    if (kept.length === 0) return tag;
+    depth--;
+    return kept.pop() ? tag : "";
   });
 }

@@ -33,6 +33,12 @@ Enabling a mirror puts the project in forge mode. While the mirror is enabled:
   read as "no mirror", and it ignores pull request events from GitHub in the
   same case.
 
+The Changes list and a change's page show which way an accepted change goes
+next. In layer mode it reads **Ready to promote**: the next step is promoting
+it to a GitHub pull request. In forge mode it reads **Ready to merge**: the
+next step is merging it in Stratum, and the mirror then pushes the merge to
+GitHub. A project not linked to GitHub at all also reads Ready to merge.
+
 People can still open pull requests on the mirror. To bring those into
 Stratum as changes, see [Pull requests on the mirror](/guides/mirror-pull-requests/).
 
