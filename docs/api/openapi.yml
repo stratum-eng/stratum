@@ -7032,6 +7032,113 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/admin/signup-invites:
+    get:
+      operationId: adminListSignupInvites
+      tags: [admin]
+      summary: List sign-up invites
+      description: >-
+        Every invite, newest first, and whether sign-up is invite-only
+        (`SIGNUP_MODE = "invite-only"`). While it is, a new account is created
+        only for an email or GitHub login on this list. Existing accounts are
+        unaffected.
+      security:
+        - bearerAuth: []
+        - adminApiKey: []
+      responses:
+        "200":
+          description: The invites
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  inviteOnly: { type: boolean }
+                  invites:
+                    type: array
+                    items: { $ref: "#/components/schemas/SignupInvite" }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: adminCreateSignupInvite
+      tags: [admin]
+      summary: Invite an email or GitHub login to sign up
+      description: >-
+        Takes effect at once. An email invite admits a sign-up whose address is
+        verified (magic link, or the provider's verified email, including
+        organization SSO and SCIM); a GitHub invite admits a GitHub sign-up as
+        that login. An invite admits one account. Audited as
+        `signup_invite.created`.
+      security:
+        - bearerAuth: []
+        - adminApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, description: "Exactly one of email or github" }
+                github: { type: string, description: "A GitHub login; a leading @ is dropped" }
+                note: { type: string, maxLength: 200 }
+      responses:
+        "201":
+          description: Invited
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invite: { $ref: "#/components/schemas/SignupInvite" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: That email or login is already invited (code ALREADY_INVITED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/admin/signup-invites/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      operationId: adminDeleteSignupInvite
+      tags: [admin]
+      summary: Withdraw a sign-up invite
+      description: >-
+        An account the invite already created stays. Audited as
+        `signup_invite.deleted`.
+      security:
+        - bearerAuth: []
+        - adminApiKey: []
+      responses:
+        "200":
+          description: Withdrawn
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/admin/backfill-project-id/plan:
     get:
       operationId: adminBackfillPlan
@@ -9240,6 +9347,17 @@ components:
           type: string
           example: del_abc123
 
+    SignupInvite:
+      type: object
+      properties:
+        id: { type: string }
+        email: { type: string, nullable: true }
+        githubLogin: { type: string, nullable: true }
+        note: { type: string, nullable: true }
+        invitedBy: { type: string, nullable: true, description: "The admin's user id, or admin-api-key" }
+        createdAt: { type: string, format: date-time }
+        acceptedAt: { type: string, format: date-time, nullable: true }
+        acceptedUserId: { type: string, nullable: true }
     DeletionJob:
       type: object
       required: [id, kind, state, attempts, createdAt]

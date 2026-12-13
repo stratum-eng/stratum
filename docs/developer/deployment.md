@@ -536,7 +536,41 @@ username step, and the account is created when that form is submitted. Staging
 runs with `BETA_GATE = "1"`, where that form also demands an invite code —
 signing in to staging with a brand-new Google or GitHub account and being asked
 for one is the invite gate doing its job, not a misconfigured provider.
-Production sets `BETA_GATE = "0"`, where the username alone is enough.
+Production sets `BETA_GATE = "0"`, where no code is asked for.
+
+### Invite-only sign-up
+
+`SIGNUP_MODE = "invite-only"` creates new accounts only for identities an
+admin has invited. Production runs this way for now. Signing in to an existing
+account, its sessions and its tokens are unaffected; only account creation is
+checked, on every path that creates one: email sign-up, agent sign-up, the
+GitHub and Google username step, organization SSO and SCIM. The check fails
+closed: if the invite list can't be read, the sign-up is refused.
+
+Invites live in D1 (`signup_invites`), so adding one needs no deploy. Use the
+admin API with the `ADMIN_API_KEY` secret, or while signed in as `ADMIN_EMAIL`:
+
+```bash
+# Invite an address, or a GitHub login
+curl -X POST https://app.example.com/api/admin/signup-invites \
+  -H "X-Admin-API-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
+  -d '{"email": "person@example.com", "note": "design partner"}'
+curl -X POST https://app.example.com/api/admin/signup-invites \
+  -H "X-Admin-API-Key: $ADMIN_API_KEY" -H "Content-Type: application/json" \
+  -d '{"github": "their-login"}'
+
+# List invites, or withdraw one by id
+curl https://app.example.com/api/admin/signup-invites -H "X-Admin-API-Key: $ADMIN_API_KEY"
+curl -X DELETE https://app.example.com/api/admin/signup-invites/sinv_... \
+  -H "X-Admin-API-Key: $ADMIN_API_KEY"
+```
+
+An email invite admits a sign-up whose address was verified (by the magic link,
+or by GitHub, Google or the organization's identity provider). A GitHub invite
+admits a GitHub sign-up as that login, whatever its email. Each invite creates
+one account. Someone without an invite sees that sign-up is invite-only, with a
+link to `SIGNUP_WAITLIST_URL` when it is set. With `BETA_GATE` on as well, a
+valid referral code also admits. Remove `SIGNUP_MODE` to reopen sign-up.
 
 For local `wrangler dev`, put the four secrets in a gitignored `.dev.vars`
 rather than in `wrangler.toml`.
