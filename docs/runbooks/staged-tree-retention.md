@@ -15,7 +15,12 @@ staged-sha/<projectId>/<workspace>/<sha>
   and the batch merge in `src/routes/changes.ts`).
 - **Deleting a project or a workspace** deletes its trees: the latest-tip tree,
   the sha-keyed copies and any copies at the old keys below (SI-186). That
-  covers an explicit delete and the daily sweep of expired workspaces.
+  covers an explicit delete and the daily sweep of expired workspaces. For a
+  workspace this is best-effort: a failure is logged and the delete still
+  completes. For a project a failure records a residual, and the deletion
+  re-drive tries again. A commit still in flight while the delete runs can write
+  a tree after it (SI-197); the lifecycle rule expires sha-keyed copies, but not
+  a latest-tip tree.
 - **A bucket lifecycle rule** expires everything else: copies for rejected
   changes and intermediate commits that never became a change, in workspaces
   that still exist (#262).
