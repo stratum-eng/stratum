@@ -44,7 +44,8 @@ describe("stylesheet delivery", () => {
   it("serves the font itself and preloads it, with nothing from Google Fonts (SI-191)", () => {
     expect(CSS).not.toContain("@import");
     expect(CSS).not.toContain("googleapis");
-    expect(STYLESHEET_LINKS_HTML).not.toMatch(/fonts\.(googleapis|gstatic)\.com/);
+    expect(STYLESHEET_LINKS_HTML).not.toContain("fonts.googleapis.com");
+    expect(STYLESHEET_LINKS_HTML).not.toContain("fonts.gstatic.com");
     expect(STYLESHEET_LINKS_HTML).toContain(
       `<link rel="preload" href="${FONT_PRELOAD_HREF}" as="font" type="font/woff2" crossorigin="anonymous">`,
     );
