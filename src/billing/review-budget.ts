@@ -400,6 +400,14 @@ export async function checkReviewBudget(
           spentUsd: spent / MICROS_PER_USD,
           capUsd: config.projectDailyUsd,
         });
+        if (cap === 0) {
+          return {
+            admitted: false,
+            scope: "project",
+            reason:
+              "AI review was not run: this instance pays for no AI review on this project (its per-project daily budget is $0). A person needs to review this change, or the project can add its own provider key.",
+          };
+        }
         return {
           admitted: false,
           scope: "project",

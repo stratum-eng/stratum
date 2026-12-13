@@ -1,6 +1,8 @@
 # Review spend backstop: AI Gateway setup (SI-60)
 
-Stratum's own review budgets ($300 a month platform-wide, $2 a day per outside
+Stratum's own review budgets (production: $30 a month platform-wide, and no
+platform-paid review for projects outside `@stratum`; staging: $5 a month;
+SI-174. The code's defaults for other instances are $300 and $2 a day per
 project) are the only hard stop on platform-paid AI review today. They depend on
 Stratum's own price table and bookkeeping. This runbook puts Cloudflare on the
 same calls, so that:

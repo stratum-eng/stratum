@@ -881,8 +881,15 @@ DEPLOY_LAG_PROJECT = "@stratum/stratum"
 # late (docs/workshop/actions.md). Delete this line to stop it.
 WORKSHOP_DISPATCH_PROJECT = "@stratum/stratum"
 # Stratum's own project reviews itself many times a day; it is held to the
-# monthly AI review budget but not to the $2 per-project daily one (SI-38).
+# monthly AI review budget but not to the per-project daily one (SI-38).
 REVIEW_BUDGET_EXEMPT_NAMESPACES = "@stratum"
+# AI review this instance pays for fits the $50 a month that covers all running
+# costs (review, CI, evaluations; SI-174): $30 here, $5 on staging, the rest
+# for the others. The AI Gateway's spend limit backstops it. Projects outside
+# @stratum get no platform-paid review while signup is invite-only; they can
+# bring their own provider key. Raise both only with a new budget.
+REVIEW_BUDGET_MONTHLY_USD = "30"
+REVIEW_BUDGET_PROJECT_DAILY_USD = "0"
 # Prices the review budgets charge, Workers AI list prices read Dec 6, 2026.
 # Edit here when Cloudflare changes a price or a policy adopts a new model; the
 # daily reconciliation flags drift once the review gateway is set up (SI-60).
@@ -1200,6 +1207,9 @@ ASYNC_REVIEW_TIMEOUT_MS = "600000"
 # The same gateway as production: one place to see and cap all review spend,
 # and each call carries its project id, so staging traffic stays tellable apart.
 REVIEW_AI_GATEWAY_ID = "stratum-code-review"
+# Staging's share of the $50 a month running-cost budget (SI-174; production
+# has $30 of it).
+REVIEW_BUDGET_MONTHLY_USD = "5"
 # This instance's public URL. Check runs dispatched from the evaluation queue
 # have no request origin, so the CI executor's callbacks need it, and it must
 # equal the executor's STRATUM_ORIGIN (ci-executor/wrangler.toml [env.staging]).

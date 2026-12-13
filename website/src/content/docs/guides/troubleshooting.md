@@ -387,6 +387,12 @@ its own provider key: review on a project's own key (BYOK) is never counted.
 If the budget could not be read at all, the reason says so instead; re-run the
 evaluation.
 
+An operator can set the per-project budget to `0` to pay for no review outside
+its own namespaces. The reason then reads `AI review was not run: this instance
+pays for no AI review on this project`: re-running won't help, but the
+project's own provider key will. The hosted instance does this for now, while
+signup is invite-only.
+
 The check runs before each model call, so it counts that call at an estimate:
 its prompt plus the evaluator's whole `maxOutputTokens`. A large change reviewed
 in parts also counts the other parts of the same review still running, at their
