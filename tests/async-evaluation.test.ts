@@ -237,6 +237,26 @@ describe("asynchronous evaluation (#412)", () => {
     expect(stored.success && stored.data.status).toBe("rejected");
   });
 
+  it("closes the change and answers 503 when the deletion mark can't be read (SI-147)", async () => {
+    vi.mocked(getWorkspace).mockResolvedValue({ success: true, data: workspace });
+    const realPrepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => {
+      if (sql.includes("FROM workspace_deletions")) throw new Error("D1 down");
+      return realPrepare(sql);
+    }) as D1Database["prepare"];
+    const res = await makeApp().fetch(
+      json("POST", "/api/projects/@owner%2Frepo/changes", { workspace: "ws" }),
+      env,
+    );
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Retry-After")).toBe("60");
+    const body = (await res.json()) as { code: string; changeId: string };
+    expect(body.code).toBe("WORKSPACE_CHECK_UNAVAILABLE");
+    expect(send).not.toHaveBeenCalled();
+    const stored = await getChange(db, logger, body.changeId);
+    expect(stored.success && stored.data.status).toBe("rejected");
+  });
+
   it("ignores a mark left by a deleted workspace of the same name (SI-147)", async () => {
     vi.mocked(getWorkspace).mockResolvedValue({ success: true, data: workspace });
     await markWorkspaceDeleting(

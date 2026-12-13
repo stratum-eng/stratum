@@ -18,36 +18,38 @@ export const WORKSPACE_DELETION_WINDOW_MS = 15 * 60 * 1000;
 export const WORKSPACE_DELETION_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Mark a workspace as being deleted. `workspaceKey` is its KV key and
- * `createdAt` the entry's own, so a later workspace with the same name is not
- * caught by this mark. Throws on a failed write: the caller then keeps the
- * workspace.
+ * Mark a workspace as being deleted, and answer the attempt's id for
+ * `clearWorkspaceDeleting`. `workspaceKey` is its KV key and `createdAt` the
+ * entry's own, so a later workspace with the same name is not caught by this
+ * mark. Each attempt writes its own row, so two deletes of one workspace
+ * running at once each keep their mark until they are done. Throws on a failed
+ * write: the caller then keeps the workspace.
  */
 export async function markWorkspaceDeleting(
   db: D1Database,
   workspaceKey: string,
   createdAt: string,
   now: Date = new Date(),
-): Promise<void> {
+): Promise<string> {
+  const attemptId = `wsdel_${crypto.randomUUID().replaceAll("-", "")}`;
   await db
     .prepare(
-      `INSERT INTO workspace_deletions (workspace_key, workspace_created_at, started_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT (workspace_key, workspace_created_at) DO UPDATE SET started_at = excluded.started_at`,
+      `INSERT INTO workspace_deletions (attempt_id, workspace_key, workspace_created_at, started_at)
+       VALUES (?, ?, ?, ?)`,
     )
-    .bind(workspaceKey, createdAt || "", now.toISOString())
+    .bind(attemptId, workspaceKey, createdAt || "", now.toISOString())
     .run();
+  return attemptId;
 }
 
-/** Remove the mark of a delete that kept the workspace. Best effort: a mark left behind lapses on its own. */
-export async function clearWorkspaceDeleting(
-  db: D1Database,
-  workspaceKey: string,
-  createdAt: string,
-): Promise<void> {
+/**
+ * Remove the mark of a delete attempt that kept the workspace; another
+ * attempt's mark stays. Best effort: a mark left behind lapses on its own.
+ */
+export async function clearWorkspaceDeleting(db: D1Database, attemptId: string): Promise<void> {
   await db
-    .prepare("DELETE FROM workspace_deletions WHERE workspace_key = ? AND workspace_created_at = ?")
-    .bind(workspaceKey, createdAt || "")
+    .prepare("DELETE FROM workspace_deletions WHERE attempt_id = ?")
+    .bind(attemptId)
     .run()
     .catch(() => undefined);
 }

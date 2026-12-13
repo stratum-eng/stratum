@@ -72,8 +72,9 @@ export async function runTtlSweep(
         // looks for that row after the mark is written, so one of the two
         // always sees the other. A mark that can't be written keeps the
         // workspace until tomorrow's sweep.
+        let attemptId: string;
         try {
-          await markWorkspaceDeleting(env.DB, key.name, workspace.createdAt);
+          attemptId = await markWorkspaceDeleting(env.DB, key.name, workspace.createdAt);
         } catch (err) {
           logger.warn("Could not mark an expired workspace for deletion; kept it", {
             workspaceId,
@@ -93,7 +94,7 @@ export async function runTtlSweep(
         } catch (err) {
           // The entry is still there, so the workspace stays; its mark would
           // only refuse new changes on it until it lapsed.
-          await clearWorkspaceDeleting(env.DB, key.name, workspace.createdAt);
+          await clearWorkspaceDeleting(env.DB, attemptId);
           throw err;
         }
         // A failed check is treated as a live change: the entry goes back
@@ -101,7 +102,7 @@ export async function runTtlSweep(
         const stillNeeded = await hasLiveChange(env.DB, workspace).catch(() => true);
         if (stillNeeded) {
           await env.STATE.put(key.name, raw);
-          await clearWorkspaceDeleting(env.DB, key.name, workspace.createdAt);
+          await clearWorkspaceDeleting(env.DB, attemptId);
           logger.info("Kept a workspace a change was opened from during the sweep", {
             workspaceId,
             workspace: workspace.name,
@@ -119,7 +120,7 @@ export async function runTtlSweep(
           // repository and try again instead of leaving it with no record.
           if (!/not[ _-]?found|404|does not exist|no such/i.test(message)) {
             await env.STATE.put(key.name, raw);
-            await clearWorkspaceDeleting(env.DB, key.name, workspace.createdAt);
+            await clearWorkspaceDeleting(env.DB, attemptId);
             logger.warn("Could not delete an expired workspace's repository; kept it", {
               workspaceId,
               workspace: workspace.name,

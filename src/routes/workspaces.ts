@@ -1711,10 +1711,11 @@ async function removeWorkspace(
    * back, with a 500 that says so: the repository is still there, but the
    * workspace no longer lists until an operator restores its record.
    */
-  const key = workspaceEntryKey(project.id, workspaceName);
+  // This delete's mark in D1 (SI-147), set once it is written.
+  let attemptId: string | undefined;
   const restoreThen = async (why: string, refusal: Response): Promise<Response> => {
     const put = await setWorkspace(c.env.STATE, project.id, workspace, logger);
-    await clearWorkspaceDeleting(c.env.DB, key, workspace.createdAt);
+    if (attemptId) await clearWorkspaceDeleting(c.env.DB, attemptId);
     if (put.success) return refusal;
     logger.error("Could not put a workspace entry back after a stopped delete", put.error, {
       workspaceName,
@@ -1739,7 +1740,11 @@ async function removeWorkspace(
   // for this mark after writing its row, so it sees this delete even where the
   // entry's removal hasn't reached its location yet.
   try {
-    await markWorkspaceDeleting(c.env.DB, key, workspace.createdAt);
+    attemptId = await markWorkspaceDeleting(
+      c.env.DB,
+      workspaceEntryKey(project.id, workspaceName),
+      workspace.createdAt,
+    );
   } catch (error) {
     logger.error(
       "Could not mark a workspace for deletion",
@@ -1752,7 +1757,7 @@ async function removeWorkspace(
   const removed = await deleteWorkspace(c.env.STATE, project.id, workspaceName, logger);
   if (!removed.success) {
     logger.error("Failed to delete workspace", removed.error);
-    await clearWorkspaceDeleting(c.env.DB, key, workspace.createdAt);
+    await clearWorkspaceDeleting(c.env.DB, attemptId);
     return internalError("Internal error");
   }
 

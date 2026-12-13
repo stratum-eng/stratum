@@ -186,6 +186,23 @@ describe("runTtlSweep", () => {
       expect(marks(raw)).toEqual([]);
     });
 
+    it("leaves another delete's mark when it keeps the workspace", async () => {
+      // A workspace delete running at the same time keeps its own mark, so a
+      // change opened during it is still caught.
+      const { env, addWorkspace, raw, db } = setup([], (r) =>
+        r
+          .prepare(
+            "INSERT INTO changes (id, project, project_id, workspace, status) VALUES ('chg_late', '@acme/app', ?, 'ws-both', 'open')",
+          )
+          .run(PROJECT),
+      );
+      addWorkspace("ws-both");
+      await markWorkspaceDeleting(db, key("ws-both"), OLD);
+      expect(await runTtlSweep(env, logger)).toEqual({ deleted: 0 });
+      expect(marks(raw)).toEqual([{ workspace_key: key("ws-both") }]);
+      expect(await isWorkspaceDeleting(db, key("ws-both"), OLD)).toBe(true);
+    });
+
     it("clears the mark when the repository can't be deleted", async () => {
       const { env, kv, addWorkspace, raw } = setup([], undefined, async () => {
         throw new Error("internal error");
