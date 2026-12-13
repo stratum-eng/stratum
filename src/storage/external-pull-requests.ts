@@ -807,3 +807,59 @@ export async function listExternalChangeIds(
     return err(storageError("Failed to look up external changes", error, logger));
   }
 }
+
+/**
+ * Take an erased account's email out of every recorded pull request's
+ * `commit_authors` (SI-184). The whole entry goes, name included: a placeholder
+ * address would only put a `Co-authored-by` trailer with a made-up address and
+ * the person's name on the next squash. The commits themselves are not touched.
+ *
+ * The email is matched without regard to case, the way `coAuthorTrailers`
+ * dedupes. `instr` narrows the rows in SQL and the exact match is done on the
+ * parsed list, so an address that only contains this one is left alone. Each
+ * row is rewritten only if `commit_authors` still holds what was read, so an
+ * import landing in between keeps its authors; the next run of the erasure
+ * catches that row.
+ *
+ * @returns How many rows were rewritten
+ */
+export async function eraseCommitAuthorEmail(
+  db: D1Database,
+  logger: Logger,
+  email: string,
+): Promise<Result<number, AppError>> {
+  const needle = email.trim().toLowerCase();
+  if (needle === "") return ok(0);
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT project_id, pr_number, commit_authors FROM external_pull_requests
+          WHERE commit_authors IS NOT NULL AND instr(lower(commit_authors), ?) > 0`,
+      )
+      .bind(needle)
+      .all<{ project_id: string; pr_number: number; commit_authors: string }>();
+    let rewritten = 0;
+    for (const row of rows.results) {
+      const authors = parseAuthors(row.commit_authors);
+      const kept = authors.filter((author) => author.email.trim().toLowerCase() !== needle);
+      if (kept.length === authors.length) continue;
+      const result = await db
+        .prepare(
+          `UPDATE external_pull_requests SET commit_authors = ?, updated_at = ?
+            WHERE project_id = ? AND pr_number = ? AND commit_authors = ?`,
+        )
+        .bind(
+          JSON.stringify(kept),
+          new Date().toISOString(),
+          row.project_id,
+          row.pr_number,
+          row.commit_authors,
+        )
+        .run();
+      rewritten += result.meta?.changes ?? 0;
+    }
+    return ok(rewritten);
+  } catch (error) {
+    return err(storageError("Failed to erase a commit author email", error, logger));
+  }
+}

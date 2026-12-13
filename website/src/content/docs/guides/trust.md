@@ -285,6 +285,7 @@ Stratum does not shorten:
 | Workers Logs | Lines already written stay for the plan's retention (7 days on Workers Paid) |
 | AI Gateway logs | The gateway's own log settings (see the retention table) |
 | Sent email | Cloudflare's Email Service keeps a preview of each sent message, body included, for about seven days when Email preview is on for the sending domain (the default for domains added since July 2026) |
+| Commit history | Commits an erased account made in projects it did not own stay there, author name and email included, since rewriting them would change every later commit. A project with a push mirror has sent that history to GitHub, where it stays. Deleting an account does take its email out of the commit authors Stratum records for pull requests from a mirror |
 | PostHog | Deleting an account asks PostHog to delete its person and that person's events when `POSTHOG_PERSONAL_API_KEY` and `POSTHOG_PROJECT_ID` are set; PostHog removes them in the background. Without them, events already sent stay for PostHog's retention. Project deletion deletes nothing in PostHog, whose events name projects only by id |
 
 ## Data residency

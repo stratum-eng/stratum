@@ -11,6 +11,7 @@ import { recordAudit } from "./audit";
 import { tipDateStoreKey } from "./branch-recency";
 import { changeDiffCachePrefixes } from "./change-diff-cache";
 import { findActiveJobForTarget } from "./deletion-jobs";
+import { eraseCommitAuthorEmail } from "./external-pull-requests";
 import { deleteGaugeCharges } from "./gauge-index";
 import { artifactsRepoNameFromRemote } from "./git-ops";
 import { deleteIdentitiesForUser } from "./identities";
@@ -1194,6 +1195,18 @@ export async function deleteAccountCascade(
     // 2) Anonymize the cross-project remainder.
     const anonymized = await anonymizeUserContributions(db, userId, logger);
     if (!anonymized.success) residuals.push(`account:anonymize:${anonymized.error.code}`);
+
+    // 2b) The account's email in mirrored pull requests' recorded commit
+    //     authors (SI-184), which org-owned projects keep. Read while the users
+    //     row still exists; a re-drive reads it again.
+    const account = await db
+      .prepare("SELECT email FROM users WHERE id = ?")
+      .bind(userId)
+      .first<{ email: string | null }>();
+    if (account?.email) {
+      const authors = await eraseCommitAuthorEmail(db, logger, account.email);
+      if (!authors.success) residuals.push(`account:commit-authors:${authors.error.code}`);
+    }
 
     // 3) Agents, API tokens, sessions, memberships.
     //
