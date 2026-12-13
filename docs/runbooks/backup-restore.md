@@ -112,10 +112,12 @@ Consequences to plan for *before* you need them:
   instance as needing *both* keys carried over.
 
 The same holds for `WEBHOOK_SECRET_KEY` where it is set: outgoing webhook
-signing secrets are backed up sealed under it. Restoring into an instance
-without that key leaves each webhook failing every delivery with "The signing
-secret could not be decrypted on this instance; regenerate it." Carry it over
-with the other two, or have each project regenerate its webhook secrets.
+signing secrets sealed under it are backed up sealed. Restoring into an
+instance without that key leaves each webhook whose secret was sealed failing
+every delivery with "The signing secret could not be decrypted on this
+instance; regenerate it." (rows still in plaintext keep working). Carry the key
+over with the other two, or have each affected project regenerate its webhook
+secret.
 
 ## Configuration
 

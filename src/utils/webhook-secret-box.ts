@@ -42,8 +42,13 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function fromBase64(encoded: string): Uint8Array {
-  return Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+/** Decodes base64, or null when the input isn't valid base64 (never throws). */
+function fromBase64(encoded: string): Uint8Array | null {
+  try {
+    return Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
 }
 
 async function deriveKey(secret: string): Promise<WebhookKey> {
@@ -161,8 +166,9 @@ export async function openWebhookSecret(
     if (!trimmed || trimmed.length < MIN_KEY_LENGTH) continue;
     const candidate = await keyFor(trimmed);
     if (candidate.id !== keyId) continue;
+    const combined = fromBase64(stored.slice(SEALED_PREFIX.length + keyId.length + 1));
+    if (combined === null || combined.length <= IV_LENGTH) return null;
     try {
-      const combined = fromBase64(stored.slice(SEALED_PREFIX.length + keyId.length + 1));
       const opened = await crypto.subtle.decrypt(
         {
           name: "AES-GCM",
