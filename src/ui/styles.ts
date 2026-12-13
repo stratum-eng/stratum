@@ -5,6 +5,7 @@ import { COMMAND_CSS, COMPONENTS_CSS, MENUS_CSS, PAGE_NOTICE_CSS } from "./css/c
 import { DEPLOYMENTS_CSS } from "./css/deployments";
 import { DIFF_CSS } from "./css/diff";
 import { ERROR_PAGE_CSS } from "./css/error-page";
+import { FONTS_CSS } from "./css/fonts";
 import { FIELD_ERRORS_CSS } from "./css/form-errors";
 import { GITHUB_APP_CSS } from "./css/github-app";
 import { GLOBAL_CSS } from "./css/globals";
@@ -36,6 +37,7 @@ import { WEBHOOKS_CSS } from "./css/webhooks";
 export const STYLE_PARTS = [
   TOKENS_CSS,
   GLOBAL_CSS,
+  FONTS_CSS,
   LAYOUT_CSS,
   COMPONENTS_CSS,
   IMPORT_PROGRESS_CSS,

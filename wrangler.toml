@@ -62,6 +62,13 @@ new_sqlite_classes = ["MagicLinkRateLimiter"]
 tag = "v4"
 new_sqlite_classes = ["UsageMeter"]
 
+# The UI's font files (SI-191), bundled as binary data so the Worker serves
+# them from /fonts/ instead of the page loading them from Google Fonts.
+[[rules]]
+type = "Data"
+globs = ["**/*.woff2"]
+fallthrough = false
+
 # Observability - Workers Logs and Traces
 # Stamp the commit being deployed into the bundle, so `GET /api/health` and
 # `stratum_whoami` can say what is live (SI-81). The script reads

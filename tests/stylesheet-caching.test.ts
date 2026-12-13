@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import type { Env } from "../src/types";
 import { CSS } from "../src/ui/styles";
-import { CSS_VERSION, STYLESHEET_HREF, STYLESHEET_LINKS_HTML } from "../src/ui/stylesheet";
+import {
+  CSS_VERSION,
+  FONT_PRELOAD_HREF,
+  STYLESHEET_HREF,
+  STYLESHEET_LINKS_HTML,
+} from "../src/ui/stylesheet";
 
 function makeEnv(): Env {
   return {
@@ -36,10 +41,13 @@ describe("stylesheet delivery", () => {
     expect(CSS_VERSION).toMatch(/^[0-9a-f]{8}$/);
   });
 
-  it("does not @import the font from the stylesheet, which serialized the font behind the CSS", () => {
+  it("serves the font itself and preloads it, with nothing from Google Fonts (SI-191)", () => {
     expect(CSS).not.toContain("@import");
-    expect(STYLESHEET_LINKS_HTML).toContain('rel="preconnect" href="https://fonts.gstatic.com"');
-    expect(STYLESHEET_LINKS_HTML).toContain("fonts.googleapis.com/css2?family=JetBrains+Mono");
+    expect(CSS).not.toContain("googleapis");
+    expect(STYLESHEET_LINKS_HTML).not.toMatch(/fonts\.(googleapis|gstatic)\.com/);
+    expect(STYLESHEET_LINKS_HTML).toContain(
+      `<link rel="preload" href="${FONT_PRELOAD_HREF}" as="font" type="font/woff2" crossorigin="anonymous">`,
+    );
   });
 
   it("links the versioned stylesheet from rendered pages", async () => {

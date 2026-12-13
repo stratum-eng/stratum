@@ -198,9 +198,10 @@ reference a raw hex value.
 ## Typography
 
 Two families. **JetBrains Mono** is the UI voice (labels, controls, data,
-headings). The **system sans** (`prose`) is for long-form content people or
-agents wrote: READMEs, issue bodies, change descriptions, comments, LLM review
-text. Do not set paragraphs of prose in mono.
+headings), served by the Worker itself, never from a font CDN. The **system
+sans** (`prose`) is for long-form content people or agents wrote: READMEs,
+issue bodies, change descriptions, comments, LLM review text. Do not set
+paragraphs of prose in mono.
 
 Seven sizes, no others: `xs` 12px, `sm` 13px, `base` 14px, `md` 16px, `lg`
 20px, `xl` 24px, `display` 40px (error codes and the marketing hero only).
@@ -321,6 +322,7 @@ different files. Put a rule in its area's module; add a new module (and a part i
 | Module | Holds |
 |---|---|
 | `tokens.ts` | The reset and the `:root` tokens: `docs/design/tokens.css`, verbatim |
+| `fonts.ts` | The `@font-face` rules for JetBrains Mono, which the Worker serves from `/fonts/` (`src/ui/fonts/`) |
 | `globals.ts` | Focus ring, text wrapping, form controls, forced colors, links |
 | `layout.ts` | The nav bar, content column, page header, cards, tables, footer, section tabs |
 | `components.ts` | Badges, buttons, empty states, menus, form actions, page notices, commands |
