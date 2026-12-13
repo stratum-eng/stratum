@@ -25,6 +25,7 @@ import { purgeExpiredMagicLinks } from "./storage/magic-links";
 import { sweepExpiredAuthorizationCodes } from "./storage/oauth";
 import { purgeExpiredRows } from "./storage/retention";
 import { purgeExpiredOidcStates } from "./storage/sso";
+import { sealStoredWebhookSecrets } from "./storage/webhooks";
 import type { Env } from "./types";
 import type { Logger } from "./utils/logger";
 
@@ -34,6 +35,7 @@ export type ScheduledJob =
   | "import-sweep"
   | "backup"
   | "ttl-sweep"
+  | "webhook-secret-seal"
   | "project-sync"
   | "import-cleanup"
   | "oauth-code-sweep"
@@ -117,6 +119,11 @@ const IMPORT_RETENTION_DAYS = 30;
  * only when production has trailed main past its threshold, and an ops alert
  * when nothing is on its way. Off unless `DEPLOY_LAG_PROJECT` is set.
  *
+ * `webhook-secret-seal` (SI-189) rides the 06:00 housekeeping: once
+ * `WEBHOOK_SECRET_KEY` is set, it seals up to 200 webhook signing secrets a
+ * day that are still plaintext or sealed under a previous key. No-op without
+ * the key.
+ *
  * `retention-purge` (SI-181) rides the 06:00 housekeeping: one bounded DELETE
  * per table for expired sessions and for events, webhook delivery logs, failed
  * imports, import metrics and sync history past their retention (see
@@ -167,6 +174,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "retention-purge",
         "review-spend-reconcile",
         "review-cost-report",
+        "webhook-secret-seal",
       ];
     default:
       return [];
@@ -181,6 +189,7 @@ const JOB_RUNNERS: JobRunners = {
   "import-sweep": (env, logger) => runImportSweep(env, logger),
   backup: (env, logger) => runBackup(env, logger, new Date().toISOString()),
   "ttl-sweep": (env, logger) => runTtlSweep(env, logger),
+  "webhook-secret-seal": (env, logger) => sealStoredWebhookSecrets(env.DB, logger, env),
   "project-sync": (env) => syncAllProjects(env),
   "oidc-state-purge": (env, logger) => purgeExpiredOidcStates(env.DB, logger),
   "agent-signup-purge": (env, logger) => purgeExpiredAgentSignups(env.DB, logger),

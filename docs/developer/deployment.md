@@ -513,6 +513,12 @@ npx wrangler secret put POSTHOG_PERSONAL_API_KEY
 # Backups — encrypts backup blobs at rest (D1 dumps contain secrets).
 # Restore requires this exact value; do not rotate without retaining the old one.
 npx wrangler secret put BACKUP_ENCRYPTION_SECRET
+
+# Optional: encrypts outgoing webhook signing secrets in D1 (openssl rand -base64 32,
+# at least 32 characters). Unset, they are stored in plaintext. The daily
+# webhook-secret-seal job seals existing rows. To rotate, move the old value to
+# WEBHOOK_SECRET_KEY_PREVIOUS and set a new WEBHOOK_SECRET_KEY; the job re-seals.
+npx wrangler secret put WEBHOOK_SECRET_KEY
 ```
 
 **Staging:**

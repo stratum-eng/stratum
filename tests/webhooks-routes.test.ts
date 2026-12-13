@@ -371,7 +371,7 @@ describe("webhook management routes — project-id scoping (SA-1)", () => {
       const res = await regenerate({ "Content-Type": "application/json" });
 
       expect(res.status).toBe(200);
-      expect(regenerateWebhookSecret).toHaveBeenCalledWith(env.DB, expect.any(Object), "wh_1");
+      expect(regenerateWebhookSecret).toHaveBeenCalledWith(env.DB, expect.any(Object), "wh_1", env);
       const body = (await res.json()) as { webhook: { id: string; secret: string } };
       expect(body.webhook.id).toBe("wh_1");
       expect(body.webhook.secret).toBe(NEW_SECRET);

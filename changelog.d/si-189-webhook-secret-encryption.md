@@ -1,0 +1,2 @@
+### Security
+- **Outgoing webhook signing secrets can be encrypted at rest.** With the new `WEBHOOK_SECRET_KEY` Worker secret set, each signing secret is stored as AES-256-GCM ciphertext bound to its webhook id and opened only to sign a delivery, so D1 and its backups no longer hold it in plaintext. A daily `webhook-secret-seal` job seals existing rows in place; plaintext rows keep working until it does. Rotate by moving the old key to `WEBHOOK_SECRET_KEY_PREVIOUS`. Without the key, secrets are stored in plaintext as before (SI-189).

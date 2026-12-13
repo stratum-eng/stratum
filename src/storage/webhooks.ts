@@ -3,6 +3,12 @@ import { AppError, NotFoundError } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
+import {
+  type WebhookKeyEnv,
+  needsSealing,
+  openWebhookSecret,
+  sealWebhookSecret,
+} from "../utils/webhook-secret-box";
 
 export interface Webhook {
   id: string;
@@ -12,6 +18,11 @@ export interface Webhook {
    * unreachable through every management and delivery path (#235). */
   projectId?: string;
   url: string;
+  /**
+   * The signing secret as stored: plaintext, or sealed (`enc:v1:...`) when
+   * `WEBHOOK_SECRET_KEY` is set (SI-189). Open it with `openWebhookSecret`
+   * before signing. Only {@link createWebhook} hands back the plaintext.
+   */
   secret: string;
   /** Comma-separated event types, or "*" for all. */
   events: string;
@@ -142,6 +153,7 @@ export async function createWebhook(
   // was created. Making it structural means the backfill can never be undone by
   // a new NULL row.
   opts: { project: string; projectId: string; url: string; events?: string; createdBy: string },
+  keys: WebhookKeyEnv = {},
 ): Promise<Result<Webhook, AppError>> {
   const id = newId("wh");
   const secret = await generateApiKey("stm_whsec");
@@ -149,11 +161,12 @@ export async function createWebhook(
   const events = opts.events?.trim() || "*";
 
   try {
+    const stored = await sealWebhookSecret(secret, id, keys);
     await db
       .prepare(
         "INSERT INTO webhooks (id, project, project_id, url, secret, events, active, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)",
       )
-      .bind(id, opts.project, opts.projectId, opts.url, secret, events, opts.createdBy, createdAt)
+      .bind(id, opts.project, opts.projectId, opts.url, stored, events, opts.createdBy, createdAt)
       .run();
 
     logger.info("Webhook created", { webhookId: id, project: opts.project });
@@ -281,12 +294,14 @@ export async function regenerateWebhookSecret(
   db: D1Database,
   logger: Logger,
   id: string,
+  keys: WebhookKeyEnv = {},
 ): Promise<Result<string, NotFoundError | AppError>> {
   const secret = await generateApiKey("stm_whsec");
   try {
+    const stored = await sealWebhookSecret(secret, id, keys);
     const result = await db
       .prepare("UPDATE webhooks SET secret = ? WHERE id = ?")
-      .bind(secret, id)
+      .bind(stored, id)
       .run();
     // Deleted since the caller looked it up: there is no secret to reveal.
     if ((result.meta?.changes ?? 0) === 0) return err(new NotFoundError("Webhook", id));
@@ -295,6 +310,55 @@ export async function regenerateWebhookSecret(
   } catch (error) {
     const appError = toAppError(error, "regenerateWebhookSecret", { webhookId: id });
     logger.error("Failed to regenerate webhook secret", appError, { webhookId: id });
+    return err(appError);
+  }
+}
+
+/** How many rows one run of the sealing job touches. */
+const SEAL_BATCH = 200;
+
+/**
+ * Seal webhook signing secrets that are still plaintext, or sealed under a
+ * key other than the current `WEBHOOK_SECRET_KEY` (SI-189). The daily
+ * `webhook-secret-seal` job runs it; each run handles up to {@link SEAL_BATCH}
+ * rows. A row is rewritten only if its secret is still what was read, so a
+ * regeneration racing this is never overwritten. A row sealed under a key
+ * that is no longer configured can't be opened and is left (and counted) for
+ * an operator. No-op without a key.
+ */
+export async function sealStoredWebhookSecrets(
+  db: D1Database,
+  logger: Logger,
+  keys: WebhookKeyEnv,
+): Promise<Result<{ sealed: number; unreadable: number }, AppError>> {
+  if (!keys.WEBHOOK_SECRET_KEY?.trim()) return ok({ sealed: 0, unreadable: 0 });
+  try {
+    const rows = await db
+      .prepare("SELECT id, secret FROM webhooks")
+      .all<{ id: string; secret: string }>();
+    let sealed = 0;
+    let unreadable = 0;
+    for (const row of rows.results) {
+      if (sealed >= SEAL_BATCH) break;
+      if (!(await needsSealing(row.secret, keys))) continue;
+      const plaintext = await openWebhookSecret(row.secret, row.id, keys);
+      if (plaintext === null) {
+        unreadable += 1;
+        continue;
+      }
+      const result = await db
+        .prepare("UPDATE webhooks SET secret = ? WHERE id = ? AND secret = ?")
+        .bind(await sealWebhookSecret(plaintext, row.id, keys), row.id, row.secret)
+        .run();
+      sealed += result.meta?.changes ?? 0;
+    }
+    if (sealed > 0 || unreadable > 0) {
+      logger.info("Sealed webhook signing secrets", { sealed, unreadable });
+    }
+    return ok({ sealed, unreadable });
+  } catch (error) {
+    const appError = toAppError(error, "sealStoredWebhookSecrets", {});
+    logger.error("Failed to seal webhook signing secrets", appError);
     return err(appError);
   }
 }

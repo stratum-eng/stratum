@@ -9,6 +9,7 @@ import {
 } from "../storage/webhooks";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
+import { type WebhookKeyEnv, openWebhookSecret } from "../utils/webhook-secret-box";
 
 /** Per-delivery timeout. A slow receiver must not stall event processing. */
 const DELIVERY_TIMEOUT_MS = 10_000;
@@ -48,6 +49,7 @@ async function deliverToWebhook(
   event: EventRecord,
   logger: Logger,
   tracker: AnalyticsTracker,
+  keys: WebhookKeyEnv,
 ): Promise<void> {
   const payload: WebhookPayload = {
     id: event.id,
@@ -59,7 +61,25 @@ async function deliverToWebhook(
     createdAt: event.createdAt,
   };
   const body = JSON.stringify(payload);
-  const signature = await signPayload(webhook.secret, body);
+  // The secret may be sealed at rest (SI-189); it is opened only here, to sign.
+  const secret = await openWebhookSecret(webhook.secret, webhook.id, keys);
+  if (secret === null) {
+    // Sealed under a key this instance no longer has. Nothing unsigned goes
+    // out; the log says why, and regenerating the secret fixes it.
+    logger.error("Webhook signing secret could not be opened", undefined, {
+      webhookId: webhook.id,
+    });
+    await recordDelivery(db, logger, {
+      webhookId: webhook.id,
+      eventId: event.id,
+      eventType: event.type,
+      status: "failed",
+      error: "The signing secret could not be decrypted on this instance; regenerate it.",
+    });
+    await trackDelivery(tracker, false);
+    return;
+  }
+  const signature = await signPayload(secret, body);
   const startedAt = Date.now();
 
   try {
@@ -163,6 +183,6 @@ export async function deliverEventToWebhooks(
   // building it per webhook would re-read the environment for each receiver.
   const tracker = trackerForSystem(env);
   await Promise.all(
-    matching.map((webhook) => deliverToWebhook(env.DB, webhook, event, logger, tracker)),
+    matching.map((webhook) => deliverToWebhook(env.DB, webhook, event, logger, tracker, env)),
   );
 }

@@ -153,7 +153,7 @@ before they are written (`src/utils/crypto.ts`, `src/storage/backup-store.ts`):
 | GitHub authorizations of people who [connected their GitHub account](code-review.md#who-the-pull-request-is-opened-as) | AES-256-GCM, PBKDF2-derived key with its own salt. A GitHub App user access token, and its refresh token when the app issues expiring ones. Present only for people who chose to connect; removed when they disconnect, delete their account or revoke the app on GitHub, and when GitHub stops accepting or renewing it; left out of backups | `GITHUB_USER_TOKEN_SECRET` (Wrangler secret); unset, nobody can connect and nothing is stored |
 | Backup blobs in R2 | AES-256-GCM per blob, PBKDF2-derived key — **only when the secret is set** | `BACKUP_ENCRYPTION_SECRET` |
 | Session ids, API tokens, magic-link tokens | Stored as SHA-256 hashes; the plaintext is never persisted | — |
-| Outbound webhook signing secrets | Stored in plaintext in D1, because the Worker must sign with them | — |
+| Outbound webhook signing secrets | AES-256-GCM in D1 under the instance's `WEBHOOK_SECRET_KEY` (bound to the webhook id), opened only to sign a delivery. The Worker must sign with them, so they can't be hashed. An instance without that key stores them in plaintext | — |
 | Webhook *evaluator* `secret` | A literal in `.stratum/policy.yaml` — visible to every reader of the repository (see [CI Integration](ci-integration.md#the-webhook-evaluator-contract)) | — |
 
 Repository contents, issue and comment text, email addresses, and the rest of
