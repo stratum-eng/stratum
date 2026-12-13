@@ -1,0 +1,2 @@
+### Fixed
+- **A change left open by a workspace delete is closed overnight.** When a change is opened from a workspace at the moment it is deleted and Stratum can't close that change straight away, the nightly cleanup now finds and closes it, so no open change is left pointing at a workspace that is gone. The docs now say that a delete whose audit record couldn't be written answers `auditRecorded: false` (SI-155).

@@ -672,11 +672,14 @@ repository:
 
 A change opened from a workspace at the moment it is deleted is closed and
 refused with `WORKSPACE_DELETED`, so no change is left pointing at a deleted
-workspace.
+workspace. If Stratum can't close it, the answer is a 500 that names the
+change: reject it, or leave it for the nightly cleanup, which closes it.
 
 It needs the same access as a push to the workspace (its creator or a project
 admin) and a write grant; agent tokens may call it. Each delete is recorded in
-the audit log as `workspace.deleted`. Workspaces left behind are still cleaned
+the audit log as `workspace.deleted`; when that record can't be written after
+the workspace is gone, the answer still reports the delete and adds
+`auditRecorded: false`. Workspaces left behind are still cleaned
 up overnight once they are 30 days old and have no open change; a change opened
 from one at the moment it is cleaned up is closed with `WORKSPACE_DELETED` too.
 

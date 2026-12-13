@@ -1,9 +1,12 @@
 import { TERMINAL_CHANGE_STATUSES } from "../storage/change-evaluation";
+import { updateChangeStatus } from "../storage/changes";
 import {
+  WORKSPACE_DELETION_WINDOW_MS,
   clearWorkspaceDeleting,
   markWorkspaceDeleting,
   purgeOldWorkspaceDeletions,
 } from "../storage/workspace-deletions";
+import { WORKSPACE_PREFIX } from "../storage/workspace-key";
 import type { Env } from "../types";
 import type { WorkspaceEntry } from "../types";
 import type { Logger } from "../utils/logger";
@@ -29,11 +32,105 @@ async function hasLiveChange(db: D1Database, workspace: WorkspaceEntry): Promise
   return (row?.count ?? 0) !== 0;
 }
 
+/**
+ * Close changes left open when their workspace was deleted (SI-155).
+ *
+ * A change opened while its workspace is being deleted is closed by the
+ * change route itself (SI-147). When that close fails too, the route answers
+ * 500 and names the change, but the change stays open with no workspace. This
+ * finds such changes after the fact: an open change whose workspace has a
+ * deletion mark from around the time the change was opened, and whose
+ * workspace entry is now gone. A delete that kept the workspace puts its entry
+ * back, so a change whose entry is still there (or can't be read) is left
+ * alone. A promoted change is left alone too, since it has a pull request a
+ * person may be acting on; it is logged instead. Returns how many it closed.
+ */
+export async function closeOrphanedChanges(env: Env, logger: Logger): Promise<number> {
+  const placeholders = TERMINAL_CHANGE_STATUSES.map(() => "?").join(", ");
+  const { results } = await env.DB.prepare(
+    `SELECT c.id, c.project_id, c.workspace, c.status, c.created_at, d.started_at
+       FROM changes c
+       JOIN workspace_deletions d
+         ON d.workspace_key = ? || c.project_id || ':' || c.workspace
+      WHERE c.project_id IS NOT NULL
+        AND c.status NOT IN (${placeholders})`,
+  )
+    .bind(WORKSPACE_PREFIX, ...TERMINAL_CHANGE_STATUSES)
+    .all<{
+      id: string;
+      project_id: string;
+      workspace: string;
+      status: string;
+      created_at: string;
+      started_at: string;
+    }>();
+
+  // A change counts only when it was opened within the mark's window, so an
+  // older change from an earlier workspace of the same name is not touched.
+  const orphans = new Map<string, { projectId: string; workspace: string; status: string }>();
+  for (const row of results ?? []) {
+    const opened = Date.parse(row.created_at);
+    const started = Date.parse(row.started_at);
+    if (Number.isNaN(opened) || Number.isNaN(started)) continue;
+    if (Math.abs(opened - started) > WORKSPACE_DELETION_WINDOW_MS) continue;
+    orphans.set(row.id, {
+      projectId: row.project_id,
+      workspace: row.workspace,
+      status: row.status,
+    });
+  }
+
+  let closed = 0;
+  for (const [changeId, orphan] of orphans) {
+    try {
+      const entry = await env.STATE.get(
+        `${WORKSPACE_PREFIX}${orphan.projectId}:${orphan.workspace}`,
+      );
+      if (entry !== null) continue;
+      if (orphan.status === "promoted") {
+        logger.warn("A promoted change's workspace was deleted; left it open", {
+          changeId,
+          workspace: orphan.workspace,
+        });
+        continue;
+      }
+      const result = await updateChangeStatus(env.DB, logger, changeId, "rejected");
+      if (!result.success) {
+        logger.warn("Could not close a change whose workspace was deleted", {
+          changeId,
+          error: result.error.message,
+        });
+        continue;
+      }
+      closed++;
+      logger.info("Closed a change whose workspace was deleted while it was opened", {
+        changeId,
+        workspace: orphan.workspace,
+      });
+    } catch (err) {
+      logger.warn("Error checking a change whose workspace was deleted", {
+        changeId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return closed;
+}
+
 export async function runTtlSweep(
   env: Env,
   logger: Logger = createLogger({ component: "TtlSweep" }),
 ): Promise<{ deleted: number }> {
   logger.info("Starting TTL sweep");
+
+  // Before the marks are purged, they show which changes a delete may have
+  // left open with no workspace (SI-155). A failure here only waits for
+  // tomorrow's sweep.
+  await closeOrphanedChanges(env, logger).catch((err) =>
+    logger.warn("Could not look for changes left open by a workspace delete", {
+      error: err instanceof Error ? err.message : String(err),
+    }),
+  );
 
   // Marks from earlier deletes (SI-147) have lapsed; a failed purge only leaves
   // rows that no longer count.
