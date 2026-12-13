@@ -437,9 +437,9 @@ export function declaresName(
   // use inside a function that runs later would be fine, but telling the two
   // apart takes more than a scan, so a later declaration never counts.
   const useAt = line === undefined || lang === "go" ? undefined : lineStart(code, line);
-  const tooLate = (match: RegExpExecArray, kind: string): boolean =>
+  const tooLate = (index: number, kind: string): boolean =>
     useAt !== undefined &&
-    match.index > useAt &&
+    index > useAt &&
     (python || /^(?:const|let|class|abstract|enum)/.test(kind));
   const atTop = (match: RegExpExecArray): boolean =>
     depth[match.index] === 0 && (python || startsStatement(code, match.index));
@@ -455,7 +455,7 @@ export function declaresName(
         `${lead}(const|let|var|function\\s*\\*?|class|abstract\\s+class|enum|namespace|def|func)\\s+${n}${after}`,
         "gm",
       ),
-      (match) => !tooLate(match, match[1] ?? ""),
+      (match) => !tooLate(match.index, match[1] ?? ""),
     )
   ) {
     return true;
@@ -463,7 +463,7 @@ export function declaresName(
   // Top-level destructuring: the local bindings of the pattern, then `=`.
   if (
     each(new RegExp(`${lead}(const|let|var)\\s*(?=[{[])`, "gm"), (match) => {
-      if (tooLate(match, match[1] ?? "")) return false;
+      if (tooLate(match.index, match[1] ?? "")) return false;
       const open = match.index + match[0].length;
       const close = closingBracket(code, open);
       if (close === undefined || !/^\s*=/.test(code.slice(close + 1))) return false;
@@ -476,14 +476,17 @@ export function declaresName(
   if (
     lang === "js" &&
     each(new RegExp(`${lead}(const|let|var)(?![\\w$])`, "gm"), (match) => {
-      if (tooLate(match, match[1] ?? "")) return false;
+      const kind = match[1] ?? "";
       return laterDeclarators(
+        text,
         code,
         depth,
         match.index + match[0].length,
-        match[1] === "const",
+        kind === "const",
         jsx,
-      ).includes(name);
+      )
+        .filter((binding) => binding.name === name)
+        .some((binding) => !tooLate(binding.at, kind));
     })
   ) {
     return true;
@@ -493,13 +496,13 @@ export function declaresName(
       each(
         /^from[ \t]+\S+[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)/gm,
         (match) =>
-          !tooLate(match, "import") &&
+          !tooLate(match.index, "import") &&
           importedNames((match[1] ?? "").replace(/[()]/g, "")).includes(name),
       ) ||
       each(
         /^import[ \t]+([^\n]*)/gm,
         (match) =>
-          !tooLate(match, "import") &&
+          !tooLate(match.index, "import") &&
           splitTopLevel(match[1] ?? "").some((part) => pythonModuleBinding(part) === name),
       )
     );
@@ -524,7 +527,7 @@ const CONTINUES_AFTER = /[,=([{+\-*/%&|?:<.!~^]/;
 const CONTINUES_BEFORE = /[,.?:=+\-*/%&|<>)\]}]/;
 
 /**
- * The names bound by the second and later declarators of the `const`, `let`
+ * The names, with where each is bound, of the second and later declarators of the `const`, `let`
  * or `var` statement whose declarator list starts at `start`, in code whose
  * comments and strings are blanked: `logger` in `const first = 1, logger =
  * make();`. A declarator counts only at the statement's own bracket depth and
@@ -537,14 +540,15 @@ const CONTINUES_BEFORE = /[,.?:=+\-*/%&|<>)\]}]/;
  * which only keeps a finding.
  */
 function laterDeclarators(
+  text: string,
   code: string,
   depth: number[],
   start: number,
   needsInit: boolean,
   jsx = false,
-): string[] {
+): { name: string; at: number }[] {
   const base = depth[start - 1] ?? 0;
-  const names: string[] = [];
+  const names: { name: string; at: number }[] = [];
   let state: "binding" | "type" | "init" = "binding";
   let angle = 0;
   const nextCode = (from: number): number => {
@@ -560,8 +564,26 @@ function laterDeclarators(
   // Whether the statement ends at the line break at `k`.
   const endsAt = (k: number): boolean => {
     let p = k - 1;
-    while (p >= start && /[ \t\r]/.test(code[p] as string)) p--;
-    const before = code[p] ?? "";
+    // Skip whitespace and comments. A string the scan blanked at the end of
+    // the line is a value, so it ends the statement rather than carrying it on.
+    let before = "";
+    while (p >= start) {
+      if (/[ \t\r]/.test(text[p] as string)) {
+        p--;
+        continue;
+      }
+      if (code[p] !== " ") {
+        before = code[p] as string;
+        break;
+      }
+      let q = p;
+      while (q > start && code[q - 1] === " " && !/\s/.test(text[q - 1] as string)) q--;
+      if (!text.startsWith("//", q) && !text.startsWith("/*", q)) {
+        before = "x";
+        break;
+      }
+      p = q - 1;
+    }
     if (CONTINUES_AFTER.test(before)) return false;
     if (before === ">" && code[p - 1] === "=") return false;
     const after = code[nextCode(k)];
@@ -573,7 +595,7 @@ function laterDeclarators(
     if (c === "{" || c === "[") {
       const close = closingBracket(code, at);
       if (close !== undefined && isAssign(nextCode(close + 1))) {
-        names.push(...patternNames(code.slice(at, close + 1)));
+        names.push(...patternNames(code.slice(at, close + 1)).map((name) => ({ name, at })));
       }
       return;
     }
@@ -589,7 +611,7 @@ function laterDeclarators(
         follow === ";" ||
         (code.slice(end, k).includes("\n") && !CONTINUES_BEFORE.test(follow)));
     if (isAssign(k) || follow === ":" || (follow === "!" && code[k + 1] === ":") || bare) {
-      names.push(id);
+      names.push({ name: id, at });
     }
   };
   // In an initializer, a `<` opens type parameters or arguments, not a
@@ -600,7 +622,9 @@ function laterDeclarators(
     if (/[\w$]/.test(code[k - 1] ?? "")) return true;
     let p = k - 1;
     while (p >= start && /\s/.test(code[p] as string)) p--;
-    return p < start || /[=(,:?]/.test(code[p] as string);
+    if (p < start || /[=(,:?]/.test(code[p] as string)) return true;
+    // `async <T, U = string>(x: T) => x`
+    return /(?:^|[^\w$])async$/.test(code.slice(Math.max(0, p - 6), p + 1));
   };
   for (let i = start; i < code.length; i++) {
     if (depth[i] !== base) continue;

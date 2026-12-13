@@ -199,6 +199,14 @@ describe("declaresName", () => {
     expect(declaresName("const a = 1, logger;", "logger")).toBe(false);
     const later = "logger.info('start');\nconst a = 1, logger = make();\n";
     expect(declaresName(later, "logger", "", { line: 1 })).toBe(false);
+    // The binding's own line decides, not the statement's first line.
+    const inside = "const first = (\n  logger.info()\n), logger = make();\n";
+    expect(declaresName(inside, "logger", "", { line: 2 })).toBe(false);
+    expect(declaresName(inside, "logger", "", { line: 4 })).toBe(true);
+    // A string ending a line ends the statement, even though the scan blanks it.
+    expect(declaresName('const a = "ready"\nrun(), logger = make();', "logger")).toBe(false);
+    expect(declaresName("const a = 1, // first\n  logger = make();", "logger")).toBe(true);
+    expect(declaresName("const fn = async <T, logger = string>(x: T) => x;", "logger")).toBe(false);
   });
 
   it("counts a declaration after a line that ends in `>` with no semicolon (SI-160)", () => {
