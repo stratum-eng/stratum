@@ -118,7 +118,12 @@ export async function releaseSignupAdmission(
   env: Env,
   admission: { inviteId?: string },
 ): Promise<void> {
-  if (admission.inviteId !== undefined) await releaseSignupInvite(env.DB, admission.inviteId);
+  if (admission.inviteId === undefined) return;
+  try {
+    await releaseSignupInvite(env.DB, admission.inviteId);
+  } catch {
+    // Best effort: a claim left behind only means an admin re-invites.
+  }
 }
 
 /**

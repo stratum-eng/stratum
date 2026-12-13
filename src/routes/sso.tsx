@@ -767,7 +767,16 @@ async function resolveSsoUser(
       inviteId = invite.id;
     }
     const base = deriveUsernameBase(claims.email);
-    let username = await findAvailableUsername(db, logger, base);
+    // A lookup that throws after the claim gives the invite back first.
+    const pickUsername = async () => {
+      try {
+        return await findAvailableUsername(db, logger, base);
+      } catch (error) {
+        if (inviteId !== undefined) await releaseSignupInvite(db, inviteId);
+        throw error;
+      }
+    };
+    let username = await pickUsername();
     // No form stands between the IdP and this account, so there is nobody to
     // ask: an instance that asks at signup creates it opted out (#257).
     const createOptions = { telemetryOptOut: newAccountTelemetryOptOut(env, false) };
@@ -775,7 +784,7 @@ async function resolveSsoUser(
     if (!created.success) {
       // A concurrent first login (or username claim) can win the UNIQUE race;
       // re-derive and retry exactly once before failing.
-      username = await findAvailableUsername(db, logger, base);
+      username = await pickUsername();
       created = await createUser(db, claims.email, logger, username, createOptions);
     }
     if (!created.success) {

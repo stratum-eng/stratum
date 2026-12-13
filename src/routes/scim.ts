@@ -546,16 +546,19 @@ app.post("/Users", async (c) => {
       inviteId = invite.id;
     }
     const base = deriveUsernameBase(email);
+    // A lookup that throws after the claim gives the invite back first.
+    const pickUsername = async () => {
+      try {
+        return await findAvailableUsername(c.env.DB, logger, base);
+      } catch (error) {
+        if (inviteId !== undefined) await releaseSignupInvite(c.env.DB, inviteId);
+        throw error;
+      }
+    };
     // An IdP is provisioning this account; the person it is for is not here to
     // ask, so an instance that asks at signup creates it opted out (#257).
     const createOptions = { telemetryOptOut: newAccountTelemetryOptOut(c.env, false) };
-    const created = await createUser(
-      c.env.DB,
-      email,
-      logger,
-      await findAvailableUsername(c.env.DB, logger, base),
-      createOptions,
-    );
+    const created = await createUser(c.env.DB, email, logger, await pickUsername(), createOptions);
     if (created.success) {
       userId = created.data.user.id;
       adopted = false;
@@ -579,7 +582,7 @@ app.post("/Users", async (c) => {
           c.env.DB,
           email,
           logger,
-          await findAvailableUsername(c.env.DB, logger, base),
+          await pickUsername(),
           createOptions,
         );
         if (!retried.success) {
