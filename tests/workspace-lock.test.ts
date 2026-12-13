@@ -331,6 +331,23 @@ describe("a push to a promoted change's workspace (SI-100)", () => {
     expect(await res.text()).toBe("000eunpack ok\n0000");
   });
 
+  it("leaves a compressed answer as it came, since plain bytes can't go in front of it", async () => {
+    await putChange("chg_p", "ws", "promoted");
+    await promote("chg_p");
+    upstream.mockImplementationOnce(
+      async () =>
+        new Response("000eunpack ok\n0000", {
+          status: 200,
+          headers: {
+            "Content-Type": "application/x-git-receive-pack-result",
+            "Content-Encoding": "gzip",
+          },
+        }),
+    );
+    const res = await gitPush();
+    expect(await res.text()).not.toContain("already promoted");
+  });
+
   it("says nothing without side-band, where git has no channel for it", async () => {
     await putChange("chg_p", "ws", "promoted");
     await promote("chg_p");

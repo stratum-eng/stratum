@@ -507,8 +507,12 @@ async function proxyUpstream(
   }
   // Notices go out as side-band progress ahead of upstream's own answer, which
   // is side-band framed too when the client asked for it; git prints them as
-  // `remote: …` lines. Without side-band there is no channel for them.
-  if (push?.sideband && push.notices && push.notices.length > 0 && upstream.body) {
+  // `remote: …` lines. Without side-band there is no channel for them, and an
+  // encoded (compressed) answer can't take plain bytes in front of it, so it
+  // passes through as it came. No length header is forwarded to go stale.
+  const encoding = responseHeaders.get("content-encoding");
+  const plain = encoding === null || encoding.trim().toLowerCase() === "identity";
+  if (push?.sideband && push.notices && push.notices.length > 0 && upstream.body && plain) {
     return new Response(withLeadingNotices(push.notices, upstream.body), {
       status: 200,
       headers: responseHeaders,
