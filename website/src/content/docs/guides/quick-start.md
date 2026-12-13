@@ -77,8 +77,10 @@ The first tool call opens your browser to sign in and approve access. Then ask
 the agent for a small, real change, and to open it through Stratum. It will:
 
 1. Fork a workspace from your project and commit the change to it.
-2. Open a change. Every gate in your policy runs, and the verdict comes back
-   with each gate's evidence. You can also read it on the change's page.
+2. Open a change. Your policy's gates run, and the verdict comes back with
+   each gate's evidence. You can also read it on the change's page. On
+   `app.usestratum.dev` the AI review reports that it did not run for now
+   (step 5).
 3. Promote the accepted change to GitHub, which opens a pull request. You can do
    this step yourself with **Promote to GitHub** on the change's page.
 
