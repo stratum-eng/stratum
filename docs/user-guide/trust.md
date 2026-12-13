@@ -76,8 +76,24 @@ project owner, not the operator, decides to send data there.
 | **Billing service** (first-party) | Plan entitlements | Owner identifiers | Off: `BILLING_SERVICE_URL` is commented out | Leave it unset (the default for self-hosters) |
 
 The referral and billing services are separate Workers operated by the
-maintainers; they are not in this repository, so their storage is not described
-here.
+maintainers and not in this repository. The billing service is off. The
+referral service is the hosted instance's `stratum-landing` Worker, which also
+runs the usestratum.dev waitlist. What it keeps:
+
+- **Invite codes**, in its own D1 database: each code, the user id and email it
+  was issued to, its status and use count, and when it was made; and for each
+  redemption, the code, the referrer's and the new member's user ids, the new
+  member's email, and when and from which sign-up path it was redeemed.
+- **Waitlist sign-ups**, in KV: the email address, when it was added, any
+  invite code given, the sign-up channel and campaign tags, the referring page,
+  and the country and network name of the request.
+- **Events sent to PostHog**: a waitlist sign-up (with the email, IP address,
+  user agent and location), an admission and a redeemed invite (user ids only).
+
+None of these has a retention period or a deletion path. They are kept until
+removed by hand, and deleting a Stratum account does not reach them. The invite
+list on `/profile` shows a member the email address of each person who
+redeemed one of their codes.
 
 **Email.** All outbound mail goes through Cloudflare's `send_email` binding —
 there is no third-party email provider (no Resend, SendGrid, or SMTP relay) in
