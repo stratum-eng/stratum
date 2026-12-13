@@ -5,7 +5,7 @@ import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import {
   type WebhookKeyEnv,
-  needsSealing,
+  currentSealedPrefix,
   openWebhookSecret,
   sealWebhookSecret,
 } from "../utils/webhook-secret-box";
@@ -314,17 +314,21 @@ export async function regenerateWebhookSecret(
   }
 }
 
-/** How many rows one run of the sealing job touches. */
+/** Rows one query of the sealing job reads, and the most it seals per run. */
 const SEAL_BATCH = 200;
+/** Pages one run of the sealing job reads at most, so a run stays bounded. */
+const SEAL_MAX_PAGES = 10;
 
 /**
  * Seal webhook signing secrets that are still plaintext, or sealed under a
  * key other than the current `WEBHOOK_SECRET_KEY` (SI-189). The daily
- * `webhook-secret-seal` job runs it; each run handles up to {@link SEAL_BATCH}
- * rows. A row is rewritten only if its secret is still what was read, so a
- * regeneration racing this is never overwritten. A row sealed under a key
- * that is no longer configured can't be opened and is left (and counted) for
- * an operator. No-op without a key.
+ * `webhook-secret-seal` job runs it. Rows already sealed under the current key
+ * are skipped in SQL, and the rest are read in pages of {@link SEAL_BATCH} by
+ * id, at most {@link SEAL_MAX_PAGES} pages and {@link SEAL_BATCH} seals a run,
+ * so no run reads the whole table. A row is rewritten only if its secret is
+ * still what was read, so a regeneration racing this is never overwritten. A
+ * row sealed under a key that is no longer configured can't be opened and is
+ * left (and counted) for an operator. No-op without a key.
  */
 export async function sealStoredWebhookSecrets(
   db: D1Database,
@@ -333,24 +337,33 @@ export async function sealStoredWebhookSecrets(
 ): Promise<Result<{ sealed: number; unreadable: number }, AppError>> {
   if (!keys.WEBHOOK_SECRET_KEY?.trim()) return ok({ sealed: 0, unreadable: 0 });
   try {
-    const rows = await db
-      .prepare("SELECT id, secret FROM webhooks")
-      .all<{ id: string; secret: string }>();
+    const prefix = await currentSealedPrefix(keys);
+    if (prefix === null) return ok({ sealed: 0, unreadable: 0 });
     let sealed = 0;
     let unreadable = 0;
-    for (const row of rows.results) {
-      if (sealed >= SEAL_BATCH) break;
-      if (!(await needsSealing(row.secret, keys))) continue;
-      const plaintext = await openWebhookSecret(row.secret, row.id, keys);
-      if (plaintext === null) {
-        unreadable += 1;
-        continue;
+    let cursor = "";
+    for (let page = 0; page < SEAL_MAX_PAGES && sealed < SEAL_BATCH; page++) {
+      const rows = await db
+        .prepare(
+          "SELECT id, secret FROM webhooks WHERE id > ? AND substr(secret, 1, ?) != ? ORDER BY id LIMIT ?",
+        )
+        .bind(cursor, prefix.length, prefix, SEAL_BATCH)
+        .all<{ id: string; secret: string }>();
+      for (const row of rows.results) {
+        cursor = row.id;
+        if (sealed >= SEAL_BATCH) break;
+        const plaintext = await openWebhookSecret(row.secret, row.id, keys);
+        if (plaintext === null) {
+          unreadable += 1;
+          continue;
+        }
+        const result = await db
+          .prepare("UPDATE webhooks SET secret = ? WHERE id = ? AND secret = ?")
+          .bind(await sealWebhookSecret(plaintext, row.id, keys), row.id, row.secret)
+          .run();
+        sealed += result.meta?.changes ?? 0;
       }
-      const result = await db
-        .prepare("UPDATE webhooks SET secret = ? WHERE id = ? AND secret = ?")
-        .bind(await sealWebhookSecret(plaintext, row.id, keys), row.id, row.secret)
-        .run();
-      sealed += result.meta?.changes ?? 0;
+      if (rows.results.length < SEAL_BATCH) break;
     }
     if (sealed > 0 || unreadable > 0) {
       logger.info("Sealed webhook signing secrets", { sealed, unreadable });

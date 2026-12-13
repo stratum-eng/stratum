@@ -199,6 +199,27 @@ describe("sealStoredWebhookSecrets", () => {
     ).toBe(webhook.secret);
   });
 
+  it("reads in bounded pages: seals at most 200 a run and carries on the next", async () => {
+    const { db, raw } = makeSqliteD1();
+    const insert = raw.prepare(
+      "INSERT INTO webhooks (id, project, project_id, url, secret, events, active, created_by, created_at) VALUES (?, 'p', 'proj_p', 'https://example.com/hook', ?, '*', 1, 'u', '2026-12-13')",
+    );
+    for (let i = 0; i < 450; i++) {
+      insert.run(`wh_${String(i).padStart(4, "0")}`, `stm_whsec_${i}`);
+    }
+    const keys = { WEBHOOK_SECRET_KEY: KEY_A };
+    const counts: number[] = [];
+    for (let run = 0; run < 4; run++) {
+      const result = await sealStoredWebhookSecrets(db, logger, keys);
+      if (!result.success) throw result.error;
+      counts.push(result.data.sealed);
+    }
+    expect(counts).toEqual([200, 200, 50, 0]);
+    expect(await openWebhookSecret(storedSecret(raw, "wh_0449"), "wh_0449", keys)).toBe(
+      "stm_whsec_449",
+    );
+  });
+
   it("leaves and counts a row sealed under a key it doesn't have", async () => {
     const { db, raw } = makeSqliteD1();
     const webhook = await createIn(db, { WEBHOOK_SECRET_KEY: KEY_A });

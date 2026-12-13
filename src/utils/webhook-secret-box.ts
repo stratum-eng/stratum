@@ -94,6 +94,16 @@ async function currentKey(env: WebhookKeyEnv): Promise<WebhookKey | null> {
   return secret ? keyFor(secret) : null;
 }
 
+/**
+ * The prefix every value sealed under the current `WEBHOOK_SECRET_KEY` starts
+ * with (`enc:v1:<keyId>:`), or null when no key is set. Lets a query skip rows
+ * that are already current without reading them.
+ */
+export async function currentSealedPrefix(env: WebhookKeyEnv): Promise<string | null> {
+  const current = await currentKey(env);
+  return current ? `${SEALED_PREFIX}${current.id}:` : null;
+}
+
 /** Whether a stored value is sealed (as opposed to legacy plaintext). */
 export function isSealed(stored: string): boolean {
   return stored.startsWith(SEALED_PREFIX);
