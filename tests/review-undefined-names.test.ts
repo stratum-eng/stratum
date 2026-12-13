@@ -212,6 +212,14 @@ describe("declaresName", () => {
     expect(declaresName("const fn = async <T, logger = string>(x: T) => x;", "logger")).toBe(false);
   });
 
+  it("reads a next line starting with `(` or `[` as continuing an initializer (SI-163)", () => {
+    expect(declaresName("const first = 1\n[0], logger = make();", "logger")).toBe(true);
+    expect(declaresName("const first = run\n(a), logger = make();", "logger")).toBe(true);
+    // After a bare `let` binding the line break still ends the statement.
+    expect(declaresName("let first\n[logger] = pair;", "logger")).toBe(false);
+    expect(declaresName("let first, logger\n[a] = pair;", "logger")).toBe(true);
+  });
+
   it("counts a declaration after a line that ends in `>` with no semicolon (SI-160)", () => {
     expect(declaresName("type Pair = Map<string, number>\nconst logger = make();", "logger")).toBe(
       true,
@@ -226,16 +234,24 @@ describe("declaresName", () => {
   });
 
   it("reads JSX files strictly, and never JSX text as a declarator (SI-160)", () => {
-    // An apostrophe in JSX text still leaves the file unread (SI-163), so
-    // nothing in it counts and no JSX text can pass for a declaration.
+    // An apostrophe in JSX text no longer leaves the file unread (SI-163).
     const page = [
       'import { createLogger } from "../logger";',
       "const logger = createLogger();",
       "export function Page() {",
-      "  return <p>Don't worry.</p>;",
+      "  return <p>Don't {format('x')}</p>;",
       "}",
     ].join("\n");
-    expect(declaresName(page, "logger", "src/pages/page.tsx")).toBe(false);
+    expect(declaresName(page, "logger", "src/pages/page.tsx")).toBe(true);
+    // Outside .jsx and .tsx an apostrophe after a word still opens a string.
+    expect(declaresName(page, "logger", "src/pages/page.ts")).toBe(false);
+    // Any letter counts, not only ASCII, and a regex holding one is still a regex.
+    expect(
+      declaresName("const p = <p>café's {f('x')}</p>;\nconst logger = 1;", "logger", "p.tsx"),
+    ).toBe(true);
+    expect(declaresName("const re = /Don't }'/;\nconst logger = 1;", "logger", "p.tsx")).toBe(true);
+    // A string straight after a word reads as code; unbalanced, nothing counts.
+    expect(declaresName("const s = x'(';\nconst logger = 1;", "logger", "p.tsx")).toBe(false);
     expect(
       declaresName("const view = (\n  <p>Don't; const logger = 1</p>\n);", "logger", "p.tsx"),
     ).toBe(false);

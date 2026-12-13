@@ -422,7 +422,7 @@ export function declaresName(
   const python = /\.pyi?$/i.test(plainPath(path));
   const lang = python ? "python" : /\.go$/i.test(plainPath(path)) ? "go" : "js";
   const jsx = /\.[jt]sx$/i.test(plainPath(path));
-  const scanned = scanSource(text, lang);
+  const scanned = scanSource(text, lang, jsx);
   if (scanned === undefined) return false;
   const { code, depth, comment } = scanned;
   const n = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -563,8 +563,10 @@ function laterDeclarators(
     code[k + 1] !== "=" &&
     code[k + 1] !== ">" &&
     !/[=!<>]/.test(code[k - 1] ?? "");
-  // Whether the statement ends at the line break at `k`.
-  const endsAt = (k: number): boolean => {
+  // Whether the statement ends at the line break at `k`. In an initializer a
+  // next line starting with `(` or `[` continues it, as JavaScript reads it
+  // (`1\n[0]` is `1[0]`, SI-163); after a bare binding it does not.
+  const endsAt = (k: number, inInit: boolean): boolean => {
     let p = k - 1;
     // Skip whitespace and comments. A string the scan blanked at the end of
     // the line is a value, so it ends the statement rather than carrying it on.
@@ -573,6 +575,7 @@ function laterDeclarators(
     if (CONTINUES_AFTER.test(before)) return false;
     if (before === ">" && code[p - 1] === "=") return false;
     const after = code[nextCode(k)];
+    if (inInit && (after === "(" || after === "[")) return false;
     return after === undefined || !CONTINUES_BEFORE.test(after);
   };
   const declarator = (from: number): void => {
@@ -616,7 +619,7 @@ function laterDeclarators(
     if (depth[i] !== base) continue;
     const c = code[i];
     if (c === ";") break;
-    if (c === "\n" && angle === 0 && endsAt(i)) break;
+    if (c === "\n" && angle === 0 && endsAt(i, state === "init")) break;
     // In a .jsx or .tsx file a `<` in an initializer may open an element,
     // whose text the scan cannot tell from code: stop at it.
     if (jsx && state === "init" && c === "<") break;
@@ -812,10 +815,18 @@ const REGEX_AFTER_WORDS = new Set([
  * Undefined when the source does not read cleanly: an unterminated string,
  * comment or template, or brackets that do not balance or pair up.
  * `comment` marks the offsets that were comments, as against strings.
+ *
+ * With `jsx`, an apostrophe right after a letter or digit (`Don't`, `it's`)
+ * is read as JSX text, not as the start of a string (SI-163): otherwise it
+ * pairs with the next quote on the line, as in `<p>Don't {format('x')}</p>`,
+ * and the brackets between stop balancing. Code almost never writes a string
+ * straight after a word, and reading one as code only risks the file reading
+ * as unbalanced, which keeps a finding.
  */
 function scanSource(
   text: string,
   lang: "js" | "python" | "go",
+  jsx = false,
 ): { code: string; depth: number[]; comment: boolean[] } | undefined {
   const out = text.split("");
   const depth = new Array<number>(text.length).fill(0);
@@ -879,7 +890,8 @@ function scanSource(
       i = j + 3;
       continue;
     }
-    if (c === '"' || c === "'") {
+    const jsxApostrophe = jsx && c === "'" && /[\p{L}\p{N}]/u.test(text[i - 1] ?? "");
+    if ((c === '"' || c === "'") && !jsxApostrophe) {
       let j = i + 1;
       while (j < text.length && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;
       if (j >= text.length || text[j] !== c) return undefined;
