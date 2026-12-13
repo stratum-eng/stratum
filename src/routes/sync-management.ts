@@ -61,55 +61,9 @@ async function verifyProjectAccess(
   return canWriteProject(env.DB, projectResult.data, binding, userId);
 }
 
-/**
- * GET /projects/:namespace/:slug/sync/status
- * Get detailed sync status for a project
- */
-app.get("/projects/:namespace/:slug/sync/status", async (c) => {
-  const userId = c.get("userId");
-  if (!userId) {
-    return c.json({ error: "Unauthorized" }, 401);
-  }
-
-  const { namespace, slug } = c.req.param();
-  const logger = createLogger({
-    requestId: crypto.randomUUID(),
-    path: c.req.path,
-    method: c.req.method,
-    userId,
-  });
-
-  logger.debug("Getting sync status", { namespace, slug });
-
-  // Verify project access
-  const hasAccess = await verifyProjectAccess(
-    c.env,
-    namespace,
-    slug,
-    userId,
-    credentialBindingFrom(c),
-    logger,
-  );
-  if (!hasAccess) {
-    logger.warn("Unauthorized access attempt", { namespace, slug, userId });
-    return c.json({ error: "Forbidden - You do not have access to this project" }, 403);
-  }
-
-  const statusResult = await getSyncStatus(c.env.STATE, namespace, slug, logger);
-
-  if (!statusResult.success) {
-    // Storage failure - return 500
-    logger.error("Failed to get sync status", statusResult.error, { namespace, slug });
-    return c.json({ error: "Failed to get sync status", message: statusResult.error.message }, 500);
-  }
-
-  if (statusResult.data === null) {
-    // Status not found - return 404
-    return notFound("Project sync status", `${namespace}/${slug}`);
-  }
-
-  return ok(statusResult.data);
-});
+// GET /projects/:namespace/:slug/sync/status lives in routes/projects.ts,
+// which is mounted first and serves readers a view without the raw sync error,
+// settings or import logs (SI-140). A second handler here would never run.
 
 /**
  * POST /projects/:namespace/:slug/sync
