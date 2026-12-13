@@ -1,0 +1,2 @@
+### Changed
+- **AI Gateway no longer stores review prompts and responses in its logs.** Every model call that goes through an AI Gateway (the operator's `REVIEW_AI_GATEWAY_ID` gateway, or the account's `default` gateway for a third-party model) now sends `cf-aig-collect-log-payload: false`. The gateway still logs the model, token counts, cost, status and duration, so spend tracking keeps working. Logs a gateway stored before this change stay until they are deleted in the gateway's settings.

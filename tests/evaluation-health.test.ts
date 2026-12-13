@@ -356,6 +356,7 @@ describe("runEvaluationCanary", () => {
     await runEvaluationCanary({ AI: ai, REVIEW_AI_GATEWAY_ID: " stratum-code-review " }, logger);
     expect(ai.run).toHaveBeenCalledWith(LLMEvaluator.DEFAULT_MODEL, expect.anything(), {
       gateway: { id: "stratum-code-review", metadata: { stratum_source: "canary" } },
+      extraHeaders: { "cf-aig-collect-log-payload": "false" },
     });
   });
 

@@ -254,6 +254,7 @@ all.
 | Workspaces | Swept by the daily TTL sweep when they expire |
 | Rate-limit counters, OAuth state, caches in KV | Short KV TTLs (minutes to a day) |
 | Workers Logs | Cloudflare's retention for the account's plan; not configured by Stratum |
+| AI Gateway logs (calls through the operator's `REVIEW_AI_GATEWAY_ID` gateway or the account's `default` gateway) | The gateway's own log settings. Stratum sends `cf-aig-collect-log-payload: false` on every call through a gateway, so the log keeps the model, token counts, cost, status and duration, but not the request or response (the diff and the review) |
 | PostHog events | PostHog's retention for the project. Opting out stops future events; it does not delete past ones |
 
 **Deletion does not reach backups.** A deleted account or project remains in
