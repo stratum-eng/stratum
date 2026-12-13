@@ -53,7 +53,11 @@ import {
   withDiffBuildSlot,
 } from "../storage/git-ops";
 import { artifactsRepoExists, forkArtifactsRepo } from "../storage/rpc-dispose";
-import { type FencedProject, stagedTreeOwnerGone } from "../storage/staged-tree-fence";
+import {
+  type FencedProject,
+  forgetHotIndexTree,
+  stagedTreeOwnerGone,
+} from "../storage/staged-tree-fence";
 import {
   deleteWorkspace,
   getProjectById,
@@ -845,30 +849,6 @@ async function stageCommittedTree(
           error: error instanceof Error ? error.message : String(error),
         });
       });
-      // SI-197: a delete of this workspace or project that started while this
-      // commit was in flight may have swept the bucket before the writes above.
-      // Look for its mark now, after them; if it is there, take them back. A
-      // failed look counts as a delete: the trees only speed up a merge.
-      const gone = await stagedTreeOwnerGone(
-        c.env.DB,
-        project,
-        workspaceEntryKey(project.id, workspaceName),
-        workspace.createdAt,
-      ).catch(() => true);
-      if (gone) {
-        await c.env.REPO_OBJECTS.delete([stagedTreeKey(project.id, workspaceName), shaKey]).catch(
-          (error) => {
-            logger.warn("Failed to remove staged trees written during a delete", {
-              workspaceName,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          },
-        );
-        logger.info("Took back staged trees written while the workspace was being deleted", {
-          workspaceName,
-        });
-        return;
-      }
       const repoDo = durableObjectNamespace(c.env, "REPO_DO");
       if (repoDo) {
         // Also seed the per-repo DO's local hot index so the batch-merge path reads
@@ -884,6 +864,36 @@ async function stageCommittedTree(
               error: error instanceof Error ? error.message : String(error),
             });
           });
+      }
+      // SI-197: a delete of this workspace or project that started while this
+      // commit was in flight may have swept the bucket and the hot index before
+      // the writes above. Look for its mark now, after all of them; if it is
+      // there, take them back. A failed look counts as a delete: the trees only
+      // speed up a merge.
+      const gone = await stagedTreeOwnerGone(
+        c.env.DB,
+        project,
+        workspaceEntryKey(project.id, workspaceName),
+        workspace.createdAt,
+      ).catch(() => true);
+      if (gone) {
+        await c.env.REPO_OBJECTS.delete([stagedTreeKey(project.id, workspaceName), shaKey]).catch(
+          (error) => {
+            logger.warn("Failed to remove staged trees written during a delete", {
+              workspaceName,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          },
+        );
+        await forgetHotIndexTree(c.env, project.id, workspaceName).catch((error) => {
+          logger.warn("Failed to remove a hot-index tree written during a delete", {
+            workspaceName,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+        logger.info("Took back staged trees written while the workspace was being deleted", {
+          workspaceName,
+        });
       }
     }
   }
@@ -1844,6 +1854,12 @@ async function removeWorkspace(
       });
     });
   }
+  await forgetHotIndexTree(c.env, project.id, workspaceName).catch((error) => {
+    logger.warn("Failed to delete a deleted workspace's hot-index tree", {
+      workspaceName,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 
   const agentId = c.get("agentId");
   // The delete has happened by now and cannot be taken back, so a failed audit

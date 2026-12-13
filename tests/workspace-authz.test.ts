@@ -47,7 +47,8 @@ vi.mock("../src/storage/git-ops", () => ({
     `staged-sha/${projectId}/${workspace}/${sha}`,
 }));
 vi.mock("../src/queue/events", () => ({ emitEvent: vi.fn(async () => undefined) }));
-vi.mock("../src/storage/staged-tree-fence", () => ({
+vi.mock("../src/storage/staged-tree-fence", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/storage/staged-tree-fence")>()),
   stagedTreeOwnerGone: vi.fn(async () => false),
 }));
 
@@ -190,7 +191,7 @@ describe("POST /api/workspaces/:name/commit — authorization", () => {
     ["is being deleted", async () => true],
     ["can't be checked", async () => Promise.reject(new Error("d1 down"))],
   ])(
-    "SI-197: takes back the staged trees when the workspace %s after the writes",
+    "SI-197: takes back the staged trees and hot-index copy when the workspace %s after the writes",
     async (_label, gone) => {
       vi.mocked(canWriteProject).mockResolvedValue(true);
       vi.mocked(stagedTreeOwnerGone).mockImplementationOnce(gone as () => Promise<boolean>);
@@ -201,6 +202,7 @@ describe("POST /api/workspaces/:name/commit — authorization", () => {
       } as any);
       const deleted: unknown[] = [];
       const stageTree = vi.fn(async () => {});
+      const gcStagedTrees = vi.fn(async () => {});
       const env = {
         ...makeEnv(),
         REPO_DO_ENABLED: "true",
@@ -210,7 +212,7 @@ describe("POST /api/workspaces/:name/commit — authorization", () => {
             deleted.push(keys);
           }),
         },
-        REPO_DO: { idFromName: (n: string) => n, get: () => ({ stageTree }) },
+        REPO_DO: { idFromName: (n: string) => n, get: () => ({ stageTree, gcStagedTrees }) },
       } as unknown as Env;
 
       const res = await makeApp().fetch(
@@ -231,7 +233,12 @@ describe("POST /api/workspaces/:name/commit — authorization", () => {
       expect(deleted).toEqual([
         [`repos/${PROJECT_ID}/ws/fix-bug`, `staged-sha/${PROJECT_ID}/fix-bug/sha_new`],
       ]);
-      expect(stageTree).not.toHaveBeenCalled();
+      // The hot index was seeded before the check, so it is cleared after it.
+      expect(stageTree).toHaveBeenCalledTimes(1);
+      expect(gcStagedTrees).toHaveBeenCalledWith(["fix-bug"]);
+      expect(stageTree.mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(stagedTreeOwnerGone).mock.invocationCallOrder[0] ?? 0,
+      );
     },
   );
 

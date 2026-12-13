@@ -17,6 +17,9 @@
  * one for a delete that was later refused costs nothing but speed.
  */
 
+import type { Env } from "../types";
+import { durableObjectNamespace } from "../utils/durable-objects";
+
 /** The parts of a project the check reads. */
 export interface FencedProject {
   id: string;
@@ -54,4 +57,23 @@ export async function stagedTreeOwnerGone(
     .bind(project.ownerId)
     .first<{ deleting_at: string | null }>();
   return owner === null || owner.deleting_at !== null;
+}
+
+/**
+ * Drop a workspace's tree from its project's RepoDO hot index (ADR 004), the
+ * copy of the staged tree a merge reads before R2. A workspace delete calls
+ * this alongside `deleteStagedTrees`; a project delete purges the whole
+ * DO instead. No-op without the binding.
+ */
+export async function forgetHotIndexTree(
+  env: Pick<Env, "REPO_DO" | "DO_JURISDICTION">,
+  projectId: string,
+  workspace: string,
+): Promise<void> {
+  const repoDo = durableObjectNamespace(env, "REPO_DO");
+  if (!repoDo) return;
+  const stub = repoDo.get(repoDo.idFromName(projectId)) as unknown as {
+    gcStagedTrees(workspaces: string[]): Promise<void>;
+  };
+  await stub.gcStagedTrees([workspace]);
 }

@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { stagedTreeOwnerGone } from "../src/storage/staged-tree-fence";
+import { describe, expect, it, vi } from "vitest";
+import { forgetHotIndexTree, stagedTreeOwnerGone } from "../src/storage/staged-tree-fence";
 import { markWorkspaceDeleting } from "../src/storage/workspace-deletions";
+import type { Env } from "../src/types";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const KEY = "workspace:proj_1:ws";
@@ -62,5 +63,24 @@ describe("stagedTreeOwnerGone (SI-197)", () => {
   it("is true for a user-owned project whose owner is being deleted or is gone", async () => {
     expect(await stagedTreeOwnerGone(setup("deleting").db, userProject, KEY, CREATED)).toBe(true);
     expect(await stagedTreeOwnerGone(setup("missing").db, userProject, KEY, CREATED)).toBe(true);
+  });
+});
+
+describe("forgetHotIndexTree (SI-197)", () => {
+  it("drops the workspace's tree from its project's RepoDO", async () => {
+    const gcStagedTrees = vi.fn(async () => {});
+    const idFromName = vi.fn((n: string) => `id:${n}`);
+    const get = vi.fn(() => ({ gcStagedTrees }));
+    const env = { REPO_DO: { idFromName, get } } as unknown as Env;
+
+    await forgetHotIndexTree(env, "proj_1", "ws");
+
+    expect(idFromName).toHaveBeenCalledWith("proj_1");
+    expect(get).toHaveBeenCalledWith("id:proj_1");
+    expect(gcStagedTrees).toHaveBeenCalledWith(["ws"]);
+  });
+
+  it("does nothing without the binding", async () => {
+    await expect(forgetHotIndexTree({} as Env, "proj_1", "ws")).resolves.toBeUndefined();
   });
 });
