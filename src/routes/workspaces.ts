@@ -53,6 +53,7 @@ import {
   withDiffBuildSlot,
 } from "../storage/git-ops";
 import { artifactsRepoExists, forkArtifactsRepo } from "../storage/rpc-dispose";
+import { type FencedProject, stagedTreeOwnerGone } from "../storage/staged-tree-fence";
 import {
   deleteWorkspace,
   getProjectById,
@@ -807,12 +808,13 @@ app.post("/:namespace/:slug/workspaces/:name/update", async (c) => {
 async function stageCommittedTree(
   c: Context<{ Bindings: Env }>,
   logger: ReturnType<typeof createLogger>,
-  project: { id: string },
-  workspaceName: string,
+  project: FencedProject,
+  workspace: { name: string; createdAt: string },
   fs: NodeFS,
   dir: string,
   commit: string,
 ): Promise<void> {
+  const workspaceName = workspace.name;
   // Stage the tip tree to R2 for the fetch-free merge path (ADR 004). Best-effort:
   // a staging failure must not fail the commit — the merge falls back to the cold
   // path when no staged tree is present.
@@ -836,15 +838,37 @@ async function stageCommittedTree(
       // a re-push between evaluation and merge cannot change what gets merged.
       // Best-effort like the rest of staging: on failure the merge falls back
       // to the git-based pinned path.
-      await c.env.REPO_OBJECTS.put(
-        stagedTreeShaKey(project.id, workspaceName, commit),
-        stageResult.data.value,
-      ).catch((error) => {
+      const shaKey = stagedTreeShaKey(project.id, workspaceName, commit);
+      await c.env.REPO_OBJECTS.put(shaKey, stageResult.data.value).catch((error) => {
         logger.warn("Failed to write sha-keyed staged tree; merge will use pinned git path", {
           workspaceName,
           error: error instanceof Error ? error.message : String(error),
         });
       });
+      // SI-197: a delete of this workspace or project that started while this
+      // commit was in flight may have swept the bucket before the writes above.
+      // Look for its mark now, after them; if it is there, take them back. A
+      // failed look counts as a delete: the trees only speed up a merge.
+      const gone = await stagedTreeOwnerGone(
+        c.env.DB,
+        project,
+        workspaceEntryKey(project.id, workspaceName),
+        workspace.createdAt,
+      ).catch(() => true);
+      if (gone) {
+        await c.env.REPO_OBJECTS.delete([stagedTreeKey(project.id, workspaceName), shaKey]).catch(
+          (error) => {
+            logger.warn("Failed to remove staged trees written during a delete", {
+              workspaceName,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          },
+        );
+        logger.info("Took back staged trees written while the workspace was being deleted", {
+          workspaceName,
+        });
+        return;
+      }
       const repoDo = durableObjectNamespace(c.env, "REPO_DO");
       if (repoDo) {
         // Also seed the per-repo DO's local hot index so the batch-merge path reads
@@ -917,8 +941,8 @@ async function commitBundle(
     bundle: ParsedBundle;
     checksum: string;
     ref?: string;
-    project: { id: string };
-    workspace: { remote: string };
+    project: FencedProject;
+    workspace: { name: string; remote: string; createdAt: string };
     workspaceName: string;
     workspaceToken: string;
     workspaceBranch: string;
@@ -954,7 +978,7 @@ async function commitBundle(
     logger.error("Failed to push a bundle", pushed.error);
     return badRequest(pushed.error.message);
   }
-  await stageCommittedTree(c, logger, input.project, workspaceName, fs, dir, tip);
+  await stageCommittedTree(c, logger, input.project, input.workspace, fs, dir, tip);
   const landed = await commitLanded(fs, dir, tip, logger, changed, head);
   logger.info("Bundle committed", { workspaceName, commit: tip, commits: applied.data.commits });
   return ok({
@@ -1052,8 +1076,8 @@ async function commitDiff(
     diffs: FileDiff[];
     base: string;
     message: string;
-    project: { id: string };
-    workspace: { remote: string };
+    project: FencedProject;
+    workspace: { name: string; remote: string; createdAt: string };
     workspaceName: string;
     workspaceToken: string;
     workspaceBranch: string;
@@ -1089,7 +1113,7 @@ async function commitDiff(
     logger.error("Failed to commit and push a diff", commitResult.error);
     return badRequest(commitResult.error.message);
   }
-  await stageCommittedTree(c, logger, input.project, workspaceName, fs, dir, commitResult.data);
+  await stageCommittedTree(c, logger, input.project, input.workspace, fs, dir, commitResult.data);
   const summary = staged.data;
   const landed = await commitLanded(fs, dir, commitResult.data, logger, [
     ...summary.added,
@@ -1592,7 +1616,7 @@ app.post("/:name/commit", async (c) => {
     return badRequest(commitResult.error.message);
   }
 
-  await stageCommittedTree(c, logger, project, workspaceName, fs, dir, commitResult.data);
+  await stageCommittedTree(c, logger, project, workspace, fs, dir, commitResult.data);
 
   // SI-110: answer with what the commit actually changed, read back from the
   // commit, so a caller can check it against what it meant to send. The

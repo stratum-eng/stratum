@@ -18,9 +18,10 @@ staged-sha/<projectId>/<workspace>/<sha>
   covers an explicit delete and the daily sweep of expired workspaces. For a
   workspace this is best-effort: a failure is logged and the delete still
   completes. For a project a failure records a residual, and the deletion
-  re-drive tries again. A commit still in flight while the delete runs can write
-  a tree after it (SI-197); the lifecycle rule expires sha-keyed copies, but not
-  a latest-tip tree.
+  re-drive tries again. A commit still in flight while the delete runs looks
+  for the delete's mark in D1 after writing its trees and removes them if it
+  finds one (SI-197); a mark written after that look means the delete's own
+  sweep runs after the write and finds them.
 - **A bucket lifecycle rule** expires everything else: copies for rejected
   changes and intermediate commits that never became a change, in workspaces
   that still exist (#262).

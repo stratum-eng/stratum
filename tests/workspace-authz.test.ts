@@ -47,8 +47,12 @@ vi.mock("../src/storage/git-ops", () => ({
     `staged-sha/${projectId}/${workspace}/${sha}`,
 }));
 vi.mock("../src/queue/events", () => ({ emitEvent: vi.fn(async () => undefined) }));
+vi.mock("../src/storage/staged-tree-fence", () => ({
+  stagedTreeOwnerGone: vi.fn(async () => false),
+}));
 
 import { commitAndPush, stageWorkspaceTree } from "../src/storage/git-ops";
+import { stagedTreeOwnerGone } from "../src/storage/staged-tree-fence";
 import { getProjectById, getWorkspace } from "../src/storage/state";
 import { canWriteProject, canWriteWorkspace } from "../src/utils/authz";
 
@@ -181,6 +185,55 @@ describe("POST /api/workspaces/:name/commit — authorization", () => {
     // The DO hot index is still seeded.
     expect(stageTree).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ["is being deleted", async () => true],
+    ["can't be checked", async () => Promise.reject(new Error("d1 down"))],
+  ])(
+    "SI-197: takes back the staged trees when the workspace %s after the writes",
+    async (_label, gone) => {
+      vi.mocked(canWriteProject).mockResolvedValue(true);
+      vi.mocked(stagedTreeOwnerGone).mockImplementationOnce(gone as () => Promise<boolean>);
+      vi.mocked(stageWorkspaceTree).mockResolvedValue({
+        success: true,
+        data: { treeOid: "t".repeat(40), objectCount: 1, value: new Uint8Array([1]) },
+        // biome-ignore lint/suspicious/noExplicitAny: minimal stage result stub
+      } as any);
+      const deleted: unknown[] = [];
+      const stageTree = vi.fn(async () => {});
+      const env = {
+        ...makeEnv(),
+        REPO_DO_ENABLED: "true",
+        REPO_OBJECTS: {
+          put: vi.fn(async () => {}),
+          delete: vi.fn(async (keys: unknown) => {
+            deleted.push(keys);
+          }),
+        },
+        REPO_DO: { idFromName: (n: string) => n, get: () => ({ stageTree }) },
+      } as unknown as Env;
+
+      const res = await makeApp().fetch(
+        new Request("http://localhost/api/workspaces/fix-bug/commit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...WRITER },
+          body: JSON.stringify(body),
+        }),
+        env,
+      );
+
+      expect(res.status).toBe(200);
+      expect(vi.mocked(stagedTreeOwnerGone).mock.calls[0]?.slice(1)).toEqual([
+        project,
+        `workspace:${PROJECT_ID}:fix-bug`,
+        workspace.createdAt,
+      ]);
+      expect(deleted).toEqual([
+        [`repos/${PROJECT_ID}/ws/fix-bug`, `staged-sha/${PROJECT_ID}/fix-bug/sha_new`],
+      ]);
+      expect(stageTree).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects an oversized file map before doing any work", async () => {
     vi.mocked(canWriteProject).mockResolvedValue(true);
