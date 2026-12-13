@@ -1213,7 +1213,13 @@ export async function deleteAccountCascade(
 
     // 2b) The account's email in mirrored pull requests' recorded commit
     //     authors (SI-184), which org-owned projects keep. Read while the users
-    //     row still exists; a re-drive reads it again.
+    //     row still exists; a re-drive reads it again. `deleting_at` is
+    //     asserted first so an import running meanwhile leaves the email out
+    //     (SI-196, `recordExternalImport`).
+    await db
+      .prepare("UPDATE users SET deleting_at = COALESCE(deleting_at, ?) WHERE id = ?")
+      .bind(new Date().toISOString(), userId)
+      .run();
     const account = await db
       .prepare("SELECT email FROM users WHERE id = ?")
       .bind(userId)

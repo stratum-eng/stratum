@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { eraseCommitAuthorEmail } from "../src/storage/external-pull-requests";
+import {
+  eraseCommitAuthorEmail,
+  recordExternalImport,
+} from "../src/storage/external-pull-requests";
 import type { Logger } from "../src/utils/logger";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -152,5 +155,91 @@ describe("eraseCommitAuthorEmail (SI-184)", () => {
     if (result.success) return;
     expect(result.error.code).toBe("CONFLICT");
     expect(n).toBe(3);
+  });
+});
+
+function addUser(
+  raw: ReturnType<typeof makeSqliteD1>["raw"],
+  id: string,
+  email: string,
+  deleting: boolean,
+): void {
+  raw
+    .prepare(
+      "INSERT INTO users (id, email, username, token_hash, deleting_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .run(id, email, id, `h_${id}`, deleting ? "2026-01-02" : null);
+}
+
+function importInput(authors: { name: string; email: string }[], changeId = "chg_1") {
+  return {
+    projectId: "proj_1",
+    prNumber: 1,
+    changeId,
+    importedHeadSha: "def",
+    importedBy: "usr_importer",
+    commitAuthors: authors,
+    agreementConfirmed: false,
+  };
+}
+
+describe("recordExternalImport leaves out accounts being deleted (SI-196)", () => {
+  const jane = { name: "Jane", email: "Jane@Example.com" };
+  const bob = { name: "Bob", email: "bob@example.com" };
+
+  it("records every author when no account is being deleted", async () => {
+    const { db, raw } = makeSqliteD1();
+    insert(raw, 1, null);
+    addUser(raw, "usr_jane", "jane@example.com", false);
+
+    const result = await recordExternalImport(db, logger, importInput([jane, bob]));
+
+    expect(result).toEqual({ success: true, data: undefined });
+    expect(authorsOf(raw, 1)).toEqual([jane, bob]);
+  });
+
+  it("drops an author whose account is being deleted, matching the email case-insensitively", async () => {
+    const { db, raw } = makeSqliteD1();
+    insert(raw, 1, null);
+    addUser(raw, "usr_jane", " jane@example.com", true);
+
+    const result = await recordExternalImport(db, logger, importInput([jane, bob]));
+
+    expect(result).toEqual({ success: true, data: undefined });
+    expect(authorsOf(raw, 1)).toEqual([bob]);
+  });
+
+  it("filters again when an account is marked for deletion between the read and the write", async () => {
+    const { db, raw } = makeSqliteD1();
+    insert(raw, 1, null);
+    addUser(raw, "usr_jane", "jane@example.com", false);
+    let batches = 0;
+    // The deletion is requested after the import read the users table.
+    const racing = {
+      prepare: (sql: string) => db.prepare(sql),
+      batch: async (stmts: D1PreparedStatement[]) => {
+        batches += 1;
+        if (batches === 1) {
+          raw.prepare("UPDATE users SET deleting_at = '2026-01-02' WHERE id = 'usr_jane'").run();
+        }
+        return db.batch(stmts);
+      },
+    } as unknown as D1Database;
+
+    const result = await recordExternalImport(racing, logger, importInput([jane, bob]));
+
+    expect(result).toEqual({ success: true, data: undefined });
+    expect(batches).toBe(2);
+    expect(authorsOf(raw, 1)).toEqual([bob]);
+  });
+
+  it("is still not an error when the row doesn't match the change", async () => {
+    const { db, raw } = makeSqliteD1();
+    insert(raw, 1, null);
+
+    const result = await recordExternalImport(db, logger, importInput([bob], "chg_other"));
+
+    expect(result).toEqual({ success: true, data: undefined });
+    expect(authorsOf(raw, 1)).toBeNull();
   });
 });

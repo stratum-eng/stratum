@@ -596,6 +596,14 @@ export async function recordExternalRefusal(
  * their own approval from `merge.requiredApprovals` and from the one approval a
  * change to protected config always needs: the person who chose to bring a
  * stranger's code in is not the independent reviewer of it.
+ *
+ * Commit authors whose email belongs to an account being deleted are left out
+ * (SI-196), so an import that runs during the erasure can't record the email
+ * {@link eraseCommitAuthorEmail} is taking out. The write itself checks for
+ * such an account in the same statement, so an account marked between the
+ * read and the write is caught too: the authors are filtered again and the
+ * write retried, up to {@link ERASE_ATTEMPTS} times, and an account still
+ * appearing after that is a `CONFLICT`.
  */
 export async function recordExternalImport(
   db: D1Database,
@@ -612,39 +620,87 @@ export async function recordExternalImport(
 ): Promise<Result<void, AppError>> {
   const now = new Date().toISOString();
   try {
-    await db.batch([
-      db
-        .prepare(
-          `UPDATE external_pull_requests
-              SET imported_head_sha = ?, imported_by = ?, imported_at = ?,
-                  commit_authors = ?, refusal_code = NULL, refusal_reason = NULL,
-                  agreement_confirmed_by = CASE WHEN ? = 1 THEN ? ELSE agreement_confirmed_by END,
-                  agreement_confirmed_at = CASE WHEN ? = 1 THEN ? ELSE agreement_confirmed_at END,
-                  updated_at = ?
-            WHERE project_id = ? AND pr_number = ? AND change_id = ?`,
-        )
-        .bind(
-          input.importedHeadSha,
-          input.importedBy,
-          now,
-          JSON.stringify(input.commitAuthors),
-          input.agreementConfirmed ? 1 : 0,
-          input.importedBy,
-          input.agreementConfirmed ? 1 : 0,
-          now,
-          now,
-          input.projectId,
-          input.prNumber,
-          input.changeId,
-        ),
-      db
-        .prepare("UPDATE changes SET created_by_user_id = ? WHERE id = ? AND status = 'external'")
-        .bind(input.importedBy, input.changeId),
-    ]);
-    return ok(undefined);
+    let authors = input.commitAuthors;
+    for (let attempt = 0; attempt < ERASE_ATTEMPTS; attempt++) {
+      const erasing = await emailsBeingErased(db, authors);
+      if (erasing.size > 0) {
+        authors = authors.filter((author) => !erasing.has(normalizeEmail(author.email)));
+      }
+      const kept = JSON.stringify(authors);
+      const [recorded] = await db.batch([
+        db
+          .prepare(
+            `UPDATE external_pull_requests
+                SET imported_head_sha = ?, imported_by = ?, imported_at = ?,
+                    commit_authors = ?, refusal_code = NULL, refusal_reason = NULL,
+                    agreement_confirmed_by = CASE WHEN ? = 1 THEN ? ELSE agreement_confirmed_by END,
+                    agreement_confirmed_at = CASE WHEN ? = 1 THEN ? ELSE agreement_confirmed_at END,
+                    updated_at = ?
+              WHERE project_id = ? AND pr_number = ? AND change_id = ?
+                AND NOT EXISTS (${ERASING_AUTHOR_SQL})`,
+          )
+          .bind(
+            input.importedHeadSha,
+            input.importedBy,
+            now,
+            kept,
+            input.agreementConfirmed ? 1 : 0,
+            input.importedBy,
+            input.agreementConfirmed ? 1 : 0,
+            now,
+            now,
+            input.projectId,
+            input.prNumber,
+            input.changeId,
+            kept,
+          ),
+        db
+          .prepare("UPDATE changes SET created_by_user_id = ? WHERE id = ? AND status = 'external'")
+          .bind(input.importedBy, input.changeId),
+      ]);
+      if ((recorded?.meta?.changes ?? 0) > 0) return ok(undefined);
+      // Nothing written: either no such row (as before, not an error) or an
+      // author's account was marked for deletion after the read above.
+      if ((await emailsBeingErased(db, authors)).size === 0) return ok(undefined);
+    }
+    return err(
+      new AppError(
+        "A commit author's account kept being marked for deletion during the import",
+        "CONFLICT",
+        409,
+        { projectId: input.projectId, prNumber: input.prNumber },
+      ),
+    );
   } catch (error) {
     return err(storageError("Failed to record external import", error, logger));
   }
+}
+
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+/**
+ * A subquery that finds an account being deleted whose email is one of the
+ * authors in a JSON list bound once (`json_each`), so the bind count doesn't
+ * grow with the number of authors.
+ */
+const ERASING_AUTHOR_SQL = `SELECT 1 FROM users u, json_each(?) a
+   WHERE u.deleting_at IS NOT NULL
+     AND lower(trim(u.email)) = lower(trim(json_extract(a.value, '$.email')))`;
+
+/** The normalized emails among `authors` that belong to an account being deleted. */
+async function emailsBeingErased(db: D1Database, authors: CommitAuthor[]): Promise<Set<string>> {
+  if (authors.length === 0) return new Set();
+  const rows = await db
+    .prepare(
+      `SELECT DISTINCT lower(trim(u.email)) AS email FROM users u, json_each(?) a
+        WHERE u.deleting_at IS NOT NULL
+          AND lower(trim(u.email)) = lower(trim(json_extract(a.value, '$.email')))`,
+    )
+    .bind(JSON.stringify(authors))
+    .all<{ email: string }>();
+  return new Set(rows.results.map((row) => row.email));
 }
 
 /** A merged change's pull request that still has to be settled on GitHub. */
