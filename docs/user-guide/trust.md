@@ -422,9 +422,10 @@ existing resource that has no jurisdiction.
    rule now. Deleting a project or a workspace also tries to delete its staged
    trees: for a workspace that is best-effort (a failure is logged and the
    delete still completes), and for a project a failure is recorded so the
-   deletion re-drive tries again. A commit still in flight during the delete can
-   leave a tree behind (SI-197). Without the rule the copies left by rejected
-   changes in a workspace that is
+   deletion re-drive tries again. A commit still in flight during the delete
+   checks for it after writing and removes its own trees, including the copy
+   the merge keeps in the repository's Durable Object. Without the rule the
+   copies left by rejected changes in a workspace that is
    still there are kept for ever. The rule and its reasoning are in the
    [staged-tree retention runbook](https://github.com/stratum-eng/stratum/blob/main/docs/runbooks/staged-tree-retention.md);
    for a bucket with a jurisdiction, name it on the command:

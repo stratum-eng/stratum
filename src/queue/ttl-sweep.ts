@@ -1,6 +1,7 @@
 import { TERMINAL_CHANGE_STATUSES } from "../storage/change-evaluation";
 import { updateChangeStatus } from "../storage/changes";
 import { deleteStagedTrees } from "../storage/git-ops";
+import { forgetHotIndexTree } from "../storage/staged-tree-fence";
 import {
   WORKSPACE_DELETION_WINDOW_MS,
   clearWorkspaceDeleting,
@@ -236,6 +237,15 @@ export async function runTtlSweep(
               workspaceId,
               error: err instanceof Error ? err.message : String(err),
             }),
+          );
+        }
+        if (workspaceId.endsWith(suffix)) {
+          await forgetHotIndexTree(env, workspaceId.slice(0, -suffix.length), workspace.name).catch(
+            (err) =>
+              logger.warn("Could not delete an expired workspace's hot-index tree", {
+                workspaceId,
+                error: err instanceof Error ? err.message : String(err),
+              }),
           );
         }
         deleted++;
