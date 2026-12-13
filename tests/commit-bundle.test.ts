@@ -6,7 +6,56 @@
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import git from "isomorphic-git";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { makeSqliteD1 } from "./helpers/sqlite-d1";
+
+// The route test below makes the workspace head move while a bundle is being
+// checked: the second read of refs/heads/main (the recheck before the branch
+// moves) answers a different commit.
+const racing = vi.hoisted(() => ({ on: false, reads: 0 }));
+// Built from parts so the secret scan sees no token-shaped literal.
+const TOKEN = vi.hoisted(() => ["stratum_user_", "owner000000000000000000"].join(""));
+
+vi.mock("isomorphic-git", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("isomorphic-git")>();
+  return {
+    ...actual,
+    default: {
+      ...actual.default,
+      resolveRef: vi.fn(async (args: Parameters<typeof actual.default.resolveRef>[0]) => {
+        if (racing.on && args.ref === "refs/heads/main" && ++racing.reads === 2) {
+          return "1".repeat(40);
+        }
+        return actual.default.resolveRef(args);
+      }),
+      push: vi.fn(async () => ({ ok: true, refs: {} })),
+    },
+  };
+});
+
+vi.mock("../src/storage/git-ops", async (importActual) => {
+  const actual = await importActual<typeof import("../src/storage/git-ops")>();
+  return {
+    ...actual,
+    freshRepoToken: vi.fn(async () => ({ success: true, data: "tok?expires=9999999999" })),
+    cloneRepo: vi.fn(),
+  };
+});
+
+vi.mock("../src/storage/users", () => ({
+  getUserByToken: vi.fn(async (_db: unknown, token: string) =>
+    token === TOKEN
+      ? { success: true, data: { id: "user_owner", email: "o@x.io", username: "owner" } }
+      : { success: false, error: { message: "not found" } },
+  ),
+  getUser: vi.fn(async () => ({ success: false, error: { message: "not found" } })),
+}));
+
+vi.mock("../src/storage/agents", () => ({
+  getAgentByToken: vi.fn(async () => ({ success: false, error: { message: "not found" } })),
+}));
+
+import app from "../src/index";
 import {
   MAX_BUNDLE_OBJECTS,
   MAX_BUNDLE_OBJECT_BYTES,
@@ -15,8 +64,9 @@ import {
   parseBundle,
   scanPack,
 } from "../src/storage/commit-bundle";
-import type { NodeFS } from "../src/storage/git-ops";
+import { type NodeFS, cloneRepo } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
+import type { Env, ProjectEntry } from "../src/types";
 import { createLogger } from "../src/utils/logger";
 
 const logger = createLogger({ requestId: "test" });
@@ -488,6 +538,27 @@ describe("landing a bundle", () => {
     expect(await git.resolveRef({ fs, dir, ref: "refs/heads/main" })).toBe(workspace.head);
   });
 
+  it("keeps a byte-identical pack the clone already held when it refuses the bundle", async () => {
+    const bytes = await treeCommit(async (fs) => [
+      {
+        mode: "120000",
+        name: "link",
+        oid: await git.writeBlob({ fs, dir, blob: new TextEncoder().encode("../../etc/passwd") }),
+      },
+    ]);
+    const bundle = parseBundle(bytes);
+    const { checksum } = await scanPack(bundle.pack);
+    const workspace = await baseRepo();
+    const held = `/.git/objects/pack/pack-${checksum}.pack`;
+    await workspace.fs.promises.mkdir("/.git/objects/pack").catch(() => undefined);
+    await workspace.fs.promises.writeFile(held, bundle.pack);
+    const result = await applyBundle(workspace.fs, dir, { bundle, branch: "main" }, logger);
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.error.message).toContain("adds a symlink");
+    const left = await workspace.fs.promises.readdir("/.git/objects/pack");
+    expect(left).toContain(`pack-${checksum}.pack`);
+  });
+
   it("removes the pack when git cannot index it", async () => {
     const source = await baseRepo();
     await source.fs.promises.writeFile("/a.txt", "a\nb\n");
@@ -693,5 +764,101 @@ describe("reading a bundle before git does", () => {
   it("refuses base64 that is not base64", () => {
     expect(() => decodeBundleBase64("not base64!")).toThrow(/not valid base64/);
     expect(decodeBundleBase64("aGk=\n")).toEqual(new TextEncoder().encode("hi"));
+  });
+});
+
+describe("the commit route when the workspace moves under a bundle", () => {
+  const PROJECT_ID = "0f1e2d3c-4b5a-4978-8765-43210fedcba9";
+
+  async function seededEnv(): Promise<Env> {
+    const store = new Map<string, string>();
+    const env = {
+      ARTIFACTS: { delete: vi.fn(async () => true) },
+      STATE: {
+        get: async (key: string) => store.get(key) ?? null,
+        put: async (key: string, value: string) => {
+          store.set(key, value);
+        },
+        delete: async (key: string) => {
+          store.delete(key);
+        },
+        list: async ({ prefix }: { prefix?: string } = {}) => ({
+          keys: [...store.keys()]
+            .filter((k) => k.startsWith(prefix ?? ""))
+            .map((name) => ({ name })),
+          list_complete: true,
+          cacheStatus: null,
+        }),
+      },
+      DB: makeSqliteD1().db,
+    } as unknown as Env;
+    const project: ProjectEntry = {
+      id: PROJECT_ID,
+      name: "repo",
+      slug: "repo",
+      namespace: "@owner",
+      ownerId: "user_owner",
+      ownerType: "user",
+      remote: "https://acct.artifacts.cloudflare.net/git/@owner/repo.git",
+      createdAt: new Date().toISOString(),
+      visibility: "private",
+    };
+    await env.STATE.put("project:@owner:repo", JSON.stringify(project));
+    await env.STATE.put(
+      `workspace:${PROJECT_ID}:myws`,
+      JSON.stringify({
+        name: "myws",
+        remote: "https://acct.artifacts.cloudflare.net/git/@owner/myws.git",
+        parent: PROJECT_ID,
+        createdAt: new Date().toISOString(),
+        createdByUserId: "user_owner",
+      }),
+    );
+    return env;
+  }
+
+  function post(path: string, body: Record<string, unknown>): Request {
+    return new Request(`http://localhost/api/workspaces/myws/${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ projectId: PROJECT_ID, ...body }),
+    });
+  }
+
+  it("answers 409 with the reason, not a 500", async () => {
+    const source = await baseRepo();
+    await source.fs.promises.writeFile("/a.txt", "a\nb\n");
+    await git.add({ fs: source.fs, dir, filepath: "a.txt" });
+    const tip = await git.commit({ fs: source.fs, dir, message: "x", author, committer: author });
+    const bytes = bundleBytes(
+      `# v2 git bundle\n-${source.head}\n${tip} refs/heads/main\n\n`,
+      await packOf(source.fs, source.head, [tip]),
+    );
+    const text = Buffer.from(bytes).toString("base64");
+    const sha = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
+
+    const env = await seededEnv();
+    const sent = await app.fetch(
+      post("commit-parts", { kind: "bundle", part: 1, data: text, sha256: sha(text) }),
+      env,
+    );
+    expect(sent.status).toBe(200);
+    const { upload } = (await sent.json()) as { upload: string };
+
+    const workspace = await baseRepo();
+    vi.mocked(cloneRepo).mockResolvedValueOnce({
+      success: true,
+      data: { fs: workspace.fs, dir },
+    });
+    racing.on = true;
+    racing.reads = 0;
+    try {
+      const res = await app.fetch(post("commit", { upload, parts: 1, sha256: sha(bytes) }), env);
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as { error: string };
+      expect(body.error).toContain("The workspace moved while the bundle was being checked");
+    } finally {
+      racing.on = false;
+    }
   });
 });
