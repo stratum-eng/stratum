@@ -109,14 +109,19 @@ export async function currentSealedPrefix(env: WebhookKeyEnv): Promise<string | 
   return current ? `${SEALED_PREFIX}${current.id}:` : null;
 }
 
-/** Whether a stored value is sealed (as opposed to legacy plaintext). */
+/**
+ * Whether a stored value is sealed (as opposed to legacy plaintext). Anything
+ * starting `enc:` counts, so a corrupted or future-format value fails closed
+ * rather than being signed with as if it were plaintext; generated secrets
+ * start `stm_whsec`.
+ */
 export function isSealed(stored: string): boolean {
-  return stored.startsWith(SEALED_PREFIX);
+  return stored.startsWith("enc:");
 }
 
 /** The id of the key a sealed value names, or null for plaintext or a malformed value. */
 export function sealedKeyId(stored: string): string | null {
-  if (!isSealed(stored)) return null;
+  if (!stored.startsWith(SEALED_PREFIX)) return null;
   const rest = stored.slice(SEALED_PREFIX.length);
   const colon = rest.indexOf(":");
   return colon > 0 ? rest.slice(0, colon) : null;

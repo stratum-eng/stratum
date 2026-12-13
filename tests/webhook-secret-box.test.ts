@@ -67,6 +67,8 @@ describe("webhook secret box", () => {
     const tampered = `${stored.slice(0, -2)}${last}${stored.at(-1)}`;
     expect(await openWebhookSecret(tampered, "wh_1", env)).toBeNull();
     expect(await openWebhookSecret("enc:v1:", "wh_1", env)).toBeNull();
+    expect(await openWebhookSecret("enc:v2:abcd:AAAA", "wh_1", env)).toBeNull();
+    expect(await openWebhookSecret("enc:v1", "wh_1", env)).toBeNull();
     expect(await openWebhookSecret("enc:v1:deadbeef:!!!", "wh_1", env)).toBeNull();
     // Malformed payloads under the current key's own id resolve to null too,
     // so a delivery records a failure rather than throwing.
