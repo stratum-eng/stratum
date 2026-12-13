@@ -14,8 +14,12 @@
 
 /** How long a mark counts. A delete finishes in seconds; this leaves room. */
 export const WORKSPACE_DELETION_WINDOW_MS = 15 * 60 * 1000;
-/** The sweep purges marks older than this. */
-export const WORKSPACE_DELETION_RETENTION_MS = 24 * 60 * 60 * 1000;
+/**
+ * The sweep purges marks older than this. Two days, so a mark written just
+ * after one nightly sweep is still there for the next, which uses it to find
+ * changes a delete left open (SI-155).
+ */
+export const WORKSPACE_DELETION_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
 
 /**
  * Mark a workspace as being deleted, and answer the attempt's id for
@@ -72,7 +76,7 @@ export async function isWorkspaceDeleting(
   return row !== null;
 }
 
-/** Delete marks older than a day. Returns how many went. */
+/** Delete marks older than two days. Returns how many went. */
 export async function purgeOldWorkspaceDeletions(
   db: D1Database,
   now: Date = new Date(),

@@ -4351,7 +4351,8 @@ paths:
         workspace is not merged, rejected or reverted. 503
         `WORKSPACE_DELETE_UNAVAILABLE` means the open-change check or the
         repository delete failed and the workspace was kept. Audited as
-        `workspace.deleted`.
+        `workspace.deleted`; when the audit row can't be written after the
+        delete, the answer adds `auditRecorded: false`.
       responses:
         "200":
           description: Deleted, or already gone

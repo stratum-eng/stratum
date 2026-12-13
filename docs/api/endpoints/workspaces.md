@@ -257,7 +257,8 @@ curl -X DELETE https://stratum.example.com/api/workspaces/@acme/billing/workspac
   workspace's record could not be put back; the repository is kept.
 - **Opening a change at the same moment:** a change opened from the workspace
   while it is being deleted, by this endpoint or the nightly cleanup, is closed
-  and refused with `409 WORKSPACE_DELETED`.
+  and refused with `409 WORKSPACE_DELETED`. If the change can't be closed, the
+  answer is a 500 that names it, and the nightly cleanup closes it later.
 - **Audit:** each delete is recorded as `workspace.deleted`, with the workspace's
   name and creation time. If that row cannot be written after the delete went
   through, the answer adds `auditRecorded: false`.

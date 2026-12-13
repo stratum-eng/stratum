@@ -234,13 +234,88 @@ describe("runTtlSweep", () => {
       expect(kv.store.has(key("ws-no-mark"))).toBe(true);
     });
 
-    it("purges marks older than a day and keeps recent ones", async () => {
+    it("purges marks older than two days and keeps one from just after the last sweep", async () => {
       const { env, raw, db } = setup([]);
       const now = Date.now();
-      await markWorkspaceDeleting(db, key("old"), OLD, new Date(now - 2 * 24 * 60 * 60 * 1000));
-      await markWorkspaceDeleting(db, key("recent"), OLD, new Date(now - 60 * 60 * 1000));
+      await markWorkspaceDeleting(db, key("old"), OLD, new Date(now - 3 * 24 * 60 * 60 * 1000));
+      // Written a little more than a day ago: the next sweep still needs it (SI-155).
+      await markWorkspaceDeleting(db, key("recent"), OLD, new Date(now - 30 * 60 * 60 * 1000));
       await runTtlSweep(env, logger);
       expect(marks(raw)).toEqual([{ workspace_key: key("recent") }]);
+    });
+  });
+
+  describe("changes left open by a workspace delete (SI-155)", () => {
+    const key = (name: string) => `workspace:${PROJECT}:${name}`;
+    const HOUR = 60 * 60 * 1000;
+    const status = (raw: ReturnType<typeof makeSqliteD1>["raw"], id: string) =>
+      (raw.prepare("SELECT status FROM changes WHERE id = ?").get(id) as { status: string }).status;
+
+    /** A change opened `openedAgo` ms ago from a workspace whose delete started `markedAgo` ms ago. */
+    async function orphan(
+      ctx: ReturnType<typeof setup>,
+      id: string,
+      workspace: string,
+      opts: { openedAgo?: number; markedAgo?: number; status?: string } = {},
+    ) {
+      const now = Date.now();
+      ctx.raw
+        .prepare(
+          "INSERT INTO changes (id, project, project_id, workspace, status, created_at) VALUES (?, '@acme/app', ?, ?, ?, ?)",
+        )
+        .run(
+          id,
+          PROJECT,
+          workspace,
+          opts.status ?? "evaluating",
+          new Date(now - (opts.openedAgo ?? 5 * HOUR)).toISOString(),
+        );
+      await markWorkspaceDeleting(
+        ctx.db,
+        key(workspace),
+        OLD,
+        new Date(now - (opts.markedAgo ?? 5 * HOUR)),
+      );
+    }
+
+    it("closes an open change whose workspace was deleted while it was opened", async () => {
+      const ctx = setup([]);
+      await orphan(ctx, "chg_orphan", "ws-gone");
+      await runTtlSweep(ctx.env, logger);
+      expect(status(ctx.raw, "chg_orphan")).toBe("rejected");
+    });
+
+    it("leaves the change when the delete kept the workspace", async () => {
+      const ctx = setup([]);
+      await orphan(ctx, "chg_kept", "ws-kept", { status: "open" });
+      // A young workspace, so the sweep itself doesn't delete it.
+      ctx.addWorkspace("ws-kept", new Date().toISOString());
+      await runTtlSweep(ctx.env, logger);
+      expect(status(ctx.raw, "chg_kept")).toBe("open");
+    });
+
+    it("leaves a change opened long before the delete", async () => {
+      const ctx = setup([]);
+      await orphan(ctx, "chg_older", "ws-reused", { openedAgo: 10 * 24 * HOUR, markedAgo: HOUR });
+      await runTtlSweep(ctx.env, logger);
+      expect(status(ctx.raw, "chg_older")).toBe("evaluating");
+    });
+
+    it("leaves a promoted change", async () => {
+      const ctx = setup([]);
+      await orphan(ctx, "chg_promoted", "ws-promoted", { status: "promoted" });
+      await runTtlSweep(ctx.env, logger);
+      expect(status(ctx.raw, "chg_promoted")).toBe("promoted");
+    });
+
+    it("leaves the change when the workspace entry can't be read", async () => {
+      const ctx = setup([]);
+      await orphan(ctx, "chg_unread", "ws-unread");
+      ctx.kv.get = (async () => {
+        throw new Error("KV unavailable");
+      }) as typeof ctx.kv.get;
+      await runTtlSweep(ctx.env, logger);
+      expect(status(ctx.raw, "chg_unread")).toBe("evaluating");
     });
   });
 
