@@ -89,6 +89,25 @@ describe("purgeExpiredRows", () => {
     }
   });
 
+  it("compares whole days, the same for both timestamp forms", async () => {
+    const { db, raw } = makeSqliteD1();
+    const insert = raw.prepare(
+      "INSERT INTO webhook_deliveries (id, webhook_id, event_id, event_type, status, created_at) VALUES (?, 'w', 'e', 'push', 'success', ?)",
+    );
+    // The 30-day cutoff falls on 2026-11-13 at 06:00.
+    insert.run("same-day-iso", "2026-11-13T01:00:00.000Z");
+    insert.run("same-day-sql", "2026-11-13 01:00:00");
+    insert.run("day-before-iso", "2026-11-12T23:59:59.000Z");
+    insert.run("day-before-sql", "2026-11-12 23:59:59");
+    await purgeExpiredRows(db, logger, NOW);
+    expect(
+      raw
+        .prepare("SELECT id FROM webhook_deliveries ORDER BY id")
+        .all()
+        .map((r) => (r as { id: string }).id),
+    ).toEqual(["same-day-iso", "same-day-sql"]);
+  });
+
   it("deletes at most one batch per table per run", async () => {
     const { db, raw } = makeSqliteD1();
     const insert = raw.prepare(

@@ -10,8 +10,10 @@
  *
  * Timestamps in these tables are written two ways: ISO 8601 by the code
  * (`2026-12-13T03:00:00.000Z`) and SQLite's `CURRENT_TIMESTAMP`
- * (`2026-12-13 03:00:00`). `julianday()` reads both, so the comparison is on
- * the instant, not the text.
+ * (`2026-12-13 03:00:00`). Both start with the date, so the cutoff is a bare
+ * date (`2026-12-13`): a row goes once its whole day is past the retention,
+ * whichever form it has, and the comparison is on the raw column so its index
+ * still serves the scan. A row can outlive its window by up to a day.
  */
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
@@ -66,14 +68,14 @@ export async function purgeExpiredRows(
   const purged: Record<string, number> = {};
   let failures = 0;
   for (const rule of RETENTION_RULES) {
-    const cutoff = new Date(now.getTime() - rule.keepDays * DAY_MS).toISOString();
+    const cutoff = new Date(now.getTime() - rule.keepDays * DAY_MS).toISOString().slice(0, 10);
     const extra = rule.where ? ` AND ${rule.where}` : "";
     try {
       const result = await db
         .prepare(
           `DELETE FROM ${rule.table} WHERE rowid IN (
              SELECT rowid FROM ${rule.table}
-             WHERE julianday(${rule.column}) < julianday(?)${extra}
+             WHERE ${rule.column} < ?${extra}
              LIMIT ?
            )`,
         )

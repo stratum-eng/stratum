@@ -248,7 +248,7 @@ all.
 | Account deletion (`DELETE /api/users/me`) | Deletes the account and its owned projects (including their Artifacts repositories), revokes tokens and sessions, deletes a stored GitHub authorization and asks GitHub to revoke it, and anonymizes contributions to other people's projects and audit log entries. See [Users API](../api/endpoints/users.md#delete-account) |
 | Import job records | Pruned after 30 days by the daily housekeeping cron |
 | Sign-in links (the email, username and invite code they were sent for) | Deleted by an hourly job an hour after they expire, used or not. A link is good for minutes |
-| Expired sessions | Deleted by the daily housekeeping cron a day after they expire |
+| Expired sessions | Deleted by the daily housekeeping cron one to two days after they expire |
 | Project events (the activity feed and the outbox for webhooks) | Deleted 90 days after they were raised, once delivered or failed. Undelivered events are kept until the outbox is done with them |
 | Webhook delivery logs | Deleted after 30 days |
 | Import failures, import metrics and sync history | Deleted after 90 days |
