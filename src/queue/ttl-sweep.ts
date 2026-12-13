@@ -1,5 +1,6 @@
 import { TERMINAL_CHANGE_STATUSES } from "../storage/change-evaluation";
 import { updateChangeStatus } from "../storage/changes";
+import { deleteStagedTrees } from "../storage/git-ops";
 import {
   WORKSPACE_DELETION_WINDOW_MS,
   clearWorkspaceDeleting,
@@ -225,6 +226,17 @@ export async function runTtlSweep(
             });
             continue;
           }
+        }
+        // Its staged trees (SI-186), best-effort as on an explicit delete.
+        const suffix = `:${workspace.name}`;
+        if (env.REPO_OBJECTS && workspaceId.endsWith(suffix)) {
+          const projectId = workspaceId.slice(0, -suffix.length);
+          await deleteStagedTrees(env.REPO_OBJECTS, projectId, workspace.name).catch((err) =>
+            logger.warn("Could not delete an expired workspace's staged trees", {
+              workspaceId,
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
         }
         deleted++;
         logger.info("Deleted expired workspace", {

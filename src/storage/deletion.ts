@@ -13,7 +13,7 @@ import { changeDiffCachePrefixes } from "./change-diff-cache";
 import { findActiveJobForTarget } from "./deletion-jobs";
 import { eraseCommitAuthorEmail } from "./external-pull-requests";
 import { deleteGaugeCharges } from "./gauge-index";
-import { artifactsRepoNameFromRemote } from "./git-ops";
+import { artifactsRepoNameFromRemote, deleteStagedTrees } from "./git-ops";
 import { deleteIdentitiesForUser } from "./identities";
 import { deleteOAuthDataForUser } from "./oauth";
 import { repoViewCachePrefixes } from "./repo-view-cache";
@@ -594,6 +594,21 @@ export async function deleteProjectCascade(
     for (const name of repoNames) {
       const deleted = await deleteArtifactsRepo(env, name, logger);
       if (!deleted) residuals.push(`artifacts:${name}`);
+    }
+
+    // 3b) Staged trees in the REPO_OBJECTS bucket (SI-186), where one is bound.
+    // They hold the project's files as of each staged commit.
+    if (env.REPO_OBJECTS) {
+      try {
+        await deleteStagedTrees(env.REPO_OBJECTS, target.projectId);
+      } catch (error) {
+        logger.error(
+          "Failed to delete staged trees during cascade",
+          error instanceof Error ? error : undefined,
+          { projectId: target.projectId },
+        );
+        residuals.push(`r2:staged-trees:${target.projectId}`);
+      }
     }
 
     // 4) Durable Objects. RepoDO is keyed by project.id; MergeQueue is keyed

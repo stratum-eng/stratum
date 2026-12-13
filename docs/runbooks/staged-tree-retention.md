@@ -13,9 +13,12 @@ staged-sha/<projectId>/<workspace>/<sha>
 
 - **Merges** delete the copy for the change they merge (`src/queue/repo-do.ts`
   and the batch merge in `src/routes/changes.ts`).
+- **Deleting a project or a workspace** deletes its trees: the latest-tip tree,
+  the sha-keyed copies and any copies at the old keys below (SI-186). That
+  covers an explicit delete and the daily sweep of expired workspaces.
 - **A bucket lifecycle rule** expires everything else: copies for rejected
-  changes, intermediate commits that never became a change, and abandoned
-  workspaces (#262).
+  changes and intermediate commits that never became a change, in workspaces
+  that still exist (#262).
 
 Expiry is almost always free. A missing copy only costs speed: the merge then
 uses the latest-tip tree when it provably matches the evaluated tree, and

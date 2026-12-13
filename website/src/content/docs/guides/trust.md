@@ -407,8 +407,9 @@ existing resource that has no jurisdiction.
    is not a guarantee.
 
    If you created the `stratum-repo-objects` bucket, give it its retention
-   rule now. Without one, the staged copies of rejected and abandoned
-   workspace trees are kept for ever. The rule and its reasoning are in the
+   rule now. Deleting a project or a workspace deletes its staged trees, but
+   without the rule the copies left by rejected changes in a workspace that is
+   still there are kept for ever. The rule and its reasoning are in the
    [staged-tree retention runbook](https://github.com/stratum-eng/stratum/blob/main/docs/runbooks/staged-tree-retention.md);
    for a bucket with a jurisdiction, name it on the command:
 
