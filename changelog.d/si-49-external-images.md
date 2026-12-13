@@ -1,2 +1,0 @@
-### Changed
-- **Images from other sites in descriptions and comments show as links.** In a change description, a review, a diff comment, an issue or an issue comment, an image hosted elsewhere now renders as a link to it instead of loading in every reader's browser, which told that site who read the page and when. Images stored in the repository still show, and READMEs and other Markdown files in the repository are unchanged.

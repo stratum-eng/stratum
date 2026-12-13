@@ -1,2 +1,0 @@
-### Fixed
-- **The AI review's undefined-name check reads two more forms.** A `const` whose initializer continues on a line starting with `(` or `[` (`const first = 1` then `[0], logger = make();`) now counts its later declarators, and an apostrophe in JSX text (`<p>Don't {format('x')}</p>`) no longer leaves a `.jsx` or `.tsx` file unread. Either one could keep a false "undefined name" finding the file disproves (SI-163).
