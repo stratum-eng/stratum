@@ -20,12 +20,25 @@ export interface Logger {
   child: (context: LoggerContext) => Logger;
 }
 
+/**
+ * The request path as it goes into a log line, with the file part of file views
+ * cut (SI-183): `/@a/api/blob/main/src/secret.ts` logs as `/@a/api/blob/*`. The
+ * same goes for raw files and branch deletes, whose tails are a file path or a
+ * branch name. Workers Logs keeps lines for days, and a file path can say more
+ * about a private repository than its name does.
+ */
+export function redactLogPath(path: string): string {
+  return path.replace(/\/(blob|raw|branches)\/.*$/, "/$1/*");
+}
+
 export function createLogger(context: LoggerContext = {}): Logger {
+  const base =
+    typeof context.path === "string" ? { ...context, path: redactLogPath(context.path) } : context;
   const logger = pino({
     level: "info",
     base: {
       service: "stratum",
-      ...context,
+      ...base,
     },
   });
 
