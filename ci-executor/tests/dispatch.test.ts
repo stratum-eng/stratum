@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readConfig } from "../src/config";
+import { readConfig, servesProject } from "../src/config";
 import { parseDispatch, profileAllowedForOrigin } from "../src/dispatch";
 import { CONFIG, REPO_PASSWORD, SECRET, STRATUM, dispatchBody } from "./helpers/fixtures";
 
@@ -250,6 +250,43 @@ describe("executor configuration", () => {
       allowProjectHosts: true,
       gitHostSuffix: ".artifacts.cloudflare.net",
     });
+  });
+
+  it("defaults to one running job per project and half the queue per project", () => {
+    const result = readConfig({ ...ENV, CI_MAX_QUEUED_JOBS: "7" });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.config.maxConcurrentJobsPerProject).toBe(1);
+    expect(result.config.maxQueuedJobsPerProject).toBe(4);
+    expect(result.config.allowedProjects.size).toBe(0);
+  });
+
+  it("reads the per-project limits and refuses unusable ones", () => {
+    const result = readConfig({
+      ...ENV,
+      CI_MAX_CONCURRENT_JOBS_PER_PROJECT: "2",
+      CI_MAX_QUEUED_JOBS_PER_PROJECT: "0",
+    });
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.config.maxConcurrentJobsPerProject).toBe(2);
+    expect(result.config.maxQueuedJobsPerProject).toBe(0);
+    for (const value of ["", "0", "-1", "2.5", "unlimited"]) {
+      expect(readConfig({ ...ENV, CI_MAX_CONCURRENT_JOBS_PER_PROJECT: value }).ok, value).toBe(
+        false,
+      );
+    }
+    expect(readConfig({ ...ENV, CI_MAX_QUEUED_JOBS_PER_PROJECT: "x" }).ok).toBe(false);
+  });
+
+  it("serves only the projects CI_ALLOWED_PROJECTS lists, matched like Stratum matches them", () => {
+    const result = readConfig({ ...ENV, CI_ALLOWED_PROJECTS: "@Owner/App, other/lib" });
+    if (!result.ok) throw new Error(result.reason);
+    expect(servesProject(result.config, "@owner/app")).toBe(true);
+    expect(servesProject(result.config, "owner/app")).toBe(true);
+    expect(servesProject(result.config, "other/lib")).toBe(true);
+    expect(servesProject(result.config, "@owner/other")).toBe(false);
+    const open = readConfig(ENV);
+    if (!open.ok) throw new Error(open.reason);
+    expect(servesProject(open.config, "@anyone/anything")).toBe(true);
   });
 
   it("has no default for the concurrency limit, and no way to say unlimited", () => {

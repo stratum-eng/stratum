@@ -346,9 +346,14 @@ way.
   torn down, the slot is held until the job's own time limit runs out.
 - **Changes from outside the project's trust boundary** (forks) are not
   handled differently from a member's change.
-- **Per-project limits.** The executor's capacity is shared by every project on
-  the instance, with no per-project concurrency or monthly usage limit. An
-  operator can restrict which projects use it with `CI_EXECUTOR_PROJECTS`
+- **Per-project limits.** Each project may run at most
+  `CI_MAX_CONCURRENT_JOBS_PER_PROJECT` CI jobs at once and keep at most
+  `CI_MAX_QUEUED_JOBS_PER_PROJECT` waiting, and a freed slot goes to the
+  project running the fewest jobs, so one project's burst cannot take every
+  slot or fill the queue. A dispatch past its project's queue limit is refused
+  and its checks are `errored`. There is no monthly minutes or spend limit per
+  project yet. An operator can restrict which projects use the executor with
+  `CI_EXECUTOR_PROJECTS` on Stratum and `CI_ALLOWED_PROJECTS` on the executor
   ([Self-hosting](#self-hosting-deploy-the-executor)).
 - **Size.** A change whose dispatch exceeds 4 MiB — in practice, a very large
   diff — is refused by the executor and its checks are `errored`.
@@ -398,6 +403,9 @@ npx wrangler r2 bucket lifecycle add stratum-ci-logs expire-ci-logs logs/ --expi
 | `STRATUM_ORIGIN` | **yes** | The public origin of your Stratum instance, e.g. `https://stratum.example.com` — the same value as Stratum's `APP_URL`. The executor reports only there. |
 | `CI_MAX_CONCURRENT_JOBS` | **yes** | Containers running at once. There is no "unlimited" and no default in code: without a valid value the executor refuses every job. Start at `2`. |
 | `CI_MAX_QUEUED_JOBS` | no (`10`) | Jobs that may wait for a slot. |
+| `CI_MAX_CONCURRENT_JOBS_PER_PROJECT` | no (`1`) | CI jobs one project may run at once. It cannot raise `CI_MAX_CONCURRENT_JOBS`. Deploy jobs are not counted against it. |
+| `CI_MAX_QUEUED_JOBS_PER_PROJECT` | no (half of `CI_MAX_QUEUED_JOBS`, rounded up) | CI jobs one project may have waiting. |
+| `CI_ALLOWED_PROJECTS` | no (every project) | The projects the executor runs jobs for, by `namespace/slug`, comma-separated (a leading `@` optional, case-insensitive). A dispatch for any other project is refused with `403 PROJECT_NOT_ALLOWED`. A second gate behind Stratum's `CI_EXECUTOR_PROJECTS`. |
 | `CI_DEFAULT_INSTANCE` | no (`standard-1`) | Container size when `ci.yaml` asks for none. |
 | `CI_MAX_INSTANCE` | no (`standard-2`) | Largest size `ci.yaml` may ask for. |
 | `CI_MAX_JOB_MINUTES` | no (`60`) | Longest job wall-clock limit. |
@@ -461,9 +469,10 @@ CI_EXECUTOR_PROJECTS = "@acme/api, @acme/web"
 Unset or empty, every project may. A project outside the list gets its checks
 `errored` with "first-party CI is not enabled for this project on this
 instance", its deploy pipelines fail the same way, and nothing is sent to the
-executor. The executor has one queue for the whole instance and no
-per-project concurrency or usage limits yet, so an instance where anyone can
-sign up should list only its own projects until those limits exist.
+executor. The executor limits how many jobs each project runs and queues, but
+has no per-project monthly minutes or spend limit yet, so an instance where
+anyone can sign up should list only its own projects here, and in the
+executor's `CI_ALLOWED_PROJECTS`, until those limits exist.
 
 To switch a project's CI checks off without refusing it, list it in
 `CI_CHECKS_PAUSED_PROJECTS`, in the same format:
@@ -534,8 +543,8 @@ accepted. Without `REVIEW_GATEWAY_URL` every review job is refused.
 
 - **Cost.** Containers bill for memory and disk while running and for CPU used.
   `CI_MAX_CONCURRENT_JOBS` × `CI_MAX_INSTANCE` × `CI_MAX_JOB_MINUTES` bounds the
-  worst case. There are no per-project limits yet: every project on the instance
-  shares the executor.
+  worst case. The per-project limits share that out between projects but do not
+  lower it, and there is no per-project monthly limit yet.
 - **Rotating the secret.** Set the new value on the executor and on Stratum.
   Jobs in flight when you rotate report with the old secret and are refused;
   their checks reach their deadline and become `errored`. Re-run them.

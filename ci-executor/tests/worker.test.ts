@@ -167,6 +167,22 @@ describe("POST /jobs", () => {
     expect((await postJob(tampered, await sign(SECRET, signed))).status).toBe(401);
   });
 
+  it("refuses a project outside CI_ALLOWED_PROJECTS before storing anything", async () => {
+    env.CI_ALLOWED_PROJECTS = "@someone/else";
+    const response = await postJob(body());
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe("PROJECT_NOT_ALLOWED");
+    expect(response.body.error).not.toContain("someone");
+    expect(calls).toEqual([]);
+  });
+
+  it("admits a listed project and tells the coordinator which project the job is for", async () => {
+    env.CI_ALLOWED_PROJECTS = "owner/app";
+    const response = await postJob(body());
+    expect(response.status).toBe(202);
+    expect(submitted[0]?.request.project).toBe("owner/app");
+  });
+
   it("refuses a valid signature on a dispatch this executor does not allow", async () => {
     const response = await postJob(body({ job: { instance: "standard-4" } }));
     expect(response.status).toBe(400);

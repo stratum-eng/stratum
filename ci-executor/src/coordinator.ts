@@ -35,6 +35,8 @@ export class Coordinator extends DurableObject<Env> {
       maxConcurrent: config.config.maxConcurrentJobs,
       maxQueued: config.config.maxQueuedJobs,
       maxQueuedPriority: config.config.maxQueuedDeployJobs,
+      maxConcurrentPerProject: config.config.maxConcurrentJobsPerProject,
+      maxQueuedPerProject: config.config.maxQueuedJobsPerProject,
     });
   }
 
