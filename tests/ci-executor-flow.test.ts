@@ -14,7 +14,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hmacSha256Hex } from "../src/evaluation/signing-secret";
 import worker from "../src/index";
-import { ciLogSigningInput } from "../src/services/ci-executor";
+import { CI_DEADLINE_ALLOWANCE_MS, ciLogSigningInput } from "../src/services/ci-executor";
+import { ciMinutesUsedSince } from "../src/storage/checks";
 import { putSecret } from "../src/storage/project-secrets";
 import { setProject } from "../src/storage/state";
 import type { Env, ProjectEntry } from "../src/types";
@@ -568,6 +569,38 @@ describe("dispatching a job", () => {
         .run();
     }
     expect((await createChange()).job).toBeDefined();
+  });
+
+  it("excludes only the dispatch being decided, not an earlier job for the same revision", async () => {
+    // Two unfinished jobs for one change and revision, made at different
+    // instants, each with a 40-minute limit and nothing run yet.
+    const now = new Date();
+    const earlier = new Date(now.getTime() - 60_000).toISOString();
+    const current = now.toISOString();
+    for (const created of [earlier, current]) {
+      const deadline = new Date(Date.parse(created) + (40 + 17) * 60_000).toISOString();
+      await env.DB.prepare(
+        `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status, secret_ref,
+           ci_config_digest, created_at, updated_at, deadline_at)
+         VALUES (?, 'chg_same', ?, 'rev', 'test', ?, 'queued', 'x', 'digest', ?, ?, ?)`,
+      )
+        .bind(`chk_${created}`, PROJECT.id, created === earlier ? 1 : 2, created, created, deadline)
+        .run();
+    }
+    const usage = await ciMinutesUsedSince(
+      env.DB,
+      logger,
+      PROJECT.id,
+      new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
+      now,
+      {
+        exclude: { changeId: "chg_same", revision: "rev", createdAt: current },
+        deadlineAllowanceMs: CI_DEADLINE_ALLOWANCE_MS,
+      },
+    );
+    if (!usage.success) throw usage.error;
+    expect(usage.data.used).toBe(0);
+    expect(Math.round(usage.data.reserved)).toBe(40);
   });
 
   it("dispatches as before while the project is under its monthly minutes, or exempt", async () => {

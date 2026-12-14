@@ -378,7 +378,12 @@ async function deliverCiJob(
             now,
             {
               // This job's own runs already exist; it is the one being decided.
-              exclude: { changeId: target.changeId, revision: target.headSha },
+              // One dispatch creates all its runs at one instant.
+              exclude: {
+                changeId: target.changeId,
+                revision: target.headSha,
+                createdAt: runs[0]?.createdAt ?? now.toISOString(),
+              },
               deadlineAllowanceMs: CI_DEADLINE_ALLOWANCE_MS,
             },
           );

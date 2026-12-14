@@ -363,7 +363,8 @@ export interface CiMinutesUsage {
  * created: same change, revision and creation time.
  * A job's limit is its checks' deadline less `deadlineAllowanceMs`, the
  * margins `ciCheckDeadline` adds. `exclude` is the job being decided on,
- * whose own runs already exist when the limit is checked.
+ * whose own runs already exist when the limit is checked: that one dispatch
+ * only, so an earlier job for the same change and revision still counts.
  */
 export async function ciMinutesUsedSince(
   db: D1Database,
@@ -371,7 +372,10 @@ export async function ciMinutesUsedSince(
   projectId: string,
   since: Date,
   now: Date,
-  options: { exclude: { changeId: string; revision: string }; deadlineAllowanceMs: number },
+  options: {
+    exclude: { changeId: string; revision: string; createdAt: string };
+    deadlineAllowanceMs: number;
+  },
 ): Promise<Result<CiMinutesUsage, Error>> {
   const nowIso = now.toISOString();
   const allowanceDays = options.deadlineAllowanceMs / 86_400_000;
@@ -394,7 +398,7 @@ export async function ciMinutesUsedSince(
               FROM checks
               WHERE ci_config_digest IS NOT NULL AND project_id = ?
                 AND deadline_at > ?
-                AND NOT (change_id = ? AND revision = ?)
+                AND NOT (change_id = ? AND revision = ? AND created_at = ?)
               GROUP BY change_id, revision, created_at
               HAVING SUM(status IN ('queued', 'running')) > 0
             )) * 1440 AS reserved`,
@@ -409,6 +413,7 @@ export async function ciMinutesUsedSince(
         nowIso,
         options.exclude.changeId,
         options.exclude.revision,
+        options.exclude.createdAt,
       )
       .first<{ used: number; reserved: number }>();
     return ok({ used: row?.used ?? 0, reserved: row?.reserved ?? 0 });
