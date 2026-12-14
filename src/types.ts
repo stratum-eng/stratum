@@ -619,6 +619,18 @@ export interface Env {
    */
   CI_CHECKS_PAUSED_PROJECTS?: string;
   /**
+   * Minutes of first-party CI step time each project may use per calendar
+   * month, UTC (SI-118). Past it, a new job is not dispatched and its checks
+   * are `errored` with a summary naming the limit and when it resets. Unset
+   * or empty: no limit. Counted from the checks' own start and end times.
+   */
+  CI_EXECUTOR_MONTHLY_MINUTES?: string;
+  /**
+   * Projects `CI_EXECUTOR_MONTHLY_MINUTES` does not apply to, in the same
+   * format as `CI_EXECUTOR_PROJECTS`: typically the instance's own.
+   */
+  CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS?: string;
+  /**
    * Projects the agent reviewer (SI-105) may run for, by `namespace/slug` (a
    * leading `@` optional) or id, separated by commas or spaces. Unset or empty
    * means NONE: unlike CI_EXECUTOR_PROJECTS, the reviewer spends the

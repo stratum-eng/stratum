@@ -416,10 +416,14 @@ REPO_DO_ENABLED = "false"
 # `APP_URL` above must also be set: it is where the executor reports, and must
 # equal the executor's own STRATUM_ORIGIN.
 # Optionally, limit which projects may use the executor (comma- or space-
-# separated `namespace/slug` or project ids; unset = every project). The
-# executor has no per-project limits yet (ADR 012), so an instance with open
-# signups should list only its own projects:
+# separated `namespace/slug` or project ids; unset = every project). There is
+# no spend cap across projects yet (ADR 012), so an instance with open signups
+# should list only its own projects:
 #      CI_EXECUTOR_PROJECTS = "@acme/api"
+# Optionally, cap each project's first-party CI minutes per calendar month
+# (UTC), with exemptions listed the same way (docs/user-guide/ci.md):
+#      CI_EXECUTOR_MONTHLY_MINUTES = "600"
+#      CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS = "@acme/api"
 # To switch first-party CI checks off for a project without refusing it (no
 # check runs, nothing posted to its pull requests; for a project that runs the
 # same steps elsewhere), list it the same way:

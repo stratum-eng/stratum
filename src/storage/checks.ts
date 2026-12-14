@@ -339,6 +339,40 @@ export async function listChecksForChange(
 }
 
 /**
+ * Minutes of first-party CI one project has used since `since` (SI-118): the
+ * sum of its first-party check runs' step times, a running step counted up
+ * to `now`. Steps of one job run one after another in one container, so this
+ * is the container's time less its start-up and checkout. Counted by when a
+ * step started, so a step that crosses into a new month counts in the month
+ * it started.
+ */
+export async function ciMinutesUsedSince(
+  db: D1Database,
+  logger: Logger,
+  projectId: string,
+  since: Date,
+  now: Date,
+): Promise<Result<number, Error>> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT COALESCE(SUM(MAX(0,
+           julianday(COALESCE(completed_at, ?)) - julianday(started_at)
+         )), 0) * 1440 AS minutes
+         FROM checks
+         WHERE ci_config_digest IS NOT NULL AND project_id = ?
+           AND started_at IS NOT NULL AND started_at >= ?`,
+      )
+      .bind(now.toISOString(), projectId, since.toISOString())
+      .first<{ minutes: number }>();
+    return ok(row?.minutes ?? 0);
+  } catch (error) {
+    logger.error("Failed to count first-party CI minutes", toError(error), { projectId });
+    return err(toError(error));
+  }
+}
+
+/**
  * Whether first-party CI has ever been dispatched for this change's project
  * (#415) — or, for a change that predates project ids, for the change itself.
  *

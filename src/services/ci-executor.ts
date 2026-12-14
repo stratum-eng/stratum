@@ -213,6 +213,53 @@ export function ciExecutorProjectRefusal(
   return "first-party CI is not enabled for this project on this instance; the operator lists the projects that may use it in CI_EXECUTOR_PROJECTS";
 }
 
+/** The first instant of `now`'s calendar month, and of the next one, in UTC. */
+export function ciMinutesMonth(now: Date): { start: Date; reset: Date } {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  return {
+    start: new Date(Date.UTC(year, month, 1)),
+    reset: new Date(Date.UTC(year, month + 1, 1)),
+  };
+}
+
+/**
+ * The monthly first-party CI minutes `project` may use (SI-118), or `null`
+ * when it has no limit: `CI_EXECUTOR_MONTHLY_MINUTES` is unset or empty, or
+ * the project is listed in `CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS` (same format
+ * as `CI_EXECUTOR_PROJECTS`). A value that is not a whole number from 1 up
+ * refuses every unexempt project rather than meaning "no limit".
+ */
+export function ciMinutesLimit(
+  env: Pick<Env, "CI_EXECUTOR_MONTHLY_MINUTES" | "CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS">,
+  project: { id: string; namespace?: string; slug?: string },
+): { limit: number } | { invalid: true } | null {
+  const raw = (env.CI_EXECUTOR_MONTHLY_MINUTES ?? "").trim();
+  if (raw === "") return null;
+  if (listsProject(projectList(env.CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS), project)) return null;
+  if (!/^\d{1,9}$/.test(raw) || Number(raw) < 1) return { invalid: true };
+  return { limit: Number(raw) };
+}
+
+/**
+ * Why `project` may not start another first-party CI job this month, or
+ * `null` when it may. Safe to show on a check run: it names the project's own
+ * use, its limit and when the limit resets, nothing about other projects.
+ */
+export function ciMinutesRefusal(
+  limit: ReturnType<typeof ciMinutesLimit>,
+  usedMinutes: number,
+  now: Date,
+): string | null {
+  if (limit === null) return null;
+  if ("invalid" in limit) {
+    return "CI_EXECUTOR_MONTHLY_MINUTES is not a whole number from 1 up; the operator must fix it before first-party CI runs";
+  }
+  if (usedMinutes < limit.limit) return null;
+  const reset = ciMinutesMonth(now).reset.toISOString().slice(0, 10);
+  return `this project has used ${Math.round(usedMinutes)} of its ${limit.limit} first-party CI minutes this month; the limit resets on ${reset} (UTC)`;
+}
+
 /**
  * Whether the operator has switched first-party CI checks off for `project`
  * with `CI_CHECKS_PAUSED_PROJECTS` (same format as `CI_EXECUTOR_PROJECTS`).

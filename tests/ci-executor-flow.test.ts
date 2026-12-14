@@ -490,6 +490,54 @@ describe("dispatching a job", () => {
     expect((await listChecks(id)).map((c) => c.status)).toEqual(["queued", "queued", "queued"]);
   });
 
+  /** A finished first-party step for this project that ran `minutes` long, `endedAgo` ms ago. */
+  async function pastCiStep(minutes: number, endedAgoMs = 60_000) {
+    const end = new Date(Date.now() - endedAgoMs);
+    const start = new Date(end.getTime() - minutes * 60_000);
+    await env.DB.prepare(
+      `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status,
+         secret_ref, ci_config_digest, created_at, updated_at, started_at, completed_at, deadline_at)
+       VALUES (?, ?, ?, 'rev', 'test', 1, 'passed', 'x', 'digest', ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        `chk_${minutes}_${endedAgoMs}`,
+        `chg_earlier_${minutes}_${endedAgoMs}`,
+        PROJECT.id,
+        start.toISOString(),
+        end.toISOString(),
+        start.toISOString(),
+        end.toISOString(),
+        end.toISOString(),
+      )
+      .run();
+  }
+
+  it("dispatches nothing once the project has used its monthly CI minutes, and says until when", async () => {
+    env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
+    await pastCiStep(20);
+    await pastCiStep(15, 30 * 60_000);
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(0);
+    const checks = await listChecks(id);
+    expect(checks.map((c) => c.status)).toEqual(["errored", "errored", "errored"]);
+    expect(checks[0]?.summary).toMatch(
+      /^Dispatch failed: this project has used 35 of its 30 first-party CI minutes this month; the limit resets on \d{4}-\d{2}-01 \(UTC\)\.$/,
+    );
+  });
+
+  it("dispatches as before while the project is under its monthly minutes, or exempt", async () => {
+    env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
+    await pastCiStep(20);
+    expect((await createChange()).job).toBeDefined();
+
+    await pastCiStep(20, 2 * 60_000);
+    env.CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS = "owner/app";
+    workspaceTip = "tip-2";
+    expect((await createChange()).job).toBeDefined();
+    expect(jobs).toHaveLength(2);
+  });
+
   it("creates no runs and sends nothing for a project whose CI is paused", async () => {
     env.CI_EXECUTOR_PROJECTS = "@stratum/stratum, owner/app";
     env.CI_CHECKS_PAUSED_PROJECTS = "owner/app";
