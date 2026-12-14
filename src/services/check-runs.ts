@@ -47,6 +47,7 @@ import {
   REPORTABLE_CHECK_STATUSES,
   type ReportableCheckStatus,
   applyCheckReport,
+  ciMinutesUsedSince,
   createCheckRuns,
   expireOverdueChecks,
   failCheckRuns,
@@ -69,12 +70,16 @@ import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { validateWebhookUrl } from "../utils/validation";
 import {
+  CI_DEADLINE_ALLOWANCE_MS,
   CI_EXECUTOR_SECRET_REF,
   buildCiJobSpec,
   ciCheckDeadline,
   ciChecksPaused,
   ciExecutorConfig,
   ciExecutorProjectRefusal,
+  ciMinutesLimit,
+  ciMinutesMonth,
+  ciMinutesRefusal,
   submitCiJob,
 } from "./ci-executor";
 
@@ -354,10 +359,40 @@ async function deliverCiJob(
 ): Promise<string | null> {
   const executor = ciExecutorConfig(env);
   if (executor.status !== "configured") return executor.reason;
-  // No per-project limits exist yet (ADR 012), so only listed projects may
-  // spend the executor's slots. Checked before a token is minted.
+  // Only listed projects may spend the executor's slots (ADR 012). Checked
+  // before a token is minted.
   const refusal = ciExecutorProjectRefusal(env, target.project);
   if (refusal !== null) return refusal;
+  // Monthly minutes (SI-118). Read only when a limit applies to this project.
+  // A failed read refuses: an unread count is not a count under the limit.
+  const minutesLimit = ciMinutesLimit(env, target.project);
+  if (minutesLimit !== null) {
+    const usage =
+      "invalid" in minutesLimit
+        ? null
+        : await ciMinutesUsedSince(
+            env.DB,
+            logger,
+            target.project.id,
+            ciMinutesMonth(now).start,
+            now,
+            {
+              // This job's own runs already exist; it is the one being decided.
+              // One dispatch creates all its runs at one instant.
+              exclude: {
+                changeId: target.changeId,
+                revision: target.headSha,
+                createdAt: runs[0]?.createdAt ?? now.toISOString(),
+              },
+              deadlineAllowanceMs: CI_DEADLINE_ALLOWANCE_MS,
+            },
+          );
+    if (usage !== null && !usage.success) {
+      return "this project's first-party CI minutes this month could not be read; try again";
+    }
+    const overLimit = ciMinutesRefusal(minutesLimit, usage?.data ?? { used: 0, reserved: 0 }, now);
+    if (overLimit !== null) return overLimit;
+  }
 
   const callbackUrl = callbackUrlFor(env, target.requestOrigin);
   if (callbackUrl === null) {

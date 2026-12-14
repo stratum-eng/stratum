@@ -347,8 +347,9 @@ way.
   `CI_MAX_QUEUED_JOBS_PER_PROJECT` waiting, and a freed slot goes to the
   project running the fewest jobs, so one project's burst cannot take every
   slot or fill the queue. A dispatch past its project's queue limit is refused
-  and its checks are `errored`. There is no monthly minutes or spend limit per
-  project yet. An operator can restrict which projects use the executor with
+  and its checks are `errored`. An operator can also cap each project's CI
+  minutes per month with `CI_EXECUTOR_MONTHLY_MINUTES`; there is no spend cap
+  across projects yet. An operator can restrict which projects use the executor with
   `CI_EXECUTOR_PROJECTS` on Stratum and `CI_ALLOWED_PROJECTS` on the executor
   ([Self-hosting](#self-hosting-deploy-the-executor)).
 - **Size.** A change whose dispatch exceeds 4 MiB — in practice, a very large
@@ -465,10 +466,36 @@ CI_EXECUTOR_PROJECTS = "@acme/api, @acme/web"
 Unset or empty, every project may. A project outside the list gets its checks
 `errored` with "first-party CI is not enabled for this project on this
 instance", its deploy pipelines fail the same way, and nothing is sent to the
-executor. The executor limits how many jobs each project runs and queues, but
-has no per-project monthly minutes or spend limit yet, so an instance where
-anyone can sign up should list only its own projects here, and in the
-executor's `CI_ALLOWED_PROJECTS`, until those limits exist.
+executor. The executor limits how many jobs each project runs and queues, and
+Stratum can cap each project's minutes per month (below), but there is no spend
+cap across projects yet, so an instance where anyone can sign up should list
+only its own projects here, and in the executor's `CI_ALLOWED_PROJECTS`, until
+that exists.
+
+To cap how many minutes of first-party CI each project may use per calendar
+month (UTC), set `CI_EXECUTOR_MONTHLY_MINUTES`, and list the projects it does
+not apply to, usually your own, in `CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS` (same
+format as `CI_EXECUTOR_PROJECTS`):
+
+```toml
+CI_EXECUTOR_MONTHLY_MINUTES = "600"
+CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS = "@acme/api"
+```
+
+Minutes are the steps' own run time, from their check runs' start and end
+(container start-up is not counted), by the month each step started. A job
+still queued or running also holds what it may yet use, up to its own time
+limit, so jobs sent close together cannot all slip under the cap; a project
+can go over by at most the length of the last job let through. Once a
+project's used and held minutes reach the cap, a new job is not sent and its
+checks are `errored` with "this project has used N of its M first-party CI
+minutes this month; the limit resets on YYYY-MM-01 (UTC)". A job already
+running finishes.
+Unset or empty, there is no limit; a value that is not a whole number from 1
+up stops first-party CI checks for every project it applies to until it is
+fixed. Deploy pipelines are not counted or stopped by this cap: the executor
+deploys only the projects and environments its operator lists in
+`DEPLOY_TARGETS`, and a cap must not block a rollback.
 
 To switch a project's CI checks off without refusing it, list it in
 `CI_CHECKS_PAUSED_PROJECTS`, in the same format:
@@ -540,7 +567,7 @@ accepted. Without `REVIEW_GATEWAY_URL` every review job is refused.
 - **Cost.** Containers bill for memory and disk while running and for CPU used.
   `CI_MAX_CONCURRENT_JOBS` × `CI_MAX_INSTANCE` × `CI_MAX_JOB_MINUTES` bounds the
   worst case. The per-project limits share that out between projects but do not
-  lower it, and there is no per-project monthly limit yet.
+  lower it. `CI_EXECUTOR_MONTHLY_MINUTES` caps each project's minutes per month.
 - **Rotating the secret.** Set the new value on the executor and on Stratum.
   Jobs in flight when you rotate report with the old secret and are refused;
   their checks reach their deadline and become `errored`. Re-run them.

@@ -11,10 +11,11 @@
  * `<callbackUrl>/<checkRunId>` signed with the instance's executor secret.
  * What it does with a job is the executor package's own test suite.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { hmacSha256Hex } from "../src/evaluation/signing-secret";
 import worker from "../src/index";
-import { ciLogSigningInput } from "../src/services/ci-executor";
+import { CI_DEADLINE_ALLOWANCE_MS, ciLogSigningInput } from "../src/services/ci-executor";
+import { ciMinutesUsedSince } from "../src/storage/checks";
 import { putSecret } from "../src/storage/project-secrets";
 import { setProject } from "../src/storage/state";
 import type { Env, ProjectEntry } from "../src/types";
@@ -488,6 +489,149 @@ describe("dispatching a job", () => {
 
     expect(jobs).toHaveLength(1);
     expect((await listChecks(id)).map((c) => c.status)).toEqual(["queued", "queued", "queued"]);
+  });
+
+  /**
+   * The monthly-minutes tests place their rows relative to now, and only rows
+   * started this calendar month count. Pinned mid-month, so a run in the first
+   * hour of a month cannot push a fixture into the month before. Only `Date`
+   * is faked; timers run as usual.
+   */
+  function midMonth() {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T12:00:00.000Z"));
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+  }
+
+  /** A finished first-party step for this project that ran `minutes` long, `endedAgo` ms ago. */
+  async function pastCiStep(minutes: number, endedAgoMs = 60_000) {
+    const end = new Date(Date.now() - endedAgoMs);
+    const start = new Date(end.getTime() - minutes * 60_000);
+    await env.DB.prepare(
+      `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status,
+         secret_ref, ci_config_digest, created_at, updated_at, started_at, completed_at, deadline_at)
+       VALUES (?, ?, ?, 'rev', 'test', 1, 'passed', 'x', 'digest', ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        `chk_${minutes}_${endedAgoMs}`,
+        `chg_earlier_${minutes}_${endedAgoMs}`,
+        PROJECT.id,
+        start.toISOString(),
+        end.toISOString(),
+        start.toISOString(),
+        end.toISOString(),
+        end.toISOString(),
+      )
+      .run();
+  }
+
+  it("dispatches nothing once the project has used its monthly CI minutes, and says until when", async () => {
+    midMonth();
+    env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
+    await pastCiStep(20);
+    await pastCiStep(15, 30 * 60_000);
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(0);
+    const checks = await listChecks(id);
+    expect(checks.map((c) => c.status)).toEqual(["errored", "errored", "errored"]);
+    expect(checks[0]?.summary).toMatch(
+      /^Dispatch failed: this project has used 35 of its 30 first-party CI minutes this month; the limit resets on \d{4}-\d{2}-01 \(UTC\)\.$/,
+    );
+  });
+
+  it("counts what another change's unfinished job may still use", async () => {
+    midMonth();
+    env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
+    // Queued a moment ago with a 40-minute limit: its checks' deadline is the
+    // limit plus the 17 minutes of queue and report allowance.
+    const created = new Date(Date.now() - 1_000);
+    const deadline = new Date(created.getTime() + (40 + 17) * 60_000);
+    await env.DB.prepare(
+      `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status,
+         secret_ref, ci_config_digest, created_at, updated_at, deadline_at)
+       VALUES ('chk_pending', 'chg_pending', ?, 'rev', 'test', 1, 'queued', 'x', 'digest', ?, ?, ?)`,
+    )
+      .bind(PROJECT.id, created.toISOString(), created.toISOString(), deadline.toISOString())
+      .run();
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(0);
+    expect((await listChecks(id))[0]?.summary).toMatch(
+      /this project has used 0 of its 30 first-party CI minutes this month, and its queued or running jobs may use up to 40 more;/,
+    );
+  });
+
+  it("holds only what a half-finished job has left, not its whole limit again", async () => {
+    midMonth();
+    env.CI_EXECUTOR_MONTHLY_MINUTES = "45";
+    // One job with a 40-minute limit: its first step ran from 10 to 5 minutes
+    // ago, and its second has been running for 5. It has used 10 minutes and
+    // may use 30 more, 40 in all, which leaves room under 45.
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const created = ago(11);
+    const deadline = new Date(Date.now() + (40 - 11 + 17) * 60_000).toISOString();
+    for (const [id, name, status, started, completed] of [
+      ["chk_half_1", "lint", "passed", ago(10), ago(5)],
+      ["chk_half_2", "test", "running", ago(5), null],
+    ] as const) {
+      await env.DB.prepare(
+        `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status, secret_ref,
+           ci_config_digest, created_at, updated_at, started_at, completed_at, deadline_at)
+         VALUES (?, 'chg_half', ?, 'rev', ?, 1, ?, 'x', 'digest', ?, ?, ?, ?, ?)`,
+      )
+        .bind(id, PROJECT.id, name, status, created, created, started, completed, deadline)
+        .run();
+    }
+    expect((await createChange()).job).toBeDefined();
+  });
+
+  it("excludes only the dispatch being decided, not an earlier job for the same revision", async () => {
+    midMonth();
+    // Two unfinished jobs for one change and revision, made at different
+    // instants, each with a 40-minute limit and nothing run yet.
+    const now = new Date();
+    const earlier = new Date(now.getTime() - 60_000).toISOString();
+    const current = now.toISOString();
+    for (const created of [earlier, current]) {
+      const deadline = new Date(Date.parse(created) + (40 + 17) * 60_000).toISOString();
+      await env.DB.prepare(
+        `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status, secret_ref,
+           ci_config_digest, created_at, updated_at, deadline_at)
+         VALUES (?, 'chg_same', ?, 'rev', 'test', ?, 'queued', 'x', 'digest', ?, ?, ?)`,
+      )
+        .bind(`chk_${created}`, PROJECT.id, created === earlier ? 1 : 2, created, created, deadline)
+        .run();
+    }
+    const usage = await ciMinutesUsedSince(
+      env.DB,
+      logger,
+      PROJECT.id,
+      new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
+      now,
+      {
+        exclude: { changeId: "chg_same", revision: "rev", createdAt: current },
+        deadlineAllowanceMs: CI_DEADLINE_ALLOWANCE_MS,
+      },
+    );
+    if (!usage.success) throw usage.error;
+    expect(usage.data.used).toBe(0);
+    expect(Math.round(usage.data.reserved)).toBe(40);
+  });
+
+  it("dispatches as before while the project is under its monthly minutes, or exempt", async () => {
+    midMonth();
+    env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
+    await pastCiStep(20);
+    expect((await createChange()).job).toBeDefined();
+
+    await pastCiStep(20, 2 * 60_000);
+    env.CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS = "owner/app";
+    workspaceTip = "tip-2";
+    expect((await createChange()).job).toBeDefined();
+    expect(jobs).toHaveLength(2);
   });
 
   it("creates no runs and sends nothing for a project whose CI is paused", async () => {

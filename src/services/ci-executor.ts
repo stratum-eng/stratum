@@ -54,6 +54,9 @@ export const CI_QUEUE_ALLOWANCE_MS = 15 * 60_000;
 /** Slack on top of the job's own limit for the last report to arrive. */
 const CI_REPORT_ALLOWANCE_MS = 2 * 60_000;
 
+/** What `ciCheckDeadline` adds to a job's own time limit. */
+export const CI_DEADLINE_ALLOWANCE_MS = CI_QUEUE_ALLOWANCE_MS + CI_REPORT_ALLOWANCE_MS;
+
 /** A repository token's lifetime when it does not say (`freshRepoToken` mints for an hour). */
 const DEFAULT_TOKEN_LIFETIME_MS = 60 * 60_000;
 
@@ -213,6 +216,65 @@ export function ciExecutorProjectRefusal(
   return "first-party CI is not enabled for this project on this instance; the operator lists the projects that may use it in CI_EXECUTOR_PROJECTS";
 }
 
+/** The first instant of `now`'s calendar month, and of the next one, in UTC. */
+export function ciMinutesMonth(now: Date): { start: Date; reset: Date } {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  return {
+    start: new Date(Date.UTC(year, month, 1)),
+    reset: new Date(Date.UTC(year, month + 1, 1)),
+  };
+}
+
+/**
+ * The monthly first-party CI minutes `project` may use (SI-118), or `null`
+ * when it has no limit: `CI_EXECUTOR_MONTHLY_MINUTES` is unset or empty, or
+ * the project is listed in `CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS` (same format
+ * as `CI_EXECUTOR_PROJECTS`). A value that is not a whole number from 1 up
+ * refuses every unexempt project rather than meaning "no limit".
+ *
+ * CI check jobs only. Deploy pipelines are not counted or refused: an
+ * operator lists each project and environment the executor may deploy in its
+ * own `DEPLOY_TARGETS`, and a cap that blocked a rollback would do harm.
+ */
+export function ciMinutesLimit(
+  env: Pick<Env, "CI_EXECUTOR_MONTHLY_MINUTES" | "CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS">,
+  project: { id: string; namespace?: string; slug?: string },
+): { limit: number } | { invalid: true } | null {
+  const raw = (env.CI_EXECUTOR_MONTHLY_MINUTES ?? "").trim();
+  if (raw === "") return null;
+  if (listsProject(projectList(env.CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS), project)) return null;
+  const limit = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(limit) || limit < 1) return { invalid: true };
+  return { limit };
+}
+
+/**
+ * Why `project` may not start another first-party CI job this month, or
+ * `null` when it may. Minutes its unfinished jobs hold count as used, so jobs
+ * sent close together cannot all slip under the limit; the most a project can
+ * go over is the length of the last job let through. Safe to show on a check
+ * run: it names the project's own use, its limit and when the limit resets,
+ * nothing about other projects.
+ */
+export function ciMinutesRefusal(
+  limit: ReturnType<typeof ciMinutesLimit>,
+  usage: { used: number; reserved: number },
+  now: Date,
+): string | null {
+  if (limit === null) return null;
+  if ("invalid" in limit) {
+    return "CI_EXECUTOR_MONTHLY_MINUTES is not a whole number from 1 up; the operator must fix it before first-party CI runs";
+  }
+  if (usage.used + usage.reserved < limit.limit) return null;
+  const reset = ciMinutesMonth(now).reset.toISOString().slice(0, 10);
+  const held =
+    usage.reserved >= 1
+      ? `, and its queued or running jobs may use up to ${Math.round(usage.reserved)} more`
+      : "";
+  return `this project has used ${Math.round(usage.used)} of its ${limit.limit} first-party CI minutes this month${held}; the limit resets on ${reset} (UTC)`;
+}
+
 /**
  * Whether the operator has switched first-party CI checks off for `project`
  * with `CI_CHECKS_PAUSED_PROJECTS` (same format as `CI_EXECUTOR_PROJECTS`).
@@ -275,7 +337,7 @@ export function repositoryTokenExpiry(token: string, now: Date): string {
  */
 export function ciCheckDeadline(config: CiConfig, now: Date): string {
   return new Date(
-    now.getTime() + config.timeoutSeconds * 1000 + CI_QUEUE_ALLOWANCE_MS + CI_REPORT_ALLOWANCE_MS,
+    now.getTime() + config.timeoutSeconds * 1000 + CI_DEADLINE_ALLOWANCE_MS,
   ).toISOString();
 }
 
