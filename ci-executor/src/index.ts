@@ -26,10 +26,12 @@ import {
   type Env,
   MAX_DISPATCH_BYTES,
   type ReviewConfigResult,
+  normalizeProject,
   readConfig,
   readDeploySecret,
   readDeployTargets,
   readReviewConfig,
+  servesProject,
 } from "./config";
 import type { Coordinator } from "./coordinator";
 import { DEPLOY_JOB_ID_PREFIX, REVIEW_JOB_ID_PREFIX, parseDispatch } from "./dispatch";
@@ -118,6 +120,15 @@ async function submitJob(request: Request, env: Env): Promise<Response> {
   });
   if (!parsed.ok) return refuse(400, parsed.reason, "INVALID_DISPATCH");
   const { job } = parsed;
+  // A second gate behind Stratum's own CI_EXECUTOR_PROJECTS (SI-118). The
+  // reason names the setting, never its value or another project.
+  if (!servesProject(config, job.project)) {
+    return refuse(
+      403,
+      "This CI executor does not run jobs for this project; its operator lists the projects it serves in CI_ALLOWED_PROJECTS",
+      "PROJECT_NOT_ALLOWED",
+    );
+  }
 
   const now = Date.now();
   const timeoutMs = job.timeoutSeconds * 1000;
@@ -159,9 +170,16 @@ async function submitJob(request: Request, env: Env): Promise<Response> {
     decision = await coordinator.submit(jobId, {
       timeoutMs,
       startBy,
-      // A newer CI job for a change supersedes the earlier ones; a deploy job
-      // is never replaced this way.
-      ...(isDeploy ? { priority: true } : { key: `change:${job.changeId}` }),
+      // A newer CI job for a change supersedes the earlier ones, and a newer
+      // review job the earlier reviews; a deploy job is never replaced this
+      // way. Reviews have keys of their own, so a change's review and its CI
+      // run do not cancel each other.
+      ...(isDeploy
+        ? { priority: true }
+        : {
+            key: `${isReview ? "review" : "change"}:${job.changeId}`,
+            project: normalizeProject(job.project),
+          }),
     });
   } catch (error) {
     // The coordinator did not answer. The job was stored with its repository

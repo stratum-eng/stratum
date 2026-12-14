@@ -39,6 +39,15 @@ CI_MAX_CONCURRENT_JOBS = "2"
 # Jobs that may wait for a slot. Their checks stay `queued`; a dispatch that
 # does not fit is refused, and Stratum marks its checks `errored`.
 CI_MAX_QUEUED_JOBS = "10"
+# Per project (SI-118): CI jobs one project may run at once (default 1) and
+# keep waiting (default half of CI_MAX_QUEUED_JOBS), so one project's burst
+# cannot take every slot or fill the queue. Neither raises the limits above.
+# CI_MAX_CONCURRENT_JOBS_PER_PROJECT = "1"
+# CI_MAX_QUEUED_JOBS_PER_PROJECT = "5"
+# The projects this executor serves, by namespace/slug, comma-separated. Unset
+# serves every project Stratum sends; Stratum's own CI_EXECUTOR_PROJECTS is
+# the first gate and this is the second.
+# CI_ALLOWED_PROJECTS = "@acme/api"
 # Container size when `.stratum/ci.yaml` asks for none, and the largest it may
 # ask for: lite, standard-1, standard-2, standard-3, standard-4.
 CI_DEFAULT_INSTANCE = "standard-1"
@@ -187,6 +196,11 @@ redact_query_string = true
 STRATUM_ORIGIN = "https://app.usestratum.dev"
 CI_MAX_CONCURRENT_JOBS = "2"
 CI_MAX_QUEUED_JOBS = "10"
+# Only @stratum/stratum uses this executor today, so it keeps the whole cap.
+# Lower this before a second project is let in.
+CI_MAX_CONCURRENT_JOBS_PER_PROJECT = "2"
+CI_MAX_QUEUED_JOBS_PER_PROJECT = "10"
+CI_ALLOWED_PROJECTS = "@stratum/stratum"
 CI_DEFAULT_INSTANCE = "standard-1"
 CI_MAX_INSTANCE = "standard-2"
 CI_MAX_JOB_MINUTES = "60"
@@ -262,6 +276,11 @@ redact_query_string = true
 STRATUM_ORIGIN = "https://staging.app.usestratum.dev"
 CI_MAX_CONCURRENT_JOBS = "2"
 CI_MAX_QUEUED_JOBS = "10"
+# Only @stratum/stratum uses this executor today, so it keeps the whole cap.
+# Lower this before a second project is let in.
+CI_MAX_CONCURRENT_JOBS_PER_PROJECT = "2"
+CI_MAX_QUEUED_JOBS_PER_PROJECT = "10"
+CI_ALLOWED_PROJECTS = "@stratum/stratum"
 CI_DEFAULT_INSTANCE = "standard-1"
 CI_MAX_INSTANCE = "standard-2"
 CI_MAX_JOB_MINUTES = "60"

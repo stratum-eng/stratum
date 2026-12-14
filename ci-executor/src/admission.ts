@@ -24,6 +24,16 @@
  * deploys are serialized per environment by Stratum and started only by a
  * merge or a person, so there are never many waiting.
  *
+ * A CI job also carries its project (SI-118). Each project may run at most
+ * `maxConcurrentPerProject` CI jobs at once and keep at most
+ * `maxQueuedPerProject` waiting, so one project's burst can neither take every
+ * slot nor fill the queue. A freed slot goes to the waiting CI job whose
+ * project runs the fewest jobs, oldest first among equals, which shares the
+ * slots out across projects in turn. A waiting job whose project is at its
+ * share does not hold up another project's job behind it. Neither limit can
+ * raise the executor-wide ones. Deploy jobs are not counted against a project:
+ * Stratum already runs one at a time per environment.
+ *
  * A CI job carries a key, its change. A newer job for the same change
  * supersedes the earlier ones: Stratum has already written their check runs
  * off before it sends the new dispatch, so an earlier job that still waits is
@@ -39,6 +49,10 @@ export interface AdmissionLimits {
   maxQueued: number;
   /** Priority (deploy) jobs that may wait. Counted apart from `maxQueued`. */
   maxQueuedPriority?: number;
+  /** CI jobs one project may run at once. Unset: only `maxConcurrent` applies. */
+  maxConcurrentPerProject?: number;
+  /** CI jobs one project may have waiting. Unset: only `maxQueued` applies. */
+  maxQueuedPerProject?: number;
 }
 
 export interface AdmissionRequest {
@@ -50,13 +64,21 @@ export interface AdmissionRequest {
   priority?: boolean;
   /** A newer job with the same key supersedes this one (CI jobs: their change). */
   key?: string;
+  /** The project a CI job runs for, which its per-project limits count against. */
+  project?: string;
 }
 
 export interface AdmissionState {
   /** Job id to the instant its slot is reclaimed whatever the job says. */
   running: Record<string, number>;
   /** Waiting jobs, oldest first. */
-  queue: Array<{ jobId: string; timeoutMs: number; startBy: number; priority?: boolean }>;
+  queue: Array<{
+    jobId: string;
+    timeoutMs: number;
+    startBy: number;
+    priority?: boolean;
+    project?: string;
+  }>;
   /**
    * Job id to key, for jobs submitted with one. Optional because state saved
    * before keys existed has none; those jobs are never superseded and drain on
@@ -64,7 +86,14 @@ export interface AdmissionState {
    * out).
    */
   keys?: Record<string, string>;
+  /**
+   * Job id to project, for CI jobs that run or wait. Optional for the same
+   * reason as `keys`: a job saved without one counts against no project.
+   */
+  projects?: Record<string, string>;
 }
+
+type QueueEntry = AdmissionState["queue"][number];
 
 export type AdmissionDecision =
   | { decision: "start" }
@@ -106,20 +135,60 @@ export class Admission {
     this.state.running[jobId] = now + timeoutMs + RELEASE_GRACE_MS;
   }
 
-  private remember(jobId: string, key: string | undefined): void {
-    if (key === undefined) return;
-    this.state.keys ??= {};
-    this.state.keys[jobId] = key;
+  private remember(jobId: string, key: string | undefined, project: string | undefined): void {
+    if (key !== undefined) {
+      this.state.keys ??= {};
+      this.state.keys[jobId] = key;
+    }
+    if (project !== undefined) {
+      this.state.projects ??= {};
+      this.state.projects[jobId] = project;
+    }
   }
 
-  /** Forget the keys of jobs that neither run nor wait any more. */
+  /** Forget the keys and projects of jobs that neither run nor wait any more. */
   private prune(): void {
-    const keys = this.state.keys;
-    if (keys === undefined) return;
     const waiting = new Set(this.state.queue.map((entry) => entry.jobId));
-    for (const jobId of Object.keys(keys)) {
-      if (!(jobId in this.state.running) && !waiting.has(jobId)) delete keys[jobId];
+    for (const map of [this.state.keys, this.state.projects]) {
+      if (map === undefined) continue;
+      for (const jobId of Object.keys(map)) {
+        if (!(jobId in this.state.running) && !waiting.has(jobId)) delete map[jobId];
+      }
     }
+  }
+
+  /** CI jobs running for `project`. */
+  private runningFor(project: string): number {
+    const projects = this.state.projects ?? {};
+    return Object.keys(this.state.running).filter((jobId) => projects[jobId] === project).length;
+  }
+
+  /** Whether `project` may start one more CI job. A job with no project always may. */
+  private underShare(project: string | undefined): boolean {
+    const limit = this.limits.maxConcurrentPerProject;
+    return project === undefined || limit === undefined || this.runningFor(project) < limit;
+  }
+
+  /**
+   * The waiting job that gets the next free slot, as an index into `waiting`,
+   * or -1 when none may start. Deploy jobs first, oldest first. Then the CI
+   * job whose project runs the fewest jobs, oldest first among equals,
+   * skipping projects already at their share.
+   */
+  private pickNext(waiting: readonly QueueEntry[]): number {
+    const deploy = waiting.findIndex((entry) => entry.priority === true);
+    if (deploy >= 0) return deploy;
+    let best = -1;
+    let bestRunning = Number.POSITIVE_INFINITY;
+    waiting.forEach((entry, index) => {
+      if (!this.underShare(entry.project)) return;
+      const running = entry.project === undefined ? 0 : this.runningFor(entry.project);
+      if (running < bestRunning) {
+        best = index;
+        bestRunning = running;
+      }
+    });
+    return best;
   }
 
   /**
@@ -161,12 +230,24 @@ export class Admission {
       };
     }
     const priority = request.priority === true;
+    // Deploy jobs are not counted against a project.
+    const project = priority ? undefined : request.project;
     // Never jump the queue of one's own kind: a free slot with jobs waiting
-    // belongs to them. A deploy job only has other deploy jobs ahead of it.
-    const ahead = this.state.queue.filter((entry) => !priority || entry.priority === true);
-    if (ahead.length === 0 && this.runningCount() < this.limits.maxConcurrent) {
+    // belongs to them. A deploy job only has other deploy jobs ahead of it. A
+    // CI job only has the waiting jobs that could take a slot ahead of it: one
+    // whose project is at its share cannot, so it holds up no one.
+    const ahead = this.state.queue.filter((entry) =>
+      priority
+        ? entry.priority === true
+        : entry.priority === true || this.underShare(entry.project),
+    );
+    if (
+      ahead.length === 0 &&
+      this.runningCount() < this.limits.maxConcurrent &&
+      this.underShare(project)
+    ) {
       this.occupy(jobId, request.timeoutMs, now);
-      this.remember(jobId, request.key);
+      this.remember(jobId, request.key, project);
       return { decision: "start" };
     }
     const sameKind = this.state.queue.filter((entry) => (entry.priority === true) === priority);
@@ -177,14 +258,26 @@ export class Admission {
         reason: `${this.runningCount()} job(s) running and ${sameKind.length}${priority ? " deploy job(s)" : ""} queued, which is this executor's limit`,
       };
     }
+    const perProject = this.limits.maxQueuedPerProject;
+    if (project !== undefined && perProject !== undefined) {
+      const mine = sameKind.filter((entry) => entry.project === project).length;
+      if (mine >= perProject) {
+        return {
+          decision: "refused",
+          reason: `this project has ${mine} job(s) queued, which is this executor's limit for one project`,
+        };
+      }
+    }
+    const position = priority ? ahead.length + 1 : this.state.queue.length + 1;
     this.state.queue.push({
       jobId,
       timeoutMs: request.timeoutMs,
       startBy: request.startBy,
       ...(priority ? { priority: true } : {}),
+      ...(project !== undefined ? { project } : {}),
     });
-    this.remember(jobId, request.key);
-    return { decision: "queued", position: ahead.length + 1 };
+    this.remember(jobId, request.key, project);
+    return { decision: "queued", position };
   }
 
   /** A job ended (or was dropped while queued). Returns the jobs to start now. */
@@ -209,11 +302,8 @@ export class Admission {
       else waiting.push(entry);
     }
     while (waiting.length > 0 && this.runningCount() < this.limits.maxConcurrent) {
-      // Deploy jobs first, oldest first; then CI jobs, oldest first.
-      const at = Math.max(
-        0,
-        waiting.findIndex((entry) => entry.priority === true),
-      );
+      const at = this.pickNext(waiting);
+      if (at < 0) break;
       const [next] = waiting.splice(at, 1);
       if (next === undefined) break;
       this.occupy(next.jobId, next.timeoutMs, now);

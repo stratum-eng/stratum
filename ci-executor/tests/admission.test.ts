@@ -262,3 +262,93 @@ describe("a newer job for the same change", () => {
     expect(a.state.queue.map((entry) => entry.jobId)).toEqual(["waiting"]);
   });
 });
+
+describe("per-project limits (SI-118)", () => {
+  function shared(maxConcurrent: number, maxQueued: number, perProject = 1, queuedPerProject = 2) {
+    return new Admission(emptyAdmissionState(), {
+      maxConcurrent,
+      maxQueued,
+      maxConcurrentPerProject: perProject,
+      maxQueuedPerProject: queuedPerProject,
+    });
+  }
+  const forProject = (project: string) => ({ ...REQUEST, project });
+
+  it("runs no more of one project's jobs at once than its share, even with slots free", () => {
+    const a = shared(3, 10, 1);
+    expect(a.submit("a1", forProject("a"), T0)).toEqual({ decision: "start" });
+    expect(a.submit("a2", forProject("a"), T0)).toEqual({ decision: "queued", position: 1 });
+    expect(Object.keys(a.state.running)).toEqual(["a1"]);
+  });
+
+  it("starts another project's job past one that waits for its own project's share", () => {
+    const a = shared(3, 10, 1);
+    a.submit("a1", forProject("a"), T0);
+    a.submit("a2", forProject("a"), T0);
+    expect(a.submit("b1", forProject("b"), T0)).toEqual({ decision: "start" });
+    expect(Object.keys(a.state.running).sort()).toEqual(["a1", "b1"]);
+    expect(a.state.queue.map((entry) => entry.jobId)).toEqual(["a2"]);
+  });
+
+  it("gives a freed slot to the project running the fewest jobs, not the oldest waiter", () => {
+    const a = shared(2, 10, 2, 5);
+    a.submit("a1", forProject("a"), T0);
+    a.submit("a2", forProject("a"), T0);
+    // Both slots are A's; A's burst waits first, then B's job.
+    a.submit("a3", forProject("a"), T0 + 1);
+    a.submit("a4", forProject("a"), T0 + 2);
+    a.submit("b1", forProject("b"), T0 + 3);
+    const freed = a.release("a1", T0 + 4);
+    expect(freed.start).toEqual(["b1"]);
+    // With one each running, the next slot goes back to A's oldest waiter.
+    expect(a.release("b1", T0 + 5).start).toEqual(["a3"]);
+  });
+
+  it("refuses a project's burst past its own queue limit, leaving room for others", () => {
+    const a = shared(1, 4, 1, 2);
+    a.submit("a1", forProject("a"), T0);
+    a.submit("a2", forProject("a"), T0);
+    a.submit("a3", forProject("a"), T0);
+    expect(a.submit("a4", forProject("a"), T0)).toEqual({
+      decision: "refused",
+      reason: "this project has 2 job(s) queued, which is this executor's limit for one project",
+    });
+    expect(a.submit("b1", forProject("b"), T0)).toEqual({ decision: "queued", position: 3 });
+  });
+
+  it("cannot raise the executor-wide cap", () => {
+    const a = shared(1, 10, 5);
+    a.submit("a1", forProject("a"), T0);
+    expect(a.submit("a2", forProject("a"), T0).decision).toBe("queued");
+  });
+
+  it("does not count deploy jobs against a project, and still lets them go first", () => {
+    const a = new Admission(emptyAdmissionState(), {
+      maxConcurrent: 2,
+      maxQueued: 10,
+      maxQueuedPriority: 2,
+      maxConcurrentPerProject: 1,
+      maxQueuedPerProject: 5,
+    });
+    expect(a.submit("deploy", { ...REQUEST, priority: true, project: "a" }, T0)).toEqual({
+      decision: "start",
+    });
+    expect(a.submit("a1", forProject("a"), T0)).toEqual({ decision: "start" });
+  });
+
+  it("forgets a job's project once it neither runs nor waits", () => {
+    const a = shared(1, 10, 1);
+    a.submit("a1", forProject("a"), T0);
+    a.submit("a2", forProject("a"), T0);
+    a.release("a1", T0 + 1);
+    a.release("a2", T0 + 2);
+    expect(a.state.projects).toEqual({});
+  });
+
+  it("lets jobs saved before projects existed run as before", () => {
+    const state = emptyAdmissionState();
+    state.queue.push({ jobId: "old", timeoutMs: REQUEST.timeoutMs, startBy: REQUEST.startBy });
+    const a = new Admission(state, { maxConcurrent: 1, maxQueued: 10, maxConcurrentPerProject: 1 });
+    expect(a.sweep(T0).start).toEqual(["old"]);
+  });
+});

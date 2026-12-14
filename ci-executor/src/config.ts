@@ -16,6 +16,17 @@ export interface Env {
   STRATUM_ORIGIN?: string;
   CI_MAX_CONCURRENT_JOBS?: string;
   CI_MAX_QUEUED_JOBS?: string;
+  /** CI jobs one project may run at once (SI-118). Default 1. */
+  CI_MAX_CONCURRENT_JOBS_PER_PROJECT?: string;
+  /** CI jobs one project may have waiting (SI-118). Default half of CI_MAX_QUEUED_JOBS, rounded up. */
+  CI_MAX_QUEUED_JOBS_PER_PROJECT?: string;
+  /**
+   * The projects this executor runs jobs for, by `namespace/slug` (a leading
+   * `@` optional, case-insensitive), comma- or space-separated (SI-118). Unset
+   * or empty: every project Stratum sends. A second check behind Stratum's own
+   * `CI_EXECUTOR_PROJECTS`, so a bug in Stratum's dispatch is not the only gate.
+   */
+  CI_ALLOWED_PROJECTS?: string;
   CI_DEFAULT_INSTANCE?: string;
   CI_MAX_INSTANCE?: string;
   CI_MAX_JOB_MINUTES?: string;
@@ -84,6 +95,12 @@ export interface ExecutorConfig {
   maxQueuedJobs: number;
   /** Deploy jobs that may wait for a slot. Counted apart from CI's queue. */
   maxQueuedDeployJobs: number;
+  /** CI jobs one project may run at once. Never more than `maxConcurrentJobs` in effect. */
+  maxConcurrentJobsPerProject: number;
+  /** CI jobs one project may have waiting. */
+  maxQueuedJobsPerProject: number;
+  /** Projects this executor serves, normalized by {@link normalizeProject}; empty serves all. */
+  allowedProjects: ReadonlySet<string>;
   defaultInstance: InstanceType;
   maxInstance: InstanceType;
   maxJobSeconds: number;
@@ -124,6 +141,20 @@ export function parseOrigin(raw: string | undefined): string | null {
   return url.origin;
 }
 
+/** A project reference as `CI_ALLOWED_PROJECTS` compares it: trimmed, lowercased, no leading `@`. */
+export function normalizeProject(reference: string): string {
+  const lower = reference.trim().toLowerCase();
+  return lower.startsWith("@") ? lower.slice(1) : lower;
+}
+
+/** Whether this executor serves `project` (a dispatch's `namespace/slug`). */
+export function servesProject(
+  config: Pick<ExecutorConfig, "allowedProjects">,
+  project: string,
+): boolean {
+  return config.allowedProjects.size === 0 || config.allowedProjects.has(normalizeProject(project));
+}
+
 export function instanceRank(name: string): number {
   return INSTANCE_TYPES.indexOf(name);
 }
@@ -147,6 +178,22 @@ export function readConfig(env: Partial<Env>): ConfigResult {
   const maxQueuedJobs = integer(env.CI_MAX_QUEUED_JOBS ?? "10", 0, 1000);
   if (maxQueuedJobs === null) {
     return refuse("CI_MAX_QUEUED_JOBS must be a whole number from 0 to 1000");
+  }
+  const maxConcurrentJobsPerProject = integer(
+    env.CI_MAX_CONCURRENT_JOBS_PER_PROJECT ?? "1",
+    1,
+    1000,
+  );
+  if (maxConcurrentJobsPerProject === null) {
+    return refuse("CI_MAX_CONCURRENT_JOBS_PER_PROJECT must be a whole number from 1 to 1000");
+  }
+  const maxQueuedJobsPerProject = integer(
+    env.CI_MAX_QUEUED_JOBS_PER_PROJECT ?? String(Math.ceil(maxQueuedJobs / 2)),
+    0,
+    1000,
+  );
+  if (maxQueuedJobsPerProject === null) {
+    return refuse("CI_MAX_QUEUED_JOBS_PER_PROJECT must be a whole number from 0 to 1000");
   }
   const maxQueuedDeployJobs = integer(env.DEPLOY_MAX_QUEUED_JOBS ?? "4", 0, 100);
   if (maxQueuedDeployJobs === null) {
@@ -187,6 +234,14 @@ export function readConfig(env: Partial<Env>): ConfigResult {
       maxConcurrentJobs,
       maxQueuedJobs,
       maxQueuedDeployJobs,
+      maxConcurrentJobsPerProject,
+      maxQueuedJobsPerProject,
+      allowedProjects: new Set(
+        (env.CI_ALLOWED_PROJECTS ?? "")
+          .split(/[\s,]+/)
+          .map(normalizeProject)
+          .filter((entry) => entry !== ""),
+      ),
       defaultInstance,
       maxInstance,
       maxJobSeconds: maxJobMinutes * 60,
