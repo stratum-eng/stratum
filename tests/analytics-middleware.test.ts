@@ -109,7 +109,7 @@ describe("analyticsMiddleware", () => {
     await makeApp().fetch(
       new Request("https://api.example.com/api/changes"),
       env,
-      executionCtx as ExecutionContext,
+      executionCtx as unknown as ExecutionContext,
     );
     await flushCapture();
 
