@@ -680,6 +680,11 @@ export interface AgentReviewQueueMessage {
   type: "change.agent_review";
   changeId: string;
   evaluatedSha: string;
+  /**
+   * How many follow-up deliveries were queued after an uncertain hand-off to
+   * the CI executor (SI-161); absent on the first request.
+   */
+  redeliveries?: number;
 }
 
 /** One reviewer job (SI-33): an AI review that runs after its run's fast gates. */
