@@ -5982,6 +5982,33 @@ export async function resolveBranchRef(
   return ok({ name, oid });
 }
 
+/**
+ * An empty in-memory repository holding a single local ref, `refs/heads/<name>`
+ * at `oid`, for a push that changes a ref and sends no objects (SI-45).
+ *
+ * isomorphic-git's `push` only reads the local object store to work out which
+ * objects to send. When the target oid is already one of the remote's
+ * advertised ref tips, that answer is "none", so the request is the receive-pack
+ * ref command and an empty pack; and a delete never sends objects at all. All
+ * `push` needs locally in both cases is a ref it can resolve, which this
+ * supplies without cloning anything. The oid is not checked here: callers pass
+ * only oids the remote itself just advertised.
+ */
+async function refOnlyRepo(
+  name: string,
+  oid: string,
+): Promise<Result<{ fs: NodeFS; dir: string }, Error>> {
+  const fs = new MemoryFS().toNodeFS();
+  const ready = await fromPromise(
+    (async () => {
+      await git.init({ fs, dir: DIR });
+      await git.writeRef({ fs, dir: DIR, ref: `refs/heads/${name}`, value: oid, force: true });
+    })(),
+  );
+  if (!ready.success) return err(ready.error);
+  return ok({ fs, dir: DIR });
+}
+
 /** Why {@link createBranchRef} or {@link deleteBranchRef} refused. */
 export type BranchWriteFailure =
   | { kind: "invalid-name"; name: string }
@@ -6054,7 +6081,7 @@ export async function createBranchRef(
     remote,
     token,
     logger,
-    { startPoint, defaultBranch, advertised: advertised.data },
+    { name, startPoint, defaultBranch, advertised: advertised.data },
     httpClient,
   );
   if (!resolved.success) return err(resolved.error);
@@ -6067,6 +6094,8 @@ export async function createBranchRef(
     return err(new ExternalServiceError("Git", "Failed to write branch ref", written.error));
   }
 
+  // Set when the push's own advertisement shows the branch already exists.
+  let createdMeanwhile = false;
   const pushed = await fromPromise(
     git.push({
       fs,
@@ -6078,10 +6107,24 @@ export async function createBranchRef(
       // Never forced. The branch did not exist a moment ago; if it does now,
       // another writer won the race and must not be overwritten.
       force: false,
+      // Narrows that race further. A non-forced push still fast-forwards an
+      // existing branch, and from a repository holding no objects it cannot
+      // even check whether it would, so stop before sending anything if the
+      // branch appeared since the pre-check. A branch that appears after this
+      // point is refused by the remote itself: the ref command claims the
+      // branch does not exist yet.
+      onPrePush: ({ remoteRef: target }) => {
+        createdMeanwhile = !/^0{40}$/.test(target.oid);
+        return !createdMeanwhile;
+      },
       onAuth: makeAuth(token),
     }),
   );
   if (!pushed.success) {
+    if (createdMeanwhile) {
+      logger.warn("Branch appeared before the push; not overwriting it", { remote, name });
+      return err({ kind: "exists", name } as const);
+    }
     // A rejection means the remote refused the ref update — the branch was
     // created between the pre-check above and this push, and a non-forced push
     // will not clobber it. Anything else (network, auth, a broken remote) is
@@ -6108,10 +6151,10 @@ export async function createBranchRef(
 
 /**
  * Resolves a create request's start point to an oid already in the repository,
- * and hands back the clone the push must be made from.
+ * and hands back the local repository the push must be made from.
  *
- * The clone comes back with the oid rather than being made separately, and the
- * depth is not incidental. `git.push` sends a ref update alone when the target
+ * The repository comes back with the oid rather than being made separately, and
+ * what it holds is not incidental. `git.push` sends a ref update alone when the target
  * oid is one the remote already advertises; when it is not — a historical
  * commit — it walks the local object graph from that oid down to something the
  * remote knows, and that walk fails if the commit sits outside the clone's
@@ -6120,8 +6163,9 @@ export async function createBranchRef(
  * exactly the old commits this option exists to branch from.
  *
  * So: a start point named in the advertisement is already a remote-known tip
- * and needs no objects, which a shallow clone satisfies. A raw sha needs full
- * history, and is verified in the same clone it will be pushed from.
+ * and needs no objects, so it is pushed from an empty repository holding only
+ * the new ref (`refOnlyRepo`, SI-45). A raw sha needs full history, and is
+ * verified in the same clone it will be pushed from.
  *
  * KNOWN NARROWNESS, deliberate: `cloneRepo` is `singleBranch`, so `fullHistory`
  * means the complete history OF THE DEFAULT BRANCH. A raw sha reachable only
@@ -6141,10 +6185,10 @@ async function resolveStartPoint(
   remote: string,
   token: string,
   logger: Logger,
-  ctx: { startPoint?: string; defaultBranch: string; advertised: AdvertisedRefs },
+  ctx: { name: string; startPoint?: string; defaultBranch: string; advertised: AdvertisedRefs },
   httpClient: HttpClient,
 ): Promise<Result<{ oid: string; fs: NodeFS; dir: string }, BranchWriteFailure | AppError>> {
-  const { startPoint, defaultBranch, advertised } = ctx;
+  const { name, startPoint, defaultBranch, advertised } = ctx;
 
   // Nothing can be branched from a repository whose own default branch the
   // remote does not advertise — an empty repo, or a project whose recorded
@@ -6175,10 +6219,13 @@ async function resolveStartPoint(
 
   if (advertisedOid !== undefined) {
     // Cheap path: the oid is a ref tip receive-pack advertises, so the push
-    // sends a ref update and no objects, and a shallow clone is enough.
-    const clone = await cloneRepo(remote, token, logger, { ref: defaultBranch }, httpClient);
-    if (!clone.success) return err(clone.error);
-    return ok({ oid: advertisedOid, fs: clone.data.fs, dir: clone.data.dir });
+    // sends a ref update and no objects, and needs no clone at all.
+    const repo = await refOnlyRepo(name, advertisedOid);
+    if (!repo.success) {
+      logger.error("Failed to prepare a ref-only push", repo.error, { remote, name });
+      return err(new ExternalServiceError("Git", "Failed to prepare branch ref", repo.error));
+    }
+    return ok({ oid: advertisedOid, ...repo.data });
   }
 
   if (startPoint === undefined || !/^[0-9a-f]{40}$/.test(startPoint)) {
@@ -6209,12 +6256,14 @@ async function resolveStartPoint(
 /**
  * Deletes `refs/heads/<name>` from a project remote.
  *
- * The local `writeRef` before the push is required, not defensive: `git.push`
- * calls `GitRefManager.expand` on the LOCAL ref before it looks at `delete`,
- * and throws `NotFoundError` when that ref is absent. A clone of the default
- * branch has no ref for the branch being deleted, so one is written at the oid
- * the remote advertised. The oid is not sent — a delete pushes zeros — it only
- * has to make the local ref resolvable.
+ * Nothing is cloned (SI-45). A delete sends no objects, but `git.push` calls
+ * `GitRefManager.expand` on the LOCAL ref before it looks at `delete`, and
+ * throws `NotFoundError` when that ref is absent. So the push is made from an
+ * empty repository holding just that ref, at the oid the remote advertised.
+ * The oid is not sent (a delete pushes zeros); it only has to make the local
+ * ref resolvable. Needing nothing from the default branch also keeps a project
+ * whose recorded default branch has drifted from the remote able to clean up
+ * its branches.
  */
 export async function deleteBranchRef(
   remote: string,
@@ -6235,21 +6284,13 @@ export async function deleteBranchRef(
   const oid = advertised.data.branches[name];
   if (oid === undefined) return err({ kind: "not-found", name } as const);
 
-  // A delete needs no default-branch content — only a local ref for `_push`'s
-  // `expand` to resolve — so it clones the branch BEING DELETED rather than the
-  // default. That keeps a project whose recorded default branch has drifted
-  // from the remote able to clean up its branches instead of getting a 502 on
-  // a clone of a ref that is not there.
-  const clone = await cloneRepo(remote, token, logger, { ref: name }, httpClient);
-  if (!clone.success) return err(clone.error);
-  const { fs, dir } = clone.data;
-
-  const ref = `refs/heads/${name}`;
-  const written = await fromPromise(git.writeRef({ fs, dir, ref, value: oid, force: true }));
-  if (!written.success) {
-    logger.error("Failed to write local branch ref before delete", written.error, { remote, name });
-    return err(new ExternalServiceError("Git", "Failed to prepare branch delete", written.error));
+  const repo = await refOnlyRepo(name, oid);
+  if (!repo.success) {
+    logger.error("Failed to write local branch ref before delete", repo.error, { remote, name });
+    return err(new ExternalServiceError("Git", "Failed to prepare branch delete", repo.error));
   }
+  const { fs, dir } = repo.data;
+  const ref = `refs/heads/${name}`;
 
   const pushed = await fromPromise(
     git.push({
