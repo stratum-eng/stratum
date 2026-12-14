@@ -1,0 +1,11 @@
+-- First-party CI spend cap (SI-118 part 3): which container size a CI job ran on.
+--
+-- The instance's monthly spend cap prices each first-party step by its
+-- container size (memory and disk are billed as provisioned, CPU up to the
+-- size's vCPUs). `ci_instance` is the size the job's `.stratum/ci.yaml` asked
+-- for (`instance:`), or NULL when it asked for none and the executor used its
+-- default; the cap prices NULL at `CI_EXECUTOR_DEFAULT_INSTANCE`.
+--
+-- Additive and nullable: rows from before this migration stay NULL and are
+-- priced at the default size.
+ALTER TABLE checks ADD COLUMN ci_instance TEXT;

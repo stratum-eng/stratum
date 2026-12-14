@@ -352,8 +352,8 @@ way.
   project running the fewest jobs, so one project's burst cannot take every
   slot or fill the queue. A dispatch past its project's queue limit is refused
   and its checks are `errored`. An operator can also cap each project's CI
-  minutes per month with `CI_EXECUTOR_MONTHLY_MINUTES`; there is no spend cap
-  across projects yet. An operator can restrict which projects use the executor with
+  minutes per month with `CI_EXECUTOR_MONTHLY_MINUTES`, and the whole
+  instance's CI spend per month with `CI_EXECUTOR_MONTHLY_USD`. An operator can restrict which projects use the executor with
   `CI_EXECUTOR_PROJECTS` on Stratum and `CI_ALLOWED_PROJECTS` on the executor
   ([Self-hosting](#self-hosting-deploy-the-executor)).
 - **Size.** A change whose dispatch exceeds 4 MiB — in practice, a very large
@@ -507,6 +507,30 @@ minutes its queued or running jobs hold, and the date the limit resets. Where
 no limit applies, it shows the minutes alone. The row is not shown where
 first-party CI does not run for the project.
 
+To cap what first-party CI costs the whole instance per calendar month (UTC),
+across every project, set `CI_EXECUTOR_MONTHLY_USD` in US dollars. Set
+`CI_EXECUTOR_DEFAULT_INSTANCE` to the executor's own `CI_DEFAULT_INSTANCE` if
+you changed it (default `standard-1`):
+
+```toml
+CI_EXECUTOR_MONTHLY_USD = "40"
+CI_EXECUTOR_DEFAULT_INSTANCE = "standard-1"
+```
+
+Each step is priced by the container size its job ran on (`instance:` in
+`.stratum/ci.yaml`, or the default size), at Cloudflare's Containers list
+prices: memory and disk as provisioned, and CPU at the size's full vCPUs, so
+the count errs high. The Workers Paid plan's included usage is not subtracted.
+Minutes count as for the monthly minutes cap, held minutes of queued or
+running jobs included, and exempt projects count too. Once the month's spend
+reaches the cap, every new CI job is refused with its checks `errored` and
+"this instance's first-party CI has reached its monthly spend limit; it resets
+on YYYY-MM-01 (UTC)". The message names no amounts, because any project's
+owner sees it. The first refusal of a month raises an operational alert with
+the figures. Unset or empty, there is no cap; a value that is not a positive
+number stops first-party CI checks until it is fixed. Deploys are not counted
+or stopped.
+
 To switch a project's CI checks off without refusing it, list it in
 `CI_CHECKS_PAUSED_PROJECTS`, in the same format:
 
@@ -577,7 +601,8 @@ accepted. Without `REVIEW_GATEWAY_URL` every review job is refused.
 - **Cost.** Containers bill for memory and disk while running and for CPU used.
   `CI_MAX_CONCURRENT_JOBS` × `CI_MAX_INSTANCE` × `CI_MAX_JOB_MINUTES` bounds the
   worst case. The per-project limits share that out between projects but do not
-  lower it. `CI_EXECUTOR_MONTHLY_MINUTES` caps each project's minutes per month.
+  lower it. `CI_EXECUTOR_MONTHLY_MINUTES` caps each project's minutes per month,
+  and `CI_EXECUTOR_MONTHLY_USD` the instance's CI spend per month.
 - **Rotating the secret.** Set the new value on the executor and on Stratum.
   Jobs in flight when you rotate report with the old secret and are refused;
   their checks reach their deadline and become `errored`. Re-run them.

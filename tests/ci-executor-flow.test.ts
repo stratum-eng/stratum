@@ -45,6 +45,12 @@ vi.mock("../src/storage/repo-snapshot", async (importActual) => {
   return { ...actual, readRepoSnapshot: vi.fn(async () => ({ success: true, data: null })) };
 });
 
+vi.mock("../src/services/ops-alerts", async (importActual) => {
+  const actual = await importActual<typeof import("../src/services/ops-alerts")>();
+  return { ...actual, raiseOpsAlert: vi.fn(actual.raiseOpsAlert) };
+});
+
+import { raiseOpsAlert } from "../src/services/ops-alerts";
 import { getCommitLogPreferNative } from "../src/storage/artifacts-reads";
 import { freshRepoToken, getDiffBetweenRepos, readFileFromRepo } from "../src/storage/git-ops";
 import { fakeCredential } from "./helpers/fake-credential";
@@ -632,6 +638,89 @@ describe("dispatching a job", () => {
     workspaceTip = "tip-2";
     expect((await createChange()).job).toBeDefined();
     expect(jobs).toHaveLength(2);
+  });
+
+  /** A finished first-party step of ANOTHER project, `minutes` long, on `instance` (null: none asked). */
+  async function otherProjectStep(minutes: number, instance: string | null) {
+    const end = new Date(Date.now() - 60_000);
+    const start = new Date(end.getTime() - minutes * 60_000);
+    await env.DB.prepare(
+      `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status, secret_ref,
+         ci_config_digest, ci_instance, created_at, updated_at, started_at, completed_at, deadline_at)
+       VALUES (?, ?, 'prj_other', 'rev', 'test', 1, 'passed', 'x', 'digest', ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        `chk_other_${minutes}_${instance}`,
+        `chg_other_${minutes}_${instance}`,
+        instance,
+        start.toISOString(),
+        end.toISOString(),
+        start.toISOString(),
+        end.toISOString(),
+        end.toISOString(),
+      )
+      .run();
+  }
+
+  it("refuses every project once the instance's monthly CI spend cap is reached, naming no amounts", async () => {
+    midMonth();
+    // 50 minutes on the default size (standard-1, about $0.0012 a minute) is
+    // about $0.06: past a $0.05 cap. Another project spent it, and exempting
+    // this one from the minutes cap does not exempt it from the spend cap.
+    env.CI_EXECUTOR_MONTHLY_USD = "0.05";
+    env.CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS = "owner/app";
+    await otherProjectStep(50, null);
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(0);
+    const summary = (await listChecks(id))[0]?.summary ?? "";
+    expect(summary).toMatch(
+      /^Dispatch failed: this instance's first-party CI has reached its monthly spend limit; it resets on \d{4}-\d{2}-01 \(UTC\)\.$/,
+    );
+    expect(summary).not.toContain("$");
+  });
+
+  it("raises the spend cap alert on the month's first refusal only", async () => {
+    midMonth();
+    env.CI_EXECUTOR_MONTHLY_USD = "0.05";
+    await otherProjectStep(50, null);
+    const alerts = vi.mocked(raiseOpsAlert);
+    alerts.mockClear();
+
+    const first = await createChange();
+    expect(alerts).toHaveBeenCalledTimes(1);
+    expect(alerts.mock.calls[0]?.[2].title).toMatch(/monthly spend cap \(\d{4}-\d{2}\)$/);
+
+    // A later refusal this month is not a new finding.
+    const second = await createChange();
+    expect(second.id).not.toBe(first.id);
+    expect((await listChecks(second.id))[0]?.summary).toMatch(/monthly spend limit/);
+    expect(alerts).toHaveBeenCalledTimes(1);
+  });
+
+  it("prices minutes by the container size they ran on", async () => {
+    midMonth();
+    // The same 50 minutes on lite cost about $0.006: under the cap.
+    env.CI_EXECUTOR_MONTHLY_USD = "0.05";
+    await otherProjectStep(50, "lite");
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(1);
+    // This job's ci.yaml asks for no size, so its runs record none.
+    const row = await env.DB.prepare("SELECT DISTINCT ci_instance FROM checks WHERE change_id = ?")
+      .bind(id)
+      .first<{ ci_instance: string | null }>();
+    expect(row?.ci_instance).toBeNull();
+  });
+
+  it("refuses every CI job while the spend cap setting is not a positive number", async () => {
+    env.CI_EXECUTOR_MONTHLY_USD = "fifty";
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(0);
+    expect((await listChecks(id))[0]?.summary).toBe(
+      "Dispatch failed: CI_EXECUTOR_MONTHLY_USD is not a positive number; the operator must fix it before first-party CI runs.",
+    );
   });
 
   it("creates no runs and sends nothing for a project whose CI is paused", async () => {
