@@ -152,7 +152,9 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 - `DIFF_BUILD_BUSY` — `503`, with `Retry-After`; from `POST /api/changes/{id}/evaluate`
   when the evaluation runs inline, from a workspace update, and from re-running a check: the worker was
   still building another change's diff after 90 seconds, and builds one at a
-  time. Nothing was recorded; retry. A queued evaluation retries this itself
+  time. A build whose clone or fetch times out has its download stopped, and
+  keeps its turn for up to 5 more seconds while it stops. Nothing was
+  recorded; retry. A queued evaluation retries this itself
 - `PROMOTION_CHECK_UNAVAILABLE` — `503`, with `Retry-After`; from
   `POST /api/changes/{id}/github-pr` with a delegated credential (an agent token,
   a scoped API token or an OAuth connection). Before such a promotion Stratum

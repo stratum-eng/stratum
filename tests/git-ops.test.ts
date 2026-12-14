@@ -2,12 +2,15 @@ import git, { Errors as GitErrors } from "isomorphic-git";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { blobObject, commitObject, treeObject } from "../src/storage/git-objects";
 import {
+  ABORT_SETTLE_MS,
   type DeepenFetch,
   MergeConflictError,
   type NodeFS,
+  TimeoutError,
   artifactsRepoNameFromRemote,
   buildUnifiedDiff,
   cloneRepo,
+  createHttpClient,
   extractTokenSecret,
   freshRepoToken,
   getDiffBetweenRepos,
@@ -21,6 +24,8 @@ import {
   scanForSubmoduleContent,
   submoduleUnsupportedError,
   walkDir,
+  withAbortableTimeout,
+  withRequestSignal,
   withTimeout,
 } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
@@ -848,6 +853,188 @@ describe("withTimeout (#332)", () => {
   });
 });
 
+describe("withAbortableTimeout (SI-32)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("returns the step's value and never aborts it when it finishes in time", async () => {
+    let seen: AbortSignal | undefined;
+    const result = withAbortableTimeout(
+      async (signal) => {
+        seen = signal;
+        return "done";
+      },
+      1000,
+      "test op",
+    );
+    await expect(result).resolves.toBe("done");
+    expect(seen?.aborted).toBe(false);
+  });
+
+  it("aborts a timed-out step and throws once the step has stopped", async () => {
+    let stopped = false;
+    const result = withAbortableTimeout(
+      (signal) =>
+        new Promise<string>((_, reject) => {
+          signal.addEventListener("abort", () => {
+            stopped = true;
+            reject(signal.reason);
+          });
+        }),
+      1000,
+      "test op",
+    );
+    const assertion = expect(result).rejects.toBeInstanceOf(TimeoutError);
+    await vi.advanceTimersByTimeAsync(1000);
+    await assertion;
+    expect(stopped).toBe(true);
+  });
+
+  it("waits for a step that takes a moment to stop after the abort", async () => {
+    let settled = false;
+    const result = withAbortableTimeout(
+      (signal) =>
+        new Promise<string>((_, reject) => {
+          signal.addEventListener("abort", () => {
+            setTimeout(() => {
+              settled = true;
+              reject(new Error("aborted"));
+            }, 2000);
+          });
+        }),
+      1000,
+      "test op",
+    );
+    let finished = false;
+    const assertion = result.catch((error: unknown) => {
+      finished = true;
+      return error;
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    // Timed out, but the step is still going: not reported yet.
+    expect(finished).toBe(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(settled).toBe(true);
+    expect(await assertion).toBeInstanceOf(TimeoutError);
+  });
+
+  it("gives up waiting after the settle grace when the step ignores the abort", async () => {
+    const result = withAbortableTimeout(() => new Promise<string>(() => {}), 1000, "test op");
+    let finished = false;
+    const assertion = result.catch((error: unknown) => {
+      finished = true;
+      return error;
+    });
+    await vi.advanceTimersByTimeAsync(1000 + ABORT_SETTLE_MS - 1);
+    expect(finished).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const error = await assertion;
+    expect(error).toBeInstanceOf(TimeoutError);
+    expect(String(error)).toContain("test op timed out after 1000ms");
+  });
+
+  it("passes a step's own failure through without aborting it", async () => {
+    let seen: AbortSignal | undefined;
+    const result = withAbortableTimeout(
+      (signal) => {
+        seen = signal;
+        return Promise.reject(new Error("boom"));
+      },
+      1000,
+      "test op",
+    );
+    await expect(result).rejects.toThrow("boom");
+    expect(seen?.aborted).toBe(false);
+  });
+});
+
+describe("withRequestSignal (SI-32)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("hands the signal to fetch, so aborting it stops the request", async () => {
+    let fetchSignal: AbortSignal | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        fetchSignal = init.signal ?? undefined;
+        return new Promise<Response>((_, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        });
+      }),
+    );
+    const controller = new AbortController();
+    const client = withRequestSignal(createHttpClient(), controller.signal);
+    const request = client.request({ url: "https://example.com/repo.git/info/refs" });
+    const assertion = expect(request).rejects.toThrow("stop");
+    await vi.waitFor(() => expect(fetchSignal).toBe(controller.signal));
+    controller.abort(new Error("stop"));
+    await assertion;
+  });
+
+  it("makes no request once the signal is aborted", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+    controller.abort(new Error("stop"));
+    const client = withRequestSignal(createHttpClient(), controller.signal);
+    await expect(client.request({ url: "https://example.com/repo.git/info/refs" })).rejects.toThrow(
+      "stop",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("stops buffering a request body, and sends nothing, once the signal is aborted", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+    async function* body(): AsyncIterableIterator<Uint8Array> {
+      yield new Uint8Array([1]);
+      controller.abort(new Error("stop"));
+      yield new Uint8Array([2]);
+    }
+    const client = withRequestSignal(createHttpClient(), controller.signal);
+    await expect(
+      client.request({
+        url: "https://example.com/repo.git/git-upload-pack",
+        method: "POST",
+        body: body(),
+      }),
+    ).rejects.toThrow("stop");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("stops reading a response body once the signal is aborted", async () => {
+    const encoder = new TextEncoder();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            new ReadableStream({
+              pull(controller) {
+                controller.enqueue(encoder.encode("chunk"));
+              },
+            }),
+          ),
+      ),
+    );
+    const controller = new AbortController();
+    const client = withRequestSignal(createHttpClient(), controller.signal);
+    const response = await client.request({ url: "https://example.com/repo.git/info/refs" });
+    const first = await response.body.next();
+    expect(first.done).toBe(false);
+    controller.abort(new Error("stop"));
+    await expect(response.body.next()).rejects.toThrow("stop");
+  });
+});
+
 describe("cloneRepo timeout (#332)", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -873,8 +1060,48 @@ describe("cloneRepo timeout (#332)", () => {
         "cloneRepo: git.clone timed out after 30000ms",
       );
     });
-    await vi.advanceTimersByTimeAsync(30_000);
+    // The mock ignores the abort, so cloneRepo also waits out the settle grace.
+    await vi.advanceTimersByTimeAsync(30_000 + ABORT_SETTLE_MS);
     await assertion;
+  });
+
+  it("aborts the timed-out clone's requests, and returns once the clone has stopped (SI-32)", async () => {
+    let fetchSignal: AbortSignal | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        fetchSignal = init.signal ?? undefined;
+        return new Promise<Response>((_, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        });
+      }),
+    );
+    // Like isomorphic-git: every request goes through the client it was given.
+    vi.mocked(git.clone).mockImplementation(async ({ http, url }) => {
+      await http.request({ url: `${url}/info/refs?service=git-upload-pack` });
+    });
+
+    try {
+      const resultPromise = cloneRepo("https://example.com/repo.git", "token", noopLogger);
+      let finished = false;
+      const assertion = resultPromise.then((result) => {
+        finished = true;
+        return result;
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      // The clone stopped as soon as its request was aborted, so there is no
+      // settle grace to wait out.
+      expect(finished).toBe(true);
+      expect(fetchSignal?.aborted).toBe(true);
+      const result = await assertion;
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(String(result.error.context?.cause)).toContain(
+        "cloneRepo: git.clone timed out after 30000ms",
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("honors a custom timeoutMs override instead of the default", async () => {
@@ -892,7 +1119,7 @@ describe("cloneRepo timeout (#332)", () => {
     });
     // Well short of the 30s default: proves the override actually took effect
     // rather than the default silently still applying.
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(5_000 + ABORT_SETTLE_MS);
     await assertion;
   });
 
@@ -927,7 +1154,7 @@ describe("cloneRepo timeout (#332)", () => {
         "cloneRepo: git.fetch tag v1.0.0 timed out after 300000ms",
       );
     });
-    await vi.advanceTimersByTimeAsync(285_000);
+    await vi.advanceTimersByTimeAsync(285_000 + ABORT_SETTLE_MS);
     await assertion;
   });
 
@@ -948,7 +1175,7 @@ describe("cloneRepo timeout (#332)", () => {
         "cloneRepo: git.getRemoteInfo timed out after 15000ms",
       );
     });
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(15_000 + ABORT_SETTLE_MS);
     await assertion;
     // git.fetch (the per-tag step) must never be reached: getRemoteInfo
     // never resolved, so there's no tag list to iterate over.
