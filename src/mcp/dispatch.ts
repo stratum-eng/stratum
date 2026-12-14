@@ -20,7 +20,7 @@
  * point it would be over HTTP. Everything the tools reach is therefore governed
  * by the same checks a curl against the public API would meet.
  */
-import { Hono } from "hono";
+import { Hono, type ExecutionContext as HonoExecutionContext } from "hono";
 import { contextStorage } from "hono/context-storage";
 import { authMiddleware } from "../middleware/auth";
 import { orgIpAllowlistMiddleware } from "../middleware/org-ip-allowlist";
@@ -129,7 +129,7 @@ api.onError((error, c) => {
 export async function dispatchApiRequest(
   request: Request,
   env: Env,
-  ctx: ExecutionContext | undefined,
+  ctx: HonoExecutionContext | undefined,
   clientIp: string,
 ): Promise<Response> {
   subRequestClientIps.set(request, clientIp);

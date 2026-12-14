@@ -1,4 +1,4 @@
-import type { Context } from "hono";
+import type { Context, ExecutionContext as HonoExecutionContext } from "hono";
 
 /**
  * Hono's `c.executionCtx` getter throws (rather than returning undefined) when
@@ -23,8 +23,12 @@ export function getWaitUntil(c: Context): ((promise: Promise<unknown>) => void) 
  * sub-request so background writes inside the routers still reach `waitUntil`.
  * Reading `c.executionCtx` directly there would throw in every
  * `app.fetch(request, env)` test.
+ *
+ * Typed as Hono's own `ExecutionContext`, which is what `c.executionCtx` holds
+ * and what `app.fetch` takes. The Workers type has more members since
+ * workers-types 5 (`tracing`, `abort`, ...) that Hono's does not promise.
  */
-export function getExecutionCtx(c: Context): ExecutionContext | undefined {
+export function getExecutionCtx(c: Context): HonoExecutionContext | undefined {
   try {
     return c.executionCtx;
   } catch {

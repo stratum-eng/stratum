@@ -349,7 +349,12 @@ describe("RepoEventsWorkflow", () => {
       ),
     };
     const outcome = await workflow.run(
-      { payload: { type: "cf.artifacts.repo.cloned" }, timestamp: new Date(), instanceId: "i" },
+      {
+        payload: { type: "cf.artifacts.repo.cloned" },
+        timestamp: new Date(),
+        instanceId: "i",
+        workflowName: "stratum-repo-events",
+      },
       step as never,
     );
     expect(outcome).toEqual({ kind: "ignored", reason: "not an event this handler reads" });
@@ -672,6 +677,7 @@ describe("RepoEventsWorkflow: import events", () => {
         payload: imported("acme__app", undefined, new Date(Date.now() + 60_000).toISOString()),
         timestamp: new Date(),
         instanceId: "i",
+        workflowName: "stratum-repo-events",
       },
       step as never,
     );
