@@ -365,6 +365,7 @@ export interface CiMinutesUsage {
  * margins `ciCheckDeadline` adds. `exclude` is the job being decided on,
  * whose own runs already exist when the limit is checked: that one dispatch
  * only, so an earlier job for the same change and revision still counts.
+ * Without it (the settings page), every unfinished job counts.
  */
 export async function ciMinutesUsedSince(
   db: D1Database,
@@ -373,12 +374,17 @@ export async function ciMinutesUsedSince(
   since: Date,
   now: Date,
   options: {
-    exclude: { changeId: string; revision: string; createdAt: string };
+    exclude?: { changeId: string; revision: string; createdAt: string };
     deadlineAllowanceMs: number;
   },
 ): Promise<Result<CiMinutesUsage, Error>> {
   const nowIso = now.toISOString();
   const allowanceDays = options.deadlineAllowanceMs / 86_400_000;
+  const { exclude } = options;
+  const excludeSql =
+    exclude !== undefined ? "AND NOT (change_id = ? AND revision = ? AND created_at = ?)" : "";
+  const excludeBindings =
+    exclude !== undefined ? [exclude.changeId, exclude.revision, exclude.createdAt] : [];
   try {
     const row = await db
       .prepare(
@@ -398,7 +404,7 @@ export async function ciMinutesUsedSince(
               FROM checks
               WHERE ci_config_digest IS NOT NULL AND project_id = ?
                 AND deadline_at > ?
-                AND NOT (change_id = ? AND revision = ? AND created_at = ?)
+                ${excludeSql}
               GROUP BY change_id, revision, created_at
               HAVING SUM(status IN ('queued', 'running')) > 0
             )) * 1440 AS reserved`,
@@ -411,9 +417,7 @@ export async function ciMinutesUsedSince(
         nowIso,
         projectId,
         nowIso,
-        options.exclude.changeId,
-        options.exclude.revision,
-        options.exclude.createdAt,
+        ...excludeBindings,
       )
       .first<{ used: number; reserved: number }>();
     return ok({ used: row?.used ?? 0, reserved: row?.reserved ?? 0 });

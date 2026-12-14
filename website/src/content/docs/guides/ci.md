@@ -501,6 +501,12 @@ fixed. Deploy pipelines are not counted or stopped by this cap: the executor
 deploys only the projects and environments its operator lists in
 `DEPLOY_TARGETS`, and a cap must not block a rollback.
 
+A project's **Settings** page shows its first-party CI minutes this month
+under *CI minutes this month*: the minutes used, the limit with a meter, any
+minutes its queued or running jobs hold, and the date the limit resets. Where
+no limit applies, it shows the minutes alone. The row is not shown where
+first-party CI does not run for the project.
+
 To switch a project's CI checks off without refusing it, list it in
 `CI_CHECKS_PAUSED_PROJECTS`, in the same format:
 
