@@ -1091,3 +1091,85 @@ describe("who a promoted pull request was opened as (SI-50)", () => {
     expect(openerLine(html)).toBeNull();
   });
 });
+
+describe("ChangeDetailPage design audit fixes (SI-15)", () => {
+  function page(props: Partial<Parameters<typeof ChangeDetailPage>[0]> = {}): string {
+    return renderToString(
+      <ChangeDetailPage
+        change={{
+          ...baseChange,
+          project: "@acme/api",
+          title: "Fix the login form",
+          status: "open",
+        }}
+        evalRuns={[]}
+        provenance={null}
+        user={null}
+        projectRef={{ name: "api", namespace: "@acme", slug: "api" }}
+        canReview
+        {...props}
+      />,
+    );
+  }
+
+  it("names the tab after the change and its project, not its id", () => {
+    const html = page();
+    expect(html).toContain("<title>Fix the login form · @acme/api · Stratum</title>");
+    expect(html).not.toContain("<title>Change chg_test123");
+  });
+
+  it("links the project to its own page, not the deprecated /p/ route", () => {
+    const html = page();
+    expect(html).toContain('<a href="/@acme/api">@acme/api</a>');
+    expect(html).not.toContain('href="/p/');
+  });
+
+  it("labels the overall result as the verdict, not 'Passed: passed'", () => {
+    const html = page({
+      change: { ...baseChange, project: "@acme/api", status: "accepted", evalPassed: true },
+    });
+    expect(html).toContain("<dt>Verdict</dt>");
+    expect(html).not.toContain("<dt>Passed</dt>");
+  });
+
+  it("puts Reject after a divider, apart from the next step", () => {
+    const html = page({ change: { ...baseChange, project: "@acme/api", status: "approved" } });
+    const rejectAt = html.indexOf("Reject change");
+    const apartAt = html.lastIndexOf('class="action-row action-row-apart"', rejectAt);
+    expect(apartAt).toBeGreaterThan(-1);
+    // Merge, the next step, is in the row before the divider, not beside Reject.
+    expect(html.indexOf("Merge change")).toBeLessThan(apartAt);
+    expect(CSS).toContain(".action-row-apart {");
+  });
+
+  it("shows no actions to a reader who can't take them", () => {
+    const html = page({ canReview: false, change: { ...baseChange, status: "approved" } });
+    expect(html).not.toContain("Reject change");
+    expect(html).not.toContain("<h2>Actions</h2>");
+  });
+
+  it("shows a passing run's notes muted, and a failing run's issues in the error tone", () => {
+    const run = (passed: boolean) => ({
+      id: passed ? "evl_pass" : "evl_fail",
+      evaluatorType: "diff",
+      score: passed ? 1 : 0,
+      passed,
+      reason: passed ? "Diff passed all checks." : "Diff blocked.",
+      issues: [passed ? "Diff truncated for review" : "Touches a protected path"],
+      ranAt: "2026-01-02T01:00:00.000Z",
+    });
+    const passing = page({ evalRuns: [run(true)] });
+    expect(passing).toContain(
+      '<ul class="issue-list issue-list-note"><li>Diff truncated for review',
+    );
+    const failing = page({ evalRuns: [run(false)] });
+    expect(failing).toContain('<ul class="issue-list"><li>Touches a protected path');
+  });
+
+  it("offers split view only where two columns of code fit", () => {
+    expect(CSS).toMatch(/@media \(max-width: 960px\) \{\s*\.diff-split-label \{ display: none; \}/);
+    expect(CSS).toMatch(
+      /@media \(min-width: 961px\) \{\s*\.diff-split-toggle:checked ~ \.diff-file \.diff-file-body/,
+    );
+  });
+});

@@ -294,7 +294,11 @@ const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
                 {outcome !== null ? outcome.detail : run.reason}
                 <UnreviewedFiles outcome={outcome} />
                 {issuesToShow(run, outcome).length > 0 && (
-                  <ul class="issue-list">
+                  <ul
+                    class={
+                      findingsBlock(run, outcome) ? "issue-list" : "issue-list issue-list-note"
+                    }
+                  >
                     {issuesToShow(run, outcome).map((issue) => (
                       <li key={issue}>{issue}</li>
                     ))}
@@ -348,6 +352,16 @@ const UnreviewedFiles: FC<{ outcome: ReviewOutcome | null }> = ({ outcome }) => 
     </div>
   );
 };
+
+/**
+ * Whether a run's listed issues are what failed or would block it, and so are
+ * shown in the error tone. On a run that passed they are notes (a diff cut for
+ * review, a minor finding) and are shown muted (SI-15).
+ */
+function findingsBlock(run: EvalRunView, outcome: ReviewOutcome | null): boolean {
+  if (outcome !== null) return outcome.kind === "failed" || outcome.kind === "would_block";
+  return !run.passed;
+}
 
 /**
  * A run's issue lines, less the evaluator's own "Not reviewed (no verdict …)"
@@ -666,7 +680,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
 
   return (
     <Layout
-      title={`Change ${change.id}`}
+      title={`${headline} · ${projectRef ? `${projectRef.namespace}/${projectRef.slug}` : change.project}`}
       user={user}
       usageNotice={usageNotice}
       {...(autoRefresh ? { refreshSeconds: 10 } : {})}
@@ -905,7 +919,11 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                     )}
                 </>
               )}
-              {canReject && (
+            </div>
+            {/* The destructive action sits apart from the next step, after a
+              divider (DESIGN.md, Buttons). */}
+            {canReject && (
+              <div class="action-row action-row-apart">
                 <form
                   method="post"
                   action={`/api/changes/${change.id}/reject`}
@@ -917,8 +935,8 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                     Reject change
                   </button>
                 </form>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -930,7 +948,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           <dl class="detail-list">
             <dt>Project</dt>
             <dd>
-              <a href={`/p/${change.project}`}>{change.project}</a>
+              <a href={repoPath ?? `/p/${change.project}`}>{change.project}</a>
             </dd>
             <dt>Workspace</dt>
             <dd>{change.workspace}</dd>
@@ -970,7 +988,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
             <dd>
               {change.evalScore !== undefined ? `${Math.round(change.evalScore * 100)}%` : "—"}
             </dd>
-            <dt>Passed</dt>
+            <dt>Verdict</dt>
             <dd>
               {change.evalPassed !== undefined ? (
                 change.evalPassed ? (
