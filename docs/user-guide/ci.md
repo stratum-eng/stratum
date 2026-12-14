@@ -492,7 +492,10 @@ checks are `errored` with "this project has used N of its M first-party CI
 minutes this month; the limit resets on YYYY-MM-01 (UTC)". A job already
 running finishes.
 Unset or empty, there is no limit; a value that is not a whole number from 1
-up stops first-party CI for every project it applies to until it is fixed.
+up stops first-party CI checks for every project it applies to until it is
+fixed. Deploy pipelines are not counted or stopped by this cap: the executor
+deploys only the projects and environments its operator lists in
+`DEPLOY_TARGETS`, and a cap must not block a rollback.
 
 To switch a project's CI checks off without refusing it, list it in
 `CI_CHECKS_PAUSED_PROJECTS`, in the same format:

@@ -232,6 +232,10 @@ export function ciMinutesMonth(now: Date): { start: Date; reset: Date } {
  * the project is listed in `CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS` (same format
  * as `CI_EXECUTOR_PROJECTS`). A value that is not a whole number from 1 up
  * refuses every unexempt project rather than meaning "no limit".
+ *
+ * CI check jobs only. Deploy pipelines are not counted or refused: an
+ * operator lists each project and environment the executor may deploy in its
+ * own `DEPLOY_TARGETS`, and a cap that blocked a rollback would do harm.
  */
 export function ciMinutesLimit(
   env: Pick<Env, "CI_EXECUTOR_MONTHLY_MINUTES" | "CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS">,
@@ -240,8 +244,9 @@ export function ciMinutesLimit(
   const raw = (env.CI_EXECUTOR_MONTHLY_MINUTES ?? "").trim();
   if (raw === "") return null;
   if (listsProject(projectList(env.CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS), project)) return null;
-  if (!/^\d{1,9}$/.test(raw) || Number(raw) < 1) return { invalid: true };
-  return { limit: Number(raw) };
+  const limit = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(limit) || limit < 1) return { invalid: true };
+  return { limit };
 }
 
 /**

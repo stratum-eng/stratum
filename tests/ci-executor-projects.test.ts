@@ -102,7 +102,10 @@ describe("monthly CI minutes (SI-118)", () => {
 
   it("reads a whole number, and fails closed on anything else", () => {
     expect(ciMinutesLimit({ CI_EXECUTOR_MONTHLY_MINUTES: "600" }, PROJECT)).toEqual({ limit: 600 });
-    for (const value of ["0", "-5", "1.5", "unlimited", "1e3"]) {
+    expect(ciMinutesLimit({ CI_EXECUTOR_MONTHLY_MINUTES: "1000000000" }, PROJECT)).toEqual({
+      limit: 1_000_000_000,
+    });
+    for (const value of ["0", "-5", "1.5", "unlimited", "1e3", "99999999999999999999"]) {
       expect(ciMinutesLimit({ CI_EXECUTOR_MONTHLY_MINUTES: value }, PROJECT), value).toEqual({
         invalid: true,
       });
