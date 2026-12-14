@@ -174,8 +174,7 @@ describe("SDK path", () => {
 describe("webAnalyticsConfig — the code-side switch (SI-188)", () => {
   it("returns a config only when BROWSER_ANALYTICS is exactly on", () => {
     expect(webAnalyticsConfig(allowed())).not.toBeNull();
-    expect(webAnalyticsConfig(allowed({ browserAnalytics: " on " }))).not.toBeNull();
-    for (const value of [undefined, "", "off", "true", "1", "ON", "yes"]) {
+    for (const value of [undefined, "", "off", "true", "1", "ON", " on ", "yes"]) {
       expect(webAnalyticsConfig(allowed({ browserAnalytics: value })), String(value)).toBeNull();
     }
   });

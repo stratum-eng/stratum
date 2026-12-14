@@ -177,11 +177,11 @@ export function browserAnalyticsEnabled(env: {
  * code or docs change, start loading third-party JavaScript in every user's
  * browser. `BROWSER_ANALYTICS` is read from `wrangler.toml`, which the deploy
  * never overrides, so switching it on is a reviewed commit. Anything other
- * than `"on"` (unset, `"off"`, `"true"`, a typo) leaves it off: an opt-in
- * that a near miss turns on is not an opt-in.
+ * than `"on"` (unset, `"off"`, `"true"`, `" on "`, a typo) leaves it off: an
+ * opt-in that a near miss turns on is not an opt-in.
  */
 export function browserAnalyticsSwitchedOn(value: string | undefined): boolean {
-  return value?.trim() === "on";
+  return value === "on";
 }
 
 /** Everything the browser bootstrap needs. Serialized into the page as JSON. */
