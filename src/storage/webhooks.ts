@@ -340,8 +340,9 @@ export interface SealRunResult {
 }
 
 /**
- * A random point in the webhook id space (`wh_` and 32 hex digits), where a
- * sealing run starts its scan (SI-204).
+ * A random point in the webhook id space, where a sealing run starts its scan
+ * (SI-204). Ids are `wh_` and 32 hex digits; `wh_` and 8 hex digits sorts
+ * between them, which is all a start point needs.
  */
 function randomWebhookIdStart(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(4));
