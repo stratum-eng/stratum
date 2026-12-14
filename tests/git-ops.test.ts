@@ -990,6 +990,26 @@ describe("withRequestSignal (SI-32)", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("stops buffering a request body, and sends nothing, once the signal is aborted", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+    async function* body(): AsyncIterableIterator<Uint8Array> {
+      yield new Uint8Array([1]);
+      controller.abort(new Error("stop"));
+      yield new Uint8Array([2]);
+    }
+    const client = withRequestSignal(createHttpClient(), controller.signal);
+    await expect(
+      client.request({
+        url: "https://example.com/repo.git/git-upload-pack",
+        method: "POST",
+        body: body(),
+      }),
+    ).rejects.toThrow("stop");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("stops reading a response body once the signal is aborted", async () => {
     const encoder = new TextEncoder();
     vi.stubGlobal(

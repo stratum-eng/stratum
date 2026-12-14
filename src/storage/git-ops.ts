@@ -49,6 +49,7 @@ export function createHttpClient(opts: { onNetworkMs?: (ms: number) => void } = 
       if (requestBody) {
         const chunks: Uint8Array[] = [];
         for await (const chunk of requestBody) {
+          signal?.throwIfAborted();
           chunks.push(chunk);
         }
         const totalLength = chunks.reduce((sum, c) => sum + c.byteLength, 0);
@@ -60,6 +61,7 @@ export function createHttpClient(opts: { onNetworkMs?: (ms: number) => void } = 
         }
       }
 
+      signal?.throwIfAborted();
       const fetchStart = Date.now();
       const response = await fetch(url, {
         method,
