@@ -368,20 +368,20 @@ export async function sealStoredWebhookSecrets(
     const current = await currentSealedPrefix(keys);
     if (current === null) return ok(none);
     const previous = await previousSealedPrefix(keys);
-    // Openable: plaintext, or sealed under the previous key. Without a previous
-    // key, `?3` is a prefix no real key id produces (ids are hex), so that arm
-    // matches nothing.
-    const openable = "(substr(secret, 1, 4) != 'enc:' OR substr(secret, 1, length(?3)) = ?3)";
+    // Openable: plaintext, or sealed under the previous key. Its two `?` take
+    // the previous key's prefix; without a previous key they take a prefix no
+    // real key id produces (ids are hex), so that arm matches nothing. Plain
+    // `?` slots only: Node 22.13's SQLite (our engines floor) can't bind
+    // numbered `?NNN` slots from positional arguments.
+    const openable = "(substr(secret, 1, 4) != 'enc:' OR substr(secret, 1, length(?)) = ?)";
     const previousOrNone = previous ?? `${SEALED_PREFIX}-:`;
     let sealed = 0;
     let cursor = "";
     let failedToOpen = 0;
     for (let page = 0; page < SEAL_MAX_PAGES && sealed < SEAL_BATCH; page++) {
       const rows = await db
-        .prepare(
-          `SELECT id, secret FROM webhooks WHERE id > ?1 AND ${openable} ORDER BY id LIMIT ?2`,
-        )
-        .bind(cursor, SEAL_BATCH, previousOrNone)
+        .prepare(`SELECT id, secret FROM webhooks WHERE id > ? AND ${openable} ORDER BY id LIMIT ?`)
+        .bind(cursor, previousOrNone, previousOrNone, SEAL_BATCH)
         .all<{ id: string; secret: string }>();
       for (const row of rows.results) {
         cursor = row.id;
@@ -408,11 +408,11 @@ export async function sealStoredWebhookSecrets(
       .prepare(
         `SELECT
            SUM(CASE WHEN ${openable} THEN 1 ELSE 0 END) AS remaining,
-           SUM(CASE WHEN substr(secret, 1, 4) = 'enc:' AND substr(secret, 1, length(?1)) != ?1
+           SUM(CASE WHEN substr(secret, 1, 4) = 'enc:' AND substr(secret, 1, length(?)) != ?
                      AND NOT ${openable} THEN 1 ELSE 0 END) AS stranded
          FROM webhooks`,
       )
-      .bind(current, null, previousOrNone)
+      .bind(previousOrNone, previousOrNone, current, current, previousOrNone, previousOrNone)
       .first<{ remaining: number | null; stranded: number | null }>();
     const remaining = left?.remaining ?? 0;
     const unreadable = (left?.stranded ?? 0) + failedToOpen;
