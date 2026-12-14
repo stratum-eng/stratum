@@ -11,7 +11,7 @@
  * `<callbackUrl>/<checkRunId>` signed with the instance's executor secret.
  * What it does with a job is the executor package's own test suite.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { hmacSha256Hex } from "../src/evaluation/signing-secret";
 import worker from "../src/index";
 import { CI_DEADLINE_ALLOWANCE_MS, ciLogSigningInput } from "../src/services/ci-executor";
@@ -491,6 +491,20 @@ describe("dispatching a job", () => {
     expect((await listChecks(id)).map((c) => c.status)).toEqual(["queued", "queued", "queued"]);
   });
 
+  /**
+   * The monthly-minutes tests place their rows relative to now, and only rows
+   * started this calendar month count. Pinned mid-month, so a run in the first
+   * hour of a month cannot push a fixture into the month before. Only `Date`
+   * is faked; timers run as usual.
+   */
+  function midMonth() {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T12:00:00.000Z"));
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+  }
+
   /** A finished first-party step for this project that ran `minutes` long, `endedAgo` ms ago. */
   async function pastCiStep(minutes: number, endedAgoMs = 60_000) {
     const end = new Date(Date.now() - endedAgoMs);
@@ -514,6 +528,7 @@ describe("dispatching a job", () => {
   }
 
   it("dispatches nothing once the project has used its monthly CI minutes, and says until when", async () => {
+    midMonth();
     env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
     await pastCiStep(20);
     await pastCiStep(15, 30 * 60_000);
@@ -528,6 +543,7 @@ describe("dispatching a job", () => {
   });
 
   it("counts what another change's unfinished job may still use", async () => {
+    midMonth();
     env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
     // Queued a moment ago with a 40-minute limit: its checks' deadline is the
     // limit plus the 17 minutes of queue and report allowance.
@@ -549,6 +565,7 @@ describe("dispatching a job", () => {
   });
 
   it("holds only what a half-finished job has left, not its whole limit again", async () => {
+    midMonth();
     env.CI_EXECUTOR_MONTHLY_MINUTES = "45";
     // One job with a 40-minute limit: its first step ran from 10 to 5 minutes
     // ago, and its second has been running for 5. It has used 10 minutes and
@@ -572,6 +589,7 @@ describe("dispatching a job", () => {
   });
 
   it("excludes only the dispatch being decided, not an earlier job for the same revision", async () => {
+    midMonth();
     // Two unfinished jobs for one change and revision, made at different
     // instants, each with a 40-minute limit and nothing run yet.
     const now = new Date();
@@ -604,6 +622,7 @@ describe("dispatching a job", () => {
   });
 
   it("dispatches as before while the project is under its monthly minutes, or exempt", async () => {
+    midMonth();
     env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
     await pastCiStep(20);
     expect((await createChange()).job).toBeDefined();
