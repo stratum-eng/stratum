@@ -23,8 +23,10 @@ came here to do.) Two things earned the exception and are the terms of keeping i
 **version-pinned and served from our own origin**, so third-party code cannot change size or
 behaviour in a release nobody here chose — an unpinned CDN script on pages that render private
 repositories under an authenticated session is the risk this rule exists to prevent, and
-"it's only analytics" is not an answer to it. And it is **off unless `POSTHOG_PUBLIC_KEY` is
-set**, separately from server-side telemetry, so a self-hoster never gets browser JavaScript
+"it's only analytics" is not an answer to it. And it is **off unless switched on**, separately from
+server-side telemetry: in the app that means `BROWSER_ANALYTICS = "on"` in `wrangler.toml` plus a
+`POSTHOG_PUBLIC_KEY` (SI-188; the flag is never passed at deploy time, so turning it on is a
+reviewed change), and on the docs site the key alone, so a self-hoster never gets browser JavaScript
 they did not ask for. Do not widen this into a precedent for shipping client-side JS
 generally: the next thing that wants to be an exception needs its own argument, not this one.
 

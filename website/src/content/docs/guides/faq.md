@@ -330,10 +330,14 @@ environment. It is off by default, which leaves signup exactly as it was: no box
 and new accounts opted in until they say otherwise.
 
 **Browser analytics is separate, and off unless you turn it on.** Everything
-described above is sent by the server. A second, independent switch —
-`POSTHOG_PUBLIC_KEY` — additionally loads PostHog's JavaScript SDK in your
-users' browsers. The documentation site is built separately and reads the same
-variable at build time, so it is set in both places if you run both. It is a distinct key on purpose: enabling server-side
+described above is sent by the server. Browser analytics, which loads
+PostHog's JavaScript SDK in your users' browsers, needs two things in the
+application: `BROWSER_ANALYTICS = "on"` in `wrangler.toml` (it ships as
+`"off"`, and anything but `"on"` leaves it off) and a `POSTHOG_PUBLIC_KEY`. The
+flag lives in the config file rather than in a deploy setting so that switching
+it on is a code change someone reviews. The documentation site is built
+separately and needs only `POSTHOG_PUBLIC_KEY` at build time, since its pages
+are public content. It is a distinct key on purpose: enabling server-side
 telemetry has never meant running third-party code in your users' browsers or
 sending their IP addresses anywhere, and setting `POSTHOG_API_KEY` still does
 not. If it is unset, no analytics script is served, to anyone. It must be a PostHog **project** key (`phc_…`); anything else is
@@ -368,8 +372,8 @@ truth, and a test fails the build if this table and that file disagree.
 | `background_job_completed` | Once per background job reaching a terminal state | `job`, `outcome`, `attempts` |
 | `stratum.<event type>` | Once per repository activity (a change opening, a merge, a deploy) | `project_id`, `actor_type`, plus the per-type properties below |
 
-If you have also set `POSTHOG_PUBLIC_KEY`, the SDK sends these from the
-browser. They are produced by PostHog's code, not Stratum's, so the guarantees
+If you have also turned on browser analytics (`BROWSER_ANALYTICS = "on"` and a
+`POSTHOG_PUBLIC_KEY`), the SDK sends these from the browser. They are produced by PostHog's code, not Stratum's, so the guarantees
 below describe how we configure it rather than what we choose to emit:
 
 | Event | Sent when |
@@ -468,7 +472,7 @@ this app's URLs and page titles are made of the things the promise forbids.
   proxied through your own instance at `/_ph/*`, so PostHog sees your Worker
   rather than your users — and the client IP is forwarded in a header, because
   without it every user appears to be in a Cloudflare datacentre. If that
-  trade is wrong for your instance, leave `POSTHOG_PUBLIC_KEY` unset.
+  trade is wrong for your instance, leave `BROWSER_ANALYTICS = "off"`.
 - **Why the requests go through your instance.** The SDK and its events are
   served from your own origin rather than PostHog's. It keeps the script under
   your Content-Security-Policy, lets it be version-pinned and cached, and means
@@ -477,7 +481,8 @@ this app's URLs and page titles are made of the things the promise forbids.
   than left for you to discover in `src/routes/posthog-proxy.ts`. The proxy
   forwards only PostHog's ingestion paths, strips your session cookie and
   `Referer` before forwarding, and refuses anything else. It is inert unless
-  `POSTHOG_PUBLIC_KEY` is set, so an instance that never turned browser
+  browser analytics is on (`BROWSER_ANALYTICS = "on"` and a
+  `POSTHOG_PUBLIC_KEY`), so an instance that never turned browser
   analytics on is not running a relay, and it refuses a beacon from an account
   that has opted out — which is what stops a browser tab opened *before* you
   opted out from continuing to report. That account check applies to the

@@ -160,10 +160,28 @@ export function isSelfReferential(target: string, requestOrigin: string): boolea
 export function browserAnalyticsEnabled(env: {
   POSTHOG_PUBLIC_KEY?: string;
   STRATUM_TELEMETRY_DISABLED?: string;
+  BROWSER_ANALYTICS?: string;
 }): boolean {
   if (env.STRATUM_TELEMETRY_DISABLED === "true") return false;
+  if (!browserAnalyticsSwitchedOn(env.BROWSER_ANALYTICS)) return false;
   const token = env.POSTHOG_PUBLIC_KEY?.trim();
   return token !== undefined && token !== "" && PROJECT_TOKEN_PATTERN.test(token);
+}
+
+/**
+ * The code-side switch (SI-188): browser analytics runs only when
+ * `BROWSER_ANALYTICS` is exactly `"on"`.
+ *
+ * The project key reaches the Worker as a deploy-time `--var` from a
+ * repository variable, so the key alone would let a settings change, with no
+ * code or docs change, start loading third-party JavaScript in every user's
+ * browser. `BROWSER_ANALYTICS` is read from `wrangler.toml`, which the deploy
+ * never overrides, so switching it on is a reviewed commit. Anything other
+ * than `"on"` (unset, `"off"`, `"true"`, `" on "`, a typo) leaves it off: an
+ * opt-in that a near miss turns on is not an opt-in.
+ */
+export function browserAnalyticsSwitchedOn(value: string | undefined): boolean {
+  return value === "on";
 }
 
 /** Everything the browser bootstrap needs. Serialized into the page as JSON. */
@@ -188,6 +206,8 @@ export interface WebAnalyticsConfig {
 /** What `webAnalyticsConfig` needs in order to decide. */
 export interface WebAnalyticsInput {
   publicKey: string | undefined;
+  /** `BROWSER_ANALYTICS`; anything but `"on"` sends nothing. */
+  browserAnalytics: string | undefined;
   host: string | undefined;
   telemetryDisabled: string | undefined;
   environment: string | undefined;
@@ -206,6 +226,10 @@ export interface WebAnalyticsInput {
 export function webAnalyticsConfig(input: WebAnalyticsInput): WebAnalyticsConfig | null {
   // The instance kill switch, same spelling as `createPostHogClient`.
   if (input.telemetryDisabled === "true") return null;
+
+  // The code-side switch, checked before the key so that a key set from a
+  // repository variable alone does nothing (SI-188).
+  if (!browserAnalyticsSwitchedOn(input.browserAnalytics)) return null;
 
   const token = input.publicKey?.trim();
   if (!token) return null;

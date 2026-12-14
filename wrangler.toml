@@ -359,6 +359,10 @@ name = "EMAIL"
 # silently start running third-party JS in your users' browsers. Unset = no
 # analytics script is served to anyone.
 # POSTHOG_PUBLIC_KEY = "phc_..."
+# Browser analytics in the app also needs this set to "on" (SI-188). The key can
+# arrive from a deploy-time --var; this flag can't, so turning analytics on is a
+# reviewed change to this file. Anything but "on" leaves it off.
+BROWSER_ANALYTICS = "off"
 POSTHOG_HOST = "https://app.posthog.com"
 # POSTHOG_PROJECT_ID = "12345"  # numeric; with the POSTHOG_PERSONAL_API_KEY secret, account deletion deletes the PostHog person
 # Labels this deployment on every analytics event, so staging traffic can be
@@ -839,6 +843,10 @@ service = "stratum-ci-executor"
 # silently start running third-party JS in your users' browsers. Unset = no
 # analytics script is served to anyone.
 # POSTHOG_PUBLIC_KEY = "phc_..."
+# Browser analytics in the app also needs this set to "on" (SI-188). The key can
+# arrive from a deploy-time --var; this flag can't, so turning analytics on is a
+# reviewed change to this file. Anything but "on" leaves it off.
+BROWSER_ANALYTICS = "off"
 POSTHOG_HOST = "https://app.posthog.com"
 # Segments this environment's analytics (see top-level [vars]). Declared per-env
 # because named envs don't inherit top-level vars — the same footgun as the
@@ -1194,6 +1202,10 @@ service = "stratum-ci-executor-staging"
 # silently start running third-party JS in your users' browsers. Unset = no
 # analytics script is served to anyone.
 # POSTHOG_PUBLIC_KEY = "phc_..."
+# Browser analytics in the app also needs this set to "on" (SI-188). The key can
+# arrive from a deploy-time --var; this flag can't, so turning analytics on is a
+# reviewed change to this file. Anything but "on" leaves it off.
+BROWSER_ANALYTICS = "off"
 POSTHOG_HOST = "https://app.posthog.com"
 # Segments this environment's analytics (see top-level [vars]). Declared per-env
 # because named envs don't inherit top-level vars — the same footgun as the

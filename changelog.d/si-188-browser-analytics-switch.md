@@ -1,0 +1,3 @@
+### Changed
+
+- Browser analytics in the application now also needs `BROWSER_ANALYTICS = "on"` in `wrangler.toml`. Before, setting `POSTHOG_PUBLIC_KEY` was enough, and the hosted deploy passes that key from a repository variable, so a settings change alone could load PostHog's SDK in every user's browser. The flag ships as `"off"` and no deploy overrides it, so turning it on is a reviewed change. **Self-hosters who already run browser analytics:** set `BROWSER_ANALYTICS = "on"` in each environment's `[vars]`, or it stops at your next deploy. The docs site is unchanged and still needs only `POSTHOG_PUBLIC_KEY`.

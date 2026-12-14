@@ -16,6 +16,7 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
     } as unknown as KVNamespace,
     DB: {} as D1Database,
     POSTHOG_PUBLIC_KEY: KEY,
+    BROWSER_ANALYTICS: "on",
     STRATUM_ENVIRONMENT: "test",
     ...overrides,
   } as unknown as Env;
@@ -39,6 +40,18 @@ describe("web analytics injection", () => {
     expect(html).not.toContain("/_ph/static/");
     expect(html).not.toContain("posthog.init");
   });
+
+  // SI-188: the key can come from a deploy-time --var set by a repository
+  // variable; the switch lives in wrangler.toml, so the key alone does nothing.
+  it.each([undefined, "off", "true", "ON", "yes"])(
+    "injects nothing when BROWSER_ANALYTICS is %s",
+    async (value) => {
+      const env = makeEnv({ BROWSER_ANALYTICS: value });
+      const html = await (await fetchSignup(env)).text();
+      expect(html).not.toContain("/_ph/static/");
+      expect(html).not.toContain("posthog.init");
+    },
+  );
 
   it("injects nothing when the instance kill switch is set", async () => {
     const env = makeEnv({ STRATUM_TELEMETRY_DISABLED: "true" });

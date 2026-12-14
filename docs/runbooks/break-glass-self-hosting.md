@@ -279,7 +279,8 @@ Notes:
 
 - If the instance sets `POSTHOG_PUBLIC_KEY` at deploy time, pass it as the
   workflow does (`--var POSTHOG_PUBLIC_KEY:"$POSTHOG_PUBLIC_KEY"`), or browser
-  analytics is off until the next normal deploy.
+  analytics is off until the next normal deploy. The other half of the switch,
+  `BROWSER_ANALYTICS`, comes from `wrangler.toml` and needs nothing passed.
 - `wrangler deploy` fails if a bound queue does not exist. The workflow creates
   missing queues first (`node scripts/wrangler-queues.mjs "$DEPLOY_ENV"`). On an
   instance that has deployed before, they exist.

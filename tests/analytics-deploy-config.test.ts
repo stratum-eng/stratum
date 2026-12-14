@@ -59,6 +59,26 @@ describe("browser analytics deploy wiring", () => {
     expect(prPreviewWorkflow).not.toContain(FROM_REPOSITORY_VARIABLE);
   });
 
+  // SI-188: the app's switch must stay a reviewed change to wrangler.toml. A
+  // deploy that passed BROWSER_ANALYTICS with --var would hand it back to a
+  // repository variable, which is what the switch exists to prevent.
+  it.each([
+    ["ci.yml", ciWorkflow],
+    ["deploy-production.yml", deployProductionWorkflow],
+    ["deploy-docs.yml", deployDocsWorkflow],
+    ["pr-preview.yml", prPreviewWorkflow],
+  ])("never sets BROWSER_ANALYTICS from a deploy in %s", (_name, workflow) => {
+    expect(workflow).not.toContain("BROWSER_ANALYTICS");
+  });
+
+  it("declares the app's switch in wrangler.toml for every environment", () => {
+    // Named envs don't inherit top-level vars, so each one says where it stands.
+    const declared = wranglerToml
+      .split("\n")
+      .filter((line) => /^BROWSER_ANALYTICS\s*=/.test(line.trim()));
+    expect(declared).toHaveLength(3);
+  });
+
   it("keeps the key out of the config file self-hosters deploy", () => {
     // An uncommented token here would be published in every page of every
     // instance built from this repo, all of them reporting to us.
