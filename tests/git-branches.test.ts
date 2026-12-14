@@ -147,8 +147,7 @@ vi.mock("isomorphic-git", async (importOriginal) => {
       h.clones.push({ url: args.url, ref: args.ref, depth: args.depth });
       const server = h.servers.get(args.url);
       if (!server) throw new Error(`NotFoundError: unknown remote ${args.url}`);
-      // A real remote serves any ref it advertises, not just its default —
-      // which is what lets a delete clone the branch it is removing.
+      // A real remote serves any ref it advertises, not just its default.
       const advertisedHead = server.heads?.[args.ref];
       if (args.ref !== server.branch && advertisedHead === undefined) {
         throw new Error(`NotFoundError: Could not find ${args.ref}.`);
@@ -457,16 +456,16 @@ describe("createBranchRef", () => {
     expect(capture(h.pushes, 0).localOid).toBe(firstCommit);
   });
 
-  it("uses a cheap shallow clone when the start point is an advertised tip", async () => {
+  it("clones nothing when the start point is an advertised tip", async () => {
     const result = await createBranchRef(REMOTE, "tok", logger, {
       name: "feature/y",
       defaultBranch: "main",
     });
     expect(result.success).toBe(true);
     // The oid is already a ref tip on the remote, so the push sends a ref
-    // update and no objects — full history would be paid for nothing.
-    expect(h.clones).toHaveLength(1);
-    expect(capture(h.clones, 0).depth).toBe(50);
+    // update and no objects, from a repository holding only that ref (SI-45).
+    expect(h.clones).toHaveLength(0);
+    expect(capture(h.pushes, 0).localOid).toBe(await tipOf(server));
   });
 
   it("creates at another BRANCH's name without cloning to resolve it", async () => {
@@ -480,8 +479,9 @@ describe("createBranchRef", () => {
     if (!result.success) return;
     expect(result.data.oid).toBe("a".repeat(40));
     // A branch tip is advertised by receive-pack, so the push needs no objects
-    // and a shallow clone is enough.
-    expect(capture(h.clones, 0).depth).toBe(50);
+    // and nothing is cloned.
+    expect(h.clones).toHaveLength(0);
+    expect(capture(h.pushes, 0).localOid).toBe("a".repeat(40));
   });
 
   it("refuses a tag as a start point", async () => {
@@ -611,6 +611,7 @@ describe("deleteBranchRef", () => {
       // writeRef above, this resolution throws NotFoundError.
       localOid: "a".repeat(40),
     });
+    expect(h.clones).toHaveLength(0);
   });
 
   it("refuses the default branch without consulting the remote", async () => {
