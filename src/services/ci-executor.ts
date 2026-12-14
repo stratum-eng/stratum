@@ -21,9 +21,11 @@
  */
 import type { CiConfig, CiInstanceType } from "../evaluation/ci-config";
 import { hmacSha256Hex } from "../evaluation/signing-secret";
+import type { CiMinutesUsage } from "../storage/checks";
 import { extractTokenSecret } from "../storage/git-ops";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
+import type { Result } from "../utils/result";
 import type { CheckDispatchPayload } from "./check-runs";
 
 /**
@@ -273,6 +275,55 @@ export function ciMinutesRefusal(
       ? `, and its queued or running jobs may use up to ${Math.round(usage.reserved)} more`
       : "";
   return `this project has used ${Math.round(usage.used)} of its ${limit.limit} first-party CI minutes this month${held}; the limit resets on ${reset} (UTC)`;
+}
+
+/**
+ * A project's first-party CI minutes this month as its settings page shows
+ * them (SI-118). `limit` is `null` when no limit applies to the project;
+ * `reset` is the first day of next month, as `YYYY-MM-DD` (UTC). `invalid`
+ * is a limit setting that refuses every job until the operator fixes it;
+ * `unavailable` is a failed read, which must not look like zero minutes.
+ */
+export type CiMinutesView =
+  | { state: "counted"; used: number; reserved: number; limit: number | null; reset: string }
+  | { state: "invalid" }
+  | { state: "unavailable" };
+
+/**
+ * `project`'s first-party CI minutes this month for its settings page, or
+ * `null` when first-party CI does not run for it on this instance (no
+ * executor, or the project is not in `CI_EXECUTOR_PROJECTS`). `readUsage`
+ * reads the project's minutes since the given instant; it is not called when
+ * the limit setting is invalid, since every job is refused then anyway.
+ */
+export async function ciMinutesView(
+  env: Pick<
+    Env,
+    | "CI_EXECUTOR_URL"
+    | "CI_EXECUTOR_SECRET"
+    | "CI_EXECUTOR"
+    | "CI_EXECUTOR_PROJECTS"
+    | "CI_EXECUTOR_MONTHLY_MINUTES"
+    | "CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS"
+  >,
+  project: { id: string; namespace?: string; slug?: string },
+  now: Date,
+  readUsage: (since: Date) => Promise<Result<CiMinutesUsage, Error>>,
+): Promise<CiMinutesView | null> {
+  if (ciExecutorConfig(env).status !== "configured") return null;
+  if (ciExecutorProjectRefusal(env, project) !== null) return null;
+  const limit = ciMinutesLimit(env, project);
+  if (limit !== null && "invalid" in limit) return { state: "invalid" };
+  const month = ciMinutesMonth(now);
+  const usage = await readUsage(month.start);
+  if (!usage.success) return { state: "unavailable" };
+  return {
+    state: "counted",
+    used: usage.data.used,
+    reserved: usage.data.reserved,
+    limit: limit === null ? null : limit.limit,
+    reset: month.reset.toISOString().slice(0, 10),
+  };
 }
 
 /**

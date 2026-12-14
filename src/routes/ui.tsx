@@ -11,6 +11,7 @@ import { cannotMintLegacyCredential } from "../middleware/auth";
 import { setHtmlSecurityHeaders } from "../middleware/security-headers";
 import { NO_ANALYTICS_HEADER } from "../middleware/web-analytics";
 import { type ChangeDiffView, loadChangeDiff } from "../services/change-diff";
+import { CI_DEADLINE_ALLOWANCE_MS, ciMinutesView } from "../services/ci-executor";
 import { userConnectionConfig } from "../services/github-pr-author";
 import {
   credentialMintRefusalMessage,
@@ -55,7 +56,7 @@ import {
 import { findOverlappingChanges } from "../storage/change-overlap";
 import { listComments, listReviews } from "../storage/change-reviews";
 import { getChange, getChangesByIds } from "../storage/changes";
-import { latestChecksForRevision, toCheckRunView } from "../storage/checks";
+import { ciMinutesUsedSince, latestChecksForRevision, toCheckRunView } from "../storage/checks";
 import { getChangeCostSummary } from "../storage/costs";
 import { getDeployment, listDeployments } from "../storage/deployments";
 import { listEvalRuns } from "../storage/eval-runs";
@@ -3320,6 +3321,15 @@ app.get("/:namespace/:slug/settings", async (c) => {
     repoSize = { state: "unavailable" };
   }
 
+  // This month's first-party CI minutes (SI-118), only where first-party CI
+  // runs for the project. A failed read is its own state, not zero minutes.
+  const now = new Date();
+  const ciMinutes = await ciMinutesView(c.env, project, now, (since) =>
+    ciMinutesUsedSince(c.env.DB, logger, project.id, since, now, {
+      deadlineAllowanceMs: CI_DEADLINE_ALLOWANCE_MS,
+    }),
+  );
+
   return c.html(
     <ProjectSettingsPage
       project={{
@@ -3328,6 +3338,7 @@ app.get("/:namespace/:slug/settings", async (c) => {
         ...(sourceUrl !== undefined ? { sourceUrl } : {}),
       }}
       repoSize={repoSize}
+      {...(ciMinutes !== null ? { ciMinutes } : {})}
       isOwner={isOwner}
       canManageSecrets={showSecrets}
       secrets={secretsResult?.success ? secretsResult.data : []}

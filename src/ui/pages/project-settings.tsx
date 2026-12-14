@@ -1,6 +1,7 @@
 import type { FC } from "hono/jsx";
 import type { PushMirrorView } from "../../routes/mirror";
 import type { ResyncNotice } from "../../routes/resync";
+import type { CiMinutesView } from "../../services/ci-executor";
 import {
   REPO_SIZE_WARN_RATIO,
   artifactsRepoLimitBytes,
@@ -37,6 +38,11 @@ interface ProjectSettingsProps {
   isOwner: boolean;
   /** Absent on pages rendered without it; shown as not measured yet. */
   repoSize?: RepoSizeView;
+  /**
+   * This month's first-party CI minutes (SI-118). Absent when first-party CI
+   * does not run for the project on this instance: the row is left out.
+   */
+  ciMinutes?: CiMinutesView;
   /**
    * Names and metadata only. There is no read path for a secret value anywhere
    * in the codebase, so the page could not render one even if it wanted to —
@@ -227,10 +233,93 @@ const RepoSizeValue: FC<{ size: RepoSizeView; createdAt: string }> = ({ size, cr
   );
 };
 
+/** Share of the monthly CI minutes at which the row warns, as the repository size does. */
+const CI_MINUTES_WARN_RATIO = 0.8;
+
+/** "1 minute", "12 minutes": whole minutes, rounded. */
+function minutesText(minutes: number): string {
+  const whole = Math.max(0, Math.round(minutes));
+  return `${whole} ${whole === 1 ? "minute" : "minutes"}`;
+}
+
+/**
+ * The CI minutes row of the General card (SI-118): this month's first-party
+ * CI minutes against the project's limit, with a meter like the repository
+ * size's. A job is refused once used and held minutes reach the limit, so the
+ * badge and the full state count both.
+ */
+const CiMinutesValue: FC<{ minutes: CiMinutesView }> = ({ minutes }) => {
+  if (minutes.state === "invalid") {
+    return (
+      <p class="settings-help">
+        First-party CI jobs are refused right now: this instance's monthly minutes setting is not a
+        whole number. The instance operator needs to fix it.
+      </p>
+    );
+  }
+  if (minutes.state === "unavailable") {
+    return (
+      <p class="settings-help">
+        This month's CI minutes could not be read just now. Reload the page to try again.
+      </p>
+    );
+  }
+  const held =
+    minutes.reserved >= 1
+      ? ` Queued or running jobs may use up to ${minutesText(minutes.reserved)} more.`
+      : "";
+  if (minutes.limit === null) {
+    return (
+      <p class="settings-help">
+        {minutesText(minutes.used)} this month. No monthly limit applies to this project.{held}
+      </p>
+    );
+  }
+  const limit = minutes.limit;
+  const counted = minutes.used + minutes.reserved;
+  const percent = Math.max(0, Math.floor((minutes.used / limit) * 100));
+  const full = counted >= limit;
+  const warning = !full && counted >= limit * CI_MINUTES_WARN_RATIO;
+  const meterClass = full
+    ? "storage-meter storage-meter-full"
+    : warning
+      ? "storage-meter storage-meter-warning"
+      : "storage-meter";
+  return (
+    <>
+      <span class="storage-figure">
+        <span>
+          {minutesText(minutes.used)} of {limit} <span class="text-muted">({percent}%)</span>
+        </span>
+        {full && <span class="badge badge-error">Limit reached</span>}
+        {warning && <span class="badge badge-warning">Nearly used</span>}
+      </span>
+      <div
+        class={meterClass}
+        role="img"
+        aria-label={`CI minutes this month: ${minutesText(minutes.used)} of ${limit}, ${percent}% used`}
+      >
+        <div
+          class="storage-meter-fill"
+          style={`width: ${Math.min(100, percent)}%`} // design-exception: computed width
+        />
+      </div>
+      <p class="settings-help">
+        {held.trimStart()}
+        {held !== "" && " "}
+        {full
+          ? `New CI jobs are refused until the limit resets on ${minutes.reset} (UTC).`
+          : `The limit resets on ${minutes.reset} (UTC).`}
+      </p>
+    </>
+  );
+};
+
 export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   project,
   isOwner,
   repoSize,
+  ciMinutes,
   secrets,
   secretsUnavailable,
   canManageSecrets,
@@ -275,6 +364,14 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
               createdAt={project.createdAt}
             />
           </dd>
+          {ciMinutes && (
+            <>
+              <dt>CI minutes this month</dt>
+              <dd>
+                <CiMinutesValue minutes={ciMinutes} />
+              </dd>
+            </>
+          )}
         </dl>
       </div>
 
