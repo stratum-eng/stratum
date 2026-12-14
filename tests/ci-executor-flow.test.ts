@@ -634,6 +634,71 @@ describe("dispatching a job", () => {
     expect(jobs).toHaveLength(2);
   });
 
+  /** A finished first-party step of ANOTHER project, `minutes` long, on `instance` (null: none asked). */
+  async function otherProjectStep(minutes: number, instance: string | null) {
+    const end = new Date(Date.now() - 60_000);
+    const start = new Date(end.getTime() - minutes * 60_000);
+    await env.DB.prepare(
+      `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status, secret_ref,
+         ci_config_digest, ci_instance, created_at, updated_at, started_at, completed_at, deadline_at)
+       VALUES (?, ?, 'prj_other', 'rev', 'test', 1, 'passed', 'x', 'digest', ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(
+        `chk_other_${minutes}_${instance}`,
+        `chg_other_${minutes}_${instance}`,
+        instance,
+        start.toISOString(),
+        end.toISOString(),
+        start.toISOString(),
+        end.toISOString(),
+        end.toISOString(),
+      )
+      .run();
+  }
+
+  it("refuses every project once the instance's monthly CI spend cap is reached, naming no amounts", async () => {
+    midMonth();
+    // 50 minutes on the default size (standard-1, about $0.0012 a minute) is
+    // about $0.06: past a $0.05 cap. Another project spent it, and exempting
+    // this one from the minutes cap does not exempt it from the spend cap.
+    env.CI_EXECUTOR_MONTHLY_USD = "0.05";
+    env.CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS = "owner/app";
+    await otherProjectStep(50, null);
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(0);
+    const summary = (await listChecks(id))[0]?.summary ?? "";
+    expect(summary).toMatch(
+      /^Dispatch failed: this instance's first-party CI has reached its monthly spend limit; it resets on \d{4}-\d{2}-01 \(UTC\)\.$/,
+    );
+    expect(summary).not.toContain("$");
+  });
+
+  it("prices minutes by the container size they ran on", async () => {
+    midMonth();
+    // The same 50 minutes on lite cost about $0.006: under the cap.
+    env.CI_EXECUTOR_MONTHLY_USD = "0.05";
+    await otherProjectStep(50, "lite");
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(1);
+    // This job's ci.yaml asks for no size, so its runs record none.
+    const row = await env.DB.prepare("SELECT DISTINCT ci_instance FROM checks WHERE change_id = ?")
+      .bind(id)
+      .first<{ ci_instance: string | null }>();
+    expect(row?.ci_instance).toBeNull();
+  });
+
+  it("refuses every CI job while the spend cap setting is not a positive number", async () => {
+    env.CI_EXECUTOR_MONTHLY_USD = "fifty";
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(0);
+    expect((await listChecks(id))[0]?.summary).toBe(
+      "Dispatch failed: CI_EXECUTOR_MONTHLY_USD is not a positive number; the operator must fix it before first-party CI runs.",
+    );
+  });
+
   it("creates no runs and sends nothing for a project whose CI is paused", async () => {
     env.CI_EXECUTOR_PROJECTS = "@stratum/stratum, owner/app";
     env.CI_CHECKS_PAUSED_PROJECTS = "owner/app";

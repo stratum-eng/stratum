@@ -47,6 +47,7 @@ import {
   REPORTABLE_CHECK_STATUSES,
   type ReportableCheckStatus,
   applyCheckReport,
+  ciMinutesByInstanceSince,
   ciMinutesUsedSince,
   createCheckRuns,
   expireOverdueChecks,
@@ -75,13 +76,18 @@ import {
   buildCiJobSpec,
   ciCheckDeadline,
   ciChecksPaused,
+  ciDefaultInstance,
   ciExecutorConfig,
   ciExecutorProjectRefusal,
   ciMinutesLimit,
   ciMinutesMonth,
   ciMinutesRefusal,
+  ciSpendLimit,
+  ciSpendRefusal,
+  ciSpendUsd,
   submitCiJob,
 } from "./ci-executor";
+import { raiseOpsAlert } from "./ops-alerts";
 
 /** Header carrying `sha256=<hex HMAC-SHA256 of the raw body>`, in both directions. */
 export const CHECK_SIGNATURE_HEADER = "X-Stratum-Signature";
@@ -344,6 +350,58 @@ async function dispatchEntry(
 }
 
 /**
+ * Why the instance's monthly first-party CI spend cap refuses this job, or
+ * `null` when it may run. Counts every project's minutes, priced by container
+ * size, with this job's own runs left out. The first refusal of a month
+ * raises an operational alert (one open issue per month, however many jobs
+ * are refused); the refusal itself names no amounts, since another project's
+ * owner reads it.
+ */
+async function ciSpendCheck(
+  env: Env,
+  logger: Logger,
+  target: CheckDispatchTarget,
+  runs: CheckRun[],
+  now: Date,
+): Promise<string | null> {
+  const limit = ciSpendLimit(env);
+  if (limit === null) return null;
+  if ("invalid" in limit) return ciSpendRefusal(limit, { used: 0, reserved: 0 }, now);
+  const month = ciMinutesMonth(now);
+  const minutes = await ciMinutesByInstanceSince(env.DB, logger, month.start, now, {
+    exclude: {
+      changeId: target.changeId,
+      revision: target.headSha,
+      createdAt: runs[0]?.createdAt ?? now.toISOString(),
+    },
+    deadlineAllowanceMs: CI_DEADLINE_ALLOWANCE_MS,
+    defaultInstance: ciDefaultInstance(env),
+  });
+  if (!minutes.success) {
+    return "this instance's first-party CI spend this month could not be read; try again";
+  }
+  const spend = ciSpendUsd(minutes.data);
+  const refusal = ciSpendRefusal(limit, spend, now);
+  if (refusal === null) return null;
+  const period = month.start.toISOString().slice(0, 7);
+  try {
+    await raiseOpsAlert(env, logger, {
+      title: `First-party CI reached its $${limit.usd} monthly spend cap (${period})`,
+      body: [
+        `First-party CI has used about $${spend.used.toFixed(2)} this month (UTC), and queued or running jobs may use up to $${spend.reserved.toFixed(2)} more, against CI_EXECUTOR_MONTHLY_USD = ${limit.usd}. Prices are Containers list prices at each job's container size, with CPU counted at the size's full vCPUs, so the figure errs high.`,
+        `New CI jobs are refused, with their checks errored, until ${month.reset.toISOString().slice(0, 10)} (UTC). Raise CI_EXECUTOR_MONTHLY_USD to lift the cap. Deploys are not affected.`,
+      ].join("\n\n"),
+    });
+  } catch (error) {
+    logger.error(
+      "CI spend cap alert could not be raised",
+      error instanceof Error ? error : new Error(String(error)),
+    );
+  }
+  return refusal;
+}
+
+/**
  * Hand the base branch's CI steps, as one job, to the instance's executor.
  * Returns `null` once the executor has accepted the job, or why it could not
  * be handed over.
@@ -393,6 +451,10 @@ async function deliverCiJob(
     const overLimit = ciMinutesRefusal(minutesLimit, usage?.data ?? { used: 0, reserved: 0 }, now);
     if (overLimit !== null) return overLimit;
   }
+  // The instance's monthly spend cap (SI-118 part 3), across every project.
+  // A failed read refuses, as above.
+  const spendRefusal = await ciSpendCheck(env, logger, target, runs, now);
+  if (spendRefusal !== null) return spendRefusal;
 
   const callbackUrl = callbackUrlFor(env, target.requestOrigin);
   if (callbackUrl === null) {
@@ -470,6 +532,7 @@ async function dispatchCiJob(
     names: ciStepNames(config),
     secretRef: CI_EXECUTOR_SECRET_REF,
     ciConfigDigest: config.digest,
+    ...(config.instance !== undefined ? { ciInstance: config.instance } : {}),
     deadlineAt: deadline,
     supersede,
     ...(target.forRun !== undefined ? { forRun: target.forRun } : {}),

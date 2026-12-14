@@ -631,6 +631,18 @@ export interface Env {
    */
   CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS?: string;
   /**
+   * The instance's monthly first-party CI spend cap in US dollars (SI-118
+   * part 3), across every project, priced from each job's container size at
+   * Containers list prices. Unset or empty: no cap. Not a positive number:
+   * every CI job is refused until it is fixed. Deploys are not counted.
+   */
+  CI_EXECUTOR_MONTHLY_USD?: string;
+  /**
+   * The executor's default container size (its `CI_DEFAULT_INSTANCE`), used
+   * to price jobs that ask for none. Default `standard-1`.
+   */
+  CI_EXECUTOR_DEFAULT_INSTANCE?: string;
+  /**
    * Projects the agent reviewer (SI-105) may run for, by `namespace/slug` (a
    * leading `@` optional) or id, separated by commas or spaces. Unset or empty
    * means NONE: unlike CI_EXECUTOR_PROJECTS, the reviewer spends the

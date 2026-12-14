@@ -202,8 +202,9 @@ export function ciExecutorConfig(
  * may. `CI_EXECUTOR_PROJECTS` lists the projects that may, by `namespace/slug`
  * (a leading `@` optional, case-insensitive) or by id; unset or empty allows
  * every project. ADR 012 requires per-project limits before the executor
- * serves anyone but the instance's own projects, and none exist yet, so a
- * hosted instance with open signups lists its own projects here.
+ * serves anyone but the instance's own projects; a hosted instance with open
+ * signups lists its own projects here unless it sets the minutes and spend
+ * caps (SI-118).
  *
  * The reason is safe to show on a check run: it names the setting, not its
  * value or any other project.
@@ -275,6 +276,98 @@ export function ciMinutesRefusal(
       ? `, and its queued or running jobs may use up to ${Math.round(usage.reserved)} more`
       : "";
   return `this project has used ${Math.round(usage.used)} of its ${limit.limit} first-party CI minutes this month${held}; the limit resets on ${reset} (UTC)`;
+}
+
+/**
+ * The most one minute of a first-party CI job can cost on each container
+ * size, in US dollars (SI-118 part 3). From Cloudflare's Containers list
+ * prices (developers.cloudflare.com/containers/platform/pricing, read
+ * Dec 14, 2026): memory $0.0000025 per GiB-second and disk $0.00000007 per
+ * GB-second, billed as provisioned, and CPU $0.00002 per vCPU-second, billed
+ * on use and counted here at the size's full vCPUs, so the cap errs high.
+ * The Workers Paid plan's included usage is not subtracted.
+ */
+export const CI_INSTANCE_USD_PER_MINUTE: Record<CiInstanceType, number> = {
+  lite: ciMinutePrice({ vcpu: 1 / 16, memoryGib: 0.25, diskGb: 2 }),
+  "standard-1": ciMinutePrice({ vcpu: 0.5, memoryGib: 4, diskGb: 8 }),
+  "standard-2": ciMinutePrice({ vcpu: 1, memoryGib: 6, diskGb: 12 }),
+  "standard-3": ciMinutePrice({ vcpu: 2, memoryGib: 8, diskGb: 16 }),
+  "standard-4": ciMinutePrice({ vcpu: 4, memoryGib: 12, diskGb: 20 }),
+};
+
+function ciMinutePrice(size: { vcpu: number; memoryGib: number; diskGb: number }): number {
+  return 60 * (size.memoryGib * 0.0000025 + size.vcpu * 0.00002 + size.diskGb * 0.00000007);
+}
+
+/**
+ * The executor's default container size as this Worker prices it: the size a
+ * job that asks for none runs on. `CI_EXECUTOR_DEFAULT_INSTANCE` mirrors the
+ * executor's own `CI_DEFAULT_INSTANCE` (default `standard-1`); an unknown
+ * value prices at the largest size, so a typo cannot lower the count.
+ */
+export function ciDefaultInstance(env: Pick<Env, "CI_EXECUTOR_DEFAULT_INSTANCE">): CiInstanceType {
+  const raw = (env.CI_EXECUTOR_DEFAULT_INSTANCE ?? "").trim();
+  if (raw === "") return "standard-1";
+  return raw in CI_INSTANCE_USD_PER_MINUTE ? (raw as CiInstanceType) : "standard-4";
+}
+
+/**
+ * What first-party CI minutes cost, at {@link CI_INSTANCE_USD_PER_MINUTE}.
+ * A size the table does not know (a row written by a later version) is
+ * priced at the largest.
+ */
+export function ciSpendUsd(minutes: { instance: string; used: number; reserved: number }[]): {
+  used: number;
+  reserved: number;
+} {
+  let used = 0;
+  let reserved = 0;
+  for (const row of minutes) {
+    const price =
+      CI_INSTANCE_USD_PER_MINUTE[row.instance as CiInstanceType] ??
+      CI_INSTANCE_USD_PER_MINUTE["standard-4"];
+    used += row.used * price;
+    reserved += row.reserved * price;
+  }
+  return { used, reserved };
+}
+
+/**
+ * The instance's monthly first-party CI spend cap in US dollars (SI-118
+ * part 3), or `null` when `CI_EXECUTOR_MONTHLY_USD` is unset or empty. It
+ * covers every project, exempt ones included: it is the operator's ceiling
+ * on the whole executor bill. A value that is not a positive number refuses
+ * every job rather than meaning "no limit". CI check jobs only, as with
+ * {@link ciMinutesLimit}: deploys are not counted or refused.
+ */
+export function ciSpendLimit(
+  env: Pick<Env, "CI_EXECUTOR_MONTHLY_USD">,
+): { usd: number } | { invalid: true } | null {
+  const raw = (env.CI_EXECUTOR_MONTHLY_USD ?? "").trim();
+  if (raw === "") return null;
+  const usd = Number(raw);
+  if (!/^\d+(\.\d+)?$/.test(raw) || !Number.isFinite(usd) || usd <= 0) return { invalid: true };
+  return { usd };
+}
+
+/**
+ * Why no first-party CI job may start on this instance this month, or `null`
+ * when one may. Like {@link ciMinutesRefusal}, held minutes count. The text
+ * is shown on another project's check runs, so it names no amounts: only
+ * that the instance's limit is reached and when it resets.
+ */
+export function ciSpendRefusal(
+  limit: ReturnType<typeof ciSpendLimit>,
+  spend: { used: number; reserved: number },
+  now: Date,
+): string | null {
+  if (limit === null) return null;
+  if ("invalid" in limit) {
+    return "CI_EXECUTOR_MONTHLY_USD is not a positive number; the operator must fix it before first-party CI runs";
+  }
+  if (spend.used + spend.reserved < limit.usd) return null;
+  const reset = ciMinutesMonth(now).reset.toISOString().slice(0, 10);
+  return `this instance's first-party CI has reached its monthly spend limit; it resets on ${reset} (UTC)`;
 }
 
 /**

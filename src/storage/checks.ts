@@ -202,6 +202,11 @@ export async function createCheckRuns(
     secretRef: string;
     /** Marks the runs as the CI executor's. See {@link CheckRun.ciConfigDigest}. */
     ciConfigDigest?: string;
+    /**
+     * The container size a first-party CI job asked for, for its spend
+     * (SI-118). Absent when it asked for none: the executor's default.
+     */
+    ciInstance?: string;
     deadlineAt: string;
     supersede: "all" | "same-names";
     /**
@@ -247,12 +252,12 @@ export async function createCheckRuns(
     // The attempt is an aggregate, which yields a row even when no earlier
     // attempt exists, so the run guard filters the aggregate's row, not the
     // rows it reads.
-    const nextAttempt = `SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(attempt), 0) + 1, 'queued', ?, ?, 0, ?, ?, ?
+    const nextAttempt = `SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(attempt), 0) + 1, 'queued', ?, ?, ?, 0, ?, ?, ?
        FROM checks WHERE change_id = ? AND revision = ? AND name = ?`;
     const insert = db.prepare(
       `INSERT INTO checks (
          id, change_id, project_id, revision, base_sha, name, attempt, status,
-         secret_ref, ci_config_digest, last_sequence, created_at, updated_at, deadline_at
+         secret_ref, ci_config_digest, ci_instance, last_sequence, created_at, updated_at, deadline_at
        )
        ${onRun.sql === "" ? nextAttempt : `SELECT * FROM (${nextAttempt}) WHERE 1${onRun.sql}`}
        RETURNING *`,
@@ -269,6 +274,7 @@ export async function createCheckRuns(
           name,
           secretRef,
           args.ciConfigDigest ?? null,
+          args.ciInstance ?? null,
           now,
           now,
           deadlineAt,
@@ -423,6 +429,86 @@ export async function ciMinutesUsedSince(
     return ok({ used: row?.used ?? 0, reserved: row?.reserved ?? 0 });
   } catch (error) {
     logger.error("Failed to count first-party CI minutes", toError(error), { projectId });
+    return err(toError(error));
+  }
+}
+
+/** First-party CI minutes on one container size, in {@link ciMinutesByInstanceSince}'s terms. */
+export interface CiInstanceMinutes extends CiMinutesUsage {
+  /** The size the jobs asked for, or `defaultInstance` where they asked for none. */
+  instance: string;
+}
+
+/**
+ * Every project's first-party CI minutes since `since`, by container size,
+ * for the instance's spend cap (SI-118 part 3). `used` and `reserved` mean
+ * what they do in {@link ciMinutesUsedSince}, and `exclude` is the job being
+ * decided on, as there. A run that recorded no size is counted under
+ * `defaultInstance`.
+ */
+export async function ciMinutesByInstanceSince(
+  db: D1Database,
+  logger: Logger,
+  since: Date,
+  now: Date,
+  options: {
+    exclude?: { changeId: string; revision: string; createdAt: string };
+    deadlineAllowanceMs: number;
+    defaultInstance: string;
+  },
+): Promise<Result<CiInstanceMinutes[], Error>> {
+  const nowIso = now.toISOString();
+  const allowanceDays = options.deadlineAllowanceMs / 86_400_000;
+  const { exclude, defaultInstance } = options;
+  const excludeSql =
+    exclude !== undefined ? "AND NOT (change_id = ? AND revision = ? AND created_at = ?)" : "";
+  const excludeBindings =
+    exclude !== undefined ? [exclude.changeId, exclude.revision, exclude.createdAt] : [];
+  try {
+    const [used, reserved] = await db.batch<{ instance: string; minutes: number }>([
+      db
+        .prepare(
+          `SELECT COALESCE(ci_instance, ?) AS instance,
+             SUM(MAX(0, julianday(COALESCE(completed_at, ?)) - julianday(started_at))) * 1440 AS minutes
+           FROM checks
+           WHERE ci_config_digest IS NOT NULL
+             AND started_at IS NOT NULL AND started_at >= ?
+           GROUP BY COALESCE(ci_instance, ?)`,
+        )
+        .bind(defaultInstance, nowIso, since.toISOString(), defaultInstance),
+      db
+        .prepare(
+          `SELECT instance, SUM(remaining) * 1440 AS minutes FROM (
+             SELECT COALESCE(MAX(ci_instance), ?) AS instance,
+               MAX(0,
+                 julianday(MAX(deadline_at)) - julianday(created_at) - ?
+                 - CASE WHEN MIN(started_at) IS NULL THEN 0
+                        ELSE julianday(?) - julianday(MIN(started_at)) END
+               ) AS remaining
+             FROM checks
+             WHERE ci_config_digest IS NOT NULL
+               AND deadline_at > ?
+               ${excludeSql}
+             GROUP BY change_id, revision, created_at
+             HAVING SUM(status IN ('queued', 'running')) > 0
+           ) GROUP BY instance`,
+        )
+        .bind(defaultInstance, allowanceDays, nowIso, nowIso, ...excludeBindings),
+    ]);
+    const byInstance = new Map<string, CiInstanceMinutes>();
+    const entry = (instance: string): CiInstanceMinutes => {
+      let found = byInstance.get(instance);
+      if (found === undefined) {
+        found = { instance, used: 0, reserved: 0 };
+        byInstance.set(instance, found);
+      }
+      return found;
+    };
+    for (const row of used?.results ?? []) entry(row.instance).used += row.minutes ?? 0;
+    for (const row of reserved?.results ?? []) entry(row.instance).reserved += row.minutes ?? 0;
+    return ok([...byInstance.values()]);
+  } catch (error) {
+    logger.error("Failed to count first-party CI minutes by instance", toError(error));
     return err(toError(error));
   }
 }

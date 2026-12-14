@@ -1,0 +1,3 @@
+### Added
+
+- **A monthly spend cap for first-party CI across the instance.** `CI_EXECUTOR_MONTHLY_USD` caps what first-party CI costs per calendar month (UTC), across every project. Each step is priced by its job's container size at Cloudflare's Containers list prices, with CPU counted at the size's full vCPUs. Once spend, including what queued or running jobs may still use, reaches the cap, new CI jobs are refused with their checks `errored` until the month resets, and an operational alert is raised. `CI_EXECUTOR_DEFAULT_INSTANCE` prices jobs that ask for no size. Unset, there is no cap. Deploys are not counted.
