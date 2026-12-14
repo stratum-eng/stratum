@@ -4,9 +4,11 @@ import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import {
+  SEALED_PREFIX,
   type WebhookKeyEnv,
   currentSealedPrefix,
   openWebhookSecret,
+  previousSealedPrefix,
   sealWebhookSecret,
 } from "../utils/webhook-secret-box";
 
@@ -319,42 +321,77 @@ const SEAL_BATCH = 200;
 /** Pages one run of the sealing job reads at most, so a run stays bounded. */
 const SEAL_MAX_PAGES = 10;
 
+/** What one run of the sealing job did, and what it left. */
+export interface SealRunResult {
+  /** Rows sealed (or re-sealed) under the current key this run. */
+  sealed: number;
+  /**
+   * Rows that can't be opened: sealed under a key that is no longer
+   * configured, or naming the previous key but failing authentication. Their
+   * deliveries fail until each project regenerates its secret.
+   */
+  unreadable: number;
+  /**
+   * Rows still plaintext or naming `WEBHOOK_SECRET_KEY_PREVIOUS` after this
+   * run, including any of those that failed to open. Zero is the only state
+   * reported as a finished rotation.
+   */
+  remaining: number;
+}
+
 /**
- * Seal webhook signing secrets that are still plaintext, or sealed under a
- * key other than the current `WEBHOOK_SECRET_KEY` (SI-189). The daily
- * `webhook-secret-seal` job runs it. Rows already sealed under the current key
- * are skipped in SQL, and the rest are read in pages of {@link SEAL_BATCH} by
- * id, at most {@link SEAL_MAX_PAGES} pages and {@link SEAL_BATCH} seals a run,
- * so no run reads the whole table. A row is rewritten only if its secret is
- * still what was read, so a regeneration racing this is never overwritten. A
- * row sealed under a key that is no longer configured can't be opened and is
- * left (and counted) for an operator. No-op without a key.
+ * Seal webhook signing secrets that are still plaintext, or sealed under
+ * `WEBHOOK_SECRET_KEY_PREVIOUS`, under the current `WEBHOOK_SECRET_KEY`
+ * (SI-189). The daily `webhook-secret-seal` job runs it.
+ *
+ * Only rows it can open are read: plaintext, and values whose prefix names the
+ * previous key (SI-200). A row under a key that is no longer configured is
+ * counted, never scanned, so however many of those sort first they can't use
+ * up the run's page budget and stall the rows behind them. The rest are read
+ * in pages of {@link SEAL_BATCH} by id, at most {@link SEAL_MAX_PAGES} pages
+ * and {@link SEAL_BATCH} seals a run. A row is rewritten only if its secret is
+ * still what was read, so a regeneration racing this is never overwritten.
+ *
+ * When a rotation has finished (no row is left under the previous key), the
+ * run says so in the log, which is the operator's cue that
+ * `WEBHOOK_SECRET_KEY_PREVIOUS` can be removed and that rotating again is
+ * safe. No-op without a key.
  */
 export async function sealStoredWebhookSecrets(
   db: D1Database,
   logger: Logger,
   keys: WebhookKeyEnv,
-): Promise<Result<{ sealed: number; unreadable: number }, AppError>> {
-  if (!keys.WEBHOOK_SECRET_KEY?.trim()) return ok({ sealed: 0, unreadable: 0 });
+): Promise<Result<SealRunResult, AppError>> {
+  const none = { sealed: 0, unreadable: 0, remaining: 0 };
+  if (!keys.WEBHOOK_SECRET_KEY?.trim()) return ok(none);
   try {
-    const prefix = await currentSealedPrefix(keys);
-    if (prefix === null) return ok({ sealed: 0, unreadable: 0 });
+    const current = await currentSealedPrefix(keys);
+    if (current === null) return ok(none);
+    const previous = await previousSealedPrefix(keys);
+    // Openable: plaintext, or sealed under the previous key. Its two `?` take
+    // the previous key's prefix; without a previous key they take a prefix no
+    // real key id produces (ids are hex), so that arm matches nothing. Plain
+    // `?` slots only: Node 22.13's SQLite (our engines floor) can't bind
+    // numbered `?NNN` slots from positional arguments.
+    const openable = "(substr(secret, 1, 4) != 'enc:' OR substr(secret, 1, length(?)) = ?)";
+    const previousOrNone = previous ?? `${SEALED_PREFIX}-:`;
     let sealed = 0;
-    let unreadable = 0;
     let cursor = "";
+    let failedToOpen = 0;
     for (let page = 0; page < SEAL_MAX_PAGES && sealed < SEAL_BATCH; page++) {
       const rows = await db
-        .prepare(
-          "SELECT id, secret FROM webhooks WHERE id > ? AND substr(secret, 1, ?) != ? ORDER BY id LIMIT ?",
-        )
-        .bind(cursor, prefix.length, prefix, SEAL_BATCH)
+        .prepare(`SELECT id, secret FROM webhooks WHERE id > ? AND ${openable} ORDER BY id LIMIT ?`)
+        .bind(cursor, previousOrNone, previousOrNone, SEAL_BATCH)
         .all<{ id: string; secret: string }>();
       for (const row of rows.results) {
         cursor = row.id;
         if (sealed >= SEAL_BATCH) break;
         const plaintext = await openWebhookSecret(row.secret, row.id, keys);
         if (plaintext === null) {
-          unreadable += 1;
+          // Named the previous key but didn't authenticate: tampered or
+          // malformed. Still counted in `remaining`, so the rotation is never
+          // reported finished while it is there, and in `unreadable`.
+          failedToOpen += 1;
           continue;
         }
         const result = await db
@@ -365,10 +402,34 @@ export async function sealStoredWebhookSecrets(
       }
       if (rows.results.length < SEAL_BATCH) break;
     }
-    if (sealed > 0 || unreadable > 0) {
-      logger.info("Sealed webhook signing secrets", { sealed, unreadable });
+
+    // Two counts over a table with one row per webhook, once a day.
+    const left = await db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN ${openable} THEN 1 ELSE 0 END) AS remaining,
+           SUM(CASE WHEN substr(secret, 1, 4) = 'enc:' AND substr(secret, 1, length(?)) != ?
+                     AND NOT ${openable} THEN 1 ELSE 0 END) AS stranded
+         FROM webhooks`,
+      )
+      .bind(previousOrNone, previousOrNone, current, current, previousOrNone, previousOrNone)
+      .first<{ remaining: number | null; stranded: number | null }>();
+    const remaining = left?.remaining ?? 0;
+    const unreadable = (left?.stranded ?? 0) + failedToOpen;
+
+    if (sealed > 0) logger.info("Sealed webhook signing secrets", { sealed, remaining });
+    if (unreadable > 0) {
+      logger.warn(
+        "Webhook signing secrets that can't be opened (sealed under a key that is no longer set, or failing authentication); their deliveries fail until each project regenerates its secret",
+        { unreadable, failedToOpen },
+      );
     }
-    return ok({ sealed, unreadable });
+    if (previous !== null && remaining === 0) {
+      logger.info(
+        "Webhook secret rotation complete: no row is left under WEBHOOK_SECRET_KEY_PREVIOUS, so it can be removed",
+      );
+    }
+    return ok({ sealed, unreadable, remaining });
   } catch (error) {
     const appError = toAppError(error, "sealStoredWebhookSecrets", {});
     logger.error("Failed to seal webhook signing secrets", appError);

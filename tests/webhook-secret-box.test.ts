@@ -171,7 +171,7 @@ describe("sealStoredWebhookSecrets", () => {
     const { db, raw } = makeSqliteD1();
     const webhook = await createIn(db);
     const result = await sealStoredWebhookSecrets(db, logger, {});
-    expect(result).toEqual({ success: true, data: { sealed: 0, unreadable: 0 } });
+    expect(result).toEqual({ success: true, data: { sealed: 0, unreadable: 0, remaining: 0 } });
     expect(storedSecret(raw, webhook.id)).toBe(webhook.secret);
   });
 
@@ -181,14 +181,14 @@ describe("sealStoredWebhookSecrets", () => {
     const keys = { WEBHOOK_SECRET_KEY: KEY_A };
     expect(await sealStoredWebhookSecrets(db, logger, keys)).toEqual({
       success: true,
-      data: { sealed: 1, unreadable: 0 },
+      data: { sealed: 1, unreadable: 0, remaining: 0 },
     });
     const stored = storedSecret(raw, webhook.id);
     expect(isSealed(stored)).toBe(true);
     expect(await openWebhookSecret(stored, webhook.id, keys)).toBe(webhook.secret);
     expect(await sealStoredWebhookSecrets(db, logger, keys)).toEqual({
       success: true,
-      data: { sealed: 0, unreadable: 0 },
+      data: { sealed: 0, unreadable: 0, remaining: 0 },
     });
   });
 
@@ -198,7 +198,7 @@ describe("sealStoredWebhookSecrets", () => {
     const rotated = { WEBHOOK_SECRET_KEY: KEY_B, WEBHOOK_SECRET_KEY_PREVIOUS: KEY_A };
     expect(await sealStoredWebhookSecrets(db, logger, rotated)).toEqual({
       success: true,
-      data: { sealed: 1, unreadable: 0 },
+      data: { sealed: 1, unreadable: 0, remaining: 0 },
     });
     expect(
       await openWebhookSecret(storedSecret(raw, webhook.id), webhook.id, {
@@ -234,9 +234,78 @@ describe("sealStoredWebhookSecrets", () => {
     const before = storedSecret(raw, webhook.id);
     expect(await sealStoredWebhookSecrets(db, logger, { WEBHOOK_SECRET_KEY: KEY_B })).toEqual({
       success: true,
-      data: { sealed: 0, unreadable: 1 },
+      data: { sealed: 0, unreadable: 1, remaining: 0 },
     });
     expect(storedSecret(raw, webhook.id)).toBe(before);
+  });
+
+  // SI-200: rows under a key that is gone used to be read and skipped one by
+  // one, so 2,000 of them sorting first used up a run's ten pages and the
+  // readable rows behind them were never reached.
+  it("never stalls behind rows sealed under a key it no longer has", async () => {
+    const { db, raw } = makeSqliteD1();
+    const insert = raw.prepare(
+      "INSERT INTO webhooks (id, project, project_id, url, secret, events, active, created_by, created_at) VALUES (?, 'p', 'proj_p', 'https://example.com/hook', ?, '*', 1, 'u', '2026-12-14')",
+    );
+    for (let i = 0; i < 2100; i++) {
+      insert.run(`wh_a${String(i).padStart(4, "0")}`, `enc:v1:0123456789abcdef:${"A".repeat(40)}`);
+    }
+    insert.run("wh_z0001", "stm_whsec_late");
+    const keys = { WEBHOOK_SECRET_KEY: KEY_A };
+    expect(await sealStoredWebhookSecrets(db, logger, keys)).toEqual({
+      success: true,
+      data: { sealed: 1, unreadable: 2100, remaining: 0 },
+    });
+    expect(await openWebhookSecret(storedSecret(raw, "wh_z0001"), "wh_z0001", keys)).toBe(
+      "stm_whsec_late",
+    );
+  });
+
+  it("never reports a rotation finished while a previous-key row fails to open", async () => {
+    const { db, raw } = makeSqliteD1();
+    const webhook = await createIn(db, { WEBHOOK_SECRET_KEY: KEY_A });
+    const sealedUnderA = storedSecret(raw, webhook.id);
+    // Same key id, broken ciphertext: names the previous key but can't open.
+    raw
+      .prepare("UPDATE webhooks SET secret = ? WHERE id = ?")
+      .run(
+        `${sealedUnderA.slice(0, sealedUnderA.lastIndexOf(":") + 1)}${"B".repeat(40)}`,
+        webhook.id,
+      );
+    const rotated = { WEBHOOK_SECRET_KEY: KEY_B, WEBHOOK_SECRET_KEY_PREVIOUS: KEY_A };
+    const info = vi.spyOn(logger, "info");
+    expect(await sealStoredWebhookSecrets(db, logger, rotated)).toEqual({
+      success: true,
+      data: { sealed: 0, unreadable: 1, remaining: 1 },
+    });
+    expect(info.mock.calls.some(([msg]) => String(msg).includes("rotation complete"))).toBe(false);
+    info.mockRestore();
+  });
+
+  it("reports what is left of a rotation and logs when it has finished", async () => {
+    const { db, raw } = makeSqliteD1();
+    const insert = raw.prepare(
+      "INSERT INTO webhooks (id, project, project_id, url, secret, events, active, created_by, created_at) VALUES (?, 'p', 'proj_p', 'https://example.com/hook', ?, '*', 1, 'u', '2026-12-14')",
+    );
+    for (let i = 0; i < 250; i++) insert.run(`wh_${String(i).padStart(4, "0")}`, `stm_whsec_${i}`);
+    const first = await sealStoredWebhookSecrets(db, logger, { WEBHOOK_SECRET_KEY: KEY_A });
+    expect(first).toEqual({ success: true, data: { sealed: 200, unreadable: 0, remaining: 50 } });
+    await sealStoredWebhookSecrets(db, logger, { WEBHOOK_SECRET_KEY: KEY_A });
+
+    const rotated = { WEBHOOK_SECRET_KEY: KEY_B, WEBHOOK_SECRET_KEY_PREVIOUS: KEY_A };
+    const info = vi.spyOn(logger, "info");
+    const a = await sealStoredWebhookSecrets(db, logger, rotated);
+    expect(a).toEqual({ success: true, data: { sealed: 200, unreadable: 0, remaining: 50 } });
+    expect(info.mock.calls.some(([msg]) => String(msg).includes("rotation complete"))).toBe(false);
+    const b = await sealStoredWebhookSecrets(db, logger, rotated);
+    expect(b).toEqual({ success: true, data: { sealed: 50, unreadable: 0, remaining: 0 } });
+    expect(info.mock.calls.some(([msg]) => String(msg).includes("rotation complete"))).toBe(true);
+    info.mockRestore();
+    expect(
+      await openWebhookSecret(storedSecret(raw, "wh_0249"), "wh_0249", {
+        WEBHOOK_SECRET_KEY: KEY_B,
+      }),
+    ).toBe("stm_whsec_249");
   });
 });
 

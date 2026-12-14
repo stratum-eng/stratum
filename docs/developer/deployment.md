@@ -518,8 +518,36 @@ npx wrangler secret put BACKUP_ENCRYPTION_SECRET
 # at least 32 characters). Unset, they are stored in plaintext. The daily
 # webhook-secret-seal job seals existing rows. To rotate, move the old value to
 # WEBHOOK_SECRET_KEY_PREVIOUS and set a new WEBHOOK_SECRET_KEY; the job re-seals.
+# See "Rotating WEBHOOK_SECRET_KEY" below before rotating a second time.
 npx wrangler secret put WEBHOOK_SECRET_KEY
 ```
+
+**Rotating `WEBHOOK_SECRET_KEY`.** The daily `webhook-secret-seal` job
+re-seals at most 200 webhook signing secrets a run, so a rotation finishes over
+as many days as you have hundreds of webhooks. Only two keys are ever
+configured: rotating again before the job has finished strands every row still
+under the oldest key, and those webhooks fail to deliver until each project
+regenerates its secret. So:
+
+1. Move the current value to `WEBHOOK_SECRET_KEY_PREVIOUS` and set a new
+   `WEBHOOK_SECRET_KEY`.
+2. Wait until the job logs `Webhook secret rotation complete`. Each run also
+   logs how many rows are `remaining`, and warns if any row is sealed under a
+   key that is no longer set.
+3. Only then delete `WEBHOOK_SECRET_KEY_PREVIOUS`, or rotate again.
+
+To check by hand, count rows per key. A sealed value is
+`enc:v1:<key id>:<ciphertext>`, and a key id is 16 hex characters:
+
+```bash
+npx wrangler d1 execute stratum --remote --command \
+  "SELECT CASE WHEN secret LIKE 'enc:v1:%' THEN substr(secret, 8, 16) ELSE 'plaintext' END AS key, COUNT(*) AS rows FROM webhooks GROUP BY key"
+```
+
+The key id that rows sealed since the rotation carry is the current one. The
+rotation is finished when no row is plaintext or carries the previous key's id.
+Rows under any other id were sealed under a key that is already gone: they stay
+unreadable, and they don't hold up a rotation.
 
 **Staging:**
 ```bash
