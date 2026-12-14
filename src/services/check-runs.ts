@@ -49,6 +49,7 @@ import {
   applyCheckReport,
   ciMinutesByInstanceSince,
   ciMinutesUsedSince,
+  ciRunFailedWithSince,
   createCheckRuns,
   expireOverdueChecks,
   failCheckRuns,
@@ -73,6 +74,7 @@ import { validateWebhookUrl } from "../utils/validation";
 import {
   CI_DEADLINE_ALLOWANCE_MS,
   CI_EXECUTOR_SECRET_REF,
+  CI_SPEND_REFUSAL_LEAD,
   buildCiJobSpec,
   ciCheckDeadline,
   ciChecksPaused,
@@ -88,6 +90,9 @@ import {
   submitCiJob,
 } from "./ci-executor";
 import { raiseOpsAlert } from "./ops-alerts";
+
+/** How a check run's summary begins when its dispatch failed. */
+const CI_DISPATCH_FAILED_LEAD = "Dispatch failed: ";
 
 /** Header carrying `sha256=<hex HMAC-SHA256 of the raw body>`, in both directions. */
 export const CHECK_SIGNATURE_HEADER = "X-Stratum-Signature";
@@ -336,7 +341,7 @@ async function dispatchEntry(
   const failure = await deliverDispatch(env, logger, target, entry, created.data, deadline);
   if (failure === null) return ok({ runs: created.data, failure: null });
 
-  const summary = `Dispatch failed: ${failure}.`;
+  const summary = `${CI_DISPATCH_FAILED_LEAD}${failure}.`;
   logger.warn("Check dispatch failed; marking its runs errored", {
     changeId: target.changeId,
     revision: target.headSha,
@@ -353,9 +358,8 @@ async function dispatchEntry(
  * Why the instance's monthly first-party CI spend cap refuses this job, or
  * `null` when it may run. Counts every project's minutes, priced by container
  * size, with this job's own runs left out. The first refusal of a month
- * raises an operational alert (one open issue per month, however many jobs
- * are refused); the refusal itself names no amounts, since another project's
- * owner reads it.
+ * raises an operational alert; the refusal itself names no amounts, since
+ * another project's owner reads it.
  */
 async function ciSpendCheck(
   env: Env,
@@ -383,6 +387,16 @@ async function ciSpendCheck(
   const spend = ciSpendUsd(minutes.data);
   const refusal = ciSpendRefusal(limit, spend, now);
   if (refusal === null) return null;
+  // Only the month's first refusal alerts. Later ones would each carry new
+  // figures, which the alert counts as a new finding (a comment, or a mail
+  // when no alert project is set). If the look fails, alert anyway.
+  const earlier = await ciRunFailedWithSince(
+    env.DB,
+    logger,
+    month.start,
+    `${CI_DISPATCH_FAILED_LEAD}${CI_SPEND_REFUSAL_LEAD}`,
+  );
+  if (earlier.success && earlier.data) return refusal;
   const period = month.start.toISOString().slice(0, 7);
   try {
     await raiseOpsAlert(env, logger, {
@@ -545,7 +559,7 @@ async function dispatchCiJob(
   const failure = await deliverCiJob(env, logger, target, config, created.data, deadline, now);
   if (failure === null) return ok({ runs: created.data, failure: null });
 
-  const summary = `Dispatch failed: ${failure}.`;
+  const summary = `${CI_DISPATCH_FAILED_LEAD}${failure}.`;
   logger.warn("CI job dispatch failed; marking its runs errored", {
     changeId: target.changeId,
     revision: target.headSha,

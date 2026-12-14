@@ -354,6 +354,10 @@ export function ciSpendLimit(
   return { usd };
 }
 
+/** How {@link ciSpendRefusal} begins when the cap is reached. */
+export const CI_SPEND_REFUSAL_LEAD =
+  "this instance's first-party CI has reached its monthly spend limit";
+
 /**
  * Why no first-party CI job may start on this instance this month, or `null`
  * when one may. Like {@link ciMinutesRefusal}, held minutes count. The text
@@ -371,7 +375,7 @@ export function ciSpendRefusal(
   }
   if (spend.used + spend.reserved < limit.usd) return null;
   const reset = ciMinutesMonth(now).reset.toISOString().slice(0, 10);
-  return `this instance's first-party CI has reached its monthly spend limit; it resets on ${reset} (UTC)`;
+  return `${CI_SPEND_REFUSAL_LEAD}; it resets on ${reset} (UTC)`;
 }
 
 /**

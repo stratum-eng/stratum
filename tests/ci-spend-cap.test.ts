@@ -10,7 +10,11 @@ import {
   ciSpendRefusal,
   ciSpendUsd,
 } from "../src/services/ci-executor";
-import { ciMinutesByInstanceSince, createCheckRuns } from "../src/storage/checks";
+import {
+  ciMinutesByInstanceSince,
+  ciRunFailedWithSince,
+  createCheckRuns,
+} from "../src/storage/checks";
 import type { Logger } from "../src/utils/logger";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -199,5 +203,32 @@ describe("createCheckRuns", () => {
       { change_id: "chg_plain", ci_instance: null },
       { change_id: "chg_sized", ci_instance: "standard-3" },
     ]);
+  });
+});
+
+describe("ciRunFailedWithSince", () => {
+  it("finds a first-party run failed this month with that summary, and nothing else", async () => {
+    const { db, raw } = makeSqliteD1();
+    const insert = raw.prepare(
+      `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status, secret_ref,
+         ci_config_digest, summary, created_at, updated_at, deadline_at)
+       VALUES (?, ?, 'p', 'rev', 'test', 1, ?, 'x', ?, ?, ?, ?, ?)`,
+    );
+    const lead = "Dispatch failed: this instance's first-party CI has reached";
+    const since = new Date("2026-12-01T00:00:00.000Z");
+    const look = async () => {
+      const found = await ciRunFailedWithSince(db, logger, since, lead);
+      if (!found.success) throw found.error;
+      return found.data;
+    };
+    const at = NOW.toISOString();
+    // Last month's refusal, a project runner's, another failure, and a passed run.
+    insert.run("a", "c1", "errored", "d", `${lead} it.`, "2026-11-30T23:00:00.000Z", at, at);
+    insert.run("b", "c2", "errored", null, `${lead} it.`, at, at, at);
+    insert.run("c", "c3", "errored", "d", "Dispatch failed: something else.", at, at, at);
+    insert.run("d", "c4", "passed", "d", `${lead} it.`, at, at, at);
+    expect(await look()).toBe(false);
+    insert.run("e", "c5", "errored", "d", `${lead} it.`, at, at, at);
+    expect(await look()).toBe(true);
   });
 });

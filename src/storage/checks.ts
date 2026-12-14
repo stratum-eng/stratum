@@ -433,6 +433,35 @@ export async function ciMinutesUsedSince(
   }
 }
 
+/**
+ * Whether a first-party CI run created since `since` was failed with a
+ * summary that starts with `summaryLead`: how the instance's spend cap tells
+ * the month's first refusal (which raises an operational alert) from the
+ * ones after it (SI-118 part 3).
+ */
+export async function ciRunFailedWithSince(
+  db: D1Database,
+  logger: Logger,
+  since: Date,
+  summaryLead: string,
+): Promise<Result<boolean, Error>> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT 1 AS found FROM checks
+         WHERE status = 'errored' AND ci_config_digest IS NOT NULL
+           AND created_at >= ? AND substr(summary, 1, ?) = ?
+         LIMIT 1`,
+      )
+      .bind(since.toISOString(), summaryLead.length, summaryLead)
+      .first<{ found: number }>();
+    return ok(row !== null);
+  } catch (error) {
+    logger.error("Failed to look for an earlier CI refusal", toError(error));
+    return err(toError(error));
+  }
+}
+
 /** First-party CI minutes on one container size, in {@link ciMinutesByInstanceSince}'s terms. */
 export interface CiInstanceMinutes extends CiMinutesUsage {
   /** The size the jobs asked for, or `defaultInstance` where they asked for none. */

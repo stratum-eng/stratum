@@ -45,6 +45,12 @@ vi.mock("../src/storage/repo-snapshot", async (importActual) => {
   return { ...actual, readRepoSnapshot: vi.fn(async () => ({ success: true, data: null })) };
 });
 
+vi.mock("../src/services/ops-alerts", async (importActual) => {
+  const actual = await importActual<typeof import("../src/services/ops-alerts")>();
+  return { ...actual, raiseOpsAlert: vi.fn(actual.raiseOpsAlert) };
+});
+
+import { raiseOpsAlert } from "../src/services/ops-alerts";
 import { getCommitLogPreferNative } from "../src/storage/artifacts-reads";
 import { freshRepoToken, getDiffBetweenRepos, readFileFromRepo } from "../src/storage/git-ops";
 import { fakeCredential } from "./helpers/fake-credential";
@@ -672,6 +678,24 @@ describe("dispatching a job", () => {
       /^Dispatch failed: this instance's first-party CI has reached its monthly spend limit; it resets on \d{4}-\d{2}-01 \(UTC\)\.$/,
     );
     expect(summary).not.toContain("$");
+  });
+
+  it("raises the spend cap alert on the month's first refusal only", async () => {
+    midMonth();
+    env.CI_EXECUTOR_MONTHLY_USD = "0.05";
+    await otherProjectStep(50, null);
+    const alerts = vi.mocked(raiseOpsAlert);
+    alerts.mockClear();
+
+    const first = await createChange();
+    expect(alerts).toHaveBeenCalledTimes(1);
+    expect(alerts.mock.calls[0]?.[2].title).toMatch(/monthly spend cap \(\d{4}-\d{2}\)$/);
+
+    // A later refusal this month is not a new finding.
+    const second = await createChange();
+    expect(second.id).not.toBe(first.id);
+    expect((await listChecks(second.id))[0]?.summary).toMatch(/monthly spend limit/);
+    expect(alerts).toHaveBeenCalledTimes(1);
   });
 
   it("prices minutes by the container size they ran on", async () => {
