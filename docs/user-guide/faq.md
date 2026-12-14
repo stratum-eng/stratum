@@ -523,6 +523,9 @@ separately. The differences are deliberate:
 Events also carry identity attribution: the `distinctId` is the acting user's
 id (or `server` for unattributed requests, and `system` for events no person
 caused — both marked personless) so usage can be counted per account.
+`stratum.change.evaluated` is the one system event attributed to a person: the
+verdict is the system's, so `actor_type` stays `system`, but it is sent under
+the change author's id, and that author's opt-out governs it.
 
 **An agent is attributed to the person who owns it**, not to itself. An agent
 token is a credential you minted, acting under your account — your opt-out

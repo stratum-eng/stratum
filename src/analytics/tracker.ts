@@ -31,6 +31,7 @@
  */
 import type { Context } from "hono";
 import { getAgent } from "../storage/agents";
+import { getChange } from "../storage/changes";
 import type { EventRecord } from "../storage/events";
 import { getUser } from "../storage/users";
 import type { Env } from "../types";
@@ -91,6 +92,14 @@ export const ANONYMOUS_DISTINCT_ID = "server";
 
 /** The sentinel distinct id for an event no person caused. */
 export const SYSTEM_DISTINCT_ID = "system";
+
+/** Personless, and permitted: an event no person caused. */
+const SYSTEM_ACTOR: AnalyticsActor = {
+  distinctId: SYSTEM_DISTINCT_ID,
+  kind: "system",
+  optedOut: false,
+  attributed: false,
+};
 
 /** An actor that permits nothing. Returned wherever a preference cannot be established. */
 const SUPPRESSED_ACTOR: AnalyticsActor = {
@@ -326,16 +335,10 @@ export async function trackerForEventActor(
   waitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<AnalyticsTracker> {
   if (event.actorType === "system") {
-    return createTracker(
-      env,
-      {
-        distinctId: SYSTEM_DISTINCT_ID,
-        kind: "system",
-        optedOut: false,
-        attributed: false,
-      },
-      waitUntil,
-    );
+    if (event.type === "change.evaluated") {
+      return trackerForEvaluatedChange(env, event, logger, waitUntil);
+    }
+    return createTracker(env, SYSTEM_ACTOR, waitUntil);
   }
 
   // A user- or agent-authored row with no actor id: `change-flow.ts` builds
@@ -391,6 +394,57 @@ export async function trackerForEventActor(
 }
 
 /**
+ * A tracker for `change.evaluated`: the verdict is the system's, the change is
+ * a person's.
+ *
+ * The outbox row stays system-authored, because evaluation is not something a
+ * person does and webhook receivers rely on that. But exported personless, the
+ * event cannot be a step in any per-person funnel: "did this account ever get a
+ * change evaluated" was unanswerable, so the activation funnel jumped straight
+ * from "created a project" to "merged". So the analytics twin is attributed to
+ * the change's author (a user, or an agent's owner, exactly as the change row
+ * records it), and `actor_type` still says `system`.
+ *
+ * Attribution makes this person-identifying, so the author's opt-out governs
+ * it like any other event of theirs, and an unreadable preference suppresses
+ * it. A change that cannot be read, or that records no author, is exported
+ * personless as before: there is then no person to attribute it to.
+ */
+async function trackerForEvaluatedChange(
+  env: Env,
+  event: EventRecord,
+  logger: Logger,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<AnalyticsTracker> {
+  const changeId = event.payload?.changeId;
+  if (typeof changeId !== "string" || !changeId) {
+    return createTracker(env, SYSTEM_ACTOR, waitUntil);
+  }
+  const change = await getChange(env.DB, logger, changeId);
+  const authorId = change.success ? change.data.createdByUserId : undefined;
+  if (!authorId) return createTracker(env, SYSTEM_ACTOR, waitUntil);
+
+  const author = await getUser(env.DB, authorId, logger);
+  if (!author.success) {
+    logger.warn("User lookup failed for telemetry preference; suppressing event", {
+      eventId: event.id,
+      authorId,
+    });
+    return createTracker(env, SUPPRESSED_ACTOR, waitUntil);
+  }
+  return createTracker(
+    env,
+    {
+      distinctId: authorId,
+      kind: "system",
+      optedOut: author.data.telemetryOptOut === true,
+      attributed: true,
+    },
+    waitUntil,
+  );
+}
+
+/**
  * A tracker for work no person initiated — cron sweeps, queue consumers
  * reporting on themselves.
  *
@@ -402,11 +456,7 @@ export function trackerForSystem(
   env: Env,
   waitUntil?: (promise: Promise<unknown>) => void,
 ): AnalyticsTracker {
-  return createTracker(
-    env,
-    { distinctId: SYSTEM_DISTINCT_ID, kind: "system", optedOut: false, attributed: false },
-    waitUntil,
-  );
+  return createTracker(env, SYSTEM_ACTOR, waitUntil);
 }
 
 /** A logger for analytics call sites that have none of their own. */
