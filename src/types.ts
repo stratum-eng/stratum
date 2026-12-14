@@ -243,6 +243,15 @@ export interface Env {
    * public HTML is not a secret.
    */
   POSTHOG_PUBLIC_KEY?: string;
+  /**
+   * Browser analytics in the application runs only when this is `"on"`
+   * (SI-188). `POSTHOG_PUBLIC_KEY` comes from a deploy-time `--var`, so on its
+   * own a repository variable could switch on third-party JavaScript in every
+   * user's browser with no change to the code or the docs. This flag lives in
+   * `wrangler.toml`, which the deploy never overrides, so turning it on is a
+   * reviewed change. It does not affect the docs site.
+   */
+  BROWSER_ANALYTICS?: string;
   POSTHOG_HOST?: string;
   /**
    * A PostHog personal API key with the `person:write` scope, used only to

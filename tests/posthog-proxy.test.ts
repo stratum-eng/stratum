@@ -14,6 +14,7 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
     DB: {} as D1Database,
     POSTHOG_HOST: "https://app.posthog.com",
     POSTHOG_PUBLIC_KEY: "phc_test123",
+    BROWSER_ANALYTICS: "on",
     ...overrides,
   } as unknown as Env;
 }

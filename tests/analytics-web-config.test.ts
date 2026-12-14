@@ -3,6 +3,7 @@ import {
   PROXY_PREFIX,
   SDK_PATH,
   type WebAnalyticsInput,
+  browserAnalyticsEnabled,
   isSelfReferential,
   resolvePostHogRegion,
   webAnalyticsConfig,
@@ -13,6 +14,7 @@ import { isPostHogProxyPath, isPostHogSdkPath } from "../src/routes/posthog-prox
 function allowed(overrides: Partial<WebAnalyticsInput> = {}): WebAnalyticsInput {
   return {
     publicKey: "phc_abc123",
+    browserAnalytics: "on",
     host: "https://app.posthog.com",
     telemetryDisabled: undefined,
     environment: "production",
@@ -166,5 +168,31 @@ describe("SDK path", () => {
     for (const token of ["posthog", "analytics", "track", "ingest", "telemetry"]) {
       expect(PROXY_PREFIX).not.toContain(token);
     }
+  });
+});
+
+describe("webAnalyticsConfig — the code-side switch (SI-188)", () => {
+  it("returns a config only when BROWSER_ANALYTICS is exactly on", () => {
+    expect(webAnalyticsConfig(allowed())).not.toBeNull();
+    expect(webAnalyticsConfig(allowed({ browserAnalytics: " on " }))).not.toBeNull();
+    for (const value of [undefined, "", "off", "true", "1", "ON", "yes"]) {
+      expect(webAnalyticsConfig(allowed({ browserAnalytics: value })), String(value)).toBeNull();
+    }
+  });
+});
+
+describe("browserAnalyticsEnabled", () => {
+  it("keeps the proxy inert unless the switch is on, whatever the key", () => {
+    const key = { POSTHOG_PUBLIC_KEY: "phc_abc123" };
+    expect(browserAnalyticsEnabled({ ...key, BROWSER_ANALYTICS: "on" })).toBe(true);
+    expect(browserAnalyticsEnabled(key)).toBe(false);
+    expect(browserAnalyticsEnabled({ ...key, BROWSER_ANALYTICS: "off" })).toBe(false);
+    expect(
+      browserAnalyticsEnabled({
+        ...key,
+        BROWSER_ANALYTICS: "on",
+        STRATUM_TELEMETRY_DISABLED: "true",
+      }),
+    ).toBe(false);
   });
 });

@@ -155,6 +155,7 @@ export const webAnalyticsMiddleware: MiddlewareHandler<{ Bindings: Env }> = asyn
 
   const config = webAnalyticsConfig({
     publicKey: c.env.POSTHOG_PUBLIC_KEY,
+    browserAnalytics: c.env.BROWSER_ANALYTICS,
     host: c.env.POSTHOG_HOST,
     telemetryDisabled: c.env.STRATUM_TELEMETRY_DISABLED,
     environment: c.env.STRATUM_ENVIRONMENT,

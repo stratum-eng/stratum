@@ -316,7 +316,11 @@ describe("CSP nonce sweep — full responses", () => {
    * covering the analytics path.
    */
   function makeEnvWithAnalytics(): Env {
-    return { ...makeEnv(), POSTHOG_PUBLIC_KEY: "phc_sweep" } as unknown as Env;
+    return {
+      ...makeEnv(),
+      POSTHOG_PUBLIC_KEY: "phc_sweep",
+      BROWSER_ANALYTICS: "on",
+    } as unknown as Env;
   }
 
   it("GET /auth/signup with analytics on: every script, injected ones included, is nonce'd", async () => {
