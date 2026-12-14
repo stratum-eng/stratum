@@ -90,9 +90,14 @@ vanish on restore. The new ref can only point at an object the repository
 already holds, so branch creation cannot introduce content that has not passed
 the change gate.
 
+A branch started from the default branch or another branch only writes the ref,
+so it costs the same on any size of repository. A full sha start point reads the
+default branch's history to check the commit, so it takes longer on a large one.
+
 **Writers only** (a non-writer gets `404`). `400` for an invalid name or an
 unresolvable start point. Three distinct `409`s: `BRANCH_EXISTS` if the name is
-taken, `BRANCH_NAME_CONFLICT` if it collides with an existing ref path (`release`
+taken (also when another request creates it while this one is in flight; the
+existing branch is never moved), `BRANCH_NAME_CONFLICT` if it collides with an existing ref path (`release`
 when `release/2.x` exists — git stores refs as paths, so one cannot be both a
 file and a directory), and `NO_DEFAULT_BRANCH` if the configured default branch
 is not advertised by the remote and there is therefore nothing to default to.

@@ -52,6 +52,8 @@ let bare = "";
 let seen: Seen[] = [];
 /** Runs once, just before the server answers the push's ref advertisement. */
 let beforeReceivePackAdvert: (() => void) | null = null;
+/** Runs once, just before the server applies the push itself. */
+let beforeReceivePackPost: (() => void) | null = null;
 
 /** The bytes of a CGI response, split into status, headers and body. */
 function parseCgi(out: Uint8Array): Response {
@@ -86,6 +88,11 @@ async function serve(input: string | URL | Request, init?: RequestInit): Promise
   if (service === "git-receive-pack" && method === "GET" && beforeReceivePackAdvert) {
     const hook = beforeReceivePackAdvert;
     beforeReceivePackAdvert = null;
+    hook();
+  }
+  if (service === "git-receive-pack" && method === "POST" && beforeReceivePackPost) {
+    const hook = beforeReceivePackPost;
+    beforeReceivePackPost = null;
     hook();
   }
   seen.push({ method, service, body });
@@ -130,6 +137,7 @@ function ref(name: string): string | null {
 beforeEach(() => {
   seen = [];
   beforeReceivePackAdvert = null;
+  beforeReceivePackPost = null;
   root = execFileSync("mktemp", ["-d"], { encoding: "utf8" }).trim();
   const work = `${root}/work`;
   bare = `${root}/repo.git`;
@@ -188,6 +196,20 @@ describe("branch writes on the wire", () => {
     expect(result.error).toEqual({ kind: "exists", name: "feature/x" });
     expect(ref("feature/x")).toBe(ref("release"));
     expect(seen.filter((r) => r.service === "git-receive-pack" && r.method === "POST")).toEqual([]);
+  });
+
+  it("reports a branch made after the push's advertisement as existing, and leaves it", async () => {
+    // The ref command claims the branch does not exist, so the remote refuses
+    // it, and that refusal is the same answer as the pre-check's.
+    beforeReceivePackPost = () => git(bare, ["branch", "feature/x", "release"]);
+    const result = await createBranchRef(REMOTE, "tok", logger, {
+      name: "feature/x",
+      defaultBranch: "main",
+    });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error).toEqual({ kind: "exists", name: "feature/x" });
+    expect(ref("feature/x")).toBe(ref("release"));
   });
 
   it("deletes a branch with no clone", async () => {
