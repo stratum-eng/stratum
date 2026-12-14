@@ -31,12 +31,17 @@ export function createHttpClient(opts: { onNetworkMs?: (ms: number) => void } = 
       method = "GET",
       headers = {},
       body: requestBody,
+      signal,
     }: {
       url: string;
       method?: string;
       headers?: Record<string, string>;
       body?: AsyncIterableIterator<Uint8Array>;
+      /** Stops the request and its response body. isomorphic-git never passes
+       * one; {@link withRequestSignal} adds it (SI-32). */
+      signal?: AbortSignal;
     }) {
+      signal?.throwIfAborted();
       // Buffer the full body before sending — Cloudflare Workers doesn't support
       // half-duplex streaming on outbound fetch(), so a ReadableStream body may be
       // silently dropped, causing the git server to return an empty response.
@@ -60,6 +65,7 @@ export function createHttpClient(opts: { onNetworkMs?: (ms: number) => void } = 
         method,
         headers,
         body,
+        ...(signal ? { signal } : {}),
       });
       opts.onNetworkMs?.(Date.now() - fetchStart);
 
@@ -74,6 +80,7 @@ export function createHttpClient(opts: { onNetworkMs?: (ms: number) => void } = 
         const reader = response.body.getReader();
         try {
           while (true) {
+            signal?.throwIfAborted();
             const { value, done } = await reader.read();
             if (done) break;
             yield value;
@@ -96,6 +103,16 @@ export function createHttpClient(opts: { onNetworkMs?: (ms: number) => void } = 
 }
 
 type HttpClient = ReturnType<typeof createHttpClient>;
+
+/**
+ * `client`, with `signal` on every request it makes. isomorphic-git has no way
+ * to cancel an operation, but its requests all go through the client, so
+ * aborting `signal` stops the fetch and the response body under it, and the
+ * operation fails soon after (SI-32).
+ */
+export function withRequestSignal(client: HttpClient, signal: AbortSignal): HttpClient {
+  return { request: (request) => client.request({ ...request, signal }) };
+}
 
 // Default (uninstrumented) client used by every non-benchmarked path.
 const http = createHttpClient();
@@ -149,6 +166,45 @@ export async function withTimeout<T>(
     return await Promise.race([promise, timeoutPromise]);
   } finally {
     if (timeoutHandle) clearTimeout(timeoutHandle);
+  }
+}
+
+/**
+ * How long {@link withAbortableTimeout} waits, after aborting a timed-out
+ * step, for that step to stop. A git step whose requests were aborted fails
+ * within moments; one still unpacking what it already downloaded runs to the
+ * end of that, which this allows for.
+ */
+export const ABORT_SETTLE_MS = 5_000;
+
+/**
+ * {@link withTimeout} for a step that can be told to stop. `run` gets a signal
+ * to pass on (for git, through {@link withRequestSignal}). When time runs out
+ * the signal is aborted, and the `TimeoutError` is thrown only once the step
+ * has settled or {@link ABORT_SETTLE_MS} has passed. So a caller that frees a
+ * resource after a timeout, like the diff-build slot, doesn't free it while
+ * the step it timed out is still downloading into memory (SI-32).
+ */
+export async function withAbortableTimeout<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  what: string,
+  settleMs: number = ABORT_SETTLE_MS,
+): Promise<T> {
+  const controller = new AbortController();
+  const step = run(controller.signal);
+  try {
+    return await withTimeout(step, timeoutMs, what);
+  } catch (error) {
+    if (error instanceof TimeoutError) {
+      controller.abort(error);
+      const settled = step.then(
+        () => undefined,
+        () => undefined,
+      );
+      await withTimeout(settled, settleMs, `${what}: stopping`).catch(() => undefined);
+    }
+    throw error;
   }
 }
 
@@ -921,18 +977,19 @@ export function fetchRemoteTag(
   name: string,
   opts: { fullHistory?: boolean; timeoutMs?: number; httpClient?: HttpClient } = {},
 ): Promise<Awaited<ReturnType<typeof git.fetch>>> {
-  return withTimeout(
-    git.fetch({
-      fs,
-      http: opts.httpClient ?? http,
-      dir: DIR,
-      url: remote,
-      singleBranch: true,
-      remoteRef: `refs/tags/${name}`,
-      tags: true,
-      ...(opts.fullHistory ? {} : { depth: 50 }),
-      onAuth: makeAuth(token),
-    }),
+  return withAbortableTimeout(
+    (signal) =>
+      git.fetch({
+        fs,
+        http: withRequestSignal(opts.httpClient ?? http, signal),
+        dir: DIR,
+        url: remote,
+        singleBranch: true,
+        remoteRef: `refs/tags/${name}`,
+        tags: true,
+        ...(opts.fullHistory ? {} : { depth: 50 }),
+        onAuth: makeAuth(token),
+      }),
     opts.timeoutMs ?? TAG_FETCH_TIMEOUT_MS,
     `cloneRepo: git.fetch tag ${name}`,
   );
@@ -970,32 +1027,33 @@ export async function cloneRepo(
 
   const fs = new MemoryFS().toNodeFS();
   const cloneResult = await fromPromise(
-    withTimeout(
-      git.clone({
-        fs,
-        http: httpClient,
-        dir: DIR,
-        url: remote,
-        // The repo's default branch: "main" for Stratum-native repos, but imported
-        // repos keep their source branch name (master/trunk/…) — see
-        // projectDefaultBranch in ../types.
-        ref: opts.ref ?? "main",
-        singleBranch: true,
-        // Merges only need recent history (fast shallow clone). Backup needs the FULL
-        // reachable history so the resulting pack is reachability-closed and restores
-        // to the true tip — a 50-commit shallow clone silently drops older ancestors,
-        // producing a snapshot that can't be restored past commit 50.
-        //
-        // `depth` is overridable because a caller that deepens afterwards has to
-        // start both sides at the SAME window. `syncFromGitHub` fetches the source
-        // at its own `depth`; if this clone stayed pinned at 50 while that was
-        // larger, the project side would sit shallower than the retry loop's
-        // starting window believes, and a merge base the source already has could
-        // be reported as SYNC_DIVERGED without the project ever being deepened.
-        ...(opts.fullHistory ? {} : { depth: opts.depth ?? DEFAULT_SHALLOW_DEPTH }),
-        ...(opts.noCheckout ? { noCheckout: true } : {}),
-        onAuth: makeAuth(token),
-      }),
+    withAbortableTimeout(
+      (signal) =>
+        git.clone({
+          fs,
+          http: withRequestSignal(httpClient, signal),
+          dir: DIR,
+          url: remote,
+          // The repo's default branch: "main" for Stratum-native repos, but imported
+          // repos keep their source branch name (master/trunk/…) — see
+          // projectDefaultBranch in ../types.
+          ref: opts.ref ?? "main",
+          singleBranch: true,
+          // Merges only need recent history (fast shallow clone). Backup needs the FULL
+          // reachable history so the resulting pack is reachability-closed and restores
+          // to the true tip — a 50-commit shallow clone silently drops older ancestors,
+          // producing a snapshot that can't be restored past commit 50.
+          //
+          // `depth` is overridable because a caller that deepens afterwards has to
+          // start both sides at the SAME window. `syncFromGitHub` fetches the source
+          // at its own `depth`; if this clone stayed pinned at 50 while that was
+          // larger, the project side would sit shallower than the retry loop's
+          // starting window believes, and a merge base the source already has could
+          // be reported as SYNC_DIVERGED without the project ever being deepened.
+          ...(opts.fullHistory ? {} : { depth: opts.depth ?? DEFAULT_SHALLOW_DEPTH }),
+          ...(opts.noCheckout ? { noCheckout: true } : {}),
+          onAuth: makeAuth(token),
+        }),
       opts.timeoutMs ?? CLONE_TIMEOUT_MS,
       "cloneRepo: git.clone",
     ),
@@ -1024,8 +1082,13 @@ export async function cloneRepo(
   let totalTagCount = 0;
   if (opts.includeTags) {
     const remoteInfoResult = await fromPromise(
-      withTimeout(
-        git.getRemoteInfo({ http: httpClient, url: remote, onAuth: makeAuth(token) }),
+      withAbortableTimeout(
+        (signal) =>
+          git.getRemoteInfo({
+            http: withRequestSignal(httpClient, signal),
+            url: remote,
+            onAuth: makeAuth(token),
+          }),
         opts.timeoutMs ?? TAG_FETCH_TIMEOUT_MS,
         "cloneRepo: git.getRemoteInfo",
       ),
@@ -4801,18 +4864,19 @@ export function deepenClone(
 ): DeepenFetch {
   return async (increment) => {
     const result = await fromPromise(
-      withTimeout(
-        git.fetch({
-          fs,
-          http,
-          dir: DIR,
-          remote: "origin",
-          ref: branch,
-          singleBranch: true,
-          depth: increment,
-          relative: true,
-          onAuth: makeAuth(token),
-        }),
+      withAbortableTimeout(
+        (signal) =>
+          git.fetch({
+            fs,
+            http: withRequestSignal(http, signal),
+            dir: DIR,
+            remote: "origin",
+            ref: branch,
+            singleBranch: true,
+            depth: increment,
+            relative: true,
+            onAuth: makeAuth(token),
+          }),
         DEEPEN_FETCH_TIMEOUT_MS,
         "deepenClone: git.fetch",
       ),
