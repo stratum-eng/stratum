@@ -487,10 +487,14 @@ CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS = "@acme/api"
 ```
 
 Minutes are the steps' own run time, from their check runs' start and end
-(container start-up is not counted), by the month each step started. Once a
-project has used its minutes, a new job is not sent and its checks are
-`errored` with "this project has used N of its M first-party CI minutes this
-month; the limit resets on YYYY-MM-01 (UTC)". A job already running finishes.
+(container start-up is not counted), by the month each step started. A job
+still queued or running also holds what it may yet use, up to its own time
+limit, so jobs sent close together cannot all slip under the cap; a project
+can go over by at most the length of the last job let through. Once a
+project's used and held minutes reach the cap, a new job is not sent and its
+checks are `errored` with "this project has used N of its M first-party CI
+minutes this month; the limit resets on YYYY-MM-01 (UTC)". A job already
+running finishes.
 Unset or empty, there is no limit; a value that is not a whole number from 1
 up stops first-party CI for every project it applies to until it is fixed.
 

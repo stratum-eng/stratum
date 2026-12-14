@@ -526,6 +526,27 @@ describe("dispatching a job", () => {
     );
   });
 
+  it("counts what another change's unfinished job may still use", async () => {
+    env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
+    // Queued a moment ago with a 40-minute limit: its checks' deadline is the
+    // limit plus the 17 minutes of queue and report allowance.
+    const created = new Date(Date.now() - 1_000);
+    const deadline = new Date(created.getTime() + (40 + 17) * 60_000);
+    await env.DB.prepare(
+      `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status,
+         secret_ref, ci_config_digest, created_at, updated_at, deadline_at)
+       VALUES ('chk_pending', 'chg_pending', ?, 'rev', 'test', 1, 'queued', 'x', 'digest', ?, ?, ?)`,
+    )
+      .bind(PROJECT.id, created.toISOString(), created.toISOString(), deadline.toISOString())
+      .run();
+    const { id } = await createChange();
+
+    expect(jobs).toHaveLength(0);
+    expect((await listChecks(id))[0]?.summary).toMatch(
+      /this project has used 0 of its 30 first-party CI minutes this month, and its queued or running jobs may use up to 40 more;/,
+    );
+  });
+
   it("dispatches as before while the project is under its monthly minutes, or exempt", async () => {
     env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
     await pastCiStep(20);

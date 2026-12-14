@@ -70,6 +70,7 @@ import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { validateWebhookUrl } from "../utils/validation";
 import {
+  CI_DEADLINE_ALLOWANCE_MS,
   CI_EXECUTOR_SECRET_REF,
   buildCiJobSpec,
   ciCheckDeadline,
@@ -366,7 +367,7 @@ async function deliverCiJob(
   // A failed read refuses: an unread count is not a count under the limit.
   const minutesLimit = ciMinutesLimit(env, target.project);
   if (minutesLimit !== null) {
-    const used =
+    const usage =
       "invalid" in minutesLimit
         ? null
         : await ciMinutesUsedSince(
@@ -375,11 +376,16 @@ async function deliverCiJob(
             target.project.id,
             ciMinutesMonth(now).start,
             now,
+            {
+              // This job's own runs already exist; it is the one being decided.
+              exclude: { changeId: target.changeId, revision: target.headSha },
+              deadlineAllowanceMs: CI_DEADLINE_ALLOWANCE_MS,
+            },
           );
-    if (used !== null && !used.success) {
+    if (usage !== null && !usage.success) {
       return "this project's first-party CI minutes this month could not be read; try again";
     }
-    const overLimit = ciMinutesRefusal(minutesLimit, used?.data ?? 0, now);
+    const overLimit = ciMinutesRefusal(minutesLimit, usage?.data ?? { used: 0, reserved: 0 }, now);
     if (overLimit !== null) return overLimit;
   }
 

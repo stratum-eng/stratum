@@ -107,15 +107,24 @@ describe("monthly CI minutes (SI-118)", () => {
         invalid: true,
       });
     }
-    expect(ciMinutesRefusal({ invalid: true }, 0, NOW)).toContain("CI_EXECUTOR_MONTHLY_MINUTES");
+    expect(ciMinutesRefusal({ invalid: true }, { used: 0, reserved: 0 }, NOW)).toContain(
+      "CI_EXECUTOR_MONTHLY_MINUTES",
+    );
   });
 
   it("refuses at the limit, naming the use, the limit and the reset date", () => {
-    expect(ciMinutesRefusal({ limit: 60 }, 59.9, NOW)).toBeNull();
-    expect(ciMinutesRefusal({ limit: 60 }, 60.4, NOW)).toBe(
+    expect(ciMinutesRefusal({ limit: 60 }, { used: 59.9, reserved: 0 }, NOW)).toBeNull();
+    expect(ciMinutesRefusal({ limit: 60 }, { used: 60.4, reserved: 0 }, NOW)).toBe(
       "this project has used 60 of its 60 first-party CI minutes this month; the limit resets on 2027-01-01 (UTC)",
     );
-    expect(ciMinutesRefusal(null, 10_000, NOW)).toBeNull();
+    expect(ciMinutesRefusal(null, { used: 10_000, reserved: 0 }, NOW)).toBeNull();
+  });
+
+  it("counts what unfinished jobs may still use, so jobs sent together cannot all slip under", () => {
+    expect(ciMinutesRefusal({ limit: 60 }, { used: 20, reserved: 30 }, NOW)).toBeNull();
+    expect(ciMinutesRefusal({ limit: 60 }, { used: 20, reserved: 45 }, NOW)).toBe(
+      "this project has used 20 of its 60 first-party CI minutes this month, and its queued or running jobs may use up to 45 more; the limit resets on 2027-01-01 (UTC)",
+    );
   });
 
   it("counts calendar months in UTC", () => {

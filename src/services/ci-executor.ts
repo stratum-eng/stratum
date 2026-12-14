@@ -54,6 +54,9 @@ export const CI_QUEUE_ALLOWANCE_MS = 15 * 60_000;
 /** Slack on top of the job's own limit for the last report to arrive. */
 const CI_REPORT_ALLOWANCE_MS = 2 * 60_000;
 
+/** What `ciCheckDeadline` adds to a job's own time limit. */
+export const CI_DEADLINE_ALLOWANCE_MS = CI_QUEUE_ALLOWANCE_MS + CI_REPORT_ALLOWANCE_MS;
+
 /** A repository token's lifetime when it does not say (`freshRepoToken` mints for an hour). */
 const DEFAULT_TOKEN_LIFETIME_MS = 60 * 60_000;
 
@@ -243,21 +246,28 @@ export function ciMinutesLimit(
 
 /**
  * Why `project` may not start another first-party CI job this month, or
- * `null` when it may. Safe to show on a check run: it names the project's own
- * use, its limit and when the limit resets, nothing about other projects.
+ * `null` when it may. Minutes its unfinished jobs hold count as used, so jobs
+ * sent close together cannot all slip under the limit; the most a project can
+ * go over is the length of the last job let through. Safe to show on a check
+ * run: it names the project's own use, its limit and when the limit resets,
+ * nothing about other projects.
  */
 export function ciMinutesRefusal(
   limit: ReturnType<typeof ciMinutesLimit>,
-  usedMinutes: number,
+  usage: { used: number; reserved: number },
   now: Date,
 ): string | null {
   if (limit === null) return null;
   if ("invalid" in limit) {
     return "CI_EXECUTOR_MONTHLY_MINUTES is not a whole number from 1 up; the operator must fix it before first-party CI runs";
   }
-  if (usedMinutes < limit.limit) return null;
+  if (usage.used + usage.reserved < limit.limit) return null;
   const reset = ciMinutesMonth(now).reset.toISOString().slice(0, 10);
-  return `this project has used ${Math.round(usedMinutes)} of its ${limit.limit} first-party CI minutes this month; the limit resets on ${reset} (UTC)`;
+  const held =
+    usage.reserved >= 1
+      ? `, and its queued or running jobs may use up to ${Math.round(usage.reserved)} more`
+      : "";
+  return `this project has used ${Math.round(usage.used)} of its ${limit.limit} first-party CI minutes this month${held}; the limit resets on ${reset} (UTC)`;
 }
 
 /**
@@ -322,7 +332,7 @@ export function repositoryTokenExpiry(token: string, now: Date): string {
  */
 export function ciCheckDeadline(config: CiConfig, now: Date): string {
   return new Date(
-    now.getTime() + config.timeoutSeconds * 1000 + CI_QUEUE_ALLOWANCE_MS + CI_REPORT_ALLOWANCE_MS,
+    now.getTime() + config.timeoutSeconds * 1000 + CI_DEADLINE_ALLOWANCE_MS,
   ).toISOString();
 }
 

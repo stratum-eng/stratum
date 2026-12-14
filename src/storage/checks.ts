@@ -338,13 +338,30 @@ export async function listChecksForChange(
   }
 }
 
+/** One project's first-party CI minutes this month, in {@link ciMinutesUsedSince}'s terms. */
+export interface CiMinutesUsage {
+  /** Step time already spent: finished steps, and running ones up to now. */
+  used: number;
+  /** What jobs still queued or running may yet spend, at their own time limits. */
+  reserved: number;
+}
+
 /**
- * Minutes of first-party CI one project has used since `since` (SI-118): the
- * sum of its first-party check runs' step times, a running step counted up
- * to `now`. Steps of one job run one after another in one container, so this
- * is the container's time less its start-up and checkout. Counted by when a
- * step started, so a step that crosses into a new month counts in the month
- * it started.
+ * Minutes of first-party CI one project has used since `since` (SI-118), and
+ * the minutes its unfinished jobs hold (SI-118 review).
+ *
+ * `used` is the sum of its first-party check runs' step times, a running step
+ * counted up to `now`. Steps of one job run one after another in one
+ * container, so this is the container's time less its start-up and checkout.
+ * Counted by when a step started, so a step that crosses into a new month
+ * counts in the month it started.
+ *
+ * `reserved` counts each job that is still queued or running (one per change
+ * and revision) at its time limit less what it has run so far, so jobs sent
+ * close together cannot all pass a limit that only finished work would show.
+ * A job's limit is its checks' deadline less `deadlineAllowanceMs`, the
+ * margins `ciCheckDeadline` adds. `exclude` is the job being decided on,
+ * whose own runs already exist when the limit is checked.
  */
 export async function ciMinutesUsedSince(
   db: D1Database,
@@ -352,20 +369,45 @@ export async function ciMinutesUsedSince(
   projectId: string,
   since: Date,
   now: Date,
-): Promise<Result<number, Error>> {
+  options: { exclude: { changeId: string; revision: string }; deadlineAllowanceMs: number },
+): Promise<Result<CiMinutesUsage, Error>> {
+  const nowIso = now.toISOString();
+  const allowanceDays = options.deadlineAllowanceMs / 86_400_000;
   try {
     const row = await db
       .prepare(
-        `SELECT COALESCE(SUM(MAX(0,
-           julianday(COALESCE(completed_at, ?)) - julianday(started_at)
-         )), 0) * 1440 AS minutes
-         FROM checks
-         WHERE ci_config_digest IS NOT NULL AND project_id = ?
-           AND started_at IS NOT NULL AND started_at >= ?`,
+        `SELECT
+           (SELECT COALESCE(SUM(MAX(0,
+              julianday(COALESCE(completed_at, ?)) - julianday(started_at)
+            )), 0)
+            FROM checks
+            WHERE ci_config_digest IS NOT NULL AND project_id = ?
+              AND started_at IS NOT NULL AND started_at >= ?) * 1440 AS used,
+           (SELECT COALESCE(SUM(remaining), 0) FROM (
+              SELECT MAX(0,
+                julianday(MAX(deadline_at)) - julianday(MIN(created_at)) - ?
+                - CASE WHEN MIN(started_at) IS NULL THEN 0
+                       ELSE julianday(?) - julianday(MIN(started_at)) END
+              ) AS remaining
+              FROM checks
+              WHERE ci_config_digest IS NOT NULL AND project_id = ?
+                AND status IN ('queued', 'running')
+                AND NOT (change_id = ? AND revision = ?)
+              GROUP BY change_id, revision
+            )) * 1440 AS reserved`,
       )
-      .bind(now.toISOString(), projectId, since.toISOString())
-      .first<{ minutes: number }>();
-    return ok(row?.minutes ?? 0);
+      .bind(
+        nowIso,
+        projectId,
+        since.toISOString(),
+        allowanceDays,
+        nowIso,
+        projectId,
+        options.exclude.changeId,
+        options.exclude.revision,
+      )
+      .first<{ used: number; reserved: number }>();
+    return ok({ used: row?.used ?? 0, reserved: row?.reserved ?? 0 });
   } catch (error) {
     logger.error("Failed to count first-party CI minutes", toError(error), { projectId });
     return err(toError(error));
