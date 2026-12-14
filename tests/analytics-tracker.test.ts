@@ -7,8 +7,10 @@ import { STRATUM_VERSION } from "../src/version";
 
 vi.mock("../src/storage/users", () => ({ getUser: vi.fn() }));
 vi.mock("../src/storage/agents", () => ({ getAgent: vi.fn() }));
+vi.mock("../src/storage/changes", () => ({ getChange: vi.fn() }));
 
 import { getAgent } from "../src/storage/agents";
+import { getChange } from "../src/storage/changes";
 import { getUser } from "../src/storage/users";
 
 interface Captured {
@@ -349,5 +351,102 @@ describe("AnalyticsTracker — ingestion correctness", () => {
     );
 
     expect(captured).toHaveLength(0);
+  });
+});
+
+// The verdict is the system's, the change is a person's: exported personless,
+// "first change evaluated" could never be a step in a per-person funnel.
+describe("trackerForEventActor — change.evaluated", () => {
+  const evaluated = () =>
+    makeEvent({
+      type: "change.evaluated",
+      actorType: "system",
+      actorId: undefined,
+      payload: { changeId: "chg_1", score: 0.9, passed: true },
+    });
+
+  it("attributes the event to the change's author and keeps actor_type system", async () => {
+    const captured = stubCapture();
+    vi.mocked(getChange).mockResolvedValue({
+      success: true,
+      data: { id: "chg_1", createdByUserId: "user_1" },
+    } as never);
+    vi.mocked(getUser).mockResolvedValue({ success: true, data: optedInUser } as never);
+
+    const event = evaluated();
+    await (await trackerForEventActor(env, event, logger)).captureDomainEvent(event);
+
+    expect(captured).toHaveLength(1);
+    expect(captured[0]?.distinct_id).toBe("user_1");
+    expect(captured[0]?.properties.actor_type).toBe("system");
+    expect(captured[0]?.properties.passed).toBe(true);
+    expect(captured[0]?.properties.$process_person_profile).toBeUndefined();
+    expect(vi.mocked(getChange).mock.calls[0]?.[2]).toBe("chg_1");
+  });
+
+  it("sends nothing when the author opted out", async () => {
+    const captured = stubCapture();
+    vi.mocked(getChange).mockResolvedValue({
+      success: true,
+      data: { id: "chg_1", createdByUserId: "user_1" },
+    } as never);
+    vi.mocked(getUser).mockResolvedValue({ success: true, data: optedOutUser } as never);
+
+    const event = evaluated();
+    await (await trackerForEventActor(env, event, logger)).captureDomainEvent(event);
+
+    expect(captured).toHaveLength(0);
+  });
+
+  it("fails closed when the author's preference cannot be read", async () => {
+    const captured = stubCapture();
+    vi.mocked(getChange).mockResolvedValue({
+      success: true,
+      data: { id: "chg_1", createdByUserId: "user_1" },
+    } as never);
+    vi.mocked(getUser).mockResolvedValue({
+      success: false,
+      error: new Error("D1 unavailable"),
+    } as never);
+
+    const event = evaluated();
+    await (await trackerForEventActor(env, event, logger)).captureDomainEvent(event);
+
+    expect(captured).toHaveLength(0);
+  });
+
+  it("stays personless when the change has no recorded author", async () => {
+    const captured = stubCapture();
+    vi.mocked(getChange).mockResolvedValue({ success: true, data: { id: "chg_1" } } as never);
+
+    const event = evaluated();
+    await (await trackerForEventActor(env, event, logger)).captureDomainEvent(event);
+
+    expect(captured[0]?.distinct_id).toBe("system");
+    expect(captured[0]?.properties.$process_person_profile).toBe(false);
+    expect(getUser).not.toHaveBeenCalled();
+  });
+
+  it("stays personless when the change cannot be read", async () => {
+    const captured = stubCapture();
+    vi.mocked(getChange).mockResolvedValue({
+      success: false,
+      error: new Error("not found"),
+    } as never);
+
+    const event = evaluated();
+    await (await trackerForEventActor(env, event, logger)).captureDomainEvent(event);
+
+    expect(captured[0]?.distinct_id).toBe("system");
+    expect(captured[0]?.properties.$process_person_profile).toBe(false);
+  });
+
+  it("leaves other system-authored events personless without a lookup", async () => {
+    const captured = stubCapture();
+    const event = makeEvent({ type: "sync.completed", actorType: "system", actorId: undefined });
+    await (await trackerForEventActor(env, event, logger)).captureDomainEvent(event);
+
+    expect(captured[0]?.distinct_id).toBe("system");
+    expect(getChange).not.toHaveBeenCalled();
   });
 });
