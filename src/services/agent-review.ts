@@ -202,6 +202,19 @@ export interface AgentReviewRow {
  */
 export const AGENT_REVIEW_CLAIM_LEASE_MS = 5 * 60 * 1000;
 
+/**
+ * When a hand-off to the executor is uncertain, one more delivery is queued
+ * for this long after it: just past the claim lease, so it can take up the
+ * lapsed claim if the executor never took the job (SI-161).
+ */
+export const AGENT_REVIEW_REDELIVERY_DELAY_SECONDS = AGENT_REVIEW_CLAIM_LEASE_MS / 1000 + 30;
+
+/**
+ * Follow-up deliveries queued after uncertain hand-offs for one revision.
+ * Past this the review is left to the deadline sweep, which marks it errored.
+ */
+export const MAX_AGENT_REVIEW_REDELIVERIES = 3;
+
 export function newAgentReviewId(): string {
   return `arv_${crypto.randomUUID().replace(/-/g, "")}`;
 }
@@ -327,7 +340,7 @@ function resumable(row: Pick<AgentReviewRow, "status" | "deadline_at">, now: Dat
 export async function runAgentReview(
   env: Env,
   logger: Logger,
-  message: Pick<AgentReviewQueueMessage, "changeId" | "evaluatedSha">,
+  message: Pick<AgentReviewQueueMessage, "changeId" | "evaluatedSha" | "redeliveries">,
   now: Date = new Date(),
 ): Promise<Result<AgentReviewJobOutcome, AgentReviewJobError>> {
   const transient = (what: string) => err(new AgentReviewJobError(what, false));
@@ -618,7 +631,39 @@ export async function runAgentReview(
     // job (a timeout, a 5xx, or a connection lost after the request went out),
     // this delivery keeps its claim, so nothing sends it again until the lease
     // runs out; a report naming this attempt still finishes the row.
-    if (failure?.uncertain) handedOff = true;
+    if (failure?.uncertain) {
+      handedOff = true;
+      // The queue's own retries all land inside the lease and are skipped, so
+      // without this nothing would try again once it ran out, and a job the
+      // executor never got would sit pending until the deadline sweep (SI-161).
+      const redeliveries = message.redeliveries ?? 0;
+      if (env.EVALUATION_QUEUE !== undefined && redeliveries < MAX_AGENT_REVIEW_REDELIVERIES) {
+        const queued = await env.EVALUATION_QUEUE.send(
+          {
+            type: "change.agent_review",
+            changeId: message.changeId,
+            evaluatedSha: message.evaluatedSha,
+            redeliveries: redeliveries + 1,
+          },
+          { delaySeconds: AGENT_REVIEW_REDELIVERY_DELAY_SECONDS },
+        ).then(
+          () => true,
+          () => false,
+        );
+        if (queued) {
+          logger.warn("Agent review hand-off uncertain; queued a delivery for after the lease", {
+            changeId: change.id,
+            reviewId,
+            reason: failure.reason,
+            redelivery: redeliveries + 1,
+          });
+          return ok<AgentReviewJobOutcome>({
+            status: "skipped",
+            reason: `the review may not have reached the CI executor (${failure.reason}); it is tried again once this delivery's claim runs out`,
+          });
+        }
+      }
+    }
     if (failure?.retryable) {
       return transient(`the review could not be handed to the CI executor: ${failure.reason}`);
     }

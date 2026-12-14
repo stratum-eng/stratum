@@ -667,6 +667,12 @@ and these settings:
   `https://` address: the executor reports each review there, and a plain
   `http://` address is refused (except `localhost` for local development).
   Migration `101_agent_reviews.sql` records each review.
+- **When the executor doesn't answer.** If a review's hand-off to the
+  executor times out, or the executor answers with a server error, Stratum
+  can't tell whether it took the job. It doesn't send the review again
+  straight away. It tries again about five and a half minutes later, once its
+  hold on the review has run out, up to three times. A review the executor
+  did take is finished by its report either way.
 
 ## Reference
 

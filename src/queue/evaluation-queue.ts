@@ -121,7 +121,9 @@ function isAgentReviewMessage(body: unknown): body is AgentReviewQueueMessage {
     typeof candidate.changeId === "string" &&
     candidate.changeId.length > 0 &&
     typeof candidate.evaluatedSha === "string" &&
-    /^[0-9a-f]{40,64}$/.test(candidate.evaluatedSha)
+    /^[0-9a-f]{40,64}$/.test(candidate.evaluatedSha) &&
+    (candidate.redeliveries === undefined ||
+      (Number.isInteger(candidate.redeliveries) && (candidate.redeliveries as number) >= 0))
   );
 }
 

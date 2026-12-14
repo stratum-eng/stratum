@@ -66,6 +66,8 @@ import { GitHubClient } from "../src/github/client";
 import { AGENT_REVIEW_VOICE, parseFindingLine } from "../src/github/inline-review";
 import {
   AGENT_REVIEW_CLAIM_LEASE_MS,
+  AGENT_REVIEW_REDELIVERY_DELAY_SECONDS,
+  MAX_AGENT_REVIEW_REDELIVERIES,
   agentReviewProjectRefusal,
   applyAgentReviewReport,
   getAgentReview,
@@ -571,6 +573,94 @@ describe("running a review request", () => {
     const retry = await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
     expect(retry).toMatchObject({ data: { status: "skipped" } });
     expect(mocks.submitReviewJob).toHaveBeenCalledTimes(1);
+  });
+
+  describe("after an uncertain hand-off (SI-161)", () => {
+    const uncertain = {
+      reason: "the CI executor did not answer within 10000ms",
+      retryable: true,
+      uncertain: true,
+    } as const;
+
+    it("queues one delivery for just past the lease, and lets the queue drop this one", async () => {
+      const send = vi.fn().mockResolvedValue(undefined);
+      env = { ...env, EVALUATION_QUEUE: { send } as unknown as Env["EVALUATION_QUEUE"] } as Env;
+      mocks.submitReviewJob.mockResolvedValueOnce(uncertain);
+      const first = await runAgentReview(
+        env,
+        logger,
+        { changeId: "chg_1", evaluatedSha: SHA },
+        NOW,
+      );
+      expect(first).toMatchObject({ success: true, data: { status: "skipped" } });
+      expect(send).toHaveBeenCalledWith(
+        { type: "change.agent_review", changeId: "chg_1", evaluatedSha: SHA, redeliveries: 1 },
+        { delaySeconds: AGENT_REVIEW_REDELIVERY_DELAY_SECONDS },
+      );
+      expect(AGENT_REVIEW_REDELIVERY_DELAY_SECONDS * 1000).toBeGreaterThan(
+        AGENT_REVIEW_CLAIM_LEASE_MS,
+      );
+      // The claim is kept, so a delivery inside the lease still can't send it twice.
+      const row = await db
+        .prepare("SELECT status, claim_token FROM agent_reviews WHERE change_id = 'chg_1'")
+        .first<{ status: string; claim_token: string | null }>();
+      expect(row?.status).toBe("pending");
+      expect(row?.claim_token).not.toBeNull();
+    });
+
+    it("hands the job over when that delivery arrives after the lease has run out", async () => {
+      const send = vi.fn().mockResolvedValue(undefined);
+      env = { ...env, EVALUATION_QUEUE: { send } as unknown as Env["EVALUATION_QUEUE"] } as Env;
+      mocks.submitReviewJob.mockResolvedValueOnce(uncertain);
+      await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
+      const later = new Date(NOW.getTime() + AGENT_REVIEW_REDELIVERY_DELAY_SECONDS * 1000);
+      const redelivered = await runAgentReview(
+        env,
+        logger,
+        { changeId: "chg_1", evaluatedSha: SHA, redeliveries: 1 },
+        later,
+      );
+      expect(redelivered).toMatchObject({ data: { status: "dispatched" } });
+      expect(mocks.submitReviewJob).toHaveBeenCalledTimes(2);
+    });
+
+    it("stops queueing follow-ups after the last one, and falls back to a retry", async () => {
+      const send = vi.fn().mockResolvedValue(undefined);
+      env = { ...env, EVALUATION_QUEUE: { send } as unknown as Env["EVALUATION_QUEUE"] } as Env;
+      mocks.submitReviewJob.mockResolvedValueOnce(uncertain);
+      const result = await runAgentReview(
+        env,
+        logger,
+        { changeId: "chg_1", evaluatedSha: SHA, redeliveries: MAX_AGENT_REVIEW_REDELIVERIES },
+        NOW,
+      );
+      expect(result).toMatchObject({ success: false, error: { permanent: false } });
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it("falls back to a retry when the follow-up can't be queued", async () => {
+      const send = vi.fn().mockRejectedValue(new Error("queue unavailable"));
+      env = { ...env, EVALUATION_QUEUE: { send } as unknown as Env["EVALUATION_QUEUE"] } as Env;
+      mocks.submitReviewJob.mockResolvedValueOnce(uncertain);
+      const result = await runAgentReview(
+        env,
+        logger,
+        { changeId: "chg_1", evaluatedSha: SHA },
+        NOW,
+      );
+      expect(result).toMatchObject({ success: false, error: { permanent: false } });
+    });
+
+    it("queues nothing for a failure that is certain not to have delivered", async () => {
+      const send = vi.fn().mockResolvedValue(undefined);
+      env = { ...env, EVALUATION_QUEUE: { send } as unknown as Env["EVALUATION_QUEUE"] } as Env;
+      mocks.submitReviewJob.mockResolvedValueOnce({
+        reason: "the CI executor could not be reached",
+        retryable: true,
+      });
+      await runAgentReview(env, logger, { changeId: "chg_1", evaluatedSha: SHA }, NOW);
+      expect(send).not.toHaveBeenCalled();
+    });
   });
 
   it("records no review for a change deleted after it was read", async () => {
