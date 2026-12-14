@@ -261,6 +261,50 @@ describe("sealStoredWebhookSecrets", () => {
     );
   });
 
+  it("starts each run at a random point, so rows that fail to open can't block the same rows every day (SI-204)", async () => {
+    const { db, raw } = makeSqliteD1();
+    const webhook = await createIn(db, { WEBHOOK_SECRET_KEY: KEY_A });
+    const sealedUnderA = storedSecret(raw, webhook.id);
+    const tampered = `${sealedUnderA.slice(0, sealedUnderA.lastIndexOf(":") + 1)}${"B".repeat(40)}`;
+    const insert = raw.prepare(
+      "INSERT INTO webhooks (id, project, project_id, url, secret, events, active, created_by, created_at) VALUES (?, 'p', 'proj_p', 'https://example.com/hook', ?, '*', 1, 'u', '2026-12-14')",
+    );
+    // More rows that name the previous key but can't open than a run has pages for.
+    for (let i = 0; i < 2100; i++) insert.run(`wh_0${String(i).padStart(4, "0")}`, tampered);
+    // A sealed value is bound to its row's id, so the readable row is a plaintext one.
+    raw.prepare("DELETE FROM webhooks WHERE id = ?").run(webhook.id);
+    insert.run("wh_f0001", "stm_whsec_late");
+    const rotated = { WEBHOOK_SECRET_KEY: KEY_B, WEBHOOK_SECRET_KEY_PREVIOUS: KEY_A };
+
+    // From the very start of the id space the run spends every page on them.
+    expect(await sealStoredWebhookSecrets(db, logger, rotated, { startAfter: "wh_" })).toEqual({
+      success: true,
+      data: { sealed: 0, unreadable: 2000, remaining: 2101 },
+    });
+    // From a start past them, the readable row is sealed first, and the rest of
+    // the run's pages go on the rows before the start point.
+    expect(await sealStoredWebhookSecrets(db, logger, rotated, { startAfter: "wh_8" })).toEqual({
+      success: true,
+      data: { sealed: 1, unreadable: 1800, remaining: 2100 },
+    });
+    expect(await openWebhookSecret(storedSecret(raw, "wh_f0001"), "wh_f0001", rotated)).toBe(
+      "stm_whsec_late",
+    );
+  });
+
+  it("wraps around to the rows before its start point", async () => {
+    const { db, raw } = makeSqliteD1();
+    const webhook = await createIn(db);
+    const keys = { WEBHOOK_SECRET_KEY: KEY_A };
+    expect(await sealStoredWebhookSecrets(db, logger, keys, { startAfter: "wh_~" })).toEqual({
+      success: true,
+      data: { sealed: 1, unreadable: 0, remaining: 0 },
+    });
+    expect(await openWebhookSecret(storedSecret(raw, webhook.id), webhook.id, keys)).toBe(
+      webhook.secret,
+    );
+  });
+
   it("never reports a rotation finished while a previous-key row fails to open", async () => {
     const { db, raw } = makeSqliteD1();
     const webhook = await createIn(db, { WEBHOOK_SECRET_KEY: KEY_A });

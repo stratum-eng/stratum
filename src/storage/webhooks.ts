@@ -340,6 +340,15 @@ export interface SealRunResult {
 }
 
 /**
+ * A random point in the webhook id space (`wh_` and 32 hex digits), where a
+ * sealing run starts its scan (SI-204).
+ */
+function randomWebhookIdStart(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  return `wh_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
  * Seal webhook signing secrets that are still plaintext, or sealed under
  * `WEBHOOK_SECRET_KEY_PREVIOUS`, under the current `WEBHOOK_SECRET_KEY`
  * (SI-189). The daily `webhook-secret-seal` job runs it.
@@ -349,7 +358,10 @@ export interface SealRunResult {
  * counted, never scanned, so however many of those sort first they can't use
  * up the run's page budget and stall the rows behind them. The rest are read
  * in pages of {@link SEAL_BATCH} by id, at most {@link SEAL_MAX_PAGES} pages
- * and {@link SEAL_BATCH} seals a run. A row is rewritten only if its secret is
+ * and {@link SEAL_BATCH} seals a run. Each run starts at a random id and wraps
+ * around (SI-204): rows that name the previous key but fail to open are still
+ * scanned, and from a fixed start enough of them sorting first would use up
+ * every run's pages on the same rows. A row is rewritten only if its secret is
  * still what was read, so a regeneration racing this is never overwritten.
  *
  * When a rotation has finished (no row is left under the previous key), the
@@ -361,6 +373,8 @@ export async function sealStoredWebhookSecrets(
   db: D1Database,
   logger: Logger,
   keys: WebhookKeyEnv,
+  /** Where the scan starts; a random webhook id unless a test fixes it. */
+  opts: { startAfter?: string } = {},
 ): Promise<Result<SealRunResult, AppError>> {
   const none = { sealed: 0, unreadable: 0, remaining: 0 };
   if (!keys.WEBHOOK_SECRET_KEY?.trim()) return ok(none);
@@ -376,31 +390,46 @@ export async function sealStoredWebhookSecrets(
     const openable = "(substr(secret, 1, 4) != 'enc:' OR substr(secret, 1, length(?)) = ?)";
     const previousOrNone = previous ?? `${SEALED_PREFIX}-:`;
     let sealed = 0;
-    let cursor = "";
     let failedToOpen = 0;
-    for (let page = 0; page < SEAL_MAX_PAGES && sealed < SEAL_BATCH; page++) {
-      const rows = await db
-        .prepare(`SELECT id, secret FROM webhooks WHERE id > ? AND ${openable} ORDER BY id LIMIT ?`)
-        .bind(cursor, previousOrNone, previousOrNone, SEAL_BATCH)
-        .all<{ id: string; secret: string }>();
-      for (const row of rows.results) {
-        cursor = row.id;
-        if (sealed >= SEAL_BATCH) break;
-        const plaintext = await openWebhookSecret(row.secret, row.id, keys);
-        if (plaintext === null) {
-          // Named the previous key but didn't authenticate: tampered or
-          // malformed. Still counted in `remaining`, so the rotation is never
-          // reported finished while it is there, and in `unreadable`.
-          failedToOpen += 1;
-          continue;
+    let page = 0;
+    // Two stretches of the id space: from the start point to the end, then
+    // from the beginning up to the start point.
+    const start = opts.startAfter ?? randomWebhookIdStart();
+    for (const upTo of [null, start]) {
+      let cursor = upTo === null ? start : "";
+      let more = true;
+      while (more && page < SEAL_MAX_PAGES && sealed < SEAL_BATCH) {
+        page += 1;
+        const rows = await db
+          .prepare(
+            `SELECT id, secret FROM webhooks WHERE id > ?${upTo === null ? "" : " AND id <= ?"} AND ${openable} ORDER BY id LIMIT ?`,
+          )
+          .bind(
+            ...(upTo === null ? [cursor] : [cursor, upTo]),
+            previousOrNone,
+            previousOrNone,
+            SEAL_BATCH,
+          )
+          .all<{ id: string; secret: string }>();
+        for (const row of rows.results) {
+          cursor = row.id;
+          if (sealed >= SEAL_BATCH) break;
+          const plaintext = await openWebhookSecret(row.secret, row.id, keys);
+          if (plaintext === null) {
+            // Named the previous key but didn't authenticate: tampered or
+            // malformed. Still counted in `remaining`, so the rotation is never
+            // reported finished while it is there, and in `unreadable`.
+            failedToOpen += 1;
+            continue;
+          }
+          const result = await db
+            .prepare("UPDATE webhooks SET secret = ? WHERE id = ? AND secret = ?")
+            .bind(await sealWebhookSecret(plaintext, row.id, keys), row.id, row.secret)
+            .run();
+          sealed += result.meta?.changes ?? 0;
         }
-        const result = await db
-          .prepare("UPDATE webhooks SET secret = ? WHERE id = ? AND secret = ?")
-          .bind(await sealWebhookSecret(plaintext, row.id, keys), row.id, row.secret)
-          .run();
-        sealed += result.meta?.changes ?? 0;
+        more = rows.results.length === SEAL_BATCH;
       }
-      if (rows.results.length < SEAL_BATCH) break;
     }
 
     // Two counts over a table with one row per webhook, once a day.
