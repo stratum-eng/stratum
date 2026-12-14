@@ -110,6 +110,21 @@ export async function currentSealedPrefix(env: WebhookKeyEnv): Promise<string | 
 }
 
 /**
+ * The prefix of values sealed under `WEBHOOK_SECRET_KEY_PREVIOUS`, or null when
+ * it is unset, too short to open anything, or the same key as the current one.
+ * With {@link currentSealedPrefix} it lets the sealing job pick out, in SQL,
+ * the rows it can still open and re-seal during a rotation (SI-200).
+ */
+export async function previousSealedPrefix(env: WebhookKeyEnv): Promise<string | null> {
+  const secret = env.WEBHOOK_SECRET_KEY_PREVIOUS?.trim();
+  if (!secret || secret.length < MIN_KEY_LENGTH) return null;
+  const previous = await keyFor(secret);
+  const current = await currentKey(env);
+  if (current && current.id === previous.id) return null;
+  return `${SEALED_PREFIX}${previous.id}:`;
+}
+
+/**
  * Whether a stored value is sealed (as opposed to legacy plaintext). Anything
  * starting `enc:` counts, so a corrupted or future-format value fails closed
  * rather than being signed with as if it were plaintext; generated secrets
