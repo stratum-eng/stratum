@@ -1,2 +1,0 @@
-### Changed
-- **Promote to GitHub is much faster.** It used to clone the change's whole history and, once GitHub's `main` had moved on since the workspace was forked, upload the repository's entire history to GitHub on every press. It now clones shallow and sends GitHub only the change's own commits and the files they add or change, asking GitHub which commits it already has. If that cannot be settled it falls back to the old full push, so promotion never depends on the shortcut.
