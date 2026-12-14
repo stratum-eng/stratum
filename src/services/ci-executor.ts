@@ -308,7 +308,12 @@ function ciMinutePrice(size: { vcpu: number; memoryGib: number; diskGb: number }
 export function ciDefaultInstance(env: Pick<Env, "CI_EXECUTOR_DEFAULT_INSTANCE">): CiInstanceType {
   const raw = (env.CI_EXECUTOR_DEFAULT_INSTANCE ?? "").trim();
   if (raw === "") return "standard-1";
-  return raw in CI_INSTANCE_USD_PER_MINUTE ? (raw as CiInstanceType) : "standard-4";
+  return isCiInstanceType(raw) ? raw : "standard-4";
+}
+
+/** Whether `name` is a size the price table knows (own keys only, not `toString`). */
+function isCiInstanceType(name: string): name is CiInstanceType {
+  return Object.hasOwn(CI_INSTANCE_USD_PER_MINUTE, name);
 }
 
 /**
@@ -324,8 +329,7 @@ export function ciSpendUsd(minutes: { instance: string; used: number; reserved: 
   let reserved = 0;
   for (const row of minutes) {
     const price =
-      CI_INSTANCE_USD_PER_MINUTE[row.instance as CiInstanceType] ??
-      CI_INSTANCE_USD_PER_MINUTE["standard-4"];
+      CI_INSTANCE_USD_PER_MINUTE[isCiInstanceType(row.instance) ? row.instance : "standard-4"];
     used += row.used * price;
     reserved += row.reserved * price;
   }

@@ -41,10 +41,12 @@ describe("CI container prices", () => {
       { instance: "standard-2", used: 100, reserved: 0 },
       { instance: "lite", used: 0, reserved: 1000 },
       { instance: "standard-9", used: 10, reserved: 0 },
+      { instance: "toString", used: 1, reserved: 0 },
+      { instance: "__proto__", used: 1, reserved: 0 },
     ]);
     expect(spend.used).toBeCloseTo(
       100 * CI_INSTANCE_USD_PER_MINUTE["standard-2"] +
-        10 * CI_INSTANCE_USD_PER_MINUTE["standard-4"],
+        12 * CI_INSTANCE_USD_PER_MINUTE["standard-4"],
       10,
     );
     expect(spend.reserved).toBeCloseTo(1000 * CI_INSTANCE_USD_PER_MINUTE.lite, 10);
@@ -54,6 +56,10 @@ describe("CI container prices", () => {
     expect(ciDefaultInstance({})).toBe("standard-1");
     expect(ciDefaultInstance({ CI_EXECUTOR_DEFAULT_INSTANCE: " standard-2 " })).toBe("standard-2");
     expect(ciDefaultInstance({ CI_EXECUTOR_DEFAULT_INSTANCE: "huge" })).toBe("standard-4");
+    // Names Object.prototype holds are not sizes either.
+    for (const name of ["toString", "constructor", "__proto__"]) {
+      expect(ciDefaultInstance({ CI_EXECUTOR_DEFAULT_INSTANCE: name })).toBe("standard-4");
+    }
   });
 });
 
