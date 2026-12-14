@@ -62,11 +62,18 @@ export const DIFF_CSS = `/* Syntax highlighting (server-side lexer) */
 
 /* Split view: hidden until the toggle is checked, then replaces unified. */
 .diff-split { display: none; }
-.diff-split-toggle:checked ~ .diff-file .diff-file-body { display: none; }
-.diff-split-toggle:checked ~ .diff-file .diff-split {
-  display: table; width: 100%; table-layout: fixed; border-collapse: collapse;
-  font-family: 'JetBrains Mono', monospace; font-size: 0.8rem; line-height: 1.5;
-  background: var(--bg-panel);
+/* Two columns of code don't fit a phone: the toggle is offered only above
+   960px, and a split chosen on a wide window falls back to unified below it. */
+@media (max-width: 960px) {
+  .diff-split-label { display: none; }
+}
+@media (min-width: 961px) {
+  .diff-split-toggle:checked ~ .diff-file .diff-file-body { display: none; }
+  .diff-split-toggle:checked ~ .diff-file .diff-split {
+    display: table; width: 100%; table-layout: fixed; border-collapse: collapse;
+    font-family: 'JetBrains Mono', monospace; font-size: 0.8rem; line-height: 1.5;
+    background: var(--bg-panel);
+  }
 }
 .diff-cell {
   width: 50%; padding: 0 0.75rem; white-space: pre-wrap; word-break: break-all;
