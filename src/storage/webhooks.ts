@@ -326,12 +326,16 @@ export interface SealRunResult {
   /** Rows sealed (or re-sealed) under the current key this run. */
   sealed: number;
   /**
-   * Rows sealed under a key that is no longer configured, or malformed. They
-   * can't be opened, so their deliveries fail until each project regenerates
-   * its secret.
+   * Rows that can't be opened: sealed under a key that is no longer
+   * configured, or naming the previous key but failing authentication. Their
+   * deliveries fail until each project regenerates its secret.
    */
   unreadable: number;
-  /** Rows still plaintext or under `WEBHOOK_SECRET_KEY_PREVIOUS` after this run. */
+  /**
+   * Rows still plaintext or naming `WEBHOOK_SECRET_KEY_PREVIOUS` after this
+   * run, including any of those that failed to open. Zero is the only state
+   * reported as a finished rotation.
+   */
   remaining: number;
 }
 
@@ -385,7 +389,8 @@ export async function sealStoredWebhookSecrets(
         const plaintext = await openWebhookSecret(row.secret, row.id, keys);
         if (plaintext === null) {
           // Named the previous key but didn't authenticate: tampered or
-          // malformed. Counted below with the other unreadable rows.
+          // malformed. Still counted in `remaining`, so the rotation is never
+          // reported finished while it is there, and in `unreadable`.
           failedToOpen += 1;
           continue;
         }
@@ -409,14 +414,14 @@ export async function sealStoredWebhookSecrets(
       )
       .bind(current, null, previousOrNone)
       .first<{ remaining: number | null; stranded: number | null }>();
-    const remaining = Math.max(0, (left?.remaining ?? 0) - failedToOpen);
+    const remaining = left?.remaining ?? 0;
     const unreadable = (left?.stranded ?? 0) + failedToOpen;
 
     if (sealed > 0) logger.info("Sealed webhook signing secrets", { sealed, remaining });
     if (unreadable > 0) {
       logger.warn(
-        "Webhook signing secrets sealed under a key that is no longer set; their deliveries fail until each project regenerates its secret",
-        { unreadable },
+        "Webhook signing secrets that can't be opened (sealed under a key that is no longer set, or failing authentication); their deliveries fail until each project regenerates its secret",
+        { unreadable, failedToOpen },
       );
     }
     if (previous !== null && remaining === 0) {

@@ -261,6 +261,27 @@ describe("sealStoredWebhookSecrets", () => {
     );
   });
 
+  it("never reports a rotation finished while a previous-key row fails to open", async () => {
+    const { db, raw } = makeSqliteD1();
+    const webhook = await createIn(db, { WEBHOOK_SECRET_KEY: KEY_A });
+    const sealedUnderA = storedSecret(raw, webhook.id);
+    // Same key id, broken ciphertext: names the previous key but can't open.
+    raw
+      .prepare("UPDATE webhooks SET secret = ? WHERE id = ?")
+      .run(
+        `${sealedUnderA.slice(0, sealedUnderA.lastIndexOf(":") + 1)}${"B".repeat(40)}`,
+        webhook.id,
+      );
+    const rotated = { WEBHOOK_SECRET_KEY: KEY_B, WEBHOOK_SECRET_KEY_PREVIOUS: KEY_A };
+    const info = vi.spyOn(logger, "info");
+    expect(await sealStoredWebhookSecrets(db, logger, rotated)).toEqual({
+      success: true,
+      data: { sealed: 0, unreadable: 1, remaining: 1 },
+    });
+    expect(info.mock.calls.some(([msg]) => String(msg).includes("rotation complete"))).toBe(false);
+    info.mockRestore();
+  });
+
   it("reports what is left of a rotation and logs when it has finished", async () => {
     const { db, raw } = makeSqliteD1();
     const insert = raw.prepare(

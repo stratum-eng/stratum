@@ -536,16 +536,18 @@ regenerates its secret. So:
    key that is no longer set.
 3. Only then delete `WEBHOOK_SECRET_KEY_PREVIOUS`, or rotate again.
 
-To check by hand, this counts rows the current key does not cover yet, where
-the key id is the part between `enc:v1:` and the next `:` in any row sealed
-since the rotation:
+To check by hand, count rows per key. A sealed value is
+`enc:v1:<key id>:<ciphertext>`, and a key id is 16 hex characters:
 
 ```bash
 npx wrangler d1 execute stratum --remote --command \
-  "SELECT COUNT(*) FROM webhooks WHERE secret NOT LIKE 'enc:v1:<current key id>:%'"
+  "SELECT CASE WHEN secret LIKE 'enc:v1:%' THEN substr(secret, 8, 16) ELSE 'plaintext' END AS key, COUNT(*) AS rows FROM webhooks GROUP BY key"
 ```
 
-Zero means the rotation is finished.
+The key id that rows sealed since the rotation carry is the current one. The
+rotation is finished when no row is plaintext or carries the previous key's id.
+Rows under any other id were sealed under a key that is already gone: they stay
+unreadable, and they don't hold up a rotation.
 
 **Staging:**
 ```bash
