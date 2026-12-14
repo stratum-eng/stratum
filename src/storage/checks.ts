@@ -356,9 +356,11 @@ export interface CiMinutesUsage {
  * Counted by when a step started, so a step that crosses into a new month
  * counts in the month it started.
  *
- * `reserved` counts each job that is still queued or running (one per change
- * and revision) at its time limit less what it has run so far, so jobs sent
- * close together cannot all pass a limit that only finished work would show.
+ * `reserved` counts each job that is still queued or running at its time
+ * limit less what it has run so far, measured from its first step's start,
+ * finished steps included, so jobs sent close together cannot all pass a
+ * limit that only finished work would show. A job is the runs one dispatch
+ * created: same change, revision and creation time.
  * A job's limit is its checks' deadline less `deadlineAllowanceMs`, the
  * margins `ciCheckDeadline` adds. `exclude` is the job being decided on,
  * whose own runs already exist when the limit is checked.
@@ -385,15 +387,16 @@ export async function ciMinutesUsedSince(
               AND started_at IS NOT NULL AND started_at >= ?) * 1440 AS used,
            (SELECT COALESCE(SUM(remaining), 0) FROM (
               SELECT MAX(0,
-                julianday(MAX(deadline_at)) - julianday(MIN(created_at)) - ?
+                julianday(MAX(deadline_at)) - julianday(created_at) - ?
                 - CASE WHEN MIN(started_at) IS NULL THEN 0
                        ELSE julianday(?) - julianday(MIN(started_at)) END
               ) AS remaining
               FROM checks
               WHERE ci_config_digest IS NOT NULL AND project_id = ?
-                AND status IN ('queued', 'running')
+                AND deadline_at > ?
                 AND NOT (change_id = ? AND revision = ?)
-              GROUP BY change_id, revision
+              GROUP BY change_id, revision, created_at
+              HAVING SUM(status IN ('queued', 'running')) > 0
             )) * 1440 AS reserved`,
       )
       .bind(
@@ -403,6 +406,7 @@ export async function ciMinutesUsedSince(
         allowanceDays,
         nowIso,
         projectId,
+        nowIso,
         options.exclude.changeId,
         options.exclude.revision,
       )

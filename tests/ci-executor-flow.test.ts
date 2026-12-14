@@ -547,6 +547,29 @@ describe("dispatching a job", () => {
     );
   });
 
+  it("holds only what a half-finished job has left, not its whole limit again", async () => {
+    env.CI_EXECUTOR_MONTHLY_MINUTES = "45";
+    // One job with a 40-minute limit: its first step ran from 10 to 5 minutes
+    // ago, and its second has been running for 5. It has used 10 minutes and
+    // may use 30 more, 40 in all, which leaves room under 45.
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const created = ago(11);
+    const deadline = new Date(Date.now() + (40 - 11 + 17) * 60_000).toISOString();
+    for (const [id, name, status, started, completed] of [
+      ["chk_half_1", "lint", "passed", ago(10), ago(5)],
+      ["chk_half_2", "test", "running", ago(5), null],
+    ] as const) {
+      await env.DB.prepare(
+        `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status, secret_ref,
+           ci_config_digest, created_at, updated_at, started_at, completed_at, deadline_at)
+         VALUES (?, 'chg_half', ?, 'rev', ?, 1, ?, 'x', 'digest', ?, ?, ?, ?, ?)`,
+      )
+        .bind(id, PROJECT.id, name, status, created, created, started, completed, deadline)
+        .run();
+    }
+    expect((await createChange()).job).toBeDefined();
+  });
+
   it("dispatches as before while the project is under its monthly minutes, or exempt", async () => {
     env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
     await pastCiStep(20);
