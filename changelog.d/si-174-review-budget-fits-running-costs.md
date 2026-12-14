@@ -1,2 +1,0 @@
-### Changed
-- **The hosted instance's AI review budgets fit its running-cost budget.** Production now caps platform-paid AI review at $30 a month and staging at $5, and pays for no review on projects outside `@stratum` (a per-project daily budget of $0) while signup is invite-only. Such a project's review is refused with a reason that says so and points to its own provider key; an advisory review still passes the change (SI-174).

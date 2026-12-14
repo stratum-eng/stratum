@@ -1,2 +1,0 @@
-### Changed
-- **Stratum reacts to a push as soon as it lands.** A push to a workspace now builds its open change's diff straight away, so the change page opens from cache on the first view instead of computing it then. A push to a project's default branch that did not come through a Stratum merge now refreshes the project's stored head and starts the push mirror right away, where it used to wait for the five-minute sweep. The sweeps and on-view computation are still there as a fallback.

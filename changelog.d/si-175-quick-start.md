@@ -1,2 +1,0 @@
-### Added
-- **Quick start for invited teams.** A new page takes a team invited to the hosted instance from sign-in to a verdict on a real GitHub pull request in layer mode: import a public repository, link the GitHub App, add a policy, and open a change through an agent and promote it. It says plainly what doesn't work yet on the hosted instance. Getting started and the FAQ no longer say hosted sign-up is open, and the invite-only runbook says to send invitees the page (SI-175).

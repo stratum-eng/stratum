@@ -1,2 +1,0 @@
-### Added
-- **Account deletion can delete the PostHog person.** With `POSTHOG_PERSONAL_API_KEY` (a personal key with the `person:write` scope) and `POSTHOG_PROJECT_ID` set, deleting an account asks PostHog to delete the account's person and its events. Unset, nothing changes. The trust page now lists every copy that outlasts a deletion and for how long: D1 backups and Time Travel, Workers Logs, AI Gateway logs, sent email previews and PostHog.
