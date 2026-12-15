@@ -904,6 +904,71 @@ describe("buildEvaluationComment", () => {
     expect(body).toContain("| diff | 10.0% | ❌ | too big |");
   });
 
+  // SI-141: the comment is as public as the repository, so it carries the
+  // reader's view of why an evaluator couldn't run.
+  describe("reasons an evaluator couldn't run", () => {
+    const pointer = "Why an evaluator couldn't run is shown to the project's writers";
+
+    it("replaces an unavailable evaluator's reason and keeps secret names out", () => {
+      const body = buildEvaluationComment({
+        score: 0,
+        passed: false,
+        results: [
+          {
+            evaluatorType: "webhook",
+            score: 0,
+            passed: false,
+            reason: "webhook unavailable: project secret FOO_KEY is missing",
+          },
+        ],
+      });
+      expect(body).toContain(
+        "webhook unavailable: the details are shown to the project's writers.",
+      );
+      expect(body).not.toContain("FOO_KEY");
+      expect(body).toContain(pointer);
+    });
+
+    it("hides the provider's error text from an incomplete AI review", () => {
+      const body = buildEvaluationComment({
+        score: 0,
+        passed: false,
+        results: [
+          {
+            evaluatorType: "llm",
+            score: 0,
+            passed: false,
+            reason: "LLM error: 401 invalid x-api-key sk-provider-detail",
+            outcome: { kind: "incomplete", advisory: false },
+          },
+        ],
+      });
+      expect(body).not.toContain("sk-provider-detail");
+      expect(body).not.toContain("401");
+      expect(body).toContain(pointer);
+    });
+
+    it("keeps a timeout's wording and a verdict's full text, with no pointer", () => {
+      const body = buildEvaluationComment({
+        score: 0,
+        passed: false,
+        results: [
+          {
+            evaluatorType: "llm",
+            score: 0,
+            passed: false,
+            reason: "LLM evaluator failed closed: no verdict within 120000ms.",
+            outcome: { kind: "incomplete", advisory: false },
+          },
+          { evaluatorType: "diff", score: 0.1, passed: false, reason: "too big: 40 files" },
+        ],
+      });
+      expect(body).toContain("didn't finish within");
+      expect(body).toContain("too big: 40 files");
+      expect(body).not.toContain(pointer);
+    });
+  });
+
   it("escapes pipes and truncates long reasons so the table stays intact", () => {
     const body = buildEvaluationComment({
       score: 1,

@@ -40,6 +40,7 @@ import { projectPrincipal } from "../storage/github-installations";
 import type { Change, Env, ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
+import { evalReasonForViewer } from "../utils/reader-views";
 import { type Result, err, ok } from "../utils/result";
 import { type GitHubAuthEnv, resolveGitHubToken } from "./app-auth";
 import { GitHubClient } from "./client";
@@ -592,7 +593,14 @@ export function buildEvaluationComment(evaluation: EvaluationReport): string {
     "|-----------|-------|--------|---------|",
   ];
 
-  for (const result of evaluation.results) {
+  // The comment is public wherever the repository is, and a GitHub reader isn't
+  // necessarily a Stratum writer, so it carries the reader's view of each reason
+  // (SI-141); the change page keeps the full one for writers.
+  let reasonHidden = false;
+  for (const full of evaluation.results) {
+    const reason = evalReasonForViewer(full);
+    if (reason !== full.reason) reasonHidden = true;
+    const result = { ...full, reason };
     const outcome = reviewOutcome(result);
     const evaluatorStatus =
       outcome === null
@@ -622,6 +630,13 @@ export function buildEvaluationComment(evaluation: EvaluationReport): string {
         `| ${tableCell(`${result.evaluatorType} › ${check.name} (${check.mode})`)} | — | ${icon} | ${tableCell(check.reason)} |`,
       );
     }
+  }
+
+  if (reasonHidden) {
+    lines.push(
+      "",
+      "_Why an evaluator couldn't run is shown to the project's writers on the change page._",
+    );
   }
 
   const findings = evaluation.results.flatMap((result) =>
