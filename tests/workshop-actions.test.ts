@@ -30,6 +30,7 @@ import {
   MAX_REVIEW_ATTEMPTS,
   MAX_REVIEW_FAILURES,
   MERGED_MARKER,
+  PARKED_FOR_PERSON,
   REVIEW_RETRY_AFTER_MS,
   STARTED_MARKER,
   USAGE_MARKER,
@@ -2596,15 +2597,41 @@ describe("the merge pass", () => {
     closed = [] as unknown[],
     mainHasCiRun = true,
     issues = { 67: claimedIssue } as Record<number, unknown>,
+    changes = [] as unknown[],
+    promote = { status: 200, body: { github: { pullRequestNumber: 900 } } } as {
+      status: number;
+      body: unknown;
+    },
   }) {
     const calls: string[] = [];
     const patches: { issue: string; body: unknown }[] = [];
+    const comments: { issue: string; body: string }[] = [];
+    const promoted: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init: RequestInit) => {
         const method = init.method ?? "GET";
+        const promoteMatch = url.match(
+          /^https:\/\/app\.usestratum\.dev\/api\/changes\/([^/]+)\/github-pr$/,
+        );
+        if (method === "POST" && promoteMatch) {
+          promoted.push(`${promoteMatch[1]} ${init.body}`);
+          return Response.json(promote.body, { status: promote.status });
+        }
+        if (url === "https://app.usestratum.dev/api/users/me") {
+          return Response.json({ id: "usr_owner" });
+        }
+        if (url === "https://app.usestratum.dev/api/agents") {
+          return Response.json({ agents: [{ id: "agt_owner", ownerId: "usr_owner" }] });
+        }
         const path = url.replace("https://app.usestratum.dev/api/projects/@stratum/stratum", "");
         calls.push(`${method} ${path}`);
+        if (method === "GET" && path === "/changes?status=accepted") {
+          return Response.json({ changes });
+        }
+        if (method === "POST" && path.endsWith("/comments")) {
+          comments.push({ issue: path, body: JSON.parse(String(init.body)).body });
+        }
         const number = Number(path.match(/^\/issues\/(\d+)$/)?.[1]);
         if (method === "GET" && number) {
           const issue = issues[number];
@@ -2688,8 +2715,105 @@ describe("the merge pass", () => {
         vi.unstubAllEnvs();
       }
     };
-    return { run, calls, patches, dispatches, merges, core };
+    return { run, calls, patches, comments, promoted, dispatches, merges, core };
   }
+
+  /** A claimed issue the workshop token's own user opened, as intake requires. */
+  const ownClaimed = { ...claimedIssue, authorType: "user", authorId: "usr_owner" };
+  const acceptedChange = {
+    id: "chg_left",
+    status: "accepted",
+    evalPassed: true,
+    createdByUserId: "usr_owner",
+    description: "Fixes SI-67\n\nWorkshop: SI-67",
+  };
+
+  it("promotes an accepted workshop change its run left unpromoted, once (SI-212)", async () => {
+    const f = fakes({ issues: { 67: ownClaimed }, changes: [acceptedChange] });
+    await f.run();
+    expect(f.promoted).toEqual(['chg_left {"draft":true}']);
+    expect(f.patches).toEqual([]);
+    expect(f.core.warning).not.toHaveBeenCalled();
+
+    // The next pass sees the pull request on the change and leaves it alone.
+    const again = fakes({
+      issues: { 67: ownClaimed },
+      changes: [{ ...acceptedChange, githubPrNumber: 900 }],
+    });
+    await again.run();
+    expect(again.promoted).toEqual([]);
+  });
+
+  it("promotes nothing someone else opened, or for a task that isn't claimed", async () => {
+    const f = fakes({
+      issues: {
+        67: ownClaimed,
+        68: { ...ownClaimed, number: 68, body: contract("contracted") },
+        69: { ...ownClaimed, number: 69, authorId: "usr_stranger" },
+      },
+      changes: [
+        { ...acceptedChange, id: "chg_stranger", createdByUserId: "usr_stranger" },
+        { ...acceptedChange, id: "chg_foreign_agent", agentId: "agt_other" },
+        { ...acceptedChange, id: "chg_not_claimed", description: "Workshop: SI-68" },
+        { ...acceptedChange, id: "chg_untrusted_issue", description: "Workshop: SI-69" },
+        { ...acceptedChange, id: "chg_no_line", description: "Fixes SI-67" },
+        { ...acceptedChange, id: "chg_unpassed", status: "approved", evalPassed: false },
+      ],
+    });
+    await f.run();
+    expect(f.promoted).toEqual([]);
+  });
+
+  it("promotes one the owner's agent opened", async () => {
+    const f = fakes({
+      issues: { 67: ownClaimed },
+      changes: [{ ...acceptedChange, agentId: "agt_owner" }],
+    });
+    await f.run();
+    expect(f.promoted).toEqual(['chg_left {"draft":true}']);
+  });
+
+  it("parks the task with a comment when only a person can promote it", async () => {
+    const f = fakes({
+      issues: { 67: ownClaimed },
+      changes: [acceptedChange],
+      promote: {
+        status: 403,
+        body: { error: "This change edits .github/.", code: "PROMOTION_NEEDS_PERSON" },
+      },
+    });
+    await f.run();
+    expect(f.patches).toEqual([
+      {
+        issue: "/issues/67",
+        body: {
+          body: withWorkshopStatus(
+            ownClaimed.body,
+            `${PARKED_FOR_PERSON}: change chg_left is accepted, and only a person can promote it`,
+          ),
+        },
+      },
+    ]);
+    const onIssue = f.comments.filter((c) => c.issue === "/issues/67/comments");
+    expect(onIssue).toHaveLength(1);
+    expect(onIssue[0]?.body).toContain("This change edits .github/.");
+    expect(f.comments.filter((c) => c.issue === "/issues/700/comments")).toHaveLength(1);
+  });
+
+  it("changes nothing when Stratum couldn't check the promotion right now", async () => {
+    const f = fakes({
+      issues: { 67: ownClaimed },
+      changes: [acceptedChange],
+      promote: {
+        status: 503,
+        body: { error: "Try again in 30 seconds.", code: "PROMOTION_CHECK_UNAVAILABLE" },
+      },
+    });
+    await f.run();
+    expect(f.promoted).toHaveLength(1);
+    expect(f.patches).toEqual([]);
+    expect(f.comments).toEqual([]);
+  });
 
   it("merges a finished workshop pull request, closes its issue and starts the deploy", async () => {
     const notWorkshop = { ...openPr, number: 1, body: "Not a workshop PR" };

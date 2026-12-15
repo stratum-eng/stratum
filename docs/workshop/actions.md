@@ -63,7 +63,17 @@ at a time: a run that is waiting is replaced by the next, never stacked.
 1. **Gate** (`scripts/workshop.mjs`, no model): hours, the off switches, an open
    GitHub issue labelled `release-blocked` (no merges while it is open), today's
    scoreboard issue, and how many tasks today has started.
-2. **Merge pass** (no model), for each open pull request from a `stratum/chg_*`
+2. **Merge pass** (no model). First, an **accepted change with no pull request**
+   is promoted to a draft, when its description has a `Workshop: SI-<n>` line,
+   its issue is an open, claimed workshop task, and the workshop token's own user
+   or one of that user's agents opened both (SI-212). A builder run that stopped
+   between acceptance and promotion no longer holds the slot until a resume run
+   gets to it. When Stratum answers that only a person can promote it (a
+   `.github/` or merge-protection change, or a workspace that is behind), the
+   issue's status becomes `parked: needs a person: ...`, with a comment on the
+   issue and a line on the scoreboard, so the slot is free; a check Stratum
+   couldn't make right now waits for the next pass. Then, for each open pull
+   request from a `stratum/chg_*`
    branch whose body has a `Workshop: SI-<n>` line, whose issue is an open,
    claimed workshop task, and which touches nothing out of bounds:
    - a **draft** whose checks are all green (the four required checks,
