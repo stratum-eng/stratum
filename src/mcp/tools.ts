@@ -958,7 +958,7 @@ export function buildTools(
     ),
     tool(
       "stratum_update_issue",
-      "Update an issue by its number: status, title, body, or labels. `body` replaces the whole body. Labels are free-form strings (at most 20 per issue, 50 characters each): `labels` replaces the whole set (an empty list clears it), while `add_labels` and `remove_labels` change only the labels they name and keep the rest, in one atomic write; pass either `labels` or the add/remove pair, not both. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Update an issue by its number: status, title, body, or labels. `body` replaces the whole body. Labels are free-form strings (at most 20 per issue, 50 characters each): `labels` replaces the whole set (an empty list clears it), while `add_labels` and `remove_labels` change only the labels they name and keep the rest, in one atomic write; pass either `labels` or the add/remove pair, not both. Pass `if_updated_at` (the issue's `updatedAt` as read) to write only if nobody changed it since; otherwise it is refused with ISSUE_CHANGED and nothing is written. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {
         project: projectArg,
         number: issueNumberArg,
@@ -985,6 +985,12 @@ export function buildTools(
           description: "Labels to remove, keeping the others",
           optional: true,
         },
+        if_updated_at: {
+          type: "string",
+          description:
+            "The issue's updatedAt as you read it: write only if it is unchanged, else refused with ISSUE_CHANGED and nothing written",
+          optional: true,
+        },
       },
       async (a) => {
         const ref = parseProjectRef(a.project);
@@ -1003,6 +1009,7 @@ export function buildTools(
           ...(a.labels !== undefined ? { labels: a.labels } : {}),
           ...(a.add_labels !== undefined ? { addLabels: a.add_labels } : {}),
           ...(a.remove_labels !== undefined ? { removeLabels: a.remove_labels } : {}),
+          ...(a.if_updated_at !== undefined ? { ifUpdatedAt: a.if_updated_at } : {}),
         });
       },
     ),

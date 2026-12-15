@@ -336,6 +336,14 @@ export async function listIssues(
   }
 }
 
+/** A conditional update found the issue changed since the caller read it (SI-216). */
+export class IssueChangedError extends AppError {
+  constructor(project: string, number: number) {
+    super(`Issue #${number} changed since it was read`, "ISSUE_CHANGED", 409, { project, number });
+    this.name = "IssueChangedError";
+  }
+}
+
 /**
  * Apply a partial update to an issue and return the stored row. Only the fields
  * present in `opts` are written; `linkedChangeId` and `assignee` take null to
@@ -358,8 +366,14 @@ export async function updateIssue(
     assignee?: string | null;
     actorId: string;
     projectId?: string;
+    /**
+     * Write only if the issue's `updatedAt` is still this value (SI-216), so a
+     * caller that read, decided and wrote back can't overwrite an edit made in
+     * between. A mismatch writes nothing and fails with `IssueChangedError`.
+     */
+    ifUpdatedAt?: string;
   },
-): Promise<Result<Issue, NotFoundError | AppError>> {
+): Promise<Result<Issue, NotFoundError | IssueChangedError | AppError>> {
   try {
     const scope = opts.projectId !== undefined ? { projectId: opts.projectId } : undefined;
     const existing = await getIssueByNumber(db, logger, project, number, scope);
@@ -396,22 +410,33 @@ export async function updateIssue(
       }
     }
 
+    // The check sits in the UPDATE itself, so nothing can land between it
+    // and the write.
+    const unchanged = opts.ifUpdatedAt !== undefined ? " AND updated_at = ?" : "";
+    const tail = opts.ifUpdatedAt !== undefined ? [opts.ifUpdatedAt] : [];
+
     // Scope the write by project_id too, so a same-named project in another
     // namespace can never be updated through this path.
+    let written: D1Result;
     if (scope) {
-      bindings.push(scope.projectId, project, number);
-      await db
+      bindings.push(scope.projectId, project, number, ...tail);
+      written = await db
         .prepare(
-          `UPDATE issues SET ${assignments.join(", ")} WHERE (project_id = ? OR (project_id IS NULL AND project = ?)) AND number = ?`,
+          `UPDATE issues SET ${assignments.join(", ")} WHERE (project_id = ? OR (project_id IS NULL AND project = ?)) AND number = ?${unchanged}`,
         )
         .bind(...bindings)
         .run();
     } else {
-      bindings.push(project, number);
-      await db
-        .prepare(`UPDATE issues SET ${assignments.join(", ")} WHERE project = ? AND number = ?`)
+      bindings.push(project, number, ...tail);
+      written = await db
+        .prepare(
+          `UPDATE issues SET ${assignments.join(", ")} WHERE project = ? AND number = ?${unchanged}`,
+        )
         .bind(...bindings)
         .run();
+    }
+    if (opts.ifUpdatedAt !== undefined && (written.meta?.changes ?? 0) === 0) {
+      return err(new IssueChangedError(project, number));
     }
 
     const updated = await getIssueByNumber(db, logger, project, number, scope);

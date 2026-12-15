@@ -2552,6 +2552,12 @@ paths:
                     Labels to remove, keeping the rest. Names are trimmed and matched
                     exactly (case-sensitive); a name the issue lacks is ignored.
                     Removals apply before additions.
+                ifUpdatedAt:
+                  type: string
+                  description: |
+                    The issue's updatedAt as the caller read it. The edit is written
+                    only if the issue is unchanged since; otherwise 409 ISSUE_CHANGED
+                    and nothing is written, labels included.
       responses:
         "200":
           description: Updated issue
@@ -2568,6 +2574,19 @@ paths:
                       Present only when another writer filled the issue to 20 labels
                       between this request's cap check and its write: these adds were
                       left out, and the rest of the edit stands.
+        "409":
+          description: |
+            ifUpdatedAt no longer matches: the issue changed since it was read and
+            nothing was written. The body carries `code: ISSUE_CHANGED` and the
+            issue as it is now.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+                  code: { type: string, enum: [ISSUE_CHANGED] }
+                  issue: { $ref: "#/components/schemas/Issue" }
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
