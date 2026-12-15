@@ -618,6 +618,14 @@ jobs:
           # Keep workers.dev URL enabled
           workers_dev = true
 
+          # The UI's font files (SI-191), bundled as binary data like
+          # wrangler.toml's [[rules]] entry; without it the build fails with
+          # "No loader is configured for .woff2 files".
+          [[rules]]
+          type = "Data"
+          globs = ["**/*.woff2"]
+          fallthrough = false
+
           [observability]
           enabled = true
           head_sampling_rate = 1.0
