@@ -1489,6 +1489,9 @@ export function promotableWorkshopIssue(change, trusted) {
   if (change.githubPrNumber) return null;
   if (change.status === "approved" && change.evalPassed !== true) return null;
   if (change.status !== "accepted" && change.status !== "approved") return null;
+  // Accepted at an older revision: the workspace moved on, so Stratum would
+  // refuse the promotion as stale. That is the builder's to re-evaluate.
+  if (!change.evaluatedSha || change.evaluatedSha !== change.workspaceHeadSha) return null;
   const byOwnAgent = typeof change.agentId === "string" && trusted.agentIds.has(change.agentId);
   const byOwnUser = !change.agentId && change.createdByUserId === trusted.userId;
   if (!byOwnAgent && !byOwnUser) return null;
@@ -1546,25 +1549,33 @@ async function promoteAccepted({ stratum, scoreboard, core }) {
           );
           continue;
         }
+        // The explanation goes first: if it can't be written, the task stays
+        // claimed and the next pass tries again, rather than parked unexplained.
+        await stratum.comment(
+          issueNumber,
+          [
+            `The workshop's merge pass tried to promote change ${change.id} and Stratum said a person has to: ${result.message || "no reason given"}`,
+            "",
+            "Parked so the task stops holding a workshop slot. A person promotes it on the change page, then merges the pull request or sets this task's status back to claimed for the merge pass.",
+          ].join("\n"),
+        );
         await stratum.update(issueNumber, {
           body: withWorkshopStatus(
             fresh.body ?? "",
             `${PARKED_FOR_PERSON}: change ${change.id} is accepted, and only a person can promote it`,
           ),
         });
-        await stratum.comment(
-          issueNumber,
-          [
-            `The workshop's merge pass tried to promote change ${change.id} and Stratum said a person has to: ${result.message || "no reason given"}`,
-            "",
-            "Parked so the task stops holding a workshop slot. A person promotes it on the change page (or brings the workspace up to date, if Stratum says it is behind), then merges the pull request or sets this task's status back to claimed for the merge pass.",
-          ].join("\n"),
-        );
         if (scoreboard) {
-          await stratum.comment(
-            scoreboard,
-            `SI-${issueNumber}: parked, change ${change.id} needs a person to promote it.`,
-          );
+          try {
+            await stratum.comment(
+              scoreboard,
+              `SI-${issueNumber}: parked, change ${change.id} needs a person to promote it.`,
+            );
+          } catch (error) {
+            core.warning(
+              `Parked SI-${issueNumber}, but could not note it on the scoreboard: ${error instanceof Error ? error.message : error}`,
+            );
+          }
         }
         lines.push(`${label}: parked, a person has to promote it.`);
         continue;

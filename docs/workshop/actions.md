@@ -63,8 +63,8 @@ at a time: a run that is waiting is replaced by the next, never stacked.
 1. **Gate** (`scripts/workshop.mjs`, no model): hours, the off switches, an open
    GitHub issue labelled `release-blocked` (no merges while it is open), today's
    scoreboard issue, and how many tasks today has started.
-2. **Merge pass** (no model). First, an **accepted change with no pull request**
-   is promoted to a draft, when its description has a `Workshop: SI-<n>` line,
+2. **Merge pass** (no model). First, an **accepted change with no pull request**,
+   evaluated at its workspace's head, is promoted to a draft, when its description has a `Workshop: SI-<n>` line,
    its issue is an open, claimed workshop task, and the workshop token's own user
    or one of that user's agents opened both (SI-212). A builder run that stopped
    between acceptance and promotion no longer holds the slot until a resume run

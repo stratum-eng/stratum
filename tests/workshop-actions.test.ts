@@ -2598,6 +2598,7 @@ describe("the merge pass", () => {
     mainHasCiRun = true,
     issues = { 67: claimedIssue } as Record<number, unknown>,
     changes = [] as unknown[],
+    failIssueComment = false,
     promote = { status: 200, body: { github: { pullRequestNumber: 900 } } } as {
       status: number;
       body: unknown;
@@ -2626,8 +2627,14 @@ describe("the merge pass", () => {
         }
         const path = url.replace("https://app.usestratum.dev/api/projects/@stratum/stratum", "");
         calls.push(`${method} ${path}`);
-        if (method === "GET" && path === "/changes?status=accepted") {
-          return Response.json({ changes });
+        const listed = path.match(/^\/changes\?status=(\w+)$/)?.[1];
+        if (method === "GET" && listed) {
+          return Response.json({
+            changes: changes.filter((c) => (c as { status?: string }).status === listed),
+          });
+        }
+        if (failIssueComment && method === "POST" && path === "/issues/67/comments") {
+          return new Response("down", { status: 500 });
         }
         if (method === "POST" && path.endsWith("/comments")) {
           comments.push({ issue: path, body: JSON.parse(String(init.body)).body });
@@ -2724,6 +2731,8 @@ describe("the merge pass", () => {
     id: "chg_left",
     status: "accepted",
     evalPassed: true,
+    evaluatedSha: SHA,
+    workspaceHeadSha: SHA,
     createdByUserId: "usr_owner",
     description: "Fixes SI-67\n\nWorkshop: SI-67",
   };
@@ -2758,10 +2767,20 @@ describe("the merge pass", () => {
         { ...acceptedChange, id: "chg_untrusted_issue", description: "Workshop: SI-69" },
         { ...acceptedChange, id: "chg_no_line", description: "Fixes SI-67" },
         { ...acceptedChange, id: "chg_unpassed", status: "approved", evalPassed: false },
+        { ...acceptedChange, id: "chg_stale", workspaceHeadSha: "f".repeat(40) },
       ],
     });
     await f.run();
     expect(f.promoted).toEqual([]);
+  });
+
+  it("promotes an approved change whose gates passed", async () => {
+    const f = fakes({
+      issues: { 67: ownClaimed },
+      changes: [{ ...acceptedChange, status: "approved" }],
+    });
+    await f.run();
+    expect(f.promoted).toEqual(['chg_left {"draft":true}']);
   });
 
   it("promotes one the owner's agent opened", async () => {
@@ -2798,6 +2817,21 @@ describe("the merge pass", () => {
     expect(onIssue).toHaveLength(1);
     expect(onIssue[0]?.body).toContain("This change edits .github/.");
     expect(f.comments.filter((c) => c.issue === "/issues/700/comments")).toHaveLength(1);
+  });
+
+  it("leaves the task claimed when the parking comment can't be written", async () => {
+    const f = fakes({
+      issues: { 67: ownClaimed },
+      changes: [acceptedChange],
+      failIssueComment: true,
+      promote: {
+        status: 403,
+        body: { error: "This change edits .github/.", code: "PROMOTION_NEEDS_PERSON" },
+      },
+    });
+    await f.run();
+    expect(f.patches).toEqual([]);
+    expect(f.core.warning).toHaveBeenCalled();
   });
 
   it("leaves a task that moved while the promotion was refused", async () => {

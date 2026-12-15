@@ -232,8 +232,9 @@ still holds, with these differences:
 Fill up to the given number of slots, in this order:
 
 1. **Resume** (`kind: resume`) a claimed issue that needs its worker again:
-   its change isn't promoted yet and isn't accepted (an accepted one is the
-   merge pass's: it promotes it, or parks the task when only a person can), or its pull request has a failing check, a
+   its change isn't promoted yet and isn't accepted at its workspace's head (a
+   change whose `evaluatedSha` is its `workspaceHeadSha` is the merge pass's: it
+   promotes it, or parks the task when only a person can), or its pull request has a failing check, a
    conflict with `main`, an unresolved review thread or a review requesting
    changes. Use the role on its status line (`claimed <date> by designer` is
    a designer). Don't resume one that is only waiting on a running check or
