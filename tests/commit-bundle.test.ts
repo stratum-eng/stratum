@@ -521,7 +521,7 @@ describe("landing a bundle", () => {
     // Build the bundle, then drop the child from the clone so only the pack holds it.
     await fs.promises.unlink(`/.git/objects/${child.slice(0, 2)}/${child.slice(2)}`);
     const bytes = bundleBytes(
-      `# v2 git bundle\n-${side}\n${child} refs/heads/main\n\n`,
+      `# v2 git bundle\n-${workspace.head}\n${child} refs/heads/main\n\n`,
       packfile as Uint8Array,
     );
     const result = await applyBundle(
@@ -535,6 +535,50 @@ describe("landing a bundle", () => {
       expect(result.error.message).toContain(
         "neither in the bundle nor in the workspace's history",
       );
+    expect(await git.resolveRef({ fs, dir, ref: "refs/heads/main" })).toBe(workspace.head);
+  });
+
+  it("refuses a prerequisite the clone holds but the workspace head does not build on", async () => {
+    const workspace = await baseRepo();
+    const { fs } = workspace;
+    const { commit: base } = await git.readCommit({ fs, dir, oid: workspace.head });
+    const side = await git.commit({
+      fs,
+      dir,
+      message: "side",
+      author,
+      committer: author,
+      tree: base.tree,
+      parent: [workspace.head],
+      noUpdateBranch: true,
+    });
+    const child = await git.commit({
+      fs,
+      dir,
+      message: "child",
+      author,
+      committer: author,
+      tree: base.tree,
+      parent: [side],
+      noUpdateBranch: true,
+    });
+    const { packfile } = await git.packObjects({ fs, dir, oids: [child], write: false });
+    await fs.promises.unlink(`/.git/objects/${child.slice(0, 2)}/${child.slice(2)}`);
+    const bytes = bundleBytes(
+      `# v2 git bundle\n-${side}\n${child} refs/heads/main\n\n`,
+      packfile as Uint8Array,
+    );
+    const result = await applyBundle(
+      fs,
+      dir,
+      { bundle: parseBundle(bytes), branch: "main" },
+      logger,
+    );
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.message).toContain(`needs commit ${side}`);
+      expect(result.error.message).toContain(`${workspace.head}..HEAD`);
+    }
     expect(await git.resolveRef({ fs, dir, ref: "refs/heads/main" })).toBe(workspace.head);
   });
 

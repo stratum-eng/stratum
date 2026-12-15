@@ -379,6 +379,17 @@ export async function applyBundle(
         `the bundle needs commit ${oid}, which the workspace does not have. Make the bundle on top of the workspace head: git bundle create <file> ${head}..HEAD`,
       );
     }
+    // Present in the clone is not enough: a commit held off the workspace's
+    // history is not something this bundle may build on.
+    if (oid === head) continue;
+    const inHistory = await fromPromise(
+      git.isDescendent({ fs, dir, oid: head, ancestor: oid, depth: -1 }),
+    );
+    if (!inHistory.success || !inHistory.data) {
+      return invalid(
+        `the bundle needs commit ${oid}, which is neither the workspace head nor in its history. Make the bundle on top of the workspace head: git bundle create <file> ${head}..HEAD`,
+      );
+    }
   }
 
   let checksum = input.checksum;
