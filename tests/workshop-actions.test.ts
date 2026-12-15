@@ -2800,6 +2800,28 @@ describe("the merge pass", () => {
     expect(f.comments.filter((c) => c.issue === "/issues/700/comments")).toHaveLength(1);
   });
 
+  it("leaves a task that moved while the promotion was refused", async () => {
+    let reads = 0;
+    const moving = {
+      get 67() {
+        reads += 1;
+        return reads === 1 ? ownClaimed : { ...ownClaimed, body: contract("contracted") };
+      },
+    };
+    const f = fakes({
+      issues: moving as unknown as Record<number, unknown>,
+      changes: [acceptedChange],
+      promote: {
+        status: 403,
+        body: { error: "This change edits .github/.", code: "PROMOTION_NEEDS_PERSON" },
+      },
+    });
+    await f.run();
+    expect(f.promoted).toHaveLength(1);
+    expect(f.patches).toEqual([]);
+    expect(f.comments).toEqual([]);
+  });
+
   it("changes nothing when Stratum couldn't check the promotion right now", async () => {
     const f = fakes({
       issues: { 67: ownClaimed },

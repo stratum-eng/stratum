@@ -1536,10 +1536,19 @@ async function promoteAccepted({ stratum, scoreboard, core }) {
         continue;
       }
       if (result.status === 403 && result.code === "PROMOTION_NEEDS_PERSON") {
+        // Read it again: a builder or the foreman may have moved it meanwhile,
+        // and only a task that is still open and claimed is parked.
         const fresh = await stratum.get(issueNumber);
+        const freshStatus = parseWorkshopSection(fresh?.body)?.status.toLowerCase() ?? "";
+        if (fresh?.status !== "open" || !freshStatus.startsWith("claimed")) {
+          lines.push(
+            `${label}: a person has to promote it; the task moved meanwhile, so it was left as it is.`,
+          );
+          continue;
+        }
         await stratum.update(issueNumber, {
           body: withWorkshopStatus(
-            fresh?.body ?? issue.body ?? "",
+            fresh.body ?? "",
             `${PARKED_FOR_PERSON}: change ${change.id} is accepted, and only a person can promote it`,
           ),
         });
