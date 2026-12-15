@@ -62,6 +62,15 @@ review:
 requireAll: true
 minScore: 0.6
 
+# A change whose gates all passed on the revision being pushed opens its pull
+# request ready for review, an agent's promotion included (SI-22), so the
+# builders' PRs no longer wait on someone pressing Mark ready. Our pull request
+# workflows that use secrets only deploy a preview into our own account, and a
+# change still needs the required checks and a person's merge decision on
+# GitHub. A change that did not pass, or `draft: true`, still opens a draft.
+promotion:
+  openAs: ready_when_gates_pass
+
 merge:
   # Approvals are a human gate; agents (including the ones building this repo)
   # can never approve their own work.
