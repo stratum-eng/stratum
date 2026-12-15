@@ -497,6 +497,8 @@ export function parsePolicyContent(
       review: _rawReview,
       // Rebuilt below: only a literal `true` turns it on.
       evaluateOnPush: _rawEvaluateOnPush,
+      // Rebuilt below: only the two known values are kept (SI-22).
+      promotion: _rawPromotion,
       ...policy
     } = {
       ...DEFAULT_POLICY,
@@ -622,6 +624,23 @@ export function parsePolicyContent(
       logger.warn("Policy evaluateOnPush is not true or false; treating it as off", {
         value: forLog(raw.evaluateOnPush),
       });
+    }
+
+    // Changes who decides a pull request is ready for review, so only the
+    // exact value turns it on; anything else is the default, with a warning.
+    const promotion = raw.promotion as unknown;
+    if (promotion !== undefined) {
+      const openAs =
+        promotion !== null && typeof promotion === "object" && !Array.isArray(promotion)
+          ? (promotion as Record<string, unknown>).openAs
+          : undefined;
+      if (openAs === "ready_when_gates_pass" || openAs === "draft") {
+        sanitized.promotion = { openAs };
+      } else {
+        logger.warn("Policy promotion.openAs is not draft or ready_when_gates_pass; using draft", {
+          value: forLog(openAs),
+        });
+      }
     }
 
     return { status: "ok", policy: sanitized };

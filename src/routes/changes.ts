@@ -165,6 +165,16 @@ const policyInflight = new Map<string, Promise<EvalPolicy>>();
 const policyKvKey = (projectId: string) => `policy:${projectId}`;
 
 /**
+ * Why a promotion under `promotion.openAs: ready_when_gates_pass` still opened
+ * (or kept) a draft (SI-22), for the promote response.
+ */
+function draftReasonFor(change: Change, body: { draft?: boolean }): string {
+  if (body.draft === true) return "A draft was asked for.";
+  if (change.evalPassed !== true) return "The change's gates did not all pass.";
+  return "The change has no pinned evaluated revision, so what was pushed cannot be shown to be what passed.";
+}
+
+/**
  * Loads a project's merge policy through a two-level cache — in-isolate Map,
  * then KV (shared across isolates), then `loadPolicy`, which reads natively and
  * clones only when the native read fails.
@@ -3317,9 +3327,23 @@ async function promoteToGitHub(
   // an agent is handed. It matters beyond review: a ready pull request runs
   // this repository's preview deploy, with its secrets, on every push.
   const delegated = userId === undefined || cannotMintLegacyCredential(c);
+  // A project admin can decide in advance, in the base branch's policy, that a
+  // change whose gates all passed opens ready for review (SI-22). Read from the
+  // base branch, never the change, so a change cannot turn it on for itself.
+  // A policy that cannot be read leaves the default: a draft.
+  let readyByPolicy = false;
+  try {
+    const promotionPolicy = await loadMergePolicyCached(c.env, project, logger);
+    readyByPolicy = promotionPolicy.promotion?.openAs === "ready_when_gates_pass";
+  } catch (error) {
+    logger.warn("Could not read the promotion policy; opening a draft", {
+      changeId: id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   // Anything but an explicit or absent `true` is a request not to open a
   // draft; GitHub is not left to decide what `"false"` or `0` means.
-  if (delegated && body.draft !== undefined && body.draft !== true) {
+  if (delegated && body.draft !== undefined && body.draft !== true && !readyByPolicy) {
     return c.json(
       {
         error:
@@ -3453,6 +3477,17 @@ async function promoteToGitHub(
     }
   }
 
+  // Ready for review by the project's own decision (SI-22): the policy says so,
+  // every gate passed, and what is pushed is exactly the revision they passed
+  // on (checked just above; a legacy change with no pinned revision never
+  // qualifies). An explicit `draft: true` still opens a draft.
+  const opensReady =
+    readyByPolicy &&
+    change.evalPassed === true &&
+    publishedSha !== undefined &&
+    body.draft !== true;
+  const openAsDraft = opensReady ? false : delegated ? true : (body.draft ?? true);
+
   // Any credential with write access may publish a change the gates accepted,
   // with two exceptions that need a person signed in to the browser. A pull
   // request from a branch of the repository itself runs that branch's own
@@ -3529,8 +3564,10 @@ async function promoteToGitHub(
   // secrets, without anyone choosing to. So such a pull request goes back to
   // draft first, and a person marks it ready again. This is every re-promotion
   // after review asked for changes, and also the rarer case of a pull request
-  // that exists on GitHub but not on the change's record.
-  if (delegated) {
+  // that exists on GitHub but not on the change's record. Not when the project
+  // decided that a revision whose gates passed is ready (SI-22): that decision
+  // was a person's, made in advance.
+  if (delegated && !opensReady) {
     const toDraft = await timer.measure("returnToDraft", () =>
       new GitHubClient(githubToken, logger).returnHeadPRsToDraft(repo.owner, repo.repo, branch),
     );
@@ -3666,6 +3703,36 @@ async function promoteToGitHub(
         );
       }
     }
+    // The project decided a revision whose gates passed is ready (SI-22), so
+    // a pull request still in draft is marked ready now. Not fatal: the push
+    // happened, and a draft is the safe side; a person can still mark it.
+    let readyForReview = change.githubPrDraft === false && !delegated;
+    if (opensReady) {
+      const marked = await new GitHubClient(githubToken, logger).markPRReady(
+        repo.owner,
+        repo.repo,
+        storedPr.number,
+      );
+      if (marked.success) {
+        readyForReview = true;
+        if (!marked.alreadyReady) {
+          const noted = await recordGithubPrLink(c.env.DB, logger, id, { githubPrDraft: false });
+          if (!noted.success) {
+            logger.error("Marked the pull request ready but did not record it", noted.error, {
+              changeId: id,
+            });
+          }
+        }
+      } else {
+        // Whatever the record says, GitHub's answer is the newer word.
+        readyForReview = false;
+        logger.warn("Could not mark the pull request ready; it stays a draft", {
+          changeId: id,
+          prNumber: storedPr.number,
+          error: marked.error,
+        });
+      }
+    }
     await reportVerdictOnPromotion(
       c,
       logger,
@@ -3683,6 +3750,14 @@ async function promoteToGitHub(
         branch,
         pullRequestNumber: storedPr.number,
         pullRequestUrl: storedPr.html_url,
+        readyForReview,
+        ...(readyByPolicy && !readyForReview
+          ? {
+              draftReason: opensReady
+                ? "GitHub did not mark the pull request ready; a person can mark it on the change page."
+                : draftReasonFor(change, body),
+            }
+          : {}),
       },
     });
   }
@@ -3710,7 +3785,7 @@ async function promoteToGitHub(
     body: prBody,
     head: branch,
     base,
-    draft: body.draft ?? true,
+    draft: openAsDraft,
   };
   // The branch was pushed with the app's token above and stays that way; only
   // this call decides the pull request's author. As the person promoting when
@@ -3892,7 +3967,7 @@ async function promoteToGitHub(
     githubPrState: pr.state,
     // As GitHub reports it. A reused pull request keeps whatever it was, and
     // one whose response omits the field was opened as this request asked.
-    githubPrDraft: pr.draft ?? body.draft ?? true,
+    githubPrDraft: pr.draft ?? openAsDraft,
     // The revision actually force-pushed as this PR's head — only known
     // precisely when the evaluatedSha gate above ran (legacy changes with no
     // evaluatedSha have no pinned revision to record here).
@@ -3960,6 +4035,8 @@ async function promoteToGitHub(
       pullRequestUrl: pr.html_url,
       ...(prAuthorLogin !== undefined ? { pullRequestAuthor: prAuthorLogin } : {}),
       ...(openedAs !== undefined ? { openedAs } : {}),
+      readyForReview: (pr.draft ?? openAsDraft) === false,
+      ...(readyByPolicy && !opensReady ? { draftReason: draftReasonFor(change, body) } : {}),
       // Only where there was a choice: a deployment without the feature has
       // nothing to explain, and neither has a pull request that already existed.
       ...(openedAs === "app" && author.kind === "app" && author.reason !== "not_configured"

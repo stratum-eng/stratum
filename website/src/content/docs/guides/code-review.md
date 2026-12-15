@@ -68,6 +68,16 @@ commits are pushed, and a person marks it ready again. On a repository whose
 workflows deploy or test pull requests with secrets, that step is what decides
 when the new code runs with them.
 
+A project can choose to skip that step for changes that passed. With
+`promotion: { openAs: ready_when_gates_pass }` in `.stratum/policy.yaml` on the
+default branch, a change whose gates passed on the revision being pushed opens
+ready for review, whoever promotes it, and promoting it again keeps it ready.
+A change whose gates did not all pass still opens as a draft, and so does one
+promoted with `draft: true`. Turn it on only if your workflows may run a passed
+change's code with their pull request secrets without a person looking first.
+Changing the setting is itself a promotion only a person can make, since the
+policy file is protected config.
+
 ## Comment threads
 
 A comment is either **floating** — attached to the change as a whole — or

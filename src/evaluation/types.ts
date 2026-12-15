@@ -283,7 +283,18 @@ export interface EvalPolicy {
    * any other value counts as off.
    */
   evaluateOnPush?: true;
+  /**
+   * How promotion opens a change's GitHub pull request (SI-22): `draft` (the
+   * default, also when absent) or `ready_when_gates_pass`, which opens it
+   * ready for review when the change is accepted and its evaluated revision is
+   * the one pushed, whoever promotes it, and as a draft otherwise. Read from
+   * the base branch, so a change cannot turn it on for itself.
+   */
+  promotion?: { openAs: PromotionOpenAs };
 }
+
+/** How promotion opens a pull request (`promotion.openAs`, SI-22). */
+export type PromotionOpenAs = "draft" | "ready_when_gates_pass";
 
 /** Deploy targets the runner can drive. Each is a provider HTTP API. */
 export type DeployTargetName = "cloudflare-pages" | "cloudflare-workers" | "vercel";

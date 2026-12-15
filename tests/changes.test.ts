@@ -2974,6 +2974,7 @@ describe("POST /api/changes/:id/github-pr", () => {
       pullRequestNumber: 42,
       pullRequestUrl: "https://github.com/acme/widgets/pull/42",
       openedAs: "app",
+      readyForReview: false,
     });
     expect(updateChangeStatus).toHaveBeenCalledWith(
       env.DB,
@@ -3410,6 +3411,144 @@ describe("POST /api/changes/:id/github-pr", () => {
         const sent = JSON.parse((prCalls()[0]?.[1] as RequestInit).body as string);
         expect(sent.draft).toBe(true);
       }
+    });
+
+    describe("under promotion.openAs: ready_when_gates_pass (SI-22)", () => {
+      beforeEach(() => {
+        vi.mocked(loadPolicy).mockResolvedValue({
+          ...mockPolicy,
+          promotion: { openAs: "ready_when_gates_pass" },
+        });
+      });
+      afterEach(() => {
+        vi.mocked(loadPolicy).mockReset();
+      });
+      const promoteWith = (body: Record<string, unknown>) =>
+        app.fetch(request("POST", "/api/changes/chg_abc123/github-pr", body, AGENT_AUTH), env);
+      const sentDraft = () =>
+        JSON.parse((prCalls()[0]?.[1] as RequestInit).body as string).draft as boolean;
+
+      it("opens a ready pull request for a change whose gates passed", async () => {
+        for (const body of [{}, { draft: false }]) {
+          fetchMock.mockClear();
+          const res = await promoteWith(body);
+          expect(res.status).toBe(200);
+          expect(sentDraft()).toBe(false);
+          const answer = (await res.json()) as { github: Record<string, unknown> };
+          expect(answer.github.readyForReview).toBe(true);
+          expect(answer.github).not.toHaveProperty("draftReason");
+        }
+      });
+
+      it("still opens a draft when one is asked for, and says why", async () => {
+        const res = await promoteWith({ draft: true });
+        expect(sentDraft()).toBe(true);
+        const answer = (await res.json()) as { github: Record<string, unknown> };
+        expect(answer.github.readyForReview).toBe(false);
+        expect(answer.github.draftReason).toBe("A draft was asked for.");
+      });
+
+      it("opens a draft for a change whose gates did not all pass", async () => {
+        vi.mocked(getChange).mockResolvedValue({
+          success: true,
+          data: { ...evaluated, evalPassed: undefined },
+        });
+        const res = await promoteWith({});
+        expect(res.status).toBe(200);
+        expect(sentDraft()).toBe(true);
+        const answer = (await res.json()) as { github: Record<string, unknown> };
+        expect(answer.github.draftReason).toBe("The change's gates did not all pass.");
+      });
+
+      it("keeps a ready pull request ready on re-promotion, and marks a draft one ready", async () => {
+        vi.mocked(getChange).mockResolvedValue({
+          success: true,
+          data: {
+            ...evaluated,
+            githubOwner: "acme",
+            githubRepo: "widgets",
+            githubBranch: "stratum/chg_abc123",
+            githubPrNumber: 42,
+            githubPrUrl: "https://github.com/acme/widgets/pull/42",
+            githubPrState: "open",
+            githubPrDraft: true,
+          },
+        });
+        openForHead = [{ number: 42, node_id: "PR_42", draft: true }];
+        answerGitHub(
+          () => treeOnGitHub(GITHUB_DIR_OID),
+          () =>
+            jsonResponse({
+              data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } },
+            }),
+        );
+        const base = fetchMock.getMockImplementation() as (
+          url: string,
+          init?: RequestInit,
+        ) => unknown;
+        fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+          String(url).endsWith("/pulls/42") && (init?.method ?? "GET") === "GET"
+            ? jsonResponse({ number: 42, state: "open", draft: true, node_id: "PR_42" })
+            : base(url, init),
+        );
+
+        const res = await promoteAsAgent();
+
+        expect(res.status).toBe(200);
+        // One GraphQL call, and it marks ready: nothing was returned to draft.
+        expect(draftConversions()).toHaveLength(1);
+        expect((draftConversions()[0]?.[1] as RequestInit).body as string).toContain(
+          "markPullRequestReadyForReview",
+        );
+        expect(recordGithubPrLink).toHaveBeenCalledWith(env.DB, expect.anything(), "chg_abc123", {
+          githubPrDraft: false,
+        });
+        const answer = (await res.json()) as { github: Record<string, unknown> };
+        expect(answer.github.readyForReview).toBe(true);
+      });
+
+      it("says why the pull request stays a draft when GitHub will not mark it ready", async () => {
+        vi.mocked(getChange).mockResolvedValue({
+          success: true,
+          data: {
+            ...evaluated,
+            githubOwner: "acme",
+            githubRepo: "widgets",
+            githubBranch: "stratum/chg_abc123",
+            githubPrNumber: 42,
+            githubPrUrl: "https://github.com/acme/widgets/pull/42",
+            githubPrState: "open",
+            githubPrDraft: true,
+          },
+        });
+        openForHead = [{ number: 42, node_id: "PR_42", draft: true }];
+        answerGitHub(
+          () => treeOnGitHub(GITHUB_DIR_OID),
+          () => jsonResponse({ data: null, errors: [{ message: "Resource not accessible" }] }),
+        );
+        const base = fetchMock.getMockImplementation() as (
+          url: string,
+          init?: RequestInit,
+        ) => unknown;
+        fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+          String(url).endsWith("/pulls/42") && (init?.method ?? "GET") === "GET"
+            ? jsonResponse({ number: 42, state: "open", draft: true, node_id: "PR_42" })
+            : base(url, init),
+        );
+
+        const res = await promoteAsAgent();
+
+        expect(res.status).toBe(200);
+        expect(recordGithubPrLink).not.toHaveBeenCalledWith(
+          env.DB,
+          expect.anything(),
+          "chg_abc123",
+          { githubPrDraft: false },
+        );
+        const answer = (await res.json()) as { github: Record<string, unknown> };
+        expect(answer.github.readyForReview).toBe(false);
+        expect(answer.github.draftReason).toContain("GitHub did not mark the pull request ready");
+      });
     });
 
     // SI-56: a promoted pull request that conflicts with main is fixed in
