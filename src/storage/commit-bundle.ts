@@ -392,10 +392,18 @@ export async function applyBundle(
   }
   const packDir = `${dir.replace(/\/$/, "")}/.git/objects/pack`;
   const packPath = `.git/objects/pack/pack-${checksum}.pack`;
+  const packFile = `${dir.replace(/\/$/, "")}/${packPath}`;
+  // The pack's name is its checksum, so a pack already there is this very
+  // pack: leave it, and never remove it on a refusal.
+  const alreadyHeld = await fs.promises.stat(packFile).then(
+    () => true,
+    () => false,
+  );
   const wrote = await fromPromise(
     (async () => {
+      if (alreadyHeld) return;
       await fs.promises.mkdir(packDir).catch(() => undefined);
-      await fs.promises.writeFile(`${dir.replace(/\/$/, "")}/${packPath}`, bundle.pack);
+      await fs.promises.writeFile(packFile, bundle.pack);
     })(),
   );
   if (!wrote.success) {
@@ -403,6 +411,7 @@ export async function applyBundle(
     return err(new AppError("Failed to write the bundle's pack", "FS_ERROR", 500));
   }
   const removePack = async () => {
+    if (alreadyHeld) return;
     const base = `${dir.replace(/\/$/, "")}/.git/objects/pack/pack-${checksum}`;
     await Promise.all(
       [".pack", ".idx"].map((ext) => fs.promises.unlink(`${base}${ext}`).catch(() => undefined)),

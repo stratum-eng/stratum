@@ -973,6 +973,8 @@ async function commitBundle(
   if (!applied.success) {
     logger.warn("Commit bundle refused", { workspaceName, reason: applied.error.message });
     if (applied.error.code === "INVALID_INPUT") return badRequest(applied.error.message);
+    // The workspace moved while the bundle was checked: the caller's to retry.
+    if (applied.error.statusCode === 409) return appError(applied.error);
     return internalError(applied.error.message);
   }
   const { tip, head, changed } = applied.data;
