@@ -3724,6 +3724,8 @@ async function promoteToGitHub(
           }
         }
       } else {
+        // Whatever the record says, GitHub's answer is the newer word.
+        readyForReview = false;
         logger.warn("Could not mark the pull request ready; it stays a draft", {
           changeId: id,
           prNumber: storedPr.number,
