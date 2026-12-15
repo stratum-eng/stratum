@@ -3721,8 +3721,9 @@ paths:
                       readyForReview:
                         type: boolean
                         description: |
-                          Whether the pull request is ready for review rather than a
-                          draft (SI-22). True only under the policy's
+                          Whether the pull request this call left is ready for review
+                          rather than a draft (SI-22): one a person opened or marked
+                          ready, or one opened ready under the policy's
                           `promotion.openAs: ready_when_gates_pass`.
                       draftReason:
                         type: string
@@ -3803,8 +3804,9 @@ paths:
                           readyForReview:
                             type: boolean
                             description: |
-                              Whether the pull request is ready for review rather than a
-                              draft (SI-22). True only under the policy's
+                              Whether the pull request this call left is ready for review
+                              rather than a draft (SI-22): one a person opened or marked
+                              ready, or one opened ready under the policy's
                               `promotion.openAs: ready_when_gates_pass`.
                           draftReason:
                             type: string
