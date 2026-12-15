@@ -1,18 +1,18 @@
 /**
  * Start the workshop workflow every hour (docs/workshop/actions.md).
  *
- * The workshop is a GitHub Actions workflow with an hourly `schedule`, but
- * GitHub starts this repository's scheduled runs many hours late or not at all
+ * The workshop is a GitHub Actions workflow with no `schedule` of its own:
+ * GitHub started this repository's scheduled runs many hours late or not at all
  * (Dec 2026: a daily 14:17 UTC job started 15 to 17 hours late, and the hourly
- * workshop ticks never started). This instance's own hourly cron starts it
- * instead, with `workflow_dispatch` on the default branch.
+ * workshop ticks never started). This instance's own hourly cron starts it,
+ * with `workflow_dispatch` on the default branch.
  *
  * Off unless `WORKSHOP_DISPATCH_PROJECT` names the Stratum project linked to the
  * repository that holds the workflow. It dispatches only within the workshop's
  * working hours (8 AM to 8 PM Central, the hours the workflow's own gate keeps
  * for scheduled runs), at most once in {@link MIN_GAP_MS}, and never while the
  * newest workshop run is still queued or running or started within that gap,
- * so a late GitHub schedule tick and this cron don't both run. The workflow's
+ * so a run a person started and this cron don't both run. The workflow's
  * own `WORKSHOP` variable still decides whether a started run does anything.
  *
  * The GitHub credential is an App installation token minted for this one call,
@@ -151,8 +151,7 @@ export async function dispatchWorkshop(
     };
     const workflowPath = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/actions/workflows/${WORKSHOP_WORKFLOW}`;
 
-    // The newest run, whatever started it: a late GitHub schedule tick, a
-    // person, or this cron.
+    // The newest run, whatever started it: a person or this cron.
     const runs = await doFetch(`${GITHUB_API}${workflowPath}/runs?per_page=1`, {
       headers,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),

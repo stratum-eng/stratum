@@ -150,6 +150,9 @@ jobs:
             azure.archive.ubuntu.com:80
             archive.ubuntu.com:80
             security.ubuntu.com:80
+            azure.archive.ubuntu.com:443
+            archive.ubuntu.com:443
+            security.ubuntu.com:443
 
       - name: Check the pull request
         id: pr
@@ -276,8 +279,8 @@ jobs:
         run: |
           src=$(mktemp -d)
           cp /etc/apt/sources.list.d/ubuntu.sources "$src/" 2>/dev/null || true
-          sudo apt-get update -qq -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$src"
-          sudo apt-get install -y -qq --no-install-recommends bubblewrap socat
+          sudo apt-get update -qq -o Acquire::Retries=3 -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$src"
+          sudo apt-get install -y -qq -o Acquire::Retries=3 --no-install-recommends bubblewrap socat
           if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
