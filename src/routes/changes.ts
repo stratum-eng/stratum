@@ -3749,7 +3749,13 @@ async function promoteToGitHub(
         pullRequestNumber: storedPr.number,
         pullRequestUrl: storedPr.html_url,
         readyForReview,
-        ...(readyByPolicy && !opensReady ? { draftReason: draftReasonFor(change, body) } : {}),
+        ...(readyByPolicy && !readyForReview
+          ? {
+              draftReason: opensReady
+                ? "GitHub did not mark the pull request ready; a person can mark it on the change page."
+                : draftReasonFor(change, body),
+            }
+          : {}),
       },
     });
   }

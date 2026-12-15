@@ -3506,6 +3506,49 @@ describe("POST /api/changes/:id/github-pr", () => {
         const answer = (await res.json()) as { github: Record<string, unknown> };
         expect(answer.github.readyForReview).toBe(true);
       });
+
+      it("says why the pull request stays a draft when GitHub will not mark it ready", async () => {
+        vi.mocked(getChange).mockResolvedValue({
+          success: true,
+          data: {
+            ...evaluated,
+            githubOwner: "acme",
+            githubRepo: "widgets",
+            githubBranch: "stratum/chg_abc123",
+            githubPrNumber: 42,
+            githubPrUrl: "https://github.com/acme/widgets/pull/42",
+            githubPrState: "open",
+            githubPrDraft: true,
+          },
+        });
+        openForHead = [{ number: 42, node_id: "PR_42", draft: true }];
+        answerGitHub(
+          () => treeOnGitHub(GITHUB_DIR_OID),
+          () => jsonResponse({ data: null, errors: [{ message: "Resource not accessible" }] }),
+        );
+        const base = fetchMock.getMockImplementation() as (
+          url: string,
+          init?: RequestInit,
+        ) => unknown;
+        fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+          String(url).endsWith("/pulls/42") && (init?.method ?? "GET") === "GET"
+            ? jsonResponse({ number: 42, state: "open", draft: true, node_id: "PR_42" })
+            : base(url, init),
+        );
+
+        const res = await promoteAsAgent();
+
+        expect(res.status).toBe(200);
+        expect(recordGithubPrLink).not.toHaveBeenCalledWith(
+          env.DB,
+          expect.anything(),
+          "chg_abc123",
+          { githubPrDraft: false },
+        );
+        const answer = (await res.json()) as { github: Record<string, unknown> };
+        expect(answer.github.readyForReview).toBe(false);
+        expect(answer.github.draftReason).toContain("GitHub did not mark the pull request ready");
+      });
     });
 
     // SI-56: a promoted pull request that conflicts with main is fixed in
