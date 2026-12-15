@@ -431,8 +431,9 @@ jobs:
       # Past the cap the review is skipped and the job stays green. Fails closed
       # (SI-136): a count it can't read fails the job without reviewing, which the
       # report job notes on the PR and counts toward its streak alert. Runs still
-      # going or queued count too (less this one), as in review_dispatched, so
-      # reviews started together can't each see room under the cap.
+      # going or queued count too (less this one), as in review_dispatched. Unlike
+      # that job there's no concurrency group (it would cancel queued reviews), so
+      # two runs starting in the same moment can both pass: a run or two over.
       - name: Daily review cap
         id: cap
         env:
