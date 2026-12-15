@@ -916,7 +916,10 @@ export async function anonymizeUserContributions(
  * set, so it is (re)asserted first. It has to run before
  * `anonymizeUserContributions` rewrites `actor_id` and before the cascade
  * deletes the agents, because after either the rows can no longer be tied to
- * this account. Idempotent: a re-run finds no `ip` or `path` left.
+ * this account. A row written after the account is marked (a request that
+ * passed authentication just before) is stripped as it is inserted, by
+ * migration 109's `audit_log_scrub_erased_ip` trigger. Idempotent: a re-run
+ * finds no `ip` or `path` left.
  */
 export async function scrubErasedUserIps(
   db: D1Database,

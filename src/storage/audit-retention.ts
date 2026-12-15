@@ -1,7 +1,7 @@
 /**
  * Audit log retention (SI-180). Off unless the operator sets
  * `AUDIT_LOG_RETENTION_DAYS`: with it unset, every audit row is kept, as
- * before. With it set to a whole number of days, 90 or more, the daily
+ * before. With it set to a whole number of days from 90 to 36,500, the daily
  * housekeeping run deletes up to `AUDIT_PURGE_BATCH` rows older than that.
  *
  * audit_log is append-only below the application (migrations 055, 069, 109).

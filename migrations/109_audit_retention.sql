@@ -11,6 +11,11 @@
 --      one of that account's agents (`scrubErasedUserIps` in
 --      src/storage/deletion.ts).
 --
+--   3. An AFTER INSERT trigger that applies rule D to a refused-address row
+--      written for an account already being erased (a request that passed
+--      authentication just before the account was marked), so no such row
+--      can slip in between the cascade's scrub and its actor rewrite.
+--
 -- A trigger cannot read the Worker's environment, so the purge first writes its
 -- cutoff (a bare date, YYYY-MM-DD) into `audit_log_purge`, deletes, and clears
 -- it again, all in one batch. The delete trigger allows a row to go only when
@@ -119,4 +124,26 @@ WHEN NOT (
 )
 BEGIN
   SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+-- Rule D at write time: a refused-address row for an account (or its agent)
+-- that is already being erased loses its IP and path as it is written. The
+-- UPDATE goes through audit_log_no_update above, which allows exactly it.
+CREATE TRIGGER IF NOT EXISTS audit_log_scrub_erased_ip
+AFTER INSERT ON audit_log
+WHEN NEW.action IS 'org.ip_access_denied'
+  AND NEW.actor_id IS NOT NULL
+  AND json_valid(NEW.detail)
+  AND (json_type(NEW.detail, '$.ip') IS NOT NULL OR json_type(NEW.detail, '$.path') IS NOT NULL)
+  AND (
+    EXISTS (
+      SELECT 1 FROM users WHERE users.deleting_at IS NOT NULL AND users.id IS NEW.actor_id
+    )
+    OR EXISTS (
+      SELECT 1 FROM agents JOIN users ON users.id = agents.owner_id
+      WHERE users.deleting_at IS NOT NULL AND agents.id IS NEW.actor_id
+    )
+  )
+BEGIN
+  UPDATE audit_log SET detail = json_remove(detail, '$.ip', '$.path') WHERE id = NEW.id;
 END;

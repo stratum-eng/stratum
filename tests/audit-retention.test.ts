@@ -208,6 +208,25 @@ describe("IPs in refused-address rows on erasure", () => {
     });
   });
 
+  it("strips the IP and path from a refused request written after the account is marked", async () => {
+    const { db, raw } = makeSqliteD1();
+    seedUser(raw, GONE, true);
+    seedUser(raw, "usr_other");
+    raw
+      .prepare(
+        "INSERT INTO agents (id, name, owner_id, token_hash) VALUES ('agt_gone', 'bot', ?, 'h1')",
+      )
+      .run(GONE);
+    // A request that passed authentication just before the account was marked.
+    await denial(db, "user", GONE, "203.0.113.7");
+    await denial(db, "agent", "agt_gone", "203.0.113.8");
+    await denial(db, "user", "usr_other", "198.51.100.1");
+    const expected = { slug: "acme", method: "GET", sampledWindowSeconds: 600 };
+    expect(details(raw, GONE)).toEqual([expected]);
+    expect(details(raw, "agt_gone")).toEqual([expected]);
+    expect(details(raw, "usr_other")[0]?.ip).toBe("198.51.100.1");
+  });
+
   it("is refused by the trigger for an account that is not being erased", async () => {
     const { db, raw } = makeSqliteD1();
     seedUser(raw, "usr_live");

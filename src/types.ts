@@ -529,7 +529,7 @@ export interface Env {
    * still open, and the daily `webhook-secret-seal` job re-seals them. */
   WEBHOOK_SECRET_KEY_PREVIOUS?: string;
   /** Days audit_log rows are kept (SI-180). Unset keeps them all; a value
-   *  below 90 or not a whole number is ignored with a warning. */
+   *  outside 90 to 36,500 or not a whole number is ignored with a warning. */
   AUDIT_LOG_RETENTION_DAYS?: string;
   /** Number of complete backup runs to retain (default 14). */
   BACKUP_RETENTION?: string;

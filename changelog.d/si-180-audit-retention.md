@@ -1,6 +1,6 @@
 ### Added
 
-- Audit log retention: an operator can set `AUDIT_LOG_RETENTION_DAYS` (90 or more) to have the daily housekeeping delete older audit entries. Unset, every entry is kept as before, and the database refuses to delete anything from the last 90 days (SI-180).
+- Audit log retention: an operator can set `AUDIT_LOG_RETENTION_DAYS` (90 to 36,500 days) to have the daily housekeeping delete older audit entries. Unset, every entry is kept as before, and the database refuses to delete anything from the last 90 days (SI-180).
 
 ### Changed
 
