@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-15
+
+### Fixed
+- **A bundle refused because the workspace moved now answers 409.** Committing a git bundle while another commit lands on the workspace used to come back as a 500 "Internal error"; it now answers 409 with the reason, so the caller knows to rebuild the bundle on the new head and send it again. A refused bundle also no longer removes a pack the server's copy of the workspace already held.
+- The change page's Project link opens the project instead of a "not found" page, and the browser tab names the change and its project instead of the change id.
+- Reject change sits after a divider, apart from the next step, and the overall result is labelled Verdict.
+- Notes on an evaluator that passed, such as a diff cut short for review, are shown in muted text instead of the error color.
+- Split view is offered only on screens wide enough for two columns of code. A split view chosen on a wide window shows as unified on a narrow one.
+- The agent reviewer tries a review again when its hand-off to the CI executor was uncertain (a timeout or a server error). Before, the queue's retries all came while Stratum still held the review, so they were skipped, and a review the executor never received sat pending until the deadline sweep marked it errored. Stratum now queues one more attempt for just after that hold runs out, up to three times.
+- The daily `webhook-secret-seal` job no longer stalls behind webhooks whose secrets are sealed under a key that is no longer configured. It now reads only the rows it can open (plaintext, or sealed under `WEBHOOK_SECRET_KEY_PREVIOUS`) and counts the rest, logs how many rows a rotation has left, and logs `Webhook secret rotation complete` once nothing is left under the previous key. The deployment guide says to wait for that line before removing the previous key or rotating again.
+- The daily `webhook-secret-seal` job starts each run at a random point among the webhooks and wraps around. Before, enough rows that name `WEBHOOK_SECRET_KEY_PREVIOUS` but fail to open, sorted first, could use up every run's pages, and the readable rows behind them were never re-sealed.
+- **A bundle's prerequisites must be the workspace head or in its history.** A bundle that names a prerequisite commit the clone holds but the workspace head does not build on is now refused, with the commit named and the `git bundle create <file> <head>..HEAD` command to rebuild it on the head.
+- A clone or fetch that times out while building a change's diff now stops its download instead of carrying on in the background. Stratum aborts the step's requests and waits up to 5 seconds for it to stop before the next diff build in that worker starts. A build that takes longer than that to stop can still overlap the next one.
+
+### Added
+- **CI minutes on the project settings page.** Where first-party CI runs for a project, its Settings page shows this month's CI minutes: the minutes used, the monthly limit with a meter, minutes that queued or running jobs hold, and when the limit resets. It warns from 80% and says when new jobs are refused.
+- `CI_EXECUTOR_MONTHLY_MINUTES` caps each project's first-party CI minutes per calendar month (UTC), counted from its steps' run times, each step in the month it started. Past it, a new job is not sent and its checks are `errored` with the minutes used, the limit and the date it resets. `CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS` lists projects it does not apply to. Unset, there is no limit.
+- **A monthly spend cap for first-party CI across the instance.** `CI_EXECUTOR_MONTHLY_USD` caps what first-party CI costs per calendar month (UTC), across every project. Each step is priced by its job's container size at Cloudflare's Containers list prices, with CPU counted at the size's full vCPUs. Once spend, including what queued or running jobs may still use, reaches the cap, new CI jobs are refused with their checks `errored` until the month resets, and an operational alert is raised. `CI_EXECUTOR_DEFAULT_INSTANCE` prices jobs that ask for no size. Unset, there is no cap. Deploys are not counted.
+- The CI executor limits each project's share: `CI_MAX_CONCURRENT_JOBS_PER_PROJECT` (default 1) caps the CI jobs one project runs at once, `CI_MAX_QUEUED_JOBS_PER_PROJECT` (default half of `CI_MAX_QUEUED_JOBS`) caps the ones it keeps waiting, and a freed slot goes to the project running the fewest jobs. A dispatch past its project's queue limit is refused. `CI_ALLOWED_PROJECTS` lets the executor refuse projects outside its own list (`403 PROJECT_NOT_ALLOWED`), as a second gate behind Stratum's `CI_EXECUTOR_PROJECTS`. Monthly minutes and spend limits per project are not built yet.
+
+### Changed
+- The `stratum.change.evaluated` analytics event is now sent under the change author's id instead of the personless `system` id, so "first change evaluated" can be a step in a per-account funnel. `actor_type` stays `system`, and the author's telemetry opt-out applies to it like any other event of theirs.
+- Browser analytics in the application now also needs `BROWSER_ANALYTICS = "on"` in `wrangler.toml`. Before, setting `POSTHOG_PUBLIC_KEY` was enough, and the hosted deploy passes that key from a repository variable, so a settings change alone could load PostHog's SDK in every user's browser. The flag ships as `"off"` and no deploy overrides it, so turning it on is a reviewed change. **Self-hosters who already run browser analytics:** set `BROWSER_ANALYTICS = "on"` in each environment's `[vars]`, or it stops at your next deploy. The docs site is unchanged and still needs only `POSTHOG_PUBLIC_KEY`.
+- Creating a branch from the default branch or from another branch, and deleting a branch, no longer clone the repository. The request sends only the ref update, so it is faster and lighter on large repositories. Creating a branch from a raw commit sha still clones the default branch's history to check the commit. A branch that appears while a create is in flight is now reported as already existing instead of being moved forward.
+
 ## [0.8.0] - 2026-12-14
 
 ### Added
@@ -2643,7 +2668,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes, GitHub import/sync, server-rendered web UI, email and GitHub OAuth authentication,
   API tokens, agent identities, and provenance tracking.
 
-[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/stratum-eng/stratum/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/stratum-eng/stratum/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/stratum-eng/stratum/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/stratum-eng/stratum/compare/v0.5.0...v0.6.0
