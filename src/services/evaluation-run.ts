@@ -525,7 +525,8 @@ export async function finishBlockingReview(
   const combined = combineVerdict(runs, job.policy, log);
   const stamped = stampReviews(combined.evalRuns, {
     tipSha: job.evaluatedSha,
-    prior: args.planned?.prior ?? (await loadPriorReview(env.DB, log, change.id)),
+    // The prior the job planned with, even none (see completeReviewerJob).
+    prior: args.planned ? args.planned.prior : await loadPriorReview(env.DB, log, change.id),
     incremental: stored === null ? null : (args.planned?.incremental ?? null),
   });
   const evalRuns = stamped.runs;

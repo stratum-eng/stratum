@@ -453,7 +453,11 @@ export async function completeReviewerJob(
 
   // Stamped with the commits it read, as the inline path stamps a review,
   // against the plan the job ran (SI-219).
-  const prior = args.planned?.prior ?? (await loadPriorReview(env.DB, log, change.id));
+  // A job that planned keeps the prior it planned with, even none: another
+  // push's review can land before this one completes, and stamping this job's
+  // older commit against that newer review would break the chain later plans
+  // read.
+  const prior = args.planned ? args.planned.prior : await loadPriorReview(env.DB, log, change.id);
   const review = args.failure !== undefined ? incompleteReview(args.failure) : args.result;
   if (review === undefined) return err(new AppError("No review result", "INTERNAL_ERROR", 500));
   const stamped = stampReviews([{ evaluatorType: "llm", result: review }], {
@@ -613,7 +617,9 @@ async function completeBlockingJob(
     ...(args.failure !== undefined ? { jobReason: args.failure } : {}),
     diff,
     now,
-    ...(args.planned !== undefined && args.failure === undefined ? { planned: args.planned } : {}),
+    // An incomplete review carries no review to stamp, so the plan only
+    // keeps the prior it read (SI-219).
+    ...(args.planned !== undefined ? { planned: args.planned } : {}),
     ...(args.waitUntil !== undefined ? { waitUntil: args.waitUntil } : {}),
   });
   if (finished.success) {

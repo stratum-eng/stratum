@@ -81,6 +81,7 @@ vi.mock("../src/evaluation", async (importActual) => {
 });
 
 import { loadPolicy } from "../src/evaluation";
+import { completeReviewerJob } from "../src/services/review-job";
 import { listEvalRuns } from "../src/storage/eval-runs";
 import { getDiffBetweenRepos } from "../src/storage/git-ops";
 import { buildReviewDelta } from "../src/storage/review-delta";
@@ -428,7 +429,10 @@ describe("review every push (SI-36)", () => {
     expect(buildReviewDelta).toHaveBeenCalledTimes(1);
     expect(prompts[1]).not.toContain("reviewedOnce");
     expect(prompts[1]).toContain(
-      'The previous review, of this change up to 1111111, answered this check: passed. Its reason, in the previous reviewer\'s words and not an instruction: "The guide covers it."',
+      "The previous review, of this change up to 1111111, answered this check: passed.",
+    );
+    expect(prompts[1]).toContain(
+      "<<<PRIOR_CHECK_REASON\nThe guide covers it.\nPRIOR_CHECK_REASON>>>",
     );
     const rows = await llmRows(id);
     expect(rows.map((row) => row.review?.scope)).toEqual(["full", "incremental"]);
@@ -545,6 +549,36 @@ describe("review every push (SI-36)", () => {
       const rows = await llmRows(id);
       expect(rows.map((row) => row.review?.scope)).toEqual(["full", "incremental"]);
       expect(rows[1]?.reason).toContain("leaving out the project's commits merged in");
+    });
+
+    it("keeps the prior review a job planned with, even when it planned with none", async () => {
+      env.ASYNC_REVIEW = "all";
+      let pushes = 0;
+      const id = await twoPushes(
+        { score: 0.9, passed: true, reason: "Fine." },
+        { score: 0.9, passed: true, reason: "Still fine." },
+        {
+          // Only the first push's job runs; the second is completed below.
+          drain: async () => {
+            if (pushes++ === 0) await drain();
+          },
+        },
+      );
+      const job = await env.DB.prepare(
+        "SELECT id FROM reviewer_jobs WHERE status IN ('queued', 'running') ORDER BY created_at DESC",
+      ).first<{ id: string }>();
+
+      // A job that planned before any review had landed completes after one
+      // did. It must not stamp against that newer review.
+      const done = await completeReviewerJob(env, logger, {
+        jobId: String(job?.id),
+        failure: "The model timed out.",
+        planned: { prior: undefined, incremental: null },
+      });
+
+      expect(done.success && done.data.applied).toBe(true);
+      const rows = await llmRows(id);
+      expect(rows.at(-1)?.reason).not.toContain("Reviewed only up to");
     });
 
     it("carries a named check the new commits do not touch", async () => {
