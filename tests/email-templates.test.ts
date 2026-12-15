@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { getMagicLinkEmail, getUsageThresholdEmail, wrapEmail } from "../src/email/templates";
+import {
+  getInviteCodesEmail,
+  getMagicLinkEmail,
+  getUsageThresholdEmail,
+  wrapEmail,
+} from "../src/email/templates";
 
 describe("Email Templates", () => {
   describe("getUsageThresholdEmail", () => {
@@ -270,5 +275,29 @@ describe("Email Templates", () => {
       expect(result).toContain("<p>Test & Demo</p>");
       expect(result).not.toContain("&lt;p&gt;Test &amp; Demo&lt;/p&gt;");
     });
+  });
+});
+
+describe("getInviteCodesEmail", () => {
+  const quickStart = "https://docs.usestratum.dev/guides/quick-start/";
+
+  it("links the quick start in both bodies, before the invite codes", () => {
+    const { text, html } = getInviteCodesEmail({ email: "a@example.com", codes: ["ABC123"] });
+    expect(text).toContain(quickStart);
+    expect(html).toContain(`href="${quickStart}"`);
+    expect(text.indexOf(quickStart)).toBeLessThan(text.indexOf("ABC123"));
+    expect(html.indexOf(quickStart)).toBeLessThan(html.indexOf("ABC123"));
+  });
+
+  it("still lists the codes and share links", () => {
+    const { text, html } = getInviteCodesEmail({
+      email: "a@example.com",
+      codes: ["ABC123"],
+      shareBaseUrl: "https://usestratum.dev/",
+    });
+    expect(text).toContain("ABC123");
+    expect(text).toContain("https://usestratum.dev/?ref=ABC123");
+    expect(html).toContain("ABC123");
+    expect(html).toContain("https://usestratum.dev/?ref=CODE");
   });
 });
