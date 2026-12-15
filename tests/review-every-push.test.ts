@@ -377,7 +377,13 @@ describe("review every push (SI-36)", () => {
   async function twoPushes(
     first: Record<string, unknown>,
     second: Record<string, unknown>,
-    opts: { delta?: string; acrossMerge?: boolean; drain?: () => Promise<void> } = {},
+    opts: {
+      delta?: string;
+      acrossMerge?: boolean;
+      /** The delta builder's answer for a second push it can't read as new commits. */
+      fullBecause?: string;
+      drain?: () => Promise<void>;
+    } = {},
   ): Promise<string> {
     vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt(TIP_1, FULL_1));
     answers.push(first);
@@ -390,12 +396,16 @@ describe("review every push (SI-36)", () => {
     await opts.drain?.();
 
     vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt(TIP_2, FULL_2));
-    vi.mocked(buildReviewDelta).mockResolvedValue({
-      kind: "delta",
-      diff: opts.delta ?? DELTA,
-      commits: 1,
-      acrossMerge: opts.acrossMerge ?? false,
-    });
+    vi.mocked(buildReviewDelta).mockResolvedValue(
+      opts.fullBecause !== undefined
+        ? { kind: "full", why: opts.fullBecause }
+        : {
+            kind: "delta",
+            diff: opts.delta ?? DELTA,
+            commits: 1,
+            acrossMerge: opts.acrossMerge ?? false,
+          },
+    );
     answers.push(second);
     const again = await makeApp().fetch(json("POST", `/api/changes/${change.id}/evaluate`), env);
     const rerun = ((await again.json()) as { change: { evalRunId: string } }).change;
@@ -549,6 +559,38 @@ describe("review every push (SI-36)", () => {
       const rows = await llmRows(id);
       expect(rows.map((row) => row.review?.scope)).toEqual(["full", "incremental"]);
       expect(rows[1]?.reason).toContain("leaving out the project's commits merged in");
+    });
+
+    it("reviews the whole change when the last review is not an ancestor of the job's commit (SI-224)", async () => {
+      env.ASYNC_REVIEW = "all";
+      // A force push (a rebase) rewrote what was reviewed: the delta builder
+      // finds the reviewed commit is not an ancestor of the new tip.
+      const id = await twoPushes(
+        {
+          score: 0.3,
+          passed: false,
+          reason: "Reads past the end of the array.",
+          issues: ["src/b.ts: items[items.length] is always undefined"],
+        },
+        { score: 0.95, passed: true, reason: "The index is fixed.", issues: [] },
+        { drain, fullBecause: "the reviewed commit is not an ancestor of the new tip" },
+      );
+
+      expect(buildReviewDelta).toHaveBeenCalledWith(
+        env.ARTIFACTS,
+        workspace.remote,
+        expect.anything(),
+        expect.objectContaining({ reviewedSha: TIP_1, tipSha: TIP_2 }),
+      );
+      // The second review read the whole change, not a follow-up.
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toContain("reviewedOnce");
+      expect(prompts[1]).not.toContain("Follow-up review");
+      const rows = await llmRows(id);
+      expect(rows.map((row) => row.review?.scope)).toEqual(["full", "full"]);
+      expect(rows.at(-1)?.review).toMatchObject({ toSha: TIP_2 });
+      expect(rows.at(-1)?.reason).not.toContain("Reviewed up to");
+      expect(rows.at(-1)?.reason).not.toContain("Reviewed only up to");
     });
 
     it("keeps the prior review a job planned with, even when it planned with none", async () => {

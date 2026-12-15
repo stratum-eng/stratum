@@ -812,6 +812,10 @@ export async function runReviewJob(
     // here, at the commits the run evaluated, rather than when the job was
     // made: the job only runs on those commits, and its last review is the
     // same one then and now, since a newer run would have superseded it.
+    // The plan is incremental only when the last review's commit is an
+    // ancestor of the job's (`buildReviewDelta` checks it in the workspace's
+    // own history, SI-224), so a job never plans or stamps against a review
+    // of commits it doesn't contain; anything else reviews the whole change.
     const prior = await loadPriorReview(env.DB, log, change.id);
     const incremental =
       prior !== undefined
