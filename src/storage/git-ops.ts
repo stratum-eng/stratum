@@ -6390,12 +6390,28 @@ async function emptyPack(): Promise<Uint8Array> {
   return pack;
 }
 
+/**
+ * Most bytes read from a receive-pack answer to a ref-only push. Its
+ * report-status is a few lines; anything this big is not one, and reading on
+ * would only hold the Worker's memory.
+ */
+const MAX_REPORT_STATUS_BYTES = 64 * 1024;
+
 async function readResponseBody(
   body: AsyncIterableIterator<Uint8Array> | undefined,
 ): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
-  if (body) for await (const chunk of body) chunks.push(chunk);
-  const out = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
+  let total = 0;
+  if (body) {
+    for await (const chunk of body) {
+      total += chunk.byteLength;
+      if (total > MAX_REPORT_STATUS_BYTES) {
+        throw new Error(`receive-pack answer is over ${MAX_REPORT_STATUS_BYTES} bytes`);
+      }
+      chunks.push(chunk);
+    }
+  }
+  const out = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
     out.set(chunk, offset);

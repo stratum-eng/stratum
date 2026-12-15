@@ -54,6 +54,8 @@ let seen: Seen[] = [];
 let beforeReceivePackAdvert: (() => void) | null = null;
 /** Runs once, just before the server applies the push itself. */
 let beforeReceivePackPost: (() => void) | null = null;
+/** When set, a receive-pack POST is answered with this many zero bytes instead. */
+let receivePackAnswerBytes: number | null = null;
 
 /** The bytes of a CGI response, split into status, headers and body. */
 function parseCgi(out: Uint8Array): Response {
@@ -96,6 +98,22 @@ async function serve(input: string | URL | Request, init?: RequestInit): Promise
     hook();
   }
   seen.push({ method, service, body });
+  if (service === "git-receive-pack" && method === "POST" && receivePackAnswerBytes !== null) {
+    // A well-formed report-status that says the ref landed, then padding: only
+    // a reader that stops at its size limit can tell this answer is wrong.
+    const pkt = (line: string) => `${(line.length + 4).toString(16).padStart(4, "0")}${line}`;
+    const report = new TextEncoder().encode(
+      `${pkt("unpack ok\n")}${pkt("ok refs/heads/from-history\n")}0000`,
+    );
+    // Padded with flush-pkts, which a report-status reader skips.
+    const padding = new TextEncoder().encode("0000".repeat(receivePackAnswerBytes / 4));
+    const answer = new Uint8Array(report.byteLength + padding.byteLength);
+    answer.set(report, 0);
+    answer.set(padding, report.byteLength);
+    return new Response(answer, {
+      headers: { "content-type": "application/x-git-receive-pack-result" },
+    });
+  }
   const out = execFileSync("git", ["http-backend"], {
     env: {
       ...GIT_ENV,
@@ -138,6 +156,7 @@ beforeEach(() => {
   seen = [];
   beforeReceivePackAdvert = null;
   beforeReceivePackPost = null;
+  receivePackAnswerBytes = null;
   root = execFileSync("mktemp", ["-d"], { encoding: "utf8" }).trim();
   const work = `${root}/work`;
   bare = `${root}/repo.git`;
@@ -314,6 +333,21 @@ describe("branch create from a raw commit sha (SI-211)", () => {
     if (result.success) return;
     expect("kind" in result.error).toBe(false);
     expect(ref("from-history")).toBeNull();
+  });
+
+  it("stops reading a receive-pack answer far larger than a report-status, and fails", async () => {
+    // The answer below claims success; without the limit it would be believed.
+    const three = historicalCommit();
+    receivePackAnswerBytes = 1024 * 1024;
+    const result = await createBranchRef(REMOTE, "tok", logger, {
+      name: "from-history",
+      startPoint: three,
+      defaultBranch: "main",
+      startPointInHistory: async () => "found",
+    });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect("kind" in result.error).toBe(false);
   });
 
   it("reports a branch made after the pre-check as existing, and leaves it", async () => {
