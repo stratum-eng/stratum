@@ -91,8 +91,10 @@ already holds, so branch creation cannot introduce content that has not passed
 the change gate.
 
 A branch started from the default branch or another branch only writes the ref,
-so it costs the same on any size of repository. A full sha start point reads the
-default branch's history to check the commit, so it takes longer on a large one.
+so it costs the same on any size of repository. So does a full sha start point
+within the last 5,000 commits of the default branch's first-parent history. A
+sha further back, or reachable only through a merge, is checked against the
+default branch's full history, so it takes longer on a large repository.
 
 **Writers only** (a non-writer gets `404`). `400` for an invalid name or an
 unresolvable start point. Three distinct `409`s: `BRANCH_EXISTS` if the name is
