@@ -24,6 +24,14 @@ export interface ReviewCheck {
   name: string;
   mode: ReviewCheckMode;
   instructions: string;
+  /**
+   * Repo-relative path globs saying what the check is about (SI-219). On a
+   * follow-up review whose new commits touch none of them, the check's last
+   * answer is carried forward instead of asked again. Absent: every follow-up
+   * that changes any of the change's own files asks it again; a catch-up merge
+   * that brought none of them carries every answer, as nothing it judged moved.
+   */
+  paths?: string[];
 }
 
 /** What one check came to on one review. */
@@ -36,6 +44,9 @@ export interface ReviewCheckResult {
 
 export const MAX_REVIEW_CHECKS = 5;
 export const MAX_REVIEW_CHECK_INSTRUCTION_CHARS = 3_000;
+/** Most `paths` globs one check may list, and the longest one (SI-219). */
+export const MAX_REVIEW_CHECK_PATHS = 20;
+export const MAX_REVIEW_CHECK_PATH_CHARS = 200;
 /** A check name, which becomes `stratum/review/<name>` on GitHub. */
 export const REVIEW_CHECK_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** The commit-status context prefix for check results. */

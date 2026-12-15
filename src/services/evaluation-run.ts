@@ -53,7 +53,12 @@ import {
   evaluateWorkspace,
 } from "./change-flow";
 import { dispatchChecks, dispatchTextOf } from "./check-runs";
-import { loadPriorReview, stampReviews } from "./incremental-review";
+import {
+  type PlannedIncrementalReview,
+  type PriorReview,
+  loadPriorReview,
+  stampReviews,
+} from "./incremental-review";
 import {
   dispatchReviewJob,
   incompleteReview,
@@ -489,6 +494,12 @@ export async function finishBlockingReview(
     jobReason?: string;
     diff: string | null;
     now: string;
+    /**
+     * How the job planned its review (SI-219): the last review it read and
+     * the incremental review it ran, or null for a full one. Left out, the
+     * last review is read again and the review counts as full.
+     */
+    planned?: { prior: PriorReview | undefined; incremental: PlannedIncrementalReview | null };
     waitUntil?: (promise: Promise<unknown>) => void;
   },
 ): Promise<Result<{ applied: boolean }, AppError>> {
@@ -514,8 +525,9 @@ export async function finishBlockingReview(
   const combined = combineVerdict(runs, job.policy, log);
   const stamped = stampReviews(combined.evalRuns, {
     tipSha: job.evaluatedSha,
-    prior: await loadPriorReview(env.DB, log, change.id),
-    incremental: null,
+    // The prior the job planned with, even none (see completeReviewerJob).
+    prior: args.planned ? args.planned.prior : await loadPriorReview(env.DB, log, change.id),
+    incremental: stored === null ? null : (args.planned?.incremental ?? null),
   });
   const evalRuns = stamped.runs;
   const evalResult =

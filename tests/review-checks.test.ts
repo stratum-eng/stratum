@@ -14,6 +14,8 @@ import {
   CHECKS_SYSTEM_RULE,
   MAX_REVIEW_CHECKS,
   MAX_REVIEW_CHECK_INSTRUCTION_CHARS,
+  MAX_REVIEW_CHECK_PATHS,
+  MAX_REVIEW_CHECK_PATH_CHARS,
   type ReviewCheck,
   formatCheckIssue,
   neutralizeCheckLines,
@@ -121,6 +123,36 @@ describe("review.checks in the policy file", () => {
     expect(config?.checks).toEqual([{ name: "ok", mode: "warning", instructions: "Fine." }]);
     expect(config?.notes).toHaveLength(5);
     expect(config?.notes?.join("\n")).toContain("repeats the check name 'ok'");
+  });
+
+  it("keeps a check's paths, and asks a check again on every review when they can't be read (SI-219)", () => {
+    const config = sanitizeReviewConfig(
+      {
+        checks: [
+          { name: "docs", instructions: "Docs.", paths: [" docs/** ", "README.md"] },
+          { name: "empty", instructions: "x", paths: [] },
+          { name: "bad", instructions: "x", paths: ["src/**", 3] },
+          { name: "long", instructions: "x", paths: ["a".repeat(MAX_REVIEW_CHECK_PATH_CHARS + 1)] },
+          {
+            name: "many",
+            instructions: "x",
+            paths: Array.from({ length: MAX_REVIEW_CHECK_PATHS + 1 }, (_, i) => `p${i}/**`),
+          },
+        ],
+      },
+      logger,
+    );
+    expect(config?.checks).toEqual([
+      { name: "docs", mode: "warning", instructions: "Docs.", paths: ["docs/**", "README.md"] },
+      { name: "empty", mode: "warning", instructions: "x" },
+      { name: "bad", mode: "warning", instructions: "x" },
+      { name: "long", mode: "warning", instructions: "x" },
+      { name: "many", mode: "warning", instructions: "x" },
+    ]);
+    expect(config?.notes).toHaveLength(4);
+    expect(
+      config?.notes?.every((note) => note.endsWith("so it is asked again on every review.")),
+    ).toBe(true);
   });
 
   it("caps the number of checks and the length of each", () => {

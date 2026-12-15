@@ -25,6 +25,8 @@ import { type AgentReviewSettings, sanitizeAgentReviewConfig } from "./agent-rev
 import {
   MAX_REVIEW_CHECKS,
   MAX_REVIEW_CHECK_INSTRUCTION_CHARS,
+  MAX_REVIEW_CHECK_PATHS,
+  MAX_REVIEW_CHECK_PATH_CHARS,
   REVIEW_CHECK_NAME_PATTERN,
   type ReviewCheck,
 } from "./review-checks";
@@ -272,7 +274,7 @@ function sanitizeChecks(raw: readonly unknown[], notes: string[]): ReviewCheck[]
       );
       return;
     }
-    const { name, mode, instructions } = entry as Record<string, unknown>;
+    const { name, mode, instructions, paths } = entry as Record<string, unknown>;
     if (typeof name !== "string" || !REVIEW_CHECK_NAME_PATTERN.test(name)) {
       notes.push(
         `${where} needs a 'name' of lowercase letters, digits and hyphens (up to 40), so it did not run.`,
@@ -298,9 +300,47 @@ function sanitizeChecks(raw: readonly unknown[], notes: string[]): ReviewCheck[]
         `Check '${name}' instructions are ${chars(trimmed.length)}; the reviewer read the first ${chars(capped.text.length)}.`,
       );
     }
-    checks.push({ name, mode: mode ?? "warning", instructions: capped.text });
+    const check: ReviewCheck = { name, mode: mode ?? "warning", instructions: capped.text };
+    if (paths !== undefined) {
+      const globs = checkPaths(name, paths, notes);
+      // A check whose paths cannot be read is asked on every review, as one
+      // with none is: carrying an answer on a guess would be worse.
+      if (globs !== undefined) check.paths = globs;
+    }
+    checks.push(check);
   });
   return checks;
+}
+
+/**
+ * A check's `paths` (SI-219), or undefined with a note when the list cannot be
+ * used. Each entry must be a non-empty glob of at most
+ * {@link MAX_REVIEW_CHECK_PATH_CHARS} characters, and there may be at most
+ * {@link MAX_REVIEW_CHECK_PATHS} of them.
+ */
+function checkPaths(name: string, raw: unknown, notes: string[]): string[] | undefined {
+  const unusable = (why: string) => {
+    notes.push(`Check '${name}' ${why}, so it is asked again on every review.`);
+    return undefined;
+  };
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return unusable("has 'paths' that is not a list of globs");
+  }
+  if (raw.length > MAX_REVIEW_CHECK_PATHS) {
+    return unusable(`lists more than ${MAX_REVIEW_CHECK_PATHS} 'paths'`);
+  }
+  const globs: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string" || entry.trim() === "") {
+      return unusable("has a 'paths' entry that is not a glob");
+    }
+    const glob = entry.trim();
+    if (glob.length > MAX_REVIEW_CHECK_PATH_CHARS) {
+      return unusable(`has a 'paths' glob longer than ${MAX_REVIEW_CHECK_PATH_CHARS} characters`);
+    }
+    globs.push(glob);
+  }
+  return globs;
 }
 
 /**

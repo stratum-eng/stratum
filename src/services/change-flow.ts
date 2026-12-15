@@ -63,7 +63,13 @@ import type { Result } from "../utils/result";
 import { err, ok } from "../utils/result";
 import { cacheEvaluatedDiff } from "./change-diff";
 import { dispatchChecks, dispatchTextOf } from "./check-runs";
-import { type PriorReview, planIncrementalReview, stampReviews } from "./incremental-review";
+import {
+  type PriorReview,
+  incrementalReviewPolicy,
+  planIncrementalReview,
+  stampReviews,
+  withCarriedChecks,
+} from "./incremental-review";
 
 /**
  * The create-change + evaluate pipeline, extracted from the REST route so every
@@ -872,14 +878,10 @@ export async function evaluateWorkspace(
   // twice would pay for two agent walks and could name two different payers.
   const billingSubject = await resolveBillingSubject(env.DB, logger, project);
   // Only worth the reads when an AI review will run to use it. Named review
-  // checks (SI-61) are questions about the whole change, which a diff of the
-  // new commits cannot answer, so a policy with any is reviewed in full.
-  const reviewChecks = policy.review?.checks?.length ?? 0;
-  if (priorReview !== undefined && reviewChecks > 0) {
-    logger.info("Reviewing the whole change: the policy names review checks", { reviewChecks });
-  }
+  // checks (SI-61) no longer force a full review (SI-219): one the new commits
+  // do not touch keeps its last answer, and the rest are asked again from them.
   const incremental =
-    priorReview !== undefined && reviewChecks === 0 && evaluators.some(({ type }) => type === "llm")
+    priorReview !== undefined && evaluators.some(({ type }) => type === "llm")
       ? await planIncrementalReview({
           artifacts: env.ARTIFACTS,
           workspaceRemote,
@@ -888,21 +890,34 @@ export async function evaluateWorkspace(
           tipSha: evaluatedSha,
           forkPointSha: mergeBaseOid,
           fullDiff: diff,
+          ...(policy.review?.checks !== undefined ? { checks: policy.review.checks } : {}),
         })
       : null;
   // The commit the diff was built against, from the diff's own clones: a base
   // resolved separately could name a tree these hunks do not apply to (#274).
-  const ran = await runEvaluators(evaluators, diff, policy, logger, {
-    baseSha: mergeBaseOid,
-    billing: billingContextFor(billingSubject, project.id, actorUserId),
-    ...(intent ? { change: intent } : {}),
-    ...(incremental !== null ? { incrementalReview: incremental.input } : {}),
-    // The code around the change, read at the evaluated commit (SI-34). Only
-    // the `llm` evaluator reads it, and only on demand.
-    ...(evaluators.some(({ type }) => type === "llm")
-      ? { files: nativeReviewFiles(env.ARTIFACTS, workspaceRemote, evaluatedSha, logger) }
-      : {}),
-  });
+  const ranRaw = await runEvaluators(
+    evaluators,
+    diff,
+    incrementalReviewPolicy(policy, incremental),
+    logger,
+    {
+      baseSha: mergeBaseOid,
+      billing: billingContextFor(billingSubject, project.id, actorUserId),
+      ...(intent ? { change: intent } : {}),
+      ...(incremental !== null ? { incrementalReview: incremental.input } : {}),
+      // The code around the change, read at the evaluated commit (SI-34). Only
+      // the `llm` evaluator reads it, and only on demand.
+      ...(evaluators.some(({ type }) => type === "llm")
+        ? { files: nativeReviewFiles(env.ARTIFACTS, workspaceRemote, evaluatedSha, logger) }
+        : {}),
+    },
+  );
+  // The checks a follow-up carried forward go back on its review (SI-219).
+  const ran = ranRaw.map((run) =>
+    run.evaluatorType === "llm"
+      ? { ...run, result: withCarriedChecks(run.result, incremental, policy) }
+      : run,
+  );
   if (reviewDeferred === "advisory") {
     ran.push({ evaluatorType: "llm", result: pendingReviewPlaceholder() });
   }

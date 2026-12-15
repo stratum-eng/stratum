@@ -90,6 +90,12 @@ import type {
 // answer and did not finish inside the 30-second default on a 13 KB diff.
 const DEFAULT_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const DEFAULT_THRESHOLD = 0.7;
+
+/** The score an `llm` review must reach under `policy` to pass. */
+export function llmThreshold(policy: EvalPolicy): number {
+  const config = policy.evaluators.find((e): e is LlmEvaluatorConfig => e.type === "llm");
+  return config?.threshold ?? DEFAULT_THRESHOLD;
+}
 // The serialized policy shares the model's input budget with the diff; a
 // pathological policy must not blow the context (or starve the diff), so an
 // oversize one fails closed before any model call.
@@ -856,16 +862,15 @@ export class LLMEvaluator implements Evaluator {
       // What the next follow-up re-checks: every finding still open, and
       // which of them failed the change. A passing legacy verdict's issues
       // never did.
-      // A follow-up can only re-check findings. When a part rejected the
-      // change with nothing it could re-check (a low score with no blocking
-      // finding), or a named check failed, the change is not marked as
+      // A follow-up can only re-check findings and named checks (SI-219).
+      // When a part rejected the change with nothing it could re-check (a low
+      // score with no blocking finding), the change is not marked as
       // reviewed, so the next push is reviewed whole rather than passing on
-      // the new commits alone.
-      const unrecheckable =
-        checkFailed ||
-        rejecting.some(
-          (v) => !(v.findings.some(isBlocking) || (v.shape === "legacy" && v.issues.length > 0)),
-        );
+      // the new commits alone. A failed check is re-checkable: the follow-up
+      // carries it, or asks it again told why it failed.
+      const unrecheckable = rejecting.some(
+        (v) => !(v.findings.some(isBlocking) || (v.shape === "legacy" && v.issues.length > 0)),
+      );
       const findings = [...new Set([...open, ...modelIssues])];
       const blocking = [
         ...new Set([

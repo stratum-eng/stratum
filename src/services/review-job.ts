@@ -68,7 +68,15 @@ import {
   workspaceDiff,
 } from "./change-flow";
 import { finishBlockingReview } from "./evaluation-run";
-import { loadPriorReview, stampReviews } from "./incremental-review";
+import {
+  type PlannedIncrementalReview,
+  type PriorReview,
+  incrementalReviewPolicy,
+  loadPriorReview,
+  planIncrementalReview,
+  stampReviews,
+  withCarriedChecks,
+} from "./incremental-review";
 
 /** A job that could not run. `permanent` decides whether the consumer redelivers it. */
 export class ReviewJobError extends AppError {
@@ -155,6 +163,9 @@ export const llmReviewer: Reviewer = {
       ...(input.billing !== undefined ? { billing: input.billing } : {}),
       ...(input.change !== undefined ? { change: input.change } : {}),
       files: nativeReviewFiles(env.ARTIFACTS, input.workspaceRemote, input.evaluatedSha, logger),
+      ...(input.incrementalReview !== undefined
+        ? { incrementalReview: input.incrementalReview }
+        : {}),
     });
     return {
       status: "finished",
@@ -338,6 +349,12 @@ export async function completeReviewerJob(
      * out, it is read again here.
      */
     diff?: string | null;
+    /**
+     * How the review was planned (SI-219): the change's last review as the job
+     * read it, and the incremental review it ran, or null for a full one. Left
+     * out, the last review is read again and the review counts as full.
+     */
+    planned?: { prior: PriorReview | undefined; incremental: PlannedIncrementalReview | null };
     waitUntil?: (promise: Promise<unknown>) => void;
   },
 ): Promise<Result<{ applied: boolean }, AppError>> {
@@ -434,15 +451,19 @@ export async function completeReviewerJob(
   }
   if (!OPEN_REVIEWER_JOB_STATUSES.includes(status)) return ok({ applied: false });
 
-  // Stamped with the commits it read, as the inline path stamps a review. A
-  // job reviews the whole change, so there is no incremental plan to honour.
-  const prior = await loadPriorReview(env.DB, log, change.id);
+  // Stamped with the commits it read, as the inline path stamps a review,
+  // against the plan the job ran (SI-219).
+  // A job that planned keeps the prior it planned with, even none: another
+  // push's review can land before this one completes, and stamping this job's
+  // older commit against that newer review would break the chain later plans
+  // read.
+  const prior = args.planned ? args.planned.prior : await loadPriorReview(env.DB, log, change.id);
   const review = args.failure !== undefined ? incompleteReview(args.failure) : args.result;
   if (review === undefined) return err(new AppError("No review result", "INTERNAL_ERROR", 500));
   const stamped = stampReviews([{ evaluatorType: "llm", result: review }], {
     tipSha: job.evaluatedSha,
     prior,
-    incremental: null,
+    incremental: args.failure !== undefined ? null : (args.planned?.incremental ?? null),
   });
 
   const stored = await listEvalRuns(env.DB, log, change.id);
@@ -506,7 +527,12 @@ export async function completeReviewerJob(
   } catch (error) {
     return err(dbErr(error));
   }
-  log.info("Reviewer job completed", { status: jobStatus, applied, score: evalResult.score });
+  log.info("Reviewer job completed", {
+    status: jobStatus,
+    applied,
+    score: evalResult.score,
+    scope: reviewScope(stamped.runs[0]?.result),
+  });
   if (!applied || project === undefined) return ok({ applied });
 
   // Best-effort, as every report is. Again for the same run: the comment,
@@ -543,6 +569,7 @@ async function completeBlockingJob(
     failure?: string;
     claimedAt?: string;
     diff?: string | null;
+    planned?: { prior: PriorReview | undefined; incremental: PlannedIncrementalReview | null };
     waitUntil?: (promise: Promise<unknown>) => void;
   },
 ): Promise<Result<{ applied: boolean }, AppError>> {
@@ -590,12 +617,17 @@ async function completeBlockingJob(
     ...(args.failure !== undefined ? { jobReason: args.failure } : {}),
     diff,
     now,
+    // An incomplete review carries no review to stamp, so the plan only
+    // keeps the prior it read (SI-219).
+    ...(args.planned !== undefined ? { planned: args.planned } : {}),
     ...(args.waitUntil !== undefined ? { waitUntil: args.waitUntil } : {}),
   });
   if (finished.success) {
     log.info("Blocking reviewer job completed", {
       applied: finished.data.applied,
       failed: args.failure !== undefined,
+      scope:
+        args.failure !== undefined ? "none" : args.planned?.incremental ? "incremental" : "full",
     });
   }
   return finished;
@@ -625,6 +657,11 @@ async function evaluatedDiff(
   }
 }
 
+/** What a finished review read, for the job's log line (SI-219). */
+function reviewScope(result: EvalResult | undefined): "full" | "incremental" | "none" {
+  return result?.review?.scope ?? "none";
+}
+
 function dbErr(error: unknown): AppError {
   return error instanceof AppError
     ? error
@@ -649,6 +686,7 @@ export async function runReviewJob(
     failure?: string;
     claimedAt?: string;
     diff?: string | null;
+    planned?: { prior: PriorReview | undefined; incremental: PlannedIncrementalReview | null };
   }) => {
     const done = await completeReviewerJob(env, log, { jobId, ...fields, ...options });
     return done.success ? ok(undefined) : err(transient(done.error));
@@ -769,6 +807,29 @@ export async function runReviewJob(
       return complete({ claimedAt, failure: REVIEW_JOB_DETAIL.moved, diff: null });
     }
 
+    // A follow-up push is reviewed as its new commits, exactly as the inline
+    // path plans it (SI-36, SI-145), named checks included (SI-219). Planned
+    // here, at the commits the run evaluated, rather than when the job was
+    // made: the job only runs on those commits, and its last review is the
+    // same one then and now, since a newer run would have superseded it.
+    const prior = await loadPriorReview(env.DB, log, change.id);
+    const incremental =
+      prior !== undefined
+        ? await planIncrementalReview({
+            artifacts: env.ARTIFACTS,
+            workspaceRemote,
+            logger: log,
+            prior,
+            tipSha: job.evaluatedSha,
+            forkPointSha: job.mergeBaseSha,
+            fullDiff: diff.data.diff,
+            ...(job.policy.review?.checks !== undefined
+              ? { checks: job.policy.review.checks }
+              : {}),
+          })
+        : null;
+    const planned = { prior, incremental };
+
     const billingSubject = await resolveBillingSubject(env.DB, log, project);
     const billing = billingContextFor(billingSubject, project.id, job.actorUserId);
     const intent = changeIntent({ title: change.title, description: change.description });
@@ -777,8 +838,9 @@ export async function runReviewJob(
       logger: log,
       jobId,
       project,
-      policy: job.policy,
+      policy: incrementalReviewPolicy(job.policy, incremental),
       diff: diff.data.diff,
+      ...(incremental !== null ? { incrementalReview: incremental.input } : {}),
       evaluatedSha: job.evaluatedSha,
       mergeBaseSha: job.mergeBaseSha,
       workspaceRemote,
@@ -792,7 +854,12 @@ export async function runReviewJob(
       });
       return ok(undefined);
     }
-    return complete({ claimedAt, result: outcome.result, diff: diff.data.diff });
+    return complete({
+      claimedAt,
+      result: withCarriedChecks(outcome.result, incremental, job.policy),
+      diff: diff.data.diff,
+      planned,
+    });
   };
   try {
     const result = await reviewClaimed();
