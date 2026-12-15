@@ -60,7 +60,11 @@ Every session starts fresh, so state lives where any session can read it:
 - **The issue** carries the contract and its claim in a `## Workshop` section at
   the end of its body (format in `foreman.md`), so the current state is always
   in one place. What a person should read but isn't state, such as why a task
-  was parked, goes in an issue comment (`stratum_comment_issue`).
+  was parked, goes in an issue comment (`stratum_comment_issue`). The
+  section's `Status:` line is the only place an issue's stage lives: no label
+  carries a stage (SI-92), because the workshop's agents can't change labels
+  and a label would fall behind the Status line. `workshop-pause` is the one
+  workshop label, and it pauses the whole workshop rather than marking a stage.
 - **The change** in Stratum carries the gate results and the judge's verdict
   (posted as a change comment).
 - **The pull request** on GitHub carries CI and review. Its body's
