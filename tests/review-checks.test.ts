@@ -334,9 +334,10 @@ describe("the pull request report", () => {
 
   it("sets a status for each check the review answered", async () => {
     const setStatus = vi.fn().mockResolvedValue({ success: true });
-    vi.mocked(GitHubClient).mockImplementation(
-      () => ({ setStatus }) as unknown as InstanceType<typeof GitHubClient>,
-    );
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    vi.mocked(GitHubClient).mockImplementation(function () {
+      return { setStatus } as unknown as InstanceType<typeof GitHubClient>;
+    });
     const change = {
       id: "chg_1",
       githubHeadSha: "head1",
@@ -360,9 +361,10 @@ describe("the pull request report", () => {
 
   it("keeps a long reason inside GitHub's 140 characters", async () => {
     const setStatus = vi.fn().mockResolvedValue({ success: true });
-    vi.mocked(GitHubClient).mockImplementation(
-      () => ({ setStatus }) as unknown as InstanceType<typeof GitHubClient>,
-    );
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    vi.mocked(GitHubClient).mockImplementation(function () {
+      return { setStatus } as unknown as InstanceType<typeof GitHubClient>;
+    });
     await syncChangeStatusToGitHub(
       {
         change: { id: "c", githubHeadSha: "h" } as unknown as Change,

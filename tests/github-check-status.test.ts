@@ -82,9 +82,10 @@ let setStatus: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   vi.clearAllMocks();
   setStatus = vi.fn().mockResolvedValue({ success: true });
-  vi.mocked(GitHubClient).mockImplementation(
-    () => ({ setStatus }) as unknown as InstanceType<typeof GitHubClient>,
-  );
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  vi.mocked(GitHubClient).mockImplementation(function () {
+    return { setStatus } as unknown as InstanceType<typeof GitHubClient>;
+  });
 });
 
 describe("reportChecksToGitHub", () => {

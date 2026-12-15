@@ -17,7 +17,10 @@ vi.mock("../src/github/app-auth", async (importActual) => ({
 const getPullRequest = vi.fn();
 vi.mock("../src/github/client", async (importActual) => ({
   ...(await importActual<typeof import("../src/github/client")>()),
-  GitHubClient: vi.fn().mockImplementation(() => ({ getPullRequest })),
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  GitHubClient: vi.fn().mockImplementation(function () {
+    return { getPullRequest };
+  }),
 }));
 
 import {

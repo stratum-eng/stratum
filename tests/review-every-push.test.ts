@@ -73,7 +73,10 @@ vi.mock("../src/evaluation", async (importActual) => {
   return {
     ...actual,
     loadPolicy: vi.fn(),
-    SecretScanEvaluator: vi.fn().mockImplementation(() => ({ evaluate: secretScanEvaluate })),
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    SecretScanEvaluator: vi.fn().mockImplementation(function () {
+      return { evaluate: secretScanEvaluate };
+    }),
   };
 });
 

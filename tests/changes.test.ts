@@ -119,71 +119,89 @@ vi.mock("../src/storage/deletion", () => ({
 vi.mock("../src/evaluation", () => ({
   loadPolicy: vi.fn(),
   diffTouchesProtectedConfig: vi.fn(() => false),
-  DiffEvaluator: vi.fn().mockImplementation(() => ({
-    evaluate: vi.fn().mockResolvedValue({
-      success: true,
-      data: {
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  DiffEvaluator: vi.fn().mockImplementation(function () {
+    return {
+      evaluate: vi.fn().mockResolvedValue({
+        success: true,
+        data: {
+          score: 1,
+          passed: true,
+          reason: "Diff passed all checks.",
+        },
+      }),
+    };
+  }),
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  WebhookEvaluator: vi.fn().mockImplementation(function () {
+    return {
+      evaluate: vi.fn().mockResolvedValue({
+        success: true,
+        data: {
+          score: 1,
+          passed: true,
+          reason: "Webhook passed.",
+        },
+      }),
+    };
+  }),
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  SecretScanEvaluator: vi.fn().mockImplementation(function () {
+    return {
+      evaluate: vi.fn().mockResolvedValue({
+        success: true,
+        data: {
+          score: 1,
+          passed: true,
+          reason: "No secrets detected",
+        },
+      }),
+    };
+  }),
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  SandboxEvaluator: vi.fn().mockImplementation(function () {
+    return {
+      evaluate: vi.fn().mockResolvedValue({
+        success: true,
+        data: {
+          score: 1,
+          passed: true,
+          reason: "Sandbox passed.",
+        },
+      }),
+    };
+  }),
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  LLMEvaluator: vi.fn().mockImplementation(function () {
+    return {
+      evaluate: vi.fn().mockResolvedValue({
+        success: true,
+        data: {
+          score: 1,
+          passed: true,
+          reason: "LLM passed.",
+        },
+      }),
+    };
+  }),
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  CompositeEvaluator: vi.fn().mockImplementation(function () {
+    return {
+      evaluate: vi.fn().mockResolvedValue({
+        success: true,
+        data: [{ score: 1, passed: true, reason: "All evaluators passed." }],
+      }),
+      evaluateAndAggregate: vi.fn().mockResolvedValue({
+        success: true,
+        data: { score: 1, passed: true, reason: "All evaluators passed." },
+      }),
+      aggregate: vi.fn().mockReturnValue({
         score: 1,
         passed: true,
-        reason: "Diff passed all checks.",
-      },
-    }),
-  })),
-  WebhookEvaluator: vi.fn().mockImplementation(() => ({
-    evaluate: vi.fn().mockResolvedValue({
-      success: true,
-      data: {
-        score: 1,
-        passed: true,
-        reason: "Webhook passed.",
-      },
-    }),
-  })),
-  SecretScanEvaluator: vi.fn().mockImplementation(() => ({
-    evaluate: vi.fn().mockResolvedValue({
-      success: true,
-      data: {
-        score: 1,
-        passed: true,
-        reason: "No secrets detected",
-      },
-    }),
-  })),
-  SandboxEvaluator: vi.fn().mockImplementation(() => ({
-    evaluate: vi.fn().mockResolvedValue({
-      success: true,
-      data: {
-        score: 1,
-        passed: true,
-        reason: "Sandbox passed.",
-      },
-    }),
-  })),
-  LLMEvaluator: vi.fn().mockImplementation(() => ({
-    evaluate: vi.fn().mockResolvedValue({
-      success: true,
-      data: {
-        score: 1,
-        passed: true,
-        reason: "LLM passed.",
-      },
-    }),
-  })),
-  CompositeEvaluator: vi.fn().mockImplementation(() => ({
-    evaluate: vi.fn().mockResolvedValue({
-      success: true,
-      data: [{ score: 1, passed: true, reason: "All evaluators passed." }],
-    }),
-    evaluateAndAggregate: vi.fn().mockResolvedValue({
-      success: true,
-      data: { score: 1, passed: true, reason: "All evaluators passed." },
-    }),
-    aggregate: vi.fn().mockReturnValue({
-      score: 1,
-      passed: true,
-      reason: "All evaluators passed.",
-    }),
-  })),
+        reason: "All evaluators passed.",
+      }),
+    };
+  }),
 }));
 
 // The real helpers ride along for the SI-6 suite, which records a verdict for
@@ -499,20 +517,20 @@ describe("POST /api/projects/:name/changes", () => {
       success: true,
       data: [],
     });
-    vi.mocked(CompositeEvaluator).mockImplementation(
-      () =>
-        ({
-          evaluate: vi.fn().mockResolvedValue({
-            success: true,
-            data: [passingEvalResult],
-          }),
-          evaluateAndAggregate: vi.fn().mockResolvedValue({
-            success: true,
-            data: passingEvalResult,
-          }),
-          aggregate: vi.fn().mockReturnValue(passingEvalResult),
-        }) as unknown as CompositeEvaluator,
-    );
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    vi.mocked(CompositeEvaluator).mockImplementation(function () {
+      return {
+        evaluate: vi.fn().mockResolvedValue({
+          success: true,
+          data: [passingEvalResult],
+        }),
+        evaluateAndAggregate: vi.fn().mockResolvedValue({
+          success: true,
+          data: passingEvalResult,
+        }),
+        aggregate: vi.fn().mockReturnValue(passingEvalResult),
+      } as unknown as CompositeEvaluator;
+    });
   });
 
   it("409s when the project is being deleted (no change created)", async () => {
@@ -712,20 +730,20 @@ describe("POST /api/projects/:name/changes", () => {
   });
 
   it("returns needs_changes status when eval fails", async () => {
-    vi.mocked(CompositeEvaluator).mockImplementation(
-      () =>
-        ({
-          evaluate: vi.fn().mockResolvedValue({
-            success: true,
-            data: [failingEvalResult],
-          }),
-          evaluateAndAggregate: vi.fn().mockResolvedValue({
-            success: true,
-            data: failingEvalResult,
-          }),
-          aggregate: vi.fn().mockReturnValue(failingEvalResult),
-        }) as unknown as CompositeEvaluator,
-    );
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    vi.mocked(CompositeEvaluator).mockImplementation(function () {
+      return {
+        evaluate: vi.fn().mockResolvedValue({
+          success: true,
+          data: [failingEvalResult],
+        }),
+        evaluateAndAggregate: vi.fn().mockResolvedValue({
+          success: true,
+          data: failingEvalResult,
+        }),
+        aggregate: vi.fn().mockReturnValue(failingEvalResult),
+      } as unknown as CompositeEvaluator;
+    });
 
     const res = await app.fetch(
       request("POST", "/api/projects/my-project/changes", { workspace: "fix-bug" }, USER_AUTH),
@@ -751,48 +769,48 @@ describe("POST /api/projects/:name/changes", () => {
       requireAll: false,
       minScore: 0.7,
     });
-    vi.mocked(SecretScanEvaluator).mockImplementationOnce(
-      () =>
-        ({
-          evaluate: vi.fn().mockResolvedValue({
-            success: true,
-            data: {
-              score: 0,
-              passed: false,
-              reason: "Secret detected: AWS Access Key",
-              issues: ["AWS Access Key: line 4"],
-            },
-          }),
-        }) as unknown as SecretScanEvaluator,
-    );
-    vi.mocked(CompositeEvaluator).mockImplementation(
-      () =>
-        ({
-          evaluate: vi.fn().mockResolvedValue({
-            success: true,
-            data: [
-              {
-                score: 1,
-                passed: true,
-                reason: "All evaluators passed.",
-              },
-            ],
-          }),
-          evaluateAndAggregate: vi.fn().mockResolvedValue({
-            success: true,
-            data: {
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    vi.mocked(SecretScanEvaluator).mockImplementationOnce(function () {
+      return {
+        evaluate: vi.fn().mockResolvedValue({
+          success: true,
+          data: {
+            score: 0,
+            passed: false,
+            reason: "Secret detected: AWS Access Key",
+            issues: ["AWS Access Key: line 4"],
+          },
+        }),
+      } as unknown as SecretScanEvaluator;
+    });
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    vi.mocked(CompositeEvaluator).mockImplementation(function () {
+      return {
+        evaluate: vi.fn().mockResolvedValue({
+          success: true,
+          data: [
+            {
               score: 1,
               passed: true,
               reason: "All evaluators passed.",
             },
-          }),
-          aggregate: vi.fn().mockReturnValue({
+          ],
+        }),
+        evaluateAndAggregate: vi.fn().mockResolvedValue({
+          success: true,
+          data: {
             score: 1,
             passed: true,
             reason: "All evaluators passed.",
-          }),
-        }) as unknown as CompositeEvaluator,
-    );
+          },
+        }),
+        aggregate: vi.fn().mockReturnValue({
+          score: 1,
+          passed: true,
+          reason: "All evaluators passed.",
+        }),
+      } as unknown as CompositeEvaluator;
+    });
 
     const res = await app.fetch(
       request("POST", "/api/projects/my-project/changes", { workspace: "fix-bug" }, USER_AUTH),
@@ -3484,7 +3502,9 @@ describe("POST /api/changes/:id/github-pr", () => {
         order.push("push");
         return { success: true, data: undefined };
       });
-      const base = fetchMock.getMockImplementation();
+      const base = fetchMock.getMockImplementation() as
+        | ((url: string, init?: RequestInit) => unknown)
+        | undefined;
       fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
         if (String(url).endsWith("/graphql")) order.push("draft");
         return base?.(url, init);
@@ -5262,12 +5282,12 @@ describe("POST /api/changes/:id/evaluate — stale approval dismissal (#193)", (
       },
     }));
     vi.mocked(recordAudit).mockResolvedValue({ success: true, data: undefined });
-    vi.mocked(CompositeEvaluator).mockImplementation(
-      () =>
-        ({
-          aggregate: vi.fn().mockReturnValue(passingEvalResult),
-        }) as unknown as CompositeEvaluator,
-    );
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    vi.mocked(CompositeEvaluator).mockImplementation(function () {
+      return {
+        aggregate: vi.fn().mockReturnValue(passingEvalResult),
+      } as unknown as CompositeEvaluator;
+    });
   });
 
   it("atomically dismisses stale approvals and re-pins the sha in one batch call (#238)", async () => {
@@ -6247,12 +6267,12 @@ describe("POST /api/changes/:id/evaluate — a request for changes during the ru
     vi.mocked(loadPolicy).mockResolvedValue(mockPolicy);
     vi.mocked(listEvalRuns).mockResolvedValue({ success: true, data: [] });
     vi.mocked(recordAudit).mockResolvedValue({ success: true, data: undefined });
-    vi.mocked(CompositeEvaluator).mockImplementation(
-      () =>
-        ({
-          aggregate: vi.fn().mockReturnValue(passingEvalResult),
-        }) as unknown as CompositeEvaluator,
-    );
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    vi.mocked(CompositeEvaluator).mockImplementation(function () {
+      return {
+        aggregate: vi.fn().mockReturnValue(passingEvalResult),
+      } as unknown as CompositeEvaluator;
+    });
   });
 
   /** The diff the run evaluates; `during` happens while it is being built. */

@@ -70,7 +70,10 @@ vi.mock("../src/evaluation", async (importActual) => {
   return {
     ...actual,
     loadPolicy: vi.fn(),
-    SecretScanEvaluator: vi.fn().mockImplementation(() => ({ evaluate: secretScanEvaluate })),
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    SecretScanEvaluator: vi.fn().mockImplementation(function () {
+      return { evaluate: secretScanEvaluate };
+    }),
   };
 });
 
@@ -565,7 +568,7 @@ describe("async advisory AI review (SI-33 part 3)", () => {
 
   it("does not let a delivery that was taken over finish the job", async () => {
     const { id, review } = await evaluated();
-    const answer = aiRun.getMockImplementation();
+    const answer = aiRun.getMockImplementation() as ((...args: unknown[]) => unknown) | undefined;
     // While this delivery reviews, its lease runs out and another takes the job.
     aiRun.mockImplementation(async (...args: unknown[]) => {
       await db
@@ -1216,7 +1219,7 @@ describe("async blocking AI review (SI-33 part 4)", () => {
 
   it("leaves the verdict to the delivery that took over the job", async () => {
     const { id, review } = await evaluated();
-    const answer = aiRun.getMockImplementation();
+    const answer = aiRun.getMockImplementation() as ((...args: unknown[]) => unknown) | undefined;
     // While this delivery reviews, its lease runs out and another takes the job.
     aiRun.mockImplementation(async (...args: unknown[]) => {
       await db

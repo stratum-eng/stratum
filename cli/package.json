@@ -1,7 +1,7 @@
 {
   "name": "@stratum-eng/cli",
   "version": "0.2.0",
-  "description": "CLI for Stratum \u2014 the agent-first code forge",
+  "description": "CLI for Stratum — the agent-first code forge",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -34,7 +34,7 @@
     "@biomejs/biome": "^1.9.4",
     "@types/node": "^22.0.0",
     "typescript": "^5.4.0",
-    "vitest": "^3.0.0"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=20"

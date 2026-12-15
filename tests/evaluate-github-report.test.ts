@@ -67,28 +67,37 @@ vi.mock("../src/storage/deletion", () => ({
 vi.mock("../src/evaluation", () => ({
   loadPolicy: vi.fn(),
   diffTouchesProtectedConfig: vi.fn(() => false),
-  DiffEvaluator: vi.fn().mockImplementation(() => ({
-    evaluate: vi.fn().mockResolvedValue({
-      success: true,
-      data: { score: 1, passed: true, reason: "Diff passed all checks." },
-    }),
-  })),
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  DiffEvaluator: vi.fn().mockImplementation(function () {
+    return {
+      evaluate: vi.fn().mockResolvedValue({
+        success: true,
+        data: { score: 1, passed: true, reason: "Diff passed all checks." },
+      }),
+    };
+  }),
   WebhookEvaluator: vi.fn(),
-  SecretScanEvaluator: vi.fn().mockImplementation(() => ({
-    evaluate: vi.fn().mockResolvedValue({
-      success: true,
-      data: { score: 1, passed: true, reason: "No secrets detected" },
-    }),
-  })),
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  SecretScanEvaluator: vi.fn().mockImplementation(function () {
+    return {
+      evaluate: vi.fn().mockResolvedValue({
+        success: true,
+        data: { score: 1, passed: true, reason: "No secrets detected" },
+      }),
+    };
+  }),
   SandboxEvaluator: vi.fn(),
   LLMEvaluator: vi.fn(),
-  CompositeEvaluator: vi.fn().mockImplementation(() => ({
-    aggregate: vi.fn().mockReturnValue({
-      score: 1,
-      passed: true,
-      reason: "All evaluators passed.",
-    }),
-  })),
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  CompositeEvaluator: vi.fn().mockImplementation(function () {
+    return {
+      aggregate: vi.fn().mockReturnValue({
+        score: 1,
+        passed: true,
+        reason: "All evaluators passed.",
+      }),
+    };
+  }),
 }));
 
 // How far the change was last reviewed (SI-36) is read before evaluating; these
@@ -214,9 +223,10 @@ describe("POST /api/changes/:id/evaluate — GitHub verdict reporting", () => {
       updateComment: vi.fn().mockResolvedValue({ success: true, id: 777 }),
       setStatus: vi.fn().mockResolvedValue({ success: true }),
     };
-    vi.mocked(GitHubClient).mockImplementation(
-      () => client as unknown as InstanceType<typeof GitHubClient>,
-    );
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    vi.mocked(GitHubClient).mockImplementation(function () {
+      return client as unknown as InstanceType<typeof GitHubClient>;
+    });
 
     vi.mocked(getUserByToken).mockImplementation(async (_db, token) => {
       if (token === "stratum_user_testtoken00000000000000000") {
