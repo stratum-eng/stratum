@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  DIFF_BUILD_HEARTBEAT_MS,
+  DIFF_BUILD_QUIET_LOOKS,
   DIFF_BUILD_SILENT_AFTER_MS,
   DIFF_BUILD_WAIT_LIMIT_MS,
   withDiffBuildSlot,
@@ -144,6 +146,82 @@ describe("withDiffBuildSlot", () => {
       releaseLong();
       expect(await long).toBe("long");
       expect(await slot(async () => "next")).toBe("next");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never takes over on one look, however long the heartbeat was quiet before it", async () => {
+    // A synchronous stretch blocks every timer in the isolate. When it ends,
+    // workerd can run a waiter's overdue timer before the holder's overdue
+    // heartbeat (seen in workerd 1.20261208, SI-32), so the waiter's first look
+    // after it finds the heartbeat quiet for the whole stretch, the same as a
+    // waiter that arrives just then. One such look must not be enough.
+    vi.useFakeTimers();
+    try {
+      let beat: () => void = () => {};
+      const interval = vi.spyOn(globalThis, "setInterval").mockImplementationOnce(((
+        callback: () => void,
+      ) => {
+        beat = callback;
+        return 0;
+      }) as unknown as typeof setInterval);
+      let releaseLong: () => void = () => {};
+      const long = slot(
+        () =>
+          new Promise<string>((resolve) => {
+            releaseLong = () => resolve("long");
+          }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      interval.mockRestore();
+      // The holder's heartbeat has not run for twice the quiet limit.
+      await vi.advanceTimersByTimeAsync(DIFF_BUILD_SILENT_AFTER_MS * 2);
+
+      let ran = false;
+      const next = slot(async () => {
+        ran = true;
+        return "ran";
+      });
+      await Promise.resolve();
+      expect(ran).toBe(false);
+      // The heartbeat catches up after the waiter's look, and keeps going.
+      for (let look = 0; look < 10; look++) {
+        beat();
+        await vi.advanceTimersByTimeAsync(DIFF_BUILD_HEARTBEAT_MS);
+      }
+      expect(ran).toBe(false);
+
+      releaseLong();
+      expect(await long).toBe("long");
+      expect(await next).toBe("ran");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes over only after six quiet looks, when the heartbeat stays stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      const interval = vi
+        .spyOn(globalThis, "setInterval")
+        .mockImplementationOnce((() => 0) as unknown as typeof setInterval);
+      void slot(() => new Promise<never>(() => {}));
+      await Promise.resolve();
+      await Promise.resolve();
+      interval.mockRestore();
+      await vi.advanceTimersByTimeAsync(DIFF_BUILD_SILENT_AFTER_MS * 2);
+
+      let ran = false;
+      const next = slot(async () => {
+        ran = true;
+        return "ran";
+      });
+      await vi.advanceTimersByTimeAsync(DIFF_BUILD_HEARTBEAT_MS * DIFF_BUILD_QUIET_LOOKS - 1);
+      expect(ran).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await next).toBe("ran");
     } finally {
       vi.useRealTimers();
     }

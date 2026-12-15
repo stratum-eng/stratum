@@ -4969,10 +4969,11 @@ export async function getDiffBetweenRepos(
  * isolate killed outright ("Worker exceeded resource limits"), which no code
  * can catch. So a build never starts while another may still be running.
  *
- * `beat` is the holder's heartbeat: a timer in the holder's own request
- * context moves it on every {@link DIFF_BUILD_HEARTBEAT_MS}.
+ * `beat` is when the holder's heartbeat last moved, and `beats` how many times
+ * it has: a timer in the holder's own request context moves both every
+ * {@link DIFF_BUILD_HEARTBEAT_MS}.
  */
-let diffBuildHolder: { token: object; beat: number } | null = null;
+let diffBuildHolder: { token: object; beat: number; beats: number } | null = null;
 
 /** Wakes every build waiting for the slot; each checks again whether it is free. */
 const diffBuildWaiters = new Set<() => void>();
@@ -4983,30 +4984,61 @@ const diffBuildWaiters = new Set<() => void>();
  */
 export const DIFF_BUILD_WAIT_LIMIT_MS = 90_000;
 
-/** How often a holder's heartbeat moves on while its build runs. */
+/**
+ * How often a holder's heartbeat moves on while its build runs, and how often
+ * a waiting build looks at it.
+ */
 export const DIFF_BUILD_HEARTBEAT_MS = 5_000;
 
 /**
- * How long a holder's heartbeat may go quiet before the slot is taken over. A
- * request cancelled mid-build has its pending continuations and timers dropped
- * together: its build can no longer run, its `finally` never releases the slot,
- * and its heartbeat stops. A build that is still running, however long it
- * takes, keeps beating. So a silent holder has stopped, and taking over cannot
- * overlap a live build. Six missed beats, to ride out a long synchronous
- * stretch inside the build.
+ * How long a holder's heartbeat must have been quiet before the slot is taken
+ * over. A request cancelled mid-build has its pending continuations and timers
+ * dropped together: its build can no longer run, its `finally` never releases
+ * the slot, and its heartbeat stops.
  */
 export const DIFF_BUILD_SILENT_AFTER_MS = 30_000;
+
+/**
+ * How many of a waiter's own looks in a row must find the holder's heartbeat
+ * unmoved before it takes over, as well as {@link DIFF_BUILD_SILENT_AFTER_MS}
+ * of quiet. Time alone is not enough (SI-32): a long synchronous stretch
+ * blocks every timer in the isolate, and when it ends workerd can run the
+ * waiter's overdue timer before the holder's overdue heartbeat, so a live
+ * holder looks as quiet as the stretch was long. Checked against workerd
+ * 1.20261208: one 5 s stretch with a 3 s quiet limit got a live build taken
+ * over by time alone. Counting looks, the stretch costs the waiter one look,
+ * because the holder's heartbeat runs before the waiter's next; a holder whose
+ * timers were dropped never moves again. With a look every
+ * {@link DIFF_BUILD_HEARTBEAT_MS}, six looks take as long as the quiet limit.
+ */
+export const DIFF_BUILD_QUIET_LOOKS = 6;
 
 /** The slot's token, or null when the wait ran out with the slot still held. */
 async function acquireDiffBuildSlot(logger: Logger): Promise<object | null> {
   const queuedAt = Date.now();
+  // The holder's heartbeat as this waiter last saw it, and how many of its
+  // looks in a row have found it unmoved.
+  let seen: { token: object; beats: number } | null = null;
+  let quietLooks = 0;
   for (;;) {
     const now = Date.now();
     const holder = diffBuildHolder;
-    if (holder === null || now - holder.beat >= DIFF_BUILD_SILENT_AFTER_MS) {
+    if (holder !== null) {
+      if (seen !== null && seen.token === holder.token && seen.beats === holder.beats) {
+        quietLooks++;
+      } else {
+        seen = { token: holder.token, beats: holder.beats };
+        quietLooks = 0;
+      }
+    }
+    if (
+      holder === null ||
+      (quietLooks >= DIFF_BUILD_QUIET_LOOKS && now - holder.beat >= DIFF_BUILD_SILENT_AFTER_MS)
+    ) {
       if (holder !== null) {
         logger.warn("Diff build took over a slot whose holder stopped", {
           silentMs: now - holder.beat,
+          quietLooks,
         });
       } else if (now > queuedAt) {
         logger.debug("Diff build waited for another in this isolate", {
@@ -5014,7 +5046,7 @@ async function acquireDiffBuildSlot(logger: Logger): Promise<object | null> {
         });
       }
       const token = {};
-      diffBuildHolder = { token, beat: now };
+      diffBuildHolder = { token, beat: now, beats: 0 };
       return token;
     }
     const giveUpAt = queuedAt + DIFF_BUILD_WAIT_LIMIT_MS;
@@ -5024,9 +5056,9 @@ async function acquireDiffBuildSlot(logger: Logger): Promise<object | null> {
       });
       return null;
     }
-    // Woken by a release, or by this waiter's own timer: never by anything only
-    // another (possibly cancelled) request could run.
-    const wakeAt = Math.min(giveUpAt, holder.beat + DIFF_BUILD_SILENT_AFTER_MS);
+    // Woken by a release, or by this waiter's own timer for its next look:
+    // never by anything only another (possibly cancelled) request could run.
+    const wakeAt = Math.min(giveUpAt, now + DIFF_BUILD_HEARTBEAT_MS);
     await new Promise<void>((resolve) => {
       const wake = () => {
         clearTimeout(timer);
@@ -5059,7 +5091,10 @@ export async function withDiffBuildSlot<T>(
   const token = await acquireDiffBuildSlot(logger);
   if (token === null) return busy();
   const heartbeat = setInterval(() => {
-    if (diffBuildHolder?.token === token) diffBuildHolder.beat = Date.now();
+    if (diffBuildHolder?.token === token) {
+      diffBuildHolder.beat = Date.now();
+      diffBuildHolder.beats++;
+    }
   }, DIFF_BUILD_HEARTBEAT_MS);
   try {
     return await build();
