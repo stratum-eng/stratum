@@ -524,6 +524,17 @@ export interface LlmEvaluatorConfig {
    */
   advisory?: boolean;
   /**
+   * Which finding severities fail the change (SI-131). `["blocker", "major"]`
+   * or `["blocker"]`; absent means the review as it always was: a blocker or
+   * major finding fails the change, and so does a score under `threshold`.
+   * When set, a part that answers with findings passes or fails on those
+   * findings alone (a finding of a listed severity, at or above
+   * `BLOCKING_CONFIDENCE`), not on its score, so `["blocker"]` lets a change
+   * with only major findings through and still reports them. Named checks in
+   * `error` mode and earlier findings that blocked still fail the change.
+   */
+  block?: LlmBlockSeverity[];
+  /**
    * Internal, never read from a policy file (`sanitizeLlmConfig` builds each
    * entry from the fields above): a reviewer job's whole review budget when
    * the operator set `ASYNC_REVIEW_TIMEOUT_MS` (SI-33). Set in memory by
@@ -533,6 +544,10 @@ export interface LlmEvaluatorConfig {
    */
   jobBudgetMs?: number;
 }
+
+/** The severities `llm.block` may list. `minor` and `nit` never fail a change. */
+export const LLM_BLOCK_SEVERITIES = ["blocker", "major"] as const;
+export type LlmBlockSeverity = (typeof LLM_BLOCK_SEVERITIES)[number];
 
 export const LLM_REASONING_EFFORTS = ["none", "low", "medium", "high"] as const;
 export type LlmReasoningEffort = (typeof LLM_REASONING_EFFORTS)[number];
