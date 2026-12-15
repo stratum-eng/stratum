@@ -56,7 +56,9 @@ Read the issue's `## Workshop` section, the change (`stratum_get_change`) and,
 if it was promoted, the pull request. Then do the first that applies:
 
 1. **The change isn't promoted yet:** carry on from where `builder.md` left off
-   (evaluate, fix, judge, promote).
+   (evaluate, fix, judge, promote). If it is already accepted and you only have
+   promoting left, the merge pass may promote it before you do; promoting again
+   is safe and reuses the pull request.
 2. **A check is failing** on the pull request's head: fix it as `builder.md`
    step 7 says (one fix round).
 3. **Review threads are unresolved, or a review requests changes:** read every

@@ -135,7 +135,8 @@ Count from the issues, the changes and the pull requests:
 
 For each task parked since your last run, record one failure class: missing
 context, ambiguous spec, scope violation, tooling gap, flaky gate, environment
-failure, budget exceeded, model error. A gate that **errored** (could not run)
+failure, budget exceeded, model error, needs a person (the merge pass parks a
+task with this one when only a person can promote its change). A gate that **errored** (could not run)
 is never a pass: the task stops and goes to the engineering manager.
 
 If Stratum itself is broken (sync, evaluate or promote fails), the Stratum fix
@@ -231,7 +232,9 @@ still holds, with these differences:
 Fill up to the given number of slots, in this order:
 
 1. **Resume** (`kind: resume`) a claimed issue that needs its worker again:
-   its change isn't promoted yet, or its pull request has a failing check, a
+   its change isn't promoted yet and isn't accepted at its workspace's head (a
+   change whose `evaluatedSha` is its `workspaceHeadSha` is the merge pass's: it
+   promotes it, or parks the task when only a person can), or its pull request has a failing check, a
    conflict with `main`, an unresolved review thread or a review requesting
    changes. Use the role on its status line (`claimed <date> by designer` is
    a designer). Don't resume one that is only waiting on a running check or

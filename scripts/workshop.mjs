@@ -16,7 +16,9 @@
  *     variable, which must be exactly `on`; a hand-started dry run needs none),
  *     the off switch (an open `workshop-pause` Stratum issue), the release block,
  *     today's scoreboard issue and how many tasks today has started.
- *   - `mergePass`: for each workshop pull request, mark it ready once every
+ *   - `mergePass`: promote an accepted workshop change its builder left
+ *     unpromoted, or park its task when only a person can promote it (SI-212);
+ *     then, for each workshop pull request, mark it ready once every
  *     check is green (and start the Claude Code review, which a ready-for-review
  *     event from this token can't), then squash-merge it once the reviews have
  *     finished with nothing unresolved, and start the deploy.
@@ -762,6 +764,48 @@ export function stratumClient({ token, baseUrl, project, fetchImpl = fetch }) {
       }
     },
     comment: async (number, body) => call("POST", `/${number}/comments`, { body }),
+    /** The project's changes in one status (`accepted`, `approved`, ...). */
+    changes: async (status) =>
+      (
+        await call(
+          "GET",
+          "",
+          undefined,
+          `${base}/api/projects/${project}/changes?status=${encodeURIComponent(status)}`,
+        )
+      ).changes ?? [],
+    /**
+     * Promote a change to a draft pull request (SI-212). Answers what Stratum
+     * said rather than throwing, because a refusal is an answer the caller
+     * acts on: `{ ok, status, code, message, pullRequestNumber }`.
+     */
+    promote: async (changeId) => {
+      const response = await fetchImpl(
+        `${base}/api/changes/${encodeURIComponent(changeId)}/github-pr`,
+        {
+          method: "POST",
+          redirect: "manual",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ draft: true }),
+        },
+      );
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error("Stratum POST github-pr answered with a redirect, which is refused");
+      }
+      // A refusal is `{ error, code }`; a promotion is `{ changeId, github }`.
+      const data = await response.json().catch(() => ({}));
+      return {
+        ok: response.ok,
+        status: response.status,
+        code: typeof data?.code === "string" ? data.code : "",
+        message: typeof data?.error === "string" ? data.error.slice(0, 300) : "",
+        pullRequestNumber: data?.github?.pullRequestNumber ?? null,
+      };
+    },
   };
 }
 
@@ -1430,6 +1474,123 @@ async function ensureMainBuilt({ github, owner, repo, core }) {
   }
 }
 
+/** The status a task gets when its change can only be promoted by a person (SI-212). */
+export const PARKED_FOR_PERSON = "parked: needs a person";
+
+/**
+ * The workshop issue an accepted change was built for, if the merge pass may
+ * promote it: no pull request yet, a `Workshop: SI-<n>` line in its
+ * description, and opened by the workshop token's own user or one of that
+ * user's agents. Anyone with access could open a change naming an issue; only
+ * the workshop's own are promoted.
+ */
+export function promotableWorkshopIssue(change, trusted) {
+  if (!change || !trusted) return null;
+  if (change.githubPrNumber) return null;
+  if (change.status === "approved" && change.evalPassed !== true) return null;
+  if (change.status !== "accepted" && change.status !== "approved") return null;
+  // Accepted at an older revision: the workspace moved on, so Stratum would
+  // refuse the promotion as stale. That is the builder's to re-evaluate.
+  if (!change.evaluatedSha || change.evaluatedSha !== change.workspaceHeadSha) return null;
+  const byOwnAgent = typeof change.agentId === "string" && trusted.agentIds.has(change.agentId);
+  const byOwnUser = !change.agentId && change.createdByUserId === trusted.userId;
+  if (!byOwnAgent && !byOwnUser) return null;
+  return workshopIssueNumber(change.description);
+}
+
+/**
+ * Promote accepted workshop changes that their builder run left unpromoted
+ * (SI-212). A builder that stops between acceptance and promotion used to hold
+ * the slot until a resume run finished the job, which could take hours. Here
+ * plain code promotes the change to a draft pull request, which the merge pass
+ * below then treats like any other. When Stratum says a person has to promote
+ * it (it edits `.github/` or the merge-protection config, or the workspace is
+ * behind), the task is parked with a comment, so it stops holding a slot.
+ * A check Stratum couldn't make right now is left for the next pass.
+ */
+async function promoteAccepted({ stratum, scoreboard, core }) {
+  const lines = [];
+  let trusted;
+  let changes;
+  try {
+    trusted = await trustedAuthors(stratum);
+    changes = [...(await stratum.changes("accepted")), ...(await stratum.changes("approved"))];
+  } catch (error) {
+    core.warning(
+      `Could not list accepted changes: ${error instanceof Error ? error.message : error}`,
+    );
+    return lines;
+  }
+  for (const change of changes) {
+    const issueNumber = promotableWorkshopIssue(change, trusted);
+    if (issueNumber === null) continue;
+    const label = `SI-${issueNumber} (change ${change.id})`;
+    try {
+      const issue = await stratum.get(issueNumber);
+      const status = parseWorkshopSection(issue?.body)?.status.toLowerCase() ?? "";
+      if (issue?.status !== "open" || !status.startsWith("claimed")) continue;
+      if (!isTrustedStratumAuthor(issue, trusted)) continue;
+
+      const result = await stratum.promote(change.id);
+      if (result.ok) {
+        lines.push(
+          `${label}: promoted to PR #${result.pullRequestNumber}, left unpromoted by its run.`,
+        );
+        continue;
+      }
+      if (result.status === 403 && result.code === "PROMOTION_NEEDS_PERSON") {
+        // Read it again: a builder or the foreman may have moved it meanwhile,
+        // and only a task that is still open and claimed is parked.
+        const fresh = await stratum.get(issueNumber);
+        const freshStatus = parseWorkshopSection(fresh?.body)?.status.toLowerCase() ?? "";
+        if (fresh?.status !== "open" || !freshStatus.startsWith("claimed")) {
+          lines.push(
+            `${label}: a person has to promote it; the task moved meanwhile, so it was left as it is.`,
+          );
+          continue;
+        }
+        // The explanation goes first: if it can't be written, the task stays
+        // claimed and the next pass tries again, rather than parked unexplained.
+        await stratum.comment(
+          issueNumber,
+          [
+            `The workshop's merge pass tried to promote change ${change.id} and Stratum said a person has to: ${result.message || "no reason given"}`,
+            "",
+            "Parked so the task stops holding a workshop slot. A person promotes it on the change page, then merges the pull request or sets this task's status back to claimed for the merge pass.",
+          ].join("\n"),
+        );
+        await stratum.update(issueNumber, {
+          body: withWorkshopStatus(
+            fresh.body ?? "",
+            `${PARKED_FOR_PERSON}: change ${change.id} is accepted, and only a person can promote it`,
+          ),
+        });
+        if (scoreboard) {
+          try {
+            await stratum.comment(
+              scoreboard,
+              `SI-${issueNumber}: parked, change ${change.id} needs a person to promote it.`,
+            );
+          } catch (error) {
+            core.warning(
+              `Parked SI-${issueNumber}, but could not note it on the scoreboard: ${error instanceof Error ? error.message : error}`,
+            );
+          }
+        }
+        lines.push(`${label}: parked, a person has to promote it.`);
+        continue;
+      }
+      lines.push(
+        `${label}: not promoted this pass (${[result.status, result.code].filter(Boolean).join(" ")}).`,
+      );
+    } catch (error) {
+      core.warning(`${label}: ${error instanceof Error ? error.message : error}`);
+      lines.push(`${label}: error (${error instanceof Error ? error.message : error}).`);
+    }
+  }
+  return lines;
+}
+
 /**
  * @param {{ github: any, context: any, core: any }} args The github-script globals.
  */
@@ -1445,6 +1606,8 @@ export async function mergePass({ github, context, core }) {
   // request whose issue is still open, and a main whose head CI never started.
   lines.push(...(await reconcileMerged({ github, owner, repo, stratum, core })));
   lines.push(...(await ensureMainBuilt({ github, owner, repo, core })));
+  // Before the pull requests are listed, so one promoted here is seen below.
+  lines.push(...(await promoteAccepted({ stratum, scoreboard, core })));
 
   const pulls = await paginate(github, github.rest.pulls.list, {
     owner,
