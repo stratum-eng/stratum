@@ -28,6 +28,7 @@ describe("checkoutCommandFor", () => {
     expect(command).toContain(`test "$(git rev-parse HEAD)" = ${COMMIT}`);
     expect(command).toContain(`rm -f ${CHECKOUT_CREDENTIALS_PATH}`);
     expect(command).toContain("credential.helper= ");
+    expect(command).toContain("-c http.followRedirects=false fetch");
   });
 
   it.each([
@@ -36,6 +37,16 @@ describe("checkoutCommandFor", () => {
     ["https://artifacts.example/ws.git?x=1", "query"],
     ["https://artifacts.example/it's.git", "quote"],
     ["not a url", "valid URL"],
+    ["https://127.0.0.1/ws.git", "public host"],
+    ["https://169.254.169.254/latest", "public host"],
+    ["https://10.0.0.5/ws.git", "public host"],
+    ["https://[::1]/ws.git", "public host"],
+    ["https://0x7f000001/ws.git", "public host"],
+    ["https://2130706433/ws.git", "public host"],
+    ["https://localhost/ws.git", "public host"],
+    ["https://git.localhost/ws.git", "public host"],
+    ["https://metadata.google.internal/x", "public host"],
+    ["https://intranet/ws.git", "public host"],
   ])("refuses the remote %s", (remote, why) => {
     expect(() => checkoutCommandFor(remote, COMMIT)).toThrow(why);
   });

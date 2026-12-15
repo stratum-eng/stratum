@@ -80,7 +80,31 @@ function checkedRemote(remote: string): URL {
     throw new Error("Checkout remote must not have a query or fragment");
   }
   if (url.href.includes("'")) throw new Error("Checkout remote must not contain a quote");
+  if (!isNamedPublicHost(url.hostname)) {
+    throw new Error("Checkout remote must name a public host, not an address or a local name");
+  }
   return url;
+}
+
+/**
+ * Is `hostname` a DNS name that could be public? A repository remote is always
+ * one (Stratum's own git host), so anything else is refused before the token
+ * is staged: an IP literal of any kind (which is how loopback, private,
+ * link-local and metadata addresses are written), `localhost`, a one-label
+ * name, and the suffixes reserved for local or internal use. This cannot stop
+ * a public name that resolves to a private address; the sandbox's network and
+ * the fact that the remote comes from Stratum's own records, never a request,
+ * are what cover that.
+ */
+function isNamedPublicHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "" || host.startsWith("[") || host.includes(":")) return false; // IPv6
+  if (/^[0-9.]+$/.test(host)) return false; // IPv4, any spelling WHATWG normalises
+  if (/^0x[0-9a-f]+$/.test(host)) return false;
+  if (!host.includes(".")) return false;
+  const reserved = [".localhost", ".local", ".internal", ".home.arpa", ".lan", ".intranet"];
+  if (host === "localhost" || reserved.some((suffix) => host.endsWith(suffix))) return false;
+  return true;
 }
 
 /**
@@ -100,7 +124,9 @@ export function credentialsFileFor(remote: string, token: string): string {
  * may refuse to serve a commit that is not a ref's tip by id. History is
  * fetched in the container, not the Worker, which is the point of SI-139.
  * `credential.helper=` first clears any helper the image configures, so only
- * the staged file is consulted. The `trap` deletes that file however the
+ * the staged file is consulted, and redirects are not followed, so the fetch
+ * goes only to the host that was checked (the store helper would not send the
+ * token to another host anyway). The `trap` deletes that file however the
  * command ends (keeping the command's exit status, which a bare `rm` in an
  * EXIT trap replaces in dash), and the explicit `rm` deletes it before checkout, so nothing
  * that runs afterwards can read it. The checked-out commit is compared with
@@ -117,7 +143,7 @@ export function checkoutCommandFor(remote: string, commit: string): string {
     `trap 'rc=$?; rm -f ${creds}; exit $rc' EXIT`,
     "export GIT_TERMINAL_PROMPT=0",
     "git init -q .",
-    `git -c credential.helper= -c "credential.helper=store --file=$PWD/${creds}" fetch -q --no-tags '${url.href}' '+refs/heads/*:refs/remotes/origin/*'`,
+    `git -c credential.helper= -c "credential.helper=store --file=$PWD/${creds}" -c http.followRedirects=false fetch -q --no-tags '${url.href}' '+refs/heads/*:refs/remotes/origin/*'`,
     `rm -f ${creds}`,
     `git -c advice.detachedHead=false checkout -q --detach ${commit}`,
     `test "$(git rev-parse HEAD)" = ${commit}`,
