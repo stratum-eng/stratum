@@ -234,6 +234,9 @@ Your code management platform`;
   return { subject, text, html };
 }
 
+/** Fixed, never taken from a request or env value: it goes into mail we send. */
+const QUICK_START_URL = "https://docs.usestratum.dev/guides/quick-start/";
+
 export interface InviteCodesEmailData {
   email: string;
   codes: string[];
@@ -257,6 +260,8 @@ export function getInviteCodesEmail(data: InviteCodesEmailData): {
   const shareLine = (code: string) => (base ? `${base}/?ref=${code}` : code);
 
   const text = `Welcome to the Stratum beta!
+
+To get a first verdict on a GitHub pull request, follow the quick start: ${QUICK_START_URL}
 
 You have ${codes.length} invite codes to share. Each lets one person join:
 
@@ -283,6 +288,9 @@ Your code management platform`;
   const body = `
     <div class="text-primary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 20px; font-weight: 600; color: #e5e5e5; padding-bottom: 16px;">
       Welcome to the Stratum beta
+    </div>
+    <div class="text-secondary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 16px; line-height: 1.6; color: #a0a0a0; padding-bottom: 24px;">
+      To get a first verdict on a GitHub pull request, follow the <a href="${escapeHtml(QUICK_START_URL)}" style="color: #e5e5e5;">quick start</a>: ${escapeHtml(QUICK_START_URL)}
     </div>
     <div class="text-secondary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 16px; line-height: 1.6; color: #a0a0a0; padding-bottom: 24px;">
       You've got <strong style="color: #e5e5e5;">${codes.length} invite codes</strong> to share. Each one lets a friend join the beta${base ? ` &mdash; share <code style="color:#e5e5e5;">${escapeHtml(base)}/?ref=CODE</code>` : ""}.
