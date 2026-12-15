@@ -71,7 +71,7 @@ at a time: a run that is waiting is replaced by the next, never stacked.
    gets to it. When Stratum answers that only a person can promote it (a
    `.github/` or merge-protection change, or a workspace that is behind), the
    issue's status becomes `parked: needs a person: ...`, with a comment on the
-   issue and a line on the scoreboard, so the slot is free; a check Stratum
+   issue and a line on the scoreboard, so the slot is free (a later pass adds a scoreboard line that failed to write, and never repeats the issue comment, which carries a marker naming the change); a check Stratum
    couldn't make right now waits for the next pass. Then, for each open pull
    request from a `stratum/chg_*`
    branch whose body has a `Workshop: SI-<n>` line, whose issue is an open,

@@ -1477,6 +1477,51 @@ async function ensureMainBuilt({ github, owner, repo, core }) {
 /** The status a task gets when its change can only be promoted by a person (SI-212). */
 export const PARKED_FOR_PERSON = "parked: needs a person";
 
+/** The marker on the comment that explains a parking, so a retry doesn't post it twice (SI-213). */
+export const parkedMarker = (changeId) => `<!-- workshop-parked: ${changeId} -->`;
+
+/** The scoreboard line for a parking, and the part of it a later pass looks for. */
+const parkedScoreLine = (issueNumber, changeId) =>
+  `SI-${issueNumber}: parked, change ${changeId} needs a person to promote it.`;
+
+/**
+ * Whether the workshop's own user or agents already left a comment on an issue
+ * containing `needle`. Anyone can comment, so a stranger's copy of a marker
+ * doesn't count.
+ */
+async function hasOwnComment(stratum, issueNumber, needle, trusted) {
+  const comments = await stratum.comments(issueNumber);
+  return comments.some(
+    (comment) =>
+      isTrustedStratumAuthor(comment, trusted) &&
+      typeof comment.body === "string" &&
+      comment.body.includes(needle),
+  );
+}
+
+/** Add a parking's scoreboard line unless it is there already. A failure is a warning. */
+async function noteParkedOnScoreboard({
+  stratum,
+  scoreboard,
+  core,
+  trusted,
+  issueNumber,
+  changeId,
+}) {
+  if (!scoreboard) return false;
+  const line = parkedScoreLine(issueNumber, changeId);
+  try {
+    if (await hasOwnComment(stratum, scoreboard, line, trusted)) return false;
+    await stratum.comment(scoreboard, line);
+    return true;
+  } catch (error) {
+    core.warning(
+      `Parked SI-${issueNumber}, but could not note it on the scoreboard: ${error instanceof Error ? error.message : error}`,
+    );
+    return false;
+  }
+}
+
 /**
  * The workshop issue an accepted change was built for, if the merge pass may
  * promote it: no pull request yet, a `Workshop: SI-<n>` line in its
@@ -1528,8 +1573,26 @@ async function promoteAccepted({ stratum, scoreboard, core }) {
     try {
       const issue = await stratum.get(issueNumber);
       const status = parseWorkshopSection(issue?.body)?.status.toLowerCase() ?? "";
-      if (issue?.status !== "open" || !status.startsWith("claimed")) continue;
       if (!isTrustedStratumAuthor(issue, trusted)) continue;
+      // Parked for this change by an earlier pass: make sure the scoreboard
+      // has its line, in case writing it failed then (SI-213).
+      if (
+        issue?.status === "open" &&
+        status.startsWith(PARKED_FOR_PERSON) &&
+        status.includes(change.id.toLowerCase())
+      ) {
+        const noted = await noteParkedOnScoreboard({
+          stratum,
+          scoreboard,
+          core,
+          trusted,
+          issueNumber,
+          changeId: change.id,
+        });
+        if (noted) lines.push(`${label}: added the missing scoreboard line for its parking.`);
+        continue;
+      }
+      if (issue?.status !== "open" || !status.startsWith("claimed")) continue;
 
       const result = await stratum.promote(change.id);
       if (result.ok) {
@@ -1551,32 +1614,34 @@ async function promoteAccepted({ stratum, scoreboard, core }) {
         }
         // The explanation goes first: if it can't be written, the task stays
         // claimed and the next pass tries again, rather than parked unexplained.
-        await stratum.comment(
-          issueNumber,
-          [
-            `The workshop's merge pass tried to promote change ${change.id} and Stratum said a person has to: ${result.message || "no reason given"}`,
-            "",
-            "Parked so the task stops holding a workshop slot. A person promotes it on the change page, then merges the pull request or sets this task's status back to claimed for the merge pass.",
-          ].join("\n"),
-        );
+        // An earlier pass may have written it and then failed to park, so it
+        // carries a marker and is written once (SI-213).
+        if (!(await hasOwnComment(stratum, issueNumber, parkedMarker(change.id), trusted))) {
+          await stratum.comment(
+            issueNumber,
+            [
+              `The workshop's merge pass tried to promote change ${change.id} and Stratum said a person has to: ${result.message || "no reason given"}`,
+              "",
+              "Parked so the task stops holding a workshop slot. A person promotes it on the change page, then merges the pull request or sets this task's status back to claimed for the merge pass.",
+              "",
+              parkedMarker(change.id),
+            ].join("\n"),
+          );
+        }
         await stratum.update(issueNumber, {
           body: withWorkshopStatus(
             fresh.body ?? "",
             `${PARKED_FOR_PERSON}: change ${change.id} is accepted, and only a person can promote it`,
           ),
         });
-        if (scoreboard) {
-          try {
-            await stratum.comment(
-              scoreboard,
-              `SI-${issueNumber}: parked, change ${change.id} needs a person to promote it.`,
-            );
-          } catch (error) {
-            core.warning(
-              `Parked SI-${issueNumber}, but could not note it on the scoreboard: ${error instanceof Error ? error.message : error}`,
-            );
-          }
-        }
+        await noteParkedOnScoreboard({
+          stratum,
+          scoreboard,
+          core,
+          trusted,
+          issueNumber,
+          changeId: change.id,
+        });
         lines.push(`${label}: parked, a person has to promote it.`);
         continue;
       }

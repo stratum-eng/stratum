@@ -52,6 +52,7 @@ import {
   looksLikeCredential,
   mergeDecision,
   mergePass,
+  parkedMarker,
   parseWorkshopSection,
   postDispatchedReview,
   record,
@@ -2599,6 +2600,7 @@ describe("the merge pass", () => {
     issues = { 67: claimedIssue } as Record<number, unknown>,
     changes = [] as unknown[],
     failIssueComment = false,
+    existingComments = {} as Record<number, unknown[]>,
     promote = { status: 200, body: { github: { pullRequestNumber: 900 } } } as {
       status: number;
       body: unknown;
@@ -2627,6 +2629,10 @@ describe("the merge pass", () => {
         }
         const path = url.replace("https://app.usestratum.dev/api/projects/@stratum/stratum", "");
         calls.push(`${method} ${path}`);
+        const commentsOf = Number(path.match(/^\/issues\/(\d+)\/comments\?/)?.[1]);
+        if (method === "GET" && commentsOf) {
+          return Response.json({ comments: existingComments[commentsOf] ?? [] });
+        }
         const listed = path.match(/^\/changes\?status=(\w+)$/)?.[1];
         if (method === "GET" && listed) {
           return Response.json({
@@ -2817,6 +2823,63 @@ describe("the merge pass", () => {
     expect(onIssue).toHaveLength(1);
     expect(onIssue[0]?.body).toContain("This change edits .github/.");
     expect(f.comments.filter((c) => c.issue === "/issues/700/comments")).toHaveLength(1);
+  });
+
+  const refused = {
+    status: 403,
+    body: { error: "This change edits .github/.", code: "PROMOTION_NEEDS_PERSON" },
+  };
+  const ownComment = (body: string) => ({ authorType: "user", authorId: "usr_owner", body });
+
+  it("doesn't explain a parking twice when an earlier pass wrote the comment but didn't park (SI-213)", async () => {
+    const f = fakes({
+      issues: { 67: ownClaimed },
+      changes: [acceptedChange],
+      promote: refused,
+      existingComments: { 67: [ownComment(`Earlier.\n\n${parkedMarker("chg_left")}`)] },
+    });
+    await f.run();
+    expect(f.comments.filter((c) => c.issue === "/issues/67/comments")).toEqual([]);
+    expect(f.patches).toHaveLength(1);
+  });
+
+  it("still explains it when only a stranger's comment carries the marker", async () => {
+    const f = fakes({
+      issues: { 67: ownClaimed },
+      changes: [acceptedChange],
+      promote: refused,
+      existingComments: {
+        67: [{ authorType: "user", authorId: "usr_stranger", body: parkedMarker("chg_left") }],
+      },
+    });
+    await f.run();
+    expect(f.comments.filter((c) => c.issue === "/issues/67/comments")).toHaveLength(1);
+  });
+
+  it("adds a parking's missing scoreboard line on a later pass, once (SI-213)", async () => {
+    const parked = {
+      ...ownClaimed,
+      body: withWorkshopStatus(
+        ownClaimed.body,
+        `${PARKED_FOR_PERSON}: change chg_left is accepted, and only a person can promote it`,
+      ),
+    };
+    const f = fakes({ issues: { 67: parked }, changes: [acceptedChange] });
+    await f.run();
+    expect(f.promoted).toEqual([]);
+    expect(f.patches).toEqual([]);
+    const lines = f.comments.filter((c) => c.issue === "/issues/700/comments");
+    expect(lines.map((c) => c.body)).toEqual([
+      "SI-67: parked, change chg_left needs a person to promote it.",
+    ]);
+
+    const again = fakes({
+      issues: { 67: parked },
+      changes: [acceptedChange],
+      existingComments: { 700: [ownComment(lines[0]?.body ?? "")] },
+    });
+    await again.run();
+    expect(again.comments).toEqual([]);
   });
 
   it("leaves the task claimed when the parking comment can't be written", async () => {
