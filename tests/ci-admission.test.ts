@@ -133,6 +133,19 @@ describe("admitCiJob: the monthly minutes cap", () => {
     expect(await admit(db, ended, {})).toEqual({ success: true, data: false });
   });
 
+  it("admits all of a job's runs or none: one superseded in between refuses the rest", async () => {
+    const { db, raw } = makeSqliteD1();
+    const job = await waitingJob(db, "chg_partial");
+    raw
+      .prepare("UPDATE checks SET status = 'errored', summary = ? WHERE id = ?")
+      .run(CHECK_SUMMARY_SUPERSEDED, job[0] ?? "");
+    expect(await admit(db, job, { minutesLimit: 1_000 })).toEqual({ success: true, data: false });
+    const waiting = raw
+      .prepare("SELECT COUNT(*) AS n FROM checks WHERE ci_admission_pending = 1")
+      .get() as { n: number };
+    expect(waiting.n).toBe(2);
+  });
+
   it("admits with no cap given, and a job sent while no cap applied counts once one does", async () => {
     const { db } = makeSqliteD1();
     const job = await waitingJob(db, "chg_job");

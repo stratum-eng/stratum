@@ -650,7 +650,8 @@ export async function ciMinutesByInstanceSince(
  * Admit a first-party CI job that was created waiting (SI-206): clear its
  * runs' `ci_admission_pending` only if, counting admitted jobs alone, the
  * project is still under `minutesLimit` and the instance under `spendLimit`.
- * Pass only the caps that apply. True when the job was admitted.
+ * Pass only the caps that apply. True when the job was admitted: all of its
+ * runs at once, and only while every one is still queued and waiting.
  *
  * One conditional UPDATE, so the counts and the admission are one step. D1
  * runs one statement at a time, so of two jobs decided at the same moment,
@@ -691,12 +692,20 @@ export async function admitCiJob(
     const spend = instanceSpendSql(scope, args.spendLimit.prices);
     conditions.push({ sql: `${spend.sql} < ?`, binds: [...spend.binds, args.spendLimit.usd] });
   }
+  // All or nothing: every run of the job must still be queued and waiting.
+  // A run superseded in between ends the job's admission, since a newer
+  // dispatch has taken over and sending the rest would run a partial job.
+  const ids = args.runIds.map(() => "?").join(", ");
+  conditions.unshift({
+    sql: `(SELECT COUNT(*) FROM checks
+            WHERE id IN (${ids}) AND ci_admission_pending = 1 AND status = 'queued') = ?`,
+    binds: [...args.runIds, args.runIds.length],
+  });
   try {
     const result = await db
       .prepare(
         `UPDATE checks SET ci_admission_pending = NULL, updated_at = ?
-         WHERE ci_admission_pending = 1 AND status = 'queued'
-           AND id IN (${args.runIds.map(() => "?").join(", ")})
+         WHERE id IN (${ids})
            ${conditions.map((c) => `AND ${c.sql}`).join("\n           ")}`,
       )
       .bind(scope.now, ...args.runIds, ...conditions.flatMap((c) => c.binds))
