@@ -3,6 +3,7 @@ import git, { Errors as GitErrors } from "isomorphic-git";
 import { quoteDiffName } from "../evaluation/diff-lines";
 import type { ArtifactsCreateResult, ArtifactsNamespace, Author, CommitLogEntry } from "../types";
 import { AppError, ExternalServiceError } from "../utils/errors";
+import { FLUSH_PKT, ZERO_OID, encodePktLine, parseReportStatus } from "../utils/git-protocol";
 import type { Logger } from "../utils/logger";
 import type { PhaseTimer } from "../utils/phase-timer";
 import { type Result, err, fromPromise, ok } from "../utils/result";
@@ -6089,10 +6090,21 @@ export async function createBranchRef(
   remote: string,
   token: string,
   logger: Logger,
-  opts: { name: string; startPoint?: string; defaultBranch: string },
+  opts: {
+    name: string;
+    startPoint?: string;
+    defaultBranch: string;
+    /**
+     * Answers whether a raw sha is on the default branch's history without a
+     * clone (SI-211): the route passes the Artifacts native read. Only
+     * `found` skips the clone; `missing` refuses at once; anything else
+     * leaves the clone's check in charge.
+     */
+    startPointInHistory?: StartPointInHistory;
+  },
   httpClient: HttpClient = http,
 ): Promise<Result<RepoBranchEntry, BranchWriteFailure | AppError>> {
-  const { name, startPoint, defaultBranch } = opts;
+  const { name, startPoint, defaultBranch, startPointInHistory } = opts;
   if (!isValidBranchName(name)) return err({ kind: "invalid-name", name } as const);
 
   const advertised = await readAdvertisedRefs(remote, token, logger, httpClient);
@@ -6116,13 +6128,44 @@ export async function createBranchRef(
     remote,
     token,
     logger,
-    { name, startPoint, defaultBranch, advertised: advertised.data },
+    {
+      name,
+      startPoint,
+      defaultBranch,
+      advertised: advertised.data,
+      ...(startPointInHistory !== undefined ? { startPointInHistory } : {}),
+    },
     httpClient,
   );
   if (!resolved.success) return err(resolved.error);
+  const ref = `refs/heads/${name}`;
+
+  if (resolved.data.kind === "no-objects") {
+    // A historical commit the remote holds but does not advertise (SI-211).
+    // isomorphic-git's push would walk the local object graph from it and find
+    // nothing, so the ref command goes out by hand with an empty pack.
+    const { oid } = resolved.data;
+    const pushed = await pushRefWithoutObjects(remote, token, ref, oid, httpClient);
+    if (pushed.success) {
+      logger.info("Created branch", { remote, name, oid, from: "history" });
+      return ok({ name, oid });
+    }
+    if (pushed.error.kind === "rejected") {
+      // The ref command claims the branch does not exist yet, so a refusal is
+      // a branch someone made after the pre-check (or a remote that will not
+      // take the object, which a different name will not fix either way).
+      logger.warn("Remote refused the branch ref update", {
+        remote,
+        name,
+        reason: pushed.error.reason,
+      });
+      return err({ kind: "exists", name } as const);
+    }
+    logger.error("Failed to push new branch", pushed.error.error, { remote, name, oid });
+    return err(new ExternalServiceError("Git", "Failed to create branch", pushed.error.error));
+  }
   const { oid, fs, dir } = resolved.data;
 
-  const ref = `refs/heads/${name}`;
   const written = await fromPromise(git.writeRef({ fs, dir, ref, value: oid, force: true }));
   if (!written.success) {
     logger.error("Failed to write local branch ref", written.error, { remote, name });
@@ -6199,8 +6242,11 @@ export async function createBranchRef(
  *
  * So: a start point named in the advertisement is already a remote-known tip
  * and needs no objects, so it is pushed from an empty repository holding only
- * the new ref (`refOnlyRepo`, SI-45). A raw sha needs full history, and is
- * verified in the same clone it will be pushed from.
+ * the new ref (`refOnlyRepo`, SI-45). A raw sha is first looked for on the
+ * default branch's first-parent history with a native read (SI-211); when it
+ * is there, the remote holds it with all its history, so the ref command goes
+ * out by hand with an empty pack and nothing is cloned. Otherwise it needs full
+ * history, and is verified in the same clone it will be pushed from.
  *
  * KNOWN NARROWNESS, deliberate: `cloneRepo` is `singleBranch`, so `fullHistory`
  * means the complete history OF THE DEFAULT BRANCH. A raw sha reachable only
@@ -6220,9 +6266,20 @@ async function resolveStartPoint(
   remote: string,
   token: string,
   logger: Logger,
-  ctx: { name: string; startPoint?: string; defaultBranch: string; advertised: AdvertisedRefs },
+  ctx: {
+    name: string;
+    startPoint?: string;
+    defaultBranch: string;
+    advertised: AdvertisedRefs;
+    startPointInHistory?: StartPointInHistory;
+  },
   httpClient: HttpClient,
-): Promise<Result<{ oid: string; fs: NodeFS; dir: string }, BranchWriteFailure | AppError>> {
+): Promise<
+  Result<
+    { kind: "local"; oid: string; fs: NodeFS; dir: string } | { kind: "no-objects"; oid: string },
+    BranchWriteFailure | AppError
+  >
+> {
   const { name, startPoint, defaultBranch, advertised } = ctx;
 
   // Nothing can be branched from a repository whose own default branch the
@@ -6260,11 +6317,28 @@ async function resolveStartPoint(
       logger.error("Failed to prepare a ref-only push", repo.error, { remote, name });
       return err(new ExternalServiceError("Git", "Failed to prepare branch ref", repo.error));
     }
-    return ok({ oid: advertisedOid, ...repo.data });
+    return ok({ kind: "local" as const, oid: advertisedOid, ...repo.data });
   }
 
   if (startPoint === undefined || !/^[0-9a-f]{40}$/.test(startPoint)) {
     return err({ kind: "bad-start-point", startPoint: startPoint ?? defaultBranch } as const);
+  }
+
+  // A raw sha found on the default branch's first-parent history by a native
+  // read needs no clone: the remote holds it and every object under it, and
+  // backup packs it (SI-211). Anything short of that is settled by the clone.
+  if (ctx.startPointInHistory !== undefined) {
+    const native = await ctx.startPointInHistory(startPoint);
+    if (native === "found") return ok({ kind: "no-objects" as const, oid: startPoint });
+    if (native === "missing") {
+      logger.warn("Rejecting a start point the repository does not hold", { remote, startPoint });
+      return err({ kind: "bad-start-point", startPoint } as const);
+    }
+    logger.info("Start point not settled natively; cloning to check it", {
+      remote,
+      startPoint,
+      native,
+    });
   }
 
   const clone = await cloneRepo(
@@ -6285,7 +6359,102 @@ async function resolveStartPoint(
     });
     return err({ kind: "bad-start-point", startPoint } as const);
   }
-  return ok({ oid: startPoint, fs: clone.data.fs, dir: clone.data.dir });
+  return ok({ kind: "local" as const, oid: startPoint, fs: clone.data.fs, dir: clone.data.dir });
+}
+
+/** What a native read says about a raw start point; see `createBranchRef`. */
+export type StartPointInHistory = (
+  sha: string,
+) => Promise<"found" | "not-found" | "missing" | "unknown">;
+
+/** An empty version 2 packfile: the header, no objects, and its SHA-1. */
+async function emptyPack(): Promise<Uint8Array> {
+  const header = new Uint8Array([0x50, 0x41, 0x43, 0x4b, 0, 0, 0, 2, 0, 0, 0, 0]);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", header));
+  const pack = new Uint8Array(header.byteLength + digest.byteLength);
+  pack.set(header, 0);
+  pack.set(digest, header.byteLength);
+  return pack;
+}
+
+async function readResponseBody(
+  body: AsyncIterableIterator<Uint8Array> | undefined,
+): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  if (body) for await (const chunk of body) chunks.push(chunk);
+  const out = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Create `ref` at `oid` with a receive-pack request carrying the ref command
+ * and an empty pack (SI-211). Only for an oid the remote already holds with
+ * all its history: the remote's connectivity check refuses anything else.
+ * The old value is zeros, so a ref that exists by now is refused, never
+ * moved.
+ */
+async function pushRefWithoutObjects(
+  remote: string,
+  token: string,
+  ref: string,
+  oid: string,
+  httpClient: HttpClient,
+): Promise<
+  Result<void, { kind: "rejected"; reason: string } | { kind: "error"; error: AppError }>
+> {
+  const command = encodePktLine(`${ZERO_OID} ${oid} ${ref}\0report-status\n`);
+  const pack = await emptyPack();
+  const body = new Uint8Array(command.byteLength + FLUSH_PKT.byteLength + pack.byteLength);
+  body.set(command, 0);
+  body.set(FLUSH_PKT, command.byteLength);
+  body.set(pack, command.byteLength + FLUSH_PKT.byteLength);
+  const { password } = makeAuth(token)();
+  const posted = await fromPromise(
+    withTimeout(
+      (async () => {
+        const response = await httpClient.request({
+          url: `${remote.replace(/\/+$/, "")}/git-receive-pack`,
+          method: "POST",
+          headers: {
+            "content-type": "application/x-git-receive-pack-request",
+            accept: "application/x-git-receive-pack-result",
+            authorization: `Basic ${btoa(`x:${password}`)}`,
+            "user-agent": "git/isomorphic-git stratum",
+          },
+          body: (async function* () {
+            yield body;
+          })(),
+        });
+        return { status: response.statusCode, body: await readResponseBody(response.body) };
+      })(),
+      TAG_FETCH_TIMEOUT_MS,
+      "createBranchRef: receive-pack",
+    ),
+  );
+  const failed = (message: string, cause?: unknown) =>
+    err({
+      kind: "error" as const,
+      error: new ExternalServiceError("Git", message, cause instanceof Error ? cause : undefined),
+    });
+  if (!posted.success) return failed("Failed to push the branch ref", posted.error);
+  if (posted.data.status < 200 || posted.data.status >= 300) {
+    return failed(`The remote answered the push with HTTP ${posted.data.status}`);
+  }
+  const report = parseReportStatus(posted.data.body);
+  if (!report.success) return err({ kind: "error" as const, error: report.error });
+  if (report.data.unpack !== "ok") {
+    return err({ kind: "rejected" as const, reason: `unpack: ${report.data.unpack}` });
+  }
+  const result = report.data.results.find((r) => r.ref === ref);
+  if (result === undefined || !result.ok) {
+    return err({ kind: "rejected" as const, reason: result?.reason ?? "no status for the ref" });
+  }
+  return ok(undefined);
 }
 
 /**

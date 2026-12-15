@@ -54,7 +54,7 @@ import {
   recoverStalledImport,
   updateImportStatus,
 } from "../storage/imports";
-import { resolveTagDetailsNative } from "../storage/native-repo-checks";
+import { resolveTagDetailsNative, startPointOnBranchNative } from "../storage/native-repo-checks";
 import { getOrg, getOrgBySlug } from "../storage/orgs";
 import {
   claimNamespace,
@@ -1984,10 +1984,23 @@ app.post("/:namespace/:slug/branches", async (c) => {
   const writeToken = await freshRepoToken(c.env.ARTIFACTS, project.remote, "write", logger);
   if (!writeToken.success) return internalError(writeToken.error.message);
 
+  const defaultBranch = projectDefaultBranch(project);
   const createResult = await createBranchRef(project.remote, writeToken.data, logger, {
     name,
     ...(startPoint !== undefined ? { startPoint } : {}),
-    defaultBranch: projectDefaultBranch(project),
+    defaultBranch,
+    // A raw sha is checked with a native read first, and cloned for only when
+    // that cannot settle it (SI-211).
+    startPointInHistory: async (sha) => {
+      const native = await startPointOnBranchNative(
+        c.env.ARTIFACTS,
+        project.remote,
+        defaultBranch,
+        sha,
+        logger,
+      );
+      return native.success ? native.data : "unknown";
+    },
   });
   if (!createResult.success) {
     if ("kind" in createResult.error) {

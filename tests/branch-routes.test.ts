@@ -185,6 +185,8 @@ describe("POST /api/projects/:namespace/:slug/branches", () => {
       name: "x",
       startPoint: "trunk",
       defaultBranch: "trunk",
+      // SI-211: a raw sha start point is checked natively before any clone.
+      startPointInHistory: expect.any(Function),
     });
   });
 

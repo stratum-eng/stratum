@@ -332,3 +332,36 @@ export async function resolveTagDetailsNative(
     return resolved;
   });
 }
+
+/** Commits read per `log` page when looking for a start point (SI-211). */
+export const START_POINT_LOG_PAGE = 500;
+/** First-parent commits searched before the caller falls back to its clone. */
+export const MAX_START_POINT_COMMITS = 5_000;
+
+/**
+ * Whether `sha` is a commit on the first-parent history of `branch`, read
+ * natively (SI-211): `missing` when the repository holds no such commit,
+ * `found` when it is on the branch's first-parent chain within
+ * {@link MAX_START_POINT_COMMITS}, `not-found` otherwise (it may still be
+ * reachable through a merge's other parent, or further back, so the caller
+ * clones to settle it). Only `found` lets the caller skip its clone; every
+ * other answer, and any failure, leaves the clone's check in charge.
+ */
+export async function startPointOnBranchNative(
+  artifacts: ArtifactsNamespace,
+  remote: string,
+  branch: string,
+  sha: string,
+  logger: Logger,
+): Promise<Result<"found" | "not-found" | "missing", AppError>> {
+  return withNativeRepo(artifacts, remote, logger, async (repo) => {
+    const commit = await repo.readCommit(sha);
+    if (commit === null || commit.hash !== sha) return "missing" as const;
+    for (let offset = 0; offset < MAX_START_POINT_COMMITS; offset += START_POINT_LOG_PAGE) {
+      const page = await repo.log({ ref: branch, limit: START_POINT_LOG_PAGE, offset });
+      if (page.some((entry) => entry.hash === sha)) return "found" as const;
+      if (page.length < START_POINT_LOG_PAGE) break;
+    }
+    return "not-found" as const;
+  });
+}

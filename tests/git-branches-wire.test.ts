@@ -232,3 +232,79 @@ describe("branch writes on the wire", () => {
     expect(ref("stale")).toBeNull();
   });
 });
+
+describe("branch create from a raw commit sha (SI-211)", () => {
+  /** A commit on main's history that no ref points at any more. */
+  function historicalCommit(): string {
+    const work = `${root}/work`;
+    git(work, ["commit", "--quiet", "--allow-empty", "-m", "three"]);
+    const three = git(work, ["rev-parse", "HEAD"]);
+    git(work, ["commit", "--quiet", "--allow-empty", "-m", "four"]);
+    git(work, ["push", "--quiet", bare, "main"]);
+    return three;
+  }
+
+  it("with a native read that finds it, pushes the ref with an empty pack and clones nothing", async () => {
+    const three = historicalCommit();
+    const asked: string[] = [];
+    const result = await createBranchRef(REMOTE, "tok", logger, {
+      name: "from-history",
+      startPoint: three,
+      defaultBranch: "main",
+      startPointInHistory: async (sha) => {
+        asked.push(sha);
+        return "found";
+      },
+    });
+    expect(result).toEqual({ success: true, data: { name: "from-history", oid: three } });
+    expect(asked).toEqual([three]);
+    expect(ref("from-history")).toBe(three);
+    expect(seen.filter((r) => r.service === "git-upload-pack" && r.method === "POST")).toEqual([]);
+    const posts = seen.filter((r) => r.service === "git-receive-pack" && r.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(packObjectCount((posts[0] as Seen).body)).toBe(0);
+  });
+
+  it("refuses a sha the native read says the repository does not hold, without a clone", async () => {
+    const result = await createBranchRef(REMOTE, "tok", logger, {
+      name: "nowhere",
+      startPoint: "f".repeat(40),
+      defaultBranch: "main",
+      startPointInHistory: async () => "missing",
+    });
+    expect(result).toEqual({
+      success: false,
+      error: { kind: "bad-start-point", startPoint: "f".repeat(40) },
+    });
+    expect(ref("nowhere")).toBeNull();
+    expect(seen.filter((r) => r.method === "POST")).toEqual([]);
+  });
+
+  it("clones to check it when the native read cannot settle it", async () => {
+    const three = historicalCommit();
+    const result = await createBranchRef(REMOTE, "tok", logger, {
+      name: "from-history",
+      startPoint: three,
+      defaultBranch: "main",
+      startPointInHistory: async () => "unknown",
+    });
+    expect(result.success).toBe(true);
+    expect(ref("from-history")).toBe(three);
+    expect(
+      seen.filter((r) => r.service === "git-upload-pack" && r.method === "POST").length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("reports a branch made after the pre-check as existing, and leaves it", async () => {
+    const three = historicalCommit();
+    beforeReceivePackPost = () => git(bare, ["branch", "from-history", "release"]);
+    const result = await createBranchRef(REMOTE, "tok", logger, {
+      name: "from-history",
+      startPoint: three,
+      defaultBranch: "main",
+      startPointInHistory: async () => "found",
+    });
+    expect(result).toEqual({ success: false, error: { kind: "exists", name: "from-history" } });
+    expect(ref("from-history")).toBe(ref("release"));
+  });
+});
