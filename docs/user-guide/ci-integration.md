@@ -55,10 +55,10 @@ fourth hands your code to a hosting provider that runs it:
 
 ### 1. The sandbox evaluator
 
-The `sandbox` evaluator (`src/evaluation/sandbox-evaluator.ts`) materializes
-the **full workspace tree at the evaluated commit** — the same tree the merge
-would land — into a fresh Cloudflare Sandbox and runs a command there (default
-`npm test`, default timeout 60s, configurable via `command` and `timeoutMs`).
+The `sandbox` evaluator (`src/evaluation/sandbox-evaluator.ts`) checks the
+**full workspace tree at the evaluated commit** — the same tree the merge would
+land — out with git inside a fresh Cloudflare Sandbox and runs a command there
+(default `npm test`, default timeout 60s, configurable via `command` and `timeoutMs`).
 If the tree carries a `package.json` it installs first, using `npm ci` when a
 lockfile is present and `npm install` otherwise, and passing `--ignore-scripts`
 unless the policy opts in (see below). Exit code 0 scores 1.0; otherwise the
@@ -123,8 +123,10 @@ can wait, or when you want a result per job. See [Check runs](checks.md).
 ### 3. `merge.postMergeCommand` — post-merge smoke in a sandbox
 
 After a merge, the policy's `merge.postMergeCommand` (if set) runs in a
-Cloudflare Sandbox against the **full merged tree** (`src/merge/post-merge.ts`),
-with a default timeout of 60s (`postMergeTimeoutMs`). On failure the merge is
+Cloudflare Sandbox against the **merge commit**, checked out with git inside
+the sandbox (`src/merge/post-merge.ts`), with a default timeout of 60s
+(`postMergeTimeoutMs`), which also bounds the checkout. A merge that cannot be
+checked out skips the check rather than reverting. On failure the merge is
 automatically reverted unless `merge.autoRevert: false`. Like the sandbox
 evaluator, this requires the `SANDBOX` binding; without it the check is
 skipped with a warning.

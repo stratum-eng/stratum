@@ -1,4 +1,3 @@
-import { readRepoFiles } from "../storage/git-ops";
 import type { SandboxBinding, SandboxInstance } from "../types";
 import type { AppError } from "../utils/errors";
 import { ExternalServiceError } from "../utils/errors";
@@ -13,6 +12,7 @@ import {
   MAX_TOTAL_BUDGET_MS,
   MIN_TOTAL_BUDGET_MS,
 } from "./limits";
+import { type CheckoutResult, type CheckoutTarget, checkoutInSandbox } from "./sandbox-checkout";
 import type { EvalPolicy, EvalResult, Evaluator, SandboxEvaluatorConfig } from "./types";
 
 const MAX_OUTPUT_IN_REASON = 500;
@@ -30,22 +30,22 @@ export interface SandboxRepoAccess {
   /**
    * The evaluated commit sha (pinned as evaluated_sha). Required — not
    * optional — so a `SandboxRepoAccess` can only be constructed with a commit
-   * pinned. `readRepoFiles` takes an unpinned, best-effort branch when `ref`
-   * is omitted (see its doc comment); that branch must never be reachable
-   * from the sandbox evaluator, which runs a merge gate and cannot let a
-   * silently partial tree produce a passing verdict. Requiring `ref` here
-   * makes that structural rather than a call-site convention.
+   * pinned. The checkout in the sandbox compares what it checked out with
+   * this commit, so a moved branch can never stand in for it: the sandbox
+   * evaluator runs a merge gate and must judge exactly the evaluated tree.
    */
   ref: string;
 }
 
-/** Reads a repo tree into path → raw bytes; injectable for tests. */
-export type RepoFilesReader = (
-  remote: string,
-  token: string,
-  logger: Logger,
-  ref: string,
-) => Promise<Result<Map<string, Uint8Array>, AppError>>;
+/**
+ * Checks the evaluated commit out inside the sandbox (SI-139); injectable so
+ * tests drive what the checkout reports without a git server.
+ */
+export type SandboxCheckout = (
+  instance: SandboxInstance,
+  target: CheckoutTarget,
+  opts: { timeout: number },
+) => Promise<CheckoutResult>;
 
 /**
  * Derives a pass ratio from a test runner's own summary line.
@@ -85,7 +85,7 @@ function parseTestOutput(stdout: string, stderr: string): number | null {
  * verdict can tell "your install is too slow" from "your suite is too slow"
  * without a human reading the output.
  */
-export type SandboxPhase = "tree-read" | "create" | "materialize" | "install" | "command";
+export type SandboxPhase = "create" | "checkout" | "install" | "command";
 
 /**
  * Bring a policy-supplied duration into range, falling back to `fallback` for
@@ -178,10 +178,8 @@ const NPM_LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json"] as const;
  * because the repo is not an npm project. `--no-audit --no-fund` skip registry
  * round trips the evaluation has no use for.
  *
- * Only checks which manifest paths are *present* in the tree — it never reads
- * their contents, so no text decode is needed here. `files` carries raw bytes
- * end to end like the rest of the read path; a manifest's actual contents
- * would be decoded at the point that genuinely needs text, not here.
+ * Only checks which manifest paths are *present* in the tree, as the checkout
+ * reports them (`CHECKOUT_PROBE_FILES`); it never reads their contents.
  *
  * `--ignore-scripts` is the default because the tree is authored by an agent or
  * by anyone who can push to the workspace, and `preinstall`/`install`/
@@ -193,7 +191,7 @@ const NPM_LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json"] as const;
  * omitting it yields the *safe* behaviour.
  */
 export function installCommandFor(
-  files: ReadonlyMap<string, Uint8Array>,
+  files: { has(path: string): boolean },
   opts?: { allowInstallScripts?: boolean },
 ): string | null {
   if (!files.has("package.json")) return null;
@@ -202,240 +200,10 @@ export function installCommandFor(
   return `${base} --no-audit --no-fund${flags}`;
 }
 
-/**
- * Encodes bytes as base64 without spreading the whole array onto the call
- * stack at once (a naive `String.fromCharCode(...bytes)` blows the stack on
- * large binary files) — chunked through `String.fromCharCode` instead.
- */
-function bytesToBase64(bytes: Uint8Array): string {
-  const CHUNK_SIZE = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK_SIZE));
-  }
-  return btoa(binary);
-}
-
-/**
- * Per-file content the sandbox write boundary sends, plus whether it took the
- * binary (base64) path.
- */
-interface SandboxWriteContent {
-  content: string;
-  binary: boolean;
-}
-
-// `ignoreBOM: true` is what *keeps* a leading BOM: the option name means
-// "do not treat the BOM specially", so U+FEFF survives into the decoded
-// string and re-encoding restores the original EF BB BF. The default
-// (`false`) strips it, which would silently drop three bytes from every
-// UTF-8-with-BOM file — the exact corruption this read path exists to stop.
-const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-/**
- * Prepares one file's bytes for `SandboxInstance.writeFile`, whose transport
- * boundary only carries strings (the default Cloudflare Sandbox HTTP
- * transport has no binary form for `writeFile`; see `decodeBinaryFilesScript`
- * below for the matching in-sandbox decode step). Bytes that are valid UTF-8
- * are decoded directly — lossless, since re-encoding well-formed UTF-8
- * reproduces the original bytes exactly, byte-order mark included. Anything
- * else (the common case for a binary file) is base64-encoded and flagged so
- * the caller can queue it for in-sandbox decoding.
- */
-export function encodeForSandboxWrite(bytes: Uint8Array): SandboxWriteContent {
-  try {
-    return { content: strictUtf8Decoder.decode(bytes), binary: false };
-  } catch {
-    return { content: bytesToBase64(bytes), binary: true };
-  }
-}
-
-/**
- * Preferred staging paths for the base64→binary decode manifest and script.
- *
- * Only *preferred*: a repo may legitimately track files of its own at these
- * names, and staging over one would overwrite the tracked content and then
- * delete it (the decode script unlinks both the manifest and itself when it
- * finishes), so `materializeTree` steps aside to a free neighbouring name
- * whenever the incoming tree already occupies one. Exported because both
- * callers and their tests reason about the ordinary, collision-free case.
- */
-export const BINARY_MANIFEST_PATH = ".stratum-binary-manifest.txt";
-export const BINARY_DECODE_SCRIPT_PATH = ".stratum-binary-decode.cjs";
-
-/**
- * The command that runs the decode script from wherever it was staged.
- *
- * A function of the path because the script may have had to move aside from
- * `BINARY_DECODE_SCRIPT_PATH` to avoid clobbering a tracked file. The `.cjs`
- * extension the caller passes is load-bearing: it forces CommonJS regardless
- * of the evaluated repo's own package.json `"type"`, so any fallback name
- * must keep it.
- */
-export function binaryDecodeCommandFor(scriptPath: string): string {
-  return `node ${scriptPath}`;
-}
-
-/** The decode command for the ordinary case where nothing displaced the script. */
-export const BINARY_DECODE_COMMAND = binaryDecodeCommandFor(BINARY_DECODE_SCRIPT_PATH);
-
-/**
- * Reads the newline-delimited manifest this evaluator wrote, base64-decodes
- * each listed path in place, then removes the manifest and itself. Node is
- * guaranteed present in the sandbox (the evaluator's own default/most common
- * commands are `npm ci`/`npm install`/`npm test`).
- *
- * Takes the manifest path instead of baking in a constant because the
- * manifest is not always staged at `BINARY_MANIFEST_PATH` — a tree that
- * already tracks that name pushes it aside — and the script deletes whatever
- * path it is given, so handing it a stale constant would delete a tracked
- * file and leave the real manifest behind.
- */
-export function decodeBinaryFilesScript(manifestPath: string): string {
-  return `const fs = require("fs");
-const manifest = fs.readFileSync(${JSON.stringify(manifestPath)}, "utf8").split("\\n").filter(Boolean);
-for (const p of manifest) {
-  const encoded = fs.readFileSync(p, "utf8");
-  fs.writeFileSync(p, Buffer.from(encoded, "base64"));
-}
-fs.unlinkSync(${JSON.stringify(manifestPath)});
-fs.unlinkSync(__filename);
-`;
-}
-
-/**
- * Finds a staging path the tree being materialized does not already use.
- *
- * Exists because the decode helpers are written into the same workspace as
- * the repo's own files and are deleted afterwards: a tree that happens to
- * track a file at the preferred name would have that file overwritten and
- * then unlinked before the configured command ever ran — silently evaluating
- * an incomplete tree, or failing an otherwise valid post-merge check. Names
- * are only *derived* (a numeric discriminator before the extension) rather
- * than randomized so the staged paths stay predictable in logs and tests, and
- * the extension is preserved because `.cjs` decides how Node parses the
- * script.
- */
-function freeStagingPath(preferred: string, taken: ReadonlySet<string>): string {
-  const dot = preferred.lastIndexOf(".");
-  const stem = dot > 0 ? preferred.slice(0, dot) : preferred;
-  const extension = dot > 0 ? preferred.slice(dot) : "";
-  let candidate = preferred;
-  let discriminator = 0;
-  while (taken.has(candidate)) {
-    discriminator += 1;
-    candidate = `${stem}-${discriminator}${extension}`;
-  }
-  return candidate;
-}
-
-/** What materializing a tree cost and touched, for callers that meter or log it. */
-export interface MaterializedTree {
-  /** Repo-relative paths that went in base64-encoded and were decoded in place. */
-  binaryPaths: string[];
-  /** Wall-clock ms spent running the in-sandbox decode step; 0 when it did not run. */
-  decodeMs: number;
-}
-
-/**
- * Writes a whole repo tree into a sandbox and restores its binary files to
- * their real bytes, leaving the workspace byte-identical to the commit.
- *
- * Shared by the evaluator and the post-merge smoke check because both need
- * exactly this and the sequence has sharp edges that must not be re-derived
- * per caller: `writeFile` only carries strings on the sandbox's default
- * transport, so non-UTF-8 files must ride in as base64 and be decoded before
- * anything reads them; the writes are batched with `allSettled` rather than
- * `all` so a rejection cannot leave siblings in flight while the caller tears
- * the sandbox down; and the decode helpers must not be staged on top of a
- * file the tree actually tracks.
- *
- * Throws rather than returning a verdict: a tree that could not be written or
- * decoded is not a judgement about the code, and each caller already maps a
- * thrown failure onto its own reporting.
- */
-export async function materializeTree(
-  sandbox: SandboxInstance,
-  files: ReadonlyMap<string, Uint8Array>,
-  opts: {
-    decodeTimeoutMs: number;
-    /**
-     * Supplies the decode step's timeout, called *after* the writes — which are
-     * unbounded and can consume most of a caller's remaining budget. A grant
-     * computed before this function runs would be spent against a stale
-     * remaining, letting the decode overrun the total budget on a large tree.
-     *
-     * Taking the caller's grant function rather than a `Budget` also lets the
-     * caller record that this grant was budget-shortened, so a decode that then
-     * times out is classified the same way as any other budgeted phase. Callers
-     * with no budget (the post-merge check) omit it and get `decodeTimeoutMs`
-     * unchanged.
-     */
-    grant?: (requestedMs: number) => number;
-    /** Clock for the decode timing, injectable to match the caller's budget. */
-    now?: () => number;
-    logger?: Logger;
-  },
-): Promise<MaterializedTree> {
-  // The full tree can hold thousands of files; one round trip per file
-  // dominates latency, so write in bounded concurrent batches.
-  const WRITE_CONCURRENCY = 16;
-  const entries = [...files];
-  const binaryPaths: string[] = [];
-  for (let i = 0; i < entries.length; i += WRITE_CONCURRENCY) {
-    // allSettled, not all: `all` rejects on the first failure while its
-    // siblings are still in flight, and a caller's `finally` would then
-    // destroy the sandbox out from under them. Wait for the whole batch to
-    // settle, then surface the first failure.
-    const settled = await Promise.allSettled(
-      entries.slice(i, i + WRITE_CONCURRENCY).map(([path, bytes]) => {
-        const { content, binary } = encodeForSandboxWrite(bytes);
-        if (binary) binaryPaths.push(path);
-        return sandbox.writeFile(path, content);
-      }),
-    );
-    const failed = settled.find((r) => r.status === "rejected");
-    if (failed?.status === "rejected") throw failed.reason;
-  }
-  opts.logger?.debug("Files written to sandbox", {
-    fileCount: files.size,
-    binaryFileCount: binaryPaths.length,
-  });
-
-  if (binaryPaths.length === 0) return { binaryPaths, decodeMs: 0 };
-
-  // Binary files landed base64-encoded (writeFile has no binary form on this
-  // transport) — decode them back to their real bytes in place before the
-  // caller's commands see the tree, so a corrupted copy never runs.
-  const taken = new Set(files.keys());
-  const manifestPath = freeStagingPath(BINARY_MANIFEST_PATH, taken);
-  const scriptPath = freeStagingPath(BINARY_DECODE_SCRIPT_PATH, taken);
-  await sandbox.writeFile(manifestPath, binaryPaths.join("\n"));
-  await sandbox.writeFile(scriptPath, decodeBinaryFilesScript(manifestPath));
-  const now = opts.now ?? Date.now;
-  const decodeStartedAt = now();
-  const decodeResult = await sandbox.run(binaryDecodeCommandFor(scriptPath), {
-    timeout: opts.grant ? opts.grant(opts.decodeTimeoutMs) : opts.decodeTimeoutMs,
-  });
-  const decodeMs = now() - decodeStartedAt;
-  if (decodeResult.exitCode !== 0) {
-    const output = (decodeResult.stdout + decodeResult.stderr)
-      .slice(0, MAX_OUTPUT_IN_REASON)
-      .trim();
-    throw new Error(`Failed to decode ${binaryPaths.length} binary file(s) in sandbox: ${output}`);
-  }
-  opts.logger?.debug("Binary files decoded in sandbox", { binaryFileCount: binaryPaths.length });
-  return { binaryPaths, decodeMs };
-}
-
 export class SandboxEvaluator implements Evaluator {
   /**
-   * `readFiles` defaults to the real `readRepoFiles` and is a parameter only
-   * so tests can drive the tree read: every interesting failure of this
-   * evaluator (an unreadable blob, a partial tree, a binary file that must
-   * survive the write boundary) lives in what comes back from that read, and
-   * the alternative — standing up a real remote per case — would make those
-   * paths expensive enough to go untested.
+   * `checkout` defaults to the real in-sandbox git checkout and is a
+   * parameter only so tests can say what it reports without a git server.
    *
    * `now` is injectable for the same reason: the total budget's behaviour is
    * entirely a function of elapsed time, and driving it with a fake clock is
@@ -444,7 +212,7 @@ export class SandboxEvaluator implements Evaluator {
   constructor(
     private sandbox: SandboxBinding,
     private repo: SandboxRepoAccess,
-    private readFiles: RepoFilesReader = readRepoFiles,
+    private checkout: SandboxCheckout = checkoutInSandbox,
     private now: () => number = Date.now,
   ) {}
 
@@ -454,9 +222,9 @@ export class SandboxEvaluator implements Evaluator {
    * The `_diff` argument is ignored on purpose. The evaluator that this
    * replaced reconstructed a pseudo-tree from the diff's `+` lines, which
    * could not run any real suite — no base tree, no untouched sources, no
-   * `package.json` unless it happened to change. The tree is read from the
-   * pinned commit instead, so the sandbox holds exactly what the merge would
-   * land. The parameter stays because it is part of the `Evaluator` contract
+   * `package.json` unless it happened to change. The pinned commit is checked
+   * out inside the sandbox instead (SI-139), so the sandbox holds exactly
+   * what the merge would land, and the Worker never holds the tree. The parameter stays because it is part of the `Evaluator` contract
    * shared with the diff-based evaluators.
    *
    * Three kinds of failure, deliberately distinguished:
@@ -513,15 +281,15 @@ export class SandboxEvaluator implements Evaluator {
 
     logger.debug("Sandbox config", { command, timeoutMs, installTimeoutMs, totalBudgetMs });
 
-    // Started before the tree read so a slow clone is charged against what the
-    // later phases get, even though the read itself is not interruptible.
+    // Started before the sandbox is created, so a slow start is charged
+    // against what the later phases get.
     const budget = startBudget(totalBudgetMs, this.now);
 
     let sb: Awaited<ReturnType<SandboxBinding["create"]>> | null = null;
     let sandboxMs = 0;
     // Tracked so a throw from a phase whose granted timeout fired can be
     // reported against the phase that actually ran out, not a guess.
-    let currentPhase: SandboxPhase = "tree-read";
+    let currentPhase: SandboxPhase = "create";
     // When the current phase started, so a phase that throws still contributes
     // the time it burned to `sandbox_ms` instead of losing it.
     let phaseStartedAt: number | null = null;
@@ -559,7 +327,7 @@ export class SandboxEvaluator implements Evaluator {
     /**
      * The budget ran out. Reported as a verdict rather than an error — see the
      * method doc. `costs` is omitted before the sandbox exists: there is no
-     * sandbox time to report, and clone time is `git_ops`, not `sandbox_ms`.
+     * sandbox time to report.
      */
     const budgetVerdict = (phase: SandboxPhase): Result<EvalResult, AppError> => {
       logger.info("Sandbox evaluation exceeded its total budget", { phase, totalBudgetMs });
@@ -572,61 +340,42 @@ export class SandboxEvaluator implements Evaluator {
     };
 
     try {
-      // Materialize the full workspace tree at the evaluated commit — the same
-      // tree the merge would land — so the command runs against real sources,
-      // not just the added lines of the diff.
-      const filesResult = await this.readFiles(
-        this.repo.remote,
-        this.repo.token,
-        logger,
-        this.repo.ref,
-      );
-      if (!filesResult.success) {
-        logger.error("Could not read workspace tree for sandbox", filesResult.error);
-        return err(
-          new ExternalServiceError(
-            "Sandbox",
-            `Could not read workspace tree: ${filesResult.error.message}`,
-          ) as AppError,
-        );
-      }
-      const files = filesResult.data;
-
-      // The read is not interruptible (`RepoFilesReader` takes no timeout), so
-      // the budget cannot cut it short — it can only decline to go further.
-      if (budget.expired()) return budgetVerdict("tree-read");
-
       currentPhase = "create";
       sb = await this.sandbox.create();
       const instance = sb;
       logger.debug("Sandbox created");
 
-      currentPhase = "materialize";
-      if (budget.expired()) return budgetVerdict("materialize");
-
-      // Materializing the tree — string-only writeFile, base64 for binaries,
-      // in-sandbox decode — is shared with the post-merge check so the write
-      // boundary has exactly one implementation. `installTimeoutMs` bounds the
-      // decode step because it is setup, not the scored command; the batched
-      // `writeFile` loop takes no timeout and so is charged but not bounded.
-      //
-      // The budget is passed in rather than a precomputed timeout because those
-      // unbounded writes happen first: a grant calculated out here would be
-      // spent against whatever remained *before* the tree was written, letting
-      // the decode overrun the total budget on a large tree.
-      // Timed from here rather than from the decode alone: if the writes or the
-      // decode throw, the `catch` charges everything this phase burned, and the
-      // decode's own grant flows through `grantFor` so a budget-shortened
-      // decode that times out is classified like any other phase.
-      phaseStartedAt = this.now();
-      const materialized = await materializeTree(instance, files, {
-        decodeTimeoutMs: installTimeoutMs,
-        grant: grantFor,
-        now: this.now,
-        logger,
-      });
+      // Check the evaluated commit out inside the sandbox (SI-139): the same
+      // tree the merge would land, so the command runs against real sources,
+      // not just the added lines of the diff. Setup, like the install, so the
+      // install timeout bounds it.
+      currentPhase = "checkout";
+      if (budget.expired()) return budgetVerdict("checkout");
+      const checkoutStartedAt = this.now();
+      phaseStartedAt = checkoutStartedAt;
+      const checkout = await this.checkout(
+        instance,
+        { remote: this.repo.remote, token: this.repo.token, commit: this.repo.ref },
+        { timeout: grantFor(installTimeoutMs) },
+      );
       phaseStartedAt = null;
-      sandboxMs += materialized.decodeMs;
+      sandboxMs += this.now() - checkoutStartedAt;
+      if (checkout.exitCode !== 0) {
+        // The evaluated commit could not be reached: no verdict about code
+        // nobody saw, as a tree that could not be read was before.
+        const output = checkout.output.slice(0, MAX_OUTPUT_IN_REASON).trim();
+        logger.error(
+          "Could not check out the evaluated commit in the sandbox",
+          new Error(output || `exit ${checkout.exitCode}`),
+        );
+        return err(
+          new ExternalServiceError(
+            "Sandbox",
+            `Could not check out the evaluated commit: ${output || `exit ${checkout.exitCode}`}`,
+          ) as AppError,
+        );
+      }
+      const files = checkout.present;
 
       const installCommand = installCommandFor(files, {
         allowInstallScripts: config.allowInstallScripts,

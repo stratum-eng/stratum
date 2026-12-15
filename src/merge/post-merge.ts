@@ -1,9 +1,9 @@
-import { materializeTree } from "../evaluation/sandbox-evaluator";
+import { checkoutInSandbox } from "../evaluation/sandbox-checkout";
 import type { EvalPolicy } from "../evaluation/types";
 import { emitEvent } from "../queue/events";
 import { updateChangeStatus } from "../storage/changes";
 import { recordCosts, resolveBillingSubject } from "../storage/costs";
-import { freshRepoToken, getCommitParent, readRepoFiles, revertToCommit } from "../storage/git-ops";
+import { freshRepoToken, getCommitParent, revertToCommit } from "../storage/git-ops";
 import type { Env, ProjectEntry } from "../types";
 import { projectDefaultBranch } from "../types";
 import type { Logger } from "../utils/logger";
@@ -43,48 +43,45 @@ export async function runPostMergeCheck(
     return { status: "skipped", reason: "Sandbox binding is not configured" };
   }
 
-  // A write-scoped token: this may read the merged tree and, on failure, push a
-  // revert. Minted fresh because no token is persisted.
-  const tokenResult = await freshRepoToken(env.ARTIFACTS, project.remote, "write", logger);
-  if (!tokenResult.success) {
-    return { status: "skipped", reason: `Could not mint repo token: ${tokenResult.error.message}` };
+  // Read scope for the checkout in the sandbox: the container never gets a
+  // token that can push. The write token a revert needs is minted only if one
+  // is needed (SI-139). Minted fresh because no token is persisted.
+  const readToken = await freshRepoToken(env.ARTIFACTS, project.remote, "read", logger);
+  if (!readToken.success) {
+    return { status: "skipped", reason: `Could not mint repo token: ${readToken.error.message}` };
   }
-  const projectToken = tokenResult.data;
   const branch = projectDefaultBranch(project);
+  const timeout = merge?.postMergeTimeoutMs ?? DEFAULT_POST_MERGE_TIMEOUT_MS;
 
   let failureReason: string;
   try {
-    // `ref` is undefined here on purpose: the smoke check reads the tree the
-    // merge just produced, i.e. the branch tip, not a pinned commit.
-    const filesResult = await readRepoFiles(
-      project.remote,
-      projectToken,
-      logger,
-      undefined,
-      branch,
-    );
-    if (!filesResult.success) {
-      return {
-        status: "skipped",
-        reason: `Could not read merged tree: ${filesResult.error.message}`,
-      };
-    }
-
     const sandbox = await env.SANDBOX.create();
     try {
-      // readRepoFiles hands back raw bytes (a tree can hold binaries) while
-      // the sandbox's writeFile only carries strings; `materializeTree` owns
-      // that boundary — base64 for anything that is not valid UTF-8, decoded
-      // back to real bytes in the sandbox before the post-merge command runs.
-      // A failure there throws and is reported as a post-merge failure below,
-      // exactly as an inline decode failure was.
-      await materializeTree(sandbox, filesResult.data, {
-        decodeTimeoutMs: merge?.postMergeTimeoutMs ?? DEFAULT_POST_MERGE_TIMEOUT_MS,
-      });
+      // The merge commit itself, checked out inside the sandbox (SI-139), not
+      // the branch tip read into the Worker: the check judges exactly the
+      // merge it may revert, even if the branch has moved since. A checkout
+      // that cannot run says nothing about the merge, so it skips rather
+      // than reverting.
+      let checkout: Awaited<ReturnType<typeof checkoutInSandbox>>;
+      try {
+        checkout = await checkoutInSandbox(
+          sandbox,
+          { remote: project.remote, token: readToken.data, commit: opts.mergeCommit },
+          { timeout },
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return { status: "skipped", reason: `Could not check out the merge: ${message}` };
+      }
+      if (checkout.exitCode !== 0) {
+        const output = checkout.output.slice(0, MAX_OUTPUT_IN_REASON).trim();
+        return {
+          status: "skipped",
+          reason: `Could not check out the merge: ${output || `exit ${checkout.exitCode}`}`,
+        };
+      }
       const runStartedAt = Date.now();
-      const run = await sandbox.run(command, {
-        timeout: merge?.postMergeTimeoutMs ?? DEFAULT_POST_MERGE_TIMEOUT_MS,
-      });
+      const run = await sandbox.run(command, { timeout });
       // Measured before the billing-subject read, so D1 latency is not billed
       // as sandbox time.
       const sandboxMs = Date.now() - runStartedAt;
@@ -125,6 +122,16 @@ export async function runPostMergeCheck(
   if (merge?.autoRevert === false) {
     return { status: "failed", reason: failureReason };
   }
+
+  // A write-scoped token for the revert, minted only now that one is needed.
+  const writeToken = await freshRepoToken(env.ARTIFACTS, project.remote, "write", logger);
+  if (!writeToken.success) {
+    return {
+      status: "failed",
+      reason: `${failureReason} (auto-revert failed: could not mint repo token: ${writeToken.error.message})`,
+    };
+  }
+  const projectToken = writeToken.data;
 
   // Revert to the merge commit's first parent — the pre-merge HEAD.
   const parentResult = await getCommitParent(

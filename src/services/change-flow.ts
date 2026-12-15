@@ -221,7 +221,7 @@ export function evaluatorDeadlineMs(cfg: EvaluatorConfig): number {
  *
  * `workspaceRepo` is read access to the workspace being evaluated (remote +
  * read token + the pinned evaluated commit); the sandbox evaluator needs it to
- * materialize the full tree it runs the test command against. Without it — or
+ * check out, inside the sandbox, the full tree it runs the test command against. Without it — or
  * without the SANDBOX binding (`[[sandboxes]]` in wrangler.toml, currently an
  * ops decision) — a policy naming `sandbox` fails closed with a reason that
  * says exactly which prerequisite is missing.
