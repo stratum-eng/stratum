@@ -317,13 +317,13 @@ describe("sealStoredWebhookSecrets", () => {
         webhook.id,
       );
     const rotated = { WEBHOOK_SECRET_KEY: KEY_B, WEBHOOK_SECRET_KEY_PREVIOUS: KEY_A };
-    const info = vi.spyOn(logger, "info");
+    const info = vi.mocked(logger.info);
+    info.mockClear();
     expect(await sealStoredWebhookSecrets(db, logger, rotated)).toEqual({
       success: true,
       data: { sealed: 0, unreadable: 1, remaining: 1 },
     });
     expect(info.mock.calls.some(([msg]) => String(msg).includes("rotation complete"))).toBe(false);
-    info.mockRestore();
   });
 
   it("reports what is left of a rotation and logs when it has finished", async () => {
@@ -337,14 +337,14 @@ describe("sealStoredWebhookSecrets", () => {
     await sealStoredWebhookSecrets(db, logger, { WEBHOOK_SECRET_KEY: KEY_A });
 
     const rotated = { WEBHOOK_SECRET_KEY: KEY_B, WEBHOOK_SECRET_KEY_PREVIOUS: KEY_A };
-    const info = vi.spyOn(logger, "info");
+    const info = vi.mocked(logger.info);
+    info.mockClear();
     const a = await sealStoredWebhookSecrets(db, logger, rotated);
     expect(a).toEqual({ success: true, data: { sealed: 200, unreadable: 0, remaining: 50 } });
     expect(info.mock.calls.some(([msg]) => String(msg).includes("rotation complete"))).toBe(false);
     const b = await sealStoredWebhookSecrets(db, logger, rotated);
     expect(b).toEqual({ success: true, data: { sealed: 50, unreadable: 0, remaining: 0 } });
     expect(info.mock.calls.some(([msg]) => String(msg).includes("rotation complete"))).toBe(true);
-    info.mockRestore();
     expect(
       await openWebhookSecret(storedSecret(raw, "wh_0249"), "wh_0249", {
         WEBHOOK_SECRET_KEY: KEY_B,

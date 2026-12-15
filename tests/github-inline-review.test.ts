@@ -587,9 +587,10 @@ describe("reportEvaluationToGitHub posts the inline review", async () => {
       updateComment: vi.fn(),
       setStatus: vi.fn().mockResolvedValue({ success: true }),
     };
-    vi.mocked(GitHubClient).mockImplementation(
-      () => full as unknown as InstanceType<typeof GitHubClient>,
-    );
+    // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+    vi.mocked(GitHubClient).mockImplementation(function () {
+      return full as unknown as InstanceType<typeof GitHubClient>;
+    });
     return full;
   }
 

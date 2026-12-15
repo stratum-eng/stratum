@@ -98,9 +98,10 @@ function makeClient(
     setStatus: vi.fn().mockResolvedValue({ success: true }),
     ...overrides,
   };
-  vi.mocked(GitHubClient).mockImplementation(
-    () => client as unknown as InstanceType<typeof GitHubClient>,
-  );
+  // biome-ignore lint/complexity/useArrowFunction: Vitest 4 calls a class mock with new, which an arrow function can't take
+  vi.mocked(GitHubClient).mockImplementation(function () {
+    return client as unknown as InstanceType<typeof GitHubClient>;
+  });
   return client;
 }
 
