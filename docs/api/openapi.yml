@@ -3654,7 +3654,11 @@ paths:
         not. A read-only API token or an `mcp:read` grant is refused before
         any of this, with `403 TOKEN_SCOPE_INSUFFICIENT`. An agent is refused
         the same way when it sends `draft: false`:
-        an agent can only open a draft. The change must be
+        an agent can only open a draft, unless the policy on the project's
+        default branch sets `promotion.openAs: ready_when_gates_pass`. Then a
+        change whose gates passed on the pushed revision opens ready for
+        review for any credential, and promoting it again keeps it ready;
+        `draft: true` still opens a draft. The change must be
         accepted (or already promoted), and the
         project must be authorized for its GitHub repository and be that
         repository's canonical project. Creates a (draft by default) PR from
@@ -3714,6 +3718,17 @@ paths:
                       branch: { type: string }
                       pullRequestNumber: { type: integer }
                       pullRequestUrl: { type: string }
+                      readyForReview:
+                        type: boolean
+                        description: |
+                          Whether the pull request is ready for review rather than a
+                          draft (SI-22). True only under the policy's
+                          `promotion.openAs: ready_when_gates_pass`.
+                      draftReason:
+                        type: string
+                        description: |
+                          Why the pull request is a draft, present only when the policy
+                          would have opened it ready.
                       pullRequestAuthor:
                         type: string
                         description: The PR author's GitHub login, as GitHub returned it.
@@ -3785,6 +3800,17 @@ paths:
                           branch: { type: string }
                           pullRequestNumber: { type: integer }
                           pullRequestUrl: { type: string }
+                          readyForReview:
+                            type: boolean
+                            description: |
+                              Whether the pull request is ready for review rather than a
+                              draft (SI-22). True only under the policy's
+                              `promotion.openAs: ready_when_gates_pass`.
+                          draftReason:
+                            type: string
+                            description: |
+                              Why the pull request is a draft, present only when the policy
+                              would have opened it ready.
 
         "503":
           description: |

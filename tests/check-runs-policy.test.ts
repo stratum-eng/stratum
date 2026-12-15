@@ -435,3 +435,24 @@ describe("evaluateOnPush (SI-150)", () => {
     expect(absent.status === "ok" && absent.policy.evaluateOnPush).toBeUndefined();
   });
 });
+
+describe("promotion.openAs (SI-22)", () => {
+  const base = "evaluators:\n  - type: diff\n";
+  it("keeps only draft or ready_when_gates_pass", () => {
+    for (const openAs of ["ready_when_gates_pass", "draft"] as const) {
+      const parsed = parsePolicyContent(`${base}promotion:\n  openAs: ${openAs}\n`, "yaml", logger);
+      expect(parsed.status === "ok" && parsed.policy.promotion).toEqual({ openAs });
+    }
+    for (const value of ["ready", "true", '{ openAs: "ready" }', "[ready_when_gates_pass]"]) {
+      const yaml =
+        value.startsWith("{") || value.startsWith("[")
+          ? `${base}promotion: ${value}\n`
+          : `${base}promotion:\n  openAs: ${value}\n`;
+      const parsed = parsePolicyContent(yaml, "yaml", logger);
+      expect(parsed.status).toBe("ok");
+      expect(parsed.status === "ok" && parsed.policy.promotion).toBeUndefined();
+    }
+    const absent = parsePolicyContent(base, "yaml", logger);
+    expect(absent.status === "ok" && absent.policy.promotion).toBeUndefined();
+  });
+});

@@ -1050,6 +1050,24 @@ again. The change records the pull request as a draft, so its page offers
 **Mark ready for review** again. If GitHub refuses that, the answer is `502 GITHUB_ERROR` and nothing is
 pushed.
 
+A project can make that decision ahead of time. With
+
+```yaml
+promotion:
+  openAs: ready_when_gates_pass
+```
+
+in the policy on its default branch, a change whose gates passed on the revision
+being pushed opens **ready for review** for any credential, an agent's included,
+and promoting it again keeps the pull request ready, or marks it ready if it was
+a draft. `"draft": true` still opens a draft, and so does a change whose gates
+did not all pass or that has no evaluated revision on record. The setting is read
+from the default branch, never from the change, so a change cannot turn it on for
+itself, and `.stratum/policy.yaml` is protected config that only a person can
+promote. Leaving it out, or `openAs: draft`, keeps the behaviour above. The
+answer's `github.readyForReview` says whether the pull request is ready; with the
+setting on, a draft also carries `github.draftReason`.
+
 Two kinds of change have to be promoted by a person. For them, three kinds of
 credential get `403 PROMOTION_NEEDS_PERSON`: an agent token, a scoped API
 token, and an OAuth grant (an MCP client, the CLI) acting for a user, since

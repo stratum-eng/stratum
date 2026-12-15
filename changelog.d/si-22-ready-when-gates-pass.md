@@ -1,0 +1,2 @@
+### Added
+- **A promoted change can open ready for review.** With `promotion: { openAs: ready_when_gates_pass }` in the policy on a project's default branch, a change whose gates passed on the revision being pushed opens its pull request ready for review, an agent's promotion included, and promoting it again keeps it ready. `draft: true` still opens a draft, and the default stays a draft. The promote answer now says `readyForReview`, and why a pull request is a draft when the setting is on.

@@ -439,6 +439,12 @@ that arrives while the change is being evaluated, starts nothing, so each push
 costs at most one evaluation. It needs the instance's evaluation queue; without
 one, pushes evaluate nothing and changes are evaluated on request as before.
 
+A fourth, `promotion.openAs`, decides how a promoted change's pull request
+opens: `draft` (the default) or `ready_when_gates_pass`, which opens a change
+whose gates passed ready for review, even when an agent promotes it. Like
+`evaluateOnPush` it is read from the base branch only. See
+[Reading the change page](code-review.md#reading-the-change-page).
+
 ### Bringing your own model key
 
 By default the `llm` evaluator runs on the instance's Workers AI binding, and
