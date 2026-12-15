@@ -42,12 +42,30 @@ function env(overrides: Partial<Env> = {}): Env {
     REVIEW_AI_GATEWAY_ID: "stratum-review",
     CLOUDFLARE_ACCOUNT_ID: "acct_123",
     REVIEW_RECONCILE_API_TOKEN: "analytics-token",
+    STRATUM_ENVIRONMENT: "production",
     ...overrides,
   } as unknown as Env;
 }
 
-/** A `fetch` that answers the analytics query with this cost. */
-function analytics(cost: number | null, init: { status?: number; errors?: string } = {}) {
+interface Group {
+  cost: number;
+  env?: string;
+  source?: string;
+}
+
+/**
+ * A `fetch` that answers the analytics query with this cost, as production's
+ * review calls, or with these groups.
+ */
+function analytics(cost: number | null | Group[], init: { status?: number; errors?: string } = {}) {
+  const groups =
+    cost === null
+      ? []
+      : (Array.isArray(cost) ? cost : [{ cost, env: "production" }]).map((g) => ({
+          count: 10,
+          sum: { cost: g.cost },
+          dimensions: { env: g.env ?? "", source: g.source ?? "" },
+        }));
   return vi.fn(
     async (_url: string | URL | Request, _init?: RequestInit) =>
       new Response(
@@ -59,8 +77,7 @@ function analytics(cost: number | null, init: { status?: number; errors?: string
                   viewer: {
                     accounts: [
                       {
-                        aiGatewayRequestsAdaptiveGroups:
-                          cost === null ? [] : [{ count: 10, sum: { cost } }],
+                        aiGatewayRequestsAdaptiveGroups: groups,
                       },
                     ],
                   },
@@ -119,13 +136,19 @@ describe("helpers", () => {
 });
 
 describe("gatewayCostUsd", () => {
-  it("asks for Workers AI calls through the review gateway on that day", async () => {
+  it("asks for every call through the review gateway on that day, by environment and source", async () => {
     const fetcher = analytics(1.23);
     const result = await gatewayCostUsd(
-      { accountId: "acct_123", apiToken: "analytics-token", gateway: "stratum-review", day: DAY },
+      {
+        accountId: "acct_123",
+        apiToken: "analytics-token",
+        gateway: "stratum-review",
+        day: DAY,
+        environment: "production",
+      },
       fetcher,
     );
-    expect(result).toEqual({ ok: true, usd: 1.23 });
+    expect(result).toEqual({ ok: true, usd: 1.23, untaggedUsd: 0 });
     const [url, init] = (fetcher as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [
       string,
       RequestInit,
@@ -137,7 +160,10 @@ describe("gatewayCostUsd", () => {
       variables: Record<string, string>;
     };
     expect(body.query).toContain("aiGatewayRequestsAdaptiveGroups");
-    expect(body.query).toContain('provider: "workers-ai"');
+    // The reviewer is a third-party model, so no provider filter.
+    expect(body.query).not.toContain("provider:");
+    expect(body.query).toContain('metadataValue(key: "stratum_env")');
+    expect(body.query).toContain('metadataValue(key: "stratum_source")');
     expect(body.variables).toEqual({
       accountTag: "acct_123",
       gateway: "stratum-review",
@@ -148,14 +174,27 @@ describe("gatewayCostUsd", () => {
 
   it("reads a day with no calls as zero", async () => {
     const result = await gatewayCostUsd(
-      { accountId: "a", apiToken: "t", gateway: "g", day: DAY },
+      { accountId: "a", apiToken: "t", gateway: "g", day: DAY, environment: "production" },
       analytics(null),
     );
-    expect(result).toEqual({ ok: true, usd: 0 });
+    expect(result).toEqual({ ok: true, usd: 0, untaggedUsd: 0 });
+  });
+
+  it("counts only this environment's review calls, and the untagged ones apart", async () => {
+    const result = await gatewayCostUsd(
+      { accountId: "a", apiToken: "t", gateway: "g", day: DAY, environment: "production" },
+      analytics([
+        { cost: 1, env: "production" },
+        { cost: 0.5, env: "production", source: "canary" },
+        { cost: 2, env: "staging" },
+        { cost: 0.25 },
+      ]),
+    );
+    expect(result).toEqual({ ok: true, usd: 1, untaggedUsd: 0.25 });
   });
 
   it("reports an HTTP error, a GraphQL error and an unreachable API as failures", async () => {
-    const opts = { accountId: "a", apiToken: "t", gateway: "g", day: DAY };
+    const opts = { accountId: "a", apiToken: "t", gateway: "g", day: DAY, environment: "x" };
     expect(await gatewayCostUsd(opts, analytics(1, { status: 403 }))).toEqual({
       ok: false,
       why: "analytics API answered HTTP 403",
@@ -244,6 +283,48 @@ describe("reconcileReviewSpend", () => {
       undefined,
       expect.anything(),
     );
+  });
+
+  it("skips without STRATUM_ENVIRONMENT, which tells its calls from another deployment's", async () => {
+    const outcome = await reconcileReviewSpend(
+      env({ STRATUM_ENVIRONMENT: undefined }),
+      logger,
+      NOW,
+      analytics(1),
+    );
+    expect(outcome).toEqual({
+      status: "skipped",
+      why: "not configured: STRATUM_ENVIRONMENT unset",
+    });
+  });
+
+  it("does not compare a day whose calls predate the environment tag", async () => {
+    await spend(1);
+    const outcome = await reconcileReviewSpend(env(), logger, NOW, analytics([{ cost: 1 }]));
+    expect(outcome).toEqual({
+      status: "skipped",
+      why: `the gateway's calls on ${DAY} carry no stratum_env tag`,
+    });
+  });
+
+  it("leaves staging's calls and the canary out of production's figure", async () => {
+    await spend(1);
+    const outcome = await reconcileReviewSpend(
+      env(),
+      logger,
+      NOW,
+      analytics([
+        { cost: 1.02, env: "production" },
+        { cost: 3, env: "staging" },
+        { cost: 0.4, env: "production", source: "canary" },
+      ]),
+    );
+    expect(outcome).toMatchObject({
+      status: "compared",
+      cloudflareUsd: 1.02,
+      alert: expect.anything(),
+    });
+    expect(outcome.status === "compared" && outcome.driftPercent).toBeLessThan(10);
   });
 
   it("does not compare a day too small for a percentage to mean anything", async () => {

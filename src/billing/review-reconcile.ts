@@ -19,7 +19,9 @@ import {
  *
  * The other side is AI Gateway's analytics (`aiGatewayRequestsAdaptiveGroups`,
  * `sum.cost`) for the gateway that review calls are routed through
- * (`REVIEW_AI_GATEWAY_ID`). That is Cloudflare's own pricing of the same calls,
+ * (`REVIEW_AI_GATEWAY_ID`), counting only calls tagged with this deployment's
+ * `STRATUM_ENVIRONMENT` and not the canary, since staging and production share
+ * the gateway. That is Cloudflare's own pricing of the same calls,
  * computed by Cloudflare from its own token counts, so it catches a stale price
  * table, an unknown model priced at the fallback, and calls Stratum failed to
  * record. It is NOT the invoice: Cloudflare documents gateway cost as an
@@ -57,6 +59,7 @@ type ReconcileEnv = OpsAlertEnv &
     | "CLOUDFLARE_ACCOUNT_ID"
     | "REVIEW_RECONCILE_API_TOKEN"
     | "REVIEW_RECONCILE_DRIFT_PERCENT"
+    | "STRATUM_ENVIRONMENT"
   >;
 
 export type ReconcileOutcome =
@@ -89,28 +92,42 @@ export async function recordedSpendUsd(db: D1Database, day: string): Promise<num
   return Number.isFinite(total) ? total / MICROS_PER_USD : 0;
 }
 
+// Grouped by this deployment's tag and the call's source, with no provider
+// filter: the reviewer is a third-party model billed through the gateway
+// (Unified Billing), and the gateway is shared by every environment and by
+// the canary. Only calls tagged with this environment, and not the canary,
+// are what this deployment's budgets recorded.
 const COST_QUERY =
-  'query ($accountTag: string!, $gateway: string!, $start: Time!, $end: Time!) { viewer { accounts(filter: { accountTag: $accountTag }) { aiGatewayRequestsAdaptiveGroups(limit: 1, filter: { gateway: $gateway, provider: "workers-ai", datetime_geq: $start, datetime_leq: $end }) { count sum { cost } } } } }';
+  'query ($accountTag: string!, $gateway: string!, $start: Time!, $end: Time!) { viewer { accounts(filter: { accountTag: $accountTag }) { aiGatewayRequestsAdaptiveGroups(limit: 1000, filter: { gateway: $gateway, datetime_geq: $start, datetime_leq: $end }) { count sum { cost } dimensions { env: metadataValue(key: "stratum_env") source: metadataValue(key: "stratum_source") } } } } }';
+
+interface CostGroup {
+  count?: number;
+  sum?: { cost?: number };
+  dimensions?: { env?: string | null; source?: string | null };
+}
 
 interface CostResponse {
   data?: {
     viewer?: {
-      accounts?: Array<{
-        aiGatewayRequestsAdaptiveGroups?: Array<{ count?: number; sum?: { cost?: number } }>;
-      }>;
+      accounts?: Array<{ aiGatewayRequestsAdaptiveGroups?: CostGroup[] }>;
     };
   } | null;
   errors?: Array<{ message?: string }> | null;
 }
 
+/** The metadata key every platform-paid gateway call carries its deployment in. */
+export const GATEWAY_ENV_KEY = "stratum_env";
+
 /**
- * AI Gateway's cost for Workers AI calls through `gateway` on `day`, in dollars,
- * or the reason it could not be read. A day with no calls reads as 0.
+ * AI Gateway's cost, in dollars, for the review calls this deployment made
+ * through `gateway` on `day`: calls tagged with `environment`, the canary
+ * left out. `untaggedUsd` is the cost of calls with no environment tag, from
+ * before calls carried one. A day with no calls reads as 0.
  */
 export async function gatewayCostUsd(
-  opts: { accountId: string; apiToken: string; gateway: string; day: string },
+  opts: { accountId: string; apiToken: string; gateway: string; day: string; environment: string },
   fetcher: typeof fetch = fetch,
-): Promise<{ ok: true; usd: number } | { ok: false; why: string }> {
+): Promise<{ ok: true; usd: number; untaggedUsd: number } | { ok: false; why: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -140,11 +157,18 @@ export async function gatewayCostUsd(
     }
     const groups = body.data?.viewer?.accounts?.[0]?.aiGatewayRequestsAdaptiveGroups;
     if (!Array.isArray(groups)) return { ok: false, why: "analytics API answered without data" };
-    const cost = groups[0]?.sum?.cost ?? 0;
-    if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) {
-      return { ok: false, why: "analytics API answered with an unusable cost" };
+    let usd = 0;
+    let untaggedUsd = 0;
+    for (const group of groups) {
+      const cost = group?.sum?.cost ?? 0;
+      if (typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) {
+        return { ok: false, why: "analytics API answered with an unusable cost" };
+      }
+      const tag = group.dimensions?.env ?? "";
+      if (tag === "") untaggedUsd += cost;
+      else if (tag === opts.environment && group.dimensions?.source !== "canary") usd += cost;
     }
-    return { ok: true, usd: cost };
+    return { ok: true, usd, untaggedUsd };
   } catch (error) {
     return {
       ok: false,
@@ -193,12 +217,14 @@ export async function reconcileReviewSpend(
   const gateway = env.REVIEW_AI_GATEWAY_ID?.trim();
   const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const apiToken = env.REVIEW_RECONCILE_API_TOKEN?.trim();
+  const environment = env.STRATUM_ENVIRONMENT?.trim();
   const missing = [
     gateway ? null : "REVIEW_AI_GATEWAY_ID",
     accountId ? null : "CLOUDFLARE_ACCOUNT_ID",
     apiToken ? null : "REVIEW_RECONCILE_API_TOKEN",
+    environment ? null : "STRATUM_ENVIRONMENT",
   ].filter((name): name is string => name !== null);
-  if (!gateway || !accountId || !apiToken) {
+  if (!gateway || !accountId || !apiToken || !environment) {
     const why = `not configured: ${missing.join(", ")} unset`;
     logger.info("Review spend reconciliation skipped", { why });
     return { status: "skipped", why };
@@ -214,10 +240,20 @@ export async function reconcileReviewSpend(
     return { status: "failed", why };
   }
 
-  const cloudflare = await gatewayCostUsd({ accountId, apiToken, gateway, day }, fetcher);
+  const cloudflare = await gatewayCostUsd(
+    { accountId, apiToken, gateway, day, environment },
+    fetcher,
+  );
   if (!cloudflare.ok) {
     logger.error("Review spend reconciliation failed", undefined, { day, why: cloudflare.why });
     return { status: "failed", why: cloudflare.why };
+  }
+  // A day whose calls predate the environment tag cannot be split between
+  // deployments, so it is not compared: an alert there would be noise.
+  if (cloudflare.usd === 0 && cloudflare.untaggedUsd >= MIN_COMPARABLE_USD) {
+    const why = `the gateway's calls on ${day} carry no ${GATEWAY_ENV_KEY} tag`;
+    logger.info("Review spend reconciliation skipped", { day, why });
+    return { status: "skipped", why };
   }
 
   const drift = driftPercent(stratumUsd, cloudflare.usd);
@@ -253,7 +289,7 @@ export async function reconcileReviewSpend(
         stratumUsd < cloudflare.usd
           ? "Stratum is counting less than Cloudflare, so the review budgets are looser than they read. Likely causes: a model missing from or under-priced in REVIEW_MODEL_PRICES, or review calls that failed to record."
           : "Stratum is counting more than Cloudflare, so the review budgets refuse reviews early. Likely causes: a price in REVIEW_MODEL_PRICES above Cloudflare's current list price, or calls recorded that never reached the gateway.",
-        "Compare REVIEW_MODEL_PRICES with developers.cloudflare.com/workers-ai/platform/pricing and the gateway's analytics by model. AI Gateway's cost is itself an estimate from sampled data, so a single small day can drift; this issue closes itself on the next day that agrees.",
+        "Compare REVIEW_MODEL_PRICES with the model's price in the gateway's analytics by model (Workers AI models: developers.cloudflare.com/workers-ai/platform/pricing). AI Gateway's cost is itself an estimate from sampled data, so a single small day can drift; this issue closes itself on the next day that agrees.",
       ].join("\n\n"),
     });
   } else {
