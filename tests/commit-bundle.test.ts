@@ -901,6 +901,8 @@ describe("the commit route when the workspace moves under a bundle", () => {
       expect(res.status).toBe(409);
       const body = (await res.json()) as { error: string };
       expect(body.error).toContain("The workspace moved while the bundle was being checked");
+      // A bundle lands as objects and a ref, so nothing is checked out (SI-45).
+      expect(vi.mocked(cloneRepo).mock.calls.at(-1)?.[3]).toMatchObject({ noCheckout: true });
     } finally {
       racing.on = false;
     }
