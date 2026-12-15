@@ -224,7 +224,7 @@ describe("audit log immutability (#255)", () => {
     expect(mutating).toEqual([]);
   });
 
-  it("only the erasure cascade issues an UPDATE against audit_log, and nothing DELETEs", () => {
+  it("only the erasure cascade issues an UPDATE against audit_log, and only the retention purge DELETEs", () => {
     expect(Object.keys(sourceFiles).length).toBeGreaterThan(50);
     const updaters = Object.entries(sourceFiles)
       .filter(([, sql]) => /\bUPDATE\s+audit_log\b/i.test(sql))
@@ -235,7 +235,9 @@ describe("audit log immutability (#255)", () => {
     const deleters = Object.entries(sourceFiles)
       .filter(([, sql]) => /\bDELETE\s+FROM\s+audit_log\b/i.test(sql))
       .map(([path]) => path);
-    expect(deleters).toEqual([]);
+    // The operator's retention window (SI-180); migration 109's trigger keeps
+    // it out of the last 90 days and away from rows without a cutoff.
+    expect(deleters).toEqual(["../src/storage/audit-retention.ts"]);
   });
 
   it("the database refuses DELETE on audit_log", async () => {

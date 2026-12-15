@@ -18,6 +18,7 @@ import { sweepPromotionReminders } from "./services/promotion-waiting";
 import { sweepOverdueReviewerJobs } from "./services/review-job";
 import { dispatchWorkshop } from "./services/workshop-dispatch";
 import { purgeExpiredAgentSignups } from "./storage/agent-signups";
+import { purgeExpiredAuditLog } from "./storage/audit-retention";
 import { purgeExpiredUploads } from "./storage/commit-uploads";
 import { purgeExpiredLinkStates } from "./storage/github-app-link-states";
 import { cleanupOldImports } from "./storage/imports";
@@ -51,6 +52,7 @@ export type ScheduledJob =
   | "commit-upload-purge"
   | "magic-link-purge"
   | "retention-purge"
+  | "audit-log-purge"
   | "review-spend-reconcile"
   | "review-cost-report"
   | "promotion-reminder-sweep"
@@ -129,6 +131,11 @@ const IMPORT_RETENTION_DAYS = 30;
  * imports, import metrics and sync history past their retention (see
  * `RETENTION_RULES`).
  *
+ * `audit-log-purge` (SI-180) rides the 06:00 housekeeping too: off unless
+ * `AUDIT_LOG_RETENTION_DAYS` is set (90 or more), then one bounded DELETE of
+ * audit rows older than that, which migration 109's trigger allows only past
+ * a 90-day floor.
+ *
  * `magic-link-purge` (SI-179) rides the hourly trigger too: one indexed
  * DELETE of sign-in links that expired over an hour ago, used or not, since
  * each row keeps the email, username and invite code it was sent for.
@@ -172,6 +179,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "evaluation-health",
         "github-link-state-purge",
         "retention-purge",
+        "audit-log-purge",
         "review-spend-reconcile",
         "review-cost-report",
         "webhook-secret-seal",
@@ -216,6 +224,9 @@ const JOB_RUNNERS: JobRunners = {
   // Expired sessions, old events, delivery logs and import and sync history
   // (SI-181), each up to a bounded batch a day.
   "retention-purge": (env, logger) => purgeExpiredRows(env.DB, logger),
+  // Audit rows past the operator's window (SI-180); nothing when it is unset.
+  "audit-log-purge": (env, logger) =>
+    purgeExpiredAuditLog(env.DB, env.AUDIT_LOG_RETENTION_DAYS, logger),
   "review-spend-reconcile": (env, logger) => reconcileReviewSpend(env, logger),
   "review-cost-report": (env, logger) => reportReviewCost(env, logger),
   "promotion-reminder-sweep": (env, logger) => sweepPromotionReminders(env, logger),

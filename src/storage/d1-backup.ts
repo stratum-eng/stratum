@@ -151,6 +151,9 @@ export const BACKUP_EXCLUDED_TABLES: readonly string[] = [
   // Ephemeral, single-use, short-TTL login tokens (stored hashed). They expire
   // in minutes, so a backup would only ever hold dead rows — nothing to restore.
   "magic_links",
+  // The audit retention purge's cutoff (migration 109, SI-180). It is set and
+  // cleared inside one batch, so a backup only ever sees it empty.
+  "audit_log_purge",
   // Same story for OIDC login state (migration 049): single-use, 10-minute-TTL
   // rows consumed at callback time; a backup would only ever hold dead rows.
   "oidc_login_states",

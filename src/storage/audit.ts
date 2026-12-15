@@ -9,11 +9,14 @@ import { type Result, err, ok } from "../utils/result";
  *
  * The trail is APPEND-ONLY: this module exposes writes and reads, never an
  * update or delete, and migration 055 installs triggers that abort any UPDATE
- * or DELETE against `audit_log` at the database. The only exception the
- * triggers allow (migration 069) is right-to-erasure: rewriting an account's
- * id or email to `deleted-user` in `actor_id`, `subject` or `detail` while that
- * account is being deleted (`anonymizeUserContributions` and
- * `eraseUserFromAuditLog` in src/storage/deletion.ts).
+ * or DELETE against `audit_log` at the database. The exceptions the triggers
+ * allow are right-to-erasure (migrations 069 and 109): rewriting an account's
+ * id or email to `deleted-user` in `actor_id`, `subject` or `detail`, and
+ * removing the IP and path from its `org.ip_access_denied` rows, while that
+ * account is being deleted (`scrubErasedUserIps`, `anonymizeUserContributions`
+ * and `eraseUserFromAuditLog` in src/storage/deletion.ts); and the operator's
+ * retention purge of rows past `AUDIT_LOG_RETENTION_DAYS`, never inside the
+ * last 90 days (migration 109, src/storage/audit-retention.ts).
  *
  * `subject` names the thing acted on (a credential, connection, org or team),
  * not a person, where one of those exists (#425); a user the event is about

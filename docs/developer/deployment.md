@@ -46,6 +46,13 @@ binding = "BACKUPS"
 bucket_name = "stratum-backups"
 ```
 
+Audit log retention is off by default: every `audit_log` entry is kept. Set
+`AUDIT_LOG_RETENTION_DAYS` (a whole number of days from 90 to 36,500) in the env's
+`[vars]` block and the `0 6 * * *` housekeeping deletes up to 5,000 older entries
+a day. A value outside that range or not a whole number is ignored with a warning, and
+the database trigger from migration 109 refuses to delete anything from the last
+90 days whatever the setting.
+
 Backups also read these optional vars (see the
 [backup/restore runbook](../runbooks/backup-restore.md)):
 `BACKUP_ENCRYPTION_SECRET` (set in production — encrypts backup blobs),
