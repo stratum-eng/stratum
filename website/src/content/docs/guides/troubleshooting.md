@@ -431,10 +431,15 @@ To have Cloudflare see the same calls, name an AI Gateway in your account in
 `REVIEW_AI_GATEWAY_ID`: review calls are then routed through it, tagged with
 `stratum_project` metadata, so its logs, cost analytics and any spend policy
 you put on it cover exactly what the budgets count. The daily reviewer canary
-goes through it too, tagged `stratum_source: canary`. With the gateway, your
-account id in `CLOUDFLARE_ACCOUNT_ID` and a token with **Account Analytics
-Read** in the `REVIEW_RECONCILE_API_TOKEN` secret, a daily job at 06:00 UTC
-compares yesterday's recorded spend with the gateway's cost for the same calls.
+goes through it too, tagged `stratum_source: canary`. Every call also carries
+`stratum_env`, set from `STRATUM_ENVIRONMENT`, so deployments that share one
+gateway (production and staging, say) can be told apart. With the gateway, your
+account id in `CLOUDFLARE_ACCOUNT_ID`, `STRATUM_ENVIRONMENT` set, and a token
+with **Account Analytics Read** in the `REVIEW_RECONCILE_API_TOKEN` secret, a
+daily job at 06:00 UTC compares yesterday's recorded spend with the gateway's
+cost for this deployment's review calls, from every provider on the gateway,
+leaving the canary out. A day with untagged calls on the gateway (before
+`stratum_env` was set) is skipped.
 A difference over `REVIEW_RECONCILE_DRIFT_PERCENT` (default 10) raises an
 operational alert, closed again by the next day that agrees. Days under $0.05
 on both sides are not compared. The gateway's cost is Cloudflare's estimate

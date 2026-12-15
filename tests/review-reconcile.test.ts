@@ -298,13 +298,15 @@ describe("reconcileReviewSpend", () => {
     });
   });
 
-  it("does not compare a day whose calls predate the environment tag", async () => {
+  it("does not compare a day with calls from before the environment tag, all or some", async () => {
     await spend(1);
-    const outcome = await reconcileReviewSpend(env(), logger, NOW, analytics([{ cost: 1 }]));
-    expect(outcome).toEqual({
-      status: "skipped",
-      why: `the gateway's calls on ${DAY} carry no stratum_env tag`,
-    });
+    for (const groups of [[{ cost: 1 }], [{ cost: 0.5 }, { cost: 0.5, env: "production" }]]) {
+      const outcome = await reconcileReviewSpend(env(), logger, NOW, analytics(groups));
+      expect(outcome).toEqual({
+        status: "skipped",
+        why: `some of the gateway's calls on ${DAY} carry no stratum_env tag`,
+      });
+    }
   });
 
   it("leaves staging's calls and the canary out of production's figure", async () => {

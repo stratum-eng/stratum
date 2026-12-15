@@ -98,7 +98,7 @@ From the next 06:00 UTC run, the job compares the previous day: what this
 deployment recorded against projects with the gateway's cost for calls tagged
 with its own `stratum_env`, leaving staging's calls and the canary out. It
 counts every provider on the gateway, so the third-party reviewer model is in
-the figure. A day whose calls predate the `stratum_env` tag is skipped. Until all three
+the figure. A day with any calls from before the `stratum_env` tag is skipped. Until all three
 settings exist it logs `Review spend reconciliation skipped` with what is
 missing. A difference over 10% opens "Recorded AI review spend disagrees with
 Cloudflare" in `@stratum/stratum`; the next day that agrees closes it. Raise

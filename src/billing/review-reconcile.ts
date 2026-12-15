@@ -248,10 +248,11 @@ export async function reconcileReviewSpend(
     logger.error("Review spend reconciliation failed", undefined, { day, why: cloudflare.why });
     return { status: "failed", why: cloudflare.why };
   }
-  // A day whose calls predate the environment tag cannot be split between
-  // deployments, so it is not compared: an alert there would be noise.
-  if (cloudflare.usd === 0 && cloudflare.untaggedUsd >= MIN_COMPARABLE_USD) {
-    const why = `the gateway's calls on ${day} carry no ${GATEWAY_ENV_KEY} tag`;
+  // A day with calls that predate the environment tag cannot be split between
+  // deployments, all of them or only some (the day the tag shipped), so it is
+  // not compared: an alert there would be noise.
+  if (cloudflare.untaggedUsd >= MIN_COMPARABLE_USD) {
+    const why = `some of the gateway's calls on ${day} carry no ${GATEWAY_ENV_KEY} tag`;
     logger.info("Review spend reconciliation skipped", { day, why });
     return { status: "skipped", why };
   }
