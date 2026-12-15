@@ -20,7 +20,7 @@
     "lint:fix": "biome check --write src tests"
   },
   "devDependencies": {
-    "@biomejs/biome": "^1.9.4",
+    "@biomejs/biome": "^2.6.11",
     "@cloudflare/workers-types": "^5.20261207.1",
     "@types/node": "^22.0.0",
     "typescript": "^5.8.3",
