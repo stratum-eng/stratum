@@ -1253,17 +1253,23 @@ export async function deleteAccountCascade(
     }
 
     // 1b) IPs and paths in this account's refused-address audit rows (SI-180),
-    //     before step 2 rewrites the actor that ties a row to the account. If
-    //     it fails, the actor rewrite waits for the re-drive, so the rows can
-    //     still be found then.
+    //     before step 2 rewrites the actor and step 3 deletes the agents: after
+    //     either, a row can no longer be tied to this account. If it fails, the
+    //     drive stops here, with the user row and the agents kept, so the
+    //     re-drive can still find every row.
     const ipsScrubbed = await scrubErasedUserIps(db, userId, logger);
-    if (!ipsScrubbed.success) residuals.push(`account:audit-ips:${ipsScrubbed.error.code}`);
+    if (!ipsScrubbed.success) {
+      residuals.push(`account:audit-ips:${ipsScrubbed.error.code}`);
+      residuals.push("account:user-row-retained-pending-residuals");
+      logger.warn("Account erasure stopped before anonymizing; retaining user row for re-drive", {
+        userId,
+      });
+      return ok({ residuals });
+    }
 
     // 2) Anonymize the cross-project remainder.
-    if (ipsScrubbed.success) {
-      const anonymized = await anonymizeUserContributions(db, userId, logger);
-      if (!anonymized.success) residuals.push(`account:anonymize:${anonymized.error.code}`);
-    }
+    const anonymized = await anonymizeUserContributions(db, userId, logger);
+    if (!anonymized.success) residuals.push(`account:anonymize:${anonymized.error.code}`);
 
     // 2b) The account's email in mirrored pull requests' recorded commit
     //     authors (SI-184), which org-owned projects keep. Read while the users

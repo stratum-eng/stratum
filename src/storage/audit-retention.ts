@@ -22,6 +22,9 @@ import { type Result, err, ok } from "../utils/result";
 /** The shortest window accepted, matching the floor in migration 109's trigger. */
 export const AUDIT_RETENTION_MIN_DAYS = 90;
 
+/** The longest window accepted (100 years); anything longer keeps every row. */
+export const AUDIT_RETENTION_MAX_DAYS = 36_500;
+
 /** The most audit rows one run deletes. */
 export const AUDIT_PURGE_BATCH = 5000;
 
@@ -42,6 +45,13 @@ export function auditRetentionDays(raw: string | undefined, logger: Logger): num
     return null;
   }
   const days = Number(value);
+  if (days > AUDIT_RETENTION_MAX_DAYS) {
+    logger.warn("AUDIT_LOG_RETENTION_DAYS is above the maximum; audit rows are kept", {
+      value,
+      maximum: AUDIT_RETENTION_MAX_DAYS,
+    });
+    return null;
+  }
   if (days < AUDIT_RETENTION_MIN_DAYS) {
     logger.warn("AUDIT_LOG_RETENTION_DAYS is below the minimum; audit rows are kept", {
       days,
@@ -64,8 +74,9 @@ export async function purgeExpiredAuditLog(
 ): Promise<Result<{ deleted: number; days: number | null }, AppError>> {
   const days = auditRetentionDays(rawDays, logger);
   if (days === null) return ok({ deleted: 0, days: null });
-  const cutoff = new Date(now.getTime() - days * DAY_MS).toISOString().slice(0, 10);
+  let cutoff = "";
   try {
+    cutoff = new Date(now.getTime() - days * DAY_MS).toISOString().slice(0, 10);
     const results = await db.batch([
       db
         .prepare(

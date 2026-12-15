@@ -57,13 +57,14 @@ describe("auditRetentionDays", () => {
     expect(auditRetentionDays("  ", logger)).toBeNull();
   });
 
-  it("accepts a whole number of days at or above 90", () => {
+  it("accepts a whole number of days from 90 to 100 years", () => {
     expect(auditRetentionDays("90", logger)).toBe(90);
+    expect(auditRetentionDays("36500", logger)).toBe(36_500);
     expect(auditRetentionDays(" 400 ", logger)).toBe(400);
   });
 
   it("turns retention off for a value below 90 or not a whole number", () => {
-    for (const value of ["89", "0", "-400", "400.5", "1e3", "a year"]) {
+    for (const value of ["89", "0", "-400", "400.5", "1e3", "a year", "36501", "9".repeat(400)]) {
       expect(auditRetentionDays(value, logger)).toBeNull();
     }
   });
@@ -243,6 +244,41 @@ describe("IPs in refused-address rows on erasure", () => {
         )
         .run(),
     ).toThrow(/append-only/);
+  });
+
+  it("stops the deletion before anything else when the scrub fails, keeping the agents", async () => {
+    const { db, raw } = makeSqliteD1();
+    seedUser(raw, GONE);
+    raw
+      .prepare(
+        "INSERT INTO agents (id, name, owner_id, token_hash) VALUES ('agt_gone', 'bot', ?, 'h1')",
+      )
+      .run(GONE);
+    await denial(db, "agent", "agt_gone", "203.0.113.8");
+    // The scrub's UPDATE fails, as on any database error.
+    const failing = {
+      ...db,
+      prepare: (sql: string) => {
+        if (sql.includes("json_remove")) throw new Error("D1 unavailable");
+        return db.prepare(sql);
+      },
+    } as D1Database;
+    const env = {
+      DB: failing,
+      STATE: makeKvStub(50).kv,
+      ARTIFACTS: { delete: async () => true } as unknown as Env["ARTIFACTS"],
+    } as Env;
+    const result = await deleteAccountCascade(env, GONE, logger);
+    expect(result.success && result.data.residuals).toEqual([
+      expect.stringMatching(/^account:audit-ips:/),
+      "account:user-row-retained-pending-residuals",
+    ]);
+    expect(raw.prepare("SELECT id FROM agents").all()).toEqual([{ id: "agt_gone" }]);
+    expect(raw.prepare("SELECT id FROM users WHERE id = ?").get(GONE)).toEqual({ id: GONE });
+    const row = raw
+      .prepare("SELECT actor_id FROM audit_log WHERE action = 'org.ip_access_denied'")
+      .get() as { actor_id: string };
+    expect(row.actor_id).toBe("agt_gone");
   });
 
   it("runs as part of account deletion, before the actor is anonymized", async () => {
