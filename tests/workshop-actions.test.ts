@@ -2774,6 +2774,8 @@ describe("the merge pass", () => {
 
 interface Step {
   name?: string;
+  id?: string;
+  "continue-on-error"?: boolean;
   if?: string;
   uses?: string;
   run?: string;
@@ -2917,6 +2919,23 @@ describe("the workflow", () => {
         expect(hosts, `${name} ${host}`).toContain(`${host}:443`);
       }
     }
+  });
+
+  it("turns the run red when the foreman fails or returns no plan, after saving its usage", () => {
+    const foreman = job(workflow, "foreman");
+    const names = foreman.steps.map((s) => s.name);
+    const fail = foreman.steps.find((s) => s.name === "Fail when the foreman returned no plan");
+    expect(fail).toBeDefined();
+    // Last, after the usage is saved and uploaded, so the usage line is still written.
+    expect(names.at(-1)).toBe("Fail when the foreman returned no plan");
+    expect(names.indexOf("Upload usage")).toBeLessThan(names.indexOf(fail?.name ?? ""));
+    expect(fail?.if).toContain("always()");
+    expect(fail?.if).toContain("steps.claude.outcome == 'failure'");
+    expect(fail?.if).toContain("steps.claude.outputs.structured_output == ''");
+    expect(fail?.run).toContain("exit 1");
+    // The foreman step itself still doesn't stop the job, so the usage steps run.
+    const claude = foreman.steps.find((s) => s.id === "claude");
+    expect(claude?.["continue-on-error"]).toBe(true);
   });
 
   it("gives the foreman the intake file and no way to fetch issues itself", () => {
