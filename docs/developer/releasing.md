@@ -29,14 +29,27 @@ their bullets.
 ## Autopilot
 
 `.github/workflows/release-autopilot.yml` runs daily and on demand
-(`gh workflow run release-autopilot.yml`). Each run:
+(`gh workflow run release-autopilot.yml`).
+
+**Releases are weekly (SI-215).** A scheduled run cuts a release from Monday: the first
+scheduled run of a week with unreleased entries cuts one if nothing has been released since
+that Monday, so a Monday run that stops is retried the next day rather than a week later.
+On other days a scheduled run cuts a release only when the unreleased entries include a
+`### Security` group; that release ships everything unreleased on `main`, with the usual
+bump. A manual run cuts whatever is pending, any day. `npm run release:plan` decides this
+from `GITHUB_EVENT_NAME` and the newest release date in `CHANGELOG.md`; a scheduled run
+that waits prints `Not cutting yet: …` in its log and reports "Nothing unreleased" in its
+summary. Hosted deploys don't wait for a release: `ci.yml` deploys staging, then
+production, on every push to `main`.
+
+Each run:
 
 1. **Repairs first.** If the newest version in `CHANGELOG.md` has no tag or release, it
    retries that publish and stops there.
 2. **Clears leftovers.** It closes its own release PR from a run that died. A held or
    hand-opened release PR stops the run, so it never competes with a person.
-3. **Plans.** With no unreleased entries it stops (`npm run release:plan` shows the same
-   decision).
+3. **Plans.** With no unreleased entries, or when a scheduled run isn't due yet, it stops
+   (`npm run release:plan` shows the same decision).
 4. **Gates.** It runs `prepare`, then lint, typecheck and test:coverage on that exact tree.
 5. **Ships.** If `main` moved during the gates, it stops and tries again on the next run.
    Otherwise `scripts/release-stratum.ts` cuts the release as a Stratum change: it commits
@@ -204,6 +217,6 @@ Nothing publishes them to npm yet.
 | `scripts/changelog.ts` | Pure parsing, fragment merging, bump inference, and rewriting |
 | `scripts/release.ts` | The `check` / `latest` / `previous` / `notes` / `commit` / `plan` / `prepare` / `pr` CLI |
 | `tests/changelog.test.ts` | Unit tests, plus validation of the real changelog and real fragments |
-| `.github/workflows/release-autopilot.yml` | Cuts, gates, merges and starts the publish, daily |
+| `.github/workflows/release-autopilot.yml` | Cuts, gates, merges and starts the publish: weekly from Monday, sooner for security fixes |
 | `.github/workflows/release.yml` | Tags and publishes the GitHub release |
 | `scripts/release-alert.sh` | Opens, updates and closes the `release-blocked` issue |

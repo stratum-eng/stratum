@@ -332,21 +332,65 @@ export function inferBump(body: string): Bump {
   return "patch";
 }
 
-/** What the next release would be, or that there is nothing to release. */
+/**
+ * What the next release would be, or that there is nothing to release. `waiting`
+ * says why a scheduled run with unreleased entries is not cutting one yet.
+ */
 export type ReleasePlan =
-  | { pending: false }
+  | { pending: false; waiting?: string }
   | { pending: true; version: string; bump: Bump; hold: string | null };
 
+/** When a run is planning, for the weekly cadence. A manual run passes none. */
+export interface ReleaseCadence {
+  /** True for Release Autopilot's own schedule, false for a run someone started. */
+  scheduled: boolean;
+  /** Today as `YYYY-MM-DD`, UTC. */
+  today: string;
+  /** The newest release's date from CHANGELOG.md, or null before the first one. */
+  lastRelease: string | null;
+}
+
+/** The Monday on or before `date` (`YYYY-MM-DD`, UTC), in the same form. */
+export function weekStart(date: string): string {
+  const [year, month, day] = date.split("-").map(Number);
+  const at = new Date(Date.UTC(year ?? 0, (month ?? 1) - 1, day ?? 1));
+  // getUTCDay: Sunday 0 ... Saturday 6. Monday starts the week.
+  at.setUTCDate(at.getUTCDate() - ((at.getUTCDay() + 6) % 7));
+  return at.toISOString().slice(0, 10);
+}
+
 /**
- * Decide what an unattended run should do with an `Unreleased` body. It releases
+ * Whether a scheduled run may cut a release (SI-215), as null, or why it waits.
+ * Releases are weekly: the first scheduled run of a week, from Monday, cuts one
+ * if nothing has been released since that Monday, so a Monday run that stops is
+ * retried the next day rather than a week later. Between those, only a
+ * `Security` entry cuts one. A manual run is never held back.
+ */
+export function releaseIsDue(cadence: ReleaseCadence | undefined, groups: string[]): string | null {
+  if (!cadence?.scheduled) return null;
+  if (groups.includes("security")) return null;
+  const monday = weekStart(cadence.today);
+  if (cadence.lastRelease === null || cadence.lastRelease < monday) return null;
+  return `released ${cadence.lastRelease}; the next weekly release is from Monday, sooner only for a Security entry`;
+}
+
+/**
+ * Decide what an unattended run should do with an `Unreleased` body. A scheduled
+ * run waits for the weekly slot (see `releaseIsDue`). Otherwise it releases
  * by itself unless the notes announce something a user has to act on: those are
  * the releases where a wrong word costs someone, so they wait for a person. The
  * hold looks at the groups rather than the bump because 0.x clamps a major to a
  * minor, and a break is just as breaking before 1.0.
  */
-export function planRelease(current: string, unreleasedBody: string): Result<ReleasePlan> {
+export function planRelease(
+  current: string,
+  unreleasedBody: string,
+  cadence?: ReleaseCadence,
+): Result<ReleasePlan> {
   const groups = groupsIn(unreleasedBody);
   if (groups.length === 0) return { success: true, data: { pending: false } };
+  const waiting = releaseIsDue(cadence, groups);
+  if (waiting !== null) return { success: true, data: { pending: false, waiting } };
 
   const bump = resolveBump(current, "auto", unreleasedBody);
   if (!bump.success) return bump;
