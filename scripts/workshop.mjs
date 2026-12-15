@@ -1864,6 +1864,19 @@ export async function checkPlan({ github, context, core }) {
       );
     }
   }
+  // Claim each new task in plain code (SI-214). Resuming it, merging its pull
+  // request and closing its issue all need the status to say `claimed`, and a
+  // worker that skipped its claim step left SI-175 stranded on Dec 15.
+  for (const assignment of accepted) {
+    if (assignment.kind !== "new") continue;
+    try {
+      await claimForRun(stratum, assignment.issue, assignment.role, new Date());
+    } catch (error) {
+      core.warning?.(
+        `Could not claim SI-${assignment.issue}: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
 
   core.setOutput("matrix", JSON.stringify({ include: accepted }));
   core.setOutput("count", String(accepted.length));
@@ -1886,6 +1899,22 @@ export async function checkPlan({ github, context, core }) {
   if (report && scoreboard) {
     await stratum.comment(scoreboard, `Foreman's report · ${runUrl}\n\n${report.slice(0, 6000)}`);
   }
+}
+
+/**
+ * Set a new task's status line to `claimed <Central date> by <role>`, read
+ * fresh so nothing else in the body changes. Only a task still `contracted` is
+ * claimed: anything else moved since the plan was checked and is left alone.
+ */
+export async function claimForRun(stratum, issueNumber, role, now) {
+  const issue = await stratum.get(issueNumber);
+  const status = parseWorkshopSection(issue?.body)?.status.toLowerCase() ?? "";
+  if (issue?.status !== "open" || status !== "contracted") return false;
+  const { date } = centralTime(now);
+  await stratum.update(issueNumber, {
+    body: withWorkshopStatus(issue.body, `claimed ${date} by ${role}`),
+  });
+  return true;
 }
 
 /**

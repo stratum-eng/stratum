@@ -39,6 +39,7 @@ import {
   capAssignments,
   centralTime,
   checkPlan,
+  claimForRun,
   decodedViews,
   expectedArtifacts,
   gate,
@@ -395,8 +396,32 @@ describe("the daily cap and the plan", () => {
         include: [{ issue: 2, role: "builder", kind: "new", pr: null, title: "Ready to build" }],
       }),
     );
-    expect(posted).toHaveLength(1);
+    expect(posted).toHaveLength(2);
     expect(posted[0]).toContain(`${STARTED_MARKER} SI-2`);
+    // The workflow claims the new task itself (SI-214).
+    expect(JSON.parse(posted[1] ?? "{}").body).toMatch(
+      /^Status: claimed \d{4}-\d{2}-\d{2} by builder$/m,
+    );
+  });
+
+  it("claims only a task that is still contracted, and nothing for a resume (SI-214)", async () => {
+    const patched: { number: number; body: string }[] = [];
+    const bodies: Record<number, string> = {
+      3: contract("contracted"),
+      4: contract("claimed 2026-12-09 by builder"),
+    };
+    const stratum = {
+      get: async (number: number) => ({ status: "open", body: bodies[number] }),
+      update: async (number: number, patch: { body: string }) => {
+        patched.push({ number, body: patch.body });
+      },
+    };
+    const now = new Date("2026-12-15T21:40:00Z");
+    expect(await claimForRun(stratum, 3, "designer", now)).toBe(true);
+    expect(await claimForRun(stratum, 4, "builder", now)).toBe(false);
+    expect(patched).toEqual([
+      { number: 3, body: withWorkshopStatus(bodies[3] ?? "", "claimed 2026-12-15 by designer") },
+    ]);
   });
 
   it("keeps a pull request only when it is the issue's own workshop pull request", async () => {

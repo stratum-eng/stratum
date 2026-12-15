@@ -11,6 +11,10 @@ this file and `builder.md` differ, this file wins.
 
 ## What is different in Actions
 
+- **The workflow claims a new task for you.** Before your run starts, the
+  plan step sets the issue's status line to `claimed <date> by <role>`. That
+  claim is yours: carry on, don't stop for it as a collision, and add the change
+  id to the status line once you have one.
 - **Already set up.** The repository is checked out with its full history and
   `npm ci` has run. Don't clone again. Do the Stratum setup from `builder.md`
   step 2 (sync, workspace), but skip the workspace remote: land commits with
