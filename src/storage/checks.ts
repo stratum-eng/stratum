@@ -207,6 +207,12 @@ export async function createCheckRuns(
      * (SI-118). Absent when it asked for none: the executor's default.
      */
     ciInstance?: string;
+    /**
+     * Create a first-party CI job's runs waiting for the monthly caps to
+     * admit them (SI-206): they count toward no cap until {@link admitCiJob}
+     * lets them through. Leave unset when no cap applies.
+     */
+    awaitAdmission?: boolean;
     deadlineAt: string;
     supersede: "all" | "same-names";
     /**
@@ -252,12 +258,13 @@ export async function createCheckRuns(
     // The attempt is an aggregate, which yields a row even when no earlier
     // attempt exists, so the run guard filters the aggregate's row, not the
     // rows it reads.
-    const nextAttempt = `SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(attempt), 0) + 1, 'queued', ?, ?, ?, 0, ?, ?, ?
+    const nextAttempt = `SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(attempt), 0) + 1, 'queued', ?, ?, ?, ?, 0, ?, ?, ?
        FROM checks WHERE change_id = ? AND revision = ? AND name = ?`;
     const insert = db.prepare(
       `INSERT INTO checks (
          id, change_id, project_id, revision, base_sha, name, attempt, status,
-         secret_ref, ci_config_digest, ci_instance, last_sequence, created_at, updated_at, deadline_at
+         secret_ref, ci_config_digest, ci_instance, ci_admission_pending, last_sequence,
+         created_at, updated_at, deadline_at
        )
        ${onRun.sql === "" ? nextAttempt : `SELECT * FROM (${nextAttempt}) WHERE 1${onRun.sql}`}
        RETURNING *`,
@@ -275,6 +282,7 @@ export async function createCheckRuns(
           secretRef,
           args.ciConfigDigest ?? null,
           args.ciInstance ?? null,
+          args.awaitAdmission === true ? 1 : null,
           now,
           now,
           deadlineAt,
@@ -352,26 +360,164 @@ export interface CiMinutesUsage {
   reserved: number;
 }
 
+/** A SQL fragment and the values its `?` placeholders take, in order. */
+interface Sql {
+  sql: string;
+  binds: unknown[];
+}
+
+/**
+ * A first-party CI run that counts toward the monthly caps (SI-118): one the
+ * caps admitted, or one sent while no cap applied, or from before SI-206. A
+ * job waiting to be admitted counts for nothing, so two jobs decided at once
+ * never each hold room against the other (see {@link admitCiJob}).
+ */
+const COUNTED_CI_RUN = "ci_config_digest IS NOT NULL AND ci_admission_pending IS NULL";
+
+/** Which runs a count covers. */
+interface CiCountScope {
+  /** ISO instant the count is taken at. */
+  now: string;
+  /** ISO instant the month started: steps started before it are not counted. */
+  since: string;
+  /** `deadlineAllowanceMs` in days. */
+  allowanceDays: number;
+  /** One project, or every project when absent. */
+  projectId?: string;
+  /** The job being decided, left out of what is held. */
+  exclude?: { changeId: string; revision: string; createdAt: string };
+}
+
+/** Prices a run by its container size, for the instance's spend cap. */
+export interface CiPriceTable {
+  /** The size a run that recorded none ran on. */
+  defaultInstance: string;
+  /** US dollars per minute by size. */
+  usdPerMinute: Readonly<Record<string, number>>;
+  /** The price of a size the table does not know. */
+  unknownUsdPerMinute: number;
+}
+
+/** `CASE <size> WHEN size THEN price ... ELSE fallback END` for `prices`. */
+function priceCase(size: Sql, prices: CiPriceTable): Sql {
+  const sizes = Object.entries(prices.usdPerMinute);
+  return {
+    sql: `(CASE ${size.sql} ${sizes.map(() => "WHEN ? THEN ?").join(" ")} ELSE ? END)`,
+    binds: [...size.binds, ...sizes.flat(), prices.unknownUsdPerMinute],
+  };
+}
+
+/**
+ * Step time spent since the month began, in days, per counted run: a running
+ * step up to `now`. Counted by when a step started, so a step that crosses
+ * into a new month counts in the month it started. Weighted by `weight` (a
+ * price) when given.
+ */
+function usedDaysSql(scope: CiCountScope, weight?: Sql): Sql {
+  const project = scope.projectId !== undefined ? " AND project_id = ?" : "";
+  return {
+    sql: `(SELECT COALESCE(SUM(MAX(0,
+             julianday(COALESCE(completed_at, ?)) - julianday(started_at)
+           )${weight !== undefined ? ` * ${weight.sql}` : ""}), 0)
+           FROM checks
+           WHERE ${COUNTED_CI_RUN}${project}
+             AND started_at IS NOT NULL AND started_at >= ?)`,
+    binds: [
+      scope.now,
+      ...(weight?.binds ?? []),
+      ...(scope.projectId !== undefined ? [scope.projectId] : []),
+      scope.since,
+    ],
+  };
+}
+
+/**
+ * One row per counted job that still holds time, with what it holds in days
+ * (`remaining`) and its container size (`instance`). A job is the runs one
+ * dispatch created: same change, revision and creation time. Its limit is
+ * its checks' deadline less the allowance `ciCheckDeadline` adds.
+ *
+ * - A job still queued or running holds its limit less what it has run so
+ *   far, measured from its first step's start, finished steps included.
+ * - A job superseded after it started (SI-206) holds its limit less what it
+ *   ran up to being superseded, until its deadline. The executor is asked to
+ *   cancel it, but nothing tells this Worker the cancel reached it, so its
+ *   container may run on until its own time limit.
+ */
+function heldJobsSql(scope: CiCountScope, defaultInstance: string): Sql {
+  const project = scope.projectId !== undefined ? " AND project_id = ?" : "";
+  const exclude =
+    scope.exclude !== undefined
+      ? " AND NOT (change_id = ? AND revision = ? AND created_at = ?)"
+      : "";
+  return {
+    sql: `SELECT COALESCE(MAX(ci_instance), ?) AS instance,
+             MAX(0,
+               julianday(MAX(deadline_at)) - julianday(created_at) - ?
+               - CASE WHEN MIN(started_at) IS NULL THEN 0
+                      WHEN SUM(${PENDING}) > 0 THEN julianday(?) - julianday(MIN(started_at))
+                      ELSE julianday(MAX(completed_at)) - julianday(MIN(started_at)) END
+             ) AS remaining
+           FROM checks
+           WHERE ${COUNTED_CI_RUN}${project}
+             AND deadline_at > ?${exclude}
+           GROUP BY change_id, revision, created_at
+           HAVING SUM(${PENDING}) > 0
+             OR (MIN(started_at) IS NOT NULL AND SUM(summary IS ?) > 0)`,
+    binds: [
+      defaultInstance,
+      scope.allowanceDays,
+      scope.now,
+      ...(scope.projectId !== undefined ? [scope.projectId] : []),
+      scope.now,
+      ...(scope.exclude !== undefined
+        ? [scope.exclude.changeId, scope.exclude.revision, scope.exclude.createdAt]
+        : []),
+      CHECK_SUMMARY_SUPERSEDED,
+    ],
+  };
+}
+
+/** One project's used and held minutes, as one SELECT. */
+function projectMinutesSql(scope: CiCountScope): { used: Sql; held: Sql } {
+  const used = usedDaysSql(scope);
+  const held = heldJobsSql(scope, "");
+  return {
+    used: { sql: `(${used.sql} * 1440)`, binds: used.binds },
+    held: {
+      sql: `((SELECT COALESCE(SUM(remaining), 0) FROM (${held.sql})) * 1440)`,
+      binds: held.binds,
+    },
+  };
+}
+
+/** Every project's used and held spend in US dollars, priced by container size. */
+function instanceSpendSql(scope: CiCountScope, prices: CiPriceTable): Sql {
+  const size = { sql: "COALESCE(ci_instance, ?)", binds: [prices.defaultInstance] };
+  const used = usedDaysSql(scope, priceCase(size, prices));
+  const held = heldJobsSql(scope, prices.defaultInstance);
+  const heldPrice = priceCase({ sql: "instance", binds: [] }, prices);
+  return {
+    sql: `((${used.sql} + (SELECT COALESCE(SUM(remaining * ${heldPrice.sql}), 0) FROM (${held.sql}))) * 1440)`,
+    binds: [...used.binds, ...heldPrice.binds, ...held.binds],
+  };
+}
+
 /**
  * Minutes of first-party CI one project has used since `since` (SI-118), and
  * the minutes its unfinished jobs hold (SI-118 review).
  *
- * `used` is the sum of its first-party check runs' step times, a running step
- * counted up to `now`. Steps of one job run one after another in one
- * container, so this is the container's time less its start-up and checkout.
- * Counted by when a step started, so a step that crosses into a new month
- * counts in the month it started.
+ * `used` is the sum of its counted first-party check runs' step times, a
+ * running step counted up to `now`. Steps of one job run one after another in
+ * one container, so this is the container's time less its start-up and
+ * checkout. `reserved` is what its jobs still hold, as {@link heldJobsSql}
+ * describes, so jobs sent close together cannot all pass a limit that only
+ * finished work would show. A job waiting to be admitted counts for neither.
  *
- * `reserved` counts each job that is still queued or running at its time
- * limit less what it has run so far, measured from its first step's start,
- * finished steps included, so jobs sent close together cannot all pass a
- * limit that only finished work would show. A job is the runs one dispatch
- * created: same change, revision and creation time.
- * A job's limit is its checks' deadline less `deadlineAllowanceMs`, the
- * margins `ciCheckDeadline` adds. `exclude` is the job being decided on,
- * whose own runs already exist when the limit is checked: that one dispatch
- * only, so an earlier job for the same change and revision still counts.
- * Without it (the settings page), every unfinished job counts.
+ * `exclude` is the job being decided on, whose own runs already exist when
+ * the limit is checked: that one dispatch only, so an earlier job for the same
+ * change and revision still counts. Without it (the settings page), every
+ * unfinished job counts.
  */
 export async function ciMinutesUsedSince(
   db: D1Database,
@@ -384,47 +530,17 @@ export async function ciMinutesUsedSince(
     deadlineAllowanceMs: number;
   },
 ): Promise<Result<CiMinutesUsage, Error>> {
-  const nowIso = now.toISOString();
-  const allowanceDays = options.deadlineAllowanceMs / 86_400_000;
-  const { exclude } = options;
-  const excludeSql =
-    exclude !== undefined ? "AND NOT (change_id = ? AND revision = ? AND created_at = ?)" : "";
-  const excludeBindings =
-    exclude !== undefined ? [exclude.changeId, exclude.revision, exclude.createdAt] : [];
+  const { used, held } = projectMinutesSql({
+    now: now.toISOString(),
+    since: since.toISOString(),
+    allowanceDays: options.deadlineAllowanceMs / 86_400_000,
+    projectId,
+    ...(options.exclude !== undefined ? { exclude: options.exclude } : {}),
+  });
   try {
     const row = await db
-      .prepare(
-        `SELECT
-           (SELECT COALESCE(SUM(MAX(0,
-              julianday(COALESCE(completed_at, ?)) - julianday(started_at)
-            )), 0)
-            FROM checks
-            WHERE ci_config_digest IS NOT NULL AND project_id = ?
-              AND started_at IS NOT NULL AND started_at >= ?) * 1440 AS used,
-           (SELECT COALESCE(SUM(remaining), 0) FROM (
-              SELECT MAX(0,
-                julianday(MAX(deadline_at)) - julianday(created_at) - ?
-                - CASE WHEN MIN(started_at) IS NULL THEN 0
-                       ELSE julianday(?) - julianday(MIN(started_at)) END
-              ) AS remaining
-              FROM checks
-              WHERE ci_config_digest IS NOT NULL AND project_id = ?
-                AND deadline_at > ?
-                ${excludeSql}
-              GROUP BY change_id, revision, created_at
-              HAVING SUM(status IN ('queued', 'running')) > 0
-            )) * 1440 AS reserved`,
-      )
-      .bind(
-        nowIso,
-        projectId,
-        since.toISOString(),
-        allowanceDays,
-        nowIso,
-        projectId,
-        nowIso,
-        ...excludeBindings,
-      )
+      .prepare(`SELECT ${used.sql} AS used, ${held.sql} AS reserved`)
+      .bind(...used.binds, ...held.binds)
       .first<{ used: number; reserved: number }>();
     return ok({ used: row?.used ?? 0, reserved: row?.reserved ?? 0 });
   } catch (error) {
@@ -486,13 +602,14 @@ export async function ciMinutesByInstanceSince(
     defaultInstance: string;
   },
 ): Promise<Result<CiInstanceMinutes[], Error>> {
-  const nowIso = now.toISOString();
-  const allowanceDays = options.deadlineAllowanceMs / 86_400_000;
-  const { exclude, defaultInstance } = options;
-  const excludeSql =
-    exclude !== undefined ? "AND NOT (change_id = ? AND revision = ? AND created_at = ?)" : "";
-  const excludeBindings =
-    exclude !== undefined ? [exclude.changeId, exclude.revision, exclude.createdAt] : [];
+  const { defaultInstance } = options;
+  const scope: CiCountScope = {
+    now: now.toISOString(),
+    since: since.toISOString(),
+    allowanceDays: options.deadlineAllowanceMs / 86_400_000,
+    ...(options.exclude !== undefined ? { exclude: options.exclude } : {}),
+  };
+  const held = heldJobsSql(scope, defaultInstance);
   try {
     const [used, reserved] = await db.batch<{ instance: string; minutes: number }>([
       db
@@ -500,29 +617,16 @@ export async function ciMinutesByInstanceSince(
           `SELECT COALESCE(ci_instance, ?) AS instance,
              SUM(MAX(0, julianday(COALESCE(completed_at, ?)) - julianday(started_at))) * 1440 AS minutes
            FROM checks
-           WHERE ci_config_digest IS NOT NULL
+           WHERE ${COUNTED_CI_RUN}
              AND started_at IS NOT NULL AND started_at >= ?
            GROUP BY COALESCE(ci_instance, ?)`,
         )
-        .bind(defaultInstance, nowIso, since.toISOString(), defaultInstance),
+        .bind(defaultInstance, scope.now, scope.since, defaultInstance),
       db
         .prepare(
-          `SELECT instance, SUM(remaining) * 1440 AS minutes FROM (
-             SELECT COALESCE(MAX(ci_instance), ?) AS instance,
-               MAX(0,
-                 julianday(MAX(deadline_at)) - julianday(created_at) - ?
-                 - CASE WHEN MIN(started_at) IS NULL THEN 0
-                        ELSE julianday(?) - julianday(MIN(started_at)) END
-               ) AS remaining
-             FROM checks
-             WHERE ci_config_digest IS NOT NULL
-               AND deadline_at > ?
-               ${excludeSql}
-             GROUP BY change_id, revision, created_at
-             HAVING SUM(status IN ('queued', 'running')) > 0
-           ) GROUP BY instance`,
+          `SELECT instance, SUM(remaining) * 1440 AS minutes FROM (${held.sql}) GROUP BY instance`,
         )
-        .bind(defaultInstance, allowanceDays, nowIso, nowIso, ...excludeBindings),
+        .bind(...held.binds),
     ]);
     const byInstance = new Map<string, CiInstanceMinutes>();
     const entry = (instance: string): CiInstanceMinutes => {
@@ -538,6 +642,70 @@ export async function ciMinutesByInstanceSince(
     return ok([...byInstance.values()]);
   } catch (error) {
     logger.error("Failed to count first-party CI minutes by instance", toError(error));
+    return err(toError(error));
+  }
+}
+
+/**
+ * Admit a first-party CI job that was created waiting (SI-206): clear its
+ * runs' `ci_admission_pending` only if, counting admitted jobs alone, the
+ * project is still under `minutesLimit` and the instance under `spendLimit`.
+ * Pass only the caps that apply. True when the job was admitted.
+ *
+ * One conditional UPDATE, so the counts and the admission are one step. D1
+ * runs one statement at a time, so of two jobs decided at the same moment,
+ * the second is judged with the first already admitted and holding its time:
+ * no more get through together than would one after the other. The counts are
+ * the ones {@link ciMinutesUsedSince} and {@link ciMinutesByInstanceSince}
+ * read, so a job they found room for is refused here only if another job was
+ * admitted in between.
+ */
+export async function admitCiJob(
+  db: D1Database,
+  logger: Logger,
+  args: {
+    runIds: string[];
+    projectId: string;
+    since: Date;
+    now: Date;
+    deadlineAllowanceMs: number;
+    minutesLimit?: number;
+    spendLimit?: { usd: number; prices: CiPriceTable };
+  },
+): Promise<Result<boolean, Error>> {
+  if (args.runIds.length === 0) return ok(false);
+  const scope: CiCountScope = {
+    now: args.now.toISOString(),
+    since: args.since.toISOString(),
+    allowanceDays: args.deadlineAllowanceMs / 86_400_000,
+  };
+  const conditions: Sql[] = [];
+  if (args.minutesLimit !== undefined) {
+    const { used, held } = projectMinutesSql({ ...scope, projectId: args.projectId });
+    conditions.push({
+      sql: `(${used.sql} + ${held.sql}) < ?`,
+      binds: [...used.binds, ...held.binds, args.minutesLimit],
+    });
+  }
+  if (args.spendLimit !== undefined) {
+    const spend = instanceSpendSql(scope, args.spendLimit.prices);
+    conditions.push({ sql: `${spend.sql} < ?`, binds: [...spend.binds, args.spendLimit.usd] });
+  }
+  try {
+    const result = await db
+      .prepare(
+        `UPDATE checks SET ci_admission_pending = NULL, updated_at = ?
+         WHERE ci_admission_pending = 1 AND status = 'queued'
+           AND id IN (${args.runIds.map(() => "?").join(", ")})
+           ${conditions.map((c) => `AND ${c.sql}`).join("\n           ")}`,
+      )
+      .bind(scope.now, ...args.runIds, ...conditions.flatMap((c) => c.binds))
+      .run();
+    return ok((result.meta.changes ?? 0) > 0);
+  } catch (error) {
+    logger.error("Failed to admit a first-party CI job", toError(error), {
+      projectId: args.projectId,
+    });
     return err(toError(error));
   }
 }

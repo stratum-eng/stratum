@@ -1,0 +1,17 @@
+-- Monthly CI caps, decided one job at a time (SI-206).
+--
+-- Before a first-party CI job is sent to the executor, Stratum checks the
+-- project's monthly minutes (`CI_EXECUTOR_MONTHLY_MINUTES`) and the instance's
+-- monthly spend (`CI_EXECUTOR_MONTHLY_USD`). It used to read the counts and
+-- then send, as two steps, so two jobs decided at the same moment were each
+-- judged without the other settled.
+--
+-- Now, while a cap applies, a job's runs are created with
+-- `ci_admission_pending = 1` and count toward neither cap. One conditional
+-- UPDATE then clears the flag only if the counts, of admitted jobs alone, are
+-- still under every cap. D1 runs one statement at a time, so two jobs are
+-- decided one after the other, each seeing the other only once admitted.
+--
+-- Additive and nullable: NULL means admitted, which is what every row from
+-- before this migration, and every job sent while no cap applies, counts as.
+ALTER TABLE checks ADD COLUMN ci_admission_pending INTEGER;
