@@ -28,7 +28,9 @@ import {
 import {
   CREDENTIAL_PATTERN,
   MAX_REVIEW_ATTEMPTS,
+  MAX_REVIEW_FAILURES,
   MERGED_MARKER,
+  REVIEW_RETRY_AFTER_MS,
   STARTED_MARKER,
   USAGE_MARKER,
   artifactOwner,
@@ -159,17 +161,12 @@ describe("working hours", () => {
     expect(inWorkingHours(new Date("2026-07-09T13:07:00Z"))).toBe(true); // 8:07 CDT
   });
 
-  it("schedules every hour the window can fall in, in both CST and CDT", () => {
-    const workflow = parse(workshopWorkflow) as { on: { schedule: { cron: string }[] } };
-    const cron = workflow.on.schedule[0]?.cron;
-    expect(cron).toBe("7 0-2,13-23 * * *");
-    const hours = new Set([0, 1, 2, ...Array.from({ length: 11 }, (_, i) => 13 + i)]);
-    // CDT is UTC-5: 8 AM-8 PM is 13:00-01:00 UTC. CST is UTC-6: 14:00-02:00 UTC.
-    for (const offset of [5, 6]) {
-      for (let central = 8; central <= 20; central++) {
-        expect(hours.has((central + offset) % 24)).toBe(true);
-      }
-    }
+  it("has no GitHub schedule: Stratum's Worker starts it with workflow_dispatch", () => {
+    // GitHub started the scheduled runs hours late or not at all, so a schedule
+    // could start a run on top of the Worker's (src/services/workshop-dispatch.ts).
+    const workflow = parse(workshopWorkflow) as { on: Record<string, unknown> };
+    expect(workflow.on.schedule).toBeUndefined();
+    expect(workflow.on.workflow_dispatch).toBeDefined();
   });
 });
 
@@ -669,18 +666,60 @@ describe("merge decision", () => {
     expect(renamed.reasons[0]).toContain("src/middleware/auth.ts");
   });
 
-  it("starts the review again when it failed, and stops retrying after a few", () => {
+  it("starts the review again when it failed, and waits before retrying after a few", () => {
     const failed = { status: "completed", conclusion: "failure" };
     expect(mergeDecision(baseInput({ claudeReviewRuns: [failed] })).action).toBe("review");
+    const justFailed = { ...failed, updated_at: new Date().toISOString() };
+    expect(
+      mergeDecision(baseInput({ claudeReviewRuns: Array(MAX_REVIEW_ATTEMPTS).fill(justFailed) }))
+        .action,
+    ).toBe("wait");
+    // A run with no time can't hold it forever: it reads as long ago.
     expect(
       mergeDecision(baseInput({ claudeReviewRuns: Array(MAX_REVIEW_ATTEMPTS).fill(failed) }))
         .action,
-    ).toBe("blocked");
+    ).toBe("review");
     expect(
       mergeDecision(
         baseInput({ claudeReviewRuns: [failed, { status: "completed", conclusion: "success" }] }),
       ).action,
     ).toBe("merge");
+  });
+
+  it("tries a failed review again once the wait after the last failure has passed", () => {
+    // Dec 14, 2026: two reviews failed while the usage limit was reached, and the
+    // pull request then waited for a person all day.
+    const now = new Date("2026-12-14T20:00:00Z");
+    const failedAt = (ms: number) => ({
+      status: "completed",
+      conclusion: "failure",
+      updated_at: new Date(now.getTime() - ms).toISOString(),
+    });
+    const hours = (n: number) => n * 3_600_000;
+    const recent = mergeDecision(
+      baseInput({ claudeReviewRuns: [failedAt(hours(5)), failedAt(hours(1))], now }),
+    );
+    expect(recent.action).toBe("wait");
+    expect(recent.reasons[0]).toContain("tried again");
+
+    const stale = mergeDecision(
+      baseInput({
+        claudeReviewRuns: [failedAt(hours(6)), failedAt(REVIEW_RETRY_AFTER_MS + 60_000)],
+        now,
+      }),
+    );
+    expect(stale.action).toBe("review");
+    expect(stale.reasons[0]).toContain("starting it again");
+
+    // It gives up for good after enough failures, however old.
+    const exhausted = mergeDecision(
+      baseInput({
+        claudeReviewRuns: Array.from({ length: MAX_REVIEW_FAILURES }, () => failedAt(hours(10))),
+        now,
+      }),
+    );
+    expect(exhausted.action).toBe("blocked");
+    expect(exhausted.reasons[0]).toContain("a person looks at it");
   });
 
   it("waits for the Claude Code review on this commit, and starts it if it never ran", () => {
@@ -2735,8 +2774,6 @@ describe("the merge pass", () => {
 
 interface Step {
   name?: string;
-  id?: string;
-  "continue-on-error"?: boolean;
   if?: string;
   uses?: string;
   run?: string;
@@ -2859,21 +2896,27 @@ describe("the workflow", () => {
     expect(String(check?.run)).not.toContain("review=false");
   });
 
-  it("turns the run red when the foreman fails or returns no plan, after saving its usage", () => {
-    const foreman = job(workflow, "foreman");
-    const names = foreman.steps.map((s) => s.name);
-    const fail = foreman.steps.find((s) => s.name === "Fail when the foreman returned no plan");
-    expect(fail).toBeDefined();
-    // Last, after the usage is saved and uploaded, so the usage line is still written.
-    expect(names.at(-1)).toBe("Fail when the foreman returned no plan");
-    expect(names.indexOf("Upload usage")).toBeLessThan(names.indexOf(fail?.name ?? ""));
-    expect(fail?.if).toContain("always()");
-    expect(fail?.if).toContain("steps.claude.outcome == 'failure'");
-    expect(fail?.if).toContain("steps.claude.outputs.structured_output == ''");
-    expect(fail?.run).toContain("exit 1");
-    // The foreman step itself still doesn't stop the job, so the usage steps run.
-    const claude = foreman.steps.find((s) => s.id === "claude");
-    expect(claude?.["continue-on-error"]).toBe(true);
+  it("lets every agent job reach Ubuntu's package servers over HTTP and HTTPS", () => {
+    // The runner's apt mirror list falls back to security.ubuntu.com over HTTPS;
+    // with only port 80 allowed, the sandbox install failed and the foreman never
+    // ran (Dec 14, 2026, 15:30 and 16:30 Central).
+    const review = parse(claudeReviewWorkflow) as Workflow;
+    const agentJobs: [string, Job][] = [
+      ["foreman", job(workflow, "foreman")],
+      ["work", job(workflow, "work")],
+      ["review_dispatched", job(review, "review_dispatched")],
+    ];
+    for (const [name, j] of agentJobs) {
+      const hosts = String(j.steps[0]?.with?.["allowed-endpoints"] ?? "").split(/\s+/);
+      for (const host of [
+        "azure.archive.ubuntu.com",
+        "archive.ubuntu.com",
+        "security.ubuntu.com",
+      ]) {
+        expect(hosts, `${name} ${host}`).toContain(`${host}:80`);
+        expect(hosts, `${name} ${host}`).toContain(`${host}:443`);
+      }
+    }
   });
 
   it("gives the foreman the intake file and no way to fetch issues itself", () => {
