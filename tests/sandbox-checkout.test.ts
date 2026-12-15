@@ -16,7 +16,7 @@ import {
 } from "../src/evaluation/sandbox-checkout";
 import type { SandboxInstance } from "../src/types";
 
-const REMOTE = "https://artifacts.example/git/ns/ws.git";
+const REMOTE = "https://acct.artifacts.cloudflare.net/git/ns/ws.git";
 const COMMIT = "a".repeat(40);
 const TOKEN = "art_v1/sec+ret=";
 
@@ -32,21 +32,18 @@ describe("checkoutCommandFor", () => {
   });
 
   it.each([
-    ["http://artifacts.example/ws.git", "https"],
-    ["https://user:pw@artifacts.example/ws.git", "credentials"],
-    ["https://artifacts.example/ws.git?x=1", "query"],
-    ["https://artifacts.example/it's.git", "quote"],
+    ["http://acct.artifacts.cloudflare.net/ws.git", "https"],
+    ["https://user:pw@acct.artifacts.cloudflare.net/ws.git", "credentials"],
+    ["https://acct.artifacts.cloudflare.net/ws.git?x=1", "query"],
+    ["https://acct.artifacts.cloudflare.net/it's.git", "quote"],
     ["not a url", "valid URL"],
-    ["https://127.0.0.1/ws.git", "public host"],
-    ["https://169.254.169.254/latest", "public host"],
-    ["https://10.0.0.5/ws.git", "public host"],
-    ["https://[::1]/ws.git", "public host"],
-    ["https://0x7f000001/ws.git", "public host"],
-    ["https://2130706433/ws.git", "public host"],
-    ["https://localhost/ws.git", "public host"],
-    ["https://git.localhost/ws.git", "public host"],
-    ["https://metadata.google.internal/x", "public host"],
-    ["https://intranet/ws.git", "public host"],
+    ["https://127.0.0.1/ws.git", "Stratum git remote"],
+    ["https://169.254.169.254/latest", "Stratum git remote"],
+    ["https://[::1]/ws.git", "Stratum git remote"],
+    ["https://localhost/ws.git", "Stratum git remote"],
+    ["https://evil.example/git/ns/ws.git", "Stratum git remote"],
+    ["https://acct.artifacts.cloudflare.net.evil.example/ws.git", "Stratum git remote"],
+    ["https://artifacts.cloudflare.net/ws.git", "Stratum git remote"],
   ])("refuses the remote %s", (remote, why) => {
     expect(() => checkoutCommandFor(remote, COMMIT)).toThrow(why);
   });
@@ -62,7 +59,7 @@ describe("checkoutCommandFor", () => {
 describe("credentialsFileFor", () => {
   it("names only the host, with the token URL-encoded", () => {
     expect(credentialsFileFor(REMOTE, TOKEN)).toBe(
-      `https://x:${encodeURIComponent(TOKEN)}@artifacts.example\n`,
+      `https://x:${encodeURIComponent(TOKEN)}@acct.artifacts.cloudflare.net\n`,
     );
   });
 });
@@ -165,7 +162,10 @@ describe.skipIf(!hasGit)("the checkout command, run by a shell", () => {
 
   function run(bare: string, commit: string) {
     const work = mkdtempSync(join(tmpdir(), "si139-work-"));
-    writeFileSync(join(work, CHECKOUT_CREDENTIALS_PATH), "https://x:tok@artifacts.example\n");
+    writeFileSync(
+      join(work, CHECKOUT_CREDENTIALS_PATH),
+      "https://x:tok@acct.artifacts.cloudflare.net\n",
+    );
     const command = checkoutCommandFor(REMOTE, commit).replace(`'${REMOTE}'`, `'${bare}'`);
     const result = spawnSync("sh", ["-c", command], { cwd: work, encoding: "utf8" });
     return { work, ...result };

@@ -53,14 +53,17 @@ export interface CheckoutResult {
   present: ReadonlySet<string>;
 }
 
+/** The host every Stratum git remote is under (see `artifactsRepoNameFromRemote`). */
+const ARTIFACTS_HOST_SUFFIX = ".artifacts.cloudflare.net";
+
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const PRESENT_PREFIX = "stratum-present:";
 
 /**
  * The remote as git should be given it, or an error saying why it cannot be.
  *
- * Only plain https remotes with no user, password, query or fragment are
- * accepted: the token travels in the credentials file, so a remote that
+ * Only plain https remotes on Stratum's git host, with no user, password,
+ * query or fragment, are accepted: the token travels in the credentials file, so a remote that
  * carries its own credentials is a mistake upstream, and anything that is not
  * https would send the token somewhere it was not meant for. The result is
  * single-quoted into a shell command, so a quote in it is refused too.
@@ -80,31 +83,17 @@ function checkedRemote(remote: string): URL {
     throw new Error("Checkout remote must not have a query or fragment");
   }
   if (url.href.includes("'")) throw new Error("Checkout remote must not contain a quote");
-  if (!isNamedPublicHost(url.hostname)) {
-    throw new Error("Checkout remote must name a public host, not an address or a local name");
+  // The token is a Stratum git credential, so it goes only to Stratum's git
+  // host: Cloudflare Artifacts, the same pin `artifactsRepoNameFromRemote`
+  // puts on every token the Worker mints. That host is Cloudflare's, so its
+  // name cannot be pointed at a private or attacker-run address.
+  if (
+    !url.hostname.endsWith(ARTIFACTS_HOST_SUFFIX) ||
+    url.hostname === ARTIFACTS_HOST_SUFFIX.slice(1)
+  ) {
+    throw new Error("Checkout remote must be a Stratum git remote (*.artifacts.cloudflare.net)");
   }
   return url;
-}
-
-/**
- * Is `hostname` a DNS name that could be public? A repository remote is always
- * one (Stratum's own git host), so anything else is refused before the token
- * is staged: an IP literal of any kind (which is how loopback, private,
- * link-local and metadata addresses are written), `localhost`, a one-label
- * name, and the suffixes reserved for local or internal use. This cannot stop
- * a public name that resolves to a private address; the sandbox's network and
- * the fact that the remote comes from Stratum's own records, never a request,
- * are what cover that.
- */
-function isNamedPublicHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/\.$/, "");
-  if (host === "" || host.startsWith("[") || host.includes(":")) return false; // IPv6
-  if (/^[0-9.]+$/.test(host)) return false; // IPv4, any spelling WHATWG normalises
-  if (/^0x[0-9a-f]+$/.test(host)) return false;
-  if (!host.includes(".")) return false;
-  const reserved = [".localhost", ".local", ".internal", ".home.arpa", ".lan", ".intranet"];
-  if (host === "localhost" || reserved.some((suffix) => host.endsWith(suffix))) return false;
-  return true;
 }
 
 /**

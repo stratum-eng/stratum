@@ -146,9 +146,10 @@ behavior; it records it.
 
 `src/merge/post-merge.ts` runs `MergePolicy.postMergeCommand` in a sandbox
 against the merge commit. It shares the in-sandbox checkout with the evaluator
-but not `installCommandFor`, so `--ignore-scripts` does not reach it. It is out of scope
-for the code change this ADR accompanies, but it must be named, because it is
-strictly more exposed than the path that was fixed:
+but not `installCommandFor`, so `--ignore-scripts` does not reach it. SI-139
+moved its checkout into the sandbox and its write token out of it, but its
+command still runs without that mitigation, and it is strictly more exposed
+than the evaluator path:
 
 - It runs untrusted merged code in the same request that may revert the
   merge. Since SI-139 the sandbox gets only a read-scoped token, and the
