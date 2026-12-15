@@ -509,11 +509,12 @@ export function mergeDecision({
       };
     }
     if (failed >= MAX_REVIEW_ATTEMPTS) {
-      // A run with no time reads as just now, so it never retries early.
+      // A run with no time (GitHub always gives one) reads as long ago, so it
+      // can't hold the pull request forever; MAX_REVIEW_FAILURES still ends it.
       const lastFailed = Math.max(
         ...reviewRuns.map((run) => {
           const at = Date.parse(run.updated_at ?? run.created_at ?? "");
-          return Number.isNaN(at) ? now.getTime() : at;
+          return Number.isNaN(at) ? 0 : at;
         }),
       );
       if (now.getTime() - lastFailed < REVIEW_RETRY_AFTER_MS) {

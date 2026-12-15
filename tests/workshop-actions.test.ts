@@ -674,10 +674,16 @@ describe("merge decision", () => {
   it("starts the review again when it failed, and waits before retrying after a few", () => {
     const failed = { status: "completed", conclusion: "failure" };
     expect(mergeDecision(baseInput({ claudeReviewRuns: [failed] })).action).toBe("review");
+    const justFailed = { ...failed, updated_at: new Date().toISOString() };
+    expect(
+      mergeDecision(baseInput({ claudeReviewRuns: Array(MAX_REVIEW_ATTEMPTS).fill(justFailed) }))
+        .action,
+    ).toBe("wait");
+    // A run with no time can't hold it forever: it reads as long ago.
     expect(
       mergeDecision(baseInput({ claudeReviewRuns: Array(MAX_REVIEW_ATTEMPTS).fill(failed) }))
         .action,
-    ).toBe("wait");
+    ).toBe("review");
     expect(
       mergeDecision(
         baseInput({ claudeReviewRuns: [failed, { status: "completed", conclusion: "success" }] }),
