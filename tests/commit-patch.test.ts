@@ -379,6 +379,8 @@ describe("commit route patch validation", () => {
     const sha256 = createHash("sha256").update(DIFF, "utf8").digest("hex");
     await app.fetch(req({ diff: DIFF, base: "abc1234", sha256 }), await seededEnv());
     expect(vi.mocked(cloneRepo)).toHaveBeenCalledTimes(1);
+    // A diff is applied to the index alone, so nothing is checked out (SI-45).
+    expect(vi.mocked(cloneRepo).mock.calls[0]?.[3]).toMatchObject({ noCheckout: true });
   });
 
   it.each([
@@ -454,6 +456,8 @@ describe("commit route patch validation", () => {
   it("lets a patch-only commit past validation to the clone", async () => {
     await app.fetch(req({ patch: { "a.txt": "@@ -1 +1 @@\n-a\n+b\n" } }), await seededEnv());
     expect(vi.mocked(cloneRepo)).toHaveBeenCalledTimes(1);
+    // A patch reads the file it changes from the checked-out copy.
+    expect(vi.mocked(cloneRepo).mock.calls[0]?.[3]).not.toHaveProperty("noCheckout");
   });
 });
 

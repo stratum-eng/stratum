@@ -52,6 +52,7 @@ import {
   updateWorkspaceFromProject,
   withDiffBuildSlot,
 } from "../storage/git-ops";
+import { writeIndexFromTree } from "../storage/index-from-tree";
 import { artifactsRepoExists, forkArtifactsRepo } from "../storage/rpc-dispose";
 import {
   type FencedProject,
@@ -98,7 +99,7 @@ import {
   ok,
   unauthorized,
 } from "../utils/response";
-import { err } from "../utils/result";
+import { err, fromPromise } from "../utils/result";
 import { isStringRecord, isValidSlug, isValidUuid } from "../utils/validation";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -1540,8 +1541,15 @@ app.post("/:name/commit", async (c) => {
   // A workspace fork copies the project's default branch under the same name, so
   // commits must target that ref ("main" for native repos, master/trunk/… for imports).
   const workspaceBranch = projectDefaultBranch(project);
+  // A bundle or a whole diff never reads the working tree (SI-45): a bundle
+  // lands as objects and a ref, and a diff is applied to the index, which is
+  // written from the head's tree below. Checking every file out would hold
+  // each one in the isolate a second time. Files, patches, deletes and
+  // renames still work on a checked-out copy.
+  const objectsOnly = bundleInput !== null || diffs !== null;
   const cloneResult = await cloneRepo(workspace.remote, workspaceToken, logger, {
     ref: workspaceBranch,
+    ...(objectsOnly ? { noCheckout: true } : {}),
   });
   if (!cloneResult.success) {
     logger.error("Failed to clone repo", cloneResult.error);
@@ -1549,6 +1557,13 @@ app.post("/:name/commit", async (c) => {
   }
 
   const { fs, dir } = cloneResult.data;
+  if (diffs !== null) {
+    const indexed = await fromPromise(writeIndexFromTree(fs, dir));
+    if (!indexed.success) {
+      logger.error("Failed to write the index for a diff", indexed.error);
+      return internalError("Failed to read the workspace head");
+    }
+  }
   // Protected configuration (.stratum/, .github/) is enforced on the change,
   // not the commit: the evaluation flags it from the change's diff and
   // promotion then needs approval or a signed-in person, however the commits
