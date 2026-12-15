@@ -368,6 +368,18 @@ jobs:
           path: ${{ runner.temp }}/usage/usage.json
           retention-days: 7
 
+      # Last, once the usage is saved: a foreman that failed (usage limit, auth
+      # error) or returned no plan turns the run red, so a stopped workshop shows
+      # in Actions (SI-203). An empty queue still returns a plan with no tasks,
+      # and stays green.
+      - name: Fail when the foreman returned no plan
+        if: always() && (steps.claude.outcome == 'failure' || (steps.claude.outcome == 'success' && steps.claude.outputs.structured_output == ''))
+        env:
+          OUTCOME: ${{ steps.claude.outcome }}
+        run: |
+          echo "::error::The foreman returned no plan (its step: $OUTCOME), so nothing was planned this run. Its usage line on the scoreboard says more."
+          exit 1
+
   # Plain code, in a fresh machine the agent never touched, so the Stratum token
   # used here is out of the agent's reach.
   plan:
