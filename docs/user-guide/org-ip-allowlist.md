@@ -127,6 +127,10 @@ The org's audit log records:
   minutes. A burst of refused requests, or requests from many addresses, cannot
   flood the log.
 
+When an account is deleted, its `org.ip_access_denied` entries, and those of its
+agents, lose the address and path. The entry stays, with the method and time,
+and its actor becomes `deleted-user` like the account's other entries.
+
 ## Changes take effect immediately
 
 The allowlist is read from the database with the same query that checks org

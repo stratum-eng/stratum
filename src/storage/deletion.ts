@@ -906,6 +906,50 @@ export async function anonymizeUserContributions(
 }
 
 /**
+ * Remove the client IP and request path from the `org.ip_access_denied` audit
+ * rows of an account being erased (SI-180): rows where the account itself was
+ * refused, and rows for its agents. The org keeps the entry (who was refused,
+ * when, the method), but not where the person was connecting from.
+ *
+ * Migration 109's rule D accepts exactly this edit (`json_remove` of `$.ip`
+ * and `$.path`, nothing else) and only while the users row has `deleting_at`
+ * set, so it is (re)asserted first. It has to run before
+ * `anonymizeUserContributions` rewrites `actor_id` and before the cascade
+ * deletes the agents, because after either the rows can no longer be tied to
+ * this account. Idempotent: a re-run finds no `ip` or `path` left.
+ */
+export async function scrubErasedUserIps(
+  db: D1Database,
+  userId: string,
+  logger: Logger,
+): Promise<Result<{ scrubbed: number }, AppError>> {
+  try {
+    await db
+      .prepare("UPDATE users SET deleting_at = COALESCE(deleting_at, ?) WHERE id = ?")
+      .bind(new Date().toISOString(), userId)
+      .run();
+    const result = await db
+      .prepare(
+        `UPDATE audit_log SET detail = json_remove(detail, '$.ip', '$.path')
+         WHERE action = 'org.ip_access_denied'
+           AND json_valid(detail)
+           AND (json_type(detail, '$.ip') IS NOT NULL OR json_type(detail, '$.path') IS NOT NULL)
+           AND (actor_id = ? OR actor_id IN (SELECT id FROM agents WHERE owner_id = ?))`,
+      )
+      .bind(userId, userId)
+      .run();
+    const scrubbed = result.meta?.changes ?? 0;
+    if (scrubbed > 0)
+      logger.info("Removed IPs from refused-address audit rows", { userId, scrubbed });
+    return ok({ scrubbed });
+  } catch (error) {
+    const appError = toAppError(error);
+    logger.error("Failed to remove IPs from refused-address audit rows", appError, { userId });
+    return err(appError);
+  }
+}
+
+/**
  * Erase `userId` — and the account's email — from audit_log `subject` and
  * `detail` (#425). `actor_id` is handled with the other identity columns by
  * `anonymizeUserContributions`; this covers the rest of the row, where a
@@ -1180,6 +1224,7 @@ async function cascadeOwnedProject(
 /**
  * GDPR-grade account erasure. Order is load-bearing:
  *   1. delete owned projects (so only cross-project rows remain to anonymize),
+ *   1b. remove IPs from the account's refused-address audit rows (SI-180),
  *   2. anonymize the remainder,
  *   3. drop agents / sessions / memberships / identities / SCIM mappings,
  *   4. resolve sole-owner orgs (promote or delete — never blocks),
@@ -1207,9 +1252,18 @@ export async function deleteAccountCascade(
       }
     }
 
+    // 1b) IPs and paths in this account's refused-address audit rows (SI-180),
+    //     before step 2 rewrites the actor that ties a row to the account. If
+    //     it fails, the actor rewrite waits for the re-drive, so the rows can
+    //     still be found then.
+    const ipsScrubbed = await scrubErasedUserIps(db, userId, logger);
+    if (!ipsScrubbed.success) residuals.push(`account:audit-ips:${ipsScrubbed.error.code}`);
+
     // 2) Anonymize the cross-project remainder.
-    const anonymized = await anonymizeUserContributions(db, userId, logger);
-    if (!anonymized.success) residuals.push(`account:anonymize:${anonymized.error.code}`);
+    if (ipsScrubbed.success) {
+      const anonymized = await anonymizeUserContributions(db, userId, logger);
+      if (!anonymized.success) residuals.push(`account:anonymize:${anonymized.error.code}`);
+    }
 
     // 2b) The account's email in mirrored pull requests' recorded commit
     //     authors (SI-184), which org-owned projects keep. Read while the users
