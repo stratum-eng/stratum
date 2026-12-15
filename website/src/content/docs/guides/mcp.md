@@ -440,6 +440,13 @@ nested deeper than 64 are refused. The answer adds `bundle`, with the `ref`,
 the `head` it landed on, the `tip`, the number of `commits` and the `changed`
 paths, beside `landed`.
 
+A bundle is often the smallest way to send a large generated file, such as a
+regenerated lockfile. Its pack stores the new file as a compressed delta against
+the copy already in the workspace, so only what changed is sent. A lockfile
+whose `git diff` is 300 KB, mostly integrity hashes, can come to around 30 KB
+as a bundle, about 40 KB in base64. Compare the two with `wc -c` before you
+send.
+
 ### Changing a large file with a patch
 
 `patch` changes a file without sending all of it, which matters when the file

@@ -57,7 +57,10 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
    it (`split -b 900k`), send each part with `stratum_commit_part` and its sha256, then call
    `stratum_commit` with `upload`, `parts`, the whole diff's `sha256` and `base`. A git bundle
    (`git bundle create <file> <workspace head>..HEAD`, sent as base64 parts with
-   `kind: "bundle"`) keeps your commits, and lands fast-forward only.
+   `kind: "bundle"`) keeps your commits, and lands fast-forward only. For a large generated
+   file, such as a regenerated lockfile, send a bundle rather than a diff: it holds the file
+   as a compressed delta against the workspace's copy, often a tenth of the diff's size (a
+   300 KB lockfile diff came to 37 KB of bundle base64). Check its size with `wc -c` first.
 
    **Before you push, if you changed anything under `docs/user-guide/` or `docs/api/`, run
    `cd website && npm run sync:guides` and commit the regenerated pages** under
