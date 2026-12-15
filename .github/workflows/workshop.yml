@@ -33,10 +33,10 @@
 name: Workshop
 
 on:
-  # Hourly. GitHub's cron is UTC: these hours cover 8 AM to 8 PM Central in both
-  # CST and CDT, and the gate drops the runs outside it.
-  schedule:
-    - cron: "7 0-2,13-23 * * *"
+  # No `schedule`: GitHub started this repository's scheduled runs hours late or
+  # not at all, so Stratum's own Worker dispatches this every hour from 8 AM to
+  # 8 PM Central (src/services/workshop-dispatch.ts, on while
+  # WORKSHOP_DISPATCH_PROJECT is set in wrangler.toml).
   workflow_dispatch:
     inputs:
       dry_run:

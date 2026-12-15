@@ -1,8 +1,9 @@
 # The workshop in GitHub Actions
 
-The workshop runs as a scheduled GitHub Actions workflow,
-[`.github/workflows/workshop.yml`](../../.github/workflows/workshop.yml), so it
-needs no chat session to start anything. This page is its runbook: what it
+The workshop runs as a GitHub Actions workflow,
+[`.github/workflows/workshop.yml`](../../.github/workflows/workshop.yml), that
+Stratum's own Worker starts every hour, so it needs no chat session to start
+anything. This page is its runbook: what it
 needs, how to turn it off, what it costs and how a change gets merged. What the
 agents do is in [`README.md`](README.md) and the prompts beside it.
 
@@ -27,7 +28,7 @@ reads as 0, so a typo stops work rather than lifting a cap:
 
 | Variable | Default | What |
 | --- | --- | --- |
-| `WORKSHOP` | unset (off) | Exactly `on` lets scheduled and hand-started runs go on. Unset or any other value stops them at the gate; a hand-started dry run still plans |
+| `WORKSHOP` | unset (off) | Exactly `on` lets runs go on, whether the Worker or a person started them. Unset or any other value stops them at the gate; a hand-started dry run still plans |
 | `WORKSHOP_SLOTS` | 1 | Agent jobs per run (the ramp's slots). The work job's `max-parallel` is 2, so going past 2 also needs a workflow change |
 | `WORKSHOP_DAILY_TASKS` | 2 | New tasks the workshop may start in a Central-time day. Resuming or reviewing an existing task doesn't count |
 | `WORKSHOP_FOREMAN_MAX_TURNS`, `WORKSHOP_FOREMAN_BUDGET_USD` | 60, 3 | Caps on one foreman run |
@@ -49,14 +50,13 @@ reads as 0, so a typo stops work rather than lifting a cap:
 ## What a run does
 
 Hourly from 8 AM to 8 PM Central. GitHub starts this repository's scheduled
-runs hours late or not at all, so Stratum's own Worker starts it instead, at
-half past each hour, with `workflow_dispatch` on `main`
+runs hours late or not at all, so the workflow has no `schedule`: Stratum's own
+Worker starts it, at half past each hour, with `workflow_dispatch` on `main`
 (`src/services/workshop-dispatch.ts`, on while `WORKSHOP_DISPATCH_PROJECT` is
 set in `wrangler.toml`; delete that line to stop it). It skips an hour while
 the newest workshop run is still going or started under 45 minutes ago, and
-uses a GitHub App token limited to this repository's Actions. The workflow's
-own minute-7 cron is still there, so a late GitHub tick can still start a run
-(the gate drops the hours outside). `workflow_dispatch` runs it any time, and
+uses a GitHub App token limited to this repository's Actions. Without that
+setting nothing starts the workshop on its own. `workflow_dispatch` runs it any time, and
 its **dry run** option runs the foreman but starts and merges nothing. One run
 at a time: a run that is waiting is replaced by the next, never stacked.
 

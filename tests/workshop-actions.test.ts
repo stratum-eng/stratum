@@ -159,17 +159,12 @@ describe("working hours", () => {
     expect(inWorkingHours(new Date("2026-07-09T13:07:00Z"))).toBe(true); // 8:07 CDT
   });
 
-  it("schedules every hour the window can fall in, in both CST and CDT", () => {
-    const workflow = parse(workshopWorkflow) as { on: { schedule: { cron: string }[] } };
-    const cron = workflow.on.schedule[0]?.cron;
-    expect(cron).toBe("7 0-2,13-23 * * *");
-    const hours = new Set([0, 1, 2, ...Array.from({ length: 11 }, (_, i) => 13 + i)]);
-    // CDT is UTC-5: 8 AM-8 PM is 13:00-01:00 UTC. CST is UTC-6: 14:00-02:00 UTC.
-    for (const offset of [5, 6]) {
-      for (let central = 8; central <= 20; central++) {
-        expect(hours.has((central + offset) % 24)).toBe(true);
-      }
-    }
+  it("has no GitHub schedule: Stratum's Worker starts it with workflow_dispatch", () => {
+    // GitHub started the scheduled runs hours late or not at all, so a schedule
+    // could start a run on top of the Worker's (src/services/workshop-dispatch.ts).
+    const workflow = parse(workshopWorkflow) as { on: Record<string, unknown> };
+    expect(workflow.on.schedule).toBeUndefined();
+    expect(workflow.on.workflow_dispatch).toBeDefined();
   });
 });
 
