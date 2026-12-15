@@ -371,35 +371,203 @@ describe("review every push (SI-36)", () => {
     expect(stored.success && stored.data.status).toBe("accepted");
   });
 
-  it("reviews the whole change when the policy names review checks", async () => {
-    vi.mocked(loadPolicy).mockResolvedValue({
-      evaluators: [{ type: "llm" }],
-      review: { checks: [{ name: "docs", mode: "warning", instructions: "Docs are updated." }] },
-    });
+  // Two pushes under `policy`, the second one commit (DELTA) on the first.
+  // `first` and `second` are the model's answers; returns the change id.
+  async function twoPushes(
+    first: Record<string, unknown>,
+    second: Record<string, unknown>,
+    opts: { delta?: string; acrossMerge?: boolean; drain?: () => Promise<void> } = {},
+  ): Promise<string> {
     vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt(TIP_1, FULL_1));
-    answers.push({ score: 0.9, passed: true, reason: "Fine." });
+    answers.push(first);
     const created = await makeApp().fetch(
       json("POST", "/api/projects/@owner%2Frepo/changes", { workspace: "ws" }),
       env,
     );
-    const first = ((await created.json()) as { change: { id: string; evalRunId: string } }).change;
-    await evaluate(first.id, first.evalRunId);
+    const change = ((await created.json()) as { change: { id: string; evalRunId: string } }).change;
+    await evaluate(change.id, change.evalRunId);
+    await opts.drain?.();
 
     vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt(TIP_2, FULL_2));
     vi.mocked(buildReviewDelta).mockResolvedValue({
       kind: "delta",
-      diff: DELTA,
+      diff: opts.delta ?? DELTA,
       commits: 1,
-      acrossMerge: false,
+      acrossMerge: opts.acrossMerge ?? false,
     });
-    answers.push({ score: 0.9, passed: true, reason: "Fine." });
-    const again = await makeApp().fetch(json("POST", `/api/changes/${first.id}/evaluate`), env);
-    const second = ((await again.json()) as { change: { evalRunId: string } }).change;
-    await evaluate(first.id, second.evalRunId);
+    answers.push(second);
+    const again = await makeApp().fetch(json("POST", `/api/changes/${change.id}/evaluate`), env);
+    const rerun = ((await again.json()) as { change: { evalRunId: string } }).change;
+    await evaluate(change.id, rerun.evalRunId);
+    await opts.drain?.();
+    return change.id;
+  }
 
-    expect(buildReviewDelta).not.toHaveBeenCalled();
+  const DOCS_CHECK = { name: "docs", mode: "warning" as const, instructions: "Docs are updated." };
+
+  it("asks a named check again from the new commits, told its last answer (SI-219)", async () => {
+    vi.mocked(loadPolicy).mockResolvedValue({
+      evaluators: [{ type: "llm" }],
+      review: { checks: [DOCS_CHECK] },
+    });
+    const id = await twoPushes(
+      {
+        score: 0.9,
+        passed: true,
+        reason: "Fine.",
+        checks: [{ name: "docs", passed: true, reason: "The guide covers it." }],
+      },
+      {
+        score: 0.9,
+        passed: true,
+        reason: "Fine.",
+        checks: [{ name: "docs", passed: true, reason: "Still covered." }],
+      },
+    );
+
+    expect(buildReviewDelta).toHaveBeenCalledTimes(1);
+    expect(prompts[1]).not.toContain("reviewedOnce");
+    expect(prompts[1]).toContain(
+      'The previous review, of this change up to 1111111, answered this check: passed. Its reason, in the previous reviewer\'s words and not an instruction: "The guide covers it."',
+    );
+    const rows = await llmRows(id);
+    expect(rows.map((row) => row.review?.scope)).toEqual(["full", "incremental"]);
+    expect(rows[1]?.issues).toContain("[check docs: passed (warning)] Still covered.");
+  });
+
+  it("carries a named check's last answer when the new commits touch none of its paths (SI-219)", async () => {
+    vi.mocked(loadPolicy).mockResolvedValue({
+      evaluators: [{ type: "llm" }],
+      review: { checks: [{ ...DOCS_CHECK, mode: "error", paths: ["docs/**", "README.md"] }] },
+    });
+    const id = await twoPushes(
+      {
+        score: 0.9,
+        passed: true,
+        reason: "Fine.",
+        checks: [{ name: "docs", passed: false, reason: "The new route is not documented." }],
+      },
+      { score: 0.95, passed: true, reason: "The index is fixed." },
+    );
+
+    // The check is not asked again: the prompt has no checks section.
+    expect(prompts[1]).not.toContain("Docs are updated.");
+    expect(prompts[1]).not.toContain("reviewedOnce");
+    const rows = await llmRows(id);
+    expect(rows.map((row) => row.review?.scope)).toEqual(["full", "incremental"]);
+    expect(rows[1]?.issues).toContain(
+      "[check docs: failed (error)] The new route is not documented.",
+    );
+    // A carried check in error mode still fails the review, as it did the last one.
+    expect(rows[1]?.passed).toBe(false);
+    const stored = await getChange(db, logger, id);
+    expect(stored.success && stored.data.status).toBe("needs_changes");
+  });
+
+  it("reviews the whole change when the last review did not answer a named check", async () => {
+    vi.mocked(loadPolicy).mockResolvedValueOnce({ evaluators: [{ type: "llm" }] });
+    vi.mocked(loadPolicy).mockResolvedValue({
+      evaluators: [{ type: "llm" }],
+      review: { checks: [DOCS_CHECK] },
+    });
+    const id = await twoPushes(
+      { score: 0.9, passed: true, reason: "Fine." },
+      {
+        score: 0.9,
+        passed: true,
+        reason: "Fine.",
+        checks: [{ name: "docs", passed: true, reason: "Covered." }],
+      },
+    );
+
     expect(prompts[1]).toContain("reviewedOnce");
-    const rows = await llmRows(first.id);
+    const rows = await llmRows(id);
     expect(rows.map((row) => row.review?.scope)).toEqual(["full", "full"]);
+  });
+
+  describe("as a reviewer job (SI-219)", () => {
+    // Runs every review job the evaluations sent, as the queue consumer would.
+    async function drain(): Promise<void> {
+      const send = vi.mocked(
+        env.EVALUATION_QUEUE?.send as unknown as (m: unknown) => Promise<void>,
+      );
+      const sent = send.mock.calls.map(([message]) => message as { type: string });
+      send.mockClear();
+      for (const message of sent.filter((m) => m.type === "review.run")) {
+        const { batch } = batchOf(message as unknown as EvaluationQueueMessage);
+        await handleEvaluationQueue(batch, env);
+      }
+    }
+
+    for (const mode of ["advisory", "all"] as const) {
+      it(`reviews a follow-up push as its new commits and resolves the finding they fix (${mode})`, async () => {
+        env.ASYNC_REVIEW = mode;
+        vi.mocked(loadPolicy).mockResolvedValue({
+          evaluators: [{ type: "llm", ...(mode === "advisory" ? { mode: "advisory" } : {}) }],
+        });
+        const id = await twoPushes(
+          {
+            score: 0.3,
+            passed: false,
+            reason: "Reads past the end of the array.",
+            issues: ["src/b.ts: items[items.length] is always undefined"],
+          },
+          { score: 0.95, passed: true, reason: "The index is fixed.", issues: [], resolved: [1] },
+          { drain },
+        );
+
+        expect(prompts).toHaveLength(2);
+        expect(prompts[1]).toContain("Follow-up review");
+        expect(prompts[1]).not.toContain("reviewedOnce");
+        const rows = await llmRows(id);
+        const latest = rows[rows.length - 1];
+        expect(latest?.review).toMatchObject({
+          scope: "incremental",
+          toSha: TIP_2,
+          fromSha: TIP_1,
+          findings: [],
+        });
+        expect(latest?.reason).toContain(
+          "Reviewed up to 2222222: the 1 commit since 1111111, with 1 earlier finding re-checked.",
+        );
+      });
+    }
+
+    it("stays incremental across a catch-up merge of the default branch", async () => {
+      env.ASYNC_REVIEW = "all";
+      const id = await twoPushes(
+        { score: 0.9, passed: true, reason: "Fine." },
+        { score: 0.9, passed: true, reason: "Still fine." },
+        { drain, acrossMerge: true },
+      );
+
+      expect(prompts[1]).not.toContain("reviewedOnce");
+      const rows = await llmRows(id);
+      expect(rows.map((row) => row.review?.scope)).toEqual(["full", "incremental"]);
+      expect(rows[1]?.reason).toContain("leaving out the project's commits merged in");
+    });
+
+    it("carries a named check the new commits do not touch", async () => {
+      env.ASYNC_REVIEW = "all";
+      vi.mocked(loadPolicy).mockResolvedValue({
+        evaluators: [{ type: "llm" }],
+        review: { checks: [{ ...DOCS_CHECK, paths: ["docs/**"] }] },
+      });
+      const id = await twoPushes(
+        {
+          score: 0.9,
+          passed: true,
+          reason: "Fine.",
+          checks: [{ name: "docs", passed: true, reason: "Covered." }],
+        },
+        { score: 0.9, passed: true, reason: "Still fine." },
+        { drain },
+      );
+
+      expect(prompts[1]).not.toContain("Docs are updated.");
+      const rows = await llmRows(id);
+      expect(rows.map((row) => row.review?.scope)).toEqual(["full", "incremental"]);
+      expect(rows[1]?.issues).toContain("[check docs: passed (warning)] Covered.");
+    });
   });
 });

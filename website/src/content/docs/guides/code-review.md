@@ -319,7 +319,7 @@ The index is fixed. The earlier finding is resolved. Reviewed up to 2222222: the
 A review that did not finish (it failed closed, timed out, or its
 `maxReviewChars` budget ran out before every file was read) marks nothing. Nor
 does a failing review that a follow-up could not re-check: one that failed on a
-low score with no blocking finding, or on a named check. When an earlier review finished at
+low score with no blocking finding. When an earlier review finished at
 another commit, its reason, and the change's own, say which commits after that
 one have not been reviewed. Every other evaluator, the secret scan included, still reads
 the whole change, and a follow-up review counts against the same AI review
@@ -332,15 +332,25 @@ in with the default branch's commits, and still re-checks the earlier findings.
 Its reason says so ("leaving out the project's commits merged in"). A file both
 the change and the default branch edited is shown whole from the reviewed commit
 to the tip. A catch-up merge that brought nothing of the change's own needs no
-review at all: the earlier findings carry forward as they were, unless the
-policy names [named review checks](#named-checks), which are answered from the
-whole change.
+review at all: the earlier findings carry forward as they were, and so do the
+answers to [named review checks](#named-checks).
 
 A follow-up keeps only what is new. A finding that repeats an earlier one (same
 file, a nearby line and the same category) is dropped, since the earlier one is
 listed again anyway, and so is a minor or nit finding on lines the new commits
 did not change. Blocker and major findings are kept wherever they are. The first
 review of a change is a complete pass.
+
+A follow-up answers [named review checks](#named-checks) too, for the whole
+change. A check whose `paths` the new commits don't touch keeps its last answer
+without being asked again. Any other check is asked again from the new commits,
+with the last answer and its reason, and that answer stands unless the new
+commits change it: adding the missing docs page can turn a failed `docs` check
+into a pass. A check in `error` mode that failed the last review keeps failing
+the change until a follow-up says it is met.
+
+A review run in the background (see below) is a follow-up in the same way: it
+reads only the new commits and re-checks the earlier findings and checks.
 
 The whole change is reviewed again instead:
 
@@ -351,8 +361,8 @@ The whole change is reviewed again instead:
   fresh review of the whole change;
 - after a failing review that named no finding to re-check, or one that left
   more than 30 open;
-- when the policy names [named review checks](#named-checks), since they are
-  questions about the whole change;
+- when the policy names a [named review check](#named-checks) the last review
+  did not answer, such as one added since;
 - when the new commits net to no change, or are no smaller than the change;
 - when the history Stratum reads (the last 64 commits or so) can't show whether
   the default branch was merged in since the last review, rather than guess.
@@ -528,6 +538,11 @@ review:
         FAIL when the change alters an API route, an MCP tool, a policy key or the
         CLI and does not update docs/user-guide/ or docs/api/. PASS when the
         description has a credible "No docs needed: <reason>" line.
+      paths:                    # optional: what the check is about
+        - src/**
+        - cli/**
+        - docs/user-guide/**
+        - docs/api/**
 ```
 
 - **Up to five checks**, each with up to 3,000 characters of instructions. They
@@ -553,6 +568,12 @@ review:
   `stratum/review/<name>`: `success` when it passed, `failure` when it failed,
   whose description says whether it blocks. The status is information: to make
   GitHub require it, add it to the branch's required checks.
+- **`paths` (optional)** lists up to 20 file globs, each up to 200 characters,
+  saying what the check is about. On a [follow-up push](#follow-up-pushes-are-reviewed-as-their-new-commits)
+  whose new commits touch none of them, the check keeps its last answer instead
+  of being asked again. Without `paths`, every follow-up asks the check again.
+  A `paths` list that can't be read is ignored with a note, so the check is
+  asked every time.
 - A check that cannot be used (a bad name, a repeated name, a `mode` other than
   `warning` or `error`, no instructions) does not run, and the review's findings
   say so. The rest of the policy is unaffected.

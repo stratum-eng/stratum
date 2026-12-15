@@ -15,7 +15,13 @@
  */
 import type { Env, ProjectEntry } from "../types";
 import type { Logger } from "../utils/logger";
-import type { BillingContext, ChangeIntent, EvalPolicy, EvalResult } from "./types";
+import type {
+  BillingContext,
+  ChangeIntent,
+  EvalPolicy,
+  EvalResult,
+  IncrementalReviewInput,
+} from "./types";
 
 /** Which reviewer a job runs: the platform AI review, or a container (SI-105). */
 export type ReviewerKind = "llm" | "container";
@@ -34,6 +40,12 @@ export interface ReviewerInput {
   policy: EvalPolicy;
   /** The change's diff against its merge base. */
   diff: string;
+  /**
+   * The commits since the change's last review, when they stand for it
+   * (SI-36, SI-219): a reviewer that can read only those does, and re-checks
+   * the earlier findings against them.
+   */
+  incrementalReview?: IncrementalReviewInput;
   /**
    * The workspace tip and merge base the run evaluated. The diff is read from
    * the current tips, so a reviewer compares these with them and gives up on a
