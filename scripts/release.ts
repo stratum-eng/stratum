@@ -11,7 +11,9 @@
  *   notes [version]        Print one release's changelog entries (default: latest)
  *   commit [version]       Print the commit on this branch that introduced a release's
  *                          version (default: latest): the commit its tag belongs on
- *   plan                   Print, as JSON, what an unattended release would do next
+ *   plan                   Print, as JSON, what an unattended release would do next.
+ *                          A scheduled run (GITHUB_EVENT_NAME=schedule) cuts weekly,
+ *                          from Monday, and between those only for a Security entry
  *   prepare [options]      Fold changelog.d/ into Unreleased, cut it, bump package.json,
  *                          package-lock.json and src/version.ts
  *   pr [options]           Run `prepare` on a fresh branch off origin/main and open the
@@ -236,8 +238,20 @@ function commandPlan(): void {
 
   const unreleased = parseChangelog(changelog).sections.find((s) => s.version === UNRELEASED);
   const body = mergeChangelogBodies([unreleased?.body ?? "", ...fragments.map((f) => f.body)]);
-  const plan = planRelease(readPackage().version, body);
+  // Actions sets GITHUB_EVENT_NAME in every step: `schedule` is Release
+  // Autopilot's own cron, anything else (a manual run, a local call) is a person.
+  const lastVersion = latestRelease(changelog);
+  const lastRelease =
+    parseChangelog(changelog).sections.find((s) => s.version === lastVersion)?.date ?? null;
+  const plan = planRelease(readPackage().version, body, {
+    scheduled: process.env.GITHUB_EVENT_NAME === "schedule",
+    today: new Date().toISOString().slice(0, 10),
+    lastRelease,
+  });
   if (!plan.success) fail(plan.error);
+  // Release Autopilot's summary reads only `pending`, so say why in its log.
+  if (!plan.data.pending && plan.data.waiting)
+    console.error(`Not cutting yet: ${plan.data.waiting}`);
   console.log(JSON.stringify(plan.data));
 }
 

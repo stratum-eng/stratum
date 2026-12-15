@@ -29,6 +29,7 @@ import {
   setServerVersion,
   validateChangelog,
   validateFragments,
+  weekStart,
   withUnreleasedBody,
 } from "../scripts/changelog";
 import REAL_SERVER_VERSION from "../src/version.ts?raw";
@@ -884,6 +885,83 @@ describe("planRelease", () => {
         bump: "major",
         hold: "the notes include removed changes",
       },
+    });
+  });
+
+  describe("weekly cadence (SI-215)", () => {
+    const body = "### Added\n- x\n\n### Fixed\n- y";
+    const cut = { pending: true, version: "0.10.0", bump: "minor", hold: null };
+    // 2026-12-14 is a Monday.
+    const scheduled = (today: string, lastRelease: string | null) => ({
+      scheduled: true,
+      today,
+      lastRelease,
+    });
+
+    it("finds the Monday a date's week starts on", () => {
+      expect(weekStart("2026-12-14")).toBe("2026-12-14");
+      expect(weekStart("2026-12-16")).toBe("2026-12-14");
+      expect(weekStart("2026-12-20")).toBe("2026-12-14");
+      expect(weekStart("2026-12-21")).toBe("2026-12-21");
+      expect(weekStart("2027-01-01")).toBe("2026-12-28");
+    });
+
+    it("cuts on a scheduled Monday when the last release was last week", () => {
+      expect(planRelease("0.9.0", body, scheduled("2026-12-21", "2026-12-15"))).toEqual({
+        success: true,
+        data: cut,
+      });
+    });
+
+    it("waits on a later day once this week has a release", () => {
+      const plan = planRelease("0.9.0", body, scheduled("2026-12-16", "2026-12-14"));
+      expect(plan.success && plan.data.pending).toBe(false);
+      expect(plan.success && !plan.data.pending && plan.data.waiting).toMatch(/2026-12-14/);
+    });
+
+    it("waits when this Monday's own release already went out", () => {
+      const plan = planRelease("0.9.0", body, scheduled("2026-12-14", "2026-12-14"));
+      expect(plan.success && plan.data.pending).toBe(false);
+    });
+
+    it("retries on a later day when nothing went out since Monday", () => {
+      expect(planRelease("0.9.0", body, scheduled("2026-12-15", "2026-12-11"))).toEqual({
+        success: true,
+        data: cut,
+      });
+    });
+
+    it("cuts mid-week for a Security entry", () => {
+      expect(
+        planRelease("0.9.0", "### Security\n- x", scheduled("2026-12-16", "2026-12-14")),
+      ).toEqual({
+        success: true,
+        data: { pending: true, version: "0.9.1", bump: "patch", hold: null },
+      });
+    });
+
+    it("cuts the first release with no earlier date", () => {
+      expect(planRelease("0.9.0", body, scheduled("2026-12-16", null))).toEqual({
+        success: true,
+        data: cut,
+      });
+    });
+
+    it("never holds back a manual run", () => {
+      expect(
+        planRelease("0.9.0", body, {
+          scheduled: false,
+          today: "2026-12-16",
+          lastRelease: "2026-12-16",
+        }),
+      ).toEqual({ success: true, data: cut });
+    });
+
+    it("still has nothing to do on a scheduled Monday with no entries", () => {
+      expect(planRelease("0.9.0", "", scheduled("2026-12-21", "2026-12-15"))).toEqual({
+        success: true,
+        data: { pending: false },
+      });
     });
   });
 
