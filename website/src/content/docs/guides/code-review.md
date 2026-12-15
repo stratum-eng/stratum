@@ -560,6 +560,29 @@ review:
 Checks live in `.stratum/policy.yaml`, so they are read from the base branch
 and a change to them is protected configuration, like the rest of the file.
 
+### Which findings block
+
+By default the AI review fails a change on a **blocker** or **major** finding
+the reviewer is at least 70% sure of, and also when its score is under
+`threshold`. `block` in the `llm` entry narrows that to the severities you list:
+
+```yaml
+evaluators:
+  - type: llm
+    block: [blocker]            # or [blocker, major]
+```
+
+- With `block` set, the review passes or fails on its findings alone. A finding
+  of a listed severity, at 70% confidence or more, fails the change; the score
+  no longer does. `[blocker]` lets a change with only major findings through,
+  and those findings are still listed on the change page and the pull request.
+- A failing named check in `error` mode, and an earlier finding that blocked
+  and is still open on a follow-up push, still fail the change.
+- Only `[blocker]` and `[blocker, major]` are accepted. Anything else is
+  ignored and the default applies, so a typo never loosens the gate.
+- A reviewer that answers in the older form, with no severities, is judged as
+  before.
+
 ## The agent reviewer (advisory)
 
 Stratum Review reads the change's diff. The **agent reviewer** reads the whole

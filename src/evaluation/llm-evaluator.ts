@@ -53,6 +53,7 @@ import {
   parseExploreRequests,
 } from "./review-explore";
 import {
+  type FindingSeverity,
   type ReviewFinding,
   VERDICT_SCHEMA,
   blocks,
@@ -743,10 +744,16 @@ export class LLMEvaluator implements Evaluator {
         });
       }
 
-      const verdicts = outcomes.filter(
-        (outcome): outcome is Extract<PartOutcome, { kind: "verdict" }> =>
-          outcome.kind === "verdict",
-      );
+      // With `llm.block` set (SI-131), a part that answered with findings
+      // passes or fails on them alone, by the severities the policy lists.
+      const block = config?.block;
+      const isBlocking = (finding: ReviewFinding) => blocks(finding, block);
+      const verdicts = outcomes
+        .filter(
+          (outcome): outcome is Extract<PartOutcome, { kind: "verdict" }> =>
+            outcome.kind === "verdict",
+        )
+        .map((v) => (block === undefined ? v : judgedByBlock(v, block, threshold)));
       // The weakest part decides: a problem found in one part is a problem in
       // the change, wherever the other parts landed. The score is the lowest
       // any part gave; the reason comes from a part that rejected the change,
@@ -857,13 +864,13 @@ export class LLMEvaluator implements Evaluator {
       const unrecheckable =
         checkFailed ||
         rejecting.some(
-          (v) => !(v.findings.some(blocks) || (v.shape === "legacy" && v.issues.length > 0)),
+          (v) => !(v.findings.some(isBlocking) || (v.shape === "legacy" && v.issues.length > 0)),
         );
       const findings = [...new Set([...open, ...modelIssues])];
       const blocking = [
         ...new Set([
           ...openBlocking,
-          ...sorted.filter(blocks).map(formatFinding),
+          ...sorted.filter(isBlocking).map(formatFinding),
           ...legacyFailing,
         ]),
       ];
@@ -1494,7 +1501,7 @@ function withoutFindings(
   // Only a part left with no findings at all is freed: anything it still
   // reports may be what its low score was for. Otherwise the part's own
   // verdict and score stand as the model gave them.
-  const freed = !outcome.passed && kept.length === 0 && dropped.some(blocks);
+  const freed = !outcome.passed && kept.length === 0 && dropped.some((finding) => blocks(finding));
   return {
     outcome: {
       ...outcome,
@@ -1507,6 +1514,23 @@ function withoutFindings(
     },
     dropped: dropped.length,
   };
+}
+
+/**
+ * A part's verdict under the policy's `llm.block` (SI-131). A part that
+ * answered with findings fails only on a finding of a listed severity, at
+ * or above `BLOCKING_CONFIDENCE`; otherwise it passes, and its score is
+ * raised to the threshold, since the score no longer decides. A part in the
+ * old shape has no severities to judge, so it keeps its own verdict.
+ */
+function judgedByBlock(
+  outcome: Extract<PartOutcome, { kind: "verdict" }>,
+  block: readonly FindingSeverity[],
+  threshold: number,
+): Extract<PartOutcome, { kind: "verdict" }> {
+  if (outcome.shape !== "findings") return outcome;
+  const passed = !outcome.findings.some((finding) => blocks(finding, block));
+  return { ...outcome, passed, score: passed ? Math.max(outcome.score, threshold) : outcome.score };
 }
 
 /**

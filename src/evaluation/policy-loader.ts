@@ -32,7 +32,9 @@ import {
   type ChecksEvaluatorConfig,
   type EvalPolicy,
   type EvaluatorConfig,
+  LLM_BLOCK_SEVERITIES,
   LLM_REASONING_EFFORTS,
+  type LlmBlockSeverity,
   type LlmEvaluatorConfig,
   type LlmReasoningEffort,
   type MergePolicy,
@@ -804,6 +806,7 @@ const LLM_CONFIG_KEYS = new Set([
   "contextChars",
   "explore",
   "advisory",
+  "block",
   "ignore",
   "defaultIgnore",
   "timeoutMs",
@@ -1029,6 +1032,18 @@ export function sanitizeLlmConfig(
     });
   }
 
+  const block = sanitizeBlock(source.block);
+  if (block !== undefined) {
+    config.block = block;
+  } else if (source.block !== undefined) {
+    // Ignored rather than rejected: the safe reading is the default, which
+    // blocks on both blocker and major findings and on a low score.
+    logger.warn('Ignoring llm.block that is not ["blocker"] or ["blocker", "major"]', {
+      field: "llm.block",
+      submitted: forLog(source.block),
+    });
+  }
+
   if (LLM_REASONING_EFFORTS.includes(source.reasoningEffort as LlmReasoningEffort)) {
     config.reasoningEffort = source.reasoningEffort as LlmReasoningEffort;
   } else if (source.reasoningEffort !== undefined) {
@@ -1039,6 +1054,21 @@ export function sanitizeLlmConfig(
   }
 
   return config;
+}
+
+/**
+ * `llm.block` as the policy wrote it, or undefined when it is not a list of
+ * `blocker` and `major` that names `blocker` (SI-131). A list without
+ * `blocker` would let the worst findings through while blocking lesser ones,
+ * so it is ignored rather than guessed at.
+ */
+function sanitizeBlock(value: unknown): LlmBlockSeverity[] | undefined {
+  if (!Array.isArray(value) || value.length === 0 || value.length > LLM_BLOCK_SEVERITIES.length) {
+    return undefined;
+  }
+  if (!value.every((v) => LLM_BLOCK_SEVERITIES.includes(v as LlmBlockSeverity))) return undefined;
+  if (!value.includes("blocker")) return undefined;
+  return LLM_BLOCK_SEVERITIES.filter((severity) => value.includes(severity));
 }
 
 /**

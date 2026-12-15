@@ -130,7 +130,7 @@ export function parseVerdict(text: string): ParsedVerdict | null {
       .filter((f): f is ReviewFinding => f !== null);
     return {
       score,
-      passed: !findings.some(blocks),
+      passed: !findings.some((finding) => blocks(finding)),
       reason,
       findings,
       issues: [],
@@ -154,12 +154,18 @@ export function parseVerdict(text: string): ParsedVerdict | null {
   };
 }
 
-/** Does this finding fail the change on its own? */
-export function blocks(finding: ReviewFinding): boolean {
-  return (
-    (finding.severity === "blocker" || finding.severity === "major") &&
-    finding.confidence >= BLOCKING_CONFIDENCE
-  );
+/** The severities that fail a change when the policy names none (`llm.block`). */
+export const DEFAULT_BLOCK_SEVERITIES: readonly FindingSeverity[] = ["blocker", "major"];
+
+/**
+ * Does this finding fail the change on its own? `block` is the policy's
+ * `llm.block` (SI-131); only `blocker` and `major` are ever listed there.
+ */
+export function blocks(
+  finding: ReviewFinding,
+  block: readonly FindingSeverity[] = DEFAULT_BLOCK_SEVERITIES,
+): boolean {
+  return block.includes(finding.severity) && finding.confidence >= BLOCKING_CONFIDENCE;
 }
 
 /** Data formats by file extension, as a finding names them. */
