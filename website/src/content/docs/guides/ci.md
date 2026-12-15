@@ -471,10 +471,10 @@ Unset or empty, every project may. A project outside the list gets its checks
 `errored` with "first-party CI is not enabled for this project on this
 instance", its deploy pipelines fail the same way, and nothing is sent to the
 executor. The executor limits how many jobs each project runs and queues, and
-Stratum can cap each project's minutes per month (below), but there is no spend
-cap across projects yet, so an instance where anyone can sign up should list
-only its own projects here, and in the executor's `CI_ALLOWED_PROJECTS`, until
-that exists.
+Stratum can cap each project's minutes per month and the instance's spend
+across projects (below). An instance where anyone can sign up should still
+list only its own projects here, and in the executor's `CI_ALLOWED_PROJECTS`,
+unless it sets both caps.
 
 To cap how many minutes of first-party CI each project may use per calendar
 month (UTC), set `CI_EXECUTOR_MONTHLY_MINUTES`, and list the projects it does
@@ -489,8 +489,12 @@ CI_EXECUTOR_MINUTES_EXEMPT_PROJECTS = "@acme/api"
 Minutes are the steps' own run time, from their check runs' start and end
 (container start-up is not counted), by the month each step started. A job
 still queued or running also holds what it may yet use, up to its own time
-limit, so jobs sent close together cannot all slip under the cap; a project
-can go over by at most the length of the last job let through. Once a
+limit, and so does a job replaced by a newer one after it started, until its
+deadline, since its container may run on if the executor's cancel doesn't
+reach it. Jobs are let through one at a time, each counted with every job
+admitted before it, so jobs sent at the same moment cannot all slip under the
+cap; a project can go over by at most the length of the last job let
+through. Once a
 project's used and held minutes reach the cap, a new job is not sent and its
 checks are `errored` with "this project has used N of its M first-party CI
 minutes this month; the limit resets on YYYY-MM-01 (UTC)". A job already

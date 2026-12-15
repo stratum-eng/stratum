@@ -627,6 +627,52 @@ describe("dispatching a job", () => {
     expect(Math.round(usage.data.reserved)).toBe(40);
   });
 
+  it("admits a job before sending it, while another job still waiting holds nothing (SI-206)", async () => {
+    midMonth();
+    env.CI_EXECUTOR_MONTHLY_MINUTES = "30";
+    // Another change's job, created a moment ago and not yet admitted: it is
+    // being decided too, so it holds none of the 30 minutes.
+    const created = new Date(Date.now() - 1_000);
+    const deadline = new Date(created.getTime() + (40 + 17) * 60_000);
+    await env.DB.prepare(
+      `INSERT INTO checks (id, change_id, project_id, revision, name, attempt, status, secret_ref,
+         ci_config_digest, ci_admission_pending, created_at, updated_at, deadline_at)
+       VALUES ('chk_waiting', 'chg_waiting', ?, 'rev', 'test', 1, 'queued', 'x', 'digest', 1, ?, ?, ?)`,
+    )
+      .bind(PROJECT.id, created.toISOString(), created.toISOString(), deadline.toISOString())
+      .run();
+    const { id, job } = await createChange();
+    expect(job).toBeDefined();
+    // Sent, so admitted: its runs now count toward the cap.
+    const rows = await env.DB.prepare(
+      "SELECT ci_admission_pending AS pending FROM checks WHERE change_id = ?",
+    )
+      .bind(id)
+      .all<{ pending: number | null }>();
+    expect(rows.results.map((row) => row.pending)).toEqual([null, null, null]);
+    const usage = await ciMinutesUsedSince(
+      env.DB,
+      logger,
+      PROJECT.id,
+      new Date(Date.UTC(2026, 11, 1)),
+      new Date(),
+      { deadlineAllowanceMs: CI_DEADLINE_ALLOWANCE_MS },
+    );
+    if (!usage.success) throw usage.error;
+    expect(usage.data.reserved).toBeGreaterThan(0);
+  });
+
+  it("creates a job's runs admitted when no monthly cap applies", async () => {
+    const { id, job } = await createChange();
+    expect(job).toBeDefined();
+    const rows = await env.DB.prepare(
+      "SELECT ci_admission_pending AS pending FROM checks WHERE change_id = ?",
+    )
+      .bind(id)
+      .all<{ pending: number | null }>();
+    expect(rows.results.map((row) => row.pending)).toEqual([null, null, null]);
+  });
+
   it("dispatches as before while the project is under its monthly minutes, or exempt", async () => {
     midMonth();
     env.CI_EXECUTOR_MONTHLY_MINUTES = "30";

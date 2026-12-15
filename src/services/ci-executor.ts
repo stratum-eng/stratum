@@ -21,7 +21,7 @@
  */
 import type { CiConfig, CiInstanceType } from "../evaluation/ci-config";
 import { hmacSha256Hex } from "../evaluation/signing-secret";
-import type { CiMinutesUsage } from "../storage/checks";
+import type { CiMinutesUsage, CiPriceTable } from "../storage/checks";
 import { extractTokenSecret } from "../storage/git-ops";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
@@ -254,9 +254,10 @@ export function ciMinutesLimit(
 
 /**
  * Why `project` may not start another first-party CI job this month, or
- * `null` when it may. Minutes its unfinished jobs hold count as used, so jobs
- * sent close together cannot all slip under the limit; the most a project can
- * go over is the length of the last job let through. Safe to show on a check
+ * `null` when it may. Minutes its unfinished jobs hold count as used, and jobs
+ * are admitted one at a time (SI-206), so jobs sent close together cannot all
+ * slip under the limit; the most a project can go over is the length of the
+ * last job let through. Safe to show on a check
  * run: it names the project's own use, its limit and when the limit resets,
  * nothing about other projects.
  */
@@ -309,6 +310,20 @@ export function ciDefaultInstance(env: Pick<Env, "CI_EXECUTOR_DEFAULT_INSTANCE">
   const raw = (env.CI_EXECUTOR_DEFAULT_INSTANCE ?? "").trim();
   if (raw === "") return "standard-1";
   return isCiInstanceType(raw) ? raw : "standard-4";
+}
+
+/**
+ * The price table the instance's spend cap counts with (SI-118 part 3), for
+ * a count made in the database: {@link CI_INSTANCE_USD_PER_MINUTE}, a run
+ * that recorded no size at the default size, and a size the table does not
+ * know at the largest, as {@link ciSpendUsd} prices them.
+ */
+export function ciPriceTable(env: Pick<Env, "CI_EXECUTOR_DEFAULT_INSTANCE">): CiPriceTable {
+  return {
+    defaultInstance: ciDefaultInstance(env),
+    usdPerMinute: CI_INSTANCE_USD_PER_MINUTE,
+    unknownUsdPerMinute: CI_INSTANCE_USD_PER_MINUTE["standard-4"],
+  };
 }
 
 /** Whether `name` is a size the price table knows (own keys only, not `toString`). */

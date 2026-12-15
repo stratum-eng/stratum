@@ -46,6 +46,7 @@ import {
   type CheckRun,
   REPORTABLE_CHECK_STATUSES,
   type ReportableCheckStatus,
+  admitCiJob,
   applyCheckReport,
   ciMinutesByInstanceSince,
   ciMinutesUsedSince,
@@ -84,6 +85,7 @@ import {
   ciMinutesLimit,
   ciMinutesMonth,
   ciMinutesRefusal,
+  ciPriceTable,
   ciSpendLimit,
   ciSpendRefusal,
   ciSpendUsd,
@@ -416,6 +418,116 @@ async function ciSpendCheck(
 }
 
 /**
+ * Why the project's monthly first-party CI minutes refuse this job, or `null`
+ * when it may run or no limit applies (SI-118). Counts what the project's
+ * other jobs have used and still hold, leaving this job's own runs out.
+ */
+async function ciMinutesCheck(
+  env: Env,
+  logger: Logger,
+  target: CheckDispatchTarget,
+  runs: CheckRun[],
+  limit: ReturnType<typeof ciMinutesLimit>,
+  now: Date,
+): Promise<string | null> {
+  if (limit === null) return null;
+  if ("invalid" in limit) return ciMinutesRefusal(limit, { used: 0, reserved: 0 }, now);
+  const usage = await ciMinutesUsedSince(
+    env.DB,
+    logger,
+    target.project.id,
+    ciMinutesMonth(now).start,
+    now,
+    {
+      // This job's own runs already exist; it is the one being decided.
+      // One dispatch creates all its runs at one instant.
+      exclude: {
+        changeId: target.changeId,
+        revision: target.headSha,
+        createdAt: runs[0]?.createdAt ?? now.toISOString(),
+      },
+      deadlineAllowanceMs: CI_DEADLINE_ALLOWANCE_MS,
+    },
+  );
+  if (!usage.success) {
+    return "this project's first-party CI minutes this month could not be read; try again";
+  }
+  return ciMinutesRefusal(limit, usage.data, now);
+}
+
+/**
+ * The monthly caps that apply to one CI job, read once when its runs are
+ * created: the job waits for admission exactly when this is not `null`, and
+ * is then decided against these same limits.
+ */
+interface CiJobCaps {
+  minutesLimit: ReturnType<typeof ciMinutesLimit>;
+  spendLimit: ReturnType<typeof ciSpendLimit>;
+}
+
+/** The monthly caps for a job of `project`, or `null` when none applies. */
+function ciJobCaps(env: Env, project: CheckDispatchTarget["project"]): CiJobCaps | null {
+  const minutesLimit = ciMinutesLimit(env, project);
+  const spendLimit = ciSpendLimit(env);
+  return minutesLimit === null && spendLimit === null ? null : { minutesLimit, spendLimit };
+}
+
+/** How many times a job that fit when counted, but not when admitted, is counted again. */
+const CI_ADMISSION_ATTEMPTS = 3;
+
+/**
+ * Whether the monthly caps let this job run: `null` when they do or none
+ * applies, else why not. Each cap is first read, for a refusal that can say
+ * how far over it is (and, for the spend cap, the month's alert). Then the
+ * job is admitted in one conditional write that counts again (SI-206), so
+ * jobs decided at the same moment are let through one after the other, never
+ * on counts that left each other out. A job another admission crowded out in
+ * between is counted again, a few times, and then refused.
+ */
+async function ciCapsCheck(
+  env: Env,
+  logger: Logger,
+  target: CheckDispatchTarget,
+  runs: CheckRun[],
+  caps: CiJobCaps | null,
+  now: Date,
+): Promise<string | null> {
+  // The job's runs were created waiting only when `caps` is set: the same
+  // decision, so a waiting job is always decided and a counted one never is.
+  if (caps === null) return null;
+  const { minutesLimit, spendLimit } = caps;
+  for (let attempt = 0; attempt < CI_ADMISSION_ATTEMPTS; attempt++) {
+    const minutesRefusal = await ciMinutesCheck(env, logger, target, runs, minutesLimit, now);
+    if (minutesRefusal !== null) return minutesRefusal;
+    const spendRefusal = await ciSpendCheck(env, logger, target, runs, now);
+    if (spendRefusal !== null) return spendRefusal;
+    // Both limits are valid here: an invalid one refused above.
+    const admitted = await admitCiJob(env.DB, logger, {
+      runIds: runs.map((run) => run.id),
+      projectId: target.project.id,
+      since: ciMinutesMonth(now).start,
+      now,
+      deadlineAllowanceMs: CI_DEADLINE_ALLOWANCE_MS,
+      ...(minutesLimit !== null && !("invalid" in minutesLimit)
+        ? { minutesLimit: minutesLimit.limit }
+        : {}),
+      ...(spendLimit !== null && !("invalid" in spendLimit)
+        ? { spendLimit: { usd: spendLimit.usd, prices: ciPriceTable(env) } }
+        : {}),
+    });
+    if (!admitted.success) {
+      return "this month's first-party CI use could not be checked against its limits; try again";
+    }
+    if (admitted.data) return null;
+    logger.info("CI job crowded out by another admitted at the same moment; counting again", {
+      changeId: target.changeId,
+      attempt: attempt + 1,
+    });
+  }
+  return "other first-party CI jobs were let through while this one was being decided, and this one no longer fits under this month's CI limits; try again";
+}
+
+/**
  * Hand the base branch's CI steps, as one job, to the instance's executor.
  * Returns `null` once the executor has accepted the job, or why it could not
  * be handed over.
@@ -427,6 +539,7 @@ async function deliverCiJob(
   config: CiConfig,
   runs: CheckRun[],
   deadline: string,
+  caps: CiJobCaps | null,
   now: Date,
 ): Promise<string | null> {
   const executor = ciExecutorConfig(env);
@@ -435,40 +548,11 @@ async function deliverCiJob(
   // before a token is minted.
   const refusal = ciExecutorProjectRefusal(env, target.project);
   if (refusal !== null) return refusal;
-  // Monthly minutes (SI-118). Read only when a limit applies to this project.
-  // A failed read refuses: an unread count is not a count under the limit.
-  const minutesLimit = ciMinutesLimit(env, target.project);
-  if (minutesLimit !== null) {
-    const usage =
-      "invalid" in minutesLimit
-        ? null
-        : await ciMinutesUsedSince(
-            env.DB,
-            logger,
-            target.project.id,
-            ciMinutesMonth(now).start,
-            now,
-            {
-              // This job's own runs already exist; it is the one being decided.
-              // One dispatch creates all its runs at one instant.
-              exclude: {
-                changeId: target.changeId,
-                revision: target.headSha,
-                createdAt: runs[0]?.createdAt ?? now.toISOString(),
-              },
-              deadlineAllowanceMs: CI_DEADLINE_ALLOWANCE_MS,
-            },
-          );
-    if (usage !== null && !usage.success) {
-      return "this project's first-party CI minutes this month could not be read; try again";
-    }
-    const overLimit = ciMinutesRefusal(minutesLimit, usage?.data ?? { used: 0, reserved: 0 }, now);
-    if (overLimit !== null) return overLimit;
-  }
-  // The instance's monthly spend cap (SI-118 part 3), across every project.
-  // A failed read refuses, as above.
-  const spendRefusal = await ciSpendCheck(env, logger, target, runs, now);
-  if (spendRefusal !== null) return spendRefusal;
+  // The monthly caps (SI-118, SI-206): the project's minutes and the
+  // instance's spend. A failed read refuses: an unread count is not a count
+  // under the limit.
+  const capRefusal = await ciCapsCheck(env, logger, target, runs, caps, now);
+  if (capRefusal !== null) return capRefusal;
 
   const callbackUrl = callbackUrlFor(env, target.requestOrigin);
   if (callbackUrl === null) {
@@ -538,6 +622,7 @@ async function dispatchCiJob(
 ): Promise<Result<{ runs: CheckRun[]; failure: string | null }, Error>> {
   const now = new Date();
   const deadline = ciCheckDeadline(config, now);
+  const caps = ciJobCaps(env, target.project);
   const created = await createCheckRuns(env.DB, logger, {
     changeId: target.changeId,
     projectId: target.project.id,
@@ -547,6 +632,9 @@ async function dispatchCiJob(
     secretRef: CI_EXECUTOR_SECRET_REF,
     ciConfigDigest: config.digest,
     ...(config.instance !== undefined ? { ciInstance: config.instance } : {}),
+    // While a monthly cap applies, the job counts toward it only once
+    // admitted (SI-206), so jobs decided at once are let through one by one.
+    ...(caps !== null ? { awaitAdmission: true } : {}),
     deadlineAt: deadline,
     supersede,
     ...(target.forRun !== undefined ? { forRun: target.forRun } : {}),
@@ -556,7 +644,16 @@ async function dispatchCiJob(
   // Superseded while it dispatched: the newer verdict dispatches its own.
   if (created.data.length === 0) return ok({ runs: [], failure: null });
 
-  const failure = await deliverCiJob(env, logger, target, config, created.data, deadline, now);
+  const failure = await deliverCiJob(
+    env,
+    logger,
+    target,
+    config,
+    created.data,
+    deadline,
+    caps,
+    now,
+  );
   if (failure === null) return ok({ runs: created.data, failure: null });
 
   const summary = `${CI_DISPATCH_FAILED_LEAD}${failure}.`;
