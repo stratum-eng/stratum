@@ -2896,6 +2896,29 @@ describe("the workflow", () => {
     expect(String(check?.run)).not.toContain("review=false");
   });
 
+  it("lets every agent job reach Ubuntu's package servers over HTTP and HTTPS", () => {
+    // The runner's apt mirror list falls back to security.ubuntu.com over HTTPS;
+    // with only port 80 allowed, the sandbox install failed and the foreman never
+    // ran (Dec 14, 2026, 15:30 and 16:30 Central).
+    const review = parse(claudeReviewWorkflow) as Workflow;
+    const agentJobs: [string, Job][] = [
+      ["foreman", job(workflow, "foreman")],
+      ["work", job(workflow, "work")],
+      ["review_dispatched", job(review, "review_dispatched")],
+    ];
+    for (const [name, j] of agentJobs) {
+      const hosts = String(j.steps[0]?.with?.["allowed-endpoints"] ?? "").split(/\s+/);
+      for (const host of [
+        "azure.archive.ubuntu.com",
+        "archive.ubuntu.com",
+        "security.ubuntu.com",
+      ]) {
+        expect(hosts, `${name} ${host}`).toContain(`${host}:80`);
+        expect(hosts, `${name} ${host}`).toContain(`${host}:443`);
+      }
+    }
+  });
+
   it("gives the foreman the intake file and no way to fetch issues itself", () => {
     const intakeJob = job(workflow, "intake");
     expect(usesClaude(intakeJob)).toBe(false);
