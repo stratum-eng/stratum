@@ -74,8 +74,10 @@ at a time: a run that is waiting is replaced by the next, never stacked.
      no review requests changes, no review thread is
      unresolved and GitHub reports it mergeable. Its issue's status becomes
      `merged in PR #N` and the issue is closed;
-   - a Claude Code review that failed on the head commit is started again, and
-     after two failures the pull request is left for a person;
+   - a Claude Code review that failed on the head commit is started again. After
+     two failures it waits three hours from the last one and tries again (a
+     review fails every time while the Claude usage limit is reached), and after
+     six failures the pull request is left for a person;
    - anything else waits, or is left for a builder to fix (the foreman resumes
      it).
 

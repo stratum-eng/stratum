@@ -70,8 +70,20 @@ export const OUT_OF_BOUNDS_FILES = [
 ];
 
 export const SCOREBOARD_PREFIX = "Workshop scoreboard";
-/** Dispatched reviews that may fail on one commit before the merge pass stops retrying. */
+/**
+ * Dispatched reviews that may fail on one commit in a row before the merge pass
+ * waits {@link REVIEW_RETRY_AFTER_MS} to try again.
+ */
 export const MAX_REVIEW_ATTEMPTS = 2;
+/**
+ * How long after the last failed review on a commit the merge pass tries again.
+ * A review that fails because the Claude usage limit is reached fails every
+ * time until the limit resets, so without a later try the pull request would
+ * wait for a person forever (Dec 14, 2026: PR #741 sat all day).
+ */
+export const REVIEW_RETRY_AFTER_MS = 3 * 60 * 60 * 1000;
+/** Failed reviews on one commit after which the merge pass stops retrying for good. */
+export const MAX_REVIEW_FAILURES = 6;
 /** The most assignments a plan is read for; anything past this is dropped unread. */
 export const MAX_PLAN_LENGTH = 10;
 /** Marks the plan step's line for a task it starts; `startedToday` counts these. */
@@ -376,6 +388,7 @@ export function mergeDecision({
   unresolvedThreads,
   claudeReviewRuns,
   issue,
+  now = new Date(),
 }) {
   const reasons = [];
   if (pr.state !== "open") return { action: "skip", reasons: ["closed"] };
@@ -487,11 +500,35 @@ export function mergeDecision({
   }
   if (!reviewRuns.some((run) => run.conclusion === "success")) {
     const failed = reviewRuns.length;
-    if (failed >= MAX_REVIEW_ATTEMPTS) {
+    if (failed >= MAX_REVIEW_FAILURES) {
       return {
         action: "blocked",
         reasons: [
           `the Claude Code review failed ${failed} times on this commit; a person looks at it`,
+        ],
+      };
+    }
+    if (failed >= MAX_REVIEW_ATTEMPTS) {
+      // A run with no time (GitHub always gives one) reads as long ago, so it
+      // can't hold the pull request forever; MAX_REVIEW_FAILURES still ends it.
+      const lastFailed = Math.max(
+        ...reviewRuns.map((run) => {
+          const at = Date.parse(run.updated_at ?? run.created_at ?? "");
+          return Number.isNaN(at) ? 0 : at;
+        }),
+      );
+      if (now.getTime() - lastFailed < REVIEW_RETRY_AFTER_MS) {
+        return {
+          action: "wait",
+          reasons: [
+            `the Claude Code review failed ${failed} times on this commit; it is tried again ${REVIEW_RETRY_AFTER_MS / 3_600_000} hours after the last failure`,
+          ],
+        };
+      }
+      return {
+        action: "review",
+        reasons: [
+          `the Claude Code review failed ${failed} times on this commit, the last over ${REVIEW_RETRY_AFTER_MS / 3_600_000} hours ago; starting it again`,
         ],
       };
     }

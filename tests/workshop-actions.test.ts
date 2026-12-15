@@ -28,7 +28,9 @@ import {
 import {
   CREDENTIAL_PATTERN,
   MAX_REVIEW_ATTEMPTS,
+  MAX_REVIEW_FAILURES,
   MERGED_MARKER,
+  REVIEW_RETRY_AFTER_MS,
   STARTED_MARKER,
   USAGE_MARKER,
   artifactOwner,
@@ -669,18 +671,60 @@ describe("merge decision", () => {
     expect(renamed.reasons[0]).toContain("src/middleware/auth.ts");
   });
 
-  it("starts the review again when it failed, and stops retrying after a few", () => {
+  it("starts the review again when it failed, and waits before retrying after a few", () => {
     const failed = { status: "completed", conclusion: "failure" };
     expect(mergeDecision(baseInput({ claudeReviewRuns: [failed] })).action).toBe("review");
+    const justFailed = { ...failed, updated_at: new Date().toISOString() };
+    expect(
+      mergeDecision(baseInput({ claudeReviewRuns: Array(MAX_REVIEW_ATTEMPTS).fill(justFailed) }))
+        .action,
+    ).toBe("wait");
+    // A run with no time can't hold it forever: it reads as long ago.
     expect(
       mergeDecision(baseInput({ claudeReviewRuns: Array(MAX_REVIEW_ATTEMPTS).fill(failed) }))
         .action,
-    ).toBe("blocked");
+    ).toBe("review");
     expect(
       mergeDecision(
         baseInput({ claudeReviewRuns: [failed, { status: "completed", conclusion: "success" }] }),
       ).action,
     ).toBe("merge");
+  });
+
+  it("tries a failed review again once the wait after the last failure has passed", () => {
+    // Dec 14, 2026: two reviews failed while the usage limit was reached, and the
+    // pull request then waited for a person all day.
+    const now = new Date("2026-12-14T20:00:00Z");
+    const failedAt = (ms: number) => ({
+      status: "completed",
+      conclusion: "failure",
+      updated_at: new Date(now.getTime() - ms).toISOString(),
+    });
+    const hours = (n: number) => n * 3_600_000;
+    const recent = mergeDecision(
+      baseInput({ claudeReviewRuns: [failedAt(hours(5)), failedAt(hours(1))], now }),
+    );
+    expect(recent.action).toBe("wait");
+    expect(recent.reasons[0]).toContain("tried again");
+
+    const stale = mergeDecision(
+      baseInput({
+        claudeReviewRuns: [failedAt(hours(6)), failedAt(REVIEW_RETRY_AFTER_MS + 60_000)],
+        now,
+      }),
+    );
+    expect(stale.action).toBe("review");
+    expect(stale.reasons[0]).toContain("starting it again");
+
+    // It gives up for good after enough failures, however old.
+    const exhausted = mergeDecision(
+      baseInput({
+        claudeReviewRuns: Array.from({ length: MAX_REVIEW_FAILURES }, () => failedAt(hours(10))),
+        now,
+      }),
+    );
+    expect(exhausted.action).toBe("blocked");
+    expect(exhausted.reasons[0]).toContain("a person looks at it");
   });
 
   it("waits for the Claude Code review on this commit, and starts it if it never ran", () => {
