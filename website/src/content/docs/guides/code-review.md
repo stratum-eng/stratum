@@ -369,8 +369,9 @@ The whole change is reviewed again instead:
 - for the first review of a change;
 - after a rebase, since the new tip is then not the reviewed one plus new
   commits;
-- when you re-evaluate without pushing anything new, which is how to ask for a
-  fresh review of the whole change;
+- when you re-evaluate without pushing anything new and the policy or the model
+  changed since the last review (with neither changed, that review is reused:
+  see below);
 - after a failing review that named no finding to re-check, or one that left
   more than 30 open;
 - when the policy names a [named review check](#named-checks) the last review
@@ -378,6 +379,25 @@ The whole change is reviewed again instead:
 - when the new commits net to no change, or are no smaller than the change;
 - when the history Stratum reads (the last 64 commits or so) can't show whether
   the default branch was merged in since the last review, rather than guess.
+
+### Re-running at the same commit reuses the review
+
+Re-evaluating a change whose workspace hasn't moved since its last finished AI
+review, under the same policy and the same model, doesn't review it again. The
+other gates run as usual, and the AI review's result (its verdict, findings and
+named checks) is recorded again for the new run, at no cost. Its reason ends
+with "Reused from the last AI review: same commit, policy and model." This is
+what a re-run after a CI failure or a retry usually is, and a new review there
+could only differ by chance.
+
+"Same policy" means the policy's `llm` entries and its `review` section
+(instructions, path instructions, named checks) are unchanged; a change to any
+other gate doesn't count. A review that was cut short (timed out, or stopped
+partway) is never reused, and nor is one recorded before this was added.
+
+To have the AI review run anyway, re-evaluate with `?rereview=true`
+(`POST /api/changes/{id}/evaluate?rereview=true`, or `rereview: true` on the
+`stratum_evaluate_change` tool).
 
 ## When the AI review finishes after the other gates
 

@@ -206,6 +206,13 @@ it had. The new verdict is posted to it as a comment, but no commit status is se
 on its head, which is a different revision; promoting posts the status for the
 revision it publishes.
 
+When the workspace hasn't moved since the change's last finished AI review and
+the policy and model are unchanged, that review is **reused**: recorded again
+for this run with no model call, its reason ending "Reused from the last AI
+review: same commit, policy and model." Add `?rereview=true` to review again
+anyway. See
+[Re-running at the same commit](../../user-guide/code-review.md#re-running-at-the-same-commit-reuses-the-review).
+
 When the change already has a finished AI review, the `llm` evaluator reviews
 only the commits since that review and re-checks its open findings; every other
 evaluator reads the whole change. The whole change is reviewed again after a

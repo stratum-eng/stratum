@@ -777,9 +777,17 @@ export function buildTools(
 
     tool(
       "stratum_evaluate_change",
-      "Re-run a change's evaluation gates against its workspace's current state — do this after pushing new commits to the workspace. On instances with an evaluation queue the change comes back `evaluating` with no verdict yet: poll stratum_get_change until the status leaves `evaluating`. Otherwise the verdicts are returned directly. Merged and rejected changes cannot be re-evaluated. A promoted change can: re-evaluate it after pushing follow-up commits to its workspace, and once it is `accepted` again, stratum_promote_change pushes the new revision to the same pull request. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
-      { change_id: changeIdArg },
-      (a) => client.evaluateChange(a.change_id),
+      "Re-run a change's evaluation gates against its workspace's current state — do this after pushing new commits to the workspace. On instances with an evaluation queue the change comes back `evaluating` with no verdict yet: poll stratum_get_change until the status leaves `evaluating`. Otherwise the verdicts are returned directly. Merged and rejected changes cannot be re-evaluated. A promoted change can: re-evaluate it after pushing follow-up commits to its workspace, and once it is `accepted` again, stratum_promote_change pushes the new revision to the same pull request. When the workspace has not moved since the last finished AI review and the policy and model are the same, that review is reused rather than paid for again; pass `rereview` to have the AI review run anyway. Needs write access to the project; user credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      {
+        change_id: changeIdArg,
+        rereview: {
+          type: "boolean",
+          description:
+            "Run the AI review again even if the last one read this same commit under the same policy and model",
+          optional: true,
+        },
+      },
+      (a) => client.evaluateChange(a.change_id, a.rereview === true ? { rereview: true } : {}),
     ),
     tool(
       "stratum_list_checks",

@@ -22,7 +22,7 @@ import { diffFilePaths } from "../evaluation/diff-lines";
  * incremental review exactly as to a full one: it is the same provider call,
  * only smaller.
  */
-import { MAX_PRIOR_FINDINGS, llmThreshold } from "../evaluation/llm-evaluator";
+import { LLMEvaluator, MAX_PRIOR_FINDINGS, llmThreshold } from "../evaluation/llm-evaluator";
 import {
   type ReviewCheck,
   type ReviewCheckResult,
@@ -56,6 +56,91 @@ export interface PriorReview {
    * commits do not touch (SI-219). Absent reads as none.
    */
   checks?: ReviewCheckResult[];
+  /**
+   * The review as it was recorded, when it finished (SI-218): neither cut
+   * short nor still running. A run of the same commit under the same policy
+   * and model records this instead of reviewing again ({@link reusedReview}).
+   */
+  recorded?: { result: EvalResult; policyHash?: string; model?: string };
+}
+
+/** What an AI review ran under (SI-218), recorded on its coverage. */
+export interface ReviewIdentity {
+  /** SHA-256 of the policy's `llm` entries and `review` section, hex. */
+  policyHash: string;
+  /** The model the first `llm` entry calls. */
+  model: string;
+}
+
+/** JSON with object keys sorted, so the same policy always hashes the same. */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * What a review under `policy` runs under, or undefined when the policy has no
+ * `llm` entry. Only what can change the review counts: the `llm` entries
+ * (less `jobBudgetMs`, which a reviewer job sets from what is left of its own
+ * budget) and the `review` section (guidance, named checks). A change to any
+ * other gate does not make the last review stale.
+ */
+export async function reviewIdentity(policy: EvalPolicy): Promise<ReviewIdentity | undefined> {
+  const llm = policy.evaluators.flatMap((cfg) => {
+    if (cfg.type !== "llm") return [];
+    const { jobBudgetMs: _jobBudgetMs, ...rest } = cfg;
+    return [rest];
+  });
+  const first = llm[0];
+  if (first === undefined) return undefined;
+  const bytes = new TextEncoder().encode(stableJson({ llm, review: policy.review ?? null }));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const policyHash = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return { policyHash, model: first.model ?? LLMEvaluator.DEFAULT_MODEL };
+}
+
+/** A stored row as the result it was written from. */
+function recordedResult(run: EvalRun): EvalResult {
+  const { outcome } = run;
+  return {
+    score: run.score,
+    passed: run.passed,
+    reason: run.reason,
+    ...(run.issues !== undefined ? { issues: [...run.issues] } : {}),
+    ...(run.review !== undefined ? { review: run.review } : {}),
+    ...(run.inlineReview !== undefined ? { inlineReview: run.inlineReview } : {}),
+    ...(outcome?.advisory ? { advisory: { verdictPassed: outcome.kind === "would_pass" } } : {}),
+  };
+}
+
+/**
+ * The last review's result for this run to record instead of reviewing again
+ * (SI-218), or null. Only when it read exactly this commit, finished, and ran
+ * under the same policy and model; a row from before SI-218 has neither, so
+ * it never matches. The prior is the same change's (`loadPriorReview` reads
+ * one change's rows), so a review never crosses changes.
+ */
+export function reusedReview(
+  prior: PriorReview | undefined,
+  args: { tipSha: string; identity: ReviewIdentity | undefined },
+): EvalResult | null {
+  const recorded = prior?.recorded;
+  if (prior === undefined || recorded === undefined || args.identity === undefined) return null;
+  if (prior.toSha !== args.tipSha) return null;
+  if (recorded.policyHash !== args.identity.policyHash) return null;
+  if (recorded.model !== args.identity.model) return null;
+  return {
+    ...recorded.result,
+    reason: `${recorded.result.reason} Reused from the last AI review: same commit, policy and model.`,
+  };
 }
 
 const SHORT_SHA = 7;
@@ -80,12 +165,27 @@ export function latestReview(runs: readonly EvalRun[]): PriorReview | null {
     const check = parseCheckIssue(issue);
     return check ? [check] : [];
   });
+  // Finished: not cut short (a timeout, an error, a review in parts that
+  // stopped early). A row without an outcome predates SI-114 and SI-218 alike.
+  const finished =
+    run.outcome !== undefined &&
+    run.outcome.kind !== "incomplete" &&
+    run.outcome.kind !== "pending";
   return {
     toSha: run.review?.toSha as string,
     passed: run.passed,
     findings: run.review?.findings ?? [],
     blocking: run.review?.blocking ?? [],
     ...(checks.length > 0 ? { checks } : {}),
+    ...(finished
+      ? {
+          recorded: {
+            result: recordedResult(run),
+            ...(run.review?.policyHash !== undefined ? { policyHash: run.review.policyHash } : {}),
+            ...(run.review?.model !== undefined ? { model: run.review.model } : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -334,12 +434,17 @@ export function stampReviews<T extends { evaluatorType: string; result: EvalResu
     tipSha: string;
     prior?: PriorReview | undefined;
     incremental?: PlannedIncrementalReview | null | undefined;
+    /** What the review ran under (SI-218), recorded on what it read. */
+    identity?: ReviewIdentity | undefined;
+    /** The review was reused (SI-218): it keeps what it was stamped with. */
+    reused?: boolean;
   },
 ): { runs: T[]; note: string } {
-  const { tipSha, prior, incremental } = args;
+  const { tipSha, prior, incremental, identity } = args;
   let changeNote = "";
   const stamped = runs.map((run) => {
     if (run.evaluatorType !== "llm") return run;
+    if (args.reused === true) return run;
     const { result } = run;
     // A review still running as a reviewer job (SI-33) is stamped when it lands.
     if (result.pending === true) return run;
@@ -363,6 +468,7 @@ export function stampReviews<T extends { evaluatorType: string; result: EvalResu
       scope: asIncremental ? ("incremental" as const) : ("full" as const),
       toSha: tipSha,
       ...(asIncremental ? { fromSha: incremental.input.sinceSha } : {}),
+      ...(identity !== undefined ? { policyHash: identity.policyHash, model: identity.model } : {}),
     };
     const rechecked = incremental?.input.priorFindings.length ?? 0;
     const merged = asIncremental && incremental.acrossMerge;

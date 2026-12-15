@@ -103,7 +103,15 @@ describe("the review column", () => {
     });
     if (!inline.success) throw inline.error;
     const inlineId = inline.data.id;
-    const review = { scope: "full" as const, toSha: SHA_A, findings: ["x", "y"], blocking: ["x"] };
+    const review = {
+      scope: "full" as const,
+      toSha: SHA_A,
+      findings: ["x", "y"],
+      blocking: ["x"],
+      // What it ran under (SI-218), kept so a re-run can reuse it.
+      policyHash: "a".repeat(64),
+      model: "@cf/openai/gpt-oss-120b",
+    };
     const recorded = await recordEvalRuns(db, logger, inlineId, [
       { evaluatorType: "llm", result: { score: 0.2, passed: false, reason: "no", review } },
       { evaluatorType: "secret_scan", result: { score: 1, passed: true, reason: "ok" } },
@@ -118,6 +126,11 @@ describe("the review column", () => {
       passed: false,
       findings: ["x", "y"],
       blocking: ["x"],
+      recorded: {
+        result: { score: 0.2, passed: false, reason: "no", review },
+        policyHash: "a".repeat(64),
+        model: "@cf/openai/gpt-oss-120b",
+      },
     });
 
     const created = await createChange(db, logger, {

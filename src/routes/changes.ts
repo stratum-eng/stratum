@@ -2262,6 +2262,9 @@ app.post("/changes/:id/evaluate", async (c) => {
   if (!userId) return unauthorized("Only authenticated users can run evaluations");
 
   const { id } = c.req.param();
+  // `?rereview=true`: review again even when the last AI review read this same
+  // commit under the same policy and model (SI-218); otherwise it is reused.
+  const rereview = c.req.query("rereview") === "true";
 
   const changeResult = await getChange(c.env.DB, logger, id);
   if (!changeResult.success) {
@@ -2332,7 +2335,7 @@ app.post("/changes/:id/evaluate", async (c) => {
     const dispatched = await dispatchEvaluationRun(
       c.env,
       logger,
-      { changeId: id, runId },
+      { changeId: id, runId, ...(rereview ? { rereview: true as const } : {}) },
       { requestOrigin: new URL(c.req.url).origin, ...(waitUntil ? { waitUntil } : {}) },
     );
     logger.info("Change re-evaluation dispatched", { changeId: id, runId, mode: dispatched.mode });
@@ -2367,6 +2370,7 @@ app.post("/changes/:id/evaluate", async (c) => {
     ...(getWaitUntil(c) ? { waitUntil: getWaitUntil(c) } : {}),
     change: { title: change.title, description: change.description },
     ...(priorReview !== undefined ? { priorReview } : {}),
+    ...(rereview ? { rereview: true } : {}),
   });
   if (!evaluation.success) {
     if (evaluation.error.code === "DIFF_BUILD_BUSY") {

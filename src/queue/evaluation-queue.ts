@@ -189,6 +189,7 @@ async function consumeOne(
     return;
   }
   const { changeId, runId } = msg.body;
+  const rereview = msg.body.rereview === true;
   const attempt = msg.attempts ?? 1;
 
   let failure: { message: string; permanent: boolean };
@@ -197,7 +198,7 @@ async function consumeOne(
     const result = await runEvaluationJob(
       env,
       logger,
-      { changeId, runId },
+      { changeId, runId, ...(rereview ? { rereview: true as const } : {}) },
       { ...(waitUntil ? { waitUntil } : {}), allowAsyncReview: true, queued: true },
     );
     if (result.success) {

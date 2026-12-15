@@ -3315,6 +3315,14 @@ paths:
   /api/changes/{id}/evaluate:
     parameters:
       - $ref: "#/components/parameters/ChangeId"
+      - name: rereview
+        in: query
+        required: false
+        description: |
+          `true` to run the AI review again even when the last finished review
+          read this same commit under the same policy and model. Without it,
+          that review is reused (recorded again for this run, no model call).
+        schema: { type: boolean }
     post:
       operationId: evaluateChange
       tags: [changes]
@@ -3342,7 +3350,12 @@ paths:
         change is reviewed again after a rebase or a merge from the default
         branch, on a re-run with no new commits, and in the other cases the
         code review guide lists under "Follow-up pushes are reviewed as their
-        new commits". The `llm` run's `review` says what was read.
+        new commits". The `llm` run's `review` says what was read, and its
+        `policyHash` and `model` what it ran under.
+
+        A re-run at the commit the last finished review read, under the same
+        policy (`llm` entries and `review` section) and model, reuses that
+        review instead of calling the model; `?rereview=true` reviews again.
       responses:
         "202":
           description: Evaluation queued
@@ -8465,6 +8478,16 @@ components:
               type: array
               items: { type: string }
               description: The findings that fail the change (a subset of `findings`)
+            policyHash:
+              type: string
+              description: >
+                SHA-256 (hex) of the policy's `llm` entries and `review` section
+                the review ran under. A re-run at the same commit with the same
+                hash and model reuses this review. Absent on reviews recorded
+                before it existed.
+            model:
+              type: string
+              description: The model the review called
 
     CheckRun:
       type: object

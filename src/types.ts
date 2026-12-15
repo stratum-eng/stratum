@@ -696,6 +696,11 @@ export interface EvaluateChangeMessage {
   type: "change.evaluate";
   changeId: string;
   runId: string;
+  /**
+   * Review again even when the last AI review read the same commit under the
+   * same policy and model (SI-218). Absent, that review is reused.
+   */
+  rereview?: true;
 }
 
 /**
