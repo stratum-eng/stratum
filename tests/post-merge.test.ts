@@ -1,16 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { checkoutInSandbox } from "../src/evaluation/sandbox-checkout";
 import type { EvalPolicy } from "../src/evaluation/types";
 import { runPostMergeCheck } from "../src/merge/post-merge";
 import { emitEvent } from "../src/queue/events";
 import { updateChangeStatus } from "../src/storage/changes";
-import { getCommitParent, readRepoFiles, revertToCommit } from "../src/storage/git-ops";
+import { freshRepoToken, getCommitParent, revertToCommit } from "../src/storage/git-ops";
 import type { Env, ProjectEntry, SandboxInstance } from "../src/types";
 import type { Logger } from "../src/utils/logger";
-import { makeExecutingSandbox } from "./helpers/fake-sandbox";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
+vi.mock("../src/evaluation/sandbox-checkout", () => ({ checkoutInSandbox: vi.fn() }));
+
 vi.mock("../src/storage/git-ops", () => ({
-  readRepoFiles: vi.fn(),
   getCommitParent: vi.fn(),
   revertToCommit: vi.fn(),
   freshRepoToken: vi.fn(async (_artifacts: unknown, _remote: string, _scope: string) => ({
@@ -85,9 +86,10 @@ const policyWith = (merge: EvalPolicy["merge"]): EvalPolicy => ({ evaluators: []
 describe("runPostMergeCheck", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(readRepoFiles).mockResolvedValue({
-      success: true,
-      data: new Map([["src/index.ts", new TextEncoder().encode("export {};")]]),
+    vi.mocked(checkoutInSandbox).mockResolvedValue({
+      exitCode: 0,
+      output: "",
+      present: new Set(),
     });
     vi.mocked(getCommitParent).mockResolvedValue({ success: true, data: "sha_premerge" });
     vi.mocked(revertToCommit).mockResolvedValue({ success: true, data: "sha_revert" });
@@ -225,19 +227,9 @@ describe("runPostMergeCheck", () => {
     expect(result.reason).toContain("push rejected");
   });
 
-  it("base64-encodes a binary file and runs an in-sandbox decode step before the command", async () => {
-    // 00 80 C0 AF FF is not valid UTF-8 — decoding it with a plain TextDecoder
-    // would silently corrupt it (U+FFFD replacement), so it must round-trip
-    // through the sandbox's writeFile (string-only) as base64 instead.
-    const binaryBytes = new Uint8Array([0x00, 0x80, 0xc0, 0xaf, 0xff]);
-    vi.mocked(readRepoFiles).mockResolvedValue({
-      success: true,
-      data: new Map([["assets/logo.png", binaryBytes]]),
-    });
-    const { env, run } = makeSandboxEnv({ exitCode: 0, stdout: "ok", stderr: "" });
-    const sandbox = await (env.SANDBOX as { create: () => Promise<SandboxInstance> }).create();
-
-    const result = await runPostMergeCheck(
+  it("checks the merge commit out in the sandbox with a read token, minting no write token when it passes (SI-139)", async () => {
+    const { env } = makeSandboxEnv({ exitCode: 0, stdout: "ok", stderr: "" });
+    await runPostMergeCheck(
       env,
       project,
       {
@@ -247,45 +239,36 @@ describe("runPostMergeCheck", () => {
       },
       mockLogger,
     );
-
-    expect(result.status).toBe("passed");
-    // writeFile only ever carries strings; the raw bytes must have been
-    // base64-encoded rather than passed through (or UTF-8-decoded and lost).
-    const writeCalls = vi.mocked(sandbox.writeFile).mock.calls;
-    const logoCall = writeCalls.find(([path]) => path === "assets/logo.png");
-    expect(logoCall?.[1]).toBe(btoa(String.fromCharCode(...binaryBytes)));
-    expect(logoCall?.[1]).not.toContain("�");
-    // The decode step must run before the actual post-merge command.
-    const commands: string[] = run.mock.calls.map(([command]) => command);
-    const decodeIndex = commands.findIndex((c) => c.includes("stratum-binary-decode"));
-    expect(decodeIndex).toBeGreaterThanOrEqual(0);
-    expect(commands.indexOf("npm test")).toBeGreaterThan(decodeIndex);
+    expect(checkoutInSandbox).toHaveBeenCalledWith(
+      expect.anything(),
+      { remote: project.remote, token: "minted-token", commit: "sha_merge" },
+      { timeout: 60_000 },
+    );
+    expect(vi.mocked(freshRepoToken).mock.calls.map((call) => call[2])).toEqual(["read"]);
   });
 
-  it("never clobbers tracked files sitting at the decode helper paths (#271)", async () => {
-    // Same hazard as the evaluator path, with a sharper consequence: the
-    // helpers are staged into the merged tree and deleted again by the decode
-    // script, so a repo that tracks a file at either name would have the smoke
-    // command run against a tree missing it — failing the check and reverting
-    // a merge that was fine. The sandbox here executes the emitted script for
-    // real, so the assertions describe the tree the command actually sees.
-    const trackedManifest = "release-notes checked into the repo\n";
-    const trackedScript = "module.exports = { theRepoOwnsThisFile: true };\n";
-    const binaryBytes = new Uint8Array([0x00, 0x80, 0xc0, 0xaf, 0xff]);
-    vi.mocked(readRepoFiles).mockResolvedValue({
-      success: true,
-      data: new Map([
-        [".stratum-binary-manifest.txt", new TextEncoder().encode(trackedManifest)],
-        [".stratum-binary-decode.cjs", new TextEncoder().encode(trackedScript)],
-        ["assets/logo.png", binaryBytes],
-      ]),
-    });
-    const sandbox = makeExecutingSandbox();
-    const env = {
-      DB: {} as D1Database,
-      SANDBOX: { create: vi.fn().mockResolvedValue(sandbox.instance) },
-    } as unknown as Env;
+  it("mints a write token only to revert (SI-139)", async () => {
+    const { env } = makeSandboxEnv({ exitCode: 1, stdout: "", stderr: "boom" });
+    await runPostMergeCheck(
+      env,
+      project,
+      {
+        changeId: "chg_1",
+        mergeCommit: "sha_merge",
+        policy: policyWith({ postMergeCommand: "npm test" }),
+      },
+      mockLogger,
+    );
+    expect(vi.mocked(freshRepoToken).mock.calls.map((call) => call[2])).toEqual(["read", "write"]);
+  });
 
+  it("skips without running or reverting when the merge cannot be checked out (SI-139)", async () => {
+    vi.mocked(checkoutInSandbox).mockResolvedValue({
+      exitCode: 128,
+      output: "fatal: reference is not a tree",
+      present: new Set(),
+    });
+    const { env, run, destroyed } = makeSandboxEnv({ exitCode: 0, stdout: "", stderr: "" });
     const result = await runPostMergeCheck(
       env,
       project,
@@ -296,16 +279,33 @@ describe("runPostMergeCheck", () => {
       },
       mockLogger,
     );
+    expect(result).toEqual({
+      status: "skipped",
+      reason: "Could not check out the merge: fatal: reference is not a tree",
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(revertToCommit).not.toHaveBeenCalled();
+    expect(destroyed.value).toBe(true);
+  });
 
-    expect(result.status).toBe("passed");
-    expect(sandbox.files.get(".stratum-binary-manifest.txt")).toBe(trackedManifest);
-    expect(sandbox.files.get(".stratum-binary-decode.cjs")).toBe(trackedScript);
-    expect(Uint8Array.from(sandbox.files.get("assets/logo.png") as Uint8Array)).toEqual(
-      binaryBytes,
+  it("skips without reverting when the checkout refuses its inputs (SI-139)", async () => {
+    vi.mocked(checkoutInSandbox).mockRejectedValue(
+      new Error("Checkout commit must be a full commit id"),
     );
-    expect(sandbox.commands[0]).toBe("node .stratum-binary-decode-1.cjs");
-    expect(sandbox.files.has(".stratum-binary-manifest-1.txt")).toBe(false);
-    expect(sandbox.files.has(".stratum-binary-decode-1.cjs")).toBe(false);
+    const { env, destroyed } = makeSandboxEnv({ exitCode: 0, stdout: "", stderr: "" });
+    const result = await runPostMergeCheck(
+      env,
+      project,
+      {
+        changeId: "chg_1",
+        mergeCommit: "sha_merge",
+        policy: policyWith({ postMergeCommand: "npm test" }),
+      },
+      mockLogger,
+    );
+    expect(result.status).toBe("skipped");
+    expect(revertToCommit).not.toHaveBeenCalled();
+    expect(destroyed.value).toBe(true);
   });
 
   it("honors a custom timeout", async () => {
@@ -327,9 +327,10 @@ describe("runPostMergeCheck", () => {
 describe("runPostMergeCheck cost attribution", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(readRepoFiles).mockResolvedValue({
-      success: true,
-      data: new Map([["src/index.ts", new TextEncoder().encode("export {};")]]),
+    vi.mocked(checkoutInSandbox).mockResolvedValue({
+      exitCode: 0,
+      output: "",
+      present: new Set(),
     });
   });
 
@@ -348,7 +349,7 @@ describe("runPostMergeCheck cost attribution", () => {
     return { env, raw };
   }
 
-  it("bills the sandbox run and the tree read to the project's owner", async () => {
+  it("bills the sandbox run and the checkout to the project's owner", async () => {
     // This is the one metered path outside the evaluators: a post-merge command
     // is sandbox time somebody pays for.
     const { env, raw } = sandboxEnvWithDb();

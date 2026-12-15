@@ -11,9 +11,12 @@ Cloudflare Sandbox; the unknowns are labelled as such rather than resolved.
 
 ## Context
 
-The `sandbox` evaluator (`src/evaluation/sandbox-evaluator.ts`) materializes the
-full workspace tree at the evaluated commit into a Cloudflare Sandbox, installs
-dependencies, and runs a configured command as a merge gate.
+The `sandbox` evaluator (`src/evaluation/sandbox-evaluator.ts`) checks the
+workspace out at the evaluated commit inside a Cloudflare Sandbox, installs
+dependencies, and runs a configured command as a merge gate. (Until SI-139 the
+Worker read the whole tree and wrote it into the sandbox file by file; now the
+sandbox fetches it with git, using a read-only token handed over in a
+credentials file that is deleted before any project command runs.)
 
 **The evaluated tree is untrusted input.** It is authored by an agent, or by any
 human who can push to a workspace, and the evaluator runs against it *before*
@@ -142,14 +145,16 @@ behavior; it records it.
 ## The post-merge smoke check is a separate, worse exposure
 
 `src/merge/post-merge.ts` runs `MergePolicy.postMergeCommand` in a sandbox
-against the merged HEAD. It shares `materializeTree` with the evaluator but not
-`installCommandFor`, so `--ignore-scripts` does not reach it. It is out of scope
-for the code change this ADR accompanies, but it must be named, because it is
-strictly more exposed than the path that was fixed:
+against the merge commit. It shares the in-sandbox checkout with the evaluator
+but not `installCommandFor`, so `--ignore-scripts` does not reach it. SI-139
+moved its checkout into the sandbox and its write token out of it, but its
+command still runs without that mitigation, and it is strictly more exposed
+than the evaluator path:
 
-- It mints a **write-scoped** repo token and runs untrusted merged code in the
-  same request.
-- It passes an **unbounded** `postMergeTimeoutMs` as the tree-decode timeout —
+- It runs untrusted merged code in the same request that may revert the
+  merge. Since SI-139 the sandbox gets only a read-scoped token, and the
+  write-scoped one a revert needs is minted in the Worker afterwards.
+- It passes an **unbounded** `postMergeTimeoutMs` as the checkout's timeout —
   `sanitizeMergePolicy` requires it to be positive but places no ceiling.
 - It runs its command with **no dependency install at all**, so `npm test` there
   executes against a tree with no `node_modules`.
@@ -159,9 +164,8 @@ These should be addressed as follow-up work.
 ## Residual risks accepted
 
 - **The budget does not bound Worker-side CPU.** Workers freeze `Date.now()`
-  across pure-CPU spans (see `src/utils/phase-timer.ts`), so a tree engineered to
-  burn CPU in pack decompression or base64 encoding advances the clock little.
-  Such work is constrained by workerd's own CPU limit, not by this budget. The
+  across pure-CPU spans (see `src/utils/phase-timer.ts`). Since SI-139 the tree
+  never passes through the Worker, so this matters less than it did. The
   budget reliably bounds time spent *awaiting the sandbox*, which is the overrun
   #239 was filed about.
 - **It is not a request-level bound.** The policy load and the two diff clones

@@ -1,4 +1,3 @@
-import git from "isomorphic-git";
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_INSTALL_TIMEOUT_MS,
@@ -8,24 +7,17 @@ import {
   MAX_TOTAL_BUDGET_MS,
 } from "../src/evaluation/limits";
 import {
-  BINARY_DECODE_COMMAND,
-  type RepoFilesReader,
+  type SandboxCheckout,
   SandboxEvaluator,
   type SandboxRepoAccess,
   budgetExceededReason,
-  encodeForSandboxWrite,
   installCommandFor,
   startBudget,
 } from "../src/evaluation/sandbox-evaluator";
 import type { EvalPolicy } from "../src/evaluation/types";
 import { buildEvaluators } from "../src/services/change-flow";
-import { type NodeFS, readTreeAtCommit } from "../src/storage/git-ops";
-import { MemoryFS } from "../src/storage/memory-fs";
 import type { Env, ProjectEntry, SandboxBinding, SandboxInstance } from "../src/types";
-import { AppError } from "../src/utils/errors";
 import type { Logger } from "../src/utils/logger";
-import { err, ok } from "../src/utils/result";
-import { makeExecutingSandbox } from "./helpers/fake-sandbox";
 
 const mockLogger: Logger = {
   trace: vi.fn(),
@@ -60,12 +52,15 @@ function encodeTree(entries: readonly (readonly [string, string])[]): Map<string
 const FULL_TREE = encodeTree(FULL_TREE_TEXT);
 
 /**
- * A stand-in for the repo read. Hands back raw bytes because that is the
- * contract `readRepoFiles` actually has — a test that fed strings here would
- * pass while the real evaluator corrupted every binary file in the tree.
+ * A stand-in for the in-sandbox checkout (SI-139): it reports which of the
+ * install probe files the commit has, as the real one does.
  */
-function makeReadFiles(files: Map<string, Uint8Array> = FULL_TREE) {
-  return vi.fn().mockResolvedValue(ok(files));
+function makeCheckout(files: ReadonlyMap<string, unknown> = FULL_TREE) {
+  return vi.fn<SandboxCheckout>().mockResolvedValue({
+    exitCode: 0,
+    output: "",
+    present: new Set(files.keys()),
+  });
 }
 
 interface RunCall {
@@ -118,256 +113,56 @@ function makePolicy(overrides: Partial<EvalPolicy> = {}): EvalPolicy {
   };
 }
 
-describe("SandboxEvaluator — workspace tree materialization", () => {
-  it("reads the workspace tree at the pinned evaluated commit", async () => {
-    const { binding } = makeMockSandbox({ exitCode: 0 });
-    const readFiles = makeReadFiles();
-    const evaluator = new SandboxEvaluator(binding, repo, readFiles);
-
-    await evaluator.evaluate("ignored diff", makePolicy(), mockLogger);
-
-    expect(readFiles).toHaveBeenCalledWith(repo.remote, repo.token, mockLogger, repo.ref);
-  });
-
-  it("writes EVERY file of the tree into the sandbox, not just changed ones", async () => {
+describe("SandboxEvaluator — checking the evaluated commit out (SI-139)", () => {
+  it("checks the pinned commit out inside the sandbox, with the workspace's remote and token", async () => {
     const { binding, instance } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
-
-    await evaluator.evaluate("diff --git a/src/math.ts b/src/math.ts", makePolicy(), mockLogger);
-
-    expect(instance.writeFile).toHaveBeenCalledTimes(FULL_TREE.size);
-    // Every file here is valid UTF-8 text, so it round-trips through the
-    // sandbox write boundary as the original decoded string, not base64.
-    for (const [path, content] of FULL_TREE_TEXT) {
-      expect(instance.writeFile).toHaveBeenCalledWith(path, content);
-    }
-  });
-
-  it("waits for every file write to settle before destroying the sandbox", async () => {
-    // The failure this pins: Promise.all rejects on the first failure while its
-    // siblings are still in flight, so the `finally` could destroy the sandbox
-    // mid-write. Here one write rejects immediately and a sibling resolves
-    // slowly; destroy must not run until the slow one has finished.
-    const { binding, instance } = makeMockSandbox({ exitCode: 0 });
-    let slowWriteFinished = false;
-    let destroyedBeforeSlowWriteFinished = false;
-
-    (instance.writeFile as ReturnType<typeof vi.fn>).mockImplementation(async (path: string) => {
-      if (path === "src/math.ts") throw new Error("disk full");
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      slowWriteFinished = true;
-    });
-    (instance.destroy as ReturnType<typeof vi.fn>).mockImplementation(async () => {
-      if (!slowWriteFinished) destroyedBeforeSlowWriteFinished = true;
-    });
-
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
-    const result = await evaluator.evaluate("ignored diff", makePolicy(), mockLogger);
-
-    expect(destroyedBeforeSlowWriteFinished).toBe(false);
-    expect(slowWriteFinished).toBe(true);
-    // The write failure still surfaces — settling the batch must not swallow it.
-    expect(result.success).toBe(false);
-  });
-
-  it("base64-encodes a binary blob and decodes it in-sandbox before install/test run", async () => {
-    // 00 80 C0 AF FF is not valid UTF-8 (a stray continuation byte, an
-    // overlong encoding, and a byte that's never valid) — a plain TextDecoder
-    // would silently replace it with U+FFFD and the original bytes would be
-    // gone by the time the sandbox saw them.
-    const binaryBytes = new Uint8Array([0x00, 0x80, 0xc0, 0xaf, 0xff]);
-    const tree = new Map(FULL_TREE);
-    tree.set("assets/logo.png", binaryBytes);
-    const { binding, instance, runCalls } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(tree));
-
-    const result = await evaluator.evaluate("", makePolicy(), mockLogger);
-
-    expect(result.success).toBe(true);
-    // The sandbox transport only carries strings through writeFile: the binary
-    // file must have gone through as base64, not raw/UTF-8-decoded bytes.
-    const writeCalls = (instance.writeFile as ReturnType<typeof vi.fn>).mock.calls as [
-      string,
-      string,
-    ][];
-    const logoCall = writeCalls.find(([path]) => path === "assets/logo.png");
-    expect(logoCall?.[1]).toBe(btoa(String.fromCharCode(...binaryBytes)));
-    // A manifest + decode script must have been staged, and the decode command
-    // run before the install/test commands.
-    expect(writeCalls.some(([path]) => path === ".stratum-binary-manifest.txt")).toBe(true);
-    expect(writeCalls.some(([path]) => path === ".stratum-binary-decode.cjs")).toBe(true);
-    const commands = runCalls.map((c) => c.command);
-    expect(commands[0]).toBe(BINARY_DECODE_COMMAND);
-    expect(commands.slice(1)).toEqual(["npm ci --no-audit --no-fund --ignore-scripts", "npm test"]);
-  });
-
-  it("never clobbers tracked files sitting at the decode helper paths (#271)", async () => {
-    // The helpers are staged into the same workspace as the repo's own files
-    // and the decode script deletes both of them when it finishes, so a tree
-    // that genuinely tracks a file at either name would have it overwritten
-    // and then unlinked — the evaluated tree would silently be missing a file
-    // the merge would land. The sandbox here runs the emitted script for real,
-    // so this asserts the workspace as the configured command would find it.
-    const trackedManifest = "release-notes checked into the repo\n";
-    const trackedScript = "module.exports = { theRepoOwnsThisFile: true };\n";
-    const binaryBytes = new Uint8Array([0x00, 0x80, 0xc0, 0xaf, 0xff]);
-    const tree = new Map(FULL_TREE);
-    tree.set(".stratum-binary-manifest.txt", new TextEncoder().encode(trackedManifest));
-    tree.set(".stratum-binary-decode.cjs", new TextEncoder().encode(trackedScript));
-    tree.set("assets/logo.png", binaryBytes);
-    const sandbox = makeExecutingSandbox();
-    const binding: SandboxBinding = { create: vi.fn().mockResolvedValue(sandbox.instance) };
-
-    const result = await new SandboxEvaluator(binding, repo, makeReadFiles(tree)).evaluate(
-      "",
-      makePolicy(),
-      mockLogger,
-    );
-
-    expect(result.success).toBe(true);
-    // Both tracked files survive, byte for byte.
-    expect(sandbox.files.get(".stratum-binary-manifest.txt")).toBe(trackedManifest);
-    expect(sandbox.files.get(".stratum-binary-decode.cjs")).toBe(trackedScript);
-    // The binary still decoded — moving the helpers aside must not cost that.
-    expect(Uint8Array.from(sandbox.files.get("assets/logo.png") as Uint8Array)).toEqual(
-      binaryBytes,
-    );
-    // Staged under discriminated names, and cleaned up after themselves.
-    expect(sandbox.commands[0]).toBe("node .stratum-binary-decode-1.cjs");
-    expect(sandbox.files.has(".stratum-binary-manifest-1.txt")).toBe(false);
-    expect(sandbox.files.has(".stratum-binary-decode-1.cjs")).toBe(false);
-  });
-
-  it("does not stage a decode manifest/script when the tree has no binary files", async () => {
-    const { binding, instance, runCalls } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const checkout = makeCheckout();
+    const evaluator = new SandboxEvaluator(binding, repo, checkout);
 
     await evaluator.evaluate("", makePolicy(), mockLogger);
 
-    const writeCalls = (instance.writeFile as ReturnType<typeof vi.fn>).mock.calls as [
-      string,
-      string,
-    ][];
-    expect(writeCalls.some(([path]) => path === ".stratum-binary-manifest.txt")).toBe(false);
-    expect(runCalls.map((c) => c.command)).not.toContain(BINARY_DECODE_COMMAND);
-  });
-
-  it("fails (err) when the in-sandbox binary decode step exits non-zero", async () => {
-    const binaryBytes = new Uint8Array([0x00, 0x80, 0xc0, 0xaf, 0xff]);
-    const tree = new Map(FULL_TREE);
-    tree.set("assets/logo.png", binaryBytes);
-    const { binding, runCalls } = makeMockSandbox({
-      exitCode: 0,
-      runResults: {
-        [BINARY_DECODE_COMMAND]: { exitCode: 1, stderr: "ENOENT: no such file" },
-      },
-    });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(tree));
-
-    const result = await evaluator.evaluate("", makePolicy(), mockLogger);
-
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.message).toContain("Failed to decode");
-      expect(result.error.message).toContain("ENOENT");
-    }
-    // The decode step failing must stop the run before install/test.
-    expect(runCalls.map((c) => c.command)).toEqual([BINARY_DECODE_COMMAND]);
+    expect(checkout).toHaveBeenCalledWith(
+      instance,
+      { remote: repo.remote, token: repo.token, commit: repo.ref },
+      { timeout: DEFAULT_INSTALL_TIMEOUT_MS },
+    );
+    // Nothing of the tree crosses the Worker: no file is written by it.
+    expect(instance.writeFile).not.toHaveBeenCalled();
   });
 
   it("requires `ref` at the type level — a SandboxRepoAccess cannot be built unpinned (#252)", () => {
-    // This is a compile-time guarantee, not a runtime assertion: `ref` on
-    // SandboxRepoAccess is a required `string`, so the object literal below
-    // is a type error and the whole file fails `tsc` if it ever stops being
-    // one. That makes the fail-closed pinned-commit read structural rather
-    // than resting on every construction site remembering to pass a ref.
+    // A compile-time guarantee: `ref` is a required string, so the literal
+    // below is a type error and the file fails `tsc` if it ever stops being one.
     // @ts-expect-error — ref is required; omitting it must not compile.
     const unpinned: SandboxRepoAccess = { remote: repo.remote, token: repo.token };
     expect(unpinned.remote).toBe(repo.remote);
   });
 
-  it("an unreadable blob under the pinned ref produces an error verdict, never a pass (#252)", async () => {
-    // Wires the evaluator to the REAL readTreeAtCommit — the fail-closed path
-    // `SandboxRepoAccess.ref` being required now guarantees is the only one
-    // reachable — against a tree with one dangling blob oid. The regression
-    // this guards: a partial tree must never be handed to the sandbox as if
-    // it were complete, because that could let a broken/incomplete checkout
-    // score a false pass in a merge gate.
-    const fs = new MemoryFS().toNodeFS() as unknown as NodeFS;
-    const dir = "/";
-    await git.init({ fs, dir, defaultBranch: "main" });
-    const goodBlob = await git.writeBlob({
-      fs,
-      dir,
-      blob: new TextEncoder().encode("still readable"),
+  it("fails (err) with the checkout's output when it cannot check the commit out, running nothing", async () => {
+    const { binding, instance, runCalls } = makeMockSandbox({ exitCode: 0 });
+    const checkout = vi.fn<SandboxCheckout>().mockResolvedValue({
+      exitCode: 128,
+      output: "fatal: reference is not a tree",
+      present: new Set(),
     });
-    const treeOid = await git.writeTree({
-      fs,
-      dir,
-      tree: [
-        { mode: "100644", path: "good.txt", oid: goodBlob, type: "blob" },
-        // A dangling oid: listed in the tree but the object does not exist —
-        // simulates the unreadable-blob case the fail-closed path must catch.
-        {
-          mode: "100644",
-          path: "missing.txt",
-          oid: "0123456789abcdef0123456789abcdef01234567",
-          type: "blob",
-        },
-      ],
-    });
-    const author = { name: "Test", email: "test@example.com", timestamp: 0, timezoneOffset: 0 };
-    const commitSha = await git.writeCommit({
-      fs,
-      dir,
-      commit: { tree: treeOid, parent: [], author, committer: author, message: "broken tree" },
-    });
-
-    const pinnedRepo: SandboxRepoAccess = {
-      remote: repo.remote,
-      token: repo.token,
-      ref: commitSha,
-    };
-    // Bypasses the network clone: reads straight from the local repo built
-    // above at the pinned commit, exactly as `readRepoFiles` would once
-    // cloned. Exercises the real fail-closed logic, not a mock of it.
-    const pinnedReader: RepoFilesReader = (_remote, _token, logger, ref) =>
-      readTreeAtCommit(fs, dir, ref, logger);
-    const { binding } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, pinnedRepo, pinnedReader);
-
-    const result = await evaluator.evaluate("ignored diff", makePolicy(), mockLogger);
-
-    expect(result.success).toBe(false);
-    if (result.success) return;
-    expect(result.error.message).toContain("Could not read workspace tree");
-    expect(result.error.message).toContain("missing.txt");
-    // No verdict was fabricated from the partial tree: no sandbox ever ran.
-    expect(binding.create).not.toHaveBeenCalled();
-  });
-
-  it("fails (err) with a clear reason when the tree cannot be read, without creating a sandbox", async () => {
-    const { binding } = makeMockSandbox({ exitCode: 0 });
-    const readFiles = vi
-      .fn()
-      .mockResolvedValue(err(new AppError("clone exploded", "GIT_ERROR", 502)));
-    const evaluator = new SandboxEvaluator(binding, repo, readFiles);
+    const evaluator = new SandboxEvaluator(binding, repo, checkout);
 
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
 
     expect(result.success).toBe(false);
     if (!result.success) {
-      expect(result.error.message).toContain("Could not read workspace tree");
-      expect(result.error.message).toContain("clone exploded");
+      expect(result.error.message).toContain("Could not check out the evaluated commit");
+      expect(result.error.message).toContain("reference is not a tree");
     }
-    expect(binding.create).not.toHaveBeenCalled();
+    expect(runCalls).toEqual([]);
+    expect(instance.destroy).toHaveBeenCalledOnce();
   });
 });
 
 describe("SandboxEvaluator — dependency install", () => {
   it("runs `npm ci` before the test command when package.json + lockfile exist", async () => {
     const { binding, runCalls } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
 
     await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -381,7 +176,7 @@ describe("SandboxEvaluator — dependency install", () => {
     const tree = new Map(FULL_TREE);
     tree.delete("package-lock.json");
     const { binding, runCalls } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(tree));
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout(tree));
 
     await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -394,7 +189,7 @@ describe("SandboxEvaluator — dependency install", () => {
   it("skips the install step entirely when there is no package.json", async () => {
     const tree = encodeTree([["main.py", "print('hi')"]]);
     const { binding, runCalls } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(tree));
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout(tree));
 
     await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -403,7 +198,7 @@ describe("SandboxEvaluator — dependency install", () => {
 
   it("uses the install timeout default for install and timeoutMs for the command", async () => {
     const { binding, runCalls } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
     const policy = makePolicy({
       evaluators: [{ type: "sandbox", command: "npm test", timeoutMs: 30_000 }],
     });
@@ -425,7 +220,7 @@ describe("SandboxEvaluator — dependency install", () => {
     const { binding, runCalls } = makeMockSandbox({ exitCode: 0 });
     // Frozen clock: the grant is then exactly the budget, with no wall-clock
     // drift between starting the budget and reaching the install.
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(), () => 1_000);
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout(), () => 1_000);
     const policy = makePolicy({
       evaluators: [{ type: "sandbox", installTimeoutMs: 300_000 }],
     });
@@ -445,7 +240,7 @@ describe("SandboxEvaluator — dependency install", () => {
         },
       },
     });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
 
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -509,32 +304,10 @@ describe("installCommandFor", () => {
   });
 });
 
-describe("encodeForSandboxWrite", () => {
-  it("round-trips UTF-8 text byte-for-byte, byte-order mark included", () => {
-    // A UTF-8 BOM is three real bytes of the blob. `TextDecoder`'s default
-    // `ignoreBOM: false` swallows them, so a Windows-authored source file
-    // would reach the sandbox three bytes shorter than it is in the repo --
-    // silently, since the decode still succeeds and the text path is taken.
-    const withBom = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode("hi\n")]);
-    const encoded = encodeForSandboxWrite(withBom);
-    expect(encoded.binary).toBe(false);
-    expect(new TextEncoder().encode(encoded.content)).toEqual(withBom);
-  });
-
-  it("takes the base64 path for bytes that are not valid UTF-8", () => {
-    // A lone 0xff can never appear in well-formed UTF-8, so the strict
-    // decoder must reject it rather than substitute U+FFFD.
-    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff, 0x00]);
-    const encoded = encodeForSandboxWrite(bytes);
-    expect(encoded.binary).toBe(true);
-    expect(Uint8Array.from(atob(encoded.content), (c) => c.charCodeAt(0))).toEqual(bytes);
-  });
-});
-
 describe("SandboxEvaluator — exit code behaviour", () => {
   it("exit code 0 → score 1.0, passed: true", async () => {
     const { binding } = makeMockSandbox({ exitCode: 0, stdout: "ok" });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
     expect(result.success).toBe(true);
     if (result.success) {
@@ -548,7 +321,7 @@ describe("SandboxEvaluator — exit code behaviour", () => {
       exitCode: 0,
       runResults: { "npm test": { exitCode: 1, stdout: "something broke" } },
     });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
     expect(result.success).toBe(true);
     if (result.success) {
@@ -563,7 +336,7 @@ describe("SandboxEvaluator — test output parsing", () => {
 
   function evaluatorWithTestOutput(exitCode: number, stdout: string) {
     const { binding } = makeMockSandbox({ exitCode, stdout });
-    return new SandboxEvaluator(binding, repo, makeReadFiles(treeWithoutManifest));
+    return new SandboxEvaluator(binding, repo, makeCheckout(treeWithoutManifest));
   }
 
   it('"5 passed, 0 failed" → score 1.0', async () => {
@@ -658,7 +431,7 @@ describe("SandboxEvaluator — test output parsing", () => {
 describe("SandboxEvaluator — error handling", () => {
   it("sandbox.create() throws → returns err without rethrowing", async () => {
     const { binding } = makeMockSandbox({ createThrows: true });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -668,7 +441,7 @@ describe("SandboxEvaluator — error handling", () => {
 
   it("run() throws (timeout) → returns err without rethrowing", async () => {
     const { binding } = makeMockSandbox({ runThrows: true });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -676,23 +449,23 @@ describe("SandboxEvaluator — error handling", () => {
     }
   });
 
-  it("readFiles rejecting (non-Error) is contained and surfaced as err", async () => {
-    const { binding } = makeMockSandbox({ exitCode: 0 });
-    const readFiles = vi.fn().mockRejectedValue("string failure");
-    const evaluator = new SandboxEvaluator(binding, repo, readFiles);
+  it("a checkout rejecting (non-Error) is contained, surfaced as err, and the sandbox destroyed", async () => {
+    const { binding, instance } = makeMockSandbox({ exitCode: 0 });
+    const checkout = vi.fn<SandboxCheckout>().mockRejectedValue("string failure");
+    const evaluator = new SandboxEvaluator(binding, repo, checkout);
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
     expect(result.success).toBe(false);
     if (!result.success) {
       expect(result.error.message).toContain("string failure");
     }
-    expect(binding.create).not.toHaveBeenCalled();
+    expect(instance.destroy).toHaveBeenCalledOnce();
   });
 });
 
 describe("SandboxEvaluator — destroy lifecycle", () => {
   it("destroy() is called after successful run", async () => {
     const { binding, instance } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
 
     await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -701,7 +474,7 @@ describe("SandboxEvaluator — destroy lifecycle", () => {
 
   it("destroy() is called even when run() throws", async () => {
     const { binding, instance } = makeMockSandbox({ runThrows: true });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
 
     await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -715,7 +488,7 @@ describe("SandboxEvaluator — destroy lifecycle", () => {
         "npm ci --no-audit --no-fund --ignore-scripts": { exitCode: 1, stderr: "boom" },
       },
     });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
 
     await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -726,8 +499,8 @@ describe("SandboxEvaluator — destroy lifecycle", () => {
 describe("SandboxEvaluator — feature flag / no-op", () => {
   it("returns passed: true, score: 1.0 when no sandbox evaluator in policy, without repo reads", async () => {
     const { binding } = makeMockSandbox({ exitCode: 0 });
-    const readFiles = makeReadFiles();
-    const evaluator = new SandboxEvaluator(binding, repo, readFiles);
+    const checkout = makeCheckout();
+    const evaluator = new SandboxEvaluator(binding, repo, checkout);
     const policy: EvalPolicy = {
       evaluators: [{ type: "diff" }],
       minScore: 0.7,
@@ -739,7 +512,7 @@ describe("SandboxEvaluator — feature flag / no-op", () => {
       expect(result.data.passed).toBe(true);
     }
     expect(binding.create).not.toHaveBeenCalled();
-    expect(readFiles).not.toHaveBeenCalled();
+    expect(checkout).not.toHaveBeenCalled();
   });
 });
 
@@ -747,7 +520,7 @@ describe("SandboxEvaluator — reason field", () => {
   it("reason is first 500 chars of stdout + stderr combined", async () => {
     const longOutput = "x".repeat(600);
     const { binding } = makeMockSandbox({ exitCode: 0, stdout: longOutput });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
     expect(result.success).toBe(true);
     if (result.success) {
@@ -768,7 +541,7 @@ describe("SandboxEvaluator — reason field", () => {
         destroy: vi.fn().mockResolvedValue(undefined),
       };
       const binding: SandboxBinding = { create: vi.fn().mockResolvedValue(instance) };
-      const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+      const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
 
       const result = await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -956,16 +729,16 @@ describe("SandboxEvaluator — total budget", () => {
     };
   }
 
-  it("returns a verdict, not an error, when the budget is gone by the end of the tree read", async () => {
+  it("returns a verdict, not an error, when the checkout drains the budget", async () => {
     const { binding, runCalls } = makeMockSandbox({ exitCode: 0 });
     const clock = scriptedClock(0, DEFAULT_TOTAL_BUDGET_MS + 1);
-    const readFiles = vi.fn().mockImplementation(async () => {
-      // The read is what consumed the budget, so the gate right after it is the
-      // first to see an empty budget.
+    const checkout = vi.fn<SandboxCheckout>().mockImplementation(async () => {
+      // The checkout is what consumed the budget, so the gate right after it
+      // is the first to see an empty budget.
       clock.trigger();
-      return ok(FULL_TREE);
+      return { exitCode: 0, output: "", present: new Set(FULL_TREE.keys()) };
     });
-    const evaluator = new SandboxEvaluator(binding, repo, readFiles, clock.now);
+    const evaluator = new SandboxEvaluator(binding, repo, checkout, clock.now);
 
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -973,14 +746,11 @@ describe("SandboxEvaluator — total budget", () => {
     if (result.success) {
       expect(result.data.passed).toBe(false);
       expect(result.data.score).toBe(0);
-      expect(result.data.reason).toContain("sandbox budget exceeded (tree-read)");
-      // No sandbox was created, so there is no sandbox time to report — and
-      // clone time is `git_ops`, never `sandbox_ms`.
-      expect(result.data.costs).toBeUndefined();
+      expect(result.data.reason).toContain("sandbox budget exceeded (install)");
+      expect(result.data.costs?.[0]?.kind).toBe("sandbox_ms");
     }
-    // Nothing ran, and the sandbox was never even created.
+    // Nothing ran after the checkout.
     expect(runCalls).toEqual([]);
-    expect(binding.create).not.toHaveBeenCalled();
   });
 
   it("stops before the scored command once install has drained the budget", async () => {
@@ -993,7 +763,7 @@ describe("SandboxEvaluator — total budget", () => {
       if (command.startsWith("npm ci")) clock.trigger();
       return { exitCode: 0, stdout: "", stderr: "" };
     });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(), clock.now);
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout(), clock.now);
 
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -1028,7 +798,7 @@ describe("SandboxEvaluator — total budget", () => {
       // Larger than the budget, so `allow()` must cap it.
       evaluators: [{ type: "sandbox", installTimeoutMs: 300_000 }],
     });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(), clock.now);
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout(), clock.now);
 
     const result = await evaluator.evaluate("", policy, mockLogger);
 
@@ -1049,7 +819,7 @@ describe("SandboxEvaluator — total budget", () => {
     const { binding } = makeMockSandbox({ runThrows: true });
     const clock = scriptedClock(0, 30_000);
     const policy = makePolicy({ evaluators: [{ type: "sandbox", installTimeoutMs: 10_000 }] });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(), clock.now);
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout(), clock.now);
 
     const result = await evaluator.evaluate("", policy, mockLogger);
 
@@ -1078,7 +848,7 @@ describe("SandboxEvaluator — total budget", () => {
     const policy = makePolicy({
       evaluators: [{ type: "sandbox", installTimeoutMs: 300_000 }],
     });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(), clock);
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout(), clock);
 
     const result = await evaluator.evaluate("", policy, mockLogger);
 
@@ -1095,7 +865,7 @@ describe("SandboxEvaluator — total budget", () => {
     // A sandbox that broke for its own reasons must not be scored as if the
     // change were too slow.
     const { binding } = makeMockSandbox({ runThrows: true });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(), () => 0);
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout(), () => 0);
 
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -1110,7 +880,7 @@ describe("SandboxEvaluator — total budget", () => {
     // loaded a file, so a cached `totalBudgetMs: 0` must not make every change
     // on the project fail before a sandbox is created.
     const { binding, runCalls } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(), () => 0);
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout(), () => 0);
     const policy = makePolicy({ evaluators: [{ type: "sandbox", totalBudgetMs: 0 }] });
 
     const result = await evaluator.evaluate("", policy, mockLogger);
@@ -1122,7 +892,7 @@ describe("SandboxEvaluator — total budget", () => {
 
   it("honors a policy-supplied totalBudgetMs", async () => {
     const { binding, runCalls } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles(), () => 1_000);
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout(), () => 1_000);
     const policy = makePolicy({
       evaluators: [{ type: "sandbox", totalBudgetMs: 20_000, installTimeoutMs: 90_000 }],
     });
@@ -1138,7 +908,7 @@ describe("SandboxEvaluator — total budget", () => {
     // discard every other evaluator's result.
     const { binding, instance } = makeMockSandbox({ exitCode: 0 });
     instance.destroy = vi.fn().mockRejectedValue(new Error("sandbox stuck"));
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
 
     const result = await evaluator.evaluate("", makePolicy(), mockLogger);
 
@@ -1192,7 +962,7 @@ describe("installCommandFor — lifecycle script policy", () => {
 
   it("threads allowInstallScripts from policy through evaluate()", async () => {
     const { binding, runCalls } = makeMockSandbox({ exitCode: 0 });
-    const evaluator = new SandboxEvaluator(binding, repo, makeReadFiles());
+    const evaluator = new SandboxEvaluator(binding, repo, makeCheckout());
     const policy = makePolicy({
       evaluators: [{ type: "sandbox", allowInstallScripts: true }],
     });

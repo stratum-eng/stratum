@@ -23,7 +23,7 @@ export const DEFAULT_INSTALL_TIMEOUT_MS = 90_000;
 
 /**
  * Total wall-clock a single sandbox evaluation may spend before it fails
- * closed, covering the tree read, materialization, install, and the scored
+ * closed, covering sandbox start, the checkout, install, and the scored
  * command.
  *
  * Chosen to sit under a 180s-class proxy deadline with headroom. It is a

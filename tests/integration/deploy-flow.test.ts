@@ -606,11 +606,17 @@ describe("a clean merge deploys through the queue", () => {
 // ---------------------------------------------------------------------------
 
 describe("a merge the post-merge check reverts", () => {
-  /** A sandbox whose smoke command fails, which is what makes the check revert. */
+  /**
+   * A sandbox whose smoke command fails, which is what makes the check revert.
+   * Its checkout of the merge (SI-139) succeeds.
+   */
   const failingSandbox = {
     create: async () => ({
       writeFile: async () => {},
-      run: async () => ({ exitCode: 1, stdout: "smoke: 1 failing\n", stderr: "" }),
+      run: async (command: string) =>
+        command === "./smoke.sh"
+          ? { exitCode: 1, stdout: "smoke: 1 failing\n", stderr: "" }
+          : { exitCode: 0, stdout: "", stderr: "" },
       destroy: async () => {},
     }),
   } as unknown as SandboxBinding;

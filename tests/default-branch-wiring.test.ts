@@ -5,13 +5,14 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("../src/evaluation/sandbox-checkout", () => ({ checkoutInSandbox: vi.fn() }));
+
 vi.mock("../src/storage/git-ops", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/storage/git-ops")>();
   return {
     ...actual,
     freshRepoToken: vi.fn(async () => ({ success: true, data: "tok" })),
     cloneRepo: vi.fn(),
-    readRepoFiles: vi.fn(),
     getCommitParent: vi.fn(),
     revertToCommit: vi.fn(),
     pushMain: vi.fn(async () => ({ success: true, data: undefined })),
@@ -50,6 +51,7 @@ import git from "isomorphic-git";
 import { restoreProjectRepo } from "../src/backup/repo-restore";
 import { snapshotRepo } from "../src/backup/repo-snapshot";
 import { loadPolicy } from "../src/evaluation/policy-loader";
+import { checkoutInSandbox } from "../src/evaluation/sandbox-checkout";
 import { runPostMergeCheck } from "../src/merge/post-merge";
 import { MergeQueue } from "../src/queue/merge-queue";
 import { getChange } from "../src/storage/changes";
@@ -60,7 +62,6 @@ import {
   mergeWorkspaceIntoProject,
   pushMain,
   readFileFromRepo,
-  readRepoFiles,
   revertToCommit,
 } from "../src/storage/git-ops";
 import { MemoryFS } from "../src/storage/memory-fs";
@@ -105,8 +106,8 @@ beforeEach(() => {
 });
 
 describe("post-merge check passes the project's default branch", () => {
-  it("readRepoFiles / getCommitParent / revertToCommit all get 'trunk'", async () => {
-    vi.mocked(readRepoFiles).mockResolvedValue({ success: true, data: new Map() });
+  it("getCommitParent / revertToCommit get 'trunk'", async () => {
+    vi.mocked(checkoutInSandbox).mockResolvedValue({ exitCode: 0, output: "", present: new Set() });
     vi.mocked(getCommitParent).mockResolvedValue({ success: true, data: "parentsha" });
     vi.mocked(revertToCommit).mockResolvedValue({ success: true, data: "revertsha" });
 
@@ -134,10 +135,7 @@ describe("post-merge check passes the project's default branch", () => {
     );
 
     expect(result.status).toBe("reverted");
-    // arg 3 is `ref` (the pinned-commit override, unused by the smoke check);
-    // the default branch is arg 4.
-    expect(vi.mocked(readRepoFiles).mock.calls[0]?.[3]).toBeUndefined();
-    expect(vi.mocked(readRepoFiles).mock.calls[0]?.[4]).toBe("trunk");
+    // The check itself reads the merge commit, not a branch (SI-139).
     expect(vi.mocked(getCommitParent).mock.calls[0]?.[4]).toBe("trunk");
     expect(vi.mocked(revertToCommit).mock.calls[0]?.[5]).toBe("trunk");
   });
