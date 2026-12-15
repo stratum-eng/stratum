@@ -723,10 +723,11 @@ async function main(): Promise<void> {
     `judge            ${args.judgeModel === "location" ? "location only" : (args.judgeModel ?? model)}`,
   ]);
 
-  const barSet = barSetTotals(cases, scores, repeat);
+  const barSet = barSetTotals(cases, scores, repeat, loadCases([]));
   const launchBar = launchBarVerdict({
     barFound: barSet.barFound,
     barExpected: barSet.barExpected,
+    barMissing: barSet.barMissing,
     medianDollars: summary.dollarsPerReviewMedian,
   });
   console.log(
@@ -913,7 +914,12 @@ async function runAgentic(args: Args): Promise<void> {
     return score;
   });
 
-  const { barCases, barExpected, barFound, barAnywhere } = barSetTotals(cases, scores, repeat);
+  const { barCases, barExpected, barFound, barAnywhere, barMissing } = barSetTotals(
+    cases,
+    scores,
+    repeat,
+    loadCases([]),
+  );
   const sorted = [...dollarsByCase].sort((a, b) => a - b);
   const meanDollars = sorted.length ? sorted.reduce((t, d) => t + d, 0) / sorted.length : undefined;
   const summary = printSummary(scores, undefined, [
@@ -931,6 +937,7 @@ async function runAgentic(args: Args): Promise<void> {
   const launchBar = launchBarVerdict({
     barFound,
     barExpected,
+    barMissing,
     medianDollars: sorted.length ? median(sorted) : undefined,
   });
   for (const line of launchBarLines(launchBar)) console.log(line);

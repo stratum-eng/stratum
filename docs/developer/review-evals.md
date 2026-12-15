@@ -67,7 +67,7 @@ launch bar       median $0.011 of $0.060 allowed: PASS
 
 Recall is the bar set's findings placed at the right spot, the mean of the rounds, and passes at 83%
 or more (10 of 12). Cost passes when the median dollars per review is under $0.06. A model with no
-price prints "no price" and doesn't pass, and a run that left out the bar cases (`--case`) says so
+price prints "no price" and doesn't pass, and a run that left out any bar case (`--case`) says so
 rather than passing recall. Both verdicts are also in the results file under `launchBar`. With
 `--launch-bar`, the run exits 1 unless both pass, so a script can compare a model or prompt change
 against the bars; the results file is still written first. Moving a bar is a one-line change to

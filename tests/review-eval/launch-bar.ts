@@ -23,7 +23,15 @@ export const BAR_PRS: ReadonlySet<number> = new Set([495, 496, 497, 498, 499, 50
 export type BarOutcome = "pass" | "fail" | "unknown";
 
 export type LaunchBarVerdict = {
-  recall: { outcome: BarOutcome; value?: number; needed: number; found: number; expected: number };
+  recall: {
+    outcome: BarOutcome;
+    value?: number;
+    needed: number;
+    found: number;
+    expected: number;
+    /** Bar cases the run left out (`--case`): recall is then unknown, not judged on a subset. */
+    missing: number;
+  };
   cost: { outcome: BarOutcome; value?: number; allowed: number };
   /** Both bars pass. `unknown` on either counts as not met. */
   met: boolean;
@@ -31,15 +39,22 @@ export type LaunchBarVerdict = {
 
 /**
  * The verdict for a run. `barFound` and `barExpected` are per round (the mean
- * when a run repeats); `medianDollars` is undefined when the model has no price.
+ * when a run repeats); `barMissing` counts bar cases the run left out, and any
+ * makes recall unknown, since a subset of the bar set can't meet a bar set on
+ * all of it. `medianDollars` is undefined when the model has no price.
  */
 export function launchBarVerdict(
-  run: { barFound: number; barExpected: number; medianDollars: number | undefined },
+  run: {
+    barFound: number;
+    barExpected: number;
+    barMissing: number;
+    medianDollars: number | undefined;
+  },
   thresholds: LaunchBarThresholds = LAUNCH_BAR,
 ): LaunchBarVerdict {
   const recallValue = run.barExpected > 0 ? run.barFound / run.barExpected : undefined;
   let recallOutcome: BarOutcome = "unknown";
-  if (recallValue !== undefined) {
+  if (recallValue !== undefined && run.barMissing === 0) {
     recallOutcome = recallValue >= thresholds.minBarRecallPlaced ? "pass" : "fail";
   }
   const medianDollars =
@@ -57,6 +72,7 @@ export function launchBarVerdict(
       needed: thresholds.minBarRecallPlaced,
       found: run.barFound,
       expected: run.barExpected,
+      missing: run.barMissing,
     },
     cost: {
       outcome: costOutcome,
@@ -70,10 +86,14 @@ export function launchBarVerdict(
 /** The two lines printed under a run's summary. */
 export function launchBarLines(verdict: LaunchBarVerdict): string[] {
   const { recall, cost } = verdict;
-  const recallLine =
-    recall.value === undefined
-      ? `launch bar       recall: no bar cases (#495-#502) in this run, ${recall.needed.toFixed(2)} needed: UNKNOWN`
-      : `launch bar       recall ${recall.value.toFixed(2)} of ${recall.needed.toFixed(2)} needed (${recall.found.toFixed(1)} of ${recall.expected} placed): ${recall.outcome.toUpperCase()}`;
+  let recallLine: string;
+  if (recall.value === undefined) {
+    recallLine = `launch bar       recall: no bar cases (#495-#502) in this run, ${recall.needed.toFixed(2)} needed: UNKNOWN`;
+  } else if (recall.missing > 0) {
+    recallLine = `launch bar       recall: the run left out ${recall.missing} of the bar cases (#495-#502), ${recall.needed.toFixed(2)} needed on all of them: UNKNOWN`;
+  } else {
+    recallLine = `launch bar       recall ${recall.value.toFixed(2)} of ${recall.needed.toFixed(2)} needed (${recall.found.toFixed(1)} of ${recall.expected} placed): ${recall.outcome.toUpperCase()}`;
+  }
   const costLine =
     cost.value === undefined
       ? `launch bar       median: no price for this model, $${cost.allowed.toFixed(3)} allowed: UNKNOWN`
@@ -81,13 +101,27 @@ export function launchBarLines(verdict: LaunchBarVerdict): string[] {
   return [recallLine, costLine];
 }
 
-/** Bar-set totals per round from a run's case scores. */
+type NamedCase = { name: string; source?: { pr?: number } };
+
+/**
+ * Bar-set totals per round from a run's case scores, and how many of the
+ * suite's bar cases (`allCases`) the run left out.
+ */
 export function barSetTotals(
-  cases: readonly { name: string; source?: { pr?: number } }[],
+  cases: readonly NamedCase[],
   scores: readonly { name: string; expected: number; found: number; foundAnywhere: number }[],
   repeat: number,
-): { barCases: Set<string>; barExpected: number; barFound: number; barAnywhere: number } {
-  const barCases = new Set(cases.filter((c) => BAR_PRS.has(c.source?.pr ?? 0)).map((c) => c.name));
+  allCases: readonly NamedCase[] = cases,
+): {
+  barCases: Set<string>;
+  barExpected: number;
+  barFound: number;
+  barAnywhere: number;
+  barMissing: number;
+} {
+  const isBar = (c: NamedCase) => BAR_PRS.has(c.source?.pr ?? 0);
+  const barCases = new Set(cases.filter(isBar).map((c) => c.name));
+  const barMissing = allCases.filter((c) => isBar(c) && !barCases.has(c.name)).length;
   const bar = scores.filter((s) => barCases.has(s.name));
   const rounds = Math.max(1, repeat);
   return {
@@ -95,5 +129,6 @@ export function barSetTotals(
     barExpected: bar.reduce((t, s) => t + s.expected, 0) / rounds,
     barFound: bar.reduce((t, s) => t + s.found, 0) / rounds,
     barAnywhere: bar.reduce((t, s) => t + s.foundAnywhere, 0) / rounds,
+    barMissing,
   };
 }
