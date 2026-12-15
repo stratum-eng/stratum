@@ -329,7 +329,9 @@ Its reason says so ("leaving out the project's commits merged in"). A file both
 the change and the default branch edited is shown whole from the reviewed commit
 to the tip. A catch-up merge that brought nothing of the change's own needs no
 review at all: the earlier findings carry forward as they were, and so do the
-answers to [named review checks](#named-checks).
+answers to [named review checks](#named-checks), since the change's own files
+did not move. A check the last review never answered is the exception: it
+still has the whole change reviewed.
 
 A follow-up keeps only what is new. A finding that repeats an earlier one (same
 file, a nearby line and the same category) is dropped, since the earlier one is
@@ -567,7 +569,8 @@ review:
 - **`paths` (optional)** lists up to 20 file globs, each up to 200 characters,
   saying what the check is about. On a [follow-up push](#follow-up-pushes-are-reviewed-as-their-new-commits)
   whose new commits touch none of them, the check keeps its last answer instead
-  of being asked again. Without `paths`, every follow-up asks the check again.
+  of being asked again. Without `paths`, every follow-up that changes any of
+  the change's own files asks the check again.
   A `paths` list that can't be read is ignored with a note, so the check is
   asked every time.
 - A check that cannot be used (a bad name, a repeated name, a `mode` other than

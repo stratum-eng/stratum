@@ -28,7 +28,8 @@ export interface ReviewCheck {
    * Repo-relative path globs saying what the check is about (SI-219). On a
    * follow-up review whose new commits touch none of them, the check's last
    * answer is carried forward instead of asked again. Absent: every follow-up
-   * asks it again.
+   * that changes any of the change's own files asks it again; a catch-up merge
+   * that brought none of them carries every answer, as nothing it judged moved.
    */
   paths?: string[];
 }
