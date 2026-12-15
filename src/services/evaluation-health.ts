@@ -250,7 +250,7 @@ async function attemptCanaryCase(
  * odd answer teaches people to ignore it.
  */
 export async function runEvaluationCanary(
-  env: Pick<Env, "AI" | "REVIEW_AI_GATEWAY_ID">,
+  env: Pick<Env, "AI" | "REVIEW_AI_GATEWAY_ID" | "STRATUM_ENVIRONMENT">,
   logger: Logger,
 ): Promise<{ skipped: true } | { skipped: false; findings: string[] }> {
   if (!env.AI) return { skipped: true };
@@ -259,7 +259,11 @@ export async function runEvaluationCanary(
   const evaluator = new LLMEvaluator(
     new WorkersAiProvider(
       env.AI,
-      operatorGateway(env.REVIEW_AI_GATEWAY_ID, { stratum_source: "canary" }),
+      operatorGateway(
+        env.REVIEW_AI_GATEWAY_ID,
+        { stratum_source: "canary" },
+        env.STRATUM_ENVIRONMENT,
+      ),
     ),
   );
 
@@ -461,7 +465,7 @@ function alertBody(
  * down with it, but it also must not look like a finding.
  */
 export async function runEvaluationHealthCheck(
-  env: Pick<Env, "AI" | "REVIEW_AI_GATEWAY_ID"> & OpsAlertEnv,
+  env: Pick<Env, "AI" | "REVIEW_AI_GATEWAY_ID" | "STRATUM_ENVIRONMENT"> & OpsAlertEnv,
   logger: Logger,
   now: Date = new Date(),
 ): Promise<{

@@ -1260,6 +1260,23 @@ describe("operatorGateway", () => {
     });
   });
 
+  it("tags the call with the deployment it came from, when one is named (SI-60)", () => {
+    expect(
+      operatorGateway("stratum-code-review", { stratum_project: "proj_1" }, " production "),
+    ).toEqual({
+      gateway: {
+        id: "stratum-code-review",
+        metadata: { stratum_project: "proj_1", stratum_env: "production" },
+      },
+    });
+    expect(operatorGateway("stratum-code-review", undefined, "staging")).toEqual({
+      gateway: { id: "stratum-code-review", metadata: { stratum_env: "staging" } },
+    });
+    expect(operatorGateway("stratum-code-review", undefined, " ")).toEqual({
+      gateway: { id: "stratum-code-review" },
+    });
+  });
+
   it("adds no gateway when none is named, so nothing is sent to one by accident", () => {
     expect(operatorGateway(undefined)).toEqual({});
     expect(operatorGateway("   ", { stratum_project: "proj_1" })).toEqual({});

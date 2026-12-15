@@ -80,7 +80,9 @@ REVIEW_AI_GATEWAY_ID = "stratum-code-review"
 `stratum-code-review` is the gateway the account owner created and put the
 spend limit on (Dec 12). Every platform-paid model call goes through it: review
 calls tagged with `stratum_project` metadata, and the daily evaluation canary
-tagged `stratum_source: canary`. The review eval suite's Codex route uses it
+tagged `stratum_source: canary`. Every call also carries `stratum_env`, the
+deployment's `STRATUM_ENVIRONMENT`, because production and staging share the
+gateway. The review eval suite's Codex route uses it
 too (`AI_GATEWAY_ID` overrides it for a run). Projects on their own provider
 key are not routed there, since that spend is theirs. Before this was set,
 third-party models such as `openai/gpt-5.6-luna` went to the account's
@@ -92,7 +94,11 @@ third-party models such as `openai/gpt-5.6-luna` went to the account's
 2. `wrangler secret put REVIEW_RECONCILE_API_TOKEN --env production`
 3. Add `CLOUDFLARE_ACCOUNT_ID = "<account id>"` to `[env.production.vars]`.
 
-From the next 06:00 UTC run, the job compares the previous day. Until all three
+From the next 06:00 UTC run, the job compares the previous day: what this
+deployment recorded against projects with the gateway's cost for calls tagged
+with its own `stratum_env`, leaving staging's calls and the canary out. It
+counts every provider on the gateway, so the third-party reviewer model is in
+the figure. A day with any calls from before the `stratum_env` tag is skipped. Until all three
 settings exist it logs `Review spend reconciliation skipped` with what is
 missing. A difference over 10% opens "Recorded AI review spend disagrees with
 Cloudflare" in `@stratum/stratum`; the next day that agrees closes it. Raise

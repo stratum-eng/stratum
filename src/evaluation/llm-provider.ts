@@ -245,10 +245,15 @@ export interface ProviderOptions {
 export function operatorGateway(
   gatewayId: string | undefined,
   metadata?: Record<string, string | number | boolean>,
+  environment?: string,
 ): Pick<ProviderOptions, "gateway"> {
   const id = gatewayId?.trim();
   if (!id) return {};
-  return { gateway: { id, ...(metadata ? { metadata } : {}) } };
+  // The deployment that made the call (`stratum_env`), so the daily spend
+  // check can tell production's calls from staging's on a shared gateway.
+  const env = environment?.trim();
+  const tagged = { ...(metadata ?? {}), ...(env ? { stratum_env: env } : {}) };
+  return { gateway: { id, ...(Object.keys(tagged).length > 0 ? { metadata: tagged } : {}) } };
 }
 
 /**

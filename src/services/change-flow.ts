@@ -322,7 +322,11 @@ export async function buildEvaluators(
               // Through the operator's AI Gateway when one is named, so
               // Cloudflare's own logs, prices and spend policies see
               // exactly the calls the budgets count (SI-60).
-              ...operatorGateway(env.REVIEW_AI_GATEWAY_ID, { stratum_project: project.id }),
+              ...operatorGateway(
+                env.REVIEW_AI_GATEWAY_ID,
+                { stratum_project: project.id },
+                env.STRATUM_ENVIRONMENT,
+              ),
               // One affinity id per project keeps its reviews on one
               // model instance, where the shared prefix (system prompt
               // and policy context) can come from the prompt cache:
