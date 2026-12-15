@@ -6152,14 +6152,27 @@ export async function createBranchRef(
     }
     if (pushed.error.kind === "rejected") {
       // The ref command claims the branch does not exist yet, so a refusal is
-      // a branch someone made after the pre-check (or a remote that will not
-      // take the object, which a different name will not fix either way).
-      logger.warn("Remote refused the branch ref update", {
+      // most often a branch someone made after the pre-check. The remote can
+      // also refuse for its own reasons, which a different name won't fix, so
+      // the answer is "exists" only when the branch is there now.
+      const now = await readAdvertisedRefs(remote, token, logger, httpClient);
+      if (now.success && now.data.branches[name] !== undefined) {
+        logger.warn("Remote refused the branch ref update; the branch exists now", {
+          remote,
+          name,
+          reason: pushed.error.reason,
+        });
+        return err({ kind: "exists", name } as const);
+      }
+      logger.error("Remote refused the branch ref update", undefined, {
         remote,
         name,
+        oid,
         reason: pushed.error.reason,
       });
-      return err({ kind: "exists", name } as const);
+      return err(
+        new ExternalServiceError("Git", `The remote refused the branch: ${pushed.error.reason}`),
+      );
     }
     logger.error("Failed to push new branch", pushed.error.error, { remote, name, oid });
     return err(new ExternalServiceError("Git", "Failed to create branch", pushed.error.error));
@@ -6447,9 +6460,10 @@ async function pushRefWithoutObjects(
   }
   const report = parseReportStatus(posted.data.body);
   if (!report.success) return err({ kind: "error" as const, error: report.error });
-  if (report.data.unpack !== "ok") {
-    return err({ kind: "rejected" as const, reason: `unpack: ${report.data.unpack}` });
-  }
+  // The pack itself was refused: that is the remote and the request, never a
+  // branch that exists, so it is an error the caller reports as such.
+  if (report.data.unpack !== "ok")
+    return failed(`The remote refused the pack: ${report.data.unpack}`);
   const result = report.data.results.find((r) => r.ref === ref);
   if (result === undefined || !result.ok) {
     return err({ kind: "rejected" as const, reason: result?.reason ?? "no status for the ref" });

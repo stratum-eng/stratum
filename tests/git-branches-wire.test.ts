@@ -295,6 +295,27 @@ describe("branch create from a raw commit sha (SI-211)", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("reports a refusal for any other reason as an error, not as an existing branch", async () => {
+    const three = historicalCommit();
+    execFileSync(
+      "sh",
+      ["-c", `printf '#!/bin/sh\\nexit 1\\n' > hooks/pre-receive && chmod +x hooks/pre-receive`],
+      {
+        cwd: bare,
+      },
+    );
+    const result = await createBranchRef(REMOTE, "tok", logger, {
+      name: "from-history",
+      startPoint: three,
+      defaultBranch: "main",
+      startPointInHistory: async () => "found",
+    });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect("kind" in result.error).toBe(false);
+    expect(ref("from-history")).toBeNull();
+  });
+
   it("reports a branch made after the pre-check as existing, and leaves it", async () => {
     const three = historicalCommit();
     beforeReceivePackPost = () => git(bare, ["branch", "from-history", "release"]);
