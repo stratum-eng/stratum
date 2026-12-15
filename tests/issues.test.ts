@@ -1523,3 +1523,48 @@ describe("issue comments + labels storage", () => {
     expect(!batch.success && batch.error.code).toBe("DATABASE_ERROR");
   });
 });
+
+describe("conditional issue update (SI-216)", () => {
+  it("writes when the issue is as read, and refuses a stale read with nothing written", async () => {
+    const { json, openIssue } = await makeIssuesApp();
+    await openIssue("Bug");
+    const read = (await jsonOf(await json("GET", `${API}/1`, undefined, OWNER_AUTH))).issue;
+
+    const first = await json(
+      "PATCH",
+      `${API}/1`,
+      { body: "first", ifUpdatedAt: read.updatedAt },
+      OWNER_AUTH,
+    );
+    expect(first.status).toBe(200);
+    const afterFirst = (await jsonOf(first)).issue;
+    expect(afterFirst.body).toBe("first");
+
+    // Same read again: the issue has moved on, so this is refused.
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const stale = await json(
+      "PATCH",
+      `${API}/1`,
+      { body: "second", labels: ["x"], ifUpdatedAt: read.updatedAt },
+      OWNER_AUTH,
+    );
+    expect(stale.status).toBe(409);
+    const refused = await jsonOf(stale);
+    expect(refused.code).toBe("ISSUE_CHANGED");
+    expect(refused.issue.body).toBe("first");
+
+    const now = (await jsonOf(await json("GET", `${API}/1`, undefined, OWNER_AUTH))).issue;
+    expect(now.body).toBe("first");
+    expect(now.labels ?? []).toEqual([]);
+    expect(now.updatedAt).toBe(afterFirst.updatedAt);
+  });
+
+  it("rejects an ifUpdatedAt that isn't a string", async () => {
+    const { json, openIssue } = await makeIssuesApp();
+    await openIssue("Bug");
+    for (const ifUpdatedAt of [42, "", null]) {
+      const res = await json("PATCH", `${API}/1`, { body: "x", ifUpdatedAt }, OWNER_AUTH);
+      expect(res.status).toBe(400);
+    }
+  });
+});

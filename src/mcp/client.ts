@@ -573,6 +573,7 @@ export class StratumClient {
       labels?: string[];
       addLabels?: string[];
       removeLabels?: string[];
+      ifUpdatedAt?: string;
     },
   ) {
     return this.request<unknown>("PATCH", `${issuesPath(ref)}/${number}`, updates);

@@ -424,6 +424,54 @@ describe("the daily cap and the plan", () => {
     ]);
   });
 
+  it("claims only if the issue is as read, and decides again after a concurrent edit (SI-216)", async () => {
+    const sent: { number: number; ifUpdatedAt?: string }[] = [];
+    // Issue 5 is edited between the read and the write: the first write is
+    // refused, the reread still shows it contracted, so the claim goes through.
+    // Issue 6 is claimed by someone else in between: no second write.
+    const reads: Record<number, { updatedAt: string; body: string }[]> = {
+      5: [
+        { updatedAt: "t1", body: contract("contracted") },
+        { updatedAt: "t2", body: contract("contracted") },
+      ],
+      6: [
+        { updatedAt: "t1", body: contract("contracted") },
+        { updatedAt: "t2", body: contract("claimed 2026-12-15 by designer") },
+      ],
+    };
+    const current: Record<number, string> = { 5: "t2", 6: "t2" };
+    const stratum = {
+      get: async (number: number) => ({ status: "open", ...reads[number]?.shift() }),
+      update: async (number: number, patch: { body: string; ifUpdatedAt?: string }) => {
+        sent.push({ number, ifUpdatedAt: patch.ifUpdatedAt });
+        if (patch.ifUpdatedAt !== current[number]) {
+          throw new Error(`Stratum PATCH issues/${number} answered 409: changed`);
+        }
+      },
+    };
+    const now = new Date("2026-12-15T21:40:00Z");
+    expect(await claimForRun(stratum, 5, "builder", now)).toBe(true);
+    expect(await claimForRun(stratum, 6, "builder", now)).toBe(false);
+    expect(sent).toEqual([
+      { number: 5, ifUpdatedAt: "t1" },
+      { number: 5, ifUpdatedAt: "t2" },
+      { number: 6, ifUpdatedAt: "t1" },
+    ]);
+  });
+
+  it("gives up after a second concurrent edit rather than looping", async () => {
+    let writes = 0;
+    const stratum = {
+      get: async () => ({ status: "open", updatedAt: "old", body: contract("contracted") }),
+      update: async () => {
+        writes++;
+        throw new Error("Stratum PATCH issues/7 answered 409: changed");
+      },
+    };
+    await expect(claimForRun(stratum, 7, "builder", new Date())).rejects.toThrow(/409/);
+    expect(writes).toBe(2);
+  });
+
   it("keeps a pull request only when it is the issue's own workshop pull request", async () => {
     vi.stubGlobal(
       "fetch",

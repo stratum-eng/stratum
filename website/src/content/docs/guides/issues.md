@@ -71,6 +71,7 @@ curl -X PATCH https://app.usestratum.dev/api/projects/@acme/billing/issues/42 \
 | `addLabels`, `removeLabels` | Change only the labels named and keep the rest. Not together with `labels`. |
 | `assignee` | A user id. Pass `null` to unassign. |
 | `linkedChangeId` | Pass `null` to unlink. |
+| `ifUpdatedAt` | The issue's `updatedAt` as you read it. The edit is written only if nobody changed the issue since; otherwise `409` with `code: "ISSUE_CHANGED"`, the issue as it is now, and nothing written. |
 
 `labels` is a **replace**, not a merge: send the full list you want the issue to
 end up with. To add or remove a few labels without knowing the rest, send

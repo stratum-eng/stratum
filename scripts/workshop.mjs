@@ -1907,14 +1907,24 @@ export async function checkPlan({ github, context, core }) {
  * claimed: anything else moved since the plan was checked and is left alone.
  */
 export async function claimForRun(stratum, issueNumber, role, now) {
-  const issue = await stratum.get(issueNumber);
-  const status = parseWorkshopSection(issue?.body)?.status.toLowerCase() ?? "";
-  if (issue?.status !== "open" || status !== "contracted") return false;
   const { date } = centralTime(now);
-  await stratum.update(issueNumber, {
-    body: withWorkshopStatus(issue.body, `claimed ${date} by ${role}`),
-  });
-  return true;
+  // The write is conditional on the issue being as read (SI-216). If someone
+  // edits it in between, read it again and decide once more from that.
+  for (let attempt = 0; ; attempt++) {
+    const issue = await stratum.get(issueNumber);
+    const status = parseWorkshopSection(issue?.body)?.status.toLowerCase() ?? "";
+    if (issue?.status !== "open" || status !== "contracted") return false;
+    try {
+      await stratum.update(issueNumber, {
+        body: withWorkshopStatus(issue.body, `claimed ${date} by ${role}`),
+        ifUpdatedAt: issue.updatedAt,
+      });
+      return true;
+    } catch (error) {
+      if (attempt === 0 && /answered 409\b/.test(String(error?.message))) continue;
+      throw error;
+    }
+  }
 }
 
 /**

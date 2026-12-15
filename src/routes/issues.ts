@@ -475,6 +475,7 @@ app.patch("/:namespace/:slug/issues/:number", async (c) => {
     labels?: unknown;
     addLabels?: unknown;
     removeLabels?: unknown;
+    ifUpdatedAt?: unknown;
   }>(c, MAX_ISSUE_UPDATE_BODY_BYTES, logger).catch(() => ({}) as Record<string, unknown>);
   if (body instanceof Response) return body;
 
@@ -485,7 +486,16 @@ app.patch("/:namespace/:slug/issues/:number", async (c) => {
     linkedChangeId?: string | null;
     assignee?: string | null;
     actorId: string;
+    ifUpdatedAt?: string;
   } = { actorId: userId };
+
+  // Write only if nobody changed the issue since the caller read it (SI-216).
+  if (body.ifUpdatedAt !== undefined) {
+    if (typeof body.ifUpdatedAt !== "string" || !body.ifUpdatedAt) {
+      return badRequest("ifUpdatedAt must be the issue's updatedAt as read");
+    }
+    updates.ifUpdatedAt = body.ifUpdatedAt;
+  }
 
   if (body.title !== undefined) {
     if (typeof body.title !== "string" || !body.title.trim()) {
@@ -584,6 +594,21 @@ app.patch("/:namespace/:slug/issues/:number", async (c) => {
   });
   if (!updateResult.success) {
     if (updateResult.error.code === "NOT_FOUND") return notFound("Issue", `#${number}`);
+    if (updateResult.error.code === "ISSUE_CHANGED") {
+      // Nothing was written, labels included. Hand back the issue as it is now
+      // so the caller can decide again from it.
+      const current = await getIssueByNumber(c.env.DB, logger, project.name, number, {
+        projectId: project.id,
+      });
+      return c.json(
+        {
+          error: "The issue changed since it was read; nothing was written",
+          code: "ISSUE_CHANGED",
+          ...(current.success ? { issue: current.data } : {}),
+        },
+        409,
+      );
+    }
     return internalError(updateResult.error.message);
   }
   const issue = updateResult.data;
