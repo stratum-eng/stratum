@@ -300,7 +300,11 @@ describe("reconcileReviewSpend", () => {
 
   it("does not compare a day with calls from before the environment tag, all or some", async () => {
     await spend(1);
-    for (const groups of [[{ cost: 1 }], [{ cost: 0.5 }, { cost: 0.5, env: "production" }]]) {
+    for (const groups of [
+      [{ cost: 1 }],
+      [{ cost: 0.5 }, { cost: 0.5, env: "production" }],
+      [{ cost: 0.01 }, { cost: 1, env: "production" }],
+    ]) {
       const outcome = await reconcileReviewSpend(env(), logger, NOW, analytics(groups));
       expect(outcome).toEqual({
         status: "skipped",
