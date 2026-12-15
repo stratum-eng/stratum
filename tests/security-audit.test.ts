@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import ALLOWLIST from "../.github/audit-allowlist.json";
 import {
   type Advisory,
+  type AllowEntry,
   MAX_ALLOW_DAYS,
   advisoriesFromReport,
   evaluateAudit,
@@ -169,7 +170,10 @@ describe(".github/audit-allowlist.json", () => {
     // Checks shape only, so a renewed entry never fails here because of the
     // day this test was written. How far out and whether it has expired is the
     // Dependency audit check's job, against today's date.
-    for (const raw of ALLOWLIST.advisories) {
+    // Typed, so the loop still compiles when the list is empty (its JSON type
+    // is then `never[]`).
+    const advisories: AllowEntry[] = ALLOWLIST.advisories;
+    for (const raw of advisories) {
       expect(validateEntry(raw, raw.expires), JSON.stringify(raw)).toBeNull();
       expect(raw.dirs?.length, raw.id).toBeGreaterThan(0);
     }
