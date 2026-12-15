@@ -1,0 +1,20 @@
+# Fixture for tests/review-eval/budget.test.ts: the shape of the real file's
+# vars, with a production reviewer job budget that differs from the default.
+name = "stratum"
+
+[vars]
+ASYNC_REVIEW_TIMEOUT_MS = "111000"
+
+# [env.production.vars]
+# ASYNC_REVIEW_TIMEOUT_MS = "222000"
+
+[env.production]
+name = "stratum"
+
+[env.production.vars]
+REVIEW_BUDGET_MONTHLY_USD = "30"
+# ASYNC_REVIEW_TIMEOUT_MS = "333000"
+ASYNC_REVIEW_TIMEOUT_MS = "480000" # eight minutes
+
+[env.staging.vars]
+ASYNC_REVIEW_TIMEOUT_MS = "300000"

@@ -43,20 +43,48 @@ the reviewer gave, which is enough to re-score it by hand; a log without those l
 No model is called. It writes `FILE.rescored.json`, or `--out`.
 
 With the gate's own model and no flags, the gate's own defaults apply (24,000 diff characters,
-30 seconds, 3,000 output tokens), so a run measures the gate as projects run it, including what it
+3,000 output tokens), so a run measures the gate as projects run it, including what it
 never sees because the diff was cut off.
 
+**Time budget (SI-223).** Production runs every AI review as a reviewer job, whose budget is
+`ASYNC_REVIEW_TIMEOUT_MS` in `[env.production.vars]` (10 minutes). `--budget job`, the default, gives
+each review that budget: the runner reads the var from `wrangler.toml` (600,000 ms if it can't), and
+sets it on the review the way the job does, less the 10 seconds the job keeps back. A call may then
+use whatever is left of it, so a large case that would time out at two minutes finishes, as it would
+in production. `--budget inline` is the old ceiling, 120 seconds a call (the gate's model alone: its
+30-second default). The summary's `review budget` line and the results file's `budget` and
+`budgetMs` fields say which applied. Most cases still finish in a minute or two, but a slow one may
+now take up to 10 minutes, so a full three-round run can take longer than before.
+
+**Launch bars (SI-217).** Under the summary, every run (model or agent) prints the bar set, then one
+line for each launch bar, read from `tests/review-eval/launch-bar.json`:
+
+```
+bar set          9.3 of 12 placed on the #495-#502 cases (10.0 anywhere)
+launch bar       recall 0.78 of 0.83 needed (9.3 of 12 placed): FAIL
+launch bar       median $0.011 of $0.060 allowed: PASS
+```
+
+Recall is the bar set's findings placed at the right spot, the mean of the rounds, and passes at 83%
+or more (10 of 12). Cost passes when the median dollars per review is under $0.06. A model with no
+price prints "no price" and doesn't pass, and a run that left out the bar cases (`--case`) says so
+rather than passing recall. Both verdicts are also in the results file under `launchBar`. With
+`--launch-bar`, the run exits 1 unless both pass, so a script can compare a model or prompt change
+against the bars; the results file is still written first. Moving a bar is a one-line change to
+`launch-bar.json`.
+
 **Candidates (SI-33).** Any other model is measured as a candidate for an asynchronous reviewer, with
-that reviewer's budget unless a flag says otherwise: 120 seconds (the longest a policy allows),
-100,000 diff characters and 16,000 output tokens, since a reasoning model spends its thinking from the
+that reviewer's budget unless a flag says otherwise: the reviewer job's time (above; 120 seconds a
+call under `--budget inline`, the longest a policy allows), 100,000 diff characters and 16,000 output tokens, since a reasoning model spends its thinking from the
 output budget. Held to the gate's 30 seconds and 3,000 tokens, a reasoning model mostly times out or is
 cut off mid-thought, which measures the gate's limits, not the model. `--reasoning-effort` sets how hard
 it thinks; `--model ID#EFFORT` carries both in one value, which is how the workflow's single `model`
 input sets it. `--max-output-tokens` overrides the budget. On Anthropic the effort is sent as
 `output_config.effort` (`none` as `low`), and an `@cf/` judge model is still asked on Workers AI, so a
 Claude candidate is judged by the same model as the Workers AI ones. Candidates review four cases at a time
-per round and the baseline one (`--concurrency N` sets the total), with the rounds side by side, so the
-whole suite at up to two minutes a case fits the workflow's 30-minute limit.
+per round and the baseline one (`--concurrency N` sets the total), with the rounds side by side. At up to
+two minutes a case the whole suite fits the workflow's 30-minute limit; under the job budget a run with
+several slow cases may not, and `--repeat 1` or a few `--case` flags keep it inside.
 
 **Repository context (SI-34).** Off by default, as in the gate: on this suite it has not raised
 recall. Over three rounds it lowered it for both Terra (11.3 to 9.0 of 65) and Luna (15.7 to 13.3,
@@ -202,6 +230,12 @@ anchored at its file and new-side lines, `shouldPass: false` when anything is `m
 
 Rows before the judge fix on Dec 6 (the 5-line tolerance, and every unmatched finding a false
 positive) were scored under the old rules and are single runs.
+
+Every row recorded before SI-223 ran on the inline budget (120 seconds a call for candidates, 30 for the gate's
+model), not the reviewer job's 10 minutes that production gives a review. Rows from
+SI-223 on run on the job budget unless the Gate column says `--budget inline`. Don't compare the two
+as like for like: a case that timed out on the inline budget may finish on the job's, which raises
+recall and can raise cost per review.
 
 | Date | Gate | Model / judge | Cases | Recall (anywhere) | FP / case | Verdicts right | Tokens in+out | $ / review | p50 latency |
 |---|---|---|---|---|---|---|---|---|---|

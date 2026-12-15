@@ -8,9 +8,9 @@
  *
  *   npm run eval:review -- [--provider workers-ai|anthropic|openai] [--model M[#EFFORT]]
  *     [--judge-model M | --judge location] [--case NAME]... [--repeat N]
- *     [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
+ *     [--budget job|inline] [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
  *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain]
- *     [--context-chars N] [--explore] [--out FILE]
+ *     [--context-chars N] [--explore] [--launch-bar] [--out FILE]
  *   npm run eval:review -- --rescore FILE [--out FILE]
  *
  * With the gate's own model and no other flag, the gate's defaults apply, so a
@@ -20,10 +20,23 @@
  * 16,000 output tokens, since a reasoning model spends its thinking from them.
  * `--model ID#EFFORT` is the same as `--model ID --reasoning-effort EFFORT`, so
  * the workflow's one model input can carry both. Candidates review four cases at
- * a time (`--concurrency`), so 24 cases at up to two minutes each finish inside
- * the workflow's 30-minute limit; the baseline reviews one at a time. A
+ * a time (`--concurrency`); the baseline reviews one at a time. Most cases
+ * finish in a minute or two, but under the reviewer job's budget one slow case
+ * may take up to 10 minutes, as it may in production. A
  * candidate's log also lists each case's findings, expected against reported
  * (`--explain`), since the workflow's results file is not always reachable.
+ *
+ * Every review gets the budget production gives it (SI-223): production runs
+ * every AI review as a reviewer job, so `--budget job` (the default) gives each
+ * review the job's budget, `ASYNC_REVIEW_TIMEOUT_MS` from `[env.production.vars]`
+ * in wrangler.toml (10 minutes; 600,000 ms if it can't be read). `--budget
+ * inline` is the old ceiling, 120 seconds a call, for comparing with rows
+ * measured before. The summary and the results file name the budget used.
+ *
+ * Under the summary, two lines say whether the run meets the launch bars
+ * (SI-217, thresholds in launch-bar.json): recall placed on the bar set and
+ * the median cost per review. `--launch-bar` makes the run exit 1 when either
+ * fails or can't be told (no price, no bar cases), for scripted comparisons.
  *
  * Every setting runs three times by default (`--repeat`), because one run
  * swings too much to decide anything, and the summary gives the mean of the
@@ -56,7 +69,11 @@
 /// <reference types="vite/client" />
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { MAX_LLM_TIMEOUT_MS } from "../../src/evaluation/limits";
+import {
+  MAX_ASYNC_REVIEW_TIMEOUT_MS,
+  MAX_LLM_TIMEOUT_MS,
+  llmTimeoutMs,
+} from "../../src/evaluation/limits";
 import { LLMEvaluator } from "../../src/evaluation/llm-evaluator";
 import {
   AnthropicProvider,
@@ -110,6 +127,8 @@ import {
   probeCodexRoute,
   replayReviewer,
 } from "./agents";
+import { type BudgetMode, budgetMode, describeBudget, reviewBudget } from "./budget";
+import { BAR_PRS, barSetTotals, launchBarLines, launchBarVerdict } from "./launch-bar";
 
 /** Every case file, read by Vite at load time (not node:fs: see tests/node-fs.d.ts). */
 const CASE_FILES = import.meta.glob<string>("./cases/*.json", {
@@ -136,6 +155,10 @@ type Args = {
   agent?: AgentOptions;
   /** `+cases=bar`: only the bar cases (#495 to #502), for a cheaper agentic run. */
   barOnly?: boolean;
+  /** `job` (default): the reviewer job's budget; `inline`: 120 s (SI-223). */
+  budget?: BudgetMode;
+  /** Exit 1 unless both launch bars pass (SI-217). */
+  launchBar?: boolean;
   out?: string;
   rescore?: string;
 };
@@ -184,6 +207,8 @@ function parseArgs(argv: string[]): Args {
     else if (flag === "--repeat") args.repeat = Number(value());
     else if (flag === "--max-diff-chars") args.maxDiffChars = Number(value());
     else if (flag === "--timeout-ms") args.timeoutMs = Number(value());
+    else if (flag === "--budget") args.budget = budgetMode(value());
+    else if (flag === "--launch-bar") args.launchBar = true;
     else if (flag === "--concurrency") args.concurrency = Number(value());
     else if (flag === "--explain") args.explain = true;
     else if (flag === "--no-explain") args.explain = false;
@@ -219,10 +244,11 @@ function reasoningEffort(value: string): LlmReasoningEffort {
 }
 
 /**
- * A candidate reviewer's budget (SI-33): what an asynchronous review job could
- * give it, within what a policy may ask for. The inline gate's 30-second,
- * 3,000-token call is what the baseline measures; holding a reasoning model to
- * it measures the gate's limits, not the model.
+ * A candidate reviewer's budget (SI-33): what a policy may ask for. The
+ * 120-second timeout is the inline ceiling; under `--budget job` a policy at
+ * that ceiling gets the reviewer job's budget instead, as in production. The
+ * gate's 3,000-token default is what the baseline measures; holding a
+ * reasoning model to it measures the gate's limits, not the model.
  */
 const CANDIDATE_BUDGET = {
   timeoutMs: MAX_LLM_TIMEOUT_MS,
@@ -268,10 +294,11 @@ function restAiBinding(accountId: string, token: string): AiBinding {
 }
 
 /**
- * The providers' own transport timeout. Longer than any deadline the evaluator
- * sets, so the evaluator's (the gate's) deadline is the one that applies.
+ * The providers' own transport timeout. As long as the longest reviewer job
+ * budget (15 minutes), so the evaluator's deadline (the gate's, or the job's
+ * under `--budget job`) is always the one that applies.
  */
-const TIMEOUT_MS = 300_000;
+const TIMEOUT_MS = MAX_ASYNC_REVIEW_TIMEOUT_MS;
 
 /**
  * Cloudflare's OpenAI-compatible endpoint for third-party models, billed to
@@ -605,6 +632,7 @@ async function main(): Promise<void> {
       ? locationJudge
       : llmJudge(judgeProvider, args.judgeModel ?? model);
   const candidate = model !== LLMEvaluator.DEFAULT_MODEL;
+  const budget = reviewBudget(args.budget ?? "job");
   const timeoutMs = args.timeoutMs ?? (candidate ? CANDIDATE_BUDGET.timeoutMs : undefined);
   const maxDiffChars = args.maxDiffChars ?? (candidate ? CANDIDATE_BUDGET.maxDiffChars : undefined);
   const maxOutputTokens =
@@ -620,6 +648,8 @@ async function main(): Promise<void> {
         ...(args.reasoningEffort !== undefined ? { reasoningEffort: args.reasoningEffort } : {}),
         ...(args.contextChars !== undefined ? { contextChars: args.contextChars } : {}),
         ...(args.explore ? { explore: true } : {}),
+        // What `withJobBudget` gives a reviewer job's `llm` entry in production.
+        ...(budget.jobBudgetMs !== undefined ? { jobBudgetMs: budget.jobBudgetMs } : {}),
       },
     ],
   };
@@ -686,11 +716,23 @@ async function main(): Promise<void> {
 
   const summary = printSummary(scores, price, [
     `model            ${args.provider} ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}`,
-    `budget           ${timeoutMs ?? "gate default"} ms, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens, ${concurrency} at a time`,
+    `review budget    ${describeBudget(budget)}`,
+    `budget           ${llmTimeoutMs({ timeoutMs, jobBudgetMs: budget.jobBudgetMs })} ms per call, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens, ${concurrency} at a time`,
     `context          ${withContext ? `${args.contextChars} chars per call ceiling, files at each case's commit` : "off (diff alone)"}`,
     `explore          ${args.explore ? "on (the reviewer reads, searches and lists at each case's commit)" : "off"}`,
     `judge            ${args.judgeModel === "location" ? "location only" : (args.judgeModel ?? model)}`,
   ]);
+
+  const barSet = barSetTotals(cases, scores, repeat);
+  const launchBar = launchBarVerdict({
+    barFound: barSet.barFound,
+    barExpected: barSet.barExpected,
+    medianDollars: summary.dollarsPerReviewMedian,
+  });
+  console.log(
+    `bar set          ${barSet.barFound.toFixed(1)} of ${barSet.barExpected} placed on the #495-#502 cases (${barSet.barAnywhere.toFixed(1)} anywhere)`,
+  );
+  for (const line of launchBarLines(launchBar)) console.log(line);
 
   const out =
     args.out ??
@@ -706,19 +748,27 @@ async function main(): Promise<void> {
     reasoningEffort: args.reasoningEffort ?? null,
     maxDiffChars: maxDiffChars ?? null,
     timeoutMs: timeoutMs ?? null,
+    budget: budget.mode,
+    budgetMs: budget.budgetMs,
+    jobBudgetMs: budget.jobBudgetMs ?? null,
     maxOutputTokens: maxOutputTokens ?? null,
     contextChars: withContext ? args.contextChars : 0,
     explore: args.explore === true,
     repeat,
     summary,
+    bar: {
+      cases: [...barSet.barCases],
+      expected: barSet.barExpected,
+      found: barSet.barFound,
+      foundAnywhere: barSet.barAnywhere,
+    },
+    launchBar,
     rounds: summarizeRounds(scores, price).rounds,
     cases: scores,
     unlisted: unlistedFindings(scores),
   });
+  if (args.launchBar && !launchBar.met) process.exitCode = 1;
 }
-
-/** The cases the launch bar is set on: CodeRabbit's and PR-Agent's Dec 5 findings on #495 to #502. */
-const BAR_PRS = new Set([495, 496, 497, 498, 499, 500, 501, 502]);
 
 /**
  * An agentic reviewer (`replay:PATH`, `codex:MODEL[#EFFORT]`, see agents.ts):
@@ -863,11 +913,7 @@ async function runAgentic(args: Args): Promise<void> {
     return score;
   });
 
-  const barCases = new Set(cases.filter((c) => BAR_PRS.has(c.source?.pr ?? 0)).map((c) => c.name));
-  const bar = scores.filter((s) => barCases.has(s.name));
-  const barExpected = bar.reduce((t, s) => t + s.expected, 0) / repeat;
-  const barFound = bar.reduce((t, s) => t + s.found, 0) / repeat;
-  const barAnywhere = bar.reduce((t, s) => t + s.foundAnywhere, 0) / repeat;
+  const { barCases, barExpected, barFound, barAnywhere } = barSetTotals(cases, scores, repeat);
   const sorted = [...dollarsByCase].sort((a, b) => a - b);
   const meanDollars = sorted.length ? sorted.reduce((t, d) => t + d, 0) / sorted.length : undefined;
   const summary = printSummary(scores, undefined, [
@@ -882,6 +928,12 @@ async function runAgentic(args: Args): Promise<void> {
       `agent dollars    $${meanDollars.toFixed(4)} per review at list price (median $${median(sorted).toFixed(4)})`,
     );
   }
+  const launchBar = launchBarVerdict({
+    barFound,
+    barExpected,
+    medianDollars: sorted.length ? median(sorted) : undefined,
+  });
+  for (const line of launchBarLines(launchBar)) console.log(line);
   writeResults(
     args.out ??
       new URL(
@@ -904,11 +956,13 @@ async function runAgentic(args: Args): Promise<void> {
         foundAnywhere: barAnywhere,
       },
       agentDollarsPerReview: meanDollars ?? null,
+      launchBar,
       rounds: summarizeRounds(scores, undefined).rounds,
       cases: scores,
       unlisted: unlistedFindings(scores),
     },
   );
+  if (args.launchBar && !launchBar.met) process.exitCode = 1;
 }
 
 main().catch((error: unknown) => {
