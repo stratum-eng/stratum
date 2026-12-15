@@ -333,6 +333,7 @@ interface ApiIssue {
   labels?: string[];
   body?: string;
   excerpt?: string;
+  updatedAt?: string;
 }
 interface ApiComment {
   id: string;
@@ -347,6 +348,7 @@ interface ApiBody {
   comments: ApiComment[];
   hasMore?: boolean;
   nextOffset?: number | null;
+  code?: string;
 }
 const jsonOf = (res: Response) => res.json() as Promise<ApiBody>;
 
