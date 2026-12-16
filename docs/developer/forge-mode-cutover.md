@@ -1,0 +1,597 @@
+# Forge mode cutover for @stratum/stratum
+
+How to move merge authority for Stratum's own project, `@stratum/stratum`, from
+GitHub to Stratum (SI-292). Today the project runs in layer mode: GitHub
+(`stratum-eng/stratum`) is the source of truth, Stratum syncs from it, and
+changes merge on GitHub as promoted pull requests. After this runbook, changes
+merge in Stratum and GitHub `main` is a read-only
+[push mirror](../user-guide/push-mirror.md) that only Stratum's GitHub App can
+push to.
+
+Every step says what to do, how to check it worked, and how to undo it. Undo
+steps run in reverse order: see [Rolling back the whole cutover](#rolling-back-the-whole-cutover).
+
+> **Status: not yet run.** The [cutover log](#cutover-log) is empty. Some steps
+> cannot be completed with what is in the repository today. They are marked
+> **Not possible yet**. Do not start the cutover until they can be done and this
+> runbook is updated. Every gap is listed in
+> [Gaps found while writing this](#gaps-found-while-writing-this).
+
+## Before you start
+
+Every box must be ticked before the freeze in step 1.
+
+- [ ] Jordan has given the Phase 2 go-ahead and accepted its monthly cost.
+- [ ] Stratum runs on its own Cloudflare account (SI-170).
+- [ ] `@stratum/stratum` is a pinned backup project and a restore drill has passed (SI-165). See the [backup and restore runbook](../runbooks/backup-restore.md).
+- [ ] The [break-glass runbook](../runbooks/break-glass-self-hosting.md) has been rehearsed on staging, with a row in its rehearsal log (SI-164).
+- [ ] Stratum CI (`.stratum/ci.yaml`) has run alongside GitHub Actions for a week with no disagreement nobody can explain.
+- [ ] Staging deploys have run from Stratum's deploy pipeline as a shadow of the GitHub Actions deploys.
+- [ ] The release pipeline runs on Stratum (SI-166).
+- [ ] Security scanning runs as Stratum CI steps (SI-291).
+- [ ] Dependency updates reach Stratum as changes: either SI-120, or Dependabot pull requests on the mirror imported as [mirror pull requests](../user-guide/mirror-pull-requests.md).
+
+Also ready before the day, found while writing this runbook:
+
+- [ ] Stratum's GitHub App has **Contents: read and write** and **Workflows: read and write** on `stratum-eng/stratum`. Without Workflows, the mirror cannot push a merge that changes `.github/workflows/`.
+- [ ] The production CI executor has a deploy target for the project's id, for both the `staging` and `production` environments, and both `DEPLOY_CRED_*` secrets are set. Today `ci-executor/wrangler.toml` has no `DEPLOY_TARGETS` in either environment. See [Deployments: Setting it up](../user-guide/deployments.md#setting-it-up).
+- [ ] The [dry run on staging](#dry-run-on-staging) has passed, with a row in the cutover log.
+
+### Who must be present
+
+- **Jordan.** Steps 1, 4 and 6 need admin on the GitHub repository, and steps 2 and 5 need an admin of the `@stratum/stratum` project in Stratum. Jordan is both.
+- **A second maintainer with write access to the project.** The first change merged in step 7 needs an approval from someone other than its author: the author's own approval does not count toward `merge.requiredApprovals`.
+
+### After the switch
+
+For 30 days after step 7, every merge to `main` goes through Stratum and nothing
+else. SI-167 tracks this. Record there any merge that had to happen another way,
+for example a [break-glass resync](../runbooks/break-glass-self-hosting.md).
+
+## Set up the shell
+
+Use one shell for the whole cutover. Run ONE of the two blocks below, not
+both. Nothing has a default, so a dry run cannot inherit production: the
+instance, the project and the GitHub repository are all set together.
+
+For the dry run, with the staging project and the scratch repository from
+[Dry run on staging](#dry-run-on-staging). Replace both values in quotes
+before running it:
+
+```bash
+STRATUM_URL=https://staging.app.usestratum.dev
+PROJECT='@staging-namespace/scratch-project'
+REPO='owner/scratch-repository'
+```
+
+For the cutover:
+
+```bash
+STRATUM_URL=https://app.usestratum.dev
+PROJECT=@stratum/stratum
+REPO=stratum-eng/stratum
+```
+
+Then:
+
+```bash
+: "${STRATUM_URL:?set STRATUM_URL first}" "${PROJECT:?set PROJECT first}" "${REPO:?set REPO first}"
+case "$STRATUM_URL|$PROJECT|$REPO" in
+  https://app.usestratum.dev\|@stratum/stratum\|stratum-eng/stratum) echo "PRODUCTION cutover" ;;
+  https://staging.app.usestratum.dev\|*) [ "$REPO" != stratum-eng/stratum ] && [ "$PROJECT" != @stratum/stratum ] \
+    && echo "Staging dry run on $PROJECT and $REPO" || echo "STOP: the dry run must not use production's project or repository" ;;
+  *) echo "STOP: instance, project and repository don't match one of the two blocks" ;;
+esac
+# Jordan's personal Stratum API token with the read_write scope. Read it
+# without typing it on a command line, and keep it out of every command's
+# arguments too: curl reads the header from a file only this account can read
+# (printf is a shell builtin, so the token never reaches a process list).
+read -rs STRATUM_TOKEN
+STRATUM_AUTH=$(mktemp) && chmod 600 "$STRATUM_AUTH"
+printf 'header = "Authorization: Bearer %s"\n' "$STRATUM_TOKEN" > "$STRATUM_AUTH"
+unset STRATUM_TOKEN
+trap 'rm -f "$STRATUM_AUTH"' EXIT
+```
+
+If the check printed STOP, set the three values again before going on.
+Every `curl` below passes `-K "$STRATUM_AUTH"` for that header.
+
+`gh` must be signed in as Jordan. Every `gh` command below runs with that
+GitHub sign-in, never with a token on the command line.
+
+## Steps
+
+### 1. Freeze GitHub merges
+
+Stop every merge to GitHub `main`, by people and by automation.
+
+1. Announce the freeze to everyone who merges, and to every agent operator.
+2. Bring open pull requests to zero. Merge each one that is ready. Close the
+   rest; closing a promoted pull request marks its Stratum change `rejected`,
+   so its work comes back as a new change after the switch. List what is left:
+
+   ```bash
+   gh pr list -R "$REPO" --state open
+   curl -s "$STRATUM_URL/api/projects/$PROJECT/changes?status=promoted" \
+     -K "$STRATUM_AUTH" | jq '.changes | length'
+   ```
+
+3. Save the current ruleset and repository variables. The rollbacks restore
+   from these files, so keep them until the 30 days are over:
+
+   ```bash
+   RULESET_ID=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "Protect Main") | .id')
+   gh api "repos/$REPO/rulesets/$RULESET_ID" > protect-main-before.json
+   gh variable list -R "$REPO" > repo-variables-before.txt
+   ```
+
+4. Lock `main` for everyone. This adds the **Restrict updates** rule to the
+   Protect Main ruleset and empties its bypass list, so not even a repository
+   admin can merge:
+
+   ```bash
+   jq '{name, target, enforcement, conditions, bypass_actors: [],
+        rules: (.rules + [{"type": "update", "parameters": {"update_allows_fetch_and_merge": false}}])}' \
+     protect-main-before.json \
+     | gh api -X PUT "repos/$REPO/rulesets/$RULESET_ID" --input -
+   ```
+
+5. Stop the automation that merges or releases on GitHub. `RELEASE_AUTOPILOT`
+   stops Release Autopilot's scheduled runs, and `WORKSHOP` stops the Workshop,
+   which Stratum dispatches every hour. Start neither by hand during the freeze:
+
+   ```bash
+   gh variable set RELEASE_AUTOPILOT --body off -R "$REPO"
+   gh variable set WORKSHOP --body off -R "$REPO"
+   ```
+
+6. Tell everyone to stop merging in Stratum too. Stratum has no freeze switch
+   for one project, so this is a rule people follow. A merge in Stratum during
+   the freeze would put Stratum ahead of GitHub.
+
+**Check:**
+
+```bash
+gh api "repos/$REPO/rules/branches/main" --jq '[.[].type]'      # includes "update"
+gh api "repos/$REPO/rulesets/$RULESET_ID" --jq '.bypass_actors, .current_user_can_bypass'
+# [] and "never"
+gh pr list -R "$REPO" --state open                               # none that should merge first
+gh variable list -R "$REPO"                                      # RELEASE_AUTOPILOT and WORKSHOP are off
+```
+
+**Rollback:** put the saved ruleset back, and the two variables to the values
+in `repo-variables-before.txt` (`gh variable delete NAME -R "$REPO"` for one
+that was not set before). Then announce that merging is open again.
+
+```bash
+jq '{name, target, enforcement, conditions, rules, bypass_actors}' protect-main-before.json \
+  | gh api -X PUT "repos/$REPO/rulesets/$RULESET_ID" --input -
+```
+
+### 2. Final sync
+
+Bring Stratum's copy of the project level with GitHub `main`.
+
+```bash
+curl -s -X POST "$STRATUM_URL/api/projects/$PROJECT/sync" \
+  -K "$STRATUM_AUTH"
+```
+
+Or, over MCP, `stratum_sync_project`, then `stratum_get_sync_status`. A sync
+already running answers `400` with "A sync is already in progress for this
+project"; wait for it, then run this again. Repeat until the answer has
+`"hasUpdates": false`.
+
+**Check:** the sync succeeded and Stratum's `main` is GitHub's `main`:
+
+```bash
+curl -s "$STRATUM_URL/api/projects/$PROJECT/sync/status" \
+  -K "$STRATUM_AUTH" \
+  | jq '{lastSyncStatus, lastSyncedCommit, commitsBehind, hasUpdates}'
+gh api "repos/$REPO/commits/main" --jq .sha
+curl -s "$STRATUM_URL/api/projects/$PROJECT/branches" \
+  -K "$STRATUM_AUTH" \
+  | jq -r '.branches[] | select(.name == "main") | .oid'
+```
+
+`lastSyncStatus` is `success`, `commitsBehind` is `0`, and the three commits
+are the same. Write the commit down: it is the last commit merged on GitHub.
+
+**Rollback:** nothing to undo. A sync only brings in commits GitHub already has.
+
+### 3. Switch merge authority to Stratum: check the merge settings
+
+From step 5 on, `.stratum/policy.yaml` on Stratum's `main` decides who may
+merge. It came over in step 2, so check it now. The `merge:` block should read:
+
+| Key | Value | Effect |
+|---|---|---|
+| `requiredApprovals` | `1` | One human approval. Agent approvals and the author's own never count. |
+| `requiredEvaluators` | `["secret_scan"]` | The secret scan must have passed. |
+| `allowForce` | `false` | No force merge. |
+| `requireFreshBase` | `true` | A change evaluated on an old base re-evaluates first (`409 STALE_BASE`). |
+
+Every step in `.stratum/ci.yaml` is also a required check without being listed.
+The keys are described in [The merge protections](../user-guide/getting-started.md#the-merge-protections).
+
+```bash
+curl -s "$STRATUM_URL/api/projects/$PROJECT/content?path=.stratum/policy.yaml" \
+  -K "$STRATUM_AUTH" | jq -r .value | sed -n '/^merge:/,$p'
+```
+
+If any value is not what you want, stop here and roll back step 1. In layer
+mode the policy file changes on GitHub, so the fix is a pull request merged
+there before a new freeze.
+
+**Check:** the block reads as in the table, and the file passes the merge gate's
+own parser. From a clean checkout of `main` at the commit from step 2:
+
+```bash
+stratum policy check @stratum/stratum      # exits 0 and lists the evaluators
+```
+
+**Rollback:** nothing to undo. This step changes nothing.
+
+### 4. Lock GitHub `main` to the mirror's App
+
+Let only Stratum's GitHub App update `main`, and block force pushes for
+everyone, the App included.
+
+This runs before the mirror is turned on, not after as in SI-292's list. The
+frozen ruleset from step 1 refuses every update to `main`, so the mirror's
+pushes would fail until the App is allowed.
+
+1. Find the App's id. The Protect Main ruleset already names it as the
+   `integration_id` of the `stratum/evaluation` check, which Stratum's App
+   posts. Confirm it against the App ID on the App's settings page:
+
+   ```bash
+   APP_ID=$(gh api "repos/$REPO/rulesets/$RULESET_ID" \
+     --jq '.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[] | select(.context == "stratum/evaluation") | .integration_id')
+   echo "$APP_ID"
+   ```
+
+2. Make the App the only bypass actor on Protect Main, with bypass mode
+   **Always**:
+
+   ```bash
+   gh api "repos/$REPO/rulesets/$RULESET_ID" > protect-main-frozen.json
+   jq --argjson app "$APP_ID" '{name, target, enforcement, conditions, rules,
+        bypass_actors: [{"actor_id": $app, "actor_type": "Integration", "bypass_mode": "always"}]}' \
+     protect-main-frozen.json \
+     | gh api -X PUT "repos/$REPO/rulesets/$RULESET_ID" --input -
+   ```
+
+3. Block force pushes in a ruleset of its own, with no bypass. A bypass covers
+   every rule in its ruleset, so this rule must not share one with the App's
+   bypass. The mirror never force-pushes, so this costs it nothing:
+
+   ```bash
+   gh api -X POST "repos/$REPO/rulesets" --input - <<'EOF'
+   {
+     "name": "Block force pushes",
+     "target": "branch",
+     "enforcement": "active",
+     "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+     "rules": [ { "type": "non_fast_forward" } ],
+     "bypass_actors": []
+   }
+   EOF
+   ```
+
+4. Write the new arrangement into the break-glass runbook's "exact
+   branch-lock exception" item: its step 2 depends on it.
+
+**Check:**
+
+```bash
+gh api "repos/$REPO/rules/branches/main" --jq '[.[].type] | sort'
+# ["deletion","non_fast_forward","pull_request","required_status_checks","update"]
+gh api "repos/$REPO/rulesets/$RULESET_ID" --jq '.bypass_actors, .current_user_can_bypass'
+# only the App, and "never" for Jordan
+```
+
+That the App can push is proven by the first mirror push of a merge, in step 7.
+
+**Rollback:** delete the force-push ruleset and put back the frozen ruleset,
+which leaves `main` locked for everyone as in step 1:
+
+```bash
+FORCE_ID=$(gh api "repos/$REPO/rulesets" --jq '.[] | select(.name == "Block force pushes") | .id')
+gh api -X DELETE "repos/$REPO/rulesets/$FORCE_ID"
+jq '{name, target, enforcement, conditions, rules, bypass_actors}' protect-main-frozen.json \
+  | gh api -X PUT "repos/$REPO/rulesets/$RULESET_ID" --input -
+```
+
+### 5. Turn on the push mirror
+
+Mirror the project to the repository it was imported from. This is what puts
+the project in forge mode: from now on Stratum refuses to sync from GitHub or
+promote changes to pull requests (`409 PUSH_MIRROR_ENABLED`), and an accepted
+change reads **Ready to merge**. It also turns on
+[pull requests on the mirror](../user-guide/mirror-pull-requests.md), with the
+contributor agreement that `CLA.md` asks for.
+
+In the project's **Settings**, under **GitHub mirror**, enter
+`stratum-eng/stratum`, tick **Accept pull requests** and **Require a
+contributor agreement**, and choose **Set up mirror**. Or:
+
+```bash
+curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/mirror" \
+  -K "$STRATUM_AUTH" \
+  -H "Content-Type: application/json" \
+  -d "{\"repo\": \"$REPO\", \"enabled\": true, \"acceptPullRequests\": true, \"requireContributorAgreement\": true}"
+```
+
+A refusal names what is missing (`not-installed`, `not-authorized`,
+`no-permission`, `taken`): see [Configure the mirror](../api/endpoints/projects.md#configure-the-mirror).
+
+**Check:** within a minute or two the mirror is `ok` at the commit from step 2,
+and sync is refused:
+
+```bash
+curl -s "$STRATUM_URL/api/projects/$PROJECT/mirror" \
+  -K "$STRATUM_AUTH" \
+  | jq '.mirror | {enabled, state, pending, lastPushedSha, lastError, acceptPullRequests}'
+curl -s -X POST "$STRATUM_URL/api/projects/$PROJECT/sync" \
+  -K "$STRATUM_AUTH" \
+  -H "Content-Type: application/json"
+```
+
+Expect `"state": "ok"`, `"pending": false`, `lastPushedSha` equal to the commit
+from step 2, and `409 PUSH_MIRROR_ENABLED` from the sync. If the state is
+`diverged`, GitHub moved after step 2: read `lastError`, and roll back.
+
+**Rollback:** first make sure every Stratum merge has reached GitHub: the
+mirror is `ok`, `pending` is `false`, and `lastPushedSha` equals the `main`
+commit from `GET …/branches`. Then disable the mirror. Disabling keeps its
+settings and status and puts the project back in layer mode, where it syncs
+from GitHub again:
+
+```bash
+curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/mirror" \
+  -K "$STRATUM_AUTH" \
+  -H "Content-Type: application/json" \
+  -d "{\"repo\": \"$REPO\", \"enabled\": false}"
+```
+
+Check the rollback with step 2's commands: the sync answers again, with
+`"hasUpdates": false`. Reject any `external` change the mirror brought in
+(`GET …/changes?status=external`); its pull request stays open on GitHub.
+
+**If the mirror is not `ok`, don't disable it yet.** While it is `failed`,
+`retrying`, `diverged` or `pending`, Stratum's `main` may hold merges GitHub
+doesn't have, and layer mode would leave them stranded: the next sync reads
+GitHub, which never had them. Keep the merge freeze, then:
+
+1. Write down Stratum's `main` commit (`GET …/branches`) and `lastPushedSha`.
+   The merges between them are the ones GitHub is missing.
+2. Read `lastError` and fix its cause, as
+   [Failures](../user-guide/push-mirror.md#failures) says: usually the App's
+   permission or step 4's bypass.
+3. Queue the push again, then wait for `ok` with `pending: false` and
+   `lastPushedSha` equal to Stratum's `main`:
+
+   ```bash
+   curl -s -X POST "$STRATUM_URL/api/projects/$PROJECT/mirror/resume" -K "$STRATUM_AUTH"
+   ```
+
+4. Only then disable the mirror, as above.
+
+If the state is `diverged`, something reached GitHub's `main` despite step 4's
+lock. Don't force either side, and don't run the break-glass resync from
+GitHub: it replaces Stratum's `main` with GitHub's and would drop the merges
+from item 1. Stay in forge mode with merges frozen, follow
+[Divergence](../user-guide/push-mirror.md#divergence) to bring the two
+branches back to one line, and roll back once the mirror is `ok`. A mirror that
+can't be brought back to `ok` means the rollback stops here: Stratum stays the
+place merges happen, still frozen, until it can.
+
+### 6. Point deploys and releases at Stratum's pipelines
+
+#### Deploys
+
+`.stratum/ci.yaml` already has a `deploy:` pipeline that mirrors
+`.github/workflows/ci.yml`: staging, then production, with production waiting
+for a person to approve it (`requiresApproval: true`). It runs after each merge
+in Stratum, on the CI executor, with the deploy targets from
+[Before you start](#before-you-start).
+
+A push by the mirror's App starts `push` workflows on GitHub like any other
+push. So turn off the GitHub workflow that deploys on every push to `main`, or
+each merge would deploy twice. Save the workflows' states first, so the
+rollback turns back on only what was on:
+
+```bash
+gh workflow list -R "$REPO" --all --json name,path,state > workflows-before.json
+gh workflow disable ci.yml -R "$REPO"          # CI - Main Branch
+```
+
+Leave **Deploy Production** (`deploy-production.yml`) enabled: it runs only by
+hand, and the break-glass runbook refers to it. Leave **Docs Site**
+(`docs.yml`) enabled: it still deploys the docs site from GitHub `main`, which
+now follows every Stratum merge.
+
+From now on, each production deploy waits at `pending_approval` on the
+project's Deploys page (`/@stratum/stratum/deployments`) until someone with
+write access approves it there or with `POST /api/deployments/{id}/approve`.
+
+#### Releases
+
+**Not possible yet:** Stratum has no release pipeline. Release Autopilot cuts a
+release by promoting a Stratum change to a GitHub pull request
+(`scripts/release-stratum.ts`), and in forge mode Stratum refuses every
+promotion with `409 PUSH_MIRROR_ENABLED`. Tracked in SI-166, which is a
+prerequisite. Rewrite this part when SI-166 lands.
+
+Until then, turn Release Autopilot off, so it does not open a
+`release-blocked` issue every day:
+
+```bash
+gh workflow disable release-autopilot.yml -R "$REPO"
+```
+
+**Check:**
+
+```bash
+gh workflow list -R "$REPO" --all      # CI - Main Branch and Release Autopilot show as disabled
+```
+
+The deploys themselves are checked in step 7.
+
+**Rollback:** turn back on whichever of the two workflows was on before step
+6, and approve no Stratum deployment that is still waiting at
+`pending_approval`.
+
+```bash
+for wf in ci.yml release-autopilot.yml; do
+  if jq -e --arg p ".github/workflows/$wf" \
+      'any(.[]; .path == $p and .state == "active")' workflows-before.json > /dev/null; then
+    gh workflow enable "$wf" -R "$REPO"
+  fi
+done
+```
+
+### 7. Merge the first change through Stratum
+
+This proves steps 3 to 6 end to end. Use a small change, such as the row for
+today in the [cutover log](#cutover-log).
+
+1. Make it in a workspace and open it as a change. `stratum commit` sends the
+   files staged in a local checkout of `main`, so edit and stage the log first:
+
+   ```bash
+   git clone --depth 1 "https://github.com/$REPO.git" cutover && cd cutover
+   # Add today's row to the "Cutover log" table in this file, then:
+   "${EDITOR:-vi}" docs/developer/forge-mode-cutover.md
+   git add docs/developer/forge-mode-cutover.md
+   stratum workspace create @stratum/stratum --name cutover-log
+   stratum commit --project @stratum/stratum --workspace cutover-log -m "Record the forge mode cutover"
+   stratum change create --project @stratum/stratum --workspace cutover-log --wait
+   ```
+
+2. Once accepted, it reads **Ready to merge**, not Ready to promote, and
+   **Merge** is the page's main button.
+3. `stratum change merge <id>` before any approval is refused with "Requires 1
+   approval, has 0".
+4. The second maintainer approves it (`stratum change review <id> --verdict approve`), and it merges (`stratum change merge <id>`).
+5. Announce that merging is open, in Stratum only.
+
+**Check:**
+
+```bash
+# The mirror pushed the merge commit, through the ruleset from step 4.
+curl -s "$STRATUM_URL/api/projects/$PROJECT/mirror" \
+  -K "$STRATUM_AUTH" | jq '.mirror | {state, pending, lastPushedSha}'
+gh api "repos/$REPO/commits/main" --jq .sha
+# Staging deployed it; production waits for approval, then succeeds.
+curl -s "$STRATUM_URL/api/projects/$PROJECT/deployments?limit=5" \
+  -K "$STRATUM_AUTH" | jq '.deployments[] | {name, status}'
+# GitHub Actions did not deploy it.
+gh run list -R "$REPO" --workflow ci.yml --limit 3
+```
+
+The mirror is `ok` with `lastPushedSha` equal to GitHub's `main`, staging is
+`succeeded`, production goes from `pending_approval` to `succeeded` after
+approval, and no new **CI - Main Branch** run started.
+
+**Rollback:** a bad change is undone by a revert, which is a new change. A
+failed deploy is retried or rolled back on its deployment page (see
+[Deployments: Rollback](../user-guide/deployments.md#rollback)). If the mirror
+push failed or the deploys cannot be made to work, roll back the whole cutover.
+
+## Rolling back the whole cutover
+
+1. Freeze again: announce it, and tell everyone to stop merging in Stratum.
+2. Undo step 6, then step 5, then step 4, each with its **Rollback**. Steps 3
+   and 2 have nothing to undo.
+3. Undo step 1 last. That reopens merging on GitHub.
+
+The order matters. Step 5's rollback runs while `main` is still locked to the
+App, so GitHub cannot move between the mirror's last push and the project's
+return to layer mode. Every merge made in Stratum stays, because step 5's
+rollback disables the mirror only once it has pushed them all to GitHub, and
+the next sync finds nothing new. If the mirror can't get there, the rollback
+stops at step 5, as its rollback says.
+
+## Dry run on staging
+
+Run this whole runbook, end to end, against staging first, including every
+rollback, then the steps again. Use:
+
+- `STRATUM_URL=https://staging.app.usestratum.dev`, and a token for staging.
+- A scratch GitHub repository, never `stratum-eng/stratum`, holding a copy of
+  `main`, with the staging GitHub App installed on it. Import it into staging as
+  the project, so the final sync and the switch are both exercised. Before you
+  start, give it a Protect Main ruleset like production's, with the staging
+  App's id as the `integration_id` of `stratum/evaluation`, so that step 4 finds
+  the staging App and not the production one.
+- The staging executor with a deploy target for that project's `staging`
+  environment only. A deploy job for an environment with no target is refused,
+  so the pipeline's `production` environment cannot reach production.
+
+In the scratch repository, the deploy jobs in `ci.yml` skip, because they run
+only in `stratum-eng/stratum`. Step 6's workflow commands are still worth
+running there.
+
+Record the result as a row in the cutover log. Fix anything this runbook got
+wrong before the cutover.
+
+## Cutover log
+
+| Date | Run | Operator | Result | Notes / issue |
+| --- | --- | --- | --- | --- |
+
+## Gaps found while writing this
+
+1. **No release pipeline on Stratum (SI-166).** Release Autopilot promotes a
+   change to cut a release, which forge mode refuses with
+   `409 PUSH_MIRROR_ENABLED`. Until SI-166 lands, no tested way to cut a
+   release exists after the switch. Tags are part of it: a project's remote does
+   not accept tag pushes, so release tags made on GitHub stay on the mirror
+   only.
+2. **No security scanning as Stratum CI steps (SI-291).** `security.yml` and
+   `codeql.yml` run only on GitHub. After the switch they still run on each
+   mirror push, but they gate nothing.
+3. **No freeze switch in Stratum.** Nothing stops merges on one project while
+   the cutover or a rollback runs. It is a rule people follow, as in the
+   break-glass runbook. Needs an issue.
+4. **No production deploy target yet.** `ci-executor/wrangler.toml` has no
+   `DEPLOY_TARGETS` in either environment, so the executor refuses every deploy
+   job for this project today. Adding the staging and production targets is
+   setup, not code, but it must be done and run before step 6. Covered by the
+   shadow-deploy prerequisite for staging; production needs an issue.
+5. **A Stratum deploy does not record its commit.** The pipeline's `deploy`
+   step does not set `STRATUM_BUILD_COMMIT` (only `GITHUB_SHA` is read as a
+   fallback, and the executor does not set it), so a Worker deployed from
+   Stratum reports `commit: null` in `GET /api/health/simple`. Then
+   `npm run is-live` answers `unknown`, and the production-behind-main alert
+   (`src/services/deploy-lag.ts`) skips with "this build does not know its
+   commit". Passing `STRATUM_COMMIT_SHA` as `STRATUM_BUILD_COMMIT` in both
+   `deploy` steps of `.stratum/ci.yaml` would likely fix it. Needs an issue.
+6. **The deploy-lag alert assumes GitHub Actions deploys.** Besides the commit,
+   it waits for a push-triggered GitHub workflow run before it alerts. With
+   `ci.yml` disabled that run never exists. Needs an issue.
+7. **No "Deployed to production" comments.** `ci.yml` comments on every pull
+   request a production deploy carried (`scripts/deployed-pr-comments.mjs`).
+   Nothing does that for a change merged in Stratum. Needs an issue.
+8. **The Workshop merges on GitHub.** Its merge pass promotes accepted changes
+   and squash-merges their pull requests, which forge mode refuses. It stays
+   off (`WORKSHOP` not `on`) until it merges in Stratum. Needs an issue.
+9. **The docs site still deploys from GitHub.** `docs.yml` deploys it on pushes
+   to `main`. That keeps working on mirror pushes, but it is not a Stratum
+   pipeline. Needs an issue if it should move.
+10. **No preview environments or Claude Code review for changes.**
+    `pr-preview.yml` and `claude-review.yml` act only on GitHub pull requests,
+    and Stratum has no preview deploys for unmerged changes. Needs an issue if
+    they are wanted.
+11. **Dependency updates need a person each time.** Without SI-120, each
+    Dependabot pull request is an `external` change that a maintainer imports,
+    confirming the contributor agreement, and someone else approves.
+12. **The branch lock is checked by reading rules, not by a push.** Step 4 can
+    only show the ruleset; the App's first real push happens in step 7. The
+    App's id is read from the existing ruleset because the repository records it
+    nowhere else.
+13. **The staging project and scratch repository are not named anywhere in the
+    repository.** The dry run needs both. Record them in the cutover log the
+    first time.

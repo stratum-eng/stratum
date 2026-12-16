@@ -11,6 +11,7 @@
 7. [Releasing](releasing.md)
 8. [Moving a project into an organization](project-move.md)
 9. [Feature flags](feature-flags.md)
+10. [Forge mode cutover for @stratum/stratum](forge-mode-cutover.md)
 
 ## Tech Stack
 
