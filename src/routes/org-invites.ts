@@ -24,7 +24,7 @@
 import { Hono } from "hono";
 import { inviteOnlySignup } from "../beta/signup-access";
 import { getOrgInviteForAccountEmail, getSignupInviteEmail } from "../email/templates";
-import { recordAudit } from "../storage/audit";
+import { recordAudit, recordAuditOncePerWindow } from "../storage/audit";
 import {
   DuplicateOrgInviteError,
   type OrgInvite,
@@ -33,12 +33,14 @@ import {
   claimOrgInviteFor,
   createOrgInvite,
   findOpenOrgInviteForOrg,
+  getOrgInvite,
   isOrgInviteId,
   listOpenOrgInvitesForEmail,
   listOrgInvites,
   orgInviteLimit,
   orgInviteState,
   releaseOrgInviteFor,
+  renewOrgInvite,
   withdrawOrgInvite,
 } from "../storage/org-invites";
 import {
@@ -410,6 +412,127 @@ export async function inviteToOrg(
   return { ok: true, invite, emailed };
 }
 
+/** How long after one resend the next is refused (SI-248). */
+export const RESEND_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export type ResendOutcome =
+  | { ok: true; emailed: "queued" | "not_configured" }
+  | { ok: false; reason: "not_found" | "not_open" | "too_soon" | "not_allowed" | "failed" };
+
+/**
+ * Send an open invite's email again (SI-248): no new row, at most once per
+ * invite in 24 hours. The limit is the audit row itself, written in one guarded
+ * statement, so two clicks at once send one email. The email names the admin
+ * who sent the invite, as the first one did.
+ */
+export async function resendInvite(
+  c: { env: Env; executionCtx: { waitUntil: (p: Promise<unknown>) => void } },
+  opts: {
+    org: Org;
+    actorId: string;
+    inviteId: string;
+    origin: string;
+    via: string;
+    logger: Logger;
+  },
+): Promise<ResendOutcome> {
+  const { org, actorId, inviteId, origin, logger } = opts;
+  let invite: OrgInvite | null;
+  try {
+    if (!(await mayInvite(c.env, org, actorId, logger)))
+      return { ok: false, reason: "not_allowed" };
+    invite = await getOrgInvite(c.env.DB, inviteId);
+  } catch (error) {
+    logger.error("Could not read an org invite", error instanceof Error ? error : undefined);
+    return { ok: false, reason: "failed" };
+  }
+  if (invite === null || invite.orgId !== org.id) return { ok: false, reason: "not_found" };
+  if (orgInviteState(invite) !== "open") return { ok: false, reason: "not_open" };
+  const wrote = await recordAuditOncePerWindow(
+    c.env.DB,
+    logger,
+    {
+      action: "org_invite.resent",
+      actorType: "user",
+      actorId,
+      subject: invite.id,
+      orgId: org.id,
+      detail: { via: opts.via },
+    },
+    new Date(Date.now() - RESEND_WINDOW_MS).toISOString(),
+  );
+  if (!wrote) return { ok: false, reason: "too_soon" };
+  const sent = invite;
+  await afterResponse(
+    c,
+    usernameOf(c.env, sent.invitedBy, logger).then((inviter) =>
+      deliverInvite(c.env, org, sent, inviter, origin, logger),
+    ),
+  );
+  return {
+    ok: true,
+    emailed: c.env.EMAIL && c.env.EMAIL_FROM_ADDRESS ? "queued" : "not_configured",
+  };
+}
+
+export type RenewInviteOutcome =
+  | { ok: true; invite: OrgInvite; emailed: "queued" | "not_configured" }
+  | { ok: false; reason: "not_found" | "not_expired" | "closed" | "not_allowed" | "failed" }
+  | { ok: false; reason: "limit"; limit: number };
+
+/**
+ * Give an expired invite a fresh 14 days on the same row and send its email
+ * again (SI-248). Same address and role; refused at the org's cap like a new
+ * invite. Audited as `org_invite.renewed`.
+ */
+export async function renewInvite(
+  c: { env: Env; executionCtx: { waitUntil: (p: Promise<unknown>) => void } },
+  opts: {
+    org: Org;
+    actorId: string;
+    inviteId: string;
+    origin: string;
+    via: string;
+    logger: Logger;
+  },
+): Promise<RenewInviteOutcome> {
+  const { org, actorId, inviteId, origin, logger } = opts;
+  const limit = orgInviteLimit(c.env.ORG_INVITE_LIMIT);
+  let renewed: Awaited<ReturnType<typeof renewOrgInvite>>;
+  try {
+    if (!(await mayInvite(c.env, org, actorId, logger)))
+      return { ok: false, reason: "not_allowed" };
+    renewed = await renewOrgInvite(c.env.DB, inviteId, { orgId: org.id, limit });
+  } catch (error) {
+    logger.error("Could not renew an org invite", error instanceof Error ? error : undefined);
+    return { ok: false, reason: "failed" };
+  }
+  if (renewed.outcome === "limit") return { ok: false, reason: "limit", limit };
+  if (renewed.outcome !== "renewed" || renewed.invite === undefined) {
+    return { ok: false, reason: renewed.outcome === "renewed" ? "failed" : renewed.outcome };
+  }
+  const invite = renewed.invite;
+  await recordAudit(c.env.DB, logger, {
+    action: "org_invite.renewed",
+    actorType: "user",
+    actorId,
+    subject: invite.id,
+    orgId: org.id,
+    detail: { via: opts.via, expiresAt: invite.expiresAt },
+  });
+  await afterResponse(
+    c,
+    usernameOf(c.env, invite.invitedBy, logger).then((inviter) =>
+      deliverInvite(c.env, org, invite, inviter, origin, logger),
+    ),
+  );
+  return {
+    ok: true,
+    invite,
+    emailed: c.env.EMAIL && c.env.EMAIL_FROM_ADDRESS ? "queued" : "not_configured",
+  };
+}
+
 app.post("/:slug/invites", async (c) => {
   const access = await orgAdmin(c);
   if (!access.ok) return access.response;
@@ -494,6 +617,86 @@ app.get("/:slug/invites", async (c) => {
     access.logger.error("Could not list org invites", error instanceof Error ? error : undefined);
     return internalError("Could not list invites");
   }
+});
+
+app.post("/:slug/invites/:id/resend", async (c) => {
+  const access = await orgAdmin(c);
+  if (!access.ok) return access.response;
+  const id = c.req.param("id");
+  if (!isOrgInviteId(id)) return notFound("Invite", id);
+  const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
+  const sent = await resendInvite(c, {
+    org: access.org,
+    actorId: access.userId,
+    inviteId: id,
+    origin,
+    via: "org",
+    logger: access.logger,
+  });
+  if (sent.ok) return ok({ resent: true, emailed: sent.emailed });
+  if (sent.reason === "not_found") return notFound("Invite", id);
+  if (sent.reason === "not_allowed") {
+    return c.json({ error: NOT_ALLOWED_MESSAGE, code: "ORG_INVITES_NOT_ALLOWED" }, 403);
+  }
+  if (sent.reason === "not_open") {
+    return c.json(
+      {
+        error: "Only an open invite can be resent; renew an expired one",
+        code: "INVITE_NOT_OPEN",
+      },
+      409,
+    );
+  }
+  if (sent.reason === "too_soon") {
+    return c.json(
+      { error: "This invite was resent in the last 24 hours", code: "RESEND_TOO_SOON" },
+      429,
+    );
+  }
+  return internalError("Could not resend the invite");
+});
+
+app.post("/:slug/invites/:id/renew", async (c) => {
+  const access = await orgAdmin(c);
+  if (!access.ok) return access.response;
+  const id = c.req.param("id");
+  if (!isOrgInviteId(id)) return notFound("Invite", id);
+  const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
+  const renewed = await renewInvite(c, {
+    org: access.org,
+    actorId: access.userId,
+    inviteId: id,
+    origin,
+    via: "org",
+    logger: access.logger,
+  });
+  if (renewed.ok) {
+    return ok({
+      renewed: true,
+      invite: view(renewed.invite, new Date()),
+      emailed: renewed.emailed,
+    });
+  }
+  if (renewed.reason === "not_found") return notFound("Invite", id);
+  if (renewed.reason === "not_allowed") {
+    return c.json({ error: NOT_ALLOWED_MESSAGE, code: "ORG_INVITES_NOT_ALLOWED" }, 403);
+  }
+  if (renewed.reason === "limit") {
+    return c.json({ error: limitMessage(renewed.limit), code: "ORG_INVITE_LIMIT" }, 429);
+  }
+  if (renewed.reason === "not_expired") {
+    return c.json(
+      { error: "This invite hasn't expired; resend it instead", code: "INVITE_NOT_EXPIRED" },
+      409,
+    );
+  }
+  if (renewed.reason === "closed") {
+    return c.json(
+      { error: "Only an expired, unused invite can be renewed", code: "INVITE_CLOSED" },
+      409,
+    );
+  }
+  return internalError("Could not renew the invite");
 });
 
 app.delete("/:slug/invites/:id", async (c) => {

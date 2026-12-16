@@ -14,11 +14,15 @@ export interface OrgInviteRow {
   createdAt: string;
   expiresAt: string;
   acceptedAt: string | null;
+  /** Expired unused and never withdrawn, so Renew can reopen it (SI-248). */
+  renewable: boolean;
 }
 
 export type OrgInvitesNotice =
   | { kind: "invited"; email: string; emailed: "queued" | "not_configured" }
   | { kind: "withdrawn" }
+  | { kind: "resent" }
+  | { kind: "renewed" }
   | { kind: "error"; message: string };
 
 interface OrgInvitesPageProps {
@@ -81,12 +85,25 @@ const InviteTable: FC<{ slug: string; invites: OrgInviteRow[] }> = ({ slug, invi
             <td data-label="Expires">{formatDate(invite.expiresAt)}</td>
             <td class="cell-actions">
               {invite.state === "open" ? (
-                <a
-                  class="btn btn-small btn-danger"
-                  href={`/orgs/${slug}/invites?withdraw=${invite.id}#withdraw`}
-                >
-                  Withdraw
-                </a>
+                <div class="settings-actions">
+                  <form method="post" action={`/orgs/${slug}/invites/${invite.id}/resend`}>
+                    <button type="submit" class="btn btn-small">
+                      Resend
+                    </button>
+                  </form>
+                  <a
+                    class="btn btn-small btn-danger"
+                    href={`/orgs/${slug}/invites?withdraw=${invite.id}#withdraw`}
+                  >
+                    Withdraw
+                  </a>
+                </div>
+              ) : invite.renewable ? (
+                <form method="post" action={`/orgs/${slug}/invites/${invite.id}/renew`}>
+                  <button type="submit" class="btn btn-small">
+                    Renew
+                  </button>
+                </form>
               ) : (
                 "—"
               )}
@@ -130,7 +147,11 @@ export const OrgInvitesPage: FC<OrgInvitesPageProps> = ({
             ? invitedText(notice.email, notice.emailed)
             : notice.kind === "withdrawn"
               ? "Invite withdrawn."
-              : notice.message}
+              : notice.kind === "resent"
+                ? "Invite email sent again."
+                : notice.kind === "renewed"
+                  ? "Invite renewed for 14 days, and its email sent again."
+                  : notice.message}
         </p>
       </div>
     )}

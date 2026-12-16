@@ -171,7 +171,9 @@ one.
   an address has an account.
 - An invite works for 14 days and only for the address it names. An org admin
   lists them with `GET /api/orgs/{slug}/invites` and withdraws one with
-  `DELETE /api/orgs/{slug}/invites/{id}`.
+  `DELETE /api/orgs/{slug}/invites/{id}`. On the invites page, **Resend** sends
+  an open invite's email again (once a day), and **Renew** reopens an expired
+  one for another 14 days.
 - Each organization holds up to `ORG_INVITE_LIMIT` open invites (10 by
   default; 0 turns org invites off). A withdrawn or declined invite still
   counts for a day; an expired one doesn't.

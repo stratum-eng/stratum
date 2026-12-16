@@ -174,6 +174,54 @@ export async function declineOrgInvite(
   return (result.meta?.changes ?? 0) > 0;
 }
 
+/** What `renewOrgInvite` did (SI-248). */
+export type RenewOutcome = "renewed" | "not_expired" | "closed" | "not_found" | "limit";
+
+/**
+ * Give an expired invite a fresh 14-day expiry on the same row (SI-248): same
+ * address, same role. Only an invite that expired unused and unwithdrawn
+ * qualifies, and only while the org is under its cap, checked in the same
+ * write as for a new invite, since a renewed invite counts like any open one.
+ */
+export async function renewOrgInvite(
+  db: D1Database,
+  id: string,
+  opts: { orgId: string; limit: number },
+  now: Date = new Date(),
+): Promise<{ outcome: RenewOutcome; invite?: OrgInvite }> {
+  const at = now.toISOString();
+  const expiresAt = new Date(now.getTime() + ORG_INVITE_TTL_MS).toISOString();
+  const result = await db
+    .prepare(
+      `UPDATE org_invites SET expires_at = ?
+        WHERE id = ? AND org_id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL
+          AND expires_at <= ?
+          AND (SELECT COUNT(*) FROM org_invites
+                WHERE org_id = ? AND accepted_at IS NULL
+                  AND ((withdrawn_at IS NULL AND expires_at > ?)
+                    OR (withdrawn_at > ? AND withdrawn_at < expires_at))) < ?`,
+    )
+    .bind(
+      expiresAt,
+      id,
+      opts.orgId,
+      at,
+      opts.orgId,
+      at,
+      new Date(now.getTime() - WITHDRAWN_COUNTS_MS).toISOString(),
+      opts.limit,
+    )
+    .run();
+  const invite = await getOrgInvite(db, id);
+  if (invite === null || invite.orgId !== opts.orgId) return { outcome: "not_found" };
+  if ((result.meta?.changes ?? 0) > 0) return { outcome: "renewed", invite };
+  const state = orgInviteState(invite, now);
+  if (state === "open") return { outcome: "not_expired", invite };
+  // Expired and still unwithdrawn, yet not renewed: the org is at its cap.
+  if (state === "expired" && invite.withdrawnAt === null) return { outcome: "limit", invite };
+  return { outcome: "closed", invite };
+}
+
 export async function getOrgInvite(db: D1Database, id: string): Promise<OrgInvite | null> {
   const row = await db
     .prepare(`SELECT ${COLUMNS} FROM org_invites WHERE id = ?`)
