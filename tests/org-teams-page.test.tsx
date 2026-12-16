@@ -174,7 +174,15 @@ describe("teams on the org's members page (SI-281)", () => {
 
     const deleted = await page("POST", `/orgs/acme/teams/${team.id}/delete`, admin, {});
     expect(deleted.status).toBe(303);
+    expect(deleted.headers.get("Location")).toBe(
+      `/orgs/acme/members?team_did=deleted&team=${team.id}#teams`,
+    );
     expect(await teamsOf()).toEqual([]);
+    expect(
+      await (
+        await page("GET", `/orgs/acme/members?team_did=deleted&team=${team.id}`, admin)
+      ).text(),
+    ).toContain("Team deleted.");
 
     const detail = (action: string) => audits(action).map((a) => JSON.parse(a.detail));
     expect(detail("team.member.added")).toEqual([
@@ -317,6 +325,13 @@ describe("teams on the org's members page (SI-281)", () => {
       await page("GET", "/orgs/acme/members?team_did=created&team=team_nope", admin)
     ).text();
     expect(forged).not.toContain("created.");
+    // "Deleted" only for a team that was deleted, not one that still exists or never did.
+    for (const id of [team.id, "team_nope", ""]) {
+      const html = await (
+        await page("GET", `/orgs/acme/members?team_did=deleted&team=${id}`, admin)
+      ).text();
+      expect(html, id).not.toContain("Team deleted.");
+    }
   });
 });
 

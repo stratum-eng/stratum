@@ -777,7 +777,19 @@ async function teamNoticeFromQuery(
 ): Promise<OrgMembersNotice | null> {
   const did = c.req.query("team_did");
   if (did === undefined) return null;
-  if (did === "deleted") return { kind: "team_deleted" };
+  if (did === "deleted") {
+    // Only for a team of this org that is gone and was deleted on the record.
+    const id = c.req.query("team") ?? "";
+    if (!/^team_[A-Za-z0-9_-]{1,64}$/.test(id)) return null;
+    const gone = (await orgTeam(c, access.logger, access.org.id, id).catch(() => null)) === null;
+    const recorded = await c.env.DB.prepare(
+      "SELECT 1 AS present FROM audit_log WHERE action = 'team.deleted' AND subject = ? AND org_id = ? LIMIT 1",
+    )
+      .bind(id, access.org.id)
+      .first<{ present: number }>()
+      .catch(() => null);
+    return gone && recorded ? { kind: "team_deleted" } : null;
+  }
   const team = await orgTeam(c, access.logger, access.org.id, c.req.query("team") ?? "").catch(
     () => null,
   );
@@ -928,7 +940,7 @@ app.post("/:slug/teams/:id/delete", async (c) => {
     orgId: org.id,
     detail: { slug: team.slug },
   });
-  return teamsRedirect(c, org, { team_did: "deleted" });
+  return teamsRedirect(c, org, { team_did: "deleted", team: team.id });
 });
 
 export { app as orgInvitesPageRouter };

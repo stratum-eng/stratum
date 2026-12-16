@@ -163,6 +163,7 @@ describe("a read-only org member trying to change a project (SI-281)", () => {
     const env = await makeEnv();
     await expectReadOnly(await app.fetch(createWorkspace(AGENT_TOKEN), env));
     await expectReadOnly(await app.fetch(commit(AGENT_TOKEN), env));
+    await expectReadOnly(await app.fetch(createChange(AGENT_TOKEN), env));
   });
 
   it("leaves someone outside the org with the refusal they had", async () => {
