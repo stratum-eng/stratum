@@ -137,11 +137,15 @@ export function reusedReview(
   if (prior.toSha !== args.tipSha) return null;
   if (recorded.policyHash !== args.identity.policyHash) return null;
   if (recorded.model !== args.identity.model) return null;
-  return {
-    ...recorded.result,
-    reason: `${recorded.result.reason} Reused from the last AI review: same commit, policy and model.`,
-  };
+  // A reused review can itself be reused: say so once, however many times.
+  const reason = recorded.result.reason.endsWith(REUSED_NOTE)
+    ? recorded.result.reason
+    : `${recorded.result.reason} ${REUSED_NOTE}`;
+  return { ...recorded.result, reason };
 }
+
+/** Ends the reason of a review recorded again rather than run (SI-218). */
+const REUSED_NOTE = "Reused from the last AI review: same commit, policy and model.";
 
 const SHORT_SHA = 7;
 export const shortSha = (sha: string): string => sha.slice(0, SHORT_SHA);
