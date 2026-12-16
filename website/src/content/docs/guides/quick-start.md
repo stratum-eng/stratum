@@ -39,9 +39,11 @@ the identity the invite names, or ask the person who invited you
 ## 2. Bring your repository in
 
 Create your team's organization first, so the project goes into it and your
-teammates can see it. A project imported into your own namespace (`@you/...`)
-stays there: teammates who join the organization can't see it, and it can't be
-moved yet. Ask your agent, connected as **Me** (see the [MCP guide](/guides/mcp/)):
+teammates can see it. Teammates who join the organization can't see a project
+imported into your own namespace (`@you/...`) until you move it, from the
+project's **Settings** page
+([Moving a personal import](/guides/importing/#moving-a-personal-import-into-an-organization)).
+Ask your agent, connected as **Me** (see the [MCP guide](/guides/mcp/)):
 
 ```text
 Create an organization called Acme with the slug acme.

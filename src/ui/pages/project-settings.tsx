@@ -53,6 +53,13 @@ interface ProjectSettingsProps {
     autoSyncEnabled?: boolean;
   };
   isOwner: boolean;
+  /**
+   * Organizations the owner is an admin of, which a personal project can move
+   * into (SI-254). Absent or empty: the card is left out.
+   */
+  moveTargets?: { slug: string; name: string }[];
+  /** Why the last move was refused, as a sentence chosen from a fixed list. */
+  moveError?: string;
   /** Absent on pages rendered without it; shown as not measured yet. */
   repoSize?: RepoSizeView;
   /**
@@ -378,9 +385,39 @@ const ReviewCostValue: FC<{ cost: ReviewCostView }> = ({ cost }) => {
   );
 };
 
+/**
+ * What the settings page says when a move was refused (SI-254), by the
+ * refusal's code. The code arrives in the URL, so only these sentences can be
+ * shown; anything else reads as a general failure.
+ */
+export const MOVE_ERROR_MESSAGES: Record<string, string> = {
+  CONFIRM: "Type the project's path exactly to confirm the move.",
+  NOT_ORG_ADMIN: "You need to be an admin of that organization to move a project into it.",
+  ORG_NOT_FOUND: "That organization doesn't exist.",
+  ALREADY_IN_ORG: "This project already belongs to an organization.",
+  TARGET_TAKEN: "That organization already has a project with this name.",
+  CHANGE_EVALUATING: "A change is still being evaluated. Move the project once it finishes.",
+  IMPORT_RUNNING: "An import or sync is still running. Move the project once it finishes.",
+  GITHUB_NOT_LINKED:
+    "This project is linked to a GitHub repository. Link that GitHub account's Stratum App installation to the organization first, in the organization's settings.",
+  PRIVATE_LIMIT: "The organization has reached its limit of private projects.",
+  TARGET_DELETING: "This project is being deleted.",
+};
+
+export function moveErrorMessage(code: string | undefined): string | undefined {
+  if (code === undefined || code === "") return undefined;
+  // Own keys only: the code comes from the query string, and `__proto__` or
+  // `constructor` must not reach the page as anything but the fallback.
+  return Object.hasOwn(MOVE_ERROR_MESSAGES, code)
+    ? MOVE_ERROR_MESSAGES[code]
+    : "The project couldn't be moved. Try again.";
+}
+
 export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   project,
   isOwner,
+  moveTargets,
+  moveError,
   repoSize,
   ciMinutes,
   reviewCost,
@@ -891,6 +928,61 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
               ))}
             </ul>
           )}
+        </div>
+      )}
+
+      {isOwner && moveTargets !== undefined && moveTargets.length > 0 && (
+        <div class="card" id="move">
+          <h3 class="settings-card-title">Move to an organization</h3>
+          <p>
+            Moves this project into an organization you administer, keeping its repository,
+            branches, workspaces, changes, issues, settings and secrets.
+          </p>
+          <ul class="settings-help">
+            <li>Every member of the organization can see it, at the level their team grants.</li>
+            <li>Every token bound to the organization can reach it.</li>
+            <li>
+              Links, API calls and git remotes that use{" "}
+              <code>
+                {project.namespace}/{project.slug}
+              </code>{" "}
+              forward to the new path until someone creates a project there.
+            </li>
+            <li>It can't be moved back out of the organization from here.</li>
+          </ul>
+          {moveError !== undefined && (
+            <p class="settings-help settings-help-error" role="alert">
+              {moveError}
+            </p>
+          )}
+          <form method="post" action={`/api/projects/${project.namespace}/${project.slug}/move`}>
+            <label for="move-org">Organization</label>
+            <select id="move-org" name="org" required>
+              {moveTargets.map((org) => (
+                <option key={org.slug} value={org.slug}>
+                  {org.name} (@{org.slug})
+                </option>
+              ))}
+            </select>
+            <label for="move-confirm">
+              Type{" "}
+              <code>
+                {project.namespace}/{project.slug}
+              </code>{" "}
+              to confirm
+            </label>
+            <input
+              id="move-confirm"
+              type="text"
+              name="confirm"
+              required
+              autocomplete="off"
+              placeholder={`${project.namespace}/${project.slug}`}
+            />
+            <button type="submit" class="btn">
+              Move project
+            </button>
+          </form>
         </div>
       )}
 

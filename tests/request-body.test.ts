@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readJsonWithLimit } from "../src/utils/request-body";
+import { readFormWithLimit, readJsonWithLimit } from "../src/utils/request-body";
 
 /**
  * `readJsonWithLimit` takes a structural `BodyLimitedContext` rather than a real
@@ -156,5 +156,48 @@ describe("readJsonWithLimit", () => {
     const result = await readJsonWithLimit<{ hello: string }>(ctxFor(req), 1024 * 1024);
 
     expect(result).toEqual({ hello: "world" });
+  });
+});
+
+describe("readFormWithLimit", () => {
+  const post = (body: string, contentType: string) =>
+    ctxFor(
+      new Request("https://x.test/", {
+        method: "POST",
+        headers: { "content-type": contentType },
+        body,
+      }),
+    );
+
+  it("reads a URL-encoded form's fields", async () => {
+    const form = await readFormWithLimit(
+      post("org=acme&confirm=%40ada%2Fapi", "application/x-www-form-urlencoded"),
+      1024,
+    );
+    expect(form).toBeInstanceOf(URLSearchParams);
+    if (!(form instanceof URLSearchParams)) return;
+    expect(form.get("org")).toBe("acme");
+    expect(form.get("confirm")).toBe("@ada/api");
+  });
+
+  it("answers 413 for a form over the cap", async () => {
+    const result = await readFormWithLimit(
+      post(`confirm=${"a".repeat(2048)}`, "application/x-www-form-urlencoded"),
+      1024,
+    );
+    expect(result).toBeInstanceOf(Response);
+    if (result instanceof Response) expect(result.status).toBe(413);
+  });
+
+  it("reads any other encoding, multipart included, as no fields", async () => {
+    const form = await readFormWithLimit(
+      post(
+        '--b\r\nContent-Disposition: form-data; name="org"\r\n\r\nacme\r\n--b--',
+        "multipart/form-data; boundary=b",
+      ),
+      1024,
+    );
+    expect(form).toBeInstanceOf(URLSearchParams);
+    if (form instanceof URLSearchParams) expect([...form.keys()]).toEqual([]);
   });
 });

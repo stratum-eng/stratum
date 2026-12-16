@@ -82,6 +82,31 @@ A private import counts toward the private-project limit exactly as creating a
 private project there does. A token bound to one project or organization cannot
 import.
 
+### Moving a personal import into an organization
+
+Imported into your own namespace before the organization existed? Move it:
+on the project's **Settings** page, **Move to an organization** lists the
+organizations you're an admin of. Pick one and type the project's path to
+confirm. Over the API:
+
+```bash
+curl -X POST "$STRATUM_HOST/api/projects/@you/repo/move" \
+  -H "Authorization: Bearer $STRATUM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"org": "acme", "confirm": "@you/repo"}'
+```
+
+`@you/repo` becomes `@acme/repo` and keeps its repository, branches,
+workspaces, changes, issues, settings and secrets. Every member of the
+organization can then see it, at the level their team grants. Old links, API
+paths and git remotes forward to the new path for anyone who can read the
+project. You must own the project and be an admin of the organization. If the
+project is linked to a GitHub repository, link that GitHub account's Stratum
+GitHub App installation to the organization first. The move waits for running
+evaluations and imports to finish, and can't be undone from the settings page.
+See [the endpoint](/reference/endpoints/#move-a-project-into-an-organization)
+for every refusal.
+
 ### Private GitHub repositories
 
 A private GitHub repository is imported, synced and read for issues through

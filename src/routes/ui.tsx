@@ -146,7 +146,11 @@ import {
 } from "../ui/pages/home";
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../ui/pages/issues";
 import { newProjectError } from "../ui/pages/new-project";
-import { ProjectSettingsPage, type RepoSizeView } from "../ui/pages/project-settings";
+import {
+  ProjectSettingsPage,
+  type RepoSizeView,
+  moveErrorMessage,
+} from "../ui/pages/project-settings";
 import { RepoPage } from "../ui/pages/repo";
 import {
   type FreshCredential,
@@ -174,6 +178,7 @@ import {
   canReadProject,
   canWriteProject,
   credentialBindingFrom,
+  effectiveOrgAccessLevel,
   filterMemberProjects,
   isProjectAdmin,
 } from "../utils/authz";
@@ -3500,6 +3505,20 @@ app.get("/:namespace/:slug/settings", async (c) => {
   // page can write to the project, as the change page's cost figures require.
   const reviewCost = await projectReviewCostView(c.env.DB, logger, project.id, now);
 
+  // Organizations this owner administers, which the project can move into (SI-254).
+  const moveTargets: { slug: string; name: string }[] = [];
+  if (isOwner) {
+    const orgs = await listOrgsForUser(c.env.DB, logger, userId);
+    if (orgs.success) {
+      for (const org of orgs.data) {
+        if ((await effectiveOrgAccessLevel(c.env.DB, org.id, userId, false)) === "admin") {
+          moveTargets.push({ slug: org.slug, name: org.name });
+        }
+      }
+    }
+  }
+  const moveError = moveErrorMessage(c.req.query("move_error"));
+
   return c.html(
     <ProjectSettingsPage
       project={{
@@ -3511,6 +3530,8 @@ app.get("/:namespace/:slug/settings", async (c) => {
       {...(ciMinutes !== null ? { ciMinutes } : {})}
       reviewCost={reviewCost}
       isOwner={isOwner}
+      moveTargets={moveTargets}
+      {...(moveError !== undefined ? { moveError } : {})}
       canManageSecrets={showSecrets}
       secrets={secretsResult?.success ? secretsResult.data : []}
       secretsUnavailable={secretsResult !== null && !secretsResult.success}
