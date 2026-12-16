@@ -2939,13 +2939,15 @@ describe("the merge pass", () => {
     await f.run();
     expect(f.merges).toEqual([]);
     expect(f.dispatches).toEqual([]);
-    expect(f.core.summary.addRaw.mock.calls[0][0]).toContain("00:00 UTC");
+    expect(f.core.summary.addRaw).toHaveBeenCalledWith(expect.stringContaining("00:00 UTC"));
 
     // Jobs GitHub won't list read as ordinary failures: the 3-hour wait applies.
     const unknown = fakes({ open: [openPr], reviewRuns: [failed(43), failed(44)] });
     await unknown.run();
     expect(unknown.merges).toEqual([]);
-    expect(unknown.core.summary.addRaw.mock.calls[0][0]).toContain("failed 2 times");
+    expect(unknown.core.summary.addRaw).toHaveBeenCalledWith(
+      expect.stringContaining("failed 2 times"),
+    );
   });
 
   /** A claimed issue the workshop token's own user opened, as intake requires. */
