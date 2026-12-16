@@ -450,3 +450,37 @@ export async function markOrgInviteAccepted(
     .run();
   return (result.meta?.changes ?? 0) === 1;
 }
+
+/** How long a finished org invite, and the address on it, is kept (SI-249). */
+export const FINISHED_ORG_INVITE_KEEP_DAYS = 30;
+
+/** The most invite rows one daily run deletes, so a backlog clears over a few days. */
+export const INVITE_PURGE_BATCH = 5000;
+
+/**
+ * Delete org invites finished more than 30 days ago (SI-249): used, withdrawn
+ * or declined, or expired without either. Each holds an email address that is
+ * no longer needed; the audit trail never held it. Open invites stay, and a
+ * withdrawn one is long past the day it counts toward the org's cap.
+ */
+export async function purgeFinishedOrgInvites(
+  db: D1Database,
+  now: Date = new Date(),
+): Promise<number> {
+  const cutoff = new Date(
+    now.getTime() - FINISHED_ORG_INVITE_KEEP_DAYS * 24 * 60 * 60 * 1000,
+  ).toISOString();
+  const result = await db
+    .prepare(
+      `DELETE FROM org_invites WHERE rowid IN (
+         SELECT rowid FROM org_invites
+          WHERE (accepted_at IS NOT NULL AND accepted_at < ?)
+             OR (accepted_at IS NULL AND withdrawn_at IS NOT NULL AND withdrawn_at < ?)
+             OR (accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at < ?)
+          LIMIT ?
+       )`,
+    )
+    .bind(cutoff, cutoff, cutoff, INVITE_PURGE_BATCH)
+    .run();
+  return result.meta?.changes ?? 0;
+}

@@ -267,6 +267,8 @@ all.
 | Import job records | Pruned after 30 days by the daily housekeeping cron |
 | Sign-in links (the email, username and invite code they were sent for) | Deleted by an hourly job an hour after they expire, used or not. A link is good for minutes |
 | Expired sessions | Deleted by the daily housekeeping cron one to two days after they expire |
+| Org invites (the invited email address) | Deleted by the daily housekeeping cron 30 days after the invite was used, withdrawn, declined or expired. Open invites are kept until one of those happens |
+| Instance sign-up invites (the invited email address or GitHub login) | An unused invite is deleted 90 days after it was made, and a withdrawn one when it is withdrawn. A used invite keeps its row, which records that the account came in by invite, but the daily housekeeping cron removes its email address once the account has been created; a GitHub login stays |
 | Project events (the activity feed and the outbox for webhooks) | Deleted 90 days after they were raised, once delivered or failed. Undelivered events are kept until the outbox is done with them |
 | Webhook delivery logs | Deleted after 30 days |
 | Import failures, import metrics and sync history | Deleted after 90 days |

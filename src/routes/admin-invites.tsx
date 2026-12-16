@@ -78,7 +78,9 @@ async function adminSession(c: AppContext, logger: Logger): Promise<AdminUser | 
 }
 
 function inviteeOf(invite: SignupInvite): string {
-  return invite.email ?? (invite.githubLogin !== null ? `@${invite.githubLogin}` : "—");
+  if (invite.email !== null) return invite.email;
+  // An accepted invite's address is removed once the account exists (SI-249).
+  return invite.githubLogin !== null ? `@${invite.githubLogin}` : "Address removed";
 }
 
 /** Who added each invite, by username: one lookup per distinct account. */
