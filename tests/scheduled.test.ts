@@ -16,6 +16,7 @@ const noopRunners: JobRunners = {
   "agent-signup-purge": () => Promise.resolve(),
   "magic-link-purge": () => Promise.resolve(),
   "retention-purge": () => Promise.resolve(),
+  "invite-purge": () => Promise.resolve(),
   "audit-log-purge": () => Promise.resolve(),
   "evaluation-health": () => Promise.resolve(),
   "github-link-state-purge": () => Promise.resolve(),
@@ -54,6 +55,7 @@ describe("jobsForCron", () => {
       "github-link-state-purge",
       "retention-purge",
       "audit-log-purge",
+      "invite-purge",
       "review-spend-reconcile",
       "review-cost-report",
       "webhook-secret-seal",
@@ -113,7 +115,7 @@ describe("runScheduledJobs", () => {
     // The 06:00 cron runs several jobs; each must be its own waitUntil so one
     // failing job can't reject the others — a single Promise.all would show up
     // as length 1.
-    expect(collect("0 6 * * *")).toHaveLength(12);
+    expect(collect("0 6 * * *")).toHaveLength(13);
   });
 
   it("registers nothing for an unknown cron", () => {

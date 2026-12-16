@@ -30,10 +30,18 @@ interface SignupInviteRow {
 const COLUMNS =
   "id, email, github_login, note, invited_by, created_at, accepted_at, accepted_user_id";
 
+/**
+ * What an accepted invite's email becomes once its account exists (SI-249):
+ * the account holds the address, so the invite keeps none. The table requires
+ * an email or a GitHub login on every row, and emails are unique, so the
+ * column holds this marker and the invite's own id; it reads back as no email.
+ */
+export const REMOVED_EMAIL_PREFIX = "removed:";
+
 function fromRow(row: SignupInviteRow): SignupInvite {
   return {
     id: row.id,
-    email: row.email,
+    email: row.email?.startsWith(REMOVED_EMAIL_PREFIX) ? null : row.email,
     githubLogin: row.github_login,
     note: row.note,
     invitedBy: row.invited_by,
@@ -194,4 +202,47 @@ export async function markSignupInviteAccepted(
     .bind(now.toISOString(), userId, id)
     .run()
     .catch(() => undefined);
+}
+
+/** How long an unused sign-up invite is kept (SI-249). */
+export const UNUSED_SIGNUP_INVITE_KEEP_DAYS = 90;
+
+/**
+ * Sign-up invite housekeeping (SI-249). An invite never used within 90 days is
+ * deleted, with its address. An accepted invite keeps its row, which records
+ * that its account came in by invite, but its email is removed once that
+ * account has been created (the account holds the address, or, if it was
+ * deleted since, nothing should). A withdrawn invite was already deleted when withdrawn.
+ * Returns how many rows went and how many addresses were removed.
+ */
+export async function purgeFinishedSignupInvites(
+  db: D1Database,
+  now: Date = new Date(),
+  batch = 5000,
+): Promise<{ deleted: number; emailsRemoved: number }> {
+  const cutoff = new Date(
+    now.getTime() - UNUSED_SIGNUP_INVITE_KEEP_DAYS * 24 * 60 * 60 * 1000,
+  ).toISOString();
+  const deleted = await db
+    .prepare(
+      `DELETE FROM signup_invites WHERE rowid IN (
+         SELECT rowid FROM signup_invites
+          WHERE accepted_at IS NULL AND created_at < ? LIMIT ?
+       )`,
+    )
+    .bind(cutoff, batch)
+    .run();
+  const blanked = await db
+    .prepare(
+      `UPDATE signup_invites SET email = ? || id
+        WHERE rowid IN (
+          SELECT rowid FROM signup_invites
+           WHERE email IS NOT NULL AND email NOT LIKE ?
+             AND accepted_user_id IS NOT NULL
+           LIMIT ?
+        )`,
+    )
+    .bind(REMOVED_EMAIL_PREFIX, `${REMOVED_EMAIL_PREFIX}%`, batch)
+    .run();
+  return { deleted: deleted.meta?.changes ?? 0, emailsRemoved: blanked.meta?.changes ?? 0 };
 }

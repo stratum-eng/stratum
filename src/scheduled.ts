@@ -24,7 +24,9 @@ import { purgeExpiredLinkStates } from "./storage/github-app-link-states";
 import { cleanupOldImports } from "./storage/imports";
 import { purgeExpiredMagicLinks } from "./storage/magic-links";
 import { sweepExpiredAuthorizationCodes } from "./storage/oauth";
+import { purgeFinishedOrgInvites } from "./storage/org-invites";
 import { purgeExpiredRows } from "./storage/retention";
+import { purgeFinishedSignupInvites } from "./storage/signup-invites";
 import { purgeExpiredOidcStates } from "./storage/sso";
 import { sealStoredWebhookSecrets } from "./storage/webhooks";
 import type { Env } from "./types";
@@ -53,6 +55,7 @@ export type ScheduledJob =
   | "magic-link-purge"
   | "retention-purge"
   | "audit-log-purge"
+  | "invite-purge"
   | "review-spend-reconcile"
   | "review-cost-report"
   | "promotion-reminder-sweep"
@@ -136,6 +139,11 @@ const IMPORT_RETENTION_DAYS = 30;
  * audit rows older than that, which migration 109's trigger allows only past
  * a 90-day floor.
  *
+ * `invite-purge` (SI-249) rides the 06:00 housekeeping too: one bounded DELETE
+ * of org invites finished over 30 days ago and of sign-up invites unused for
+ * 90 days, and removal of the email on accepted sign-up invites whose account
+ * exists, so invite addresses aren't kept once they're no longer needed.
+ *
  * `magic-link-purge` (SI-179) rides the hourly trigger too: one indexed
  * DELETE of sign-in links that expired over an hour ago, used or not, since
  * each row keeps the email, username and invite code it was sent for.
@@ -180,12 +188,26 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "github-link-state-purge",
         "retention-purge",
         "audit-log-purge",
+        "invite-purge",
         "review-spend-reconcile",
         "review-cost-report",
         "webhook-secret-seal",
       ];
     default:
       return [];
+  }
+}
+
+/** Both invite tables' housekeeping (SI-249); a failure is logged and retried tomorrow. */
+async function purgeFinishedInvites(db: D1Database, logger: Logger) {
+  try {
+    const orgInvites = await purgeFinishedOrgInvites(db);
+    const signupInvites = await purgeFinishedSignupInvites(db);
+    logger.info("Purged finished invites", { orgInvites, ...signupInvites });
+    return { orgInvites, ...signupInvites };
+  } catch (error) {
+    logger.error("Could not purge finished invites", error instanceof Error ? error : undefined);
+    return { error: true };
   }
 }
 
@@ -227,6 +249,8 @@ const JOB_RUNNERS: JobRunners = {
   // Audit rows past the operator's window (SI-180); nothing when it is unset.
   "audit-log-purge": (env, logger) =>
     purgeExpiredAuditLog(env.DB, env.AUDIT_LOG_RETENTION_DAYS, logger),
+  // Finished invites and the addresses on them (SI-249).
+  "invite-purge": (env, logger) => purgeFinishedInvites(env.DB, logger),
   "review-spend-reconcile": (env, logger) => reconcileReviewSpend(env, logger),
   "review-cost-report": (env, logger) => reportReviewCost(env, logger),
   "promotion-reminder-sweep": (env, logger) => sweepPromotionReminders(env, logger),

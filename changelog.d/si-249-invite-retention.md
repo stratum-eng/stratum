@@ -1,0 +1,2 @@
+### Changed
+- **Invite addresses aren't kept once they're no longer needed.** The daily housekeeping now deletes org invites 30 days after they were used, withdrawn, declined or expired, and instance sign-up invites never used within 90 days. A used sign-up invite keeps its row (it records that the account came in by invite) but loses its email address once the account exists, and the admin's invites page shows "Address removed" for it. The trust page lists both.
