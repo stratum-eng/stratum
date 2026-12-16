@@ -5,7 +5,12 @@ import {
   claimSignupAdmission,
   recordSignupAdmission,
 } from "../src/beta/signup-access";
-import { acceptOrgInvite, myOrgInvites, orgInvitesRouter } from "../src/routes/org-invites";
+import {
+  acceptOrgInvite,
+  myOrgInvites,
+  myRecentlyExpiredOrgInvites,
+  orgInvitesRouter,
+} from "../src/routes/org-invites";
 import { isGithubLogin, resolveGithubLogin } from "../src/services/github-login";
 import { addOrgMember, createOrg, getOrgMemberRole } from "../src/storage/orgs";
 import { createSignupInvite, markSignupInviteAccepted } from "../src/storage/signup-invites";
@@ -269,6 +274,58 @@ describe("org invites by GitHub username (SI-250)", () => {
     expect(accepted.status).toBe(200);
     const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_linked");
     expect(role.success && role.data).toBe("member");
+  });
+
+  it("shows an expired GitHub invite only to the account linked to it (SI-274)", async () => {
+    stubGithub();
+    const { env, call, raw } = await setup();
+    await call("POST", "/api/orgs/acme/invites", { github: "octocat" });
+    raw
+      .prepare("UPDATE org_invites SET expires_at = ?")
+      .run(new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString());
+    const linked = { email: "octo@elsewhere.test", githubId: "583231" };
+    expect(await myOrgInvites(env.DB, logger, linked)).toEqual([]);
+    const expired = await myRecentlyExpiredOrgInvites(env.DB, logger, linked);
+    expect(expired.map((invite) => [invite.org, invite.invitedBy])).toEqual([["acme", "ari"]]);
+    // The same email without the link, or another GitHub account, sees nothing.
+    expect(
+      await myRecentlyExpiredOrgInvites(env.DB, logger, { email: "octo@elsewhere.test" }),
+    ).toEqual([]);
+    expect(
+      await myRecentlyExpiredOrgInvites(env.DB, logger, {
+        email: "octo@elsewhere.test",
+        githubId: "1",
+      }),
+    ).toEqual([]);
+    // And it can't be accepted.
+    const accepted = await call("POST", "/api/orgs/acme/invites/accept", undefined, "usr_linked");
+    expect(accepted.status).toBe(404);
+  });
+
+  it("admits and joins no one on a GitHub invite whose sender left the org (SI-274)", async () => {
+    stubGithub();
+    const { env, raw, call, orgId } = await setup();
+    expect((await call("POST", "/api/orgs/acme/invites", { github: "octocat" })).status).toBe(201);
+    // The sender's membership is gone, the invite never withdrawn.
+    raw.prepare("DELETE FROM org_members WHERE user_id = ?").run("usr_admin");
+
+    const linked = { email: "octo@elsewhere.test", githubId: "583231" };
+    expect(await myOrgInvites(env.DB, logger, linked)).toEqual([]);
+    const accepted = await call("POST", "/api/orgs/acme/invites/accept", undefined, "usr_linked");
+    expect(accepted.status).toBe(404);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_linked").then((r) => r.success && r.data),
+    ).toBeNull();
+    expect(
+      await githubSignUp(
+        env,
+        raw,
+        { email: "any@mail.test", githubLogin: "hubot", githubId: "583231" },
+        "usr_new",
+      ),
+    ).toEqual({ admitted: false, reason: "not_invited" });
+    const stored = raw.prepare("SELECT accepted_at, withdrawn_at FROM org_invites").get();
+    expect(stored).toEqual({ accepted_at: null, withdrawn_at: null });
   });
 
   it("joins through a GitHub invite when an instance invite admitted the sign-up", async () => {

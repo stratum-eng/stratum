@@ -114,6 +114,9 @@ beforeEach(async () => {
   orgId = org.data.id;
   otherOrgId = other.data.id;
   await addOrgMember(env.DB, logger, orgId, "usr_admin", "admin");
+  // The sender of every invite here; an invite admits only while its sender
+  // is in the org (SI-274).
+  await addOrgMember(env.DB, logger, otherOrgId, "usr_admin", "admin");
   cookies.eve = await session("usr_eve");
   cookies.otto = await session("usr_otto");
 });
@@ -127,8 +130,9 @@ describe("the dashboard's org invite notice", () => {
     expect(page).toContain(`action="/orgs/acme/invites/${sent.id}/decline"`);
   });
 
-  it("doesn't show an invite to another email, or one expired, used or withdrawn", async () => {
+  it("doesn't offer an invite to another email, or one expired, used or withdrawn", async () => {
     await invite("otto@elsewhere.test");
+    // Expired: listed as expired (SI-274), but never as one to join.
     await invite("eve@elsewhere.test", { at: new Date(Date.now() - ORG_INVITE_TTL_MS - 1000) });
     const withdrawn = await invite("eve@elsewhere.test", { org: otherOrgId });
     await withdrawOrgInvite(env.DB, withdrawn.id);
@@ -143,6 +147,100 @@ describe("the dashboard's org invite notice", () => {
     expect(join.status).toBe(303);
     const after = await (await request("GET", "/", { cookie: cookies.eve })).text();
     expect(after).not.toContain("invited you to join");
+  });
+});
+
+describe("the dashboard's expired invites (SI-274)", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const expiredDaysAgo = (days: number) => new Date(Date.now() - ORG_INVITE_TTL_MS - days * DAY);
+
+  it("shows an invite expired 3 days ago as expired, with no Join or Decline", async () => {
+    const expired = await invite("eve@elsewhere.test", { at: expiredDaysAgo(3) });
+    const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(page).toContain("Your invite to join <strong>acme</strong> as a member expired");
+    expect(page).toContain("Expired: ask @ari to send it again.");
+    expect(page).not.toContain(`/invites/${expired.id}/join`);
+    expect(page).not.toContain(`/invites/${expired.id}/decline`);
+    expect(page).not.toContain("Join acme");
+  });
+
+  it("lists it after the open invites, each with its own buttons", async () => {
+    await invite("eve@elsewhere.test", { at: expiredDaysAgo(3) });
+    const open = await invite("eve@elsewhere.test", { org: otherOrgId });
+    const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(page).toContain(`action="/orgs/globex/invites/${open.id}/join"`);
+    expect(page.indexOf("invited you to join <strong>globex</strong>")).toBeLessThan(
+      page.indexOf("Expired: ask @ari"),
+    );
+  });
+
+  it("still shows the open invites, with Join, when the expired read fails", async () => {
+    await invite("eve@elsewhere.test", { at: expiredDaysAgo(3) });
+    const open = await invite("eve@elsewhere.test", { org: otherOrgId });
+    const real = env.DB;
+    env.DB = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) => {
+          if (sql.includes("FROM org_invites") && sql.includes("expires_at <= ?")) {
+            throw new Error("D1 is down");
+          }
+          return target.prepare(sql);
+        };
+      },
+    });
+    const res = await request("GET", "/", { cookie: cookies.eve });
+    env.DB = real;
+    expect(res.status).toBe(200);
+    const page = await res.text();
+    expect(page).toContain("@ari invited you to join <strong>globex</strong> as a member.");
+    expect(page).toContain(`action="/orgs/globex/invites/${open.id}/join"`);
+    expect(page).toContain("Join globex");
+    expect(page).not.toContain("Expired: ask @ari");
+  });
+
+  it("doesn't show one expired 40 days ago, a withdrawn one, or another person's", async () => {
+    await invite("eve@elsewhere.test", { at: expiredDaysAgo(40) });
+    const withdrawn = await invite("eve@elsewhere.test", {
+      org: otherOrgId,
+      at: expiredDaysAgo(3),
+    });
+    await withdrawOrgInvite(env.DB, withdrawn.id);
+    await invite("otto@elsewhere.test", { at: expiredDaysAgo(3) });
+    const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(page).not.toContain("Expired: ask");
+    expect(page).not.toContain("Your invite to join");
+  });
+
+  it("doesn't show one withdrawn before it expired", async () => {
+    const withdrawn = await invite("eve@elsewhere.test", {
+      at: new Date(Date.now() - ORG_INVITE_TTL_MS + DAY),
+    });
+    await withdrawOrgInvite(env.DB, withdrawn.id);
+    raw
+      .prepare("UPDATE org_invites SET expires_at = ? WHERE id = ?")
+      .run(new Date(Date.now() - 3 * DAY).toISOString(), withdrawn.id);
+    const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(page).not.toContain("Expired: ask");
+  });
+
+  it("can't be joined by posting to its Join route anyway", async () => {
+    const expired = await invite("eve@elsewhere.test", { at: expiredDaysAgo(3) });
+    const res = await request("POST", `/orgs/acme/invites/${expired.id}/join`, {
+      cookie: cookies.eve,
+    });
+    expect(res.headers.get("Location")).toBe("/?invite=gone");
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_eve");
+    expect(role.success && role.data).toBeNull();
+  });
+
+  it("isn't listed by the API, which lists only invites that can be accepted", async () => {
+    await invite("eve@elsewhere.test", { at: expiredDaysAgo(3) });
+    const res = await request("GET", "/api/me/org-invites", {
+      cookie: cookies.eve,
+      accept: "application/json",
+    });
+    expect(((await res.json()) as { invites: unknown[] }).invites).toEqual([]);
   });
 });
 
@@ -202,6 +300,40 @@ describe("Join", () => {
     expect(res.headers.get("Location")).toBe("/?invite=gone");
     const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_otto");
     expect(role.success && role.data).toBeNull();
+  });
+
+  it("refuses, and the dashboard doesn't offer, an invite whose sender left the org (SI-274)", async () => {
+    const sent = await invite("eve@elsewhere.test", { role: "admin" });
+    const expired = await invite("eve@elsewhere.test", {
+      org: otherOrgId,
+      at: new Date(Date.now() - ORG_INVITE_TTL_MS - 3 * 24 * 60 * 60 * 1000),
+    });
+    const before = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(before).toContain(`action="/orgs/acme/invites/${sent.id}/join"`);
+    expect(before).toContain("Expired: ask @ari");
+    // The sender's memberships are gone, the invites never withdrawn.
+    raw.prepare("DELETE FROM org_members WHERE user_id = ?").run("usr_admin");
+
+    const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(page).not.toContain("invited you to join");
+    expect(page).not.toContain("Expired: ask @ari");
+    const listed = await request("GET", "/api/me/org-invites", {
+      cookie: cookies.eve,
+      accept: "application/json",
+    });
+    expect(((await listed.json()) as { invites: unknown[] }).invites).toEqual([]);
+
+    const res = await request("POST", `/orgs/acme/invites/${sent.id}/join`, {
+      cookie: cookies.eve,
+    });
+    expect(res.headers.get("Location")).toBe("/?invite=gone");
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_eve");
+    expect(role.success && role.data).toBeNull();
+    for (const id of [sent.id, expired.id]) {
+      const stored = await getOrgInvite(env.DB, id);
+      expect(stored?.acceptedAt).toBeNull();
+      expect(stored?.withdrawnAt).toBeNull();
+    }
   });
 
   it("won't say 'You joined' from a crafted link for an org the person isn't in", async () => {

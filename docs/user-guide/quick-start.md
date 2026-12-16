@@ -228,6 +228,13 @@ one.
   `DELETE /api/orgs/{slug}/invites/{id}`. On the invites page, **Resend** sends
   an open email invite's email again (once a day), and **Renew** reopens an
   expired one for another 14 days.
+- An expired invite can't be accepted. For 30 days after it expires, the
+  invited person's dashboard shows it as expired, with who to ask for a new
+  one, and no **Join** button.
+- When someone leaves the organization or is removed from it, the invites they
+  sent for it that haven't been used are withdrawn at the same time, and each
+  withdrawal is in the audit log. Deleting an account withdraws the invites it
+  sent. Invites already accepted stay as they are.
 - Each organization holds up to `ORG_INVITE_LIMIT` open invites (10 by
   default; 0 turns org invites off), email and GitHub invites together. A withdrawn or declined invite still
   counts for a day; an expired one doesn't.

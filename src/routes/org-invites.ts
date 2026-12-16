@@ -47,6 +47,7 @@ import {
   isOrgInviteId,
   listOpenOrgInvitesForEmail,
   listOrgInvites,
+  listRecentlyExpiredOrgInvitesForEmail,
   orgInviteLimit,
   orgInviteState,
   releaseOrgInviteFor,
@@ -318,7 +319,28 @@ export async function myOrgInvites(
   logger: Logger,
   invitee: InviteeIdentity,
 ): Promise<MyOrgInvite[]> {
-  const invites = await listOpenOrgInvitesForEmail(db, invitee);
+  return describeMyInvites(db, logger, await listOpenOrgInvitesForEmail(db, invitee));
+}
+
+/**
+ * The invites addressed to this account that expired unused in the last 30
+ * days (SI-274), for the dashboard to say so. Matched like
+ * {@link myOrgInvites}, from the account only. None of them can be accepted.
+ */
+export async function myRecentlyExpiredOrgInvites(
+  db: D1Database,
+  logger: Logger,
+  invitee: InviteeIdentity,
+): Promise<MyOrgInvite[]> {
+  return describeMyInvites(db, logger, await listRecentlyExpiredOrgInvitesForEmail(db, invitee));
+}
+
+/** Invites with their org's slug and the inviter's username; a deleted org's are left out. */
+async function describeMyInvites(
+  db: D1Database,
+  logger: Logger,
+  invites: OrgInvite[],
+): Promise<MyOrgInvite[]> {
   const names = new Map<string, string>();
   const slugs = new Map<string, string | null>();
   const out: MyOrgInvite[] = [];

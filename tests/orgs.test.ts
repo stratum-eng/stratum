@@ -424,7 +424,7 @@ describe("DELETE /api/orgs/:slug/members/:uid", () => {
     });
     vi.mocked(removeOrgMember).mockResolvedValue({
       success: true,
-      data: undefined,
+      data: { withdrawnInvites: [] },
     });
   });
 
@@ -442,6 +442,11 @@ describe("DELETE /api/orgs/:slug/members/:uid", () => {
       expect.any(Object),
       "org_abc",
       "usr_other",
+      {
+        actorType: "user",
+        actorId: mockUser.id,
+        detail: { via: "member_removed", invitedBy: "usr_other" },
+      },
     );
   });
 
