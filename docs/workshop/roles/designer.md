@@ -26,9 +26,11 @@ before you write any markup.
   the screen can reach, and screenshot the ones you changed.
 - **Run the checks** `builder.md` step 4 names and fix every blocking finding:
   `npm run ui:check`, the accessibility sweep and the design-token test.
-- **Screenshots.** Install a headless browser if you need one
-  (`npx playwright install --with-deps chromium`), run the app with
-  `npm run dev`, and save before and after shots at 390px and 1366px under the
+- **Screenshots.** Use the Google Chrome the runner already has; don't run
+  `playwright install`, because its download host is blocked in the workshop.
+  Run the app with `npm run dev`, then take each shot with
+  `npx --yes playwright@1.66.0 screenshot --channel chrome --viewport-size 390,844 <url> <file>.png`
+  (and `1366,900`), saving before and after shots at 390px and 1366px under the
   screenshot folder your prompt names. The run uploads them as an artifact;
   link the run in the change description's Screenshots section, and attach the
   image files to the judge's packet.

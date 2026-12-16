@@ -67,7 +67,10 @@ provider's error text, since that can carry a credential; the run log linked fro
 where to look. When three runs in a row didn't review, it opens one GitHub issue titled
 *Advisory review keeps failing: Claude Code review*, comments on it while the failures go on,
 and closes it the next time a review runs. If two runs open one at the same moment, the newer is
-closed as a duplicate. Runs the daily cap skipped are not counted. The script is
+closed as a duplicate. Runs the daily cap skipped are not counted. Runs still going count once
+they have noted their miss, so two runs failing at the same moment still add up; the walk reads
+back through up to the last 1,000 runs, and if that settles nothing it opens no alert and says
+so in the log. The script is
 `.github/scripts/advisory-review-report.sh`, checked out from the base branch so a pull request
 can't change the code that runs with the job's write token.
 
