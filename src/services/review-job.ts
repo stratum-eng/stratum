@@ -545,7 +545,7 @@ export async function completeReviewerJob(
     changeId: change.id,
     project,
     runId: job.runId,
-    report: buildEvaluationReport(evalResult, combined.evalRuns),
+    report: buildEvaluationReport(evalResult, combined.evalRuns, job.policy.absent === true),
   });
   if (waitUntil) waitUntil(report);
   else await report;

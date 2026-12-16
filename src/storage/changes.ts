@@ -36,6 +36,8 @@ interface ChangeRow {
   agent_prompt_hash: string | null;
   workspace_head_sha: string | null;
   touches_protected_config: number | null;
+  /** Absent on databases from before migration 110. */
+  policy_absent?: number | null;
   created_by_user_id: string | null;
   created_at: string;
   merged_at: string | null;
@@ -95,6 +97,7 @@ function rowToChange(row: ChangeRow): Change {
   if (row.workspace_head_sha !== null) change.workspaceHeadSha = row.workspace_head_sha;
   if (row.touches_protected_config !== null)
     change.touchesProtectedConfig = row.touches_protected_config === 1;
+  if (row.policy_absent === 1) change.policyAbsent = true;
   if (row.created_by_user_id !== null) change.createdByUserId = row.created_by_user_id;
   if (row.merged_at !== null) change.mergedAt = row.merged_at;
   if (row.github_owner !== null) change.githubOwner = row.github_owner;
@@ -611,6 +614,7 @@ export interface UpdateChangeStatusOpts {
   evaluatedTreeOid?: string;
   workspaceHeadSha?: string;
   touchesProtectedConfig?: boolean;
+  policyAbsent?: boolean;
   mergedAt?: string;
   githubOwner?: string;
   githubRepo?: string;
@@ -819,6 +823,10 @@ function buildUpdateChangeStatusStatement(
   addOptional(
     "touches_protected_config",
     opts?.touchesProtectedConfig !== undefined ? (opts.touchesProtectedConfig ? 1 : 0) : undefined,
+  );
+  addOptional(
+    "policy_absent",
+    opts?.policyAbsent !== undefined ? (opts.policyAbsent ? 1 : 0) : undefined,
   );
   addOptional("merged_at", opts?.mergedAt);
   addOptional("github_owner", opts?.githubOwner);

@@ -1,4 +1,5 @@
 import type { FC } from "hono/jsx";
+import { POLICY_DOCS_URL, STARTER_POLICY } from "../../evaluation/policy-notice";
 import type { GitProvider, ImportProgress } from "../../types";
 import { toneBadgeClass } from "../change-status";
 import { FileTree } from "../components/file-tree";
@@ -75,6 +76,12 @@ interface RepoProps {
    * who can fix it.
    */
   githubAppMissing?: boolean;
+  /**
+   * The default branch has no policy file (SI-228), read from the file list
+   * this page already has, so changes get the secret scan and size limits
+   * only. Shown to writers, who can add one.
+   */
+  policyAbsent?: boolean;
 }
 
 function truncateCommit(sha?: string): string {
@@ -110,6 +117,7 @@ export const RepoPage: FC<RepoProps> = ({
   branchNames = [],
   behindAt,
   githubAppMissing,
+  policyAbsent,
 }) => {
   const hasSource = !!project.sourceUrl;
   const currentRef = refName ?? defaultBranch;
@@ -263,6 +271,22 @@ export const RepoPage: FC<RepoProps> = ({
           branch={importProgress.branch}
           nonce={nonce}
         />
+      )}
+
+      {policyAbsent && (
+        <div class="card repo-no-policy">
+          <h3>No policy file</h3>
+          <p>
+            Changes are checked by the secret scan and the default size limits only. Commit this as{" "}
+            <code>.stratum/policy.yaml</code> on the default branch to add AI review.{" "}
+            <a href={POLICY_DOCS_URL} target="_blank" rel="noopener noreferrer">
+              How policies work
+            </a>
+          </p>
+          <pre>
+            <code>{STARTER_POLICY}</code>
+          </pre>
+        </div>
       )}
 
       {behindAt && (

@@ -8366,6 +8366,13 @@ components:
         evalScore: { type: number }
         evalPassed: { type: boolean }
         evalReason: { type: string }
+        policyAbsent:
+          type: boolean
+          description: >-
+            True when the change's last evaluation found no policy file on the
+            project's default branch (neither `.stratum/policy.yaml` nor
+            `stratum.config.json`), so only the secret scan and the default
+            size limits ran. Absent otherwise.
         baseSha:
           type: string
           description: >-

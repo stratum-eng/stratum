@@ -319,6 +319,7 @@ export async function runEvaluationJob(
     forkPointSha: mergeBaseOid,
     ...(workspaceHeadSha ? { workspaceHeadSha } : {}),
     touchesProtectedConfig: diffTouchesProtectedConfig(diff),
+    policyAbsent: policy.absent === true,
   };
 
   if (reviewDeferred === "blocking") {
@@ -809,7 +810,7 @@ async function recordRunVerdict(
     changeId,
     project,
     runId,
-    report: buildEvaluationReport(evalResult, evalRuns),
+    report: buildEvaluationReport(evalResult, evalRuns, policy.absent === true),
   });
   if (waitUntil) waitUntil(report);
   else await report;

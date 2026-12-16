@@ -250,6 +250,8 @@ export async function loadPolicy(
 
   let repositoryReadable = yamlFile.status !== "failed";
   let policy: EvalPolicy | undefined;
+  // Both files read and neither there (SI-228). A failed read leaves it unset.
+  let absent = false;
   if (yamlFile.status === "found") {
     const parsed = parsePolicyContent(yamlFile.content, "yaml", logger, providers, stepNames);
     policy =
@@ -265,6 +267,8 @@ export async function loadPolicy(
         parsed.status === "ok"
           ? parsed.policy
           : malformedPolicy("stratum.config.json", parsed.reason, logger);
+    } else if (jsonFile.status === "missing") {
+      absent = yamlFile.status === "missing";
     } else if (jsonFile.status === "failed") {
       // Same treatment, and the same single trace, as a failed YAML read below.
       logger.warn("Policy load failed; treating as absent", {
@@ -282,7 +286,11 @@ export async function loadPolicy(
     });
   }
 
-  const base: EvalPolicy = policy ?? { ...DEFAULT_POLICY, evaluators: [{ type: "diff" }] };
+  const base: EvalPolicy = policy ?? {
+    ...DEFAULT_POLICY,
+    evaluators: [{ type: "diff" }],
+    ...(absent ? { absent: true as const } : {}),
+  };
   const withCi = attachCiConfig(base, ciFile, ci, repositoryReadable, logger);
   return attachReviewFile(withCi, readFile, logger);
 }

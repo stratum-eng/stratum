@@ -6,6 +6,7 @@ import {
   type StoredReviewOutcome,
   reviewOutcome,
 } from "../../evaluation/advisory";
+import { POLICY_DOCS_URL } from "../../evaluation/policy-notice";
 import type { ExternalPullRequestView } from "../../github/mirror-pulls";
 import type { AppAuthorReason } from "../../services/github-pr-author";
 import { type ActorNames, NO_ACTOR_NAMES } from "../../storage/actor-names";
@@ -43,6 +44,8 @@ interface ChangeDetailProps {
     evalScore?: number;
     evalPassed?: boolean;
     evalReason?: string;
+    /** The last evaluation found no policy file on the base branch (SI-228). */
+    policyAbsent?: boolean;
     createdAt: string;
     mergedAt?: string;
     githubPrUrl?: string;
@@ -1007,6 +1010,15 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
               </>
             )}
           </dl>
+          {change.policyAbsent === true && (
+            <p class="change-no-policy">
+              No <code>.stratum/policy.yaml</code> on the default branch: only the secret scan and
+              the default size limits ran.{" "}
+              <a href={POLICY_DOCS_URL} target="_blank" rel="noopener noreferrer">
+                Add a policy
+              </a>
+            </p>
+          )}
         </div>
 
         <div class="card">

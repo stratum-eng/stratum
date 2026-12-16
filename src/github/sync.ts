@@ -28,6 +28,7 @@ import {
   outcomeToStore,
   reviewOutcome,
 } from "../evaluation/advisory";
+import { NO_POLICY_LINE, POLICY_DOCS_URL } from "../evaluation/policy-notice";
 import {
   REVIEW_CHECK_STATUS_PREFIX,
   type ReviewCheckResult,
@@ -65,6 +66,8 @@ export interface EvaluationReport {
   score: number;
   passed: boolean;
   results: EvaluatorRunReport[];
+  /** The base branch had no policy file, so only the default gates ran (SI-228). */
+  policyAbsent?: boolean;
 }
 
 /**
@@ -86,8 +89,10 @@ export function buildEvaluationReport(
       pending?: EvalResult["pending"];
     };
   }>,
+  policyAbsent = false,
 ): EvaluationReport {
   return {
+    ...(policyAbsent ? { policyAbsent: true } : {}),
     score: evalResult.score,
     passed: evalResult.passed,
     results: evalRuns.map(({ evaluatorType, result }) => {
@@ -585,6 +590,9 @@ export function buildEvaluationComment(evaluation: EvaluationReport): string {
     "",
     `**Composite Score:** ${(evaluation.score * 100).toFixed(1)}%`,
     `**Status:** ${statusText}`,
+    ...(evaluation.policyAbsent
+      ? ["", `${NO_POLICY_LINE} [Add a policy](${POLICY_DOCS_URL}).`]
+      : []),
     "",
     "### Evaluator Results",
     "",

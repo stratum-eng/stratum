@@ -3,6 +3,7 @@ import type { Context } from "hono";
 import { fetchInviteCodes, referralServiceConfigured } from "../beta/gate";
 import { type UsageBannerNotice, loadUsageBanner } from "../billing/usage-banner";
 import { buildUsageReport } from "../billing/usage-report";
+import { policyFileMissing } from "../evaluation/policy-notice";
 import { appCoverage } from "../github/app-auth";
 import { githubRepoKey } from "../github/issue-import";
 import { toExternalPullRequestView } from "../github/mirror-pulls";
@@ -1621,6 +1622,7 @@ app.get("/p/:name", async (c) => {
       canWrite={canWrite}
       nonce={c.get("cspNonce") ?? ""}
       githubAppMissing={githubAppMissing}
+      policyAbsent={policyFileMissing(files, filesUnavailable, true, canWrite)}
     />,
   );
 });
@@ -2003,6 +2005,7 @@ app.get("/changes/:id", async (c) => {
                 : changeEvalReasonForViewer(change.evalReason),
             }
           : {}),
+        ...(change.policyAbsent === true ? { policyAbsent: true } : {}),
         createdAt: change.createdAt,
         ...(change.mergedAt !== undefined ? { mergedAt: change.mergedAt } : {}),
         ...(change.githubPrUrl !== undefined ? { githubPrUrl: change.githubPrUrl } : {}),
@@ -3784,6 +3787,7 @@ app.get("/:namespace/:slug", async (c) => {
       branchNames={branchNames}
       behindAt={behindAt}
       githubAppMissing={githubAppMissing}
+      policyAbsent={policyFileMissing(files, filesUnavailable, isDefaultBranch, canWrite)}
     />,
   );
 });
