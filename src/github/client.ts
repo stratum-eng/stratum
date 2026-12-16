@@ -1050,13 +1050,15 @@ export class GitHubClient {
   async getRepoVisibility(
     owner: string,
     repo: string,
-  ): Promise<{ success: true; private: boolean } | { success: false; error: string }> {
+  ): Promise<
+    { success: true; private: boolean } | { success: false; error: string; status: number }
+  > {
     const result = await this.request<{ private?: unknown; visibility?: unknown }>(
       `/repos/${owner}/${repo}`,
       {},
       { timeoutMs: DEFAULT_TIMEOUT_MS },
     );
-    if (!result.success) return { success: false, error: result.error };
+    if (!result.success) return { success: false, error: result.error, status: result.status };
     // Anything other than an explicit public answer counts as private, so a
     // response missing both fields fails closed.
     const isPublic = result.data.private === false && result.data.visibility !== "internal";

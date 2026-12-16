@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../src/index";
 import type { StratumClient } from "../src/mcp/client";
 import { buildTools } from "../src/mcp/tools";
@@ -116,7 +116,19 @@ const PROJECT: ProjectEntry = {
   visibility: "private",
 };
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 beforeEach(async () => {
+  // Imports ask GitHub about the source repository (SI-48). Answer
+  // "unavailable" so nothing leaves the test: a 404 from the real API would
+  // read as a private repository and be checked against the GitHub App
+  // (SI-226), which this test doesn't configure.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("Unavailable", { status: 503 })),
+  );
   const made = makeSqliteD1();
   db = made.db;
   queued = [];

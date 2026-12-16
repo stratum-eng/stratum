@@ -57,7 +57,10 @@ export const ISSUE_VISIBILITY_UNCHECKED = "GITHUB_VISIBILITY_UNCHECKED";
  * repository's issues, since it reaches every repository its owner can.
  *
  * Fails closed: a visibility GitHub doesn't confirm as public is treated as
- * private, and a check that fails is an error, never a public read.
+ * private, and a check that fails is an error, never a public read. A
+ * repository the usual credential can't see (a 404), or no usual credential
+ * at all, is tried with the App too, since a private repository looks exactly
+ * like that to anything but the App.
  */
 export async function resolveIssueReadToken(
   env: GitHubAuthEnv,
@@ -66,24 +69,26 @@ export async function resolveIssueReadToken(
   logger: Logger,
 ): Promise<Result<{ token: string; private: boolean }, AppError>> {
   const base = await resolveIssueImportToken(env, project, repo, logger);
-  if (!base.success) return base;
-  const visibility = await new GitHubClient(base.data, logger).getRepoVisibility(
-    repo.owner,
-    repo.repo,
-  );
-  if (!visibility.success) {
-    logger.warn("Could not check GitHub repository visibility", {
-      repo: `${repo.owner}/${repo.repo}`,
-    });
-    return err(
-      new AppError(
-        "Could not check the GitHub repository's visibility",
-        ISSUE_VISIBILITY_UNCHECKED,
-        502,
-      ),
+  if (base.success) {
+    const visibility = await new GitHubClient(base.data, logger).getRepoVisibility(
+      repo.owner,
+      repo.repo,
     );
+    if (visibility.success && !visibility.private) return ok({ token: base.data, private: false });
+    if (!visibility.success && visibility.status !== 404) {
+      logger.warn("Could not check GitHub repository visibility", {
+        repo: `${repo.owner}/${repo.repo}`,
+        status: visibility.status,
+      });
+      return err(
+        new AppError(
+          "Could not check the GitHub repository's visibility",
+          ISSUE_VISIBILITY_UNCHECKED,
+          502,
+        ),
+      );
+    }
   }
-  if (!visibility.private) return ok({ token: base.data, private: false });
 
   const narrowed = await resolveGitHubToken(
     env,
@@ -96,6 +101,9 @@ export async function resolveIssueReadToken(
     logger,
   );
   if (!narrowed.success) {
+    // With no usual credential either, say why that one failed, as before:
+    // the App was only a second try.
+    if (!base.success) return base;
     // A mint GitHub failed to answer is worth retrying; anything else is a
     // missing grant (no App, not linked, not covering the repository, or
     // without the Issues permission).

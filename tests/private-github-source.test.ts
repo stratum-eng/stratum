@@ -513,7 +513,8 @@ describe("resolveIssueReadToken (SI-226)", () => {
 
   it("fails closed when GitHub doesn't answer the visibility check", async () => {
     appGrants();
-    visibility(null, 404);
+    // Not a 404, which would send it to the App; not a 5xx, which the client retries.
+    visibility(null, 401);
     const token = await resolveIssueReadToken(
       env,
       project(),
@@ -523,5 +524,62 @@ describe("resolveIssueReadToken (SI-226)", () => {
     expect(token.success).toBe(false);
     if (token.success) return;
     expect(token.error.code).toBe(ISSUE_VISIBILITY_UNCHECKED);
+  });
+
+  it("tries the App when the usual credential can't see the repository", async () => {
+    appGrants();
+    visibility(null, 404);
+    const token = await resolveIssueReadToken(
+      env,
+      project(),
+      { owner: "acme", repo: "widgets" },
+      logger,
+    );
+    expect(token).toEqual({ success: true, data: { token: APP_TOKEN, private: true } });
+  });
+
+  it("refuses an unseen repository the App can't read either", async () => {
+    appRefuses("GITHUB_APP_NOT_INSTALLED");
+    visibility(null, 404);
+    const token = await resolveIssueReadToken(
+      env,
+      project(),
+      { owner: "acme", repo: "widgets" },
+      logger,
+    );
+    expect(token.success).toBe(false);
+    if (token.success) return;
+    expect(token.error.code).toBe(PRIVATE_ISSUES_REFUSED);
+  });
+
+  it("tries the App when there is no usual credential, and keeps the old refusal otherwise", async () => {
+    vi.mocked(resolveGitHubToken).mockImplementation(async (_env, target) =>
+      target.repoScope
+        ? { success: true, data: { token: APP_TOKEN, source: "app" } }
+        : { success: false, error: new AppError("not bound", "GITHUB_NOT_AUTHORIZED", 403) },
+    );
+    const granted = await resolveIssueReadToken(
+      env,
+      project(),
+      { owner: "acme", repo: "widgets" },
+      logger,
+    );
+    expect(granted).toEqual({ success: true, data: { token: APP_TOKEN, private: true } });
+
+    vi.mocked(resolveGitHubToken).mockImplementation(async (_env, target) =>
+      target.repoScope
+        ? { success: false, error: new AppError("no app", "GITHUB_APP_NOT_INSTALLED", 404) }
+        : { success: false, error: new AppError("not bound", "GITHUB_NOT_AUTHORIZED", 403) },
+    );
+    const refused = await resolveIssueReadToken(
+      env,
+      project(),
+      { owner: "acme", repo: "widgets" },
+      logger,
+    );
+    expect(refused.success).toBe(false);
+    if (refused.success) return;
+    expect(refused.error.code).toBe("GITHUB_NOT_AUTHORIZED");
+    expectNoTokenLogged();
   });
 });
