@@ -293,10 +293,22 @@ monthly AI review token allowance.
 
 Once a day an instance checks its own evaluation in three ways:
 
-- **A trial run.** It runs its default `llm` model on two fixed diffs, one that
+- **A trial run.** It runs an `llm` review with Llama 4 Scout
+  (`@cf/meta/llama-4-scout-17b-16e-instruct`) on two fixed diffs, one that
   should pass and one that should not. The two diffs are built into Stratum; no
   project's code is sent. An instance with no Workers AI binding skips this
-  part and still does the next.
+  part and still does the next. Scout is not the default review model, so to
+  check the models projects really review with, list them in
+  `CANARY_EXTRA_MODELS` in the environment's `[vars]`, separated by commas, or
+  add `in-use` for the models `llm` reviews ran with over the last 7 days on
+  the instance's own AI binding (at most five models in all, Scout included).
+  Each runs the same two diffs with the time a real review of it gets: the
+  reviewer-job budget, capped at 4 minutes, when `ASYNC_REVIEW` and
+  `ASYNC_REVIEW_TIMEOUT_MS` are set, and the inline timeout otherwise. The
+  check calls the model itself, so it tests the model, not the review job
+  queue. A failure names the model and the time it had. Each added model is
+  two reviews a day, or up to four when one is retried, billed like any review
+  of that model. It is unset by default.
 - **Counts over the last 24 hours**, from real evaluations. It reports when at
   least five `llm` reviews, and at least half of them, ended with no verdict
   from the model (a provider error or a timeout). It also reports when at least
