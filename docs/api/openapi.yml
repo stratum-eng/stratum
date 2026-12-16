@@ -2771,6 +2771,74 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/projects/{namespace}/{slug}/policy/check:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+    post:
+      operationId: checkPolicy
+      tags: [projects]
+      summary: Check a policy file before committing it
+      description: |
+        Runs the merge gate's own rules over the policy text in the body:
+        syntax, the shape of `evaluators`, each entry's type, the per-entry
+        checks that would make the gate drop an evaluator (an `llm` provider
+        this instance doesn't offer, a `webhook` with no `url`), and whole-file
+        settings such as `minScore` and `requireAll`. Nothing is read from the
+        project's repository and nothing is stored. Anyone who can read the
+        project may call it; it's a POST, so a read-only API token or an
+        `mcp:read` grant is refused. The CLI's `stratum policy check` and the
+        MCP tool `stratum_check_policy` call it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content:
+                  type: string
+                  description: The policy file's full text, at most 65536 bytes
+                format:
+                  type: string
+                  enum: [yaml, json]
+                  default: yaml
+                  description: >-
+                    `json` checks it as `stratum.config.json`; `yaml` (the
+                    default) as `.stratum/policy.yaml`
+      responses:
+        "200":
+          description: The result. `valid` is false when `errors` is not empty.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valid, errors, evaluators]
+                properties:
+                  valid: { type: boolean }
+                  errors:
+                    type: array
+                    items:
+                      type: object
+                      required: [line, column, message]
+                      properties:
+                        line: { type: integer, description: "1-based; 1 when the problem is the whole file" }
+                        column: { type: integer }
+                        message: { type: string }
+                  evaluators:
+                    type: array
+                    description: The evaluator types the gate would run, in order
+                    items: { type: string }
+        "400":
+          description: The body isn't JSON, `content` isn't a string, or `format` isn't `yaml` or `json`
+        "403":
+          description: A read-only API token or `mcp:read` grant (`code` = `TOKEN_SCOPE_INSUFFICIENT`)
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          description: The policy text is over 65536 bytes
+
   /api/projects/{namespace}/{slug}/changes:
     parameters:
       - $ref: "#/components/parameters/Namespace"

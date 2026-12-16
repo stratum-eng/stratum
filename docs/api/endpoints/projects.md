@@ -27,6 +27,19 @@ See the [Importing from GitHub guide](../../user-guide/importing.md) for the
 available options, how to track an import's progress, and keeping the project
 in sync with its source.
 
+## Check a policy file
+`POST /api/projects/{namespace}/{slug}/policy/check`
+
+Checks a policy file's text with the merge gate's own rules before you commit
+it. Send `{"content": "<the file's text>"}`, and `"format": "json"` for a
+`stratum.config.json` (the default is YAML, as for `.stratum/policy.yaml`). The
+answer is `valid`, `errors` (each with `line`, `column` and `message`) and the
+`evaluators` the gate would run. Nothing is read from the project or stored.
+Anyone who can read the project may call it, but it's a `POST`, so a read-only
+API token is refused. Text over 64 KB is refused with `413`. The CLI's
+`stratum policy check` and the MCP tool `stratum_check_policy` use it; see
+[Getting started](../../user-guide/getting-started.md#3-write-your-evaluation-policy).
+
 ## Delete Project
 `DELETE /api/projects/{namespace}/{slug}`
 
