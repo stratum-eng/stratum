@@ -884,6 +884,9 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   "POST /api/changes/:id/import",
   "POST /api/changes/:id/merge",
   "POST /api/changes/:id/reject",
+  // SI-263: marking an AI review finding. canReadProject, then canWriteProject,
+  // both with the request's binding.
+  "POST /api/changes/:id/review-findings/:findingKey/feedback",
   "POST /api/changes/:id/reviews",
   "POST /api/deployments/:id/approve",
   "POST /api/deployments/:id/retry",
