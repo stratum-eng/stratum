@@ -359,7 +359,7 @@ export const NewProjectPage: FC<NewProjectProps> = ({
               </option>
               <option value="private" selected={values.visibility !== "public"}>
                 {owners.length > 0
-                  ? "Private (only you, or the organization's members, can see it)"
+                  ? "Private (only its owner can see it: you, or the organization's members)"
                   : "Private (only you can see it)"}
               </option>
             </select>
