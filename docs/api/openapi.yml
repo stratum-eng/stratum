@@ -126,7 +126,7 @@ tags:
   - name: mcp
     description: The remote MCP server and its OAuth 2.1 authorization server
   - name: admin
-    description: Administrator-only operations (metrics, audit, backup, restore, deletion jobs, feature flags)
+    description: Administrator-only operations (metrics, audit, backup, restore, deletion jobs)
 
 paths:
   /health:
@@ -7902,161 +7902,72 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
-  /api/admin/flags:
-    get:
-      operationId: adminListFlags
-      tags: [admin]
-      summary: List runtime feature flags
-      description: >-
-        Every runtime feature flag (SI-264): its effective instance-wide value
-        and where it comes from, its env var's value, the value stored in KV,
-        and its per-org and per-project overrides. Only the instance
-        administrator (`ADMIN_EMAIL`) with a browser session: API tokens,
-        agent tokens, OAuth grants and the admin API key are refused. See
-        docs/developer/feature-flags.md.
-      security:
-        - sessionCookie: []
-      responses:
-        "200":
-          description: The flags
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  provider: { type: string, enum: [kv, flagship] }
-                  writeMode: { type: string, enum: [kv, flagship-api, read-only] }
-                  flags:
-                    type: array
-                    items: { $ref: "#/components/schemas/AdminFlag" }
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "500":
-          $ref: "#/components/responses/InternalError"
-
-  /api/admin/flags/{name}:
+  /api/admin/signup-invites/{id}/resend:
     parameters:
-      - name: name
+      - name: id
         in: path
         required: true
         schema: { type: string }
-        description: A flag name from the registry, e.g. `git-push-gated-enabled`
-    get:
-      operationId: adminGetFlag
+    post:
+      operationId: adminResendSignupInvite
       tags: [admin]
-      summary: Read one runtime feature flag
+      summary: Email an unused sign-up invite again
       description: >-
-        Same as one entry of `GET /api/admin/flags`. Instance administrator
-        with a browser session only.
+        Sends the sign-up link and the quick start for invited teams again, to
+        the address the invite holds; no new invite is made. Only for an unused
+        email invite: a used invite, a GitHub invite and a withdrawn one (which
+        no longer exists) are refused. At most once per invite in 10 minutes.
+        Agent credentials are refused. Audited as `signup_invite.resent`, written
+        before the email goes, and `signup_invite.resend_outcome`, with what
+        became of it; neither holds the address. `emailed` in the answer says
+        what became of it, as when the invite was added.
       security:
-        - sessionCookie: []
+        - bearerAuth: []
+        - adminApiKey: []
       responses:
         "200":
-          description: The flag
+          description: Resent, or tried to
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  provider: { type: string, enum: [kv, flagship] }
-                  flag: { $ref: "#/components/schemas/AdminFlag" }
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-    put:
-      operationId: adminSetFlag
-      tags: [admin]
-      summary: Change a runtime feature flag
-      description: >-
-        Sets (or, with `value: null`, unsets) the flag instance-wide, or for
-        one org or one project. Instance administrator with a browser session
-        only. Under the KV provider the flip is written to KV, one key per
-        scope, so two flips of different scopes at the same moment both
-        survive. Under Flagship with a `FLAGSHIP_API_TOKEN`, only the
-        instance-wide value can be set (per-org and per-project overrides are
-        edited in the Flagship dashboard, and a value cannot be unset); Stratum
-        sets it through the Flagship API, reads the flag back, and mirrors the
-        value to KV. Audited as `flag.changed`.
-      security:
-        - sessionCookie: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [value]
-              properties:
-                value:
-                  description: The flag's type (boolean or string), or null to unset this scope
-                  oneOf:
-                    - { type: boolean }
-                    - { type: string }
-                    - { type: "null" }
-                org: { type: string, description: "An org slug; a leading @ is dropped. Not with project." }
-                project: { type: string, description: "<org>/<slug>. Not with org." }
-                confirm:
-                  type: string
-                  description: The flag's name, required to change `signup-mode` and `beta-gate`
-      responses:
-        "200":
-          description: >-
-            Saved. `warning` is present when the flip went to Flagship and the
-            flag read back afterwards shows something else changed it at the
-            same moment, or it could not be read back.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  provider: { type: string, enum: [kv, flagship] }
-                  warning:
+                  resent: { type: boolean }
+                  emailed:
                     type: string
+                    enum: [sent, not_configured, failed]
                     description: >-
-                      Only under Flagship, and only when the read-back check
-                      found a problem; the flip itself counts. A plain
-                      sentence for the administrator telling them to check the
-                      flag in the Flagship dashboard, for one of three
-                      outcomes (also recorded as `flagshipCheck` on the
-                      `flag.changed` audit row): `rules-changed` (the flag's
-                      targeting rules are no longer the ones the flip read and
-                      sent), `value-replaced` (it no longer serves the flipped
-                      value by default, or is disabled), or `unverified` (it
-                      could not be read back). Absent when the check passed
-                      and under the KV provider.
-                  flag: { $ref: "#/components/schemas/AdminFlag" }
+                      `not_configured` when this instance has no email binding
+                      or sender address (this does not count toward the limit);
+                      `failed` when the send failed (this does).
         "400":
-          description: Not a value the flag takes, a bad scope, a missing `confirm`, or an unset under Flagship
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          description: Not an administrator, or an agent credential (code AGENT_NOT_ALLOWED)
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  error: { type: string }
-        "403":
-          $ref: "#/components/responses/Forbidden"
+              schema: { $ref: "#/components/schemas/Error" }
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           description: >-
-            Flags are read-only here (Flagship without a token or ids), an
-            override under Flagship, or `repo-do-enabled` without the
-            `REPO_OBJECTS` bucket
+            The invite was already used (code INVITE_USED), or is for a GitHub
+            login and has no email (code INVITE_HAS_NO_EMAIL)
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  error: { type: string }
-        "502":
-          description: Flagship refused the change, or KV could not save it
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: >-
+            The invite was emailed in the last 10 minutes (code
+            RESEND_TOO_SOON). `Retry-After` says how many seconds to wait.
+          headers:
+            Retry-After:
+              schema: { type: integer }
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  error: { type: string }
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/admin/backfill-project-id/plan:
     get:
@@ -8916,49 +8827,6 @@ components:
             Save an `ipAllowlist` that excludes the caller's current address
             anyway. Without it, such a list is refused with
             `409 IP_ALLOWLIST_SELF_LOCKOUT`.
-    AdminFlag:
-      type: object
-      description: A runtime feature flag as the instance administrator sees it
-      properties:
-        name: { type: string }
-        type: { type: string, enum: [boolean, string] }
-        description: { type: string }
-        envVar: { type: string }
-        guarded: { type: boolean, description: "Decides who may sign up: changing it needs `confirm`" }
-        values:
-          type: array
-          items: { type: string }
-          description: The values a string flag accepts, when it has a fixed set
-        value:
-          description: The effective value with no org or project in context
-          oneOf:
-            - { type: boolean }
-            - { type: string }
-        source: { type: string, enum: [flagship, kv, var] }
-        varValue:
-          description: What the env var alone gives
-          oneOf:
-            - { type: boolean }
-            - { type: string }
-        kvValue:
-          description: The instance-wide value stored in KV, if any
-          oneOf:
-            - { type: boolean }
-            - { type: string }
-        overrides:
-          type: array
-          items:
-            type: object
-            properties:
-              scope: { type: string, enum: [org, project] }
-              target: { type: string }
-              value:
-                oneOf:
-                  - { type: boolean }
-                  - { type: string }
-        kvUnreadable: { type: boolean, description: KV could not be read; the overrides may be incomplete }
-        writable: { type: boolean }
-        overridesEditable: { type: boolean, description: Per-org and per-project overrides can be set here (KV provider only) }
     Error:
       type: object
       required: [error]
