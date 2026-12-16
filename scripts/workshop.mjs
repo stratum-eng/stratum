@@ -511,23 +511,10 @@ export function mergeDecision({
     return { action: "wait", reasons: ["the Claude Code review is still running"] };
   }
   if (!allRuns.some((run) => run.conclusion === "success")) {
-    // A run stopped at the daily cap reviewed nothing. One from today means the
-    // cap is still spent, so wait for 00:00 UTC; one from an earlier day doesn't
-    // count at all. A run with no time reads as long ago.
-    const today = now.toISOString().slice(0, 10);
-    const capped = allRuns.filter((run) => run.capped === true);
-    if (
-      capped.some(
-        (run) => runTime(run) && new Date(runTime(run)).toISOString().slice(0, 10) === today,
-      )
-    ) {
-      return {
-        action: "wait",
-        reasons: [
-          "the daily Claude Code review cap was reached today; the review starts again after 00:00 UTC, when the cap resets",
-        ],
-      };
-    }
+    // A run stopped at the daily cap reviewed nothing, so it never counts as a
+    // failure. One from today means the cap is still spent, so wait for 00:00
+    // UTC; one from an earlier day doesn't count at all. A run with no time
+    // reads as long ago.
     const reviewRuns = allRuns.filter((run) => run.capped !== true);
     const failed = reviewRuns.length;
     if (failed >= MAX_REVIEW_FAILURES) {
@@ -535,6 +522,21 @@ export function mergeDecision({
         action: "blocked",
         reasons: [
           `the Claude Code review failed ${failed} times on this commit; a person looks at it`,
+        ],
+      };
+    }
+    const today = now.toISOString().slice(0, 10);
+    const cappedToday = allRuns.some(
+      (run) =>
+        run.capped === true &&
+        runTime(run) > 0 &&
+        new Date(runTime(run)).toISOString().slice(0, 10) === today,
+    );
+    if (cappedToday) {
+      return {
+        action: "wait",
+        reasons: [
+          "the daily Claude Code review cap was reached today; the review starts again after 00:00 UTC, when the cap resets",
         ],
       };
     }

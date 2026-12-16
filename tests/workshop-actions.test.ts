@@ -853,6 +853,23 @@ describe("merge decision", () => {
     expect(mixed.action).toBe("wait");
     expect(mixed.reasons[0]).toContain("failed 2 times");
 
+    // Six real failures leave it for a person, even on a day the cap was reached.
+    const exhausted = mergeDecision(
+      baseInput({
+        claudeReviewRuns: [
+          ...Array.from({ length: MAX_REVIEW_FAILURES }, () => ({
+            status: "completed",
+            conclusion: "failure",
+            updated_at: "2026-12-15T10:00:00Z",
+          })),
+          cappedAt("2026-12-15T23:31:40Z"),
+        ],
+        now,
+      }),
+    );
+    expect(exhausted.action).toBe("blocked");
+    expect(exhausted.reasons[0]).toContain("a person looks at it");
+
     // A capped run with no time reads as long ago.
     expect(
       mergeDecision(
