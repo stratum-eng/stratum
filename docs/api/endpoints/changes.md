@@ -313,6 +313,10 @@ leaves nothing to merge, the answer is `503 BASE_UNVERIFIABLE` with the
 A change that came from a pull request on the mirror is skipped, so that its
 commits are kept. Merge it on its own.
 
+Under `force`, a change that edits the merge-protection config is skipped: it
+needs a human approval, which force does not give, the same rule as for a
+single merge. Merge it on its own once it is approved.
+
 While a project admin has [frozen merges](projects.md#merge-freeze), the whole
 batch is refused with `409 MERGE_FROZEN`, with or without `force`, and nothing
 is merged.

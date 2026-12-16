@@ -2390,6 +2390,49 @@ describe("POST /api/projects/:name/changes/merge-batch", () => {
     expect(items[0]?.expectedTreeOid).toBe("a".repeat(40));
   });
 
+  it("never force-merges a batch change that edits the merge-protection config (SA-3)", async () => {
+    vi.mocked(getChangesByIds).mockResolvedValue({
+      success: true,
+      data: [
+        {
+          id: "chg_b1",
+          project: "my-project",
+          workspace: "fix-bug",
+          status: "approved",
+          baseSha: "base1",
+        },
+        {
+          id: "chg_b2",
+          project: "my-project",
+          workspace: "feat-x",
+          status: "approved",
+          baseSha: "base1",
+          touchesProtectedConfig: true,
+        },
+      ],
+      // biome-ignore lint/suspicious/noExplicitAny: minimal Change stubs
+    } as any);
+
+    const res = await app.fetch(
+      request(
+        "POST",
+        "/api/projects/my-project/changes/merge-batch",
+        { changeIds: ["chg_b1", "chg_b2"], force: true },
+        USER_AUTH,
+      ),
+      env,
+      // biome-ignore lint/suspicious/noExplicitAny: minimal ExecutionContext
+      exec() as any,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { skipped: { changeId: string; reason: string }[] };
+    expect(body.skipped.find((s) => s.changeId === "chg_b2")?.reason).toBe(
+      "edits the merge-protection config; needs a human approval and cannot be force-merged",
+    );
+    const items = vi.mocked(batchMergeStagedTrees).mock.calls[0]?.[4] as { changeId: string }[];
+    expect(items.map((i) => i.changeId)).toEqual(["chg_b1"]);
+  });
+
   it("skips a batch change whose workspace was behind the project when evaluated", async () => {
     // A batch lands each workspace's whole tree on top of baseSha. chg_b2 was
     // evaluated on the diff from an older fork point, so its tree would also
