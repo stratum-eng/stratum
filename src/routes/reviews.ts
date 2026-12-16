@@ -17,7 +17,7 @@ import {
 } from "../storage/change-reviews";
 import { getChange } from "../storage/changes";
 import { isTargetDeleting } from "../storage/deletion";
-import { getProject } from "../storage/state";
+import { projectForChange } from "../storage/project-for-change";
 import type { Change, Env, ProjectEntry } from "../types";
 import {
   canReadProject,
@@ -63,7 +63,7 @@ async function loadChangeAndProject(
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") {
       return { response: notFound("Project", change.project) };

@@ -83,6 +83,7 @@ import { getIssueByNumber, listIssues } from "../storage/issues";
 import { type OAuthGrantSummary, listGrantsForUser, revokeGrantForUser } from "../storage/oauth";
 import { getOrgBySlug, getOrgMemberRole, isOrgAdmin, listOrgsForUser } from "../storage/orgs";
 import { prReviewState, readPrReviews } from "../storage/pr-review-state";
+import { projectForChange } from "../storage/project-for-change";
 import { ownerHasClaims, usernameNamespaceTaken } from "../storage/project-namespace";
 import { listSecretNames } from "../storage/project-secrets";
 import { getProvenance } from "../storage/provenance";
@@ -1895,7 +1896,7 @@ app.get("/changes/:id", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     logger.error("Project not found for change", projectResult.error, { project: change.project });
     return c.html(errorPage(500, "Project not found.", userResult), 500);

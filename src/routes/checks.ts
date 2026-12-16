@@ -28,7 +28,8 @@ import {
   listChecksForChange,
   toCheckRunView,
 } from "../storage/checks";
-import { getProject, getWorkspace } from "../storage/state";
+import { projectForChange } from "../storage/project-for-change";
+import { getWorkspace } from "../storage/state";
 import type { Env } from "../types";
 import {
   canReadProject,
@@ -80,7 +81,7 @@ changeChecks.get("/changes/:id/checks", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") return notFound("Project", change.project);
     return internalError(projectResult.error.message);
@@ -128,7 +129,7 @@ changeChecks.post("/changes/:id/checks/:checkId/rerun", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") return notFound("Project", change.project);
     return internalError(projectResult.error.message);
@@ -221,7 +222,7 @@ changeChecks.get("/changes/:id/checks/:checkId/log", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") return notFound("Project", change.project);
     return internalError(projectResult.error.message);

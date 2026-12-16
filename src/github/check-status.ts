@@ -13,7 +13,7 @@
 import { getChange } from "../storage/changes";
 import { type CheckRun, type CheckStatus, listChecksForChange } from "../storage/checks";
 import { projectPrincipal } from "../storage/github-installations";
-import { getProject } from "../storage/state";
+import { projectForChange } from "../storage/project-for-change";
 import type { Change, Env, ProjectEntry } from "../types";
 import type { Logger } from "../utils/logger";
 import { type GitHubAuthEnv, resolveGitHubToken } from "./app-auth";
@@ -164,7 +164,7 @@ export async function syncChangeChecksToGitHub(
     if (!change.data.githubPrNumber) return;
 
     const [project, checks] = await Promise.all([
-      getProject(env.STATE, change.data.project, logger),
+      projectForChange(env.STATE, change.data, logger),
       listChecksForChange(env.DB, logger, changeId),
     ]);
     if (!project.success || !checks.success) {

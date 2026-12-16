@@ -19,8 +19,9 @@ import {
 } from "../storage/git-ops";
 import { type CommitOutcome, commitPhasesFromSpans, recordCommitMetrics } from "../storage/metrics";
 import { putObject } from "../storage/object-store";
+import { projectForChange } from "../storage/project-for-change";
 import { recordProvenance } from "../storage/provenance";
-import { getProject, getWorkspace } from "../storage/state";
+import { getWorkspace } from "../storage/state";
 import type { Env, ProjectEntry } from "../types";
 import { isBehindProject, projectDefaultBranch } from "../types";
 import { type Logger, createLogger } from "../utils/logger";
@@ -235,7 +236,7 @@ export class RepoDO extends DurableObject<Env> {
     // git path merges three ways from the real fork point.
     if (isBehindProject(change)) return { fallback: true };
 
-    const projectResult = await getProject(this.env.STATE, change.project, log);
+    const projectResult = await projectForChange(this.env.STATE, change, log);
     if (!projectResult.success) return { success: false, error: projectResult.error.message };
     const project = projectResult.data;
 
@@ -541,7 +542,7 @@ export class RepoDO extends DurableObject<Env> {
     }
 
     try {
-      const projectResult = await getProject(this.env.STATE, change.project, log);
+      const projectResult = await projectForChange(this.env.STATE, change, log);
       if (!projectResult.success) {
         return { success: false, error: projectResult.error.message };
       }

@@ -138,6 +138,11 @@ function policyKey(projectId: string): string {
   return `policy:${projectId}`;
 }
 
+/** state.ts's `project-id:` index (SI-254); the project's id points at its record. */
+function projectIdIndexKey(projectId: string): string {
+  return `project-id:${projectId}`;
+}
+
 function projectKey(namespace: string, slug: string): string {
   return `${PROJECT_PREFIX}${namespace}:${slug}`;
 }
@@ -683,6 +688,7 @@ export async function deleteProjectCascade(
     await deleteKvKey(env, snapshotKey(target.namespace, target.slug), residuals, logger);
     await deleteKvKey(env, syncStatusKey(target.namespace, target.slug), residuals, logger);
     await deleteKvKey(env, policyKey(target.projectId), residuals, logger);
+    await deleteKvKey(env, projectIdIndexKey(target.projectId), residuals, logger);
     await deleteKvKey(env, projectKey(target.namespace, target.slug), residuals, logger);
     await deleteKvKey(env, legacyProjectKey(target.name), residuals, logger);
 
@@ -796,6 +802,7 @@ export async function verifyProjectDeleted(
       policyKey(target.projectId),
       projectKey(target.namespace, target.slug),
       legacyProjectKey(target.name),
+      projectIdIndexKey(target.projectId),
     ];
     for (const key of singletonKeys) {
       const value = await env.STATE.get(key);
