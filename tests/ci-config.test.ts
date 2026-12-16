@@ -7,7 +7,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 // Read via Vite's raw import, like tests/wrangler-migration-chain.test.ts, so
 // this type-checks under the Workers tsconfig without node:fs.
+import securityWorkflow from "../.github/workflows/security.yml?raw";
 import ownCi from "../.stratum/ci.yaml?raw";
+import packageJson from "../package.json?raw";
+import auditCheckScript from "../scripts/security-audit-check.ts?raw";
 import {
   CI_CONFIG_PATH,
   type CiConfig,
@@ -234,6 +237,7 @@ describe("Stratum's own .stratum/ci.yaml", () => {
       "cli",
       "agent",
       "ci-executor",
+      "audit",
       "lint",
     ]);
     // Lint last, per AGENTS.md.
@@ -242,6 +246,47 @@ describe("Stratum's own .stratum/ci.yaml", () => {
     expect(Math.max(...ci.steps.map((step) => step.timeoutSeconds))).toBeLessThanOrEqual(
       ci.timeoutSeconds,
     );
+  });
+});
+
+describe("Stratum's own security steps (SI-291)", () => {
+  async function step(name: string) {
+    const found = (await config(ownCi)).steps.find((s) => s.name === name);
+    if (!found) throw new Error(`no ${name} step`);
+    return found;
+  }
+
+  it("runs the dependency audit security.yml runs, as a required step", async () => {
+    const audit = await step("audit");
+    expect(audit.required).toBe(true);
+    // security.yml runs `npm run security:audit`, which is this script.
+    expect(securityWorkflow).toContain("npm run security:audit");
+    expect(packageJson).toMatch(/"security:audit": "[^"]*scripts\/security-audit-check\.ts"/);
+    // The step runs the base commit's copy of the same script and its rules.
+    expect(audit.run).toContain('git show "refs/stratum/base:scripts/$f"');
+    expect(audit.run).toContain("security-audit-check.ts security-audit.ts");
+    expect(audit.run).toContain("/tmp/audit/security-audit-check.ts");
+    // And that script reads the allowlist security.yml's run reads.
+    expect(auditCheckScript).toContain('const ALLOWLIST = ".github/audit-allowlist.json";');
+  });
+
+  it("runs gitleaks at security.yml's version, checked and with the base's config", async () => {
+    const scan = await step("secret-scan");
+    expect(scan.required).toBe(false);
+    const version = securityWorkflow.match(/gitleaks\/v8@v(\d+\.\d+\.\d+)/)?.[1];
+    expect(version).toBeDefined();
+    expect(scan.run).toContain(`/download/v${version}/gitleaks_${version}_linux_x64.tar.gz`);
+    expect(scan.run).toMatch(/const sha256 = "[0-9a-f]{64}";/);
+    expect(scan.run).toContain("git show refs/stratum/base:.gitleaks.toml > /tmp/gitleaks.toml");
+    expect(scan.run).toContain("--redact --config /tmp/gitleaks.toml");
+    expect(scan.run).toContain('--log-opts="refs/stratum/base..HEAD"');
+  });
+
+  it("lets the job reach only the hosts the download needs", async () => {
+    expect((await config(ownCi)).allowHosts).toEqual([
+      "github.com",
+      "release-assets.githubusercontent.com",
+    ]);
   });
 });
 
