@@ -54,8 +54,8 @@ on:
   pull_request:
     types: [opened, ready_for_review]
 
-# The workshop's merge pass finds a dispatched run by this name (scripts/workshop.mjs,
-# reviewRunName). A pull_request run keeps its default name, the PR title.
+# The workshop's merge pass finds a dispatched run by this name
+# (scripts/dispatched-review.mjs, reviewRunName, which the workshop's own copy matches). A pull_request run keeps its default name, the PR title.
 run-name: "${{ inputs.pr_number && format('Claude Code review PR #{0} @ {1}', inputs.pr_number, inputs.head_sha) || github.event.pull_request.title }}"
 
 concurrency:
@@ -387,7 +387,7 @@ jobs:
           HEAD_SHA: ${{ inputs.head_sha }}
         with:
           script: |
-            const w = await import(`${process.env.GITHUB_WORKSPACE}/_main/scripts/workshop.mjs`);
+            const w = await import(`${process.env.GITHUB_WORKSPACE}/_main/scripts/dispatched-review.mjs`);
             await w.postDispatchedReview({ github, context, core });
 
       # The workshop merges only after a review that succeeded on the commit, so a
