@@ -3,7 +3,9 @@
  * accepted change that edits GitHub workflows or the project's
  * merge-protection config, which an agent's promotion is refused for (see
  * `promotionNeedsPerson` in routes/changes.ts). The caller decides which
- * projects to ask about; this reads nothing outside them.
+ * projects to ask about; this reads nothing outside them. A project in forge
+ * mode (an enabled push mirror) merges in Stratum and promotes nothing, so its
+ * changes are left out here, before the row cap, not after it.
  *
  * One indexed query per {@link MAX_D1_BINDS} projects (on
  * `idx_changes_project_id`), however many changes each project holds.
@@ -101,6 +103,9 @@ export async function listAwaitingChanges(
            WHERE c.project_id IN (${chunk.map(() => "?").join(", ")})
              AND c.status = 'accepted'
              AND (c.touches_protected_config = 1 OR ${WAITING_REASON_SQL} IS NOT NULL)
+             AND NOT EXISTS (
+               SELECT 1 FROM push_mirrors m WHERE m.project_id = c.project_id AND m.enabled = 1
+             )
            ORDER BY waiting_since, c.id
            LIMIT ?`,
         )

@@ -7,7 +7,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index";
-import { listAwaitingChanges } from "../src/storage/awaiting-changes";
+import { AWAITING_LIMIT, listAwaitingChanges } from "../src/storage/awaiting-changes";
 import { addOrgMember, createOrg } from "../src/storage/orgs";
 import { setProject } from "../src/storage/state";
 import type { Env, ProjectEntry } from "../src/types";
@@ -362,5 +362,23 @@ describe("listAwaitingChanges", () => {
     const result = await listAwaitingChanges(env.DB, logger, [...many, "prj_web"]);
     if (!result.success) throw result.error;
     expect(result.data.rows.map((row) => row.id)).toEqual(["chg_web"]);
+  });
+
+  it("leaves out forge-mode projects before the row cap, not after it", async () => {
+    // More waiting changes in the forge project than the cap, all older than
+    // the one in prj_web: none of them may push prj_web's out of the list.
+    for (let i = 0; i <= AWAITING_LIMIT; i++) {
+      await seedChange({
+        id: `chg_forge_${String(i).padStart(3, "0")}`,
+        projectId: "prj_forge",
+        status: "accepted",
+        touches: true,
+        evaluatedAt: "2026-11-01 00:00:00",
+      });
+    }
+    const result = await listAwaitingChanges(env.DB, logger, ["prj_forge", "prj_web"]);
+    if (!result.success) throw result.error;
+    expect(result.data.rows.map((row) => row.id)).toEqual(["chg_web"]);
+    expect(result.data.hasMore).toBe(false);
   });
 });

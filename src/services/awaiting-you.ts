@@ -23,7 +23,6 @@
 import { githubRepoKey } from "../github/issue-import";
 import { type AwaitingChangeRow, listAwaitingChanges } from "../storage/awaiting-changes";
 import { listOrgsForUser } from "../storage/orgs";
-import { pushMirrorMode } from "../storage/push-mirrors";
 import { listProjects, listProjectsByNamespace } from "../storage/state";
 import type { CredentialBinding, Env, ProjectEntry, PromotionWaitReason } from "../types";
 import { getUserNamespace } from "../types";
@@ -133,25 +132,22 @@ export async function awaitingIn(
   if (!isPerson(viewer) || projects.length === 0) return ok(NOTHING);
   const writable = await filterWritableProjects(env.DB, projects, viewer.binding, viewer.userId);
   if (writable.length === 0) return ok(NOTHING);
-  const byId = new Map(writable.map((project) => [project.id, project]));
+  // Only a project with a GitHub repository can be promoted anywhere. The
+  // forge-mode ones among them are left out by the query itself, so the row
+  // cap counts only changes that can show here.
+  const byId = new Map(
+    writable
+      .filter((project) => githubRepoKey(project) !== null)
+      .map((project) => [project.id, project]),
+  );
+  if (byId.size === 0) return ok(NOTHING);
   const read = await listAwaitingChanges(env.DB, logger, [...byId.keys()]);
   if (!read.success) return read;
-
-  // One mirror lookup per project that has a row, not per project.
-  const layer = new Map<string, boolean>();
-  for (const projectId of new Set(read.data.rows.map((row) => row.projectId))) {
-    const project = byId.get(projectId);
-    if (project === undefined || githubRepoKey(project) === null) {
-      layer.set(projectId, false);
-      continue;
-    }
-    layer.set(projectId, (await pushMirrorMode(env.DB, logger, projectId)) !== "forge");
-  }
 
   const changes: AwaitingChange[] = [];
   for (const row of read.data.rows) {
     const project = byId.get(row.projectId);
-    if (project === undefined || layer.get(row.projectId) !== true) continue;
+    if (project === undefined) continue;
     changes.push(toAwaitingChange(row, project));
   }
   return ok({ changes, hasMore: read.data.hasMore });
