@@ -189,6 +189,8 @@ const KNOWN_MCP_METHODS: ReadonlySet<string> = new Set([
   "ping",
   "tools/list",
   "tools/call",
+  "prompts/list",
+  "prompts/get",
 ]);
 
 function boundedMethod(method: string): string {

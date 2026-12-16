@@ -1,0 +1,2 @@
+### Added
+- **A `first-change` prompt on the MCP server.** Agents connected to Stratum can fetch a walk-through of their first change on a project, from a workspace to a pull request with the verdict on it, including what stays with a person. In Claude Code it's `/mcp__stratum__first-change @acme/api`. The server now advertises the `prompts` capability and answers `prompts/list` and `prompts/get`.
