@@ -3348,8 +3348,9 @@ paths:
         reviews only the commits since that review and re-checks its open
         findings; every other evaluator reads the whole change. The whole
         change is reviewed again after a rebase or a merge from the default
-        branch, on a re-run with no new commits, and in the other cases the
-        code review guide lists under "Follow-up pushes are reviewed as their
+        branch, on a re-run with no new commits whose policy or model changed
+        or that asked for `rereview=true`, and in the other cases the code
+        review guide lists under "Follow-up pushes are reviewed as their
         new commits". The `llm` run's `review` says what was read, and its
         `policyHash` and `model` what it ran under.
 

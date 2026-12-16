@@ -216,8 +216,9 @@ anyway. See
 When the change already has a finished AI review, the `llm` evaluator reviews
 only the commits since that review and re-checks its open findings; every other
 evaluator reads the whole change. The whole change is reviewed again after a
-rebase or a merge from the default branch, on a re-run with no new commits, and
-in the other cases listed under
+rebase or a merge from the default branch, on a re-run with no new commits
+whose policy or model changed or that asked for `rereview=true`, and in the
+other cases listed under
 [Follow-up pushes](../../user-guide/code-review.md#follow-up-pushes-are-reviewed-as-their-new-commits).
 The `llm` run's `review` (`scope`, `toSha`, `fromSha`, `findings`, `blocking`)
 says what was read.
