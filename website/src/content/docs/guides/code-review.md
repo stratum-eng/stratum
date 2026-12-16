@@ -383,11 +383,11 @@ The whole change is reviewed again instead:
 ### Re-running at the same commit reuses the review
 
 Re-evaluating a change whose workspace hasn't moved since its last finished AI
-review, against the same base and under the same policy and the same model,
-doesn't review it again. The other gates run as usual, and the AI review's
+review, against the same base, under the same policy and the same model, and
+with the same title and description, doesn't review it again. The other gates run as usual, and the AI review's
 result (its verdict, findings and named checks) is recorded again for the new
 run, at no cost. Its reason ends with "Reused from the last AI review: same
-commit, base, policy and model." This is
+commit, base, policy, model, title and description." This is
 what a re-run after a CI failure or a retry usually is, and a new review there
 could only differ by chance.
 
@@ -395,8 +395,12 @@ could only differ by chance.
 (instructions, path instructions, named checks) are unchanged; a change to any
 other gate doesn't count. "Same base" means the commit on the default branch
 the diff is built against hasn't moved: if the default branch moved, the same
-workspace can show a different diff, so it's reviewed again. A review that was cut short (timed out, or stopped
-partway) is never reused, and nor is one recorded before this was added.
+workspace can show a different diff, so it's reviewed again. The review reads
+the change's title and description as what the change claims to do, so after
+you edit either (to explain why a finding doesn't apply, say), the next
+evaluation reviews again and reads the new words. A review that was cut short (timed out, or stopped
+partway) is never reused, and nor is one recorded before the title and
+description were part of the match.
 
 To have the AI review run anyway, re-evaluate with `?rereview=true`
 (`POST /api/changes/{id}/evaluate?rereview=true`, or `rereview: true` on the

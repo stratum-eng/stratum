@@ -3405,7 +3405,7 @@ paths:
         description: |
           `true` to run the AI review again even when the last finished review
           read this same commit against the same base under the same policy
-          and model. Without it,
+          and model, with the same title and description. Without it,
           that review is reused (recorded again for this run, no model call).
         schema: { type: boolean }
     post:
@@ -3440,8 +3440,8 @@ paths:
         `policyHash` and `model` what it ran under.
 
         A re-run at the commit the last finished review read, against the same
-        base and under the same policy (`llm` entries and `review` section)
-        and model, reuses that
+        base, under the same policy (`llm` entries and `review` section) and
+        model, and with the same title and description, reuses that
         review instead of calling the model; `?rereview=true` reviews again.
       responses:
         "202":
@@ -8603,6 +8603,13 @@ components:
               description: >
                 The commit the review's diff was built against (the merge
                 base). A review is reused only at the same base.
+            intentHash:
+              type: string
+              description: >
+                SHA-256 (hex) of the change's title and description as the review
+                read them. A review is reused only while they are unchanged, so an
+                edited description is read by a new review. Absent on reviews
+                recorded before it existed, which are never reused.
 
     CheckRun:
       type: object

@@ -207,10 +207,10 @@ on its head, which is a different revision; promoting posts the status for the
 revision it publishes.
 
 When the workspace hasn't moved since the change's last finished AI review, the
-base it was diffed against is the same, and the policy and model are unchanged,
-that review is **reused**: recorded again for this run with no model call, its
-reason ending "Reused from the last AI review: same commit, base, policy and
-model." Add `?rereview=true` to review again
+base it was diffed against is the same, and the policy, model, title and
+description are unchanged, that review is **reused**: recorded again for this
+run with no model call, its reason ending "Reused from the last AI review: same
+commit, base, policy, model, title and description." Add `?rereview=true` to review again
 anyway. See
 [Re-running at the same commit](../../user-guide/code-review.md#re-running-at-the-same-commit-reuses-the-review).
 
