@@ -71,7 +71,7 @@ export async function finishedWorkspaceVerdict(
   if (!deletesFinishedWorkspaces(project)) return { delete: false, reason: "setting_off" };
 
   const latest = await env.DB.prepare(
-    `SELECT status, merged_at, evaluated_sha, workspace_head_sha FROM changes
+    `SELECT status, merged_at, evaluated_sha FROM changes
       WHERE workspace = ? AND project_id = ? AND status != 'external'
       ORDER BY created_at DESC LIMIT 1`,
   )
@@ -80,7 +80,6 @@ export async function finishedWorkspaceVerdict(
       status: string;
       merged_at: string | null;
       evaluated_sha: string | null;
-      workspace_head_sha: string | null;
     }>();
   if (latest === null || latest.status !== "merged" || latest.merged_at === null) {
     return { delete: false, reason: "not_merged" };
@@ -91,7 +90,9 @@ export async function finishedWorkspaceVerdict(
     return { delete: false, reason: "merged_recently" };
   }
 
-  const evaluated = latest.evaluated_sha ?? latest.workspace_head_sha;
+  // Only the commit the gates last evaluated counts: with none recorded, the
+  // workspace is kept, whatever else the change row holds.
+  const evaluated = latest.evaluated_sha;
   if (evaluated === null) return { delete: false, reason: "tip_unreadable" };
   let tip: string | null;
   try {

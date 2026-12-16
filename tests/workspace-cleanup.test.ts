@@ -66,7 +66,12 @@ async function setup(projectExtra: Record<string, unknown> = {}) {
   /** A workspace made `ageDays` ago with one change in it. */
   const workspace = (
     name: string,
-    change: { status: string; mergedDaysAgo?: number; evaluated?: string | null },
+    change: {
+      status: string;
+      mergedDaysAgo?: number;
+      evaluated?: string | null;
+      headSha?: string;
+    },
     ageDays = 20,
   ) => {
     kv.store.set(
@@ -80,8 +85,8 @@ async function setup(projectExtra: Record<string, unknown> = {}) {
     );
     raw
       .prepare(
-        `INSERT INTO changes (id, project, project_id, workspace, status, created_at, merged_at, evaluated_sha)
-         VALUES (?, '@acme/app', ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO changes (id, project, project_id, workspace, status, created_at, merged_at, evaluated_sha, workspace_head_sha)
+         VALUES (?, '@acme/app', ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         `chg_${n++}`,
@@ -91,6 +96,7 @@ async function setup(projectExtra: Record<string, unknown> = {}) {
         daysAgo(ageDays - 1),
         change.mergedDaysAgo === undefined ? null : daysAgo(change.mergedDaysAgo),
         change.evaluated === undefined ? EVALUATED : change.evaluated,
+        change.headSha ?? null,
       );
   };
   const tips = new Map<string, string | null>();
@@ -140,7 +146,13 @@ describe("the sweep's early delete of finished workspaces", () => {
     const { sweep, workspace, has, tips } = await setup();
     workspace("ws-moved", { status: "merged", mergedDaysAgo: 10 });
     workspace("ws-unread", { status: "merged", mergedDaysAgo: 10 });
-    workspace("ws-unknown-eval", { status: "merged", mergedDaysAgo: 10, evaluated: null });
+    // No evaluated commit, even with a head recorded that matches the tip.
+    workspace("ws-unknown-eval", {
+      status: "merged",
+      mergedDaysAgo: 10,
+      evaluated: null,
+      headSha: EVALUATED,
+    });
     tips.set("https://artifacts.test/ws-moved.git", "b".repeat(40));
     tips.set("https://artifacts.test/ws-unread.git", null);
     expect(await sweep()).toEqual({ deleted: 0 });
