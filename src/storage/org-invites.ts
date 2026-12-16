@@ -374,6 +374,8 @@ export interface GithubInvitee {
 
 export class OrgInviteLimitError extends Error {}
 export class DuplicateOrgInviteError extends Error {}
+/** The sender left the org between the request's check and the write (SI-280). */
+export class OrgInviteSenderGoneError extends Error {}
 
 /**
  * Send an invite: one conditional write that stores it only while the org
@@ -383,7 +385,10 @@ export class DuplicateOrgInviteError extends Error {}
  * Email and GitHub invites count toward the same cap. An expired unused invite
  * to the same address or GitHub account is withdrawn first. Throws
  * OrgInviteLimitError at the cap and DuplicateOrgInviteError when the invitee
- * already has an open invite from this org.
+ * already has an open invite from this org. The sender must still be in the
+ * org when the row is written, in the same write (SI-280), so an invite never
+ * lands after its sender's removal or account deletion has withdrawn the
+ * rest; otherwise it throws OrgInviteSenderGoneError.
  */
 export async function createOrgInvite(
   db: D1Database,
@@ -428,7 +433,8 @@ export async function createOrgInvite(
         `INSERT INTO org_invites (id, org_id, email, github_id, github_login, role, invited_by,
            created_at, expires_at)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE (SELECT COUNT(*) FROM org_invites
+          WHERE EXISTS (SELECT 1 FROM org_members WHERE org_id = ? AND user_id = ?)
+            AND (SELECT COUNT(*) FROM org_invites
                   WHERE org_id = ? AND accepted_at IS NULL
                     AND ((withdrawn_at IS NULL AND expires_at > ?)
                       OR (withdrawn_at > ? AND withdrawn_at < expires_at))) < ?`,
@@ -444,6 +450,8 @@ export async function createOrgInvite(
         invite.createdAt,
         invite.expiresAt,
         invite.orgId,
+        invite.invitedBy,
+        invite.orgId,
         invite.createdAt,
         new Date(now.getTime() - WITHDRAWN_COUNTS_MS).toISOString(),
         input.limit,
@@ -456,7 +464,16 @@ export async function createOrgInvite(
     }
     throw error;
   }
-  if (changes !== 1) throw new OrgInviteLimitError("Invite limit reached");
+  if (changes !== 1) {
+    // Not written: the sender has left the org since the request checked
+    // them (SI-280), or the org is at its cap.
+    const sender = await db
+      .prepare("SELECT 1 AS present FROM org_members WHERE org_id = ? AND user_id = ?")
+      .bind(invite.orgId, invite.invitedBy)
+      .first<{ present: number }>();
+    if (!sender) throw new OrgInviteSenderGoneError("The sender is no longer in the org");
+    throw new OrgInviteLimitError("Invite limit reached");
+  }
   return invite;
 }
 
@@ -738,6 +755,47 @@ export async function markOrgInviteAccepted(
     .bind(now.toISOString(), userId, id)
     .run();
   return (result.meta?.changes ?? 0) === 1;
+}
+
+/** What {@link joinOrgOnInvite} did. */
+export type InviteJoinOutcome = "joined" | "already_member" | "refused";
+
+/**
+ * Add the account an invite was claimed for to the invite's org with the
+ * invite's role, in one write that also checks the invite is still claimed
+ * by that account, unwithdrawn, and that its sender is still in the org
+ * (SI-280). Before, the sender was checked when the invite was claimed and
+ * the membership written separately, so a sender removed between the two
+ * still let the account in. `already_member` means the account was in the
+ * org already: it keeps the role it had. `refused` means nobody was added;
+ * the caller gives the claim back, and every read and claim then refuses the
+ * invite. Throws on a failed write.
+ */
+export async function joinOrgOnInvite(
+  db: D1Database,
+  inviteId: string,
+  userId: string,
+  now: Date = new Date(),
+): Promise<InviteJoinOutcome> {
+  const result = await db
+    .prepare(
+      `INSERT INTO org_members (org_id, user_id, role, joined_at)
+       SELECT org_id, ?, role, ? FROM org_invites
+        WHERE id = ? AND accepted_user_id = ? AND withdrawn_at IS NULL
+          AND org_id IN (SELECT id FROM orgs) AND ${SENDER_STILL_IN_ORG}
+       ON CONFLICT (org_id, user_id) DO NOTHING`,
+    )
+    .bind(userId, now.toISOString(), inviteId, userId)
+    .run();
+  if ((result.meta?.changes ?? 0) > 0) return "joined";
+  const member = await db
+    .prepare(
+      `SELECT 1 AS present FROM org_members
+        WHERE user_id = ? AND org_id = (SELECT org_id FROM org_invites WHERE id = ?)`,
+    )
+    .bind(userId, inviteId)
+    .first<{ present: number }>();
+  return member ? "already_member" : "refused";
 }
 
 /** How long a finished org invite, and the address on it, is kept (SI-249). */

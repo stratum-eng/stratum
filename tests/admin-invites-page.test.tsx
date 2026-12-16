@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { createOrgInvite, getOrgInvite } from "../src/storage/org-invites";
-import { createOrg } from "../src/storage/orgs";
+import { addOrgMember, createOrg } from "../src/storage/orgs";
 import { createSession } from "../src/storage/sessions";
 import {
   createSignupInvite,
@@ -291,6 +291,8 @@ describe("org invites on the page (SI-239)", () => {
   it("lists an org's invite with its org and role, and withdraws it", async () => {
     const org = await createOrg(env.DB, logger, "usr_member", "Acme", "acme");
     if (!org.success) throw org.error;
+    // An invite's sender has to be in the org (SI-280).
+    await addOrgMember(env.DB, logger, org.data.id, "usr_member", "admin");
     const invite = await createOrgInvite(env.DB, {
       orgId: org.data.id,
       email: "teammate@acme.test",
@@ -329,6 +331,8 @@ describe("resending from the invites page (SI-275)", () => {
     const github = await createSignupInvite(env.DB, { githubLogin: "grace-h" });
     const org = await createOrg(env.DB, logger, "usr_member", "Acme", "acme");
     if (!org.success) throw org.error;
+    // An invite's sender has to be in the org (SI-280).
+    await addOrgMember(env.DB, logger, org.data.id, "usr_member", "admin");
     const orgInvite = await createOrgInvite(env.DB, {
       orgId: org.data.id,
       email: "teammate@acme.test",
