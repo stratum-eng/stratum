@@ -58,11 +58,13 @@ Work through the steps in order. Do not skip step 1 or step 6.
 ### 1. Stop merging on Stratum
 
 Tell everyone, and every agent operator, to stop merging on the affected
-project. Stratum has no freeze switch for this. It is a rule people follow.
+project, then freeze its merges in Stratum (below, once the shell is set up).
+While the freeze is on, every merge into the project is refused with
+`409 MERGE_FROZEN`, for people and agents, forced or not.
 
 It matters because a resync only fast-forwards. If any merge lands on Stratum
 after the fix lands on GitHub, the two histories diverge, and the resync in
-step 5 is refused until someone reconciles them by hand.
+step 6 is refused until someone reconciles them by hand.
 
 Set the names this runbook uses. Every command below reads them, so set them
 in the shell you will keep for the whole incident:
@@ -94,6 +96,31 @@ ORG=stratum                              # the organization that owns it
 # typing it on a command line:
 read -rs STRATUM_TOKEN
 ```
+
+Freeze merges on the project. The freeze needs a project admin's browser
+session or personal token, which `STRATUM_TOKEN` is; an OAuth grant is refused.
+It does not stop the resync in step 6, which is not a merge:
+
+```bash
+curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/merge-freeze" \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"frozen": true, "reason": "Break-glass: fix landing on GitHub"}'
+```
+
+Or, in the project's **Settings**, under **Merge freeze**, choose **Freeze
+merges**.
+
+**Check:**
+
+```bash
+curl -s "$STRATUM_URL/api/projects/$PROJECT/merge-freeze" \
+  -H "Authorization: Bearer $STRATUM_TOKEN"
+```
+
+Expect `"frozen": true`. If Stratum cannot answer at all, the freeze cannot be
+set: the rule people follow is then the only freeze, until step 5 brings
+Stratum back. Set it as soon as Stratum answers, before step 6.
 
 Record the project's current default-branch commit. You compare against it
 later:
@@ -207,7 +234,7 @@ Rules for this step:
   checks it gets.
 - **Only add commits on top of the default branch.** Never rebase, amend or
   force-push it. A rewritten branch cannot be resynced.
-- **Record the fix commit's full SHA.** You pin the resync to it in step 5.
+- **Record the fix commit's full SHA.** You pin the resync to it in step 6.
 
 ### 4. Restore the branch lock
 
@@ -294,7 +321,8 @@ Notes:
 
 Confirm that Stratum works again: sign in, open the project, and merge a
 trivial change on a **different** project if one exists. Do not merge on the
-affected project yet.
+affected project yet: its freeze from step 1 refuses that merge anyway. If the
+freeze could not be set in step 1, set it now.
 
 ### 6. Resync Stratum from the mirror
 
@@ -361,7 +389,17 @@ mirror card in project settings asks again once the cause is cleared.
 If the state is `diverged` again, read `lastError`. A tag that was moved on
 GitHub is the usual cause. Fix it on GitHub, then choose **Resume mirror**.
 
-Then tell everyone that merging is open again.
+Then lift the freeze from step 1, and tell everyone that merging is open again:
+
+```bash
+curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/merge-freeze" \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"frozen": false}'
+```
+
+**Check:** the same request answers `"frozen": false`, and the project's
+change pages offer **Merge** again.
 
 ### 8. Record the incident
 
@@ -370,7 +408,7 @@ Do this the same day:
 1. Check the audit log, with one query per action:
 
    ```bash
-   for action in branch.resync_requested branch.resynced branch.resync_uncertain; do
+   for action in project.merge_frozen branch.resync_requested branch.resynced branch.resync_uncertain project.merge_unfrozen; do
      curl -s "$STRATUM_URL/api/orgs/$ORG/audit?action=$action" \
        -H "Authorization: Bearer $STRATUM_TOKEN"
    done
@@ -382,7 +420,7 @@ Do this the same day:
 
    ```bash
    read -rs ADMIN_API_KEY
-   for action in branch.resync_requested branch.resynced branch.resync_uncertain; do
+   for action in project.merge_frozen branch.resync_requested branch.resynced branch.resync_uncertain project.merge_unfrozen; do
      curl -s "$STRATUM_URL/api/admin/audit?action=$action" \
        -H "X-Admin-API-Key: $ADMIN_API_KEY"
    done
@@ -395,7 +433,9 @@ Do this the same day:
    no `nextCursor` comes back. Do not conclude that an entry is missing from
    the first page alone.
 
-   What to expect depends on how step 6 ended:
+   Expect one `project.merge_frozen` from step 1 and one
+   `project.merge_unfrozen` from step 7, by the admin who ran them. The rest
+   depends on how step 6 ended:
 
    - **The branch moved** (`status: "fast-forwarded"`): one `branch.resync_requested`
      and one `branch.resynced`, by the admin who ran it, with the old and new
@@ -416,7 +456,8 @@ Do this the same day:
    If an entry you expect is missing, an audit write failed. Say so in the
    incident issue and record the details there by hand.
 
-2. Open an issue that records: what broke, when merging stopped and restarted,
+2. Open an issue that records: what broke, when merging stopped and restarted
+   (the two freeze entries give the times),
    the fix commit, who lifted the branch lock and for how long, who used the
    deploy token, and the audit entries found in step 1.
 3. Review the fix commits as you would have reviewed a change. They were never

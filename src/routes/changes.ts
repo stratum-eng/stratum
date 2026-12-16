@@ -87,6 +87,7 @@ import {
 import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
 import { pushMissingToGitHub } from "../storage/github-push";
+import { getMergeFreeze, mergeFrozenMessage, toMergeFreezeView } from "../storage/merge-freezes";
 import { rootEntryDiffersNative } from "../storage/native-repo-checks";
 import { prReviewState, readPrReviews } from "../storage/pr-review-state";
 import { projectForChange } from "../storage/project-for-change";
@@ -964,6 +965,44 @@ app.get("/changes/:id", async (c) => {
   });
 });
 
+/**
+ * The refusal for a merge into a project whose merges are frozen (SI-293), or
+ * null when they are open. Every merge path asks this before anything else
+ * that could let a merge through, and `force` never skips it: the freeze
+ * holds the project still while someone replaces or restores its history.
+ * A failed read refuses too, because "could not tell" must not read as open.
+ */
+async function mergeFreezeRefusal(
+  c: Context<{ Bindings: Env }>,
+  logger: Logger,
+  project: ProjectEntry,
+): Promise<Response | null> {
+  const freeze = await getMergeFreeze(c.env.DB, logger, project.id);
+  if (!freeze.success) {
+    return c.json(
+      {
+        error:
+          "Could not check whether merges are frozen on this project; nothing was merged. Try again.",
+        code: "MERGE_FREEZE_UNVERIFIABLE",
+      },
+      503,
+    );
+  }
+  if (freeze.data === null) return null;
+  const view = await toMergeFreezeView(c.env.DB, logger, freeze.data);
+  logger.info("Merge refused: merges are frozen", { projectId: project.id });
+  return c.json(
+    {
+      error: mergeFrozenMessage(freeze.data),
+      code: "MERGE_FROZEN",
+      reason: view.reason,
+      frozenBy: view.frozenBy,
+      frozenAt: view.frozenAt,
+    },
+    409,
+  );
+}
+
 app.post("/changes/:id/merge", async (c) => {
   const logger = createLogger({
     requestId: crypto.randomUUID(),
@@ -1005,6 +1044,11 @@ app.post("/changes/:id/merge", async (c) => {
 
   if (!(await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId)))
     return refuseProjectAccess(credentialBindingFrom(c), project, () => notFound("Change", id));
+
+  // A frozen project merges nothing (SI-293), forced or not: checked before
+  // every other gate, so no state of the change gets a merge past it.
+  const frozen = await mergeFreezeRefusal(c, logger, project);
+  if (frozen) return frozen;
 
   // A pull request nobody has imported (#420). Refused before force is even
   // considered: force bypasses a verdict, and this change has no workspace
@@ -1260,6 +1304,18 @@ app.post("/changes/:id/merge", async (c) => {
       if (result.code === "STALE_WORKSPACE") {
         return c.json({ error: result.error ?? "Workspace changed", code: "STALE_WORKSPACE" }, 409);
       }
+      // Frozen while the merge waited its turn in the backend (SI-293): the
+      // same refusal the route gives up front, with who froze it and when.
+      if (result.code === "MERGE_FROZEN" || result.code === "MERGE_FREEZE_UNVERIFIABLE") {
+        const refusal = await mergeFreezeRefusal(c, logger, project);
+        if (refusal) return refusal;
+        // Lifted again since (or the backend could not read it): nothing
+        // merged either way, so pass the backend's answer on as it is.
+        return c.json(
+          { error: result.error ?? "Merges are frozen", code: result.code },
+          result.code === "MERGE_FROZEN" ? 409 : 503,
+        );
+      }
       return badRequest(result.error ?? "Merge failed");
     }
 
@@ -1378,6 +1434,11 @@ app.post("/changes/:id/merge", async (c) => {
   ]);
   if (!projectMergeToken.success) return internalError(projectMergeToken.error.message);
   if (!workspaceMergeToken.success) return internalError(workspaceMergeToken.error.message);
+
+  // Asked again just before the merge lands (SI-293): the gates above can take
+  // seconds, and a freeze set meanwhile must still stop it.
+  const frozenNow = await mergeFreezeRefusal(c, logger, project);
+  if (frozenNow) return frozenNow;
 
   const mergeResult = await mergeWorkspaceIntoProject(
     project.remote,
@@ -1600,6 +1661,11 @@ app.post("/projects/:name/changes/merge-batch", async (c) => {
     return refuseProjectAccess(credentialBindingFrom(c), project, () =>
       notFound("Project", projectName),
     );
+
+  // The freeze refuses the whole batch (SI-293), as it does a single merge:
+  // the batch path must not be a way around it.
+  const frozen = await mergeFreezeRefusal(c, logger, project);
+  if (frozen) return frozen;
 
   const body = await readJsonWithLimit<{ changeIds?: unknown; force?: unknown }>(
     c,
@@ -1863,6 +1929,10 @@ app.post("/projects/:name/changes/merge-batch", async (c) => {
   } catch (e) {
     return internalError(e instanceof Error ? e.message : "Failed to prepare repo");
   }
+  // Asked again just before the push (SI-293): resolving the batch can take
+  // seconds, and a freeze set meanwhile must still stop it.
+  const frozenNow = await mergeFreezeRefusal(c, logger, project);
+  if (frozenNow) return frozenNow;
   const mergeResult = await batchMergeStagedTrees(
     cloneData.fs,
     cloneData.dir,

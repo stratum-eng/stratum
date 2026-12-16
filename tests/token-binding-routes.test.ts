@@ -948,6 +948,11 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   "POST /api/projects/:namespace/:slug/resync",
   // "Delete finished workspaces" (SI-242): the same `requireAdmin` again.
   "POST /api/projects/:namespace/:slug/workspace-cleanup",
+  // Merge freeze (SI-293): reading authorizes through canWriteProject with the
+  // request's binding; freezing and lifting through mirror.ts `requireAdmin`.
+  "GET /api/projects/:namespace/:slug/merge-freeze",
+  "POST /api/projects/:namespace/:slug/merge-freeze",
+  "PUT /api/projects/:namespace/:slug/merge-freeze",
 ];
 
 describe("the route table", () => {

@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { getChange, markChangeMerged, mergeTransitionOpts } from "../storage/changes";
 import { isTargetDeleting } from "../storage/deletion";
 import { freshRepoToken, mergeWorkspaceIntoProject } from "../storage/git-ops";
+import { frozenMergeOutcome } from "../storage/merge-freezes";
 import { commitPhasesFromSpans, recordCommitMetrics } from "../storage/metrics";
 import { projectForChange } from "../storage/project-for-change";
 import { recordProvenance } from "../storage/provenance";
@@ -67,6 +68,11 @@ export class MergeQueue extends DurableObject<Env> {
         log.info("Skipping merge for deleting owner", { changeId, projectId: project.id });
         return { success: false, error: "Project owner is being deleted" };
       }
+
+      // Asked again here, at this merge's turn: the route checked before it
+      // queued, and a freeze set since then must still stop it (SI-293).
+      const frozen = await frozenMergeOutcome(this.env.DB, log, project.id);
+      if (frozen) return frozen;
 
       const workspaceResult = await getWorkspace(this.env.STATE, project.id, change.workspace, log);
       if (!workspaceResult.success) {

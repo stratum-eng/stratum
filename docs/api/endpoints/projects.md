@@ -356,6 +356,71 @@ entries and emits a `branch.resynced` event. The settings page posts a form to
 the same path with `confirm` (the source `owner/repository`, typed out) and an
 optional `expected_sha`; a form post is answered with a redirect.
 
+## Merge freeze
+
+Stops every merge into one project while a cutover or a rollback runs. While
+merges are frozen, `POST /api/changes/{id}/merge` and the
+[batch merge](changes.md#merge-a-batch) answer `409 MERGE_FROZEN` for everyone,
+people and agents, with or without `force`. Nothing else changes: changes can
+still be opened, evaluated, reviewed and promoted, and a
+[break-glass resync](#resync-from-github-break-glass) still runs.
+
+A freeze stops merges that have not started landing. A merge whose final push
+was already under way when the freeze was written can still finish, a few
+seconds later. To be sure nothing is still landing, read the project's `main`
+after freezing, wait a minute, and read it again: it should not have moved.
+
+### Get the freeze
+`GET /api/projects/{namespace}/{slug}/merge-freeze`
+
+```json
+{
+  "frozen": true,
+  "reason": "Forge mode cutover",
+  "frozenBy": "jordan",
+  "frozenAt": "2026-12-16T15:04:05.000Z"
+}
+```
+
+Anyone who can write to the project can read it, agents included. When merges
+are open, `frozen` is `false` and the other three fields are `null`. `frozenBy`
+is the username of the admin who froze merges, or `null` if that account no
+longer exists.
+
+### Freeze or lift
+`PUT /api/projects/{namespace}/{slug}/merge-freeze`
+
+```json
+{ "frozen": true, "reason": "Forge mode cutover" }
+```
+
+```json
+{ "frozen": false }
+```
+
+`reason` is optional, at most 200 characters, and only accepted with
+`"frozen": true`. Control characters in it are replaced with spaces. Freezing a
+project that is already frozen replaces the reason, who froze it and when.
+Lifting a freeze that is not on does nothing. A lift lifts only the freeze it
+read: if someone freezes merges again between that read and the write, the
+newer freeze stands and the lift answers `409 MERGE_FREEZE_CHANGED`. The answer
+is the freeze as it is now, in the shape above. `POST` to the same path does the same thing; the
+settings page posts a form with `frozen` set to `true` or `false` and is
+answered with a redirect.
+
+Project admins only: the project's owner, or an owner or admin of the
+organization that owns it. A writer who is not an admin gets `403`, anyone else
+`404`, and an agent `401`. An OAuth grant (MCP, the CLI's sign-in) is refused
+with `403 ADMIN_REQUIRES_DIRECT_CREDENTIAL`, even when the account behind it is
+an admin: use a browser session or a personal API token with the `read_write`
+scope. The organization's second-factor policy and IP allowlist apply. This
+endpoint is not available as an MCP tool.
+
+Freezing writes a `project.merge_frozen` audit entry, with the reason. Lifting
+writes `project.merge_unfrozen`, with the freeze it ended: who set it, when and
+why. Each entry is written in the same transaction as the change to the freeze,
+so the freeze never changes without one.
+
 ## Browsing a branch
 
 `GET .../files`, `.../content`, and `.../log` accept `?ref=<branch>`, defaulting

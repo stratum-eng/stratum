@@ -39,7 +39,7 @@ Also ready before the day, found while writing this runbook:
 
 ### Who must be present
 
-- **Jordan.** Steps 1, 4 and 6 need admin on the GitHub repository, and steps 2 and 5 need an admin of the `@stratum/stratum` project in Stratum. Jordan is both.
+- **Jordan.** Steps 1, 4 and 6 need admin on the GitHub repository, and steps 1, 2, 5 and 7 need an admin of the `@stratum/stratum` project in Stratum (step 1 freezes merges there and step 7 lifts the freeze). Jordan is both.
 - **A second maintainer with write access to the project.** The first change merged in step 7 needs an approval from someone other than its author: the author's own approval does not count toward `merge.requiredApprovals`.
 
 ### After the switch
@@ -101,9 +101,10 @@ GitHub sign-in, never with a token on the command line.
 
 ## Steps
 
-### 1. Freeze GitHub merges
+### 1. Freeze merges on GitHub and in Stratum
 
-Stop every merge to GitHub `main`, by people and by automation.
+Stop every merge to GitHub `main`, by people and by automation, and every merge
+into the project in Stratum.
 
 1. Announce the freeze to everyone who merges, and to every agent operator.
 2. Bring open pull requests to zero. Merge each one that is ready. Close the
@@ -145,9 +146,22 @@ Stop every merge to GitHub `main`, by people and by automation.
    gh variable set WORKSHOP --body off -R "$REPO"
    ```
 
-6. Tell everyone to stop merging in Stratum too. Stratum has no freeze switch
-   for one project, so this is a rule people follow. A merge in Stratum during
-   the freeze would put Stratum ahead of GitHub.
+6. Freeze merges in Stratum. A merge in Stratum during the freeze would put
+   Stratum ahead of GitHub. The project's
+   [merge freeze](../api/endpoints/projects.md#merge-freeze) refuses every
+   merge into it with `409 MERGE_FROZEN`, for people and agents, forced or
+   not, until it is lifted. It needs a project admin's personal token, which
+   `$STRATUM_AUTH` holds (an OAuth grant is refused):
+
+   ```bash
+   curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/merge-freeze" \
+     -K "$STRATUM_AUTH" \
+     -H "Content-Type: application/json" \
+     -d '{"frozen": true, "reason": "Forge mode cutover (SI-292)"}'
+   ```
+
+   Or, in the project's **Settings**, under **Merge freeze**, choose
+   **Freeze merges**.
 
 **Check:**
 
@@ -157,16 +171,36 @@ gh api "repos/$REPO/rulesets/$RULESET_ID" --jq '.bypass_actors, .current_user_ca
 # [] and "never"
 gh pr list -R "$REPO" --state open                               # none that should merge first
 gh variable list -R "$REPO"                                      # RELEASE_AUTOPILOT and WORKSHOP are off
+curl -s "$STRATUM_URL/api/projects/$PROJECT/merge-freeze" \
+  -K "$STRATUM_AUTH" | jq '{frozen, frozenBy, frozenAt}'         # "frozen": true, by Jordan
+```
+
+A merge in Stratum now answers `409` with `"code": "MERGE_FROZEN"`.
+A merge that was already landing when the freeze went on can still finish
+within seconds, so read Stratum's `main` now, wait a minute, and read it again.
+It should not have moved:
+
+```bash
+curl -s "$STRATUM_URL/api/projects/$PROJECT/branches" \
+  -K "$STRATUM_AUTH" \
+  | jq -r '.branches[] | select(.name == "main") | .oid'
 ```
 
 **Rollback:** put the saved ruleset back, and the two variables to the values
 in `repo-variables-before.txt` (`gh variable delete NAME -R "$REPO"` for one
-that was not set before). Then announce that merging is open again.
+that was not set before). Then lift the freeze in Stratum, and announce that
+merging is open again.
 
 ```bash
 jq '{name, target, enforcement, conditions, rules, bypass_actors}' protect-main-before.json \
   | gh api -X PUT "repos/$REPO/rulesets/$RULESET_ID" --input -
+curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/merge-freeze" \
+  -K "$STRATUM_AUTH" \
+  -H "Content-Type: application/json" \
+  -d '{"frozen": false}'
 ```
+
+Check the rollback: the `merge-freeze` read above answers `"frozen": false`.
 
 ### 2. Final sync
 
@@ -470,8 +504,19 @@ today in the [cutover log](#cutover-log).
    stratum change create --project @stratum/stratum --workspace cutover-log --wait
    ```
 
-2. Once accepted, it reads **Ready to merge**, not Ready to promote, and
-   **Merge** is the page's main button.
+2. Once accepted, it reads **Ready to merge**, not Ready to promote. While
+   merges are still frozen from step 1, the page says so in place of the
+   **Merge** button, and `stratum change merge <id>` is refused with
+   `MERGE_FROZEN`. Lift the freeze now:
+
+   ```bash
+   curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/merge-freeze" \
+     -K "$STRATUM_AUTH" \
+     -H "Content-Type: application/json" \
+     -d '{"frozen": false}'
+   ```
+
+   **Merge** is then the page's main button.
 3. `stratum change merge <id>` before any approval is refused with "Requires 1
    approval, has 0".
 4. The second maintainer approves it (`stratum change review <id> --verdict approve`), and it merges (`stratum change merge <id>`).
@@ -502,10 +547,20 @@ push failed or the deploys cannot be made to work, roll back the whole cutover.
 
 ## Rolling back the whole cutover
 
-1. Freeze again: announce it, and tell everyone to stop merging in Stratum.
+1. Freeze again: announce it, and freeze merges in Stratum as in step 1,
+   item 6. Check that it answers `"frozen": true`:
+
+   ```bash
+   curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/merge-freeze" \
+     -K "$STRATUM_AUTH" \
+     -H "Content-Type: application/json" \
+     -d '{"frozen": true, "reason": "Rolling back the forge mode cutover"}' | jq .frozen
+   ```
+
 2. Undo step 6, then step 5, then step 4, each with its **Rollback**. Steps 3
    and 2 have nothing to undo.
-3. Undo step 1 last. That reopens merging on GitHub.
+3. Undo step 1 last. That reopens merging on GitHub and lifts the freeze in
+   Stratum.
 
 The order matters. Step 5's rollback runs while `main` is still locked to the
 App, so GitHub cannot move between the mirror's last push and the project's
@@ -555,9 +610,9 @@ wrong before the cutover.
    optional until it has run green. CodeQL stays on GitHub, where it runs on
    each mirror push and gates nothing, as it gates nothing today. See
    [Security checks in Stratum CI](stratum-ci-security.md).
-3. **No freeze switch in Stratum.** Nothing stops merges on one project while
-   the cutover or a rollback runs. It is a rule people follow, as in the
-   break-glass runbook. Needs an issue.
+3. **Freeze switch in Stratum: done (SI-293).** Step 1 and the whole-cutover
+   rollback freeze merges with the project's merge freeze, and step 7 lifts it,
+   instead of relying on a rule people follow.
 4. **No production deploy target yet.** `ci-executor/wrangler.toml` has no
    `DEPLOY_TARGETS` in either environment, so the executor refuses every deploy
    job for this project today. Adding the staging and production targets is

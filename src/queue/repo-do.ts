@@ -17,6 +17,7 @@ import {
   stagedTreeKey,
   stagedTreeShaKey,
 } from "../storage/git-ops";
+import { frozenMergeOutcome } from "../storage/merge-freezes";
 import { type CommitOutcome, commitPhasesFromSpans, recordCommitMetrics } from "../storage/metrics";
 import { type MoveClaim, decideMoveClaim, releaseMoveClaim } from "../storage/move-claim";
 import { putObject } from "../storage/object-store";
@@ -248,6 +249,10 @@ export class RepoDO extends DurableObject<Env> {
       log.info("Skipping R2 merge for deleting owner", { changeId, projectId: project.id });
       return { success: false, error: "Project owner is being deleted" };
     }
+
+    // At this merge's turn, not only when the route queued it (SI-293).
+    const frozen = await frozenMergeOutcome(this.env.DB, log, project.id);
+    if (frozen) return frozen;
 
     const latestKey = stagedTreeKey(project.id, change.workspace);
     // #124: the merge must consume the tree of the EVALUATED commit, not the
@@ -579,6 +584,10 @@ export class RepoDO extends DurableObject<Env> {
         log.info("Skipping advance for deleting owner", { changeId, projectId: project.id });
         return { success: false, error: "Project owner is being deleted" };
       }
+
+      // At this merge's turn, not only when the route queued it (SI-293).
+      const frozen = await frozenMergeOutcome(this.env.DB, log, project.id);
+      if (frozen) return frozen;
 
       const workspaceResult = await getWorkspace(this.env.STATE, project.id, change.workspace, log);
       if (!workspaceResult.success) {

@@ -82,6 +82,7 @@ import { getImportProgress } from "../storage/imports";
 import { listIssueComments } from "../storage/issue-comments";
 import { getLabelsForIssues, listIssueLabels } from "../storage/issue-labels";
 import { getIssueByNumber, listIssues } from "../storage/issues";
+import { type MergeFreezeView, getMergeFreeze, toMergeFreezeView } from "../storage/merge-freezes";
 import { type OAuthGrantSummary, listGrantsForUser, revokeGrantForUser } from "../storage/oauth";
 import { getOrgBySlug, getOrgMemberRole, isOrgAdmin, listOrgsForUser } from "../storage/orgs";
 import { prReviewState, readPrReviews } from "../storage/pr-review-state";
@@ -206,6 +207,7 @@ import { canManageSecrets, secretErrorMessage } from "./deployments";
 import { getCurrentUser, renderNewProjectPage, renderWebhooksPage } from "./form-pages";
 import { issueImportNotice } from "./issue-import";
 import { DEFAULT_COMMENTS_PAGE, DEFAULT_ISSUES_PAGE } from "./issues";
+import { mergeFreezeNotice } from "./merge-freeze";
 import { type PushMirrorView, mirrorNotice, toPushMirrorView } from "./mirror";
 import { type MyOrgInvite, myOrgInvites, myRecentlyExpiredOrgInvites } from "./org-invites";
 import { type ResyncNotice, resyncNotice } from "./resync";
@@ -2230,6 +2232,16 @@ app.get("/changes/:id", async (c) => {
       });
     }
   }
+  // The project's merge freeze (SI-293), for the writers who would otherwise
+  // be offered Merge. A failed read leaves the button: the merge route reads
+  // the freeze again and refuses if it is on.
+  let mergeFreeze: MergeFreezeView | undefined;
+  if (canReview && ["approved", "accepted", "promoted"].includes(change.status)) {
+    const freeze = await getMergeFreeze(c.env.DB, logger, projectResult.data.id);
+    if (freeze.success && freeze.data !== null) {
+      mergeFreeze = await toMergeFreezeView(c.env.DB, logger, freeze.data);
+    }
+  }
   logger.debug("Rendering change detail page", { id });
   return c.html(
     <ChangeDetailPage
@@ -2288,6 +2300,7 @@ app.get("/changes/:id", async (c) => {
         ? { importNotice: importNotice(c.req.query("import")) as string }
         : {})}
       canReview={canReview}
+      {...(mergeFreeze !== undefined ? { mergeFreeze } : {})}
       viewerIsAuthor={
         userResult !== null &&
         userResult !== undefined &&
@@ -3589,6 +3602,17 @@ app.get("/:namespace/:slug/settings", async (c) => {
     };
   }
 
+  // The merge freeze card (SI-293): admins only, like its route.
+  let mergeFreeze: { current: MergeFreezeView | null; notice?: string } | undefined;
+  if (await isProjectAdmin(c.env.DB, project, credentialBindingFrom(c), userId)) {
+    const freeze = await getMergeFreeze(c.env.DB, logger, project.id);
+    const notice = mergeFreezeNotice(c.req.query("merges"));
+    mergeFreeze = {
+      current: freeze.success ? await toMergeFreezeView(c.env.DB, logger, freeze.data) : null,
+      ...(notice !== undefined ? { notice } : {}),
+    };
+  }
+
   // Repository size against the storage limit (SI-68), as the nightly backup
   // last measured it. A failed read is its own state, not "not measured yet".
   let repoSize: RepoSizeView;
@@ -3668,6 +3692,7 @@ app.get("/:namespace/:slug/settings", async (c) => {
       {...(mirrorUnavailable ? { mirrorUnavailable: true } : {})}
       {...(resync !== undefined ? { resync } : {})}
       {...(workspaceCleanup !== undefined ? { workspaceCleanup } : {})}
+      {...(mergeFreeze !== undefined ? { mergeFreeze } : {})}
       gates={gates}
       importedFromGitHub={issueImportRepo !== null}
       user={userResult}
