@@ -1092,7 +1092,7 @@ export function buildTools(
     ),
     tool(
       "stratum_add_org_member",
-      "Add a user to an organization, or change an existing member's role. Org admins only. Needs the user's Stratum user id (usr_…), not a username or email. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Add a user to an organization, or change an existing member's role (it can't demote the org's last admin). Org admins only. Needs the user's Stratum user id (usr_…), not a username or email. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {
         org: orgArg,
         user_id: { type: "string", description: "Stratum user id, e.g. usr_abc123" },
@@ -1105,6 +1105,16 @@ export function buildTools(
         },
       },
       (a) => client.addOrgMember(a.org, a.user_id, a.role),
+    ),
+    tool(
+      "stratum_set_org_member_role",
+      "Change an existing org member's role between member and admin. Org admins only. Refused with LAST_ORG_ADMIN when it would leave the org with no admin: make someone else an admin first. Needs the member's Stratum user id (usr_…). User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      {
+        org: orgArg,
+        user_id: { type: "string", description: "The member's Stratum user id, e.g. usr_abc123" },
+        role: { type: "enum", values: ["member", "admin"], description: "The new role" },
+      },
+      (a) => client.setOrgMemberRole(a.org, a.user_id, a.role),
     ),
     tool(
       "stratum_invite_org_member",

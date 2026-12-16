@@ -4837,7 +4837,51 @@ paths:
         in: path
         required: true
         schema: { type: string }
-        description: User id of the member to remove
+        description: User id of the member
+    patch:
+      operationId: setOrgMemberRole
+      tags: [orgs]
+      summary: Change a member's role (admins)
+      description: >
+        Changes an existing member's role between `member` and `admin`. Team
+        memberships are unchanged. Refused with `409 LAST_ORG_ADMIN` when it
+        would leave the org with no admin; an admin may demote themselves only
+        while another admin remains. User credentials only (agent tokens get
+        401). Audited as `org.member.role_changed` with the old and new role.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [member, admin] }
+      responses:
+        "200":
+          description: The member's role now
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orgId: { type: string }
+                  userId: { type: string }
+                  role: { type: string, enum: [member, admin] }
+                  changed: { type: boolean, description: False when the member already had that role }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The org's last admin (code LAST_ORG_ADMIN)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
     delete:
       operationId: removeOrgMember
       tags: [orgs]

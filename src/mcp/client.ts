@@ -239,6 +239,13 @@ export class StratumClient {
     });
   }
 
+  /** Change an existing member's role (SI-247). */
+  async setOrgMemberRole(org: string, userId: string, role: "member" | "admin") {
+    return this.request<unknown>("PATCH", `${orgPath(org)}/members/${encodeURIComponent(userId)}`, {
+      role,
+    });
+  }
+
   /** Invite a teammate by email (SI-239). */
   async inviteOrgMember(org: string, email: string, role?: "member" | "admin") {
     return this.request<unknown>("POST", `${orgPath(org)}/invites`, {
