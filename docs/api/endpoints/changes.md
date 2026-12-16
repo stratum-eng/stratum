@@ -688,8 +688,13 @@ changes, and the list is about your access, not the agent's.
 }
 ```
 
-`reason` is `github_workflows` or `protected_config` ("Edits merge protection
-config"). `title` falls back to the workspace name when the change has none.
+`reason` is `github_workflows` ("Edits GitHub workflows") or
+`protected_config` ("Edits merge protection config"). Both come from the
+change's evaluated revision: a change whose evaluated diff edits `.github/` or
+the merge-protection config is listed from the moment it is accepted, with no
+promotion attempted, as is one an agent was refused promoting at that revision.
+A change evaluated before `.github/` edits were recorded is listed for one only
+after such a refusal. `title` falls back to the workspace name when the change has none.
 `waitingSince` is when an agent was first refused promoting this revision, or,
 when none was, when the change was last evaluated.
 
