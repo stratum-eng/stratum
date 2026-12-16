@@ -541,9 +541,9 @@ change; it is kept with the verifier's reason in the stored review. A finding
 the verifier can't check stands as reported, and the review's text says how
 many were not verified and why: its call was refused by a budget, ran out of
 time, or answered something that couldn't be read. Nothing that goes wrong in
-the verify call can drop a finding. The call adds model tokens to every review
-that has findings, and they count toward the same token allowance and budgets
-as the review's, `budgetUsd` included. It uses the review's own provider, so
+the verify call can drop a finding. Each verify call that is sent adds model
+tokens to the review, and they count toward the same token allowance and
+budgets as the review's, `budgetUsd` included. It uses the review's own provider, so
 with a project's own key `verifyModel` must be a model that provider serves. It
 runs inside the review's deadline, so it suits a review run as a job
 (`ASYNC_REVIEW`), whose budget leaves room for the extra call. A value other
