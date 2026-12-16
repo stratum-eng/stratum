@@ -1,0 +1,2 @@
+### Changed
+- **Finished workspaces are deleted a week after their change merges.** The nightly sweep deletes a workspace 7 days after its change merged, when no other change from it is open and nothing was pushed to it after the change's last evaluated commit, through the same delete path as before. A project admin can turn this off under **Workspaces** on the project's settings page, or with `POST /api/projects/{namespace}/{slug}/workspace-cleanup`. Every workspace is still deleted after 30 days with no open change; a rejected change's workspace waits for those 30 days.
