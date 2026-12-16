@@ -253,6 +253,12 @@ export interface EvalPolicy {
    * typo in a stricter policy can't quietly downgrade governance. */
   configError?: string;
   /**
+   * Set when the base branch has no policy file at all (neither
+   * `.stratum/policy.yaml` nor `stratum.config.json`), so the defaults ran
+   * (SI-228). Not set when a read failed: that says nothing about the file.
+   */
+  absent?: true;
+  /**
    * The base branch's `.stratum/ci.yaml`, validated (#415). Present only when
    * the file exists and is usable; an unusable one sets `configError` instead.
    * Never taken from the policy file itself — `loadPolicy` attaches it.

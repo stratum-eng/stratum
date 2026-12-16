@@ -1,0 +1,2 @@
+### Added
+- **Stratum says when a project has no policy file.** Without `.stratum/policy.yaml` (or `stratum.config.json`) on the default branch, a change's only evaluators are the secret scan and the default size limits. The project page now tells its writers so and offers the starter policy to copy, and the change page, the GitHub evaluation comment and the change API (`policyAbsent: true`, which MCP answers carry) say which gates ran.

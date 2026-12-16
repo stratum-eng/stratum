@@ -66,7 +66,10 @@ evaluators:
     advisory: true    # it posts findings but never blocks the change
 ```
 
-The secret scan always runs, with or without a policy. A file that doesn't parse
+The secret scan always runs, with or without a policy. Without one, the
+default size limits are the only other evaluator (checks from
+`.stratum/ci.yaml` still run): the project page says **No policy file** and
+offers this starter to copy, and every verdict says which evaluators ran. A file that doesn't parse
 blocks every merge until it is fixed, so check the YAML. The full list of
 evaluators is in [Getting started](/guides/getting-started/#3-write-your-evaluation-policy).
 

@@ -1179,6 +1179,9 @@ export interface Change {
    * (.stratum/policy.yaml / stratum.config.json). Such a change requires a human
    * approval and cannot be force-merged, so protection can't be silently relaxed. */
   touchesProtectedConfig?: boolean;
+  /** The last evaluation found no policy file on the base branch, so only the
+   * default gates (the secret scan and the size limits) ran (SI-228). */
+  policyAbsent?: boolean;
   /** The human author of the change (the acting user, or an agent's owning
    * user). Their own review does not count toward `merge.requiredApprovals`.
    * NULL on legacy rows and on changes with no Stratum author (e.g. inbound

@@ -2437,6 +2437,7 @@ app.post("/changes/:id/evaluate", async (c) => {
     // acquire a policy edit, pass the staleness check, and merge without the
     // approval the flag exists to force.
     touchesProtectedConfig: diffTouchesProtectedConfig(diff),
+    policyAbsent: evaluatedPolicy.absent === true,
     // May replace `evaluating` (a change queued on an instance whose queue has
     // since been unbound): `recordReevaluation` always allows that.
   };
@@ -2603,7 +2604,7 @@ app.post("/changes/:id/evaluate", async (c) => {
     changeId: id,
     project,
     runId: inlineRun.id,
-    report: buildEvaluationReport(evalResult, evalRuns),
+    report: buildEvaluationReport(evalResult, evalRuns, evaluatedPolicy.absent === true),
   });
   const waitUntil = getWaitUntil(c);
   if (waitUntil) {

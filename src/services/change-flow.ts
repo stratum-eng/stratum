@@ -1232,6 +1232,8 @@ export async function createChangeWithEvaluation(
     // Flag a change that edits the merge-protection config so the merge gate can
     // require a human approval and forbid force-merging it (SA-3).
     touchesProtectedConfig: diffTouchesProtectedConfig(diff),
+    // No policy file on the base: say so wherever the verdict shows (SI-228).
+    policyAbsent: policy.absent === true,
   });
   if (!updateResult.success) {
     logger.error("Failed to update change status", updateResult.error);
@@ -1286,8 +1288,11 @@ export async function createChangeWithEvaluation(
     project.id,
   );
 
+  // The flag as this run stored it, not the previous run's (SI-228).
+  const { policyAbsent: _priorPolicyAbsent, ...unflagged } = change;
   const updatedChange: Change = {
-    ...change,
+    ...unflagged,
+    ...(policy.absent === true ? { policyAbsent: true } : {}),
     status: newStatus,
     evalScore: evalResult.score,
     evalPassed: evalResult.passed,
@@ -1309,7 +1314,7 @@ export async function createChangeWithEvaluation(
     env,
     updatedChange,
     project,
-    buildEvaluationReport(evalResult, evalRuns),
+    buildEvaluationReport(evalResult, evalRuns, policy.absent === true),
     logger,
   );
   if (waitUntil) {
