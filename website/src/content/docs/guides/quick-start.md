@@ -38,12 +38,15 @@ the identity the invite names, or ask the person who invited you.
 1. On the dashboard, choose **New project**, then **Import from GitHub**. Paste
    the repository URL and choose **Import project**. The import runs in the
    background and the project page shows its progress.
-2. Install the Stratum GitHub App on the repository. The person who invited you
-   sends the install link. The App reads and writes contents, pull requests and
-   commit statuses, so Stratum can open pull requests and post its verdict.
-3. Open `https://app.usestratum.dev/github/app/setup` and work through its three
-   steps: **Sign in with GitHub**, **Find installations I can link**, then link
-   the installation for your personal account or an organization you own.
+2. Open `https://app.usestratum.dev/github/app/setup` and choose **Install on
+   GitHub**. Install the App on the account or organization that owns the
+   repository, and pick the repository. The App reads and writes contents, pull
+   requests and commit statuses, so Stratum can open pull requests and post its
+   verdict.
+3. Back on the same page, work through the remaining steps: **Sign in with
+   GitHub**, **Find installations I can link**, then link the installation for
+   your personal account or an organization you own. Until you do, the project
+   page says **Connect GitHub so Stratum can open pull requests**.
 
 From then on, a push to the repository's default branch on GitHub brings it into
 Stratum. Pushes to other branches don't.

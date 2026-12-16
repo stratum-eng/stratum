@@ -318,6 +318,8 @@ describe("emailing a new invite (SI-222)", () => {
     for (const body of [mail?.text, mail?.html]) {
       expect(body).toContain("https://app.stratum.test/auth/signup");
       expect(body).toContain("https://docs.usestratum.dev/guides/quick-start/");
+      // The GitHub App setup page on the same instance (SI-227).
+      expect(body).toContain("https://app.stratum.test/github/app/setup");
     }
     // The admin's note is for the admin: it is not sent.
     expect(`${mail?.text}${mail?.html}`).not.toContain("design partner");

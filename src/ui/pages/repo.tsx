@@ -68,6 +68,13 @@ interface RepoProps {
    * notice so a reader who just pushed knows why their change is not here yet.
    */
   behindAt?: string;
+  /**
+   * The project is imported from GitHub and no GitHub App installation linked
+   * to its owner covers the repository, so promotion can't open a pull
+   * request (SI-227). Only set for viewers who can write: they are the ones
+   * who can fix it.
+   */
+  githubAppMissing?: boolean;
 }
 
 function truncateCommit(sha?: string): string {
@@ -102,6 +109,7 @@ export const RepoPage: FC<RepoProps> = ({
   defaultBranch,
   branchNames = [],
   behindAt,
+  githubAppMissing,
 }) => {
   const hasSource = !!project.sourceUrl;
   const currentRef = refName ?? defaultBranch;
@@ -201,6 +209,16 @@ export const RepoPage: FC<RepoProps> = ({
             </p>
           )}
         </div>
+      )}
+
+      {githubAppMissing && hasSource && project.sourceProvider === "github" && (
+        <output class="page-notice repo-github-app-notice">
+          Connect GitHub so Stratum can open pull requests. Install the Stratum GitHub App on{" "}
+          {project.sourceOwner && project.sourceRepo
+            ? `${project.sourceOwner}/${project.sourceRepo}`
+            : "this repository"}{" "}
+          and link it to this project's owner. <a href="/github/app/setup">Set up the GitHub App</a>
+        </output>
       )}
 
       {hasSource && canSync && files.length > 0 && project.sourceProvider === "github" && (

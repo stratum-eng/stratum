@@ -77,6 +77,11 @@ interface Props {
   notice?: SetupNotice;
   /** Where "Sign in with GitHub" should come back to. */
   returnPath: string;
+  /**
+   * GitHub's install page for this deployment's App (SI-227), or undefined
+   * when no slug is known, which hides the install step.
+   */
+  installUrl?: string;
 }
 
 /** Where the linking rules are written down in full. */
@@ -146,151 +151,171 @@ export const GitHubAppSetupPage: FC<Props> = ({
   unconfirmedInstallationId,
   notice,
   returnPath,
-}) => (
-  <Layout
-    title="GitHub App"
-    user={user}
-    {...(pendingInstallationId !== undefined ? { refreshSeconds: 5 } : {})}
-  >
-    <div class="page-header">
-      <h1>GitHub App installations</h1>
-    </div>
-    <p class="setup-intro">
-      Link an installation to a Stratum account, and that account's projects push branches, open
-      pull requests and report evaluations on its repositories as the GitHub App.{" "}
-      <a href={DOCS_URL} target="_blank" rel="noopener noreferrer">
-        Learn more
-      </a>
-    </p>
+  installUrl,
+}) => {
+  // The install step comes first when there is a link for it; the rest follow.
+  const first = installUrl !== undefined ? 2 : 1;
+  return (
+    <Layout
+      title="GitHub App"
+      user={user}
+      {...(pendingInstallationId !== undefined ? { refreshSeconds: 5 } : {})}
+    >
+      <div class="page-header">
+        <h1>GitHub App installations</h1>
+      </div>
+      <p class="setup-intro">
+        Link an installation to a Stratum account, and that account's projects push branches, open
+        pull requests and report evaluations on its repositories as the GitHub App.{" "}
+        <a href={DOCS_URL} target="_blank" rel="noopener noreferrer">
+          Learn more
+        </a>
+      </p>
 
-    {notice !== undefined && <output class="page-notice">{SETUP_NOTICES[notice]}</output>}
+      {notice !== undefined && <output class="page-notice">{SETUP_NOTICES[notice]}</output>}
 
-    {pendingInstallationId !== undefined && (
-      <output class="page-notice">
-        Waiting for GitHub to confirm installation {pendingInstallationId}. This page refreshes by
-        itself.
-      </output>
-    )}
+      {pendingInstallationId !== undefined && (
+        <output class="page-notice">
+          Waiting for GitHub to confirm installation {pendingInstallationId}. This page refreshes by
+          itself.
+        </output>
+      )}
 
-    <ol class="setup-steps">
-      <SetupStep n={1} title="Connect your GitHub account" done={hasGitHubIdentity}>
-        {hasGitHubIdentity ? (
-          <p class="setup-step-text">
-            Your Stratum account is connected to GitHub, so it can be matched to the account you
-            authorize with.
-          </p>
-        ) : (
-          <>
+      <ol class="setup-steps">
+        {installUrl !== undefined && (
+          <SetupStep n={1} title="Install the Stratum GitHub App">
             <p class="setup-step-text">
-              Sign in with GitHub using the same verified email, so your Stratum account can be
-              matched to the account you authorize with.
+              Install the app on the GitHub account or organization that owns your repository, and
+              choose which repositories it may use. GitHub sends you back here when it's done.
             </p>
-            <a class="btn btn-primary" href={`/auth/github?next=${encodeURIComponent(returnPath)}`}>
-              Sign in with GitHub
+            <a class="btn btn-primary" href={installUrl} rel="noopener noreferrer">
+              Install on GitHub
             </a>
-          </>
+          </SetupStep>
         )}
-      </SetupStep>
 
-      <SetupStep n={2} title="Confirm what you manage on GitHub">
-        <p class="setup-step-text">
-          GitHub is asked which accounts you manage right now, as an owner of the organization or as
-          the personal account itself.
-        </p>
-        {!linkingConfigured ? (
-          <p class="setup-step-text setup-step-blocked">
-            <strong>Linking is not configured on this deployment.</strong> An operator must set{" "}
-            <code>GITHUB_APP_CLIENT_ID</code> and <code>GITHUB_APP_CLIENT_SECRET</code> to the
-            GitHub App's own client ID and secret. Existing links keep working and can still be
-            removed.
-          </p>
-        ) : hasGitHubIdentity ? (
-          <form method="post" action="/github/app/authorize">
-            <button type="submit" class="btn btn-primary">
-              Find installations I can link
-            </button>
-          </form>
-        ) : (
-          <p class="setup-step-text setup-step-blocked">Connect your GitHub account first.</p>
-        )}
-      </SetupStep>
-
-      <SetupStep n={3} title="Link an installation">
-        <p class="setup-step-text">
-          Choose which Stratum account's projects use the app on that installation's repositories.
-        </p>
-
-        {unconfirmedInstallationId !== undefined &&
-          linkingConfigured &&
-          hasGitHubIdentity &&
-          linkTargets.length > 0 && (
-            <div class="install-unconfirmed">
-              <p>Link installation {unconfirmedInstallationId} to:</p>
-              <LinkForm installationId={unconfirmedInstallationId} linkTargets={linkTargets} />
-              <p class="setup-step-text">GitHub will be asked to confirm that you manage it.</p>
-            </div>
+        <SetupStep n={first} title="Connect your GitHub account" done={hasGitHubIdentity}>
+          {hasGitHubIdentity ? (
+            <p class="setup-step-text">
+              Your Stratum account is connected to GitHub, so it can be matched to the account you
+              authorize with.
+            </p>
+          ) : (
+            <>
+              <p class="setup-step-text">
+                Sign in with GitHub using the same verified email, so your Stratum account can be
+                matched to the account you authorize with.
+              </p>
+              <a
+                class="btn btn-primary"
+                href={`/auth/github?next=${encodeURIComponent(returnPath)}`}
+              >
+                Sign in with GitHub
+              </a>
+            </>
           )}
+        </SetupStep>
 
-        {installations.length === 0 ? (
-          <p class="setup-step-text setup-step-empty">
-            No installations you can manage yet. They appear here once GitHub confirms them in step
-            2.
+        <SetupStep n={first + 1} title="Confirm what you manage on GitHub">
+          <p class="setup-step-text">
+            GitHub is asked which accounts you manage right now, as an owner of the organization or
+            as the personal account itself.
           </p>
-        ) : (
-          <ul class="install-list">
-            {installations.map((inst) => (
-              <li key={String(inst.installationId)} class="install-row">
-                <div class="install-account">
-                  <span class="install-login">{inst.accountLogin}</span>
-                  <span class="install-meta">
-                    {accountTypeLabel(inst.accountType)}
-                    {inst.suspended && " · suspended on GitHub"}
-                  </span>
-                </div>
-                <div class="install-linked">
-                  {inst.linkedTo !== undefined ? (
-                    <>
-                      <span class="install-meta">Linked to</span> {inst.linkedTo}
-                    </>
-                  ) : (
-                    <span class="install-meta">Not linked</span>
-                  )}
-                </div>
-                <div class="install-actions">
-                  {inst.canLink && linkTargets.length > 0 && (
-                    <LinkForm installationId={inst.installationId} linkTargets={linkTargets} />
-                  )}
-                  {inst.canUnlink && inst.linkedTo !== undefined && (
-                    <form
-                      method="post"
-                      action={`/api/github/installations/${inst.installationId}/unlink`}
-                    >
-                      <button type="submit" class="btn btn-danger">
-                        Unlink
-                      </button>
-                    </form>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </SetupStep>
-    </ol>
+          {!linkingConfigured ? (
+            <p class="setup-step-text setup-step-blocked">
+              <strong>Linking is not configured on this deployment.</strong> An operator must set{" "}
+              <code>GITHUB_APP_CLIENT_ID</code> and <code>GITHUB_APP_CLIENT_SECRET</code> to the
+              GitHub App's own client ID and secret. Existing links keep working and can still be
+              removed.
+            </p>
+          ) : hasGitHubIdentity ? (
+            <form method="post" action="/github/app/authorize">
+              <button type="submit" class="btn btn-primary">
+                Find installations I can link
+              </button>
+            </form>
+          ) : (
+            <p class="setup-step-text setup-step-blocked">Connect your GitHub account first.</p>
+          )}
+        </SetupStep>
 
-    <details class="setup-details">
-      <summary>How linking is checked</summary>
-      <p>
-        Linking is confirmed with GitHub each time: you are sent to GitHub, and the link is made
-        only if GitHub says you manage the account the app is installed on right now, as an owner of
-        the organization or the personal account itself. Who originally installed the app does not
-        matter.
-      </p>
-      <p>
-        Linking lets projects owned by the linked Stratum account push branches, open pull requests
-        and report evaluations on that installation's repositories as the GitHub App. Other
-        accounts' projects never use it, even if they point at the same repositories.
-      </p>
-    </details>
-  </Layout>
-);
+        <SetupStep n={first + 2} title="Link an installation">
+          <p class="setup-step-text">
+            Choose which Stratum account's projects use the app on that installation's repositories.
+          </p>
+
+          {unconfirmedInstallationId !== undefined &&
+            linkingConfigured &&
+            hasGitHubIdentity &&
+            linkTargets.length > 0 && (
+              <div class="install-unconfirmed">
+                <p>Link installation {unconfirmedInstallationId} to:</p>
+                <LinkForm installationId={unconfirmedInstallationId} linkTargets={linkTargets} />
+                <p class="setup-step-text">GitHub will be asked to confirm that you manage it.</p>
+              </div>
+            )}
+
+          {installations.length === 0 ? (
+            <p class="setup-step-text setup-step-empty">
+              No installations you can manage yet. They appear here once GitHub confirms them in
+              step {first + 1}.
+            </p>
+          ) : (
+            <ul class="install-list">
+              {installations.map((inst) => (
+                <li key={String(inst.installationId)} class="install-row">
+                  <div class="install-account">
+                    <span class="install-login">{inst.accountLogin}</span>
+                    <span class="install-meta">
+                      {accountTypeLabel(inst.accountType)}
+                      {inst.suspended && " · suspended on GitHub"}
+                    </span>
+                  </div>
+                  <div class="install-linked">
+                    {inst.linkedTo !== undefined ? (
+                      <>
+                        <span class="install-meta">Linked to</span> {inst.linkedTo}
+                      </>
+                    ) : (
+                      <span class="install-meta">Not linked</span>
+                    )}
+                  </div>
+                  <div class="install-actions">
+                    {inst.canLink && linkTargets.length > 0 && (
+                      <LinkForm installationId={inst.installationId} linkTargets={linkTargets} />
+                    )}
+                    {inst.canUnlink && inst.linkedTo !== undefined && (
+                      <form
+                        method="post"
+                        action={`/api/github/installations/${inst.installationId}/unlink`}
+                      >
+                        <button type="submit" class="btn btn-danger">
+                          Unlink
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </SetupStep>
+      </ol>
+
+      <details class="setup-details">
+        <summary>How linking is checked</summary>
+        <p>
+          Linking is confirmed with GitHub each time: you are sent to GitHub, and the link is made
+          only if GitHub says you manage the account the app is installed on right now, as an owner
+          of the organization or the personal account itself. Who originally installed the app does
+          not matter.
+        </p>
+        <p>
+          Linking lets projects owned by the linked Stratum account push branches, open pull
+          requests and report evaluations on that installation's repositories as the GitHub App.
+          Other accounts' projects never use it, even if they point at the same repositories.
+        </p>
+      </details>
+    </Layout>
+  );
+};

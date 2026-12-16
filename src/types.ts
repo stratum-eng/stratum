@@ -409,6 +409,13 @@ export interface Env {
   GITHUB_APP_CLIENT_ID?: string;
   GITHUB_APP_CLIENT_SECRET?: string;
   /**
+   * The GitHub App's slug, as in `https://github.com/apps/<slug>` (SI-227). A
+   * plain var. /github/app/setup links its install page from it; unset, the
+   * page asks GitHub for the slug with the App's own credentials, and hides
+   * the install step when neither gives one.
+   */
+  GITHUB_APP_SLUG?: string;
+  /**
    * Encrypts the GitHub user tokens of people who connect their GitHub account
    * so their promoted pull requests are opened as them, not as the app
    * (src/services/github-pr-author.ts). A high-entropy random string, set with
