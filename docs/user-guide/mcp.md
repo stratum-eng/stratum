@@ -610,6 +610,7 @@ it into files, commits or messages.
 | `stratum_list_orgs` | The organizations you belong to. |
 | `stratum_get_org` | One organization's record. Members only. |
 | `stratum_add_org_member` | Add a user (by Stratum user id) or change their role (`member` or `admin`). Org admins only. |
+| `stratum_invite_org_member` | Invite a teammate by email, with a role. An address that has an account is added now and told by email; any other gets an invite email that lets it sign up, even while sign-up is invite-only, and joins the org on sign-up. An invite admits only that address, into this org, for 14 days. Org admins only, and while sign-up is invite-only only an org whose owner signed up from an invite may send them. Each org holds up to `ORG_INVITE_LIMIT` open invites (10 by default), and a withdrawn one counts for a day. User credentials only. |
 | `stratum_remove_org_member` | Remove a member. Org admins only; any member may remove themselves. |
 | `stratum_create_team` | Create a team with `read`, `write` or `admin` permission across the org's projects. Org admins only. |
 | `stratum_list_teams` | An organization's teams. Members only. |

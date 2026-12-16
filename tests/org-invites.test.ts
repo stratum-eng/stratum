@@ -1,0 +1,452 @@
+import { Hono } from "hono";
+import { describe, expect, it, vi } from "vitest";
+import {
+  checkSignupAdmission,
+  claimSignupAdmission,
+  recordSignupAdmission,
+  releaseSignupAdmission,
+} from "../src/beta/signup-access";
+import { orgInvitesRouter } from "../src/routes/org-invites";
+import { signupInvitesRouter } from "../src/routes/signup-invites";
+import {
+  ORG_INVITE_TTL_MS,
+  createOrgInvite,
+  findOpenOrgInvite,
+  orgInviteLimit,
+} from "../src/storage/org-invites";
+import { addOrgMember, createOrg, getOrgMemberRole } from "../src/storage/orgs";
+import { createSignupInvite, markSignupInviteAccepted } from "../src/storage/signup-invites";
+import type { Env } from "../src/types";
+import type { Logger } from "../src/utils/logger";
+import { makeFakeKV } from "./helpers/fake-kv";
+import { makeSqliteD1 } from "./helpers/sqlite-d1";
+
+// Org admins invite teammates through the sign-up gate (SI-239).
+
+const logger: Logger = {
+  trace: vi.fn(),
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  fatal: vi.fn(),
+  child: vi.fn(() => logger),
+};
+
+const ADMIN_KEY = crypto.randomUUID();
+
+interface Sent {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}
+
+async function setup(overrides: Partial<Env> = {}, opts: { ownerInvited?: boolean } = {}) {
+  const { db, raw } = makeSqliteD1();
+  const sent: Sent[] = [];
+  const env = {
+    DB: db,
+    STATE: makeFakeKV(),
+    SIGNUP_MODE: "invite-only",
+    ADMIN_API_KEY: ADMIN_KEY,
+    ADMIN_EMAIL: "root@stratum.test",
+    EMAIL: { send: vi.fn(async (message: Sent) => void sent.push(message)) },
+    EMAIL_FROM_ADDRESS: "noreply@stratum.test",
+    APP_URL: "https://app.stratum.test",
+    ...overrides,
+  } as unknown as Env;
+
+  for (const [id, username, email] of [
+    ["usr_owner", "olive", "olive@acme.test"],
+    ["usr_admin", "ari", "ari@acme.test"],
+    ["usr_member", "mo", "mo@acme.test"],
+    ["usr_existing", "eve", "eve@elsewhere.test"],
+    ["usr_root", "root", "root@stratum.test"],
+  ] as const) {
+    raw
+      .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
+      .run(id, email, username, `hash-${id}`);
+  }
+  const org = await createOrg(db, logger, "usr_owner", "Acme", "acme");
+  if (!org.success) throw org.error;
+  await addOrgMember(db, logger, org.data.id, "usr_owner", "admin");
+  await addOrgMember(db, logger, org.data.id, "usr_admin", "admin");
+  await addOrgMember(db, logger, org.data.id, "usr_member", "member");
+  if (opts.ownerInvited !== false) {
+    const invite = await createSignupInvite(db, { email: "olive@acme.test" });
+    await markSignupInviteAccepted(db, invite.id, "usr_owner");
+  }
+
+  const app = new Hono<{ Bindings: Env }>();
+  app.use("*", async (c, next) => {
+    const as = c.req.header("X-Test-User");
+    if (as) c.set("userId", as);
+    const agentOwner = c.req.header("X-Test-Agent-Owner");
+    if (agentOwner) c.set("agentOwnerId", agentOwner);
+    await next();
+  });
+  app.route("/api/orgs", orgInvitesRouter);
+  app.route("/api/admin/signup-invites", signupInvitesRouter);
+  const call = (
+    method: string,
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = { "X-Test-User": "usr_admin" },
+  ) =>
+    app.fetch(
+      new Request(`https://stratum.test${path}`, {
+        method,
+        headers: { "Content-Type": "application/json", ...headers },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      }),
+      env,
+    );
+  return { env, raw, sent, call, orgId: org.data.id };
+}
+
+type Admission = Awaited<ReturnType<typeof checkSignupAdmission>>;
+
+/** Sign up as a mail flow does: check, claim, create, record. */
+async function signUp(
+  env: Env,
+  raw: ReturnType<typeof makeSqliteD1>["raw"],
+  email: string,
+  userId: string,
+) {
+  const admission: Admission = await checkSignupAdmission(env, { email }, "", logger);
+  if (!admission.allowed) return { admitted: false as const, reason: admission.reason };
+  const claim = await claimSignupAdmission(env, admission, logger);
+  if (!claim.claimed) return { admitted: false as const, reason: claim.reason };
+  raw
+    .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
+    .run(userId, email, userId.replace("usr_", ""), `hash-${userId}`);
+  await recordSignupAdmission(
+    env,
+    admission,
+    { userId, email, inviteCode: "", source: "email" },
+    logger,
+  );
+  return { admitted: true as const };
+}
+
+describe("POST /api/orgs/:slug/invites", () => {
+  it("lets the invited email sign up and puts it in the org with the role", async () => {
+    const { env, raw, sent, call, orgId } = await setup();
+    const res = await call("POST", "/api/orgs/acme/invites", {
+      email: "New.Person@Acme.test",
+      role: "admin",
+    });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as {
+      status: string;
+      invite: { id: string; email: string; role: string; state: string; expiresAt: string };
+      emailed: string;
+    };
+    expect(body.status).toBe("invited");
+    expect(body.invite).toMatchObject({
+      email: "new.person@acme.test",
+      role: "admin",
+      state: "open",
+    });
+    expect(body.emailed).toBe("sent");
+
+    // One email, naming the org and who invited them, by name characters only.
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.to).toBe("new.person@acme.test");
+    expect(sent[0]?.subject).toBe("@ari invited you to acme on Stratum");
+    expect(sent[0]?.text).toContain("https://app.stratum.test/auth/signup");
+
+    expect(await signUp(env, raw, "new.person@acme.test", "usr_new")).toEqual({ admitted: true });
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_new");
+    expect(role.success && role.data).toBe("admin");
+
+    // Used once: a second account for the same address is refused.
+    expect(await signUp(env, raw, "new.person@acme.test", "usr_again")).toMatchObject({
+      admitted: false,
+      reason: "not_invited",
+    });
+
+    const audit = raw
+      .prepare("SELECT action, org_id, detail FROM audit_log ORDER BY created_at")
+      .all() as { action: string; org_id: string; detail: string }[];
+    expect(audit.map((row) => row.action)).toEqual(["org_invite.sent", "org_invite.accepted"]);
+    expect(audit.every((row) => row.org_id === orgId)).toBe(true);
+    // The audit trail names the invite and the account, never the address.
+    expect(JSON.stringify(audit)).not.toContain("new.person");
+  });
+
+  it("still refuses a different email at the gate", async () => {
+    const { env, raw, call } = await setup();
+    await call("POST", "/api/orgs/acme/invites", { email: "new@acme.test" });
+    expect(await signUp(env, raw, "other@acme.test", "usr_other")).toMatchObject({
+      admitted: false,
+      reason: "not_invited",
+    });
+  });
+
+  it("refuses a plain member, an outsider and an agent's credential", async () => {
+    const { call } = await setup();
+    const member = await call(
+      "POST",
+      "/api/orgs/acme/invites",
+      { email: "x@acme.test" },
+      {
+        "X-Test-User": "usr_member",
+      },
+    );
+    expect(member.status).toBe(403);
+    const outsider = await call(
+      "POST",
+      "/api/orgs/acme/invites",
+      { email: "x@acme.test" },
+      {
+        "X-Test-User": "usr_existing",
+      },
+    );
+    expect(outsider.status).toBe(404);
+    const agent = await call(
+      "POST",
+      "/api/orgs/acme/invites",
+      { email: "x@acme.test" },
+      {
+        "X-Test-Agent-Owner": "usr_admin",
+      },
+    );
+    expect(agent.status).toBe(401);
+    expect((await call("POST", "/api/orgs/nope/invites", { email: "x@acme.test" })).status).toBe(
+      404,
+    );
+  });
+
+  it("refuses bad input", async () => {
+    const { call } = await setup();
+    expect((await call("POST", "/api/orgs/acme/invites", { email: "not an email" })).status).toBe(
+      400,
+    );
+    expect(
+      (await call("POST", "/api/orgs/acme/invites", { email: "a@acme.test", role: "owner" }))
+        .status,
+    ).toBe(400);
+  });
+
+  it("caps the org's open invites, counting a withdrawn one for a day", async () => {
+    const { call } = await setup({ ORG_INVITE_LIMIT: "2" } as Partial<Env>);
+    const first = (await (
+      await call("POST", "/api/orgs/acme/invites", { email: "a@acme.test" })
+    ).json()) as { invite: { id: string } };
+    expect((await call("POST", "/api/orgs/acme/invites", { email: "b@acme.test" })).status).toBe(
+      201,
+    );
+    const third = await call("POST", "/api/orgs/acme/invites", { email: "c@acme.test" });
+    expect(third.status).toBe(429);
+    expect(((await third.json()) as { code: string }).code).toBe("ORG_INVITE_LIMIT");
+
+    // Withdrawing doesn't free the slot at once.
+    expect((await call("DELETE", `/api/orgs/acme/invites/${first.invite.id}`)).status).toBe(200);
+    expect((await call("POST", "/api/orgs/acme/invites", { email: "c@acme.test" })).status).toBe(
+      429,
+    );
+  });
+
+  it("refuses a second open invite to the same address", async () => {
+    const { call } = await setup();
+    expect((await call("POST", "/api/orgs/acme/invites", { email: "a@acme.test" })).status).toBe(
+      201,
+    );
+    const again = await call("POST", "/api/orgs/acme/invites", { email: "A@acme.test" });
+    expect(again.status).toBe(409);
+  });
+
+  it("adds an existing account at once and tells it by email", async () => {
+    const { env, raw, sent, call, orgId } = await setup();
+    const res = await call("POST", "/api/orgs/acme/invites", { email: "Eve@Elsewhere.test" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      status: "added",
+      userId: "usr_existing",
+      role: "member",
+    });
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_existing");
+    expect(role.success && role.data).toBe("member");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.subject).toBe("@ari added you to acme on Stratum");
+    // No invite row: nothing is left open at the gate.
+    expect(await findOpenOrgInvite(env.DB, "eve@elsewhere.test")).toBeNull();
+    const audit = raw.prepare("SELECT action, detail FROM audit_log").all() as {
+      action: string;
+      detail: string;
+    }[];
+    expect(audit.map((row) => row.action)).toEqual(["org.member.added"]);
+
+    // Asking again changes nothing, and never changes the member's role.
+    const again = await call("POST", "/api/orgs/acme/invites", {
+      email: "eve@elsewhere.test",
+      role: "admin",
+    });
+    expect(await again.json()).toMatchObject({ status: "already_member", role: "member" });
+  });
+
+  it("refuses an org whose owner didn't come in by invite, unless the instance admin is involved", async () => {
+    const { call, env, orgId } = await setup({}, { ownerInvited: false });
+    const res = await call("POST", "/api/orgs/acme/invites", { email: "a@acme.test" });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { code: string }).code).toBe("ORG_INVITES_NOT_ALLOWED");
+
+    // The instance administrator, as an admin of the org, may.
+    await addOrgMember(env.DB, logger, orgId, "usr_root", "admin");
+    const asRoot = await call(
+      "POST",
+      "/api/orgs/acme/invites",
+      { email: "a@acme.test" },
+      {
+        "X-Test-User": "usr_root",
+      },
+    );
+    expect(asRoot.status).toBe(201);
+  });
+
+  it("lets any org invite with sign-up open, and the new account still joins", async () => {
+    const { env, raw, call, orgId } = await setup({ SIGNUP_MODE: undefined } as Partial<Env>, {
+      ownerInvited: false,
+    });
+    expect((await call("POST", "/api/orgs/acme/invites", { email: "n@acme.test" })).status).toBe(
+      201,
+    );
+    expect(await signUp(env, raw, "n@acme.test", "usr_n")).toEqual({ admitted: true });
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_n");
+    expect(role.success && role.data).toBe("member");
+  });
+});
+
+describe("an org invite at the gate", () => {
+  it("doesn't admit once expired", async () => {
+    const { env, raw, orgId } = await setup();
+    await createOrgInvite(
+      env.DB,
+      { orgId, email: "late@acme.test", role: "member", invitedBy: "usr_admin", limit: 10 },
+      new Date(Date.now() - ORG_INVITE_TTL_MS - 1000),
+    );
+    expect(await signUp(env, raw, "late@acme.test", "usr_late")).toMatchObject({
+      admitted: false,
+      reason: "not_invited",
+    });
+  });
+
+  it("doesn't admit once withdrawn, and the withdrawal is audited", async () => {
+    const { env, raw, call } = await setup();
+    const sent = (await (
+      await call("POST", "/api/orgs/acme/invites", { email: "w@acme.test" })
+    ).json()) as { invite: { id: string } };
+    expect((await call("DELETE", `/api/orgs/acme/invites/${sent.invite.id}`)).status).toBe(200);
+    expect((await call("DELETE", `/api/orgs/acme/invites/${sent.invite.id}`)).status).toBe(404);
+    expect(await signUp(env, raw, "w@acme.test", "usr_w")).toMatchObject({ admitted: false });
+
+    const listed = (await (await call("GET", "/api/orgs/acme/invites")).json()) as {
+      limit: number;
+      invites: { id: string; state: string }[];
+    };
+    expect(listed.limit).toBe(10);
+    expect(listed.invites).toMatchObject([{ id: sent.invite.id, state: "withdrawn" }]);
+    const actions = (raw.prepare("SELECT action FROM audit_log").all() as { action: string }[]).map(
+      (row) => row.action,
+    );
+    expect(actions).toEqual(["org_invite.sent", "org_invite.withdrawn"]);
+  });
+
+  it("admits through the referral-code gate without a code", async () => {
+    const { env, orgId } = await setup({
+      SIGNUP_MODE: undefined,
+      BETA_GATE: "1",
+      REFERRAL_SERVICE_URL: "https://referrals.stratum.test",
+    } as unknown as Partial<Env>);
+    await createOrgInvite(env.DB, {
+      orgId,
+      email: "beta@acme.test",
+      role: "member",
+      invitedBy: "usr_admin",
+      limit: 10,
+    });
+    const admission = await checkSignupAdmission(env, { email: "beta@acme.test" }, "", logger);
+    expect(admission).toMatchObject({ allowed: true, usedCode: false });
+    expect(admission.allowed && admission.inviteId?.startsWith("oinv_")).toBe(true);
+    // Anyone else still needs a code.
+    expect(await checkSignupAdmission(env, { email: "x@acme.test" }, "", logger)).toEqual({
+      allowed: false,
+      reason: "invite_required",
+    });
+  });
+
+  it("lets only one of two racing sign-ups take it, and gives it back on failure", async () => {
+    const { env, orgId } = await setup();
+    const invite = await createOrgInvite(env.DB, {
+      orgId,
+      email: "race@acme.test",
+      role: "member",
+      invitedBy: "usr_admin",
+      limit: 10,
+    });
+    const first = { inviteId: invite.id };
+    const second = { inviteId: invite.id };
+    expect(await claimSignupAdmission(env, first, logger)).toEqual({ claimed: true });
+    expect(await claimSignupAdmission(env, second, logger)).toEqual({
+      claimed: false,
+      reason: "not_invited",
+    });
+    await releaseSignupAdmission(env, first);
+    expect(await findOpenOrgInvite(env.DB, "race@acme.test")).not.toBeNull();
+  });
+
+  it("admits no one for a deleted org", async () => {
+    const { env, raw, orgId } = await setup();
+    await createOrgInvite(env.DB, {
+      orgId,
+      email: "gone@acme.test",
+      role: "member",
+      invitedBy: "usr_admin",
+      limit: 10,
+    });
+    raw.prepare("PRAGMA foreign_keys = OFF").run();
+    raw.prepare("DELETE FROM orgs WHERE id = ?").run(orgId);
+    expect(await findOpenOrgInvite(env.DB, "gone@acme.test")).toBeNull();
+  });
+});
+
+describe("the instance administrator and org invites", () => {
+  it("lists them with the instance's invites and can withdraw one", async () => {
+    const { call } = await setup();
+    const sent = (await (
+      await call("POST", "/api/orgs/acme/invites", { email: "q@acme.test" })
+    ).json()) as { invite: { id: string } };
+    const admin = { "X-Admin-API-Key": ADMIN_KEY };
+    const listed = (await (
+      await call("GET", "/api/admin/signup-invites", undefined, admin)
+    ).json()) as {
+      orgInvites: { id: string; email: string; state: string }[];
+    };
+    expect(listed.orgInvites).toMatchObject([
+      { id: sent.invite.id, email: "q@acme.test", state: "open" },
+    ]);
+    expect(
+      (await call("DELETE", `/api/admin/signup-invites/${sent.invite.id}`, undefined, admin))
+        .status,
+    ).toBe(200);
+    const after = (await (
+      await call("GET", "/api/admin/signup-invites", undefined, admin)
+    ).json()) as {
+      orgInvites: { state: string }[];
+    };
+    expect(after.orgInvites[0]?.state).toBe("withdrawn");
+  });
+});
+
+describe("orgInviteLimit", () => {
+  it("reads a whole number from 0 to 100, else the default", () => {
+    expect(orgInviteLimit(undefined)).toBe(10);
+    expect(orgInviteLimit("3")).toBe(3);
+    expect(orgInviteLimit("0")).toBe(0);
+    expect(orgInviteLimit("101")).toBe(10);
+    expect(orgInviteLimit("2.5")).toBe(10);
+    expect(orgInviteLimit("lots")).toBe(10);
+  });
+});
