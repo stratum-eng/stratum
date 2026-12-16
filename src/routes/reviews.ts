@@ -689,6 +689,9 @@ app.post("/changes/:id/review-findings/:findingKey/feedback", async (c) => {
     model: run.llmModel ?? run.review?.model ?? null,
     verify: run.review?.verified === true,
   });
+  // The key was parsed above and the voter is signed in, so both are set; a
+  // vote the storage refuses is answered like a key that names no finding.
+  if (vote === null) return notFound("Review finding", key);
   logger.info("Review finding marked", {
     event: "review_finding_feedback",
     changeId: change.id,

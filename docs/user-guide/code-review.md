@@ -696,9 +696,12 @@ evaluators:
 
 Each AI review finding on the change page has **Mark useful** and **Mark
 wrong**, for anyone who can write to the project. **Mark wrong** takes an
-optional one-line reason. You have one mark per finding, and marking again
-replaces it. The marks measure how often the review is right on real changes,
-and whether the verifier pass (`verify`) drops the findings people mark wrong.
+optional one-line reason. The reason is kept as one line of at most 200
+characters, from the page, the API and the tool alike: line breaks become
+spaces, and a longer reason is cut short with an ellipsis. You have one mark
+per finding, and marking again replaces it. The marks measure how often the
+review is right on real changes, and whether the verifier pass (`verify`)
+drops the findings people mark wrong.
 
 The same is `POST /api/changes/{id}/review-findings/{findingKey}/feedback`
 with `{ "verdict": "useful" | "wrong", "note": "..." }`, and the

@@ -259,6 +259,32 @@ describe("storing a vote", () => {
       expect.objectContaining({ findingKey: "erun_1.1", voter: { type: "user", id: "usr_1" } }),
     );
   });
+
+  it("refuses a vote with an empty finding key or voter id, storing nothing", async () => {
+    const kv = makeFakeKV();
+    const base = {
+      changeId: "chg_1",
+      verdict: "wrong" as const,
+      model: null,
+      verify: false,
+    };
+    expect(
+      await recordFindingFeedback(kv, {
+        ...base,
+        findingKey: "",
+        voter: { type: "user", id: "usr_1" },
+      }),
+    ).toBeNull();
+    expect(
+      await recordFindingFeedback(kv, {
+        ...base,
+        findingKey: "erun_1.1",
+        voter: { type: "agent", id: "" },
+      }),
+    ).toBeNull();
+    expect(kv.store.size).toBe(0);
+    expect(await listChangeFeedback(kv, "chg_1")).toEqual([]);
+  });
 });
 
 describe("the finding key", () => {

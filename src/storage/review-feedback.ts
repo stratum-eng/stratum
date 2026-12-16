@@ -94,10 +94,20 @@ function changePrefix(changeId: string): string {
 /**
  * `<prefix><change id>:<finding key>:<voter type>:<voter id>`. The finding key
  * and voter type never hold a `:`, so the voter id is everything after the
- * second separator and may hold one ({@link parseVoteKey}).
+ * second separator and may contain any number of colons ({@link parseVoteKey}).
  */
 function voteKey(changeId: string, key: string, voter: FeedbackVoter): string {
   return `${changePrefix(changeId)}${key}:${voter.type}:${voter.id}`;
+}
+
+/**
+ * Whether a vote by this finding key and voter id can be stored and listed
+ * back: both non-empty, and the finding key free of `:`. {@link
+ * recordFindingFeedback} and {@link parseVoteKey} both go by it, so no vote is
+ * stored that the list would skip.
+ */
+function isVoteKeyable(findingKey: string, voterId: string): boolean {
+  return findingKey.length > 0 && !findingKey.includes(":") && voterId.length > 0;
 }
 
 /** Read the part of a vote's key after its change's prefix; null when it is not a vote. */
@@ -110,7 +120,7 @@ function parseVoteKey(rest: string): { findingKey: string; voter: FeedbackVoter 
   const type = rest.slice(first + 1, second);
   const id = rest.slice(second + 1);
   if (type !== "user" && type !== "agent") return null;
-  if (finding.length === 0 || id.length === 0) return null;
+  if (!isVoteKeyable(finding, id)) return null;
   return { findingKey: finding, voter: { type, id } };
 }
 
@@ -126,6 +136,8 @@ export function normalizeFeedbackNote(note: string): string | undefined {
 /**
  * Record a vote, replacing the voter's earlier vote on the same finding. The
  * note is stored as {@link normalizeFeedbackNote} gives it, whoever calls.
+ * Null, with nothing stored, when the finding key or voter id is empty (or the
+ * key holds a `:`), since such a vote could never be listed back.
  */
 export async function recordFindingFeedback(
   kv: KVNamespace,
@@ -139,7 +151,8 @@ export async function recordFindingFeedback(
     verify: boolean;
     now?: Date;
   },
-): Promise<FindingVote> {
+): Promise<FindingVote | null> {
+  if (!isVoteKeyable(vote.findingKey, vote.voter.id)) return null;
   const at = (vote.now ?? new Date()).toISOString();
   const note = vote.note !== undefined ? normalizeFeedbackNote(vote.note) : undefined;
   const metadata: FeedbackMetadata = {
