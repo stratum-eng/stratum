@@ -255,6 +255,114 @@ describe("the form's markup", () => {
   });
 });
 
+describe("the personal-namespace note and the Owner help (SI-270)", () => {
+  const person = { id: "u", email: "u@test", username: "u" };
+
+  it("tells a person with no org where the project goes, linking org creation", () => {
+    const html = String(<NewProjectPage user={person} nonce="n" />);
+    const note = html
+      .match(/<p class="help-text" id="np-owner-note">([\s\S]*?)<\/p>/)?.[1]
+      ?.replace(/\s+/g, " ");
+    expect(note).toBeDefined();
+    expect(note).toContain("The project will be in your own namespace, @u.");
+    expect(note).toMatch(/<a href="\/settings#organizations">create an organization<\/a> first/);
+    expect(note).toContain("move it into an organization later from the project&#39;s settings");
+    // It sits under the name field, after the name's own help.
+    expect(html.indexOf('id="np-owner-note"')).toBeGreaterThan(html.indexOf('id="np-name-help"'));
+  });
+
+  it("leaves the note out when the Owner select is there", () => {
+    const html = String(
+      <NewProjectPage user={person} owners={[{ slug: "acme", name: "Acme" }]} nonce="n" />,
+    );
+    expect(html).not.toContain('id="np-owner-note"');
+  });
+
+  it("says a personal project can be moved later, not that it can't be moved", () => {
+    const html = String(
+      <NewProjectPage user={person} owners={[{ slug: "acme", name: "Acme" }]} nonce="n" />,
+    );
+    // JSX escapes the apostrophe, so match either spelling.
+    expect(html).not.toMatch(/can(?:'|&#39;)t be moved/);
+    const help = html.match(/<p class="help-text" id="np-owner-help">([\s\S]*?)<\/p>/)?.[1];
+    expect(help?.replace(/\s+/g, " ")).toContain(
+      "A personal project can be moved into an organization later from its settings page.",
+    );
+  });
+
+  it("links the GitHub App setup page from the URL help", () => {
+    const html = String(<NewProjectPage user={person} nonce="n" />);
+    const help = html.match(/<p class="help-text" id="np-url-help">([\s\S]*?)<\/p>/)?.[1];
+    expect(help).toMatch(/<a href="\/github\/app\/setup">Stratum GitHub App<\/a>/);
+  });
+});
+
+describe("the empty dashboard's setup steps read the person's own state (SI-270)", () => {
+  async function dashboard(token: string): Promise<string> {
+    const response = await app.fetch(
+      new Request(`${ORIGIN}/`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: "text/html" },
+      }),
+      env,
+    );
+    expect(response.status).toBe(200);
+    return response.text();
+  }
+
+  /** Whether each step, in order, says Done. */
+  function done(html: string): boolean[] {
+    return [...html.matchAll(/<h3 class="setup-step-title">[^<]*(<span[^>]*>Done<\/span>)?/g)].map(
+      (m) => m[1] !== undefined,
+    );
+  }
+
+  async function installation(id: number, owner: string | null, suspended = false) {
+    // Raw SQL on the same database the Worker reads.
+    await env.DB.prepare(
+      `INSERT INTO github_app_installations
+         (installation_id, account_login, account_id, account_type,
+          stratum_owner_type, stratum_owner_id, suspended_at)
+       VALUES (?, ?, ?, 'Organization', ?, ?, ?)`,
+    )
+      .bind(
+        id,
+        `gh${id}`,
+        String(id),
+        owner === null ? null : owner.split(":")[0],
+        owner === null ? null : owner.split(":")[1],
+        suspended ? "2026-12-01T00:00:00Z" : null,
+      )
+      .run();
+  }
+
+  it("shows nothing done for a person in no org with nothing linked", async () => {
+    expect(done(await dashboard(TOKENS.loner))).toEqual([false, false, false]);
+  });
+
+  it("marks the org step done for an org member", async () => {
+    expect(done(await dashboard(TOKENS.writer))).toEqual([true, false, false]);
+  });
+
+  it("marks the App step done once an installation is linked to them or their org", async () => {
+    await installation(1, "user:usr_loner");
+    expect(done(await dashboard(TOKENS.loner))).toEqual([false, true, false]);
+    await installation(2, "org:org_acme");
+    expect(done(await dashboard(TOKENS.admin))).toEqual([true, true, false]);
+  });
+
+  it("doesn't count an unlinked, suspended or someone else's installation", async () => {
+    await installation(3, null);
+    await installation(4, "user:usr_loner", true);
+    await installation(5, "user:usr_admin");
+    expect(done(await dashboard(TOKENS.loner))).toEqual([false, false, false]);
+  });
+
+  it("shows a step not done, not an error, when its lookup fails", async () => {
+    await env.DB.prepare("DROP TABLE github_app_installations").run();
+    expect(done(await dashboard(TOKENS.writer))).toEqual([true, false, false]);
+  });
+});
+
 describe("the project header shows whose namespace the project is in", () => {
   const base = { name: "demo", namespace: "@acme", slug: "demo" };
 

@@ -379,7 +379,10 @@ width, and the source footer. Never a bare page with its own `<style>`.
 one card, one row per step: the number in a bordered box, a `md` title, one
 sentence, and that step's control. A finished step says "Done" in a success
 badge. Background that is not needed to act goes in a `<details>` below it,
-with a "Learn more" link to the docs.
+with a "Learn more" link to the docs. One component draws a step
+(`SetupStep` in `src/ui/components/setup-step.tsx`), on the GitHub App setup
+page and in the empty dashboard's team setup, where the list sits under its
+own heading and the steps link to their pages.
 
 **Commands.** A command to run is a `.cli-command` box: mono, `sm`, `bg-panel`,
 selected whole in one click (`user-select: all`). A one-line command wraps at

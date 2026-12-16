@@ -73,7 +73,7 @@ import {
   listRepoTags,
   resolveBranchRef,
 } from "../storage/git-ops";
-import { projectPrincipal } from "../storage/github-installations";
+import { listInstallationsVisibleTo, projectPrincipal } from "../storage/github-installations";
 import { type IssueImportRun, getLatestIssueImportRun } from "../storage/github-issue-import";
 import { getConnectionSummary } from "../storage/github-user-connections";
 import { getImportProgress } from "../storage/imports";
@@ -141,6 +141,7 @@ import { ErrorPage, type ErrorPageStatus } from "../ui/pages/error";
 import { FileViewerPage } from "../ui/pages/file-viewer";
 import {
   type DashboardInvite,
+  type DashboardSetup,
   HomePage,
   type InviteNotice,
   PUBLIC_PROJECT,
@@ -361,6 +362,35 @@ async function dashboardInvites(
 }
 
 /**
+ * The signed-in person's own team setup state, for the empty dashboard's
+ * steps (SI-270). Two cheap reads, run only when the dashboard is empty: their
+ * org memberships, and the GitHub App installations linked to them or to an
+ * org they administer. A failed read shows that step as not done.
+ */
+async function dashboardSetup(
+  db: D1Database,
+  user: { id: string },
+  hasProject: boolean,
+  logger: ReturnType<typeof createLogger>,
+): Promise<DashboardSetup> {
+  const [inOrg, hasInstallation] = await Promise.all([
+    listOrgsForUser(db, logger, user.id)
+      .then((orgs) => orgs.success && orgs.data.length > 0)
+      .catch(() => false),
+    // No session hash: only installations already linked, never ones this
+    // session was merely shown as linkable.
+    listInstallationsVisibleTo(db, user, undefined, logger)
+      .then(
+        (installs) =>
+          installs.success &&
+          installs.data.some((i) => i.owner !== undefined && i.suspendedAt === undefined),
+      )
+      .catch(() => false),
+  ]);
+  return { inOrg, hasInstallation, hasProject };
+}
+
+/**
  * The notice the Join and Decline redirects ask for. "You joined" names an
  * org, so it shows only when the account really is in that org. The declined
  * and no-longer-open notices are fixed text with nothing from the link in
@@ -440,6 +470,11 @@ app.get("/", async (c) => {
         dashboardInviteNotice(c, user.id, logger),
       ])
     : [[], null];
+  // The setup steps show only on an empty dashboard, so only it pays for their reads.
+  const setup =
+    user && view.length === 0
+      ? await dashboardSetup(c.env.DB, user, view.length > 0, logger)
+      : undefined;
   return c.html(
     <HomePage
       projects={view}
@@ -448,6 +483,7 @@ app.get("/", async (c) => {
       publicProject={publicProject}
       orgInvites={orgInvites}
       inviteNotice={inviteNotice}
+      setup={setup}
     />,
   );
 });
