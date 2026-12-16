@@ -4879,18 +4879,20 @@ paths:
       tags: [orgs]
       summary: Invite a teammate by email (org admins)
       description: >
-        An address that already has an account is added to the org at once
-        (`status: added`) and told by email. Any other gets an invite email
-        (`status: invited`): the invite lets that address sign up, even while
-        sign-up is invite-only, and the new account joins the org with the
-        role given. An invite admits only its address, into this org, for 14
-        days. While sign-up is invite-only, only an org whose owner signed up
+        Every invite gets the same answer, whether or not the address has an
+        account, and the email goes out after the answer. An address with no
+        account gets an invite email: the invite lets that address sign up,
+        even while sign-up is invite-only, and the new account joins the org
+        with the role given. An existing account gets an email and joins when
+        its owner accepts (`POST /api/orgs/{slug}/invites/accept`). An invite
+        admits only its address, into this org, for 14 days. While sign-up is
+        invite-only, only an org whose owner signed up
         from an instance invite (or is the instance administrator) may send
         them (`403 ORG_INVITES_NOT_ALLOWED`). Each org holds up to
         `ORG_INVITE_LIMIT` open invites (10 by default); a withdrawn invite
         still counts for a day (`429 ORG_INVITE_LIMIT`). User credentials only.
-        Audited as `org_invite.sent`, or `org.member.added` for an existing
-        account; the use of an invite as `org_invite.accepted`.
+        Audited as `org_invite.sent`; the use of an invite as
+        `org_invite.accepted`.
       requestBody:
         required: true
         content:
@@ -4902,19 +4904,6 @@ paths:
                 email: { type: string, format: email }
                 role: { type: string, enum: [member, admin], default: member }
       responses:
-        "200":
-          description: >-
-            An existing account was added (`added`), or was a member already
-            (`already_member`, role unchanged)
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  status: { type: string, enum: [added, already_member] }
-                  userId: { type: string }
-                  role: { type: string, enum: [member, admin] }
-                  emailed: { type: string, enum: [sent, not_configured, failed] }
         "201":
           description: Invited
           content:
@@ -4924,7 +4913,10 @@ paths:
                 properties:
                   status: { type: string, enum: [invited] }
                   invite: { $ref: "#/components/schemas/OrgInvite" }
-                  emailed: { type: string, enum: [sent, not_configured, failed] }
+                  emailed:
+                    type: string
+                    enum: [queued, not_configured]
+                    description: Whether this instance sends email; the email itself goes out after the answer
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -4968,6 +4960,36 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/orgs/{slug}/invites/accept:
+    parameters:
+      - $ref: "#/components/parameters/OrgSlug"
+    post:
+      operationId: acceptOrgInvite
+      tags: [orgs]
+      summary: Accept the org's invite to your account's email
+      description: >-
+        Joins the org with the role the invite names; someone already in the
+        org keeps their role. An unknown org and no open invite to your
+        address answer the same 404. User credentials only. Audited as
+        `org_invite.accepted`.
+      responses:
+        "200":
+          description: Joined
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  joined: { type: boolean }
+                  org: { type: string }
+                  role: { type: string, enum: [member, admin] }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "500":

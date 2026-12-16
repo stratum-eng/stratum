@@ -149,7 +149,7 @@ describe("POST /api/orgs/:slug/invites", () => {
       role: "admin",
       state: "open",
     });
-    expect(body.emailed).toBe("sent");
+    expect(body.emailed).toBe("queued");
 
     // One email, naming the org and who invited them, by name characters only.
     expect(sent).toHaveLength(1);
@@ -258,33 +258,142 @@ describe("POST /api/orgs/:slug/invites", () => {
     expect(again.status).toBe(409);
   });
 
-  it("adds an existing account at once and tells it by email", async () => {
+  it("answers the same whether or not the address has an account", async () => {
+    const { call } = await setup();
+    const shape = async (email: string) => {
+      const res = await call("POST", "/api/orgs/acme/invites", { email });
+      const body = (await res.json()) as {
+        status: string;
+        emailed: string;
+        invite: Record<string, unknown>;
+      };
+      return {
+        httpStatus: res.status,
+        status: body.status,
+        emailed: body.emailed,
+        keys: Object.keys(body).sort(),
+        inviteKeys: Object.keys(body.invite).sort(),
+        state: body.invite.state,
+        acceptedAt: body.invite.acceptedAt,
+      };
+    };
+    const existing = await shape("Eve@Elsewhere.test");
+    const fresh = await shape("nobody@elsewhere.test");
+    const member = await shape("mo@acme.test");
+    expect(existing).toEqual(fresh);
+    expect(member).toEqual(fresh);
+    expect(fresh).toMatchObject({ httpStatus: 201, status: "invited", state: "open" });
+  });
+
+  it("asks an existing account to accept, and adds nobody until it does", async () => {
     const { env, raw, sent, call, orgId } = await setup();
     const res = await call("POST", "/api/orgs/acme/invites", { email: "Eve@Elsewhere.test" });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({
-      status: "added",
-      userId: "usr_existing",
-      role: "member",
-    });
-    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_existing");
-    expect(role.success && role.data).toBe("member");
+    expect(res.status).toBe(201);
+    let role = await getOrgMemberRole(env.DB, logger, orgId, "usr_existing");
+    expect(role.success && role.data).toBeNull();
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.subject).toBe("@ari added you to acme on Stratum");
-    // No invite row: nothing is left open at the gate.
+    expect(sent[0]?.to).toBe("eve@elsewhere.test");
+    expect(sent[0]?.subject).toBe("@ari invited you to acme on Stratum");
+    expect(sent[0]?.text).toContain("stratum_accept_org_invite");
+    expect(sent[0]?.text).not.toContain("/auth/signup");
+
+    // Someone else can't take it.
+    expect(
+      (await call("POST", "/api/orgs/acme/invites/accept", {}, { "X-Test-User": "usr_root" }))
+        .status,
+    ).toBe(404);
+    // Nor can an agent acting for the account.
+    expect(
+      (
+        await call(
+          "POST",
+          "/api/orgs/acme/invites/accept",
+          {},
+          { "X-Test-Agent-Owner": "usr_existing" },
+        )
+      ).status,
+    ).toBe(401);
+
+    const accepted = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_existing" },
+    );
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual({ joined: true, org: "acme", role: "member" });
+    role = await getOrgMemberRole(env.DB, logger, orgId, "usr_existing");
+    expect(role.success && role.data).toBe("member");
+    // Used once.
+    expect(
+      (await call("POST", "/api/orgs/acme/invites/accept", {}, { "X-Test-User": "usr_existing" }))
+        .status,
+    ).toBe(404);
     expect(await findOpenOrgInvite(env.DB, "eve@elsewhere.test")).toBeNull();
-    const audit = raw.prepare("SELECT action, detail FROM audit_log").all() as {
+
+    const audit = raw.prepare("SELECT action, detail FROM audit_log ORDER BY created_at").all() as {
       action: string;
       detail: string;
     }[];
-    expect(audit.map((row) => row.action)).toEqual(["org.member.added"]);
+    expect(audit.map((row) => row.action)).toEqual(["org_invite.sent", "org_invite.accepted"]);
+    expect(JSON.stringify(audit)).not.toContain("eve@");
+  });
 
-    // Asking again changes nothing, and never changes the member's role.
-    const again = await call("POST", "/api/orgs/acme/invites", {
-      email: "eve@elsewhere.test",
-      role: "admin",
-    });
-    expect(await again.json()).toMatchObject({ status: "already_member", role: "member" });
+  it("sends nothing to someone already in the org, and their role stays", async () => {
+    const { env, sent, call, orgId } = await setup();
+    expect(
+      (await call("POST", "/api/orgs/acme/invites", { email: "mo@acme.test", role: "admin" }))
+        .status,
+    ).toBe(201);
+    expect(sent).toHaveLength(0);
+    const accepted = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_member" },
+    );
+    expect(await accepted.json()).toEqual({ joined: true, org: "acme", role: "member" });
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_member");
+    expect(role.success && role.data).toBe("member");
+  });
+
+  it("answers accept the same for an unknown org as for no invite", async () => {
+    const { call } = await setup();
+    const unknown = await call(
+      "POST",
+      "/api/orgs/nope/invites/accept",
+      {},
+      { "X-Test-User": "usr_existing" },
+    );
+    const none = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_existing" },
+    );
+    expect(unknown.status).toBe(404);
+    expect(none.status).toBe(404);
+  });
+
+  it("doesn't let an existing account accept an expired or withdrawn invite", async () => {
+    const { env, call, orgId } = await setup();
+    await createOrgInvite(
+      env.DB,
+      { orgId, email: "eve@elsewhere.test", role: "member", invitedBy: "usr_admin", limit: 10 },
+      new Date(Date.now() - ORG_INVITE_TTL_MS - 1000),
+    );
+    expect(
+      (await call("POST", "/api/orgs/acme/invites/accept", {}, { "X-Test-User": "usr_existing" }))
+        .status,
+    ).toBe(404);
+    const sent = (await (
+      await call("POST", "/api/orgs/acme/invites", { email: "eve@elsewhere.test" })
+    ).json()) as { invite: { id: string } };
+    expect((await call("DELETE", `/api/orgs/acme/invites/${sent.invite.id}`)).status).toBe(200);
+    expect(
+      (await call("POST", "/api/orgs/acme/invites/accept", {}, { "X-Test-User": "usr_existing" }))
+        .status,
+    ).toBe(404);
   });
 
   it("refuses an org whose owner didn't come in by invite, unless the instance admin is involved", async () => {

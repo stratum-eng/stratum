@@ -1,33 +1,44 @@
 /**
  * An organization's invites to teammates (SI-239).
  *
- *   POST   /api/orgs/:slug/invites       { email, role? }  invite someone by email
- *   GET    /api/orgs/:slug/invites       the org's invites, with where each stands
- *   DELETE /api/orgs/:slug/invites/:id   withdraw an unused invite
+ *   POST   /api/orgs/:slug/invites         { email, role? }  invite someone by email
+ *   GET    /api/orgs/:slug/invites         the org's invites, with where each stands
+ *   DELETE /api/orgs/:slug/invites/:id     withdraw an unused invite
+ *   POST   /api/orgs/:slug/invites/accept  join, as the account an invite names
  *
- * Org admins only, signed in as themselves (an agent's credential is refused).
+ * Org admins only for the first three, signed in as themselves (an agent's
+ * credential is refused).
  * While sign-up is invite-only, only an org whose owner came in through an
  * instance invite (or is the instance administrator) may invite, so an org
  * can't become a way around the gate for people it never vetted. Each org
  * holds at most `ORG_INVITE_LIMIT` open invites (10 by default); an invite
- * admits only its email, only into that org, for 14 days. An email that
- * already has an account is added to the org at once and told by email.
- * Every send, use and withdrawal is audited, without the address.
+ * admits only its email, only into that org, for 14 days.
+ *
+ * Inviting never reveals whether an address has an account: every invite gets
+ * the same answer, decided before anything about the address is looked up,
+ * and the email goes out after the answer. An address with no account gets a
+ * sign-up invite; an existing account gets a note and joins only when its
+ * owner accepts. Every send, use and withdrawal is audited, without the
+ * address.
  */
 import { Hono } from "hono";
 import { inviteOnlySignup } from "../beta/signup-access";
-import { getOrgMemberAddedEmail, getSignupInviteEmail } from "../email/templates";
+import { getOrgInviteForAccountEmail, getSignupInviteEmail } from "../email/templates";
 import { recordAudit } from "../storage/audit";
 import {
   DuplicateOrgInviteError,
   type OrgInvite,
   OrgInviteLimitError,
   type OrgInviteRole,
+  claimOrgInvite,
   createOrgInvite,
+  findOpenOrgInviteForOrg,
   isOrgInviteId,
   listOrgInvites,
+  markOrgInviteAccepted,
   orgInviteLimit,
   orgInviteState,
+  releaseOrgInvite,
   withdrawOrgInvite,
 } from "../storage/org-invites";
 import {
@@ -124,7 +135,6 @@ async function usernameOf(env: Env, userId: string, logger: Logger): Promise<str
   return user.success ? user.data.username : "someone";
 }
 
-/** Email outcomes, as the admin sign-up invites report them (SI-222). */
 type EmailOutcome = "sent" | "not_configured" | "failed";
 
 async function sendEmail(
@@ -148,6 +158,65 @@ async function sendEmail(
     logger.error("Could not send an org invite email", error instanceof Error ? error : undefined);
     return "failed";
   }
+}
+
+/**
+ * Send an invite's email: a sign-up invite to an address with no account, a
+ * note to accept to an existing account, nothing to someone already in the
+ * org. Runs after the answer has gone, so neither the answer nor its timing
+ * says which it was.
+ */
+async function deliverInvite(
+  env: Env,
+  org: Org,
+  invite: OrgInvite,
+  inviter: string,
+  origin: string,
+  logger: Logger,
+): Promise<void> {
+  try {
+    const account = await getUserByEmail(env.DB, invite.email, logger);
+    if (account.success) {
+      const role = await getOrgMemberRole(env.DB, logger, org.id, account.data.id);
+      if (role.success && role.data !== null) return;
+      await sendEmail(
+        env,
+        invite.email,
+        getOrgInviteForAccountEmail({ orgSlug: org.slug, invitedBy: inviter }),
+        logger,
+      );
+      return;
+    }
+    await sendEmail(
+      env,
+      invite.email,
+      getSignupInviteEmail({
+        email: invite.email,
+        signupUrl: new URL("/auth/signup", origin).toString(),
+        org: { slug: org.slug, invitedBy: inviter },
+      }),
+      logger,
+    );
+  } catch (error) {
+    logger.error("Could not deliver an org invite", error instanceof Error ? error : undefined, {
+      inviteId: invite.id,
+    });
+  }
+}
+
+/** Run work after the response where the runtime allows it, else now. */
+async function afterResponse(
+  c: { executionCtx: { waitUntil: (p: Promise<unknown>) => void } },
+  work: Promise<void>,
+): Promise<void> {
+  let ctx: { waitUntil: (p: Promise<unknown>) => void } | undefined;
+  try {
+    ctx = c.executionCtx;
+  } catch {
+    ctx = undefined;
+  }
+  if (ctx) ctx.waitUntil(work);
+  else await work;
 }
 
 app.post("/:slug/invites", async (c) => {
@@ -179,34 +248,6 @@ app.post("/:slug/invites", async (c) => {
       },
       403,
     );
-  }
-  const inviter = await usernameOf(c.env, userId, logger);
-
-  // Someone with an account already is added now, and told.
-  const existing = await getUserByEmail(c.env.DB, email, logger);
-  if (existing.success) {
-    const member = existing.data;
-    const prior = await getOrgMemberRole(c.env.DB, logger, org.id, member.id);
-    if (prior.success && prior.data !== null) {
-      return ok({ status: "already_member", userId: member.id, role: prior.data });
-    }
-    const added = await ensureOrgMember(c.env.DB, logger, org.id, member.id, role);
-    if (!added.success) return internalError("Could not add the member");
-    await recordAudit(c.env.DB, logger, {
-      action: "org.member.added",
-      actorType: "user",
-      actorId: userId,
-      subject: org.id,
-      orgId: org.id,
-      detail: { userId: member.id, role, via: "invite" },
-    });
-    const emailed = await sendEmail(
-      c.env,
-      member.email,
-      getOrgMemberAddedEmail({ orgSlug: org.slug, addedBy: inviter }),
-      logger,
-    );
-    return ok({ status: "added", userId: member.id, role, emailed });
   }
 
   let invite: OrgInvite;
@@ -246,18 +287,60 @@ app.post("/:slug/invites", async (c) => {
     detail: { role, expiresAt: invite.expiresAt },
   });
 
+  // The same answer for every address; who it reaches is settled afterwards.
   const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
-  const emailed = await sendEmail(
-    c.env,
-    invite.email,
-    getSignupInviteEmail({
-      email: invite.email,
-      signupUrl: new URL("/auth/signup", origin).toString(),
-      org: { slug: org.slug, invitedBy: inviter },
-    }),
-    logger,
+  const emailed = c.env.EMAIL && c.env.EMAIL_FROM_ADDRESS ? "queued" : "not_configured";
+  await afterResponse(
+    c,
+    usernameOf(c.env, userId, logger).then((inviter) =>
+      deliverInvite(c.env, org, invite, inviter, origin, logger),
+    ),
   );
   return ok({ status: "invited", invite: view(invite, new Date()), emailed }, 201);
+});
+
+app.post("/:slug/invites/accept", async (c) => {
+  const userId = c.get("userId");
+  // Joining an org is the account owner's own yes, not an agent's.
+  if (!userId || c.get("agentOwnerId") !== undefined) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+  const slug = c.req.param("slug");
+  const logger = createLogger({ path: c.req.path, method: c.req.method, userId, slug });
+  // One answer for an unknown org and for no invite, so this says nothing
+  // about orgs that never invited this account.
+  const noInvite = () => notFound("Invite", slug);
+  const orgResult = await getOrgBySlug(c.env.DB, logger, slug);
+  if (!orgResult.success) return noInvite();
+  const org = orgResult.data;
+  const user = await getUser(c.env.DB, userId, logger);
+  if (!user.success) return c.json({ error: "Unauthorized" }, 401);
+
+  let invite: OrgInvite | null;
+  try {
+    invite = await findOpenOrgInviteForOrg(c.env.DB, org.id, user.data.email);
+    if (invite === null || !(await claimOrgInvite(c.env.DB, invite.id))) return noInvite();
+  } catch (error) {
+    logger.error("Could not read an org invite", error instanceof Error ? error : undefined);
+    return internalError("Could not accept the invite");
+  }
+  const joined = await ensureOrgMember(c.env.DB, logger, org.id, userId, invite.role);
+  if (!joined.success) {
+    await releaseOrgInvite(c.env.DB, invite.id);
+    return internalError("Could not accept the invite");
+  }
+  await markOrgInviteAccepted(c.env.DB, invite.id, userId);
+  await recordAudit(c.env.DB, logger, {
+    action: "org_invite.accepted",
+    actorType: "user",
+    actorId: userId,
+    subject: invite.id,
+    orgId: org.id,
+    detail: { userId, role: invite.role, via: "accept" },
+  });
+  // Someone already in the org keeps the role they had.
+  const role = await getOrgMemberRole(c.env.DB, logger, org.id, userId);
+  return ok({ joined: true, org: org.slug, role: role.success ? role.data : invite.role });
 });
 
 app.get("/:slug/invites", async (c) => {

@@ -701,33 +701,33 @@ Your code management platform`;
   return { subject, text, html: wrapEmail({ title: subject, body }) };
 }
 
-export interface OrgMemberAddedEmailData {
+export interface OrgInviteForAccountEmailData {
   /** The org's slug. */
   orgSlug: string;
-  /** The username of the admin who added them. */
-  addedBy: string;
+  /** The username of the admin who sent the invite. */
+  invitedBy: string;
 }
 
 /**
- * Sent to an existing account an org admin's invite added straight to the org
- * (SI-239), so nobody is put in an org without hearing about it. Names only
- * the org's slug and the admin's username, which their own validation limits
- * to name characters.
+ * Sent when an org admin's invite (SI-239) names an address that already has
+ * a Stratum account. Nobody is put in an org without saying yes: the account
+ * joins only when its owner accepts. Names only the org's slug and the admin's
+ * username, which their own validation limits to name characters.
  */
-export function getOrgMemberAddedEmail(data: OrgMemberAddedEmailData): {
+export function getOrgInviteForAccountEmail(data: OrgInviteForAccountEmailData): {
   subject: string;
   text: string;
   html: string;
 } {
-  const { orgSlug, addedBy } = data;
-  const subject = `@${addedBy} added you to ${orgSlug} on Stratum`;
-  const lead = `@${addedBy} added your Stratum account to the ${orgSlug} organization, so you can now see its projects.`;
-  const leave = `If you don't know this organization, you can leave it: remove yourself with the stratum_remove_org_member MCP tool, or ask @${addedBy} to.`;
+  const { orgSlug, invitedBy } = data;
+  const subject = `@${invitedBy} invited you to ${orgSlug} on Stratum`;
+  const lead = `@${invitedBy} invited your Stratum account to join the ${orgSlug} organization.`;
+  const accept = `To join, ask your agent to accept the invite to ${orgSlug} (the stratum_accept_org_invite MCP tool). The invite works for 14 days. If you don't know this organization, ignore this email.`;
   const text = `Hi there,
 
 ${lead}
 
-${leave}
+${accept}
 
 --
 Stratum
@@ -737,13 +737,13 @@ Your code management platform`;
     "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 16px; line-height: 1.6; color: #a0a0a0; padding-bottom: 24px;";
   const body = `
     <div class="text-primary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 20px; font-weight: 600; color: #e5e5e5; padding-bottom: 16px;">
-      ${escapeHtml(`You're in ${orgSlug}`)}
+      ${escapeHtml(`Join ${orgSlug} on Stratum`)}
     </div>
     <div class="text-secondary" style="${paragraph}">
       ${escapeHtml(lead)}
     </div>
     <div class="text-secondary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 14px; line-height: 1.6; color: #a0a0a0;">
-      ${escapeHtml(leave)}
+      ${escapeHtml(accept)}
     </div>`;
 
   return { subject, text, html: wrapEmail({ title: subject, body }) };

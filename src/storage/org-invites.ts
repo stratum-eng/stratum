@@ -106,6 +106,28 @@ export async function findOpenOrgInvite(
   return row ? fromRow(row) : null;
 }
 
+/**
+ * The open invite to one org addressed to this email, if there is one: what
+ * an existing account accepts (SI-239).
+ */
+export async function findOpenOrgInviteForOrg(
+  db: D1Database,
+  orgId: string,
+  email: string,
+  now: Date = new Date(),
+): Promise<OrgInvite | null> {
+  const row = await db
+    .prepare(
+      `SELECT ${COLUMNS} FROM org_invites
+        WHERE org_id = ? AND email = ? AND accepted_at IS NULL AND withdrawn_at IS NULL
+          AND expires_at > ?
+        ORDER BY created_at LIMIT 1`,
+    )
+    .bind(orgId, normalizeInviteValue(email), now.toISOString())
+    .first<OrgInviteRow>();
+  return row ? fromRow(row) : null;
+}
+
 export async function getOrgInvite(db: D1Database, id: string): Promise<OrgInvite | null> {
   const row = await db
     .prepare(`SELECT ${COLUMNS} FROM org_invites WHERE id = ?`)

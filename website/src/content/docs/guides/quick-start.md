@@ -155,7 +155,10 @@ That calls `stratum_invite_org_member`. Over the API it is
 
 - Someone with no account gets an email. The invite lets that address sign up,
   and the new account joins the organization with the role you chose.
-- Someone who already has an account is added straight away, and told by email.
+- Someone who already has an account gets an email and joins when they accept,
+  by asking their agent to accept the invite (`stratum_accept_org_invite`).
+  The answer you get is the same either way, so inviting never shows whether
+  an address has an account.
 - An invite works for 14 days and only for the address it names. An org admin
   sends and withdraws them (`GET` and `DELETE /api/orgs/{slug}/invites`).
 - Each organization holds up to 10 open invites. A withdrawn invite still
