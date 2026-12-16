@@ -62,9 +62,12 @@ The cost is that a repo name no longer always matches the project's path:
 2. The alias, the `artifacts-repo:` index and the `project-id:` index.
 3. One D1 batch: `github_repo_links` and `push_mirrors` get the new path, `namespace_claims` loses the old one, and `changes.project` and `issues.project` get the new display name.
 4. KV side keys: `sync-status:` is re-keyed, `repo_snapshot:` is deleted and rebuilds.
-5. The old record is deleted (retried once), and an audit entry `project.moved` records from, to, actor and org.
+5. The old record is deleted (retried once), and an audit entry `project.moved` records from, to, actor and org. The audit write is best effort: if it fails, the move still stands without an entry.
 
-KV writes aren't transactional. A failure before the D1 batch is rolled back: the new path and alias are removed and the original record and its id index restored. A failure after it leaves a working project at the new path; calling the move again sees the same project id at the target and finishes it without charging the private-project limit twice.
+KV writes aren't transactional, so recovery is best effort:
+
+- **A failure before the D1 batch** is rolled back: the new path and alias are removed and the original record and its id index restored. If a rollback write fails too, it is logged (`Could not roll back a failed project move`) and the record at the new path can remain. Check both paths after a failed move.
+- **A failure after the batch** leaves a working project at the new path. If the old record's delete failed both times, the old record also remains, so the former owner can still reach the project at the old path. Calling the move again, while the actor still passes the checks, sees the same project id at the target, removes the old record and finishes, without charging the private-project limit twice.
 
 ## Security
 
@@ -75,5 +78,5 @@ KV writes aren't transactional. A failure before the D1 batch is rolled back: th
 
 ## Known limits
 
-- Two moves of the same project at the same moment have no lock. The second either finds the target taken or resumes the first, but the window is not closed.
+- Two moves of the same project at the same moment have no lock. Two moves to the same org can both pass the target check before either writes; they then write the same record. Two moves to different orgs don't see each other: both can finish, leaving records with the same project id at two paths, and the `project-id:` index keeps only the last one written. Only someone who owns the project and is an admin of both orgs can start both.
 - A project can't be moved back out of an org from here.
