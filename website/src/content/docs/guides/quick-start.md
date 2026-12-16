@@ -33,13 +33,16 @@ Sign-up on the hosted instance is invite-only for now. Open
 
 Pick a username when asked. It becomes your namespace (`@you/...`). Each invite
 admits one account. If the page says you haven't been invited, check you used
-the identity the invite names, or ask the person who invited you.
+the identity the invite names, or ask the person who invited you
+([Troubleshooting](/guides/troubleshooting/#invite-only-for-now-hasnt-been-invited-to-stratum)).
 
 ## 2. Bring your repository in
 
 1. On the dashboard, choose **New project**, then **Import from GitHub**. Paste
    the repository URL and choose **Import project**. The import runs in the
-   background and the project page shows its progress.
+   background and the project page shows its progress. A private repository
+   can't be imported until the App is installed and linked, so for one, do
+   steps 2 and 3 first ([Troubleshooting](/guides/troubleshooting/#invited-teams)).
 2. Open `https://app.usestratum.dev/github/app/setup` and choose **Install on
    GitHub**. Install the App on the account or organization that owns the
    repository, and pick the repository. The App reads and writes contents, pull
@@ -73,7 +76,8 @@ offers this starter to copy, and every verdict says which evaluators ran. A file
 that doesn't parse blocks every merge until it is fixed, so check it before you
 commit it: `stratum policy check <namespace>/<project>` reads
 `.stratum/policy.yaml` and prints each problem with its line, and the MCP tool
-`stratum_check_policy` does the same for an agent. The full list of
+`stratum_check_policy` does the same for an agent
+([Troubleshooting](/guides/troubleshooting/#invited-teams) covers both messages). The full list of
 evaluators is in [Getting started](/guides/getting-started/#3-write-your-evaluation-policy).
 
 ## 4. Get a verdict on a pull request
