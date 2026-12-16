@@ -1,0 +1,2 @@
+### Fixed
+- The daily cap on the Claude Code review of Stratum's own pull requests now holds when several pull requests are marked ready at once or a review is re-run. Pull request reviews check the cap one at a time in a short queued job (`review_cap`), so two can't both take the last of the 15 a day and the 5 kept for the workshop stay kept, and no waiting check is cancelled. Reviews are counted per run attempt, earlier attempts included, so a re-run no longer leaves its first review out of the count.

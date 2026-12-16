@@ -860,6 +860,17 @@ and these settings:
   hold on the review has run out, up to three times. A review the executor
   did take is finished by its report either way.
 
+## Advisory reviews on Stratum's own pull requests
+
+Stratum's own repository runs one more advisory reviewer on its GitHub pull
+requests: a Claude Code review from a GitHub Actions workflow, separate from
+Stratum Review and the agent reviewer, which never blocks a merge. It reviews
+at most about 20 pull requests a day (UTC): up to 15 opened or marked ready on
+GitHub, with at least 5 kept for the pull requests Stratum's workshop opens.
+Past the limit a pull request goes unreviewed by it that day, and a comment on
+the pull request says so. Setup and limits are in the
+[AI review runbook](https://github.com/stratum-eng/stratum/blob/main/docs/runbooks/ai-review.md#claude-code-review).
+
 ## Reference
 
 - [Reviews and comments API](/reference/endpoints/)
