@@ -345,6 +345,37 @@ export async function filterReadableProjects(
 }
 
 /**
+ * Filter a project list down to what the caller may write: the rule
+ * {@link canWriteProject} applies to one project (the binding, direct
+ * ownership, an org write or admin level after the org's second-factor and
+ * IP-allowlist policies), for a listing. Org access is resolved once per
+ * distinct org, and a refusal is not recorded: leaving a project out of a
+ * list is not an error.
+ */
+export async function filterWritableProjects(
+  db: D1Database,
+  allProjects: ProjectEntry[],
+  binding: CredentialBinding,
+  userId?: string,
+  agentOwnerId?: string,
+): Promise<ProjectEntry[]> {
+  const projects = allProjects.filter((project) => bindingCoversProject(binding, project));
+  const actor = userId ?? agentOwnerId;
+  const orgLevels = new Map<string, OrgAccessLevel>();
+  if (actor) {
+    const orgIds = new Set(projects.filter((p) => p.ownerType === "org").map((p) => p.ownerId));
+    for (const orgId of orgIds) {
+      orgLevels.set(orgId, await orgAccessLevel(db, orgId, actor, false));
+    }
+  }
+  return projects.filter((project) => {
+    if (ownsDirectly(project, userId, agentOwnerId)) return true;
+    if (project.ownerType !== "org" || !actor) return false;
+    return levelAllowsWrite(orgLevels.get(project.ownerId) ?? "none");
+  });
+}
+
+/**
  * Filter a project list down to the ones that belong to the caller: projects
  * they directly own, plus org-owned projects they're a member of. Unlike
  * {@link filterReadableProjects}, this deliberately EXCLUDES other people's

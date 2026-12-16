@@ -78,6 +78,27 @@ change's code with their pull request secrets without a person looking first.
 Changing the setting is itself a promotion only a person can make, since the
 policy file is protected config.
 
+### Changes waiting on you
+
+A change that edits GitHub workflows (`.github/`) or the merge-protection
+config can only be promoted by a person signed in to Stratum: an agent's
+promotion is refused. Its project's **Changes** list says so on the change's
+row, and **Awaiting you**, in the account menu under your name, lists every
+such change across all your projects and orgs on one page (`/awaiting`). Each
+row gives the project, the change's title, why it needs a person ("Edits GitHub
+workflows" or "Edits merge protection config") and how long it has waited, and
+links to the change page, where **Promote** is. When nothing waits, the page
+says "Nothing is waiting on you."
+
+It lists only changes you could promote yourself: accepted, in a project you
+can write to (after its org's second-factor and IP-allowlist rules), that
+promotes to GitHub. The dashboard says how many are waiting when there are
+any, and the menu link shows the same count there. Changes waiting on your
+approval under `merge.requiredApprovals` are not listed. An agent connected as
+you can read the same list from
+[`GET /api/me/awaiting`](/reference/endpoints/#changes-waiting-on-you);
+an agent token gets nothing from it.
+
 ## Comment threads
 
 A comment is either **floating** — attached to the change as a whole — or

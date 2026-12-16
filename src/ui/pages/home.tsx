@@ -35,6 +35,12 @@ interface HomeProps {
    * dashboard's steps (SI-270). Absent, every step shows as not done.
    */
   setup?: DashboardSetup;
+  /**
+   * How many changes wait on the signed-in person to promote them (SI-299).
+   * Above zero, the dashboard says so and links the list; absent (signed out,
+   * or the read failed), it says nothing.
+   */
+  awaitingCount?: number | undefined;
 }
 
 /**
@@ -204,6 +210,23 @@ const OrgInviteNotices: FC<{ invites: DashboardInvite[]; notice: InviteNotice | 
   </>
 );
 
+/**
+ * "N changes are waiting on you" (SI-299): changes in the person's projects
+ * that passed their gates and only a person can promote. The list is one link
+ * away, so a change waiting in a project they didn't open today is still seen.
+ */
+const AwaitingNotice: FC<{ count: number }> = ({ count }) => (
+  <section class="card dashboard-notice dashboard-awaiting" aria-labelledby="dashboard-awaiting">
+    <p id="dashboard-awaiting">
+      {count === 1 ? "1 change is" : `${count} changes are`} waiting on you: only a person can
+      promote {count === 1 ? "it" : "them"}.
+    </p>
+    <a href="/awaiting" data-ph="home-awaiting">
+      See what's awaiting you
+    </a>
+  </section>
+);
+
 /** Where the signed-out home links: Stratum's own project on the hosted instance. */
 export const PUBLIC_PROJECT = { namespace: "@stratum", slug: "stratum" } as const;
 
@@ -253,12 +276,13 @@ export const HomePage: FC<HomeProps> = ({
   orgInvites = [],
   inviteNotice = null,
   setup = NO_SETUP,
+  awaitingCount,
 }) => {
   // An agent credential has no user but may still list projects; only a
   // visitor with nothing to show gets the welcome page.
   if (!user && projects.length === 0) return <WelcomePage publicProject={publicProject} />;
   return (
-    <Layout title="Dashboard" user={user} usageNotice={usageNotice}>
+    <Layout title="Dashboard" user={user} usageNotice={usageNotice} awaitingCount={awaitingCount}>
       <div class="page-header">
         <h1>Dashboard</h1>
         {/* With no projects the empty state's button is the one primary action. */}
@@ -269,6 +293,9 @@ export const HomePage: FC<HomeProps> = ({
         )}
       </div>
       {user && <OrgInviteNotices invites={orgInvites} notice={inviteNotice} />}
+      {user && awaitingCount !== undefined && awaitingCount > 0 && (
+        <AwaitingNotice count={awaitingCount} />
+      )}
       {projects.length === 0 && user ? (
         <>
           <div class="empty-state">

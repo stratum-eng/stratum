@@ -16,6 +16,7 @@ import type { Issue } from "../../src/storage/issues";
 import { groupChangeRows, toChangeRowView } from "../../src/ui/change-list-view";
 import { ActivityPage } from "../../src/ui/pages/activity";
 import { AdminFlagsPage } from "../../src/ui/pages/admin-flags";
+import { AwaitingPage } from "../../src/ui/pages/awaiting";
 import { BranchesPage } from "../../src/ui/pages/branches";
 import { ChangeDetailPage } from "../../src/ui/pages/change-detail";
 import { ChangesPage } from "../../src/ui/pages/changes";
@@ -820,6 +821,41 @@ export function renderAllPages(): RenderedPage[] {
       ),
     ],
     ["error-404", () => <ErrorPage status={404} user={user} />],
+    [
+      "awaiting",
+      () => (
+        <AwaitingPage
+          user={user}
+          now={NOW}
+          changes={[
+            {
+              id: "chg_wf",
+              title: "Pin the deploy workflow's actions",
+              project: { namespace: "@ana", slug: "api", name: "api" },
+              reason: "github_workflows",
+              reasonText: "Edits GitHub workflows",
+              waitingSince: "2026-12-06T08:00:00Z",
+              href: "/changes/chg_wf",
+            },
+            {
+              id: "chg_policy",
+              title: "Require two approvals on main",
+              project: {
+                namespace: "@acme",
+                slug: "billing-service-with-a-long-name",
+                name: "billing",
+              },
+              reason: "protected_config",
+              reasonText: "Edits merge protection config",
+              waitingSince: "2026-11-20T08:00:00Z",
+              href: "/changes/chg_policy",
+            },
+          ]}
+        />
+      ),
+    ],
+    ["awaiting-empty", () => <AwaitingPage user={user} changes={[]} />],
+    ["home-awaiting", () => <HomePage projects={[repoProject]} user={user} awaitingCount={2} />],
   ];
 
   return pages.map(([name, build]) => ({ name, html: render(build()) }));

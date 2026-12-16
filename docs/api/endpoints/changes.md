@@ -521,6 +521,10 @@ they wait on. Sending needs the `EMAIL` binding and `EMAIL_FROM_ADDRESS`;
 without them the state is still recorded and shown, and the notice goes out
 once they are set.
 
+The change page, the Changes list and the person's **Awaiting you** page
+(`/awaiting`, or [`GET /api/me/awaiting`](#changes-waiting-on-you)) show such a
+change while it is accepted, across all their projects.
+
 If those comparisons cannot be made for a reason that may pass, the answer is
 `503 PROMOTION_CHECK_UNAVAILABLE` with a `Retry-After`: the project and
 workspace could not be read even after a couple of retries within the request,
@@ -631,6 +635,48 @@ branch and target the default branch. Otherwise the answer is
 `409 PR_BRANCH_IN_USE` with its number in `pullRequestNumbers`, and nothing is
 recorded. GitHub allows one open pull request per branch and base, so close
 that pull request and promote again.
+
+### Changes waiting on you
+`GET /api/me/awaiting`
+
+Every accepted change, across the projects you can write to (your own and your
+orgs'), that only a person can promote: it edits GitHub workflows or the
+merge-protection config. Longest waiting first, at most 200 (`hasMore` is
+`true` when there are more). The same rows as the **Awaiting you** page at
+`/awaiting`, so an agent connected as you can tell you what is waiting.
+
+A row is listed only if you could promote it yourself, signed in: you have
+write access to the project after its org's second-factor and IP-allowlist
+policies, and the project promotes to GitHub (it has a GitHub repository and
+does not mirror to one). Changes waiting on your approval under
+`merge.requiredApprovals` are not listed.
+
+User credentials only: an agent token, or an OAuth grant bound to an agent,
+gets `401`, as for `GET /api/me/org-invites`. An agent can't promote these
+changes, and the list is about your access, not the agent's.
+
+```json
+{
+  "changes": [
+    {
+      "id": "chg_…",
+      "title": "Pin the deploy workflow's actions",
+      "project": "@acme/api",
+      "reason": "github_workflows",
+      "reasonText": "Edits GitHub workflows",
+      "waitingSince": "2026-12-16T09:12:00Z",
+      "url": "https://app.usestratum.dev/changes/chg_…"
+    }
+  ],
+  "count": 1,
+  "hasMore": false
+}
+```
+
+`reason` is `github_workflows` or `protected_config` ("Edits merge protection
+config"). `title` falls back to the workspace name when the change has none.
+`waitingSince` is when an agent was first refused promoting this revision, or,
+when none was, when the change was last evaluated.
 
 ### Mark the PR ready for review
 `POST /api/changes/{id}/github-pr/ready`
