@@ -365,6 +365,11 @@ people and agents, with or without `force`. Nothing else changes: changes can
 still be opened, evaluated, reviewed and promoted, and a
 [break-glass resync](#resync-from-github-break-glass) still runs.
 
+A freeze stops merges that have not started landing. A merge whose final push
+was already under way when the freeze was written can still finish, a few
+seconds later. To be sure nothing is still landing, read the project's `main`
+after freezing, wait a minute, and read it again: it should not have moved.
+
 ### Get the freeze
 `GET /api/projects/{namespace}/{slug}/merge-freeze`
 

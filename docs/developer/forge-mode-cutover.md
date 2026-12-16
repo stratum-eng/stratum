@@ -176,6 +176,15 @@ curl -s "$STRATUM_URL/api/projects/$PROJECT/merge-freeze" \
 ```
 
 A merge in Stratum now answers `409` with `"code": "MERGE_FROZEN"`.
+A merge that was already landing when the freeze went on can still finish
+within seconds, so read Stratum's `main` now, wait a minute, and read it again.
+It should not have moved:
+
+```bash
+curl -s "$STRATUM_URL/api/projects/$PROJECT/branches" \
+  -K "$STRATUM_AUTH" \
+  | jq -r '.branches[] | select(.name == "main") | .oid'
+```
 
 **Rollback:** put the saved ruleset back, and the two variables to the values
 in `repo-variables-before.txt` (`gh variable delete NAME -R "$REPO"` for one
