@@ -337,7 +337,7 @@ async function welcomeProject(
  * The signed-in person's open org invites for the dashboard (SI-246), from a
  * browser session only, then the ones that expired in the last 30 days, to
  * show without a Join button (SI-274). A failed read shows none rather than
- * fail the page.
+ * fail the page; a failed expired read alone still shows the open ones.
  */
 async function dashboardInvites(
   c: Context<{ Bindings: Env }>,
@@ -350,9 +350,14 @@ async function dashboardInvites(
     const account = await getUser(c.env.DB, user.id, logger);
     const githubId = account.success ? account.data.githubId : undefined;
     const invitee = { email: user.email, githubId };
+    // The expired list is display-only, so a failure there logs and shows
+    // none rather than throw away the open invites read beside it.
     const [open, expired] = await Promise.all([
       myOrgInvites(c.env.DB, logger, invitee),
-      myRecentlyExpiredOrgInvites(c.env.DB, logger, invitee),
+      myRecentlyExpiredOrgInvites(c.env.DB, logger, invitee).catch((error: unknown) => {
+        logger.warn("Could not load recently expired org invites for the dashboard", { error });
+        return [];
+      }),
     ]);
     const view = (invite: MyOrgInvite, isExpired: boolean): DashboardInvite => ({
       id: invite.id,

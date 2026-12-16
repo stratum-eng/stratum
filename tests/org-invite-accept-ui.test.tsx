@@ -171,6 +171,31 @@ describe("the dashboard's expired invites (SI-274)", () => {
     );
   });
 
+  it("still shows the open invites, with Join, when the expired read fails", async () => {
+    await invite("eve@elsewhere.test", { at: expiredDaysAgo(3) });
+    const open = await invite("eve@elsewhere.test", { org: otherOrgId });
+    const real = env.DB;
+    env.DB = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) => {
+          if (sql.includes("FROM org_invites") && sql.includes("expires_at <= ?")) {
+            throw new Error("D1 is down");
+          }
+          return target.prepare(sql);
+        };
+      },
+    });
+    const res = await request("GET", "/", { cookie: cookies.eve });
+    env.DB = real;
+    expect(res.status).toBe(200);
+    const page = await res.text();
+    expect(page).toContain("@ari invited you to join <strong>globex</strong> as a member.");
+    expect(page).toContain(`action="/orgs/globex/invites/${open.id}/join"`);
+    expect(page).toContain("Join globex");
+    expect(page).not.toContain("Expired: ask @ari");
+  });
+
   it("doesn't show one expired 40 days ago, a withdrawn one, or another person's", async () => {
     await invite("eve@elsewhere.test", { at: expiredDaysAgo(40) });
     const withdrawn = await invite("eve@elsewhere.test", {
