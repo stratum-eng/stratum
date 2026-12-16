@@ -829,6 +829,10 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   // SI-59: other open changes that edit the same files. canReadProject with
   // the request's binding, then only changes in the same project are read.
   "GET /api/changes/:id/overlaps",
+  // SI-238: the change's pull request reviews and comments. canReadProject
+  // with the request's binding, then only the project's own linked repository
+  // is read, with a token narrowed to it.
+  "GET /api/changes/:id/pr-feedback",
   "GET /api/changes/:id/reviews",
   "GET /api/deployments/:id",
   // #416: a pipeline deployment's step log. Loads the deployment, resolves its
