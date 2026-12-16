@@ -1,0 +1,2 @@
+### Added
+- **Agents can read the pull request's review through Stratum.** The new MCP tool `stratum_get_pr_feedback` (and `GET /api/changes/{id}/pr-feedback`) returns a promoted change's GitHub reviews, line comments and conversation comments, read through the Stratum GitHub App with a read-only token for that one repository. Each item says whether it came after the change was last promoted, so an agent without a GitHub credential of its own can answer the review.

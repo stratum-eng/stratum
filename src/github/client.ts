@@ -45,6 +45,8 @@ export interface GitHubPullRequest {
   head: { ref: string; sha: string };
   base: { ref: string; sha: string };
   draft?: boolean;
+  /** When the pull request merged; null or absent while it has not. */
+  merged_at?: string | null;
   /** GraphQL id, which the ready-for-review mutation needs. */
   node_id?: string;
 }
@@ -1175,6 +1177,22 @@ export class GitHubClient {
   ): Promise<GitHubPageResult> {
     return this.listPage(
       `/repos/${owner}/${repo}/pulls/${pullNumber}/reviews?per_page=${perPage}&page=${page}`,
+    );
+  }
+
+  /**
+   * One page of a pull request's review comments (the ones on lines of the
+   * diff), oldest first, unparsed (see {@link listRepoIssuesPage}).
+   */
+  async listPullRequestReviewCommentsPage(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    page: number,
+    perPage: number,
+  ): Promise<GitHubPageResult> {
+    return this.listPage(
+      `/repos/${owner}/${repo}/pulls/${pullNumber}/comments?sort=created&direction=asc&per_page=${perPage}&page=${page}`,
     );
   }
 

@@ -447,6 +447,11 @@ export class StratumClient {
     );
   }
 
+  /** The reviews and comments on a promoted change's pull request (SI-238). */
+  async getPrFeedback(id: string) {
+    return this.request<unknown>("GET", `/api/changes/${encodeURIComponent(id)}/pr-feedback`);
+  }
+
   async mergeChange(id: string, opts?: { force?: boolean; strategy?: "merge" | "squash" }) {
     const params = new URLSearchParams();
     if (opts?.force) params.set("force", "true");
