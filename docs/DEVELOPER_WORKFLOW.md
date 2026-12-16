@@ -6,7 +6,7 @@ This document explains the new PR-based CI/CD workflow and how to use it effecti
 
 The Stratum project uses a PR-based workflow with integration tests and automatic staging and production deploys from `main`.
 
-PRs get no preview environment: previews are off, so no PR's code runs with a Cloudflare token
+PRs get no preview environment: previews are off, so no preview runs a PR's code with a Cloudflare token
 (see `.github/PREVIEW_ENVIRONMENTS.md`). The shared staging and production environments are
 deployed only from `main`, after the PR merges.
 

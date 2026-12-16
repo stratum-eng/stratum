@@ -243,7 +243,7 @@ jobs:
   # main, and with it the production deploy that gates on staging.
   #
   # PRs get no preview environment: previews are off (pr-preview.yml only
-  # deletes old ones), so no PR's code runs with a Cloudflare token. The shared
+  # deletes old ones), so no preview runs a PR's code with a Cloudflare token. The shared
   # staging Worker is deployed from main only (ci.yml), which keeps its
   # migration tag a function of main's wrangler.toml alone.
 

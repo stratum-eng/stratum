@@ -4,7 +4,7 @@ Pull request previews are **off**. Pull requests get no preview Worker, database
 
 ## Why
 
-A preview deployed a pull request's own code (`npm ci`, the build, `wrangler deploy`) with a Cloudflare API token in its environment. An agent can open a pull request by promoting a Stratum change, so that code could reach the token. Previews are off so that no pull request's code runs with a Cloudflare token (SI-170).
+A preview deployed a pull request's own code (`npm ci`, the build, `wrangler deploy`) with a Cloudflare API token in its environment. An agent can open a pull request by promoting a Stratum change, so that code could reach the token. Previews are off so that this workflow never runs a pull request's code with a Cloudflare token (SI-170). `review-eval.yml` still runs a ready pull request's code with a Cloudflare token, under its own rules.
 
 ## What `pr-preview.yml` still does
 
