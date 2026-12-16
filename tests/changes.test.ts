@@ -15,6 +15,13 @@ vi.mock("../src/storage/workspace-deletions", async (importActual) => ({
   ...(await importActual<typeof import("../src/storage/workspace-deletions")>()),
   isWorkspaceDeleting: vi.fn(async () => false),
 }));
+// The merge freeze (SI-293) is read from D1, which this file stubs; it has its
+// own suite against a real database (tests/merge-freeze.test.ts). Open here.
+vi.mock("../src/storage/merge-freezes", async (importActual) => ({
+  ...(await importActual<typeof import("../src/storage/merge-freezes")>()),
+  getMergeFreeze: vi.fn(async () => ({ success: true, data: null })),
+  frozenMergeOutcome: vi.fn(async () => null),
+}));
 vi.mock("../src/storage/push-mirrors", async (importActual) => ({
   ...(await importActual<typeof import("../src/storage/push-mirrors")>()),
   pushMirrorMode: vi.fn(async () => "layer" as const),

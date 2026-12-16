@@ -277,6 +277,8 @@ the full list and the response shapes):
 
 | Code | Meaning |
 |---|---|
+| `MERGE_FROZEN` | A project admin has [frozen merges](projects.md#merge-freeze) on the project; refused even with `force`. The body carries `reason`, `frozenBy` and `frozenAt` |
+| `MERGE_FREEZE_UNVERIFIABLE` (`503`) | Whether merges are frozen could not be read. Nothing merged; retry |
 | `EVALUATION_PENDING` | The change is still `evaluating`; refused even with `force` |
 | `EXTERNAL_NOT_IMPORTED` | The change is `external`: a pull request nobody has imported; refused even with `force` |
 | `PR_HEAD_MOVED` | The change came from a pull request that now has commits newer than the ones imported; refused even with `force` — import them first |
@@ -310,6 +312,10 @@ leaves nothing to merge, the answer is `503 BASE_UNVERIFIABLE` with the
 
 A change that came from a pull request on the mirror is skipped, so that its
 commits are kept. Merge it on its own.
+
+While a project admin has [frozen merges](projects.md#merge-freeze), the whole
+batch is refused with `409 MERGE_FROZEN`, with or without `force`, and nothing
+is merged.
 
 ## Check runs
 

@@ -96,7 +96,7 @@ describe("anonymizeUserContributions", () => {
     const updates = executed.filter(
       (s) => s.sql.startsWith("UPDATE") && !s.sql.includes("promotion_waiting"),
     );
-    expect(updates.length).toBe(15);
+    expect(updates.length).toBe(16);
     for (const stmt of updates) {
       expect(stmt.sql).toMatch(/^UPDATE \w+ SET \w+ = \? WHERE \w+ = \?$/);
       expect(stmt.bindings).toEqual([DELETED_USER_SENTINEL, "usr_1"]);
@@ -108,6 +108,7 @@ describe("anonymizeUserContributions", () => {
     expect(cols).toContain("UPDATE change_reviews SET reviewer_id = ? WHERE reviewer_id = ?");
     expect(cols).toContain("UPDATE webhooks SET created_by = ? WHERE created_by = ?");
     expect(cols).toContain("UPDATE project_secrets SET updated_by = ? WHERE updated_by = ?");
+    expect(cols).toContain("UPDATE project_merge_freezes SET frozen_by = ? WHERE frozen_by = ?");
     expect(cols).toContain("UPDATE deployments SET approved_by = ? WHERE approved_by = ?");
     // A cost row survives an erasure whenever its project is org- or
     // agent-owned, and the agent it named is deleted outright — so without this

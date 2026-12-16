@@ -1312,6 +1312,77 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/projects/{namespace}/{slug}/merge-freeze:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+    get:
+      operationId: getMergeFreeze
+      tags: [projects]
+      summary: Whether merges into the project are frozen
+      description: >-
+        For anyone who can write to the project, agents included. When merges
+        are open, `frozen` is false and the other fields are null.
+      responses:
+        "200":
+          description: The freeze now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MergeFreeze"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: setMergeFreeze
+      tags: [projects]
+      summary: Freeze or lift merges into the project (project admins)
+      description: >-
+        While frozen, every merge into the project (`POST
+        /api/changes/{id}/merge` and the batch merge) is refused with `409
+        MERGE_FROZEN`, for people and agents, with or without force. Project
+        admins only; agents get `401`, and an OAuth grant gets `403
+        ADMIN_REQUIRES_DIRECT_CREDENTIAL`. `POST` to the same path does the
+        same, and the settings page's form post is answered with a redirect.
+        Audited as `project.merge_frozen` and `project.merge_unfrozen`, in the
+        same transaction as the change. Lifting a freeze that is not on does
+        nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [frozen]
+              properties:
+                frozen: { type: boolean }
+                reason:
+                  type: string
+                  maxLength: 200
+                  description: Only with `frozen` true. Control characters are replaced with spaces.
+      responses:
+        "200":
+          description: The freeze now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MergeFreeze"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a project admin, or an OAuth grant (code ADMIN_REQUIRES_DIRECT_CREDENTIAL)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/projects/{namespace}/{slug}/resync:
     parameters:
       - $ref: "#/components/parameters/Namespace"
@@ -3173,6 +3244,9 @@ paths:
         that its commits are kept; merge it on its own. When nothing is
         eligible the `400` response carries the `skipped` list with a reason
         for each change.
+
+        While a project admin has frozen merges, the whole batch is refused
+        with `409` `MERGE_FROZEN`, with or without force.
       requestBody:
         required: true
         content:
@@ -3484,7 +3558,10 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            Structured conflict responses; `code` is one of EVALUATION_PENDING,
+            Structured conflict responses; `code` is one of MERGE_FROZEN (a
+            project admin has frozen merges on the project; refused even with
+            force, and the body carries `reason`, `frozenBy` and `frozenAt`),
+            EVALUATION_PENDING,
             EVALUATION_MISSING (the evaluation failed closed and pinned no
             revision; refused even with force), STALE_BASE (under
             `merge.requireFreshBase`: the recorded base is behind the project
@@ -3508,11 +3585,16 @@ paths:
                         type: array
                         items: { type: string }
                       message: { type: string }
+                      reason: { type: string, nullable: true, description: "MERGE_FROZEN: the admin's reason" }
+                      frozenBy: { type: string, nullable: true, description: "MERGE_FROZEN: who froze merges" }
+                      frozenAt: { type: string, nullable: true, description: "MERGE_FROZEN: since when" }
         "503":
           description: >
             Under `merge.requireFreshBase`, the project's current head could
             not be read, so the change's base could not be verified as fresh
-            (code BASE_UNVERIFIABLE). Nothing was merged; try again.
+            (code BASE_UNVERIFIABLE); or whether merges are frozen on the
+            project could not be read (code MERGE_FREEZE_UNVERIFIABLE). Nothing
+            was merged; try again.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -9083,6 +9165,14 @@ components:
         kvUnreadable: { type: boolean, description: KV could not be read; the overrides may be incomplete }
         writable: { type: boolean }
         overridesEditable: { type: boolean, description: Per-org and per-project overrides can be set here (KV provider only) }
+    MergeFreeze:
+      type: object
+      required: [frozen, reason, frozenBy, frozenAt]
+      properties:
+        frozen: { type: boolean }
+        reason: { type: string, nullable: true, description: The admin's reason, if they gave one }
+        frozenBy: { type: string, nullable: true, description: Username of the admin who froze merges; null when open, or when that account no longer exists }
+        frozenAt: { type: string, format: date-time, nullable: true }
     Error:
       type: object
       required: [error]
@@ -9095,7 +9185,7 @@ components:
           description: >
             Machine-readable code present on some errors (e.g. TARGET_DELETING,
             STALE_BASE, BASE_UNVERIFIABLE, STALE_WORKSPACE, WORKSPACE_UNVERIFIABLE,
-            MERGE_CONFLICT, PROTECTION_BLOCKED, NOT_REDRIVABLE, GONE, INVALID_PATH,
+            MERGE_CONFLICT, PROTECTION_BLOCKED, MERGE_FROZEN, MERGE_FREEZE_UNVERIFIABLE, NOT_REDRIVABLE, GONE, INVALID_PATH,
             TOKEN_SCOPE_INSUFFICIENT, TOKEN_BINDING_EXCLUDES_ROUTE,
             TOKEN_LIMIT_REACHED, SESSION_REQUIRED, DOMAIN_VERIFICATION_FAILED,
             INVALID_SIGNATURE, INVALID_REPORT, STALE_REVISION, CHECK_SUPERSEDED,

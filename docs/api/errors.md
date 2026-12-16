@@ -81,10 +81,11 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   (the body carries `approveUrl`, the change page to approve on)
 - `SESSION_EXPIRED` — `401`; the browser session is no longer valid
 - `ADMIN_REQUIRES_DIRECT_CREDENTIAL` — `403`; an MCP/CLI OAuth grant was used on
-  `/api/admin/*`, or on a project's break-glass
-  [`resync`](endpoints/projects.md#resync-from-github-break-glass) endpoint.
-  The `/api/admin/*` refusal happens before routing; the resync refusal
-  happens at the start of its handler. Both apply even when the account behind
+  `/api/admin/*`, on a project's break-glass
+  [`resync`](endpoints/projects.md#resync-from-github-break-glass) endpoint, or
+  to freeze or lift a project's [merge freeze](endpoints/projects.md#merge-freeze).
+  The `/api/admin/*` refusal happens before routing; the others happen at the
+  start of their handlers. Both apply even when the account behind
   the grant is the instance administrator or the project's admin. A read-only
   grant on resync gets `TOKEN_SCOPE_INSUFFICIENT` first
 - `RESYNC_DIVERGED` — `409`; a break-glass resync found that the project's
@@ -112,6 +113,12 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
 - `PINNED_SHA_UNREACHABLE` — the pinned commit is not reachable in the clone
 - `PUSH_TIMEOUT` — `504` during restore. The push **may still land** — do not
   assume it failed
+- `MERGE_FROZEN` — `409`; a project admin has
+  [frozen merges](endpoints/projects.md#merge-freeze) on the project. Every
+  merge into it is refused, with or without `force`, until the freeze is
+  lifted. The body carries `reason`, `frozenBy` and `frozenAt`
+- `MERGE_FREEZE_UNVERIFIABLE` — `503`; whether merges are frozen on the project
+  could not be read, so nothing was merged. Retry
 - `EXTERNAL_NOT_IMPORTED` — `409`; the change is `external`: it stands for a
   pull request on the project's GitHub mirror that nobody has imported. It
   cannot be merged or evaluated, with or without `force`. Import it with

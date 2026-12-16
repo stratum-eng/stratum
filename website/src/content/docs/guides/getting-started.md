@@ -621,6 +621,38 @@ Everything under `merge:` is branch protection, enforced at the merge step:
   revert commit, marks the change `reverted`, and emits a `change.reverted`
   event. On by default when a `postMergeCommand` is set.
 
+### Freezing merges
+
+A project admin can stop every merge into a project for a while, for example
+during a cutover or a rollback, when a merge would put the project ahead of
+the history being moved or restored. In the project's **Settings**, under
+**Merge freeze**, give an optional reason and choose **Freeze merges**. Or:
+
+```bash
+curl -X PUT https://app.usestratum.dev/api/projects/@acme/widgets/merge-freeze \
+  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"frozen": true, "reason": "Rollback in progress"}'
+```
+
+While merges are frozen:
+
+- Every merge into the project is refused with `409 MERGE_FROZEN`: from the
+  change page, the API, the CLI, the batch merge and `stratum_merge_change`
+  alike, with or without `force`. The refusal says why, in the admin's words.
+- The change page says who froze merges and when, in place of the **Merge**
+  button.
+- Everything else works as usual. Changes can still be opened, evaluated,
+  reviewed and promoted.
+
+Choose **Lift the freeze** in the same place, or send `{"frozen": false}`, to
+open merging again. Only a project admin can freeze or lift merges, signed in
+or with a personal API token: agents and editor connections (OAuth grants)
+cannot, so an agent can never lift a freeze to merge its own change. Both are
+recorded in the audit log, as `project.merge_frozen` and
+`project.merge_unfrozen`. See the
+[API reference](/reference/endpoints/#merge-freeze).
+
 ## 4. Register an agent identity
 
 Agents are not shared service accounts — each one is a first-class identity:

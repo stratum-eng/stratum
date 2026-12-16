@@ -143,6 +143,10 @@ export const BACKUP_TABLES: readonly string[] = [
   // restore that dropped them would shut out everyone invited and not yet
   // signed up. No foreign keys, so order is free.
   "org_invites",
+  // Merge freezes (migration 114, SI-293). An admin's decision to hold a
+  // project still; a restore, which is itself the kind of work a freeze is set
+  // for, must not quietly reopen merges. No foreign keys, so order is free.
+  "project_merge_freezes",
 ];
 
 /**

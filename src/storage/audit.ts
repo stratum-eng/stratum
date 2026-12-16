@@ -157,6 +157,12 @@ export type AuditAction =
   | "issues.github_import_started"
   // A project admin turned "Delete finished workspaces" on or off (SI-242).
   | "project.workspace_cleanup_changed"
+  // A project admin froze merges into the project, or lifted the freeze
+  // (SI-293). Written in the same batch as the freeze itself, so a freeze
+  // never changes without its entry. Records the reason given; lifting it
+  // records the freeze it ended (who set it, when and why).
+  | "project.merge_frozen"
+  | "project.merge_unfrozen"
   // A personal project moved into an organization (SI-254). Records the old
   // and new paths and the org; who may see the project changes with it.
   | "project.moved"
@@ -277,6 +283,36 @@ function rowToEntry(row: AuditRow): AuditEntry {
 }
 
 /**
+ * The INSERT that records one audit entry, unrun. For a write that must not
+ * happen without its entry: put both in one `db.batch`, which D1 runs as a
+ * transaction, so either both land or neither does. Everything else uses
+ * {@link recordAudit}.
+ */
+export function auditInsertStatement(
+  db: D1Database,
+  opts: RecordAuditOptions,
+): D1PreparedStatement {
+  const scope = resolveAuditScope(opts);
+  // org_id/project_id are appended LAST so the first seven bindings keep the
+  // positions existing readers (and test stubs) rely on.
+  return db
+    .prepare(
+      "INSERT INTO audit_log (id, action, actor_type, actor_id, subject, detail, created_at, org_id, project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(
+      newId("aud"),
+      opts.action,
+      opts.actorType,
+      opts.actorId ?? null,
+      opts.subject ?? null,
+      JSON.stringify(opts.detail ?? {}),
+      new Date().toISOString(),
+      scope.orgId,
+      scope.projectId,
+    );
+}
+
+/**
  * Record an audit entry. Best-effort by contract: failures are logged and
  * returned, but audited operations must not fail because auditing did.
  */
@@ -285,26 +321,8 @@ export async function recordAudit(
   logger: Logger,
   opts: RecordAuditOptions,
 ): Promise<Result<void, AppError>> {
-  const scope = resolveAuditScope(opts);
   try {
-    // org_id/project_id are appended LAST so the first seven bindings keep the
-    // positions existing readers (and test stubs) rely on.
-    await db
-      .prepare(
-        "INSERT INTO audit_log (id, action, actor_type, actor_id, subject, detail, created_at, org_id, project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .bind(
-        newId("aud"),
-        opts.action,
-        opts.actorType,
-        opts.actorId ?? null,
-        opts.subject ?? null,
-        JSON.stringify(opts.detail ?? {}),
-        new Date().toISOString(),
-        scope.orgId,
-        scope.projectId,
-      )
-      .run();
+    await auditInsertStatement(db, opts).run();
     return ok(undefined);
   } catch (error) {
     const appError =
