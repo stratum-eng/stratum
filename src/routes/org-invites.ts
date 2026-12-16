@@ -115,7 +115,12 @@ async function orgAdmin(c: {
  * was admitted by an instance invite, or is the instance administrator, or
  * the caller is. With sign-up open there is no gate to keep, so any org may.
  */
-async function mayInvite(env: Env, org: Org, callerId: string, logger: Logger): Promise<boolean> {
+export async function mayInvite(
+  env: Env,
+  org: Org,
+  callerId: string,
+  logger: Logger,
+): Promise<boolean> {
   if (!inviteOnlySignup(env)) return true;
   const ownerInvited = await env.DB.prepare(
     "SELECT 1 FROM signup_invites WHERE accepted_user_id = ? LIMIT 1",
@@ -218,6 +223,76 @@ async function afterResponse(
   else await work;
 }
 
+export const NOT_ALLOWED_MESSAGE =
+  "This organization can't send invites yet: its owner joined before invites, so ask the Stratum team to invite your teammates.";
+
+export function limitMessage(limit: number): string {
+  return `This organization has as many open invites as it may hold (${limit}). Withdraw one, or wait for one to be used or expire; a withdrawn invite still counts for a day.`;
+}
+
+export type InviteOutcome =
+  | { ok: true; invite: OrgInvite; emailed: "queued" | "not_configured" }
+  | { ok: false; reason: "not_allowed" | "duplicate" | "failed" }
+  | { ok: false; reason: "limit"; limit: number };
+
+/**
+ * Send one invite for an org admin: the API's and the org page's shared
+ * path (SI-244). The caller has checked that the inviter administers the org
+ * and that the email is valid. Same answer for every address; the email goes
+ * out after the response.
+ */
+export async function inviteToOrg(
+  c: { env: Env; executionCtx: { waitUntil: (p: Promise<unknown>) => void } },
+  opts: {
+    org: Org;
+    inviterId: string;
+    email: string;
+    role: OrgInviteRole;
+    origin: string;
+    logger: Logger;
+  },
+): Promise<InviteOutcome> {
+  const { org, inviterId, email, role, origin, logger } = opts;
+  if (!(await mayInvite(c.env, org, inviterId, logger))) {
+    return { ok: false, reason: "not_allowed" };
+  }
+
+  const limit = orgInviteLimit(c.env.ORG_INVITE_LIMIT);
+  let invite: OrgInvite;
+  try {
+    invite = await createOrgInvite(c.env.DB, {
+      orgId: org.id,
+      email,
+      role,
+      invitedBy: inviterId,
+      limit,
+    });
+  } catch (error) {
+    if (error instanceof OrgInviteLimitError) return { ok: false, reason: "limit", limit };
+    if (error instanceof DuplicateOrgInviteError) return { ok: false, reason: "duplicate" };
+    logger.error("Could not create an org invite", error instanceof Error ? error : undefined);
+    return { ok: false, reason: "failed" };
+  }
+  await recordAudit(c.env.DB, logger, {
+    action: "org_invite.sent",
+    actorType: "user",
+    actorId: inviterId,
+    subject: invite.id,
+    orgId: org.id,
+    detail: { role, expiresAt: invite.expiresAt },
+  });
+
+  // The same answer for every address; who it reaches is settled afterwards.
+  const emailed = c.env.EMAIL && c.env.EMAIL_FROM_ADDRESS ? "queued" : "not_configured";
+  await afterResponse(
+    c,
+    usernameOf(c.env, inviterId, logger).then((inviter) =>
+      deliverInvite(c.env, org, invite, inviter, origin, logger),
+    ),
+  );
+  return { ok: true, invite, emailed };
+}
+
 app.post("/:slug/invites", async (c) => {
   const access = await orgAdmin(c);
   if (!access.ok) return access.response;
@@ -238,63 +313,24 @@ app.post("/:slug/invites", async (c) => {
   const email = normalizeInviteValue(body.email);
   const role: OrgInviteRole = body.role === "admin" ? "admin" : "member";
 
-  if (!(await mayInvite(c.env, org, userId, logger))) {
-    return c.json(
-      {
-        error:
-          "This organization can't send invites yet: its owner joined before invites, so ask the Stratum team to invite your teammates.",
-        code: "ORG_INVITES_NOT_ALLOWED",
-      },
-      403,
-    );
-  }
-
-  let invite: OrgInvite;
-  try {
-    invite = await createOrgInvite(c.env.DB, {
-      orgId: org.id,
-      email,
-      role,
-      invitedBy: userId,
-      limit: orgInviteLimit(c.env.ORG_INVITE_LIMIT),
-    });
-  } catch (error) {
-    if (error instanceof OrgInviteLimitError) {
-      return c.json(
-        {
-          error: `This organization has as many open invites as it may hold (${orgInviteLimit(c.env.ORG_INVITE_LIMIT)}). Withdraw one, or wait for one to be used or expire; a withdrawn invite still counts for a day.`,
-          code: "ORG_INVITE_LIMIT",
-        },
-        429,
-      );
+  const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
+  const sent = await inviteToOrg(c, { org, inviterId: userId, email, role, origin, logger });
+  if (!sent.ok) {
+    if (sent.reason === "not_allowed") {
+      return c.json({ error: NOT_ALLOWED_MESSAGE, code: "ORG_INVITES_NOT_ALLOWED" }, 403);
     }
-    if (error instanceof DuplicateOrgInviteError) {
+    if (sent.reason === "limit") {
+      return c.json({ error: limitMessage(sent.limit), code: "ORG_INVITE_LIMIT" }, 429);
+    }
+    if (sent.reason === "duplicate") {
       return c.json(
         { error: "That email already has an open invite", code: "ALREADY_INVITED" },
         409,
       );
     }
-    logger.error("Could not create an org invite", error instanceof Error ? error : undefined);
     return internalError("Could not create the invite");
   }
-  await recordAudit(c.env.DB, logger, {
-    action: "org_invite.sent",
-    actorType: "user",
-    actorId: userId,
-    subject: invite.id,
-    orgId: org.id,
-    detail: { role, expiresAt: invite.expiresAt },
-  });
-
-  // The same answer for every address; who it reaches is settled afterwards.
-  const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
-  const emailed = c.env.EMAIL && c.env.EMAIL_FROM_ADDRESS ? "queued" : "not_configured";
-  await afterResponse(
-    c,
-    usernameOf(c.env, userId, logger).then((inviter) =>
-      deliverInvite(c.env, org, invite, inviter, origin, logger),
-    ),
-  );
+  const { invite, emailed } = sent;
   return ok({ status: "invited", invite: view(invite, new Date()), emailed }, 201);
 });
 

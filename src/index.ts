@@ -57,6 +57,7 @@ import { metricsRouter } from "./routes/metrics";
 import { mirrorRouter } from "./routes/mirror";
 import { oauthSignupRouter } from "./routes/oauth-signup";
 import { orgInvitesRouter } from "./routes/org-invites";
+import { orgInvitesPageRouter } from "./routes/org-invites-page";
 import { orgSecurityRouter } from "./routes/org-security";
 import { orgSsoRouter } from "./routes/org-sso";
 import { orgsRouter } from "./routes/orgs";
@@ -381,6 +382,9 @@ app.route("/", gitHttpRouter);
 // The sign-up invites page for the instance admin (SI-221), ahead of uiRouter
 // and its /:namespace/:slug catch-all.
 app.route("/admin/invites", adminInvitesRouter);
+
+// An org admin's invites page (SI-244), ahead of uiRouter too.
+app.route("/orgs", orgInvitesPageRouter);
 
 // Passkey settings page (#256), ahead of uiRouter and its catch-alls.
 app.route("/settings/security", securitySettingsRouter);
