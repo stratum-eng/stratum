@@ -18,6 +18,7 @@ import {
   stagedTreeShaKey,
 } from "../storage/git-ops";
 import { type CommitOutcome, commitPhasesFromSpans, recordCommitMetrics } from "../storage/metrics";
+import { type MoveClaim, decideMoveClaim } from "../storage/move-claim";
 import { putObject } from "../storage/object-store";
 import { projectForChange } from "../storage/project-for-change";
 import { recordProvenance } from "../storage/provenance";
@@ -31,6 +32,8 @@ import type { MergeOutcome } from "./merge-queue";
 
 const MERGEABLE_STATUSES = new Set(["approved", "accepted", "promoted"]);
 const HEAD_KEY = "head";
+/** A project move's claim (SI-260), in Durable Object storage. */
+const MOVE_CLAIM_KEY = "move-claim";
 
 /**
  * Per-repo ref authority (ADR 004, Phase 1). Tracks the project's main `head` and
@@ -432,6 +435,26 @@ export class RepoDO extends DurableObject<Env> {
       if (value) out.push({ workspace: ws, value });
     }
     return out;
+  }
+
+  /**
+   * Claim this project for a move into the org `target` (SI-260). The read and
+   * the write run in one call, and a Durable Object takes one call at a time,
+   * so two moves can't both see the claim free. Refused while another org's
+   * move holds a live claim.
+   */
+  async claimMove(target: string, token: string): Promise<{ claimed: boolean }> {
+    const existing = await this.ctx.storage.get<MoveClaim>(MOVE_CLAIM_KEY);
+    const decision = decideMoveClaim(existing, { target, token }, Date.now());
+    if ("refusedFor" in decision) return { claimed: false };
+    await this.ctx.storage.put(MOVE_CLAIM_KEY, decision.claim);
+    return { claimed: true };
+  }
+
+  /** Release a move's claim, if `token` still holds it (SI-260). */
+  async releaseMove(token: string): Promise<void> {
+    const existing = await this.ctx.storage.get<MoveClaim>(MOVE_CLAIM_KEY);
+    if (existing?.token === token) await this.ctx.storage.delete(MOVE_CLAIM_KEY);
   }
 
   /** GC staged trees from the hot index after their changes have landed. */

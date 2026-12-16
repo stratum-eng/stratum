@@ -402,6 +402,9 @@ export const MOVE_ERROR_MESSAGES: Record<string, string> = {
     "This project is linked to a GitHub repository. Link that GitHub account's Stratum App installation to the organization first, in the organization's settings.",
   PRIVATE_LIMIT: "The organization has reached its limit of private projects.",
   TARGET_DELETING: "This project is being deleted.",
+  MOVE_IN_PROGRESS:
+    "This project is already being moved into another organization. Try again once that move finishes.",
+  MOVE_UNAVAILABLE: "The move couldn't start just now. Try again.",
 };
 
 export function moveErrorMessage(code: string | undefined): string | undefined {
