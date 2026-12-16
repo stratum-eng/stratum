@@ -36,7 +36,9 @@ the identity the invite names, or ask the person who invited you
 
 1. On the dashboard, choose **New project**, then **Import from GitHub**. Paste
    the repository URL and choose **Import project**. The import runs in the
-   background and the project page shows its progress.
+   background and the project page shows its progress. A private repository
+   can't be imported until the App is installed and linked, so for one, do
+   steps 2 and 3 first ([Troubleshooting](troubleshooting.md#invited-teams)).
 2. Open `https://app.usestratum.dev/github/app/setup` and choose **Install on
    GitHub**. Install the App on the account or organization that owns the
    repository, and pick the repository. The App reads and writes contents, pull
@@ -45,9 +47,7 @@ the identity the invite names, or ask the person who invited you
 3. Back on the same page, work through the remaining steps: **Sign in with
    GitHub**, **Find installations I can link**, then link the installation for
    your personal account or an organization you own. Until you do, the project
-   page says **Connect GitHub so Stratum can open pull requests**. A private
-   repository needs this before it can be imported at all
-   ([Troubleshooting](troubleshooting.md#invited-teams)).
+   page says **Connect GitHub so Stratum can open pull requests**.
 
 From then on, a push to the repository's default branch on GitHub brings it into
 Stratum. Pushes to other branches don't.
