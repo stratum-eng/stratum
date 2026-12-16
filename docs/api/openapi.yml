@@ -363,6 +363,81 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/projects/{namespace}/{slug}/move:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+    post:
+      operationId: moveProject
+      tags: [projects]
+      summary: Move a personal project into an organization
+      description: |
+        Moves the project from the caller's personal namespace into an
+        organization (`@ada/api` becomes `@acme/api`). The project keeps its
+        id, repository, workspaces, changes, issues, settings and secrets; the
+        organization owns it from then on, so its members and org-bound tokens
+        can reach it. Owner only, and the caller must be an admin of the
+        organization. Agent tokens and tokens limited to one project can't
+        move a project.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [org, confirm]
+              properties:
+                org:
+                  type: string
+                  description: Slug of the organization to move the project into
+                confirm:
+                  type: string
+                  description: The project's current path, exactly (`@namespace/slug`)
+      responses:
+        "200":
+          description: The project moved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [project, from, to]
+                properties:
+                  project: { $ref: "#/components/schemas/Project" }
+                  from: { type: string, example: "@ada/api" }
+                  to: { type: string, example: "@acme/api" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: >
+            Not an admin of the organization (`NOT_ORG_ADMIN`), a token limited
+            to one project or organization (`TOKEN_CANNOT_MOVE`), or a private
+            project over the organization's private-project limit
+            (`PRIVATE_LIMIT`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: >
+            Not the project's owner (answered as not found), or no such
+            organization (`ORG_NOT_FOUND`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: >
+            Already in an organization (`ALREADY_IN_ORG`); the organization
+            already has a project, or a forwarding name, at that slug
+            (`TARGET_TAKEN`); a change is evaluating (`CHANGE_EVALUATING`); an
+            import or sync is running (`IMPORT_RUNNING`); the linked GitHub
+            repository's App installation isn't linked to the organization
+            (`GITHUB_NOT_LINKED`); or the project is being deleted
+            (`TARGET_DELETING`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /api/projects/{namespace}/{slug}/import:
     parameters:
       - $ref: "#/components/parameters/Namespace"

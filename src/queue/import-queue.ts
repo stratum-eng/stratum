@@ -41,7 +41,7 @@ import type {
   SyncJobMessage,
 } from "../types";
 import type { Message, MessageBatch } from "../types";
-import { getArtifactsRepoName, projectDefaultBranch } from "../types";
+import { projectDefaultBranch } from "../types";
 import { escapeHtml } from "../utils/html";
 import { type Logger, createLogger } from "../utils/logger";
 import { DEFAULT_CLONE_DEPTH, MAX_CLONE_DEPTH } from "../utils/validation";
@@ -255,7 +255,6 @@ async function processImportJob(
   msg: Message<ImportJobMessage>,
 ): Promise<void> {
   const { importId, projectId, namespace, slug, githubUrl, branch, depth, initiatedBy } = message;
-  const artifactsRepoName = getArtifactsRepoName(namespace, slug);
 
   // Use message timestamp for duration calculation (works across Worker isolates)
   const startedAt = new Date(message.timestamp).getTime();
@@ -315,7 +314,8 @@ async function processImportJob(
     const importResult = await importProjectSource(
       env,
       project,
-      { artifactsRepoName, sourceUrl: githubUrl, branch, depth },
+      // The repo the project was created with, which may carry a suffix (SI-254).
+      { artifactsRepoName: projectRepoName(project), sourceUrl: githubUrl, branch, depth },
       logger,
     );
 

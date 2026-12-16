@@ -1,0 +1,2 @@
+### Added
+- **Move a personal project into an organization.** `POST /api/projects/{namespace}/{slug}/move` with `{ "org": "acme", "confirm": "@ada/api" }` turns `@ada/api` into `@acme/api`, keeping its repository, branches, workspaces, changes, issues, settings and secrets. You must own the project and be an admin of the organization. A linked GitHub repository needs its Stratum GitHub App installation linked to the organization first. Links that use the old path don't forward yet.
