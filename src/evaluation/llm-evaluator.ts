@@ -67,6 +67,15 @@ import {
 } from "./review-findings";
 import { GUIDANCE_SYSTEM_RULE, renderReviewGuidance } from "./review-guidance";
 import { type CutFile, type ReviewPlan, planReview } from "./review-plan";
+import {
+  type DroppedFinding,
+  VERIFY_BATCH_SIZE,
+  VERIFY_SCHEMA,
+  type VerifyDecision,
+  buildVerifyMessages,
+  parseVerifyAnswer,
+  verifyMaxOutputTokens,
+} from "./review-verify";
 import { sanitizePolicy } from "./sanitize-policy";
 import type {
   ChangeIntent,
@@ -671,7 +680,41 @@ export class LLMEvaluator implements Evaluator {
         }
       }
 
-      const costs = combineCosts(outcomes);
+      // The verify pass (SI-131, `review.verify`): a second call checks each
+      // finding against the code it cites and drops the ones that do not
+      // hold. Only when every part answered: a review that already failed is
+      // not worth paying more for, and its findings are shown as they are.
+      let verification: Verification | undefined;
+      if (
+        policy.review?.verify === true &&
+        outcomes.every((outcome) => outcome.kind === "verdict")
+      ) {
+        verification = await this.verifyFindings(outcomes, {
+          model: policy.review.verifyModel ?? model,
+          reasoningEffort: config?.reasoningEffort,
+          timeoutMs,
+          reviewDeadlineAt,
+          diff: reviewDiff,
+          files: context?.files,
+          source,
+          logger,
+        });
+        for (const [index, outcome] of outcomes.entries()) {
+          if (outcome.kind !== "verdict" || outcome.shape !== "findings") continue;
+          const dropped = verification.droppedByPart.get(index) ?? [];
+          if (dropped.length === 0) continue;
+          const droppedSet = new Set(dropped);
+          outcomes[index] = withoutFindings(
+            outcome,
+            { kept: outcome.findings.filter((finding) => !droppedSet.has(finding)), dropped },
+            threshold,
+            VERIFIED_DROPPED_ONLY_REASON,
+          ).outcome;
+        }
+      }
+
+      const costs = combineCosts(outcomes, verification?.costs ?? []);
+
       // What the settle in the `finally` corrects the reservation by. Read off
       // the same samples the ledger records, so the counter and the ledger
       // cannot disagree about what one run cost.
@@ -850,10 +893,15 @@ export class LLMEvaluator implements Evaluator {
         holdScore();
         reason = `${partialHeadline(plan, maxReviewChars)} ${reason}`;
       }
+      const verifyNotes =
+        verification?.unverified !== undefined
+          ? [verifyNote(verification.unverified.count, verification.unverified.why)]
+          : [];
       const issues = [
         ...open,
         ...checkLines(checkResults),
         ...modelIssues,
+        ...verifyNotes,
         ...(plan.passthrough
           ? []
           : coverageIssues(plan, maxReviewChars, { listReviewed: true, skippedInReason: true })),
@@ -909,6 +957,12 @@ export class LLMEvaluator implements Evaluator {
                 scope: incremental ? ("incremental" as const) : ("full" as const),
                 findings,
                 blocking,
+                ...(verification !== undefined && verification.dropped.length > 0
+                  ? { dropped: verification.dropped }
+                  : {}),
+                ...(verification?.unverified !== undefined
+                  ? { unverified: verification.unverified }
+                  : {}),
               },
             }),
       });
@@ -963,6 +1017,199 @@ export class LLMEvaluator implements Evaluator {
           await settle("evaluations_per_hour", -1);
         }
       }
+    }
+  }
+
+  /**
+   * The verify pass (SI-131): each finding of the parts' answers checked
+   * against the code it cites, in batches, one call per batch through the
+   * same provider, so its tokens and dollars count toward the same budgets as
+   * the review's. A batch whose call fails keeps all its findings, counted as
+   * unverified with the reason; nothing that fails here can drop a finding.
+   */
+  private async verifyFindings(
+    outcomes: readonly PartOutcome[],
+    opts: {
+      model: string;
+      reasoningEffort: LlmEvaluatorConfig["reasoningEffort"];
+      timeoutMs: number;
+      reviewDeadlineAt: number;
+      diff: string;
+      files: ReviewFileSource | undefined;
+      source: { source?: "byok" };
+      logger: Logger;
+    },
+  ): Promise<Verification> {
+    const { logger } = opts;
+    const entries = outcomes.flatMap((outcome, part) =>
+      outcome.kind === "verdict" && outcome.shape === "findings"
+        ? outcome.findings.map((finding) => ({ part, finding }))
+        : [],
+    );
+    const result: Verification = { droppedByPart: new Map(), dropped: [], costs: [] };
+    if (entries.length === 0) return result;
+
+    let unverifiedCount = 0;
+    const whys = new Set<string>();
+    const notVerified = (count: number, why: string) => {
+      unverifiedCount += count;
+      whys.add(why);
+    };
+
+    const paths = [...new Set(entries.map(({ finding }) => finding.file))];
+    const texts =
+      (opts.files ? await readClaimedFiles(opts.files, paths, logger) : undefined) ??
+      new Map<string, string | null>();
+
+    const batches: Array<typeof entries> = [];
+    for (let start = 0; start < entries.length; start += VERIFY_BATCH_SIZE) {
+      batches.push(entries.slice(start, start + VERIFY_BATCH_SIZE));
+    }
+    for (let start = 0; start < batches.length; start += LLM_REVIEW_CONCURRENCY) {
+      const wave = batches.slice(start, start + LLM_REVIEW_CONCURRENCY);
+      const remainingMs = opts.reviewDeadlineAt - Date.now();
+      if (remainingMs < MIN_VERIFY_MS) {
+        notVerified(
+          batches.slice(start).reduce((n, batch) => n + batch.length, 0),
+          "no time was left before the review's deadline",
+        );
+        break;
+      }
+      const answers = await Promise.all(
+        wave.map((batch) =>
+          this.callVerifier(
+            opts.model,
+            buildVerifyMessages(
+              batch.map(({ finding }) => finding),
+              texts,
+              opts.diff,
+            ),
+            batch.length,
+            {
+              maxOutputTokens: verifyMaxOutputTokens(batch.length),
+              jsonSchema: VERIFY_SCHEMA,
+              ...(opts.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
+            },
+            Math.min(opts.timeoutMs, remainingMs),
+            opts.source,
+            logger,
+          ),
+        ),
+      );
+      for (const [index, answer] of answers.entries()) {
+        const batch = wave[index] ?? [];
+        if (answer.cost) result.costs.push(answer.cost);
+        if (answer.decisions === undefined) {
+          notVerified(batch.length, answer.why ?? "the verifier did not answer");
+          continue;
+        }
+        for (const [position, { part, finding }] of batch.entries()) {
+          const decision = answer.decisions.get(position);
+          if (decision === undefined) {
+            notVerified(1, "the verifier's answer left it out");
+            continue;
+          }
+          if (decision.confirmed) continue;
+          result.droppedByPart.set(part, [...(result.droppedByPart.get(part) ?? []), finding]);
+          result.dropped.push({ finding: formatFinding(finding), reason: decision.reason });
+        }
+      }
+    }
+    if (unverifiedCount > 0) {
+      result.unverified = { count: unverifiedCount, why: [...whys].join("; ") };
+    }
+    logger.info("Verified AI review findings", {
+      findings: entries.length,
+      dropped: result.dropped.length,
+      unverified: unverifiedCount,
+      model: opts.model,
+    });
+    return result;
+  }
+
+  /**
+   * One verify call, raced against its timeout. Never throws. Its cost is
+   * counted as a review call's is: what the provider reported, the estimate
+   * when it said nothing, and nothing when the call was never sent.
+   */
+  private async callVerifier(
+    model: string,
+    messages: Message[],
+    count: number,
+    options: ProviderRunOptions,
+    timeoutMs: number,
+    source: { source?: "byok" },
+    logger: Logger,
+  ): Promise<{ decisions?: Map<number, VerifyDecision>; why?: string; cost?: CostSample }> {
+    const promptChars = messages.reduce((sum, m) => sum + m.content.length, 0);
+    const estimate = Math.ceil(promptChars / 4) + (options.maxOutputTokens ?? 0);
+    try {
+      const deadlineAt = Date.now() + timeoutMs;
+      const ticket: CallTicket = { state: "unknown" };
+      const raced = await withDeadline<Result<LlmResponse, AppError>>(
+        () => this.provider.run(model, messages, { ...options, deadlineAt, ticket }),
+        timeoutMs,
+      );
+      if (raced === TIMED_OUT) {
+        // Still held before the model, the call will not be sent and costs
+        // nothing; otherwise it may be billed, so it is charged its estimate.
+        const sent = !(ticket.state === "waiting" || ticket.state === "skipped");
+        if (!sent) ticket.state = "skipped";
+        logger.warn("Verify call timed out; its findings stand unverified", { model, timeoutMs });
+        return {
+          why: `the verify call took longer than ${timeoutMs}ms`,
+          ...(sent
+            ? { cost: { kind: "llm_tokens", quantity: estimate, estimated: true, ...source } }
+            : {}),
+        };
+      }
+      if (!raced.success) {
+        const billed =
+          raced.error instanceof LlmProviderResponseError ? raced.error.usage : undefined;
+        logger.warn("Verify call failed; its findings stand unverified", {
+          model,
+          error: raced.error.message,
+        });
+        return {
+          // Only named, never quoted: a provider's message is not shown.
+          why: isBudgetRefusal(raced.error)
+            ? "a review budget refused the verify call"
+            : "the verify call failed",
+          ...(billed
+            ? {
+                cost: {
+                  kind: "llm_tokens",
+                  quantity: billed.inputTokens + billed.outputTokens,
+                  ...source,
+                },
+              }
+            : {}),
+        };
+      }
+      const { text, usage } = raced.data;
+      const cost: CostSample = usage
+        ? { kind: "llm_tokens", quantity: usage.inputTokens + usage.outputTokens, ...source }
+        : {
+            kind: "llm_tokens",
+            quantity: Math.ceil((promptChars + text.length) / 4),
+            estimated: true,
+            ...source,
+          };
+      const decisions = parseVerifyAnswer(text, count);
+      if (decisions === null) {
+        logger.warn("Verify answer unreadable; its findings stand unverified", {
+          model,
+          chars: text.length,
+        });
+        return { why: "the verifier's answer could not be read", cost };
+      }
+      return { decisions, cost };
+    } catch (error) {
+      logger.warn("Verify call threw; its findings stand unverified", {
+        model,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { why: "the verify call failed" };
     }
   }
 
@@ -1345,6 +1592,42 @@ function combineCheckResults(
   });
 }
 
+/** What the verify pass came to (SI-131). */
+interface Verification {
+  /** The findings it dropped, by the part that reported them. */
+  droppedByPart: Map<number, ReviewFinding[]>;
+  /** The same, as the stored review keeps them. */
+  dropped: DroppedFinding[];
+  unverified?: { count: number; why: string };
+  costs: CostSample[];
+}
+
+/** Less than this left before the review's deadline, and no verify call starts. */
+const MIN_VERIFY_MS = 10_000;
+
+/** A part's reason once the verifier dropped every finding it reported. */
+const VERIFIED_DROPPED_ONLY_REASON =
+  "No problems confirmed: a second check of the code dropped every finding this part reported.";
+
+/** The issue line that says some findings stand unverified, and why. */
+function verifyNote(count: number, why: string): string {
+  const subject = count === 1 ? "1 finding was" : `${count} findings were`;
+  const shown = count === 1 ? "it is shown" : "they are shown";
+  return `Verifier: ${subject} not verified (${why}), so ${shown} as the review reported ${count === 1 ? "it" : "them"}.`;
+}
+
+/**
+ * Whether a call was refused by a review budget: the AI Gateway's spend limit,
+ * or one of the instance's or the policy's budgets (`review-budget.ts`), whose
+ * refusals all start the same way.
+ */
+function isBudgetRefusal(error: AppError): boolean {
+  return (
+    error instanceof AiLimitReachedError ||
+    (error instanceof LlmProviderResponseError && error.message.startsWith("AI review was not run"))
+  );
+}
+
 type PartOutcome =
   | {
       kind: "verdict";
@@ -1382,8 +1665,11 @@ type PartOutcome =
  * counts providers reported and one of estimates, each summed. A single part
  * yields exactly its own sample.
  */
-function combineCosts(outcomes: PartOutcome[]): CostSample[] {
-  const samples = outcomes.flatMap((o) => (o.kind !== "transport" && o.cost ? [o.cost] : []));
+function combineCosts(outcomes: PartOutcome[], extra: readonly CostSample[] = []): CostSample[] {
+  const samples = [
+    ...outcomes.flatMap((o) => (o.kind !== "transport" && o.cost ? [o.cost] : [])),
+    ...extra,
+  ];
   if (samples.length <= 1) return samples;
   const out: CostSample[] = [];
   const reported = samples.filter((s) => !s.estimated);

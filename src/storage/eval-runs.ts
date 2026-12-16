@@ -180,8 +180,19 @@ export function parseReview(value: string | null | undefined): ReviewCoverage | 
   try {
     const parsed: unknown = JSON.parse(value);
     if (typeof parsed !== "object" || parsed === null) return undefined;
-    const { scope, toSha, fromSha, findings, blocking, policyHash, model, baseSha, intentHash } =
-      parsed as Record<string, unknown>;
+    const {
+      scope,
+      toSha,
+      fromSha,
+      findings,
+      blocking,
+      policyHash,
+      model,
+      baseSha,
+      intentHash,
+      dropped,
+      unverified,
+    } = parsed as Record<string, unknown>;
     if (scope !== "full" && scope !== "incremental") return undefined;
     const strings = (value: unknown): value is string[] =>
       Array.isArray(value) && value.every((f) => typeof f === "string");
@@ -194,6 +205,29 @@ export function parseReview(value: string | null | undefined): ReviewCoverage | 
     if (typeof model === "string") review.model = model;
     if (typeof baseSha === "string") review.baseSha = baseSha;
     if (typeof intentHash === "string") review.intentHash = intentHash;
+    if (Array.isArray(dropped)) {
+      const kept = dropped.filter(
+        (entry): entry is { finding: string; reason: string } =>
+          typeof entry === "object" &&
+          entry !== null &&
+          typeof (entry as Record<string, unknown>).finding === "string" &&
+          typeof (entry as Record<string, unknown>).reason === "string",
+      );
+      if (kept.length > 0) {
+        review.dropped = kept.map(({ finding, reason }) => ({ finding, reason }));
+      }
+    }
+    if (typeof unverified === "object" && unverified !== null) {
+      const { count, why } = unverified as Record<string, unknown>;
+      if (
+        typeof count === "number" &&
+        Number.isInteger(count) &&
+        count > 0 &&
+        typeof why === "string"
+      ) {
+        review.unverified = { count, why };
+      }
+    }
     return review;
   } catch {
     return undefined;

@@ -21,6 +21,7 @@ import {
   MIN_TOTAL_BUDGET_MS,
 } from "./limits";
 import type { LlmProviderCatalog } from "./llm-providers";
+import { isUsableModelId } from "./model-id";
 import {
   REVIEW_FILE_PATH,
   sanitizeReviewConfig,
@@ -848,16 +849,6 @@ const MAX_LLM_IGNORE_GLOB_LENGTH = 200;
 const IGNORE_GLOB_PATTERN = /^[^\s\p{Cc}]+$/u;
 
 /**
- * Longest `model` a policy may name. Generous for every provider's identifiers
- * (`@cf/meta/llama-4-scout-17b-16e-instruct`, `anthropic/claude-sonnet-4-5`) and short
- * enough that the value cannot become a payload in its own right.
- */
-const MAX_MODEL_LENGTH = 128;
-
-/** Model identifiers across the three providers: slugs with `/`, `.`, `:`, `@`, `-`, `_`. */
-const MODEL_PATTERN = /^[A-Za-z0-9._:@/-]+$/;
-
-/**
  * Keep only whitelisted, well-typed fields from a user-supplied `llm` entry,
  * resolving `provider` against the operator's allowlist.
  *
@@ -919,7 +910,7 @@ export function sanitizeLlmConfig(
 
   if (source.model !== undefined) {
     const model = typeof source.model === "string" ? source.model.trim() : "";
-    if (model.length === 0 || model.length > MAX_MODEL_LENGTH || !MODEL_PATTERN.test(model)) {
+    if (!isUsableModelId(model)) {
       logger.error("Dropping llm evaluator entry with an unusable model", undefined, {
         submitted: forLog(source.model),
       });

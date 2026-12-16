@@ -107,6 +107,18 @@ export interface ReviewCoverage {
    */
   blocking?: string[];
   /**
+   * Findings the verify pass dropped (SI-131, `review.verify`), each with the
+   * verifier's reason. Never posted and never re-checked by a follow-up: kept
+   * so what was thrown out can still be read. Absent when nothing was dropped.
+   */
+  dropped?: Array<{ finding: string; reason: string }>;
+  /**
+   * Findings in `findings` the verify pass could not check, and why (its call
+   * was refused by a budget, timed out, or answered something unreadable).
+   * They stand as the review reported them. Absent when every one was checked.
+   */
+  unverified?: { count: number; why: string };
+  /**
    * What the review ran under (SI-218): a hash of the policy's `llm` entries
    * and `review` section, the model it called, and the commit its diff was
    * built against. A later run of the same commit against the same base,
