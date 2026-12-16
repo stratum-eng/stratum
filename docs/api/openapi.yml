@@ -5075,6 +5075,97 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/orgs/{slug}/invites/{id}/resend:
+    parameters:
+      - $ref: "#/components/parameters/OrgSlug"
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: resendOrgInvite
+      tags: [orgs]
+      summary: Send an open invite's email again (org admins)
+      description: >-
+        Attempts the open invite's email again: no new invite, same address and
+        role. At most once per invite in 24 hours (`429 RESEND_TOO_SOON`). An
+        expired, withdrawn or used invite is refused with `409
+        INVITE_NOT_OPEN`; renew an expired one instead. User credentials
+        only. Audited as `org_invite.resent`.
+      responses:
+        "200":
+          description: Email attempted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  resent: { type: boolean }
+                  emailed: { type: string, enum: [queued, not_configured] }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The invite isn't open (code INVITE_NOT_OPEN)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Resent in the last 24 hours (code RESEND_TOO_SOON)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/orgs/{slug}/invites/{id}/renew:
+    parameters:
+      - $ref: "#/components/parameters/OrgSlug"
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: renewOrgInvite
+      tags: [orgs]
+      summary: Reopen an expired invite for 14 days (org admins)
+      description: >-
+        Gives an expired, unused invite a fresh 14-day expiry on the same row,
+        with the same address and role, and attempts its email again. A
+        renewed invite counts toward the org's cap like any open one, so
+        renewing at the cap is refused (`429 ORG_INVITE_LIMIT`). An open
+        invite is refused with `409 INVITE_NOT_EXPIRED` (resend it instead),
+        and a withdrawn or used one with `409 INVITE_CLOSED`. User credentials
+        only. Audited as `org_invite.renewed`.
+      responses:
+        "200":
+          description: Renewed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  renewed: { type: boolean }
+                  invite: { $ref: "#/components/schemas/OrgInvite" }
+                  emailed: { type: string, enum: [queued, not_configured] }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Not expired, or withdrawn or used (codes INVITE_NOT_EXPIRED, INVITE_CLOSED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: The org is at its cap (code ORG_INVITE_LIMIT)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /api/orgs/{slug}/invites/{id}:
     parameters:
       - $ref: "#/components/parameters/OrgSlug"

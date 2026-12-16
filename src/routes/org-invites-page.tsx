@@ -5,6 +5,8 @@
  *   GET  /orgs/:slug/invites?withdraw=:id     the same, with a confirm card for one open invite
  *   POST /orgs/:slug/invites                  invite someone by email
  *   POST /orgs/:slug/invites/:id/withdraw     withdraw an open invite
+ *   POST /orgs/:slug/invites/:id/resend       send an open invite's email again (SI-248)
+ *   POST /orgs/:slug/invites/:id/renew        reopen an expired invite for 14 days (SI-248)
  *   POST /orgs/:slug/invites/:id/join         join on your own open invite (SI-246)
  *   POST /orgs/:slug/invites/:id/decline      decline your own open invite (SI-246)
  *   GET  /orgs/:slug/members                  the org's members and their roles (SI-247)
@@ -59,6 +61,8 @@ import {
   inviteToOrg,
   limitMessage,
   mayInvite,
+  renewInvite,
+  resendInvite,
 } from "./org-invites";
 import { LAST_ADMIN_MESSAGE } from "./orgs";
 
@@ -120,6 +124,7 @@ async function toRows(
     createdAt: invite.createdAt,
     expiresAt: invite.expiresAt,
     acceptedAt: invite.acceptedAt,
+    renewable: orgInviteState(invite, now) === "expired" && invite.withdrawnAt === null,
   }));
 }
 
@@ -145,7 +150,7 @@ async function renderPage(
     notice?: OrgInvitesNotice;
     form?: { email: string; role: OrgInviteRole };
     withdraw?: string;
-    status?: 200 | 400 | 403 | 409 | 429;
+    status?: 200 | 400 | 403 | 404 | 409 | 429;
   } = {},
 ): Promise<Response> {
   const { user, org, logger } = access;
@@ -195,7 +200,11 @@ app.get("/:slug/invites", async (c) => {
         }
       : c.req.query("withdrawn") === "1"
         ? { kind: "withdrawn" }
-        : undefined;
+        : c.req.query("resent") === "1"
+          ? { kind: "resent" }
+          : c.req.query("renewed") === "1"
+            ? { kind: "renewed" }
+            : undefined;
   return renderPage(c, access, {
     ...(notice !== undefined ? { notice } : {}),
     ...(withdraw !== undefined && isOrgInviteId(withdraw) ? { withdraw } : {}),
@@ -236,6 +245,72 @@ app.post("/:slug/invites", bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
   return renderPage(c, access, {
     notice: { kind: "error", message: refusal.message },
     form,
+    status: refusal.status,
+  });
+});
+
+app.post("/:slug/invites/:id/resend", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { user, org, logger } = access;
+  const id = c.req.param("id");
+  if (!isOrgInviteId(id)) return notFoundResponse(c);
+  const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
+  const sent = await resendInvite(c, {
+    org,
+    actorId: user.id,
+    inviteId: id,
+    origin,
+    via: "page",
+    logger,
+  });
+  if (sent.ok) return c.redirect(`/orgs/${org.slug}/invites?resent=1`, 303);
+  if (sent.reason === "failed") return serverErrorResponse(c);
+  const refusals = {
+    not_found: { status: 404, message: "That invite is not in this organization." },
+    not_open: { status: 409, message: "Only an open invite can be resent. Renew an expired one." },
+    too_soon: { status: 429, message: "That invite was already resent in the last 24 hours." },
+    not_allowed: { status: 403, message: NOT_ALLOWED_MESSAGE },
+  } as const;
+  const refusal = refusals[sent.reason];
+  return renderPage(c, access, {
+    notice: { kind: "error", message: refusal.message },
+    status: refusal.status,
+  });
+});
+
+app.post("/:slug/invites/:id/renew", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { user, org, logger } = access;
+  const id = c.req.param("id");
+  if (!isOrgInviteId(id)) return notFoundResponse(c);
+  const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
+  const renewed = await renewInvite(c, {
+    org,
+    actorId: user.id,
+    inviteId: id,
+    origin,
+    via: "page",
+    logger,
+  });
+  if (renewed.ok) return c.redirect(`/orgs/${org.slug}/invites?renewed=1`, 303);
+  if (renewed.reason === "failed") return serverErrorResponse(c);
+  if (renewed.reason === "limit") {
+    return renderPage(c, access, {
+      notice: { kind: "error", message: limitMessage(renewed.limit) },
+      status: 429,
+    });
+  }
+  const refusals = {
+    not_found: { status: 404, message: "That invite is not in this organization." },
+    not_expired: { status: 409, message: "That invite hasn't expired. Resend it instead." },
+    closed: { status: 409, message: "Only an expired, unused invite can be renewed." },
+    not_allowed: { status: 403, message: NOT_ALLOWED_MESSAGE },
+  } as const;
+  const refusal = refusals[renewed.reason];
+  return renderPage(c, access, {
+    notice: { kind: "error", message: refusal.message },
     status: refusal.status,
   });
 });
