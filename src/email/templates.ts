@@ -624,7 +624,10 @@ export function getSignupInviteEmail(data: SignupInviteEmailData): {
   html: string;
 } {
   const { email } = data;
-  const { safeUrl } = validateUrl(data.signupUrl);
+  const { isValid, safeUrl } = validateUrl(data.signupUrl);
+  // The GitHub App setup page on the same instance (SI-227), where the install
+  // link is. Built from the sign-up URL's origin, never from anything else.
+  const setupUrl = isValid ? new URL("/github/app/setup", safeUrl).toString() : undefined;
   const subject = "You're invited to Stratum";
 
   const text = `Hi there,
@@ -636,7 +639,15 @@ ${safeUrl}
 Then the quick start for invited teams walks you to a first review of a GitHub pull request:
 
 ${QUICK_START_URL}
+${
+  setupUrl
+    ? `
+To connect your GitHub repository, install the Stratum GitHub App from:
 
+${setupUrl}
+`
+    : ""
+}
 If you weren't expecting this, you can ignore this email.
 
 --
@@ -663,7 +674,14 @@ Your code management platform`;
     </table>
     <div class="text-secondary" style="${paragraph} padding-top: 24px;">
       Then the <a href="${escapeHtml(QUICK_START_URL)}" style="color: #e5e5e5;">quick start for invited teams</a> walks you to a first review of a GitHub pull request.
-    </div>
+    </div>${
+      setupUrl
+        ? `
+    <div class="text-secondary" style="${paragraph}">
+      To connect your GitHub repository, install the Stratum GitHub App from the <a href="${escapeHtml(setupUrl)}" style="color: #e5e5e5;">GitHub App setup page</a>.
+    </div>`
+        : ""
+    }
     <div class="text-secondary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 14px; line-height: 1.6; color: #a0a0a0;">
       If you weren't expecting this, you can ignore this email.
     </div>`;

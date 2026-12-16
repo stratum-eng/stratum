@@ -304,6 +304,65 @@ export async function getAppBotLogin(
   return login;
 }
 
+/** A GitHub App slug, as GitHub allows them: letters, digits and hyphens. */
+const APP_SLUG = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?$/;
+
+/**
+ * Where a person installs this deployment's GitHub App, or undefined when no
+ * slug is known (SI-227). `GITHUB_APP_SLUG` wins; unset, the slug comes from
+ * the App's own login ({@link getAppBotLogin}, cached a day). A configured
+ * value that isn't a valid slug is ignored rather than put into a link.
+ */
+export async function getAppInstallUrl(
+  env: GitHubAppEnv & Pick<Env, "GITHUB_APP_SLUG">,
+  logger: Logger,
+): Promise<string | undefined> {
+  const configured = env.GITHUB_APP_SLUG?.trim();
+  let slug: string | undefined;
+  if (configured) {
+    if (APP_SLUG.test(configured)) slug = configured;
+    else logger.warn("Ignoring GITHUB_APP_SLUG: not a GitHub App slug");
+  } else if (env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY) {
+    const login = await getAppBotLogin(env, logger);
+    const fromLogin = login?.replace(/\[bot\]$/, "");
+    if (fromLogin && APP_SLUG.test(fromLogin)) slug = fromLogin;
+  }
+  return slug === undefined ? undefined : `https://github.com/apps/${slug}/installations/new`;
+}
+
+/**
+ * Whether Stratum can act on `owner/repo` for this principal (SI-227): a
+ * linked installation covers it, or an operator binding admits the owner and
+ * the PAT is set. "unknown" when the App isn't configured or GitHub didn't
+ * answer, which callers treat as "say nothing" rather than as a gap. No token
+ * is minted.
+ */
+export async function appCoverage(
+  env: GitHubAuthEnv,
+  owner: string,
+  repo: string,
+  principal: GitHubPrincipal | null,
+  logger: Logger,
+): Promise<"covered" | "not_covered" | "unknown"> {
+  if (!(env.GITHUB_APP_ID && env.GITHUB_APP_PRIVATE_KEY)) return "unknown";
+  const installation = await getInstallationId(env, owner, repo, logger);
+  if (!installation.success) return "unknown";
+  if (installation.data.installed) {
+    const decision = await authorizeForRepo(
+      env,
+      owner,
+      principal,
+      installation.data.installationId,
+      logger,
+    );
+    if (decision.allowed) return "covered";
+  }
+  if (env.GITHUB_TOKEN && principal && (await allowlistAdmits(env, owner, principal, logger))) {
+    return "covered";
+  }
+  return "not_covered";
+}
+
 /**
  * Finds the app installation covering `owner/repo`, via KV then
  * `GET /repos/{owner}/{repo}/installation`. A 404 is an answer, not a failure:

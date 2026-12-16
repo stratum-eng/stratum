@@ -1,0 +1,2 @@
+### Added
+- **Install the GitHub App from Stratum.** The GitHub App setup page now starts with an **Install on GitHub** step, so an invited team can install the Stratum GitHub App without asking for the link. A project imported from GitHub that no linked installation covers tells its writers to connect GitHub, and the sign-up invite email links the setup page. Operators can set the App's slug with `GITHUB_APP_SLUG`; without it, the page reads the slug from GitHub.

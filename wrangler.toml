@@ -608,6 +608,13 @@ ENTITLEMENTS_ENFORCE = "0"
 # Unset, jobs take the inline budget. Inline reviews never read it.
 # ASYNC_REVIEW_TIMEOUT_MS = "600000"
 
+# The GitHub App's slug (SI-227), a plain var: /github/app/setup links
+# https://github.com/apps/<slug>/installations/new so an invited team can
+# install the app themselves. Unset, the page asks GitHub for the slug with
+# GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY, and hides the install step when
+# neither gives one. Letters, digits and hyphens only; anything else is ignored.
+# GITHUB_APP_SLUG = "your-app-slug"
+
 # Secrets — set via: wrangler secret put <NAME>
 # POSTHOG_API_KEY =  # telemetry sends route patterns only, never concrete paths
 # POSTHOG_PERSONAL_API_KEY =  # optional, person:write scope; with POSTHOG_PROJECT_ID (a var), account deletion deletes the PostHog person
@@ -845,6 +852,9 @@ binding = "CI_EXECUTOR"
 service = "stratum-ci-executor"
 
 [env.production.vars]
+# The hosted GitHub App's slug, for the install link on /github/app/setup
+# (SI-227; see the top-level [vars] comment).
+GITHUB_APP_SLUG = "stratum-eng"
 # Browser analytics: PostHog's project token (`phc_…`), loaded in users' browsers.
 # A plain var, NOT a secret — it ships in every page of HTML, and calling it a
 # secret is how a personal API key (`phx_…`) ends up published. Deliberately
@@ -1204,6 +1214,8 @@ binding = "CI_EXECUTOR"
 service = "stratum-ci-executor-staging"
 
 [env.staging.vars]
+# Staging leaves GITHUB_APP_SLUG unset: /github/app/setup reads its App's slug
+# from GitHub with the App's own credentials (SI-227).
 # Browser analytics: PostHog's project token (`phc_…`), loaded in users' browsers.
 # A plain var, NOT a secret — it ships in every page of HTML, and calling it a
 # secret is how a personal API key (`phx_…`) ends up published. Deliberately

@@ -31,6 +31,7 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
+import { getAppInstallUrl } from "../github/app-auth";
 import {
   type CurrentGitHubAccess,
   GITHUB_APP_CALLBACK_PATH,
@@ -335,6 +336,8 @@ app.get(SETUP_PATH, async (c) => {
   // ours, so naming GitHub is exact rather than a guess.
   setHtmlSecurityHeaders(c, { formAction: ["https://github.com"] });
 
+  const installUrl = await getAppInstallUrl(c.env, logger);
+
   return c.html(
     <GitHubAppSetupPage
       user={user}
@@ -346,6 +349,7 @@ app.get(SETUP_PATH, async (c) => {
       {...(pendingInstallationId !== undefined ? { pendingInstallationId } : {})}
       {...(unconfirmedInstallationId !== undefined ? { unconfirmedInstallationId } : {})}
       {...(notice !== undefined ? { notice } : {})}
+      {...(installUrl !== undefined ? { installUrl } : {})}
     />,
   );
 });

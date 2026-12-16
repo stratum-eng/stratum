@@ -3,10 +3,12 @@ import type { Context } from "hono";
 import { fetchInviteCodes, referralServiceConfigured } from "../beta/gate";
 import { type UsageBannerNotice, loadUsageBanner } from "../billing/usage-banner";
 import { buildUsageReport } from "../billing/usage-report";
+import { appCoverage } from "../github/app-auth";
 import { githubRepoKey } from "../github/issue-import";
 import { toExternalPullRequestView } from "../github/mirror-pulls";
 import { reconcileOnView } from "../github/pr-reconcile";
 import { resolveResyncSource, resyncSourceRepo } from "../github/resync";
+import { resolveGitHubRepo } from "../github/sync";
 import { cannotMintLegacyCredential } from "../middleware/auth";
 import { setHtmlSecurityHeaders } from "../middleware/security-headers";
 import { NO_ANALYTICS_HEADER } from "../middleware/web-analytics";
@@ -69,6 +71,7 @@ import {
   listRepoTags,
   resolveBranchRef,
 } from "../storage/git-ops";
+import { projectPrincipal } from "../storage/github-installations";
 import { type IssueImportRun, getLatestIssueImportRun } from "../storage/github-issue-import";
 import { getConnectionSummary } from "../storage/github-user-connections";
 import { getImportProgress } from "../storage/imports";
@@ -1578,6 +1581,7 @@ app.get("/p/:name", async (c) => {
     }
   }
 
+  const githubAppMissing = await githubAppMissingFor(c.env, project, canWrite, logger);
   logger.debug("Rendering project page", {
     name,
     fileCount: files.length,
@@ -1616,6 +1620,7 @@ app.get("/p/:name", async (c) => {
       isOwner={isOwner}
       canWrite={canWrite}
       nonce={c.get("cspNonce") ?? ""}
+      githubAppMissing={githubAppMissing}
     />,
   );
 });
@@ -2419,6 +2424,25 @@ type RepoPageData = {
    */
   behindAt?: string;
 };
+
+/**
+ * Whether the project page should tell a writer that no GitHub App
+ * installation covers the project's repository (SI-227). False for readers,
+ * for projects not imported from GitHub, and whenever coverage can't be
+ * told: a page never shows a warning it isn't sure of.
+ */
+async function githubAppMissingFor(
+  env: Env,
+  project: ProjectEntry,
+  canWrite: boolean,
+  logger: Logger,
+): Promise<boolean> {
+  if (!canWrite) return false;
+  const repo = resolveGitHubRepo(project);
+  if (!repo) return false;
+  const coverage = await appCoverage(env, repo.owner, repo.repo, projectPrincipal(project), logger);
+  return coverage === "not_covered";
+}
 
 /**
  * The repo overview's files, log and README when the KV snapshot can't serve them.
@@ -3714,6 +3738,7 @@ app.get("/:namespace/:slug", async (c) => {
     behindAt = data.behindAt;
   }
 
+  const githubAppMissing = await githubAppMissingFor(c.env, project, canWrite, logger);
   logger.debug("Rendering project page", {
     namespace,
     slug,
@@ -3758,6 +3783,7 @@ app.get("/:namespace/:slug", async (c) => {
       defaultBranch={defaultBranch}
       branchNames={branchNames}
       behindAt={behindAt}
+      githubAppMissing={githubAppMissing}
     />,
   );
 });
