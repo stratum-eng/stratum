@@ -193,8 +193,10 @@ not deleted here.
 
 - Project **admin** (the owner, or an org owner/admin), signed in as a user.
 - The project has a GitHub source and its code import has completed.
-- **Public repositories only**, for now: the import reads GitHub with an
-  instance GitHub credential, and a private repository is refused with `403`.
+- A **private** repository's issues are read only through the Stratum GitHub
+  App: an installation linked to the project's owner, with the **Issues: read**
+  permission, and a token limited to that repository. Without one the import is
+  refused with `403`. A public repository is read with the usual credential.
 - A GitHub credential must be allowed to act for the project's owner, by the
   same rule as every other GitHub call (see
   [GitHub App installations](../api/endpoints/github-app.md)). That means the

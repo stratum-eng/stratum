@@ -5,13 +5,13 @@
 
 import { parseIssueImportMessage, processIssueImportMessage } from "../github/issue-import";
 import { reconcilePromotedChanges } from "../github/pr-reconcile";
-import { syncOrImportProject } from "../services/project-sync";
+import { privateSourceAuth } from "../github/private-source";
+import { importProjectSource, syncOrImportProject } from "../services/project-sync";
 import { isTargetDeleting } from "../storage/deletion";
 import {
   type SubmoduleContentReport,
   cloneRepo,
   freshRepoToken,
-  importFromGitHub,
   scanForSubmoduleContent,
   submoduleUnsupportedError,
 } from "../storage/git-ops";
@@ -309,13 +309,13 @@ async function processImportJob(
     }
 
     // Perform the actual import
-    const importResult = await importFromGitHub(
-      env.ARTIFACTS,
-      artifactsRepoName,
-      githubUrl,
+    // A private GitHub source (SI-226) is fetched with a narrowed App token;
+    // anything else goes through Artifacts' own import, as before.
+    const importResult = await importProjectSource(
+      env,
+      project,
+      { artifactsRepoName, sourceUrl: githubUrl, branch, depth },
       logger,
-      branch,
-      depth,
     );
 
     if (!importResult.success) {
@@ -737,6 +737,7 @@ async function processSyncJob(
         branch,
         depth,
         logContext: { namespace, slug },
+        privateSource: { env, project },
       },
       logger,
     );
@@ -817,7 +818,8 @@ async function processSyncJob(
           parsed.owner,
           parsed.repo,
           branch,
-          undefined, // auth - could be enhanced to use env tokens
+          // Anonymous, except for a private source (SI-226).
+          await privateSourceAuth(env, project, logger),
           logger,
         );
         if (commitResult.success && commitResult.data) {

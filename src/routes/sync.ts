@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { privateSourceAuth } from "../github/private-source";
 import { syncOrImportProject } from "../services/project-sync";
 import { layerModeAllowed, pushMirrorMode } from "../storage/push-mirrors";
 import { writeSnapshotFromRepo } from "../storage/repo-snapshot";
@@ -52,7 +53,14 @@ export async function syncAllProjects(
     const projectLogger = logger.child({ projectName: project.name, sourceUrl });
 
     try {
-      const checkResult = await checkForSyncUpdates(env.STATE, project, undefined, projectLogger);
+      // A private source (SI-226) is checked with its narrowed token; any
+      // other project anonymously, as before.
+      const checkResult = await checkForSyncUpdates(
+        env.STATE,
+        project,
+        await privateSourceAuth(env, project, projectLogger),
+        projectLogger,
+      );
       if (!checkResult.success) {
         failed++;
         projectLogger.error("Sync update check failed", checkResult.error);
@@ -79,6 +87,7 @@ export async function syncAllProjects(
           sourceUrl,
           branch,
           logContext: { namespace: project.namespace, slug: project.slug },
+          privateSource: { env, project },
         },
         projectLogger,
       );

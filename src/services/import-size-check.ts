@@ -251,6 +251,13 @@ export function assessImportSize(facts: SourceSizeFacts, depth: number): ImportS
 export interface ImportSourceInspection {
   branch: string;
   sizeCheck: ImportSizeCheck;
+  /**
+   * What the provider said about the repository (SI-226): `private` or
+   * `public` from its metadata, `not_found` when it answered 404 (a private
+   * repository the credential used can't see looks the same as a missing one),
+   * and absent when the lookup failed for another reason.
+   */
+  sourceVisibility?: "private" | "public" | "not_found";
 }
 
 /**
@@ -290,6 +297,7 @@ export async function inspectImportSource(
 
   let historyBytes: number | undefined;
   let defaultBranch: string | undefined;
+  let sourceVisibility: ImportSourceInspection["sourceVisibility"];
   try {
     const metadata = await getProvider(parsed.provider).getRepoMetadata(
       owner,
@@ -299,12 +307,14 @@ export async function inspectImportSource(
       AbortSignal.timeout(METADATA_TIMEOUT_MS),
     );
     if (metadata.success && metadata.data) {
+      sourceVisibility = metadata.data.isPrivate ? "private" : "public";
       defaultBranch = metadata.data.defaultBranch || undefined;
       // Providers report kilobytes (GitHub: KiB of packed objects).
       if (typeof metadata.data.size === "number" && metadata.data.size >= 0) {
         historyBytes = metadata.data.size * 1024;
       }
     } else {
+      if (metadata.statusCode === 404) sourceVisibility = "not_found";
       logger.warn("Import size check: provider metadata lookup failed", {
         url,
         provider: parsed.provider,
@@ -363,7 +373,7 @@ export async function inspectImportSource(
     tipBytes: tip?.totalBytes,
     oversizedFiles: sizeCheck.oversizedFiles.length,
   });
-  return { branch, sizeCheck };
+  return { branch, sizeCheck, ...(sourceVisibility !== undefined ? { sourceVisibility } : {}) };
 }
 
 /** One message carrying the whole result, for an API or MCP caller's `error`. */

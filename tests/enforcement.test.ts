@@ -90,13 +90,14 @@ function nextUserId(): string {
 }
 
 // The import routes ask GitHub for the repository's size (SI-48); answer
-// "not found" so the check is skipped and nothing reaches GitHub. Every other
-// request goes where it would have.
+// "unavailable" so the check is skipped and nothing reaches GitHub. (A 404
+// would read as a private repository, checked against the GitHub App first:
+// SI-226.) Every other request goes where it would have.
 const realFetch = globalThis.fetch;
 function withoutGitHub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
   if (url.startsWith("https://api.github.com/")) {
-    return Promise.resolve(new Response("Not Found", { status: 404 }));
+    return Promise.resolve(new Response("Unavailable", { status: 503 }));
   }
   return realFetch(input, init);
 }

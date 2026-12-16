@@ -432,7 +432,23 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          $ref: "#/components/responses/Forbidden"
+          description: |
+            Not allowed to import here, or the GitHub repository is private
+            (or GitHub answered 404) and no Stratum GitHub App installation
+            linked to the project's owner covers it. The latter carries code
+            `GITHUB_PRIVATE_REPO_NOT_LINKED`, and `error` names the fix:
+            install the App on the repository and link it at
+            `/github/app/setup`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: |
+            GitHub didn't answer the check of a private repository's
+            installation (code `GITHUB_ERROR`). Try again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "422":
           description: |
             The repository is over a Cloudflare Artifacts limit (1 GB per

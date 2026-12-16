@@ -31,10 +31,12 @@ let queued: Array<Record<string, unknown>>;
 
 beforeEach(async () => {
   // The import route asks GitHub for the repository's size (SI-48); answer
-  // "not found" so the check is skipped and nothing leaves the test.
+  // "unavailable" so the check is skipped and nothing leaves the test. (A 404
+  // would read as a private repository, which is checked against the GitHub
+  // App first: SI-226.)
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => new Response("Not Found", { status: 404 })),
+    vi.fn(async () => new Response("Unavailable", { status: 503 })),
   );
   const { db, raw } = makeSqliteD1();
   queued = [];
