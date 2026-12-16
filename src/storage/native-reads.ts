@@ -12,6 +12,7 @@ import { type AppError, ExternalServiceError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { artifactsRepoNameFromRemote } from "./git-ops";
+import { type NativeReadHelper, fallbackReason, recordNativeRead } from "./native-read-meter";
 import { disposeRpc } from "./rpc-dispose";
 
 export { disposeRpc };
@@ -28,9 +29,25 @@ function normalizeRemote(remote: string): string {
 /**
  * Runs `use` against the Artifacts repo behind `remote`, then releases the
  * stub. Never throws: any failure, including a method the runtime lacks, is an
- * error Result, which callers read as "fall back to cloning".
+ * error Result, which callers read as "fall back to cloning". The read is
+ * counted as "other"; {@link readNatively} names the helper it is for.
  */
 export async function withNativeRepo<T>(
+  artifacts: ArtifactsNamespace,
+  remote: string,
+  logger: Logger,
+  use: (repo: ArtifactsRepo) => Promise<T>,
+): Promise<Result<T, AppError>> {
+  return readNatively("other", artifacts, remote, logger, use);
+}
+
+/**
+ * {@link withNativeRepo}, counted under `helper`: as read natively, or as
+ * fallen back with its reason (SI-257), so the clone fallbacks can be removed
+ * once they stop happening (SI-137).
+ */
+export async function readNatively<T>(
+  helper: NativeReadHelper,
   artifacts: ArtifactsNamespace,
   remote: string,
   logger: Logger,
@@ -52,11 +69,15 @@ export async function withNativeRepo<T>(
     if (normalizeRemote(info.remote) !== normalizeRemote(remote)) {
       throw new Error(`binding resolved ${name} to ${info.remote}, not ${remote}`);
     }
+    recordNativeRead(helper, "native");
     return ok(data);
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    recordNativeRead(helper, "fallback", fallbackReason(message));
     logger.warn("Artifacts native read failed", {
       remote,
-      error: error instanceof Error ? error.message : String(error),
+      helper,
+      error: message,
     });
     return err(
       new ExternalServiceError(
@@ -87,7 +108,7 @@ export async function readFilesAtBranchNative(
   logger: Logger,
   branch = "main",
 ): Promise<Result<{ commit: string; files: Map<string, string | null> }, AppError>> {
-  return withNativeRepo(artifacts, remote, logger, async (repo) => {
+  return readNatively("files-at-branch", artifacts, remote, logger, async (repo) => {
     const [head] = await repo.log({ ref: branch, limit: 1 });
     if (!head) throw new Error(`no commits on ${branch}`);
     const texts = await Promise.all(
@@ -130,7 +151,7 @@ export function nativeReviewFiles(
 } {
   return {
     async listFiles() {
-      const result = await withNativeRepo(artifacts, remote, logger, async (repo) => {
+      const result = await readNatively("review-file", artifacts, remote, logger, async (repo) => {
         const commit = await repo.readCommit(ref);
         if (!commit) throw new Error(`commit ${ref} is missing`);
         const paths: string[] = [];
@@ -162,7 +183,7 @@ export function nativeReviewFiles(
       return result.data;
     },
     async readFiles(paths) {
-      const result = await withNativeRepo(artifacts, remote, logger, async (repo) => {
+      const result = await readNatively("review-tree", artifacts, remote, logger, async (repo) => {
         const texts: (string | null)[] = [];
         for (let start = 0; start < paths.length; start += REVIEW_READ_BATCH) {
           const batch = await Promise.all(
