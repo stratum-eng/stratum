@@ -113,6 +113,12 @@ describe("MCP prompts (SI-230)", () => {
   it("names only tools the server offers", () => {
     const offered = new Set(buildTools({} as never).map((tool) => tool.name));
     for (const tool of FIRST_CHANGE_TOOLS) expect(offered.has(tool), tool).toBe(true);
+    // Every tool the text names, not only the listed ones, so a renamed tool
+    // can't leave the prompt pointing at nothing.
+    const text = PROMPTS[0]?.render({ project: "@acme/api" }) ?? "";
+    const named = new Set(text.match(/\bstratum_[a-z_]+/g));
+    expect(named).toEqual(new Set(FIRST_CHANGE_TOOLS));
+    for (const tool of named) expect(offered.has(tool), tool).toBe(true);
   });
 
   it("refuses an unknown prompt, a missing project and a project that isn't a reference", async () => {

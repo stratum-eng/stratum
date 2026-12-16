@@ -36,6 +36,8 @@ export const FIRST_CHANGE_TOOLS = [
   "stratum_whoami",
   "stratum_get_project",
   "stratum_create_workspace",
+  "stratum_get_file",
+  "stratum_list_files",
   "stratum_commit",
   "stratum_create_change",
   "stratum_get_change",
