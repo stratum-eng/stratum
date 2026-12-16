@@ -17,7 +17,24 @@
  * {@link claimSignupAdmission} right before it creates the account (and
  * {@link releaseSignupAdmission} if that fails), and calls
  * {@link recordSignupAdmission} once the account exists.
+ *
+ * An organization's invite to a teammate (SI-239, `org_invites`) admits its
+ * email the same way an instance invite does, through either switch, and the
+ * account joins that org when it is recorded. With sign-up open it admits
+ * nothing new but still brings the account into the org. Its id starts
+ * `oinv_`, an instance invite's `sinv_`, and the claim, release and record
+ * steps below go to the matching table.
  */
+import { recordAudit } from "../storage/audit";
+import {
+  claimOrgInvite,
+  findOpenOrgInvite,
+  getOrgInvite,
+  isOrgInviteId,
+  markOrgInviteAccepted,
+  releaseOrgInvite,
+} from "../storage/org-invites";
+import { ensureOrgMember } from "../storage/orgs";
 import {
   claimSignupInvite,
   findSignupInvite,
@@ -25,7 +42,7 @@ import {
   releaseSignupInvite,
 } from "../storage/signup-invites";
 import type { Env } from "../types";
-import type { Logger } from "../utils/logger";
+import { type Logger, createLogger } from "../utils/logger";
 import { admitAndDeliverCodes, betaGateEnabled, validateInviteCode } from "./gate";
 
 /** Whether new accounts need an invite. */
@@ -66,7 +83,9 @@ export async function checkSignupAdmission(
   if (inviteOnlySignup(env)) {
     let inviteId: string | undefined;
     try {
-      inviteId = (await findSignupInvite(env.DB, identity))?.id;
+      inviteId =
+        (await findSignupInvite(env.DB, identity))?.id ??
+        (await findOpenOrgInvite(env.DB, identity.email))?.id;
     } catch (error) {
       logger.error(
         "Could not read the sign-up invite list",
@@ -82,10 +101,33 @@ export async function checkSignupAdmission(
     return { allowed: false, reason: "not_invited" };
   }
   if (betaGateEnabled(env)) {
+    // An org's invite to this email admits it without a referral code. A
+    // failed read only means a code is needed, as for anyone else.
+    let orgInviteId: string | undefined;
+    try {
+      orgInviteId = (await findOpenOrgInvite(env.DB, identity.email))?.id;
+    } catch (error) {
+      logger.warn("Could not read org invites; a referral code is needed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    if (orgInviteId !== undefined) {
+      return { allowed: true, inviteId: orgInviteId, usedCode: false };
+    }
     if (!inviteCode) return { allowed: false, reason: "invite_required" };
     const check = await validateInviteCode(env, inviteCode, logger);
     if (!check.valid) return { allowed: false, reason: "invalid_invite" };
     return { allowed: true, usedCode: true };
+  }
+  // Open sign-up: nothing to admit, but an org's open invite still brings the
+  // new account into that org. A failed read only costs the join.
+  try {
+    const orgInvite = await findOpenOrgInvite(env.DB, identity.email);
+    if (orgInvite !== null) return { allowed: true, inviteId: orgInvite.id, usedCode: false };
+  } catch (error) {
+    logger.warn("Could not read org invites; signing up without one", {
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
   return { allowed: true, usedCode: false };
 }
@@ -99,12 +141,23 @@ export async function checkSignupAdmission(
  */
 export async function claimSignupAdmission(
   env: Env,
-  admission: { inviteId?: string },
+  admission: { inviteId?: string | undefined },
   logger: Logger,
 ): Promise<{ claimed: true } | { claimed: false; reason: SignupRefusal }> {
   if (admission.inviteId === undefined) return { claimed: true };
   try {
-    if (await claimSignupInvite(env.DB, admission.inviteId)) return { claimed: true };
+    const orgInvite = isOrgInviteId(admission.inviteId);
+    const claimed = orgInvite
+      ? await claimOrgInvite(env.DB, admission.inviteId)
+      : await claimSignupInvite(env.DB, admission.inviteId);
+    if (claimed) return { claimed: true };
+    if (orgInvite && !signupGated(env)) {
+      // Open sign-up needed no invite: only the org join is lost (another
+      // sign-up took it, or it was withdrawn or expired just now). Drop it so
+      // nothing records this account against an invite it didn't take.
+      admission.inviteId = undefined;
+      return { claimed: true };
+    }
     logger.warn("Sign-up invite already used", { inviteId: admission.inviteId });
     return { claimed: false, reason: "not_invited" };
   } catch (error) {
@@ -120,9 +173,16 @@ export async function releaseSignupAdmission(
 ): Promise<void> {
   if (admission.inviteId === undefined) return;
   try {
-    await releaseSignupInvite(env.DB, admission.inviteId);
-  } catch {
-    // Best effort: a claim left behind only means an admin re-invites.
+    if (isOrgInviteId(admission.inviteId)) await releaseOrgInvite(env.DB, admission.inviteId);
+    else await releaseSignupInvite(env.DB, admission.inviteId);
+  } catch (error) {
+    // The invite stays claimed and admits no one: say so, so an admin can
+    // send a new one.
+    createLogger({}).error(
+      "Could not give back a sign-up invite; it stays used",
+      error instanceof Error ? error : undefined,
+      { inviteId: admission.inviteId },
+    );
   }
 }
 
@@ -137,10 +197,68 @@ export async function recordSignupAdmission(
   account: { userId: string; email: string; inviteCode: string; source: string },
   logger: Logger,
 ): Promise<void> {
-  if (admission.inviteId !== undefined) {
+  if (admission.inviteId !== undefined && isOrgInviteId(admission.inviteId)) {
+    await joinInvitingOrg(env, admission.inviteId, account.userId, logger);
+  } else if (admission.inviteId !== undefined) {
     await markSignupInviteAccepted(env.DB, admission.inviteId, account.userId);
+    // An org may have invited the same address too: the account still joins.
+    await joinOpenOrgInvite(env, account.email, account.userId, logger);
   }
   if (admission.usedCode) {
     await admitAndDeliverCodes(env, account, logger);
+  }
+}
+
+/** Take up an org's open invite to this email, if any, for a new account. Never throws. */
+async function joinOpenOrgInvite(
+  env: Env,
+  email: string,
+  userId: string,
+  logger: Logger,
+): Promise<void> {
+  try {
+    const invite = await findOpenOrgInvite(env.DB, email);
+    if (invite === null || !(await claimOrgInvite(env.DB, invite.id))) return;
+    await joinInvitingOrg(env, invite.id, userId, logger);
+  } catch (error) {
+    logger.error("Could not take up an org invite", error instanceof Error ? error : undefined);
+  }
+}
+
+/**
+ * Record an org invite against the account it admitted, add the account to
+ * the org with the invite's role and audit it. Never throws: the account
+ * exists either way, and an org admin can add a missed member by hand.
+ */
+async function joinInvitingOrg(
+  env: Env,
+  inviteId: string,
+  userId: string,
+  logger: Logger,
+): Promise<void> {
+  try {
+    if (!(await markOrgInviteAccepted(env.DB, inviteId, userId))) return;
+    const invite = await getOrgInvite(env.DB, inviteId);
+    if (invite === null) return;
+    const joined = await ensureOrgMember(env.DB, logger, invite.orgId, userId, invite.role);
+    if (!joined.success) {
+      logger.error("Could not add an invited account to its org", joined.error, {
+        orgId: invite.orgId,
+        inviteId,
+      });
+      return;
+    }
+    await recordAudit(env.DB, logger, {
+      action: "org_invite.accepted",
+      actorType: "user",
+      actorId: userId,
+      subject: inviteId,
+      orgId: invite.orgId,
+      detail: { userId, role: invite.role, via: "signup" },
+    });
+  } catch (error) {
+    logger.error("Could not record an org invite", error instanceof Error ? error : undefined, {
+      inviteId,
+    });
   }
 }

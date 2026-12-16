@@ -30,6 +30,7 @@ import { changesRouter } from "../routes/changes";
 import { changeChecksRouter } from "../routes/checks";
 import { healthRouter } from "../routes/health";
 import { issuesRouter } from "../routes/issues";
+import { orgInvitesRouter } from "../routes/org-invites";
 import { orgsRouter } from "../routes/orgs";
 import { prFeedbackRouter } from "../routes/pr-feedback";
 import { projectsRouter } from "../routes/projects";
@@ -98,6 +99,7 @@ api.route("/api", reviewsRouter);
 // off the MCP surface: they are administrative settings with no tool, and a
 // route that is not mounted here cannot be reached by any tool call.
 api.route("/api/orgs", orgsRouter);
+api.route("/api/orgs", orgInvitesRouter);
 
 // JSON, not the HTML error pages the outer app serves: the only consumer is
 // `StratumClient`, which reads `{error}` out of the body to build the tool's

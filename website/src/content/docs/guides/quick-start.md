@@ -141,7 +141,33 @@ On `app.usestratum.dev` today, neither is open to invited projects yet, so the
 AI review reports that it did not run. Because it is advisory in the policy
 above, your change still gets its verdict from the other gates.
 
-## 6. Getting help
+## 6. Bring your team in
+
+Teammates don't need their own invite from us. Create an organization for
+your team, then invite each teammate by email. Through your agent:
+
+```text
+Invite ada@example.com to the acme organization as a member.
+```
+
+That calls `stratum_invite_org_member`. Over the API it is
+`POST /api/orgs/{slug}/invites` with `{ "email": "...", "role": "member" }`.
+
+- Someone with no account gets an email. The invite lets that address sign up,
+  and the new account joins the organization with the role you chose.
+- Someone who already has an account gets an email and joins when they accept,
+  by asking their agent to accept the invite (`stratum_accept_org_invite`).
+  The answer you get is the same either way, so inviting never shows whether
+  an address has an account.
+- An invite works for 14 days and only for the address it names. An org admin
+  lists them with `GET /api/orgs/{slug}/invites` and withdraws one with
+  `DELETE /api/orgs/{slug}/invites/{id}`.
+- Each organization holds up to 10 open invites. A withdrawn invite still
+  counts for a day.
+- While sign-up is invite-only, only an organization whose owner signed up from
+  an invite, or that the instance administrator runs, can send them.
+
+## 7. Getting help
 
 - [Troubleshooting](/guides/troubleshooting/): symptoms and fixes, by error message.
 - [FAQ](/guides/faq/), including the current limitations.

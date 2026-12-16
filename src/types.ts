@@ -468,6 +468,11 @@ export interface Env {
    * Unset or anything else: open sign-up. Existing accounts are unaffected.
    */
   SIGNUP_MODE?: string;
+  /**
+   * How many open invites one organization may hold at once (SI-239), a whole
+   * number from 0 to 100. Unset: 10. 0 stops orgs inviting.
+   */
+  ORG_INVITE_LIMIT?: string;
   /** An https page an invite-only sign-up page points uninvited people to (a waitlist). */
   SIGNUP_WAITLIST_URL?: string;
   /** "1" turns off agent-initiated signup (`/api/agent-signup`); on by default. */

@@ -1107,6 +1107,27 @@ export function buildTools(
       (a) => client.addOrgMember(a.org, a.user_id, a.role),
     ),
     tool(
+      "stratum_invite_org_member",
+      "Invite a teammate to an organization by email. The answer is the same whether or not the address has a Stratum account. With no account, the invite email lets that address sign up, even while sign-up is invite-only, and the new account joins the org with the role given. An existing account gets an email and joins when its owner accepts (stratum_accept_org_invite). An invite admits only that address, into this org, for 14 days. Org admins only, and while sign-up is invite-only only an org whose owner came in by invite (or the instance administrator) may send them; each org holds a limited number of open invites. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      {
+        org: orgArg,
+        email: { type: "string", description: "The teammate's email address" },
+        role: {
+          type: "enum",
+          values: ["member", "admin"],
+          description: "Org role they join with (default member).",
+          optional: true,
+        },
+      },
+      (a) => client.inviteOrgMember(a.org, a.email, a.role),
+    ),
+    tool(
+      "stratum_accept_org_invite",
+      "Accept an organization's invite to your account's email address and join it with the role the invite names (someone already in the org keeps their role). Answers not found when there is no open invite to your address from that org. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      { org: orgArg },
+      (a) => client.acceptOrgInvite(a.org),
+    ),
+    tool(
       "stratum_remove_org_member",
       "Remove a user from an organization. Org admins only — except that any member may remove themselves (leave), which the org's owner cannot do. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {

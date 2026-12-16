@@ -4,6 +4,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import { createOrgInvite, getOrgInvite } from "../src/storage/org-invites";
+import { createOrg } from "../src/storage/orgs";
 import { createSession } from "../src/storage/sessions";
 import {
   createSignupInvite,
@@ -282,5 +284,39 @@ describe("emailing from the invites page (SI-222)", () => {
     expect(await listSignupInvites(env.DB)).toHaveLength(2);
     const page = await (await get(res.headers.get("Location") ?? "", cookies.admin)).text();
     expect(page).toContain("but the email could not be sent. Tell them yourself.");
+  });
+});
+
+describe("org invites on the page (SI-239)", () => {
+  it("lists an org's invite with its org and role, and withdraws it", async () => {
+    const org = await createOrg(env.DB, logger, "usr_member", "Acme", "acme");
+    if (!org.success) throw org.error;
+    const invite = await createOrgInvite(env.DB, {
+      orgId: org.data.id,
+      email: "teammate@acme.test",
+      role: "admin",
+      invitedBy: "usr_member",
+      limit: 10,
+    });
+    const page = await (await get("/admin/invites", cookies.admin)).text();
+    expect(page).toContain("teammate@acme.test");
+    expect(page).toContain("Org acme, as admin");
+    expect(page).toContain("@member");
+
+    const confirm = await (await get(`/admin/invites?withdraw=${invite.id}`, cookies.admin)).text();
+    expect(confirm).toContain("Withdraw the invite for teammate@acme.test?");
+    const res = await post(`/admin/invites/${invite.id}/withdraw`, cookies.admin);
+    expect(res.status).toBe(303);
+    expect((await getOrgInvite(env.DB, invite.id))?.withdrawnAt).not.toBeNull();
+
+    const after = await (await get("/admin/invites", cookies.admin)).text();
+    expect(after).toContain("Withdrawn");
+    // A withdrawn invite has no withdraw link and can't be withdrawn again.
+    expect(after).not.toContain(`?withdraw=${invite.id}`);
+    expect((await post(`/admin/invites/${invite.id}/withdraw`, cookies.admin)).status).toBe(409);
+    const actions = (raw.prepare("SELECT action FROM audit_log").all() as { action: string }[]).map(
+      (row) => row.action,
+    );
+    expect(actions).toContain("org_invite.withdrawn");
   });
 });

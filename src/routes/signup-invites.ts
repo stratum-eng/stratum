@@ -3,7 +3,10 @@
  *
  *   GET    /api/admin/signup-invites        list every invite
  *   POST   /api/admin/signup-invites        { email } or { github }, optional { note, notify }
- *   DELETE /api/admin/signup-invites/:id    withdraw an invite
+ *   DELETE /api/admin/signup-invites/:id    withdraw an invite, or an org's (`oinv_` id)
+ *
+ * The list also carries `orgInvites`: the invites org admins sent their
+ * teammates (SI-239), which admit through the same gate.
  *
  * Administrators only: the ADMIN_API_KEY header or the ADMIN_EMAIL account,
  * as for the other `/api/admin` routes. Adding or withdrawing an invite takes
@@ -14,6 +17,13 @@ import { bodyLimit } from "hono/body-limit";
 import { inviteOnlySignup } from "../beta/signup-access";
 import { getSignupInviteEmail } from "../email/templates";
 import { recordAudit } from "../storage/audit";
+import {
+  getOrgInvite,
+  isOrgInviteId,
+  listAllOrgInvites,
+  orgInviteState,
+  withdrawOrgInvite,
+} from "../storage/org-invites";
 import {
   DuplicateInviteError,
   type SignupInvite,
@@ -160,7 +170,15 @@ app.get("/", async (c) => {
   const auth = await requireAdmin(c);
   if (!auth.ok) return forbidden("Administrator access required");
   try {
-    return ok({ inviteOnly: inviteOnlySignup(c.env), invites: await listSignupInvites(c.env.DB) });
+    const now = new Date();
+    return ok({
+      inviteOnly: inviteOnlySignup(c.env),
+      invites: await listSignupInvites(c.env.DB),
+      orgInvites: (await listAllOrgInvites(c.env.DB)).map((invite) => ({
+        ...invite,
+        state: orgInviteState(invite, now),
+      })),
+    });
   } catch (error) {
     auth.logger.error("Could not list sign-up invites", error instanceof Error ? error : undefined);
     return internalError("Could not list invites");
@@ -225,6 +243,31 @@ app.delete("/:id", async (c) => {
   const auth = await requireAdmin(c);
   if (!auth.ok) return forbidden("Administrator access required");
   const id = c.req.param("id");
+  if (isOrgInviteId(id)) {
+    let orgId: string;
+    try {
+      const invite = await getOrgInvite(c.env.DB, id);
+      if (invite === null || !(await withdrawOrgInvite(c.env.DB, id))) {
+        return notFound("Invite", id);
+      }
+      orgId = invite.orgId;
+    } catch (error) {
+      auth.logger.error(
+        "Could not withdraw an org invite",
+        error instanceof Error ? error : undefined,
+      );
+      return internalError("Could not withdraw the invite");
+    }
+    await recordAudit(c.env.DB, auth.logger, {
+      action: "org_invite.withdrawn",
+      actorType: auth.actorId !== undefined ? "user" : "system",
+      ...(auth.actorId !== undefined ? { actorId: auth.actorId } : {}),
+      subject: id,
+      orgId,
+      detail: { via: auth.via },
+    });
+    return ok({ deleted: true });
+  }
   if (!isInviteId(id)) return badRequest("Invalid invite id");
   try {
     if (!(await deleteSignupInvite(c.env.DB, id))) return notFound("Invite", id);

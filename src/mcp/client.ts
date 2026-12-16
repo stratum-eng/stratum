@@ -239,6 +239,19 @@ export class StratumClient {
     });
   }
 
+  /** Invite a teammate by email (SI-239). */
+  async inviteOrgMember(org: string, email: string, role?: "member" | "admin") {
+    return this.request<unknown>("POST", `${orgPath(org)}/invites`, {
+      email,
+      ...(role !== undefined ? { role } : {}),
+    });
+  }
+
+  /** Accept an org's invite to this account's email (SI-239). */
+  async acceptOrgInvite(org: string) {
+    return this.request<unknown>("POST", `${orgPath(org)}/invites/accept`, {});
+  }
+
   async removeOrgMember(org: string, userId: string) {
     return this.request<unknown>("DELETE", `${orgPath(org)}/members/${encodeURIComponent(userId)}`);
   }

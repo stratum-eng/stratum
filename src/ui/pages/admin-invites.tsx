@@ -13,6 +13,8 @@ export interface AdminInviteRow {
   invitedBy: string;
   createdAt: string;
   acceptedAt: string | null;
+  /** For an org's invite (SI-239) that admits no one any more: "Withdrawn" or "Expired". */
+  closed?: string;
 }
 
 export type AdminInvitesNotice =
@@ -68,11 +70,13 @@ const InviteTable: FC<{ invites: AdminInviteRow[] }> = ({ invites }) => (
             <td class="cell-block">{invite.note ?? ""}</td>
             <td data-label="Invited by">{invite.invitedBy}</td>
             <td data-label="Created">{formatDate(invite.createdAt)}</td>
-            <td data-label={invite.acceptedAt === null ? undefined : "Used"}>
-              {invite.acceptedAt === null ? "Not used" : formatDate(invite.acceptedAt)}
+            <td data-label={invite.acceptedAt === null && !invite.closed ? undefined : "Used"}>
+              {invite.acceptedAt !== null
+                ? formatDate(invite.acceptedAt)
+                : (invite.closed ?? "Not used")}
             </td>
             <td class="cell-actions">
-              {invite.acceptedAt === null ? (
+              {invite.acceptedAt === null && !invite.closed ? (
                 <a
                   class="btn btn-small btn-danger"
                   href={`/admin/invites?withdraw=${invite.id}#withdraw`}

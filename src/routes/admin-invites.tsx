@@ -18,6 +18,15 @@ import { bodyLimit } from "hono/body-limit";
 import { inviteOnlySignup } from "../beta/signup-access";
 import { recordAudit } from "../storage/audit";
 import {
+  type OrgInvite,
+  getOrgInvite,
+  isOrgInviteId,
+  listAllOrgInvites,
+  orgInviteState,
+  withdrawOrgInvite,
+} from "../storage/org-invites";
+import { findOrgSlugById } from "../storage/orgs";
+import {
   DuplicateInviteError,
   type SignupInvite,
   createSignupInvite,
@@ -97,6 +106,38 @@ async function toRows(
   }));
 }
 
+/** An org's invites (SI-239) as rows: the note names the org and the role. */
+async function orgRows(
+  c: AppContext,
+  logger: Logger,
+  invites: OrgInvite[],
+): Promise<AdminInviteRow[]> {
+  const now = new Date();
+  const slugs = new Map<string, string>();
+  for (const orgId of new Set(invites.map((invite) => invite.orgId))) {
+    const slug = await findOrgSlugById(c.env.DB, logger, orgId);
+    slugs.set(orgId, slug.success && slug.data !== null ? slug.data : "a deleted org");
+  }
+  const names = new Map<string, string>();
+  for (const id of new Set(invites.map((invite) => invite.invitedBy))) {
+    const user = await getUser(c.env.DB, id, logger);
+    names.set(id, user.success ? `@${user.data.username}` : "Unknown");
+  }
+  return invites.map((invite) => {
+    const state = orgInviteState(invite, now);
+    return {
+      id: invite.id,
+      invitee: invite.email,
+      note: `Org ${slugs.get(invite.orgId) ?? "unknown"}, as ${invite.role}`,
+      invitedBy: names.get(invite.invitedBy) ?? "Unknown",
+      createdAt: invite.createdAt,
+      acceptedAt: invite.acceptedAt,
+      ...(state === "withdrawn" ? { closed: "Withdrawn" } : {}),
+      ...(state === "expired" ? { closed: "Expired" } : {}),
+    };
+  });
+}
+
 async function renderPage(
   c: AppContext,
   logger: Logger,
@@ -110,14 +151,17 @@ async function renderPage(
 ): Promise<Response> {
   let rows: AdminInviteRow[];
   try {
-    rows = await toRows(c, logger, await listSignupInvites(c.env.DB));
+    rows = [
+      ...(await toRows(c, logger, await listSignupInvites(c.env.DB))),
+      ...(await orgRows(c, logger, await listAllOrgInvites(c.env.DB))),
+    ];
   } catch (error) {
     logger.error("Could not list sign-up invites", error instanceof Error ? error : undefined);
     return serverErrorResponse(c);
   }
   const confirm =
     opts.withdraw !== undefined
-      ? rows.find((row) => row.id === opts.withdraw && row.acceptedAt === null)
+      ? rows.find((row) => row.id === opts.withdraw && row.acceptedAt === null && !row.closed)
       : undefined;
   return c.html(
     <AdminInvitesPage
@@ -169,7 +213,9 @@ app.get("/", async (c) => {
         : undefined;
   return renderPage(c, logger, user, {
     ...(notice !== undefined ? { notice } : {}),
-    ...(withdraw !== undefined && isInviteId(withdraw) ? { withdraw } : {}),
+    ...(withdraw !== undefined && (isInviteId(withdraw) || isOrgInviteId(withdraw))
+      ? { withdraw }
+      : {}),
   });
 });
 
@@ -236,6 +282,7 @@ app.post("/:id/withdraw", async (c) => {
   const user = await adminSession(c, logger);
   if (user === null) return notFoundResponse(c);
   const id = c.req.param("id");
+  if (isOrgInviteId(id)) return withdrawOrgInviteFromPage(c, logger, user, id);
   if (!isInviteId(id)) return notFoundResponse(c);
 
   try {
@@ -274,5 +321,49 @@ app.post("/:id/withdraw", async (c) => {
   });
   return c.redirect("/admin/invites?withdrawn=1", 303);
 });
+
+/** The instance administrator withdrawing an org's invite (SI-239). */
+async function withdrawOrgInviteFromPage(
+  c: AppContext,
+  logger: Logger,
+  user: AdminUser,
+  id: string,
+): Promise<Response> {
+  let invite: OrgInvite | null;
+  try {
+    invite = await getOrgInvite(c.env.DB, id);
+    if (invite === null) return notFoundResponse(c);
+    if (orgInviteState(invite) !== "open" && orgInviteState(invite) !== "expired") {
+      return renderPage(c, logger, user, {
+        notice: {
+          kind: "error",
+          message: `The invite for ${invite.email} was already used or withdrawn, so it stays.`,
+        },
+        status: 409,
+      });
+    }
+    if (!(await withdrawOrgInvite(c.env.DB, id))) {
+      return renderPage(c, logger, user, {
+        notice: {
+          kind: "error",
+          message: `The invite for ${invite.email} was used just now, so it stays.`,
+        },
+        status: 409,
+      });
+    }
+  } catch (error) {
+    logger.error("Could not withdraw an org invite", error instanceof Error ? error : undefined);
+    return serverErrorResponse(c);
+  }
+  await recordAudit(c.env.DB, logger, {
+    action: "org_invite.withdrawn",
+    actorType: "user",
+    actorId: user.id,
+    subject: id,
+    orgId: invite.orgId,
+    detail: { via: "admin-page" },
+  });
+  return c.redirect("/admin/invites?withdrawn=1", 303);
+}
 
 export { app as adminInvitesRouter };
