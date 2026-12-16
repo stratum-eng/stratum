@@ -7046,7 +7046,13 @@ paths:
       operationId: startBulkImport
       tags: [bulk-import]
       summary: Start a bulk import job (up to 50 repositories)
-      description: Imports run in the background; poll `GET /api/bulk-import/{id}` for status. Only the caller's own namespace is allowed.
+      description: |
+        Imports run in the background; poll `GET /api/bulk-import/{id}` for
+        status. Each repository goes into the caller's own namespace, or into
+        an organization's namespace where the caller has write access (the
+        same rule as a single import). An entry for any other namespace fails
+        on its own with a message naming that rule; the rest of the batch goes
+        ahead.
       requestBody:
         required: true
         content:
@@ -7079,7 +7085,10 @@ paths:
                 type: object
                 properties:
                   jobId: { type: string }
-                  status: { type: string, example: queued }
+                  status:
+                    type: string
+                    description: The job's status as stored, the same value `GET /api/bulk-import/{id}` returns.
+                    example: processing
                   totalRepos: { type: integer }
                   message: { type: string }
         "400":
@@ -7095,10 +7104,18 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: >-
+            The job could not be stored, after three tries. Nothing was started
+            and no job id was given out; send the request again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
     get:
       operationId: listBulkImportJobs
       tags: [bulk-import]
       summary: List the caller's bulk import jobs
+      description: The caller's jobs from the last seven days, newest first, at most 50.
       responses:
         "200":
           description: Jobs, newest first
@@ -7123,6 +7140,10 @@ paths:
       operationId: getBulkImportJob
       tags: [bulk-import]
       summary: Get bulk import job status
+      description: |
+        Status is kept for seven days after the job's last update and reads
+        the same from any server. Another user's job, like an expired one,
+        answers 404.
       responses:
         "200":
           description: Job status with progress
@@ -7131,8 +7152,6 @@ paths:
               schema: { $ref: "#/components/schemas/BulkImportJobStatus" }
         "401":
           $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 

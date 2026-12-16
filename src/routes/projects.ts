@@ -1772,7 +1772,7 @@ function refuseBoundImport(): MiddlewareHandler<{ Bindings: Env }> {
  * both match a namespace. A missing org and an org the caller cannot write to
  * get the SAME 403, so the refusal does not reveal which org slugs exist.
  */
-async function resolveImportTargetOwner(
+export async function resolveImportTargetOwner(
   c: Context<{ Bindings: Env }>,
   namespace: string,
   verb: string,

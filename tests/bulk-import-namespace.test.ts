@@ -34,6 +34,44 @@ describe("bulk import namespace ownership", () => {
     expect(setProject).not.toHaveBeenCalled();
   });
 
+  it("passes the gate for an org the request resolved as writable (SI-288)", async () => {
+    const result = await processRepoImport(
+      env,
+      "job_3",
+      { url: "https://github.com/acme/api", namespace: "@acme", slug: "api", branch: "main" },
+      "user_admin",
+      "admin",
+      0,
+      1,
+      undefined,
+      undefined,
+      { id: "org_acme", type: "org" },
+    );
+    if (!result.success) {
+      expect(result.error).not.toMatch(/own namespace/i);
+    }
+  });
+
+  it("refuses an org namespace the request did not resolve as writable (SI-288)", async () => {
+    for (const targetOwner of [undefined, { id: "usr_other", type: "user" as const }]) {
+      const result = await processRepoImport(
+        env,
+        "job_4",
+        { url: "https://github.com/acme/api", namespace: "@acme", slug: "api" },
+        "user_member",
+        "member",
+        0,
+        1,
+        undefined,
+        undefined,
+        targetOwner,
+      );
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/own namespace or an organization you have write access to/);
+    }
+    expect(setProject).not.toHaveBeenCalled();
+  });
+
   it("allows importing into the caller's own namespace", async () => {
     // Own namespace passes the ownership guard (further import work is mocked out
     // via getProjectByPath NOT-FOUND → proceeds; we only assert it clears the gate).
