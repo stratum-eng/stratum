@@ -171,7 +171,12 @@ export function renderAllPages(): RenderedPage[] {
         <HomePage
           projects={[]}
           user={user}
-          setup={{ inOrg: true, hasInstallation: true, hasProject: false }}
+          setup={{
+            inOrg: true,
+            hasInstallation: true,
+            hasProject: false,
+            hasAgentConnection: false,
+          }}
         />
       ),
     ],

@@ -164,6 +164,7 @@ import {
   type SettingsNotice,
   SettingsPage,
   type UsernameChange,
+  mcpEndpointUrl,
 } from "../ui/pages/settings";
 import { SyncPage } from "../ui/pages/sync";
 import { TagsPage } from "../ui/pages/tags";
@@ -377,9 +378,10 @@ async function dashboardInvites(
 
 /**
  * The signed-in person's own team setup state, for the empty dashboard's
- * steps (SI-270). Two cheap reads, run only when the dashboard is empty: their
- * org memberships, and the GitHub App installations linked to them or to an
- * org they administer. A failed read shows that step as not done.
+ * steps (SI-270). Cheap reads, run only when the dashboard is empty: their
+ * org memberships, the GitHub App installations linked to them or to an org
+ * they administer, and their MCP connections and agent tokens (SI-286). A
+ * failed read shows that step as not done.
  */
 async function dashboardSetup(
   db: D1Database,
@@ -387,7 +389,7 @@ async function dashboardSetup(
   hasProject: boolean,
   logger: ReturnType<typeof createLogger>,
 ): Promise<DashboardSetup> {
-  const [inOrg, hasInstallation] = await Promise.all([
+  const [inOrg, hasInstallation, hasAgentConnection] = await Promise.all([
     listOrgsForUser(db, logger, user.id)
       .then((orgs) => orgs.success && orgs.data.length > 0)
       .catch(() => false),
@@ -400,8 +402,24 @@ async function dashboardSetup(
           installs.data.some((i) => i.owner !== undefined && i.suspendedAt === undefined),
       )
       .catch(() => false),
+    // SI-286: an MCP connection, or an agent with a token of its own (an
+    // agent made on the consent screen has none, and comes with a grant).
+    Promise.all([
+      // A grant bound to a deleted agent no longer authenticates, so it
+      // doesn't count; "Me" grants and named-agent grants do.
+      listGrantsForUser(db, logger, user.id).then(
+        (g) =>
+          g.success &&
+          g.data.some((grant) => grant.agent === undefined || grant.agent.name !== undefined),
+      ),
+      listAgents(db, user.id, logger).then(
+        (a) => a.success && a.data.some((agent) => agent.credential !== "oauth_grant"),
+      ),
+    ])
+      .then(([grant, token]) => grant || token)
+      .catch(() => false),
   ]);
-  return { inOrg, hasInstallation, hasProject };
+  return { inOrg, hasInstallation, hasProject, hasAgentConnection };
 }
 
 /**
@@ -779,6 +797,8 @@ async function renderSettings(
   // A notice about the action just taken outranks a listing's own failure —
   // the caller needs to know what their POST did first.
   const notice = extras.notice ?? tokens.notice ?? grants.notice;
+  // The full address to paste into a coding agent (SI-286).
+  const mcpUrl = mcpEndpointUrl(c.env.APP_URL, c.req.url);
   // The Connect GitHub form is answered with a redirect to GitHub, and Chromium
   // and WebKit hold every hop of a form's redirect chain to the page's
   // `form-action` (see `CspOptions`). Under the site-wide `'self'` the button
@@ -798,6 +818,7 @@ async function renderSettings(
       apiTokens={tokens.tokens}
       tokenBindingLabels={tokens.bindingLabels}
       oauthGrants={grants.grants}
+      {...(mcpUrl !== null ? { mcpUrl } : {})}
       // A failed read and an empty list are the same empty array, so the flag
       // is what keeps them from rendering identically — see `loadOAuthGrants`.
       oauthGrantsUnavailable={grants.notice !== undefined}
