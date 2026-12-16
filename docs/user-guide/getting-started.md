@@ -64,6 +64,17 @@ binding in every `[env.*]` block you deploy. Follow the
 [Quick Start in the README](../../README.md#quick-start) — everywhere this guide
 says `app.usestratum.dev`, substitute your own instance's origin.
 
+#### Inviting a team
+
+If your instance runs invite-only sign-up (`SIGNUP_MODE = "invite-only"`),
+sign in as its `ADMIN_EMAIL` account and open `/admin/invites`. Add each person
+by email address or GitHub login, with a note if you like; the list shows
+which invites have been used, and an unused one can be withdrawn. An email
+invite also emails the person the sign-up link and the quick start, unless you
+clear the box; a GitHub invite sends nothing, so tell that person yourself. The
+[deployment guide](../developer/deployment.md#invite-only-sign-up) has the
+same steps through the admin API.
+
 Self-hosting an unmodified Stratum obliges you to nothing. If you modify it and
 other people use your instance over a network, AGPL §13 asks you to offer them
 that version's source — one constant, `STRATUM_SOURCE_URL` in `src/version.ts`,

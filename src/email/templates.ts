@@ -604,3 +604,69 @@ Your code management platform`;
 
   return { subject, text, html: wrapEmail({ title: subject, body }) };
 }
+
+export interface SignupInviteEmailData {
+  /** The invited address: sign-up admits only this one. */
+  email: string;
+  /** Where to sign up: this instance's origin and `/auth/signup`. */
+  signupUrl: string;
+}
+
+/**
+ * Sent when an admin adds an email address to the sign-up invite list
+ * (SI-222). It carries no token or code: the sign-up page still checks the
+ * invite list, so the link alone admits no one else. The admin's note is left
+ * out, since it is written for the admin, not the person invited.
+ */
+export function getSignupInviteEmail(data: SignupInviteEmailData): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const { email } = data;
+  const { safeUrl } = validateUrl(data.signupUrl);
+  const subject = "You're invited to Stratum";
+
+  const text = `Hi there,
+
+You've been invited to Stratum. Sign up with this email address (${email}), or with the GitHub account linked to it:
+
+${safeUrl}
+
+Then the quick start for invited teams walks you to a first review of a GitHub pull request:
+
+${QUICK_START_URL}
+
+If you weren't expecting this, you can ignore this email.
+
+--
+Stratum
+Your code management platform`;
+
+  const paragraph =
+    "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 16px; line-height: 1.6; color: #a0a0a0; padding-bottom: 24px;";
+  const body = `
+    <div class="text-primary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 20px; font-weight: 600; color: #e5e5e5; padding-bottom: 16px;">
+      You're invited to Stratum
+    </div>
+    <div class="text-secondary" style="${paragraph}">
+      Sign up with <strong style="color: #e5e5e5;">${escapeHtml(email)}</strong>, or with the GitHub account linked to it.
+    </div>
+    <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+      <tr>
+        <td style="border-radius: 8px; background-color: #e5e5e5;">
+          <a href="${escapeHtml(safeUrl)}" class="button" style="display: inline-block; padding: 12px 28px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 16px; font-weight: 600; color: #0f0f0f; text-decoration: none; border-radius: 8px;">
+            Sign up
+          </a>
+        </td>
+      </tr>
+    </table>
+    <div class="text-secondary" style="${paragraph} padding-top: 24px;">
+      Then the <a href="${escapeHtml(QUICK_START_URL)}" style="color: #e5e5e5;">quick start for invited teams</a> walks you to a first review of a GitHub pull request.
+    </div>
+    <div class="text-secondary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 14px; line-height: 1.6; color: #a0a0a0;">
+      If you weren't expecting this, you can ignore this email.
+    </div>`;
+
+  return { subject, text, html: wrapEmail({ title: subject, body }) };
+}

@@ -7118,7 +7118,10 @@ paths:
         verified (magic link, or the provider's verified email, including
         organization SSO and SCIM); a GitHub invite admits a GitHub sign-up as
         that login. An invite admits one account. Audited as
-        `signup_invite.created`.
+        `signup_invite.created`. A new email invite also emails the person the
+        sign-up link and the quick start for invited teams, unless `notify` is
+        false; `emailed` in the answer says what became of that email. The
+        invite stands whether or not the email went.
       security:
         - bearerAuth: []
         - adminApiKey: []
@@ -7138,6 +7141,10 @@ paths:
                 email: { type: string, format: email }
                 github: { type: string, description: "A GitHub login; a leading @ is dropped" }
                 note: { type: string, maxLength: 200 }
+                notify:
+                  type: boolean
+                  default: true
+                  description: Email an email invite its sign-up link. False sends nothing.
       responses:
         "201":
           description: Invited
@@ -7147,6 +7154,14 @@ paths:
                 type: object
                 properties:
                   invite: { $ref: "#/components/schemas/SignupInvite" }
+                  emailed:
+                    type: string
+                    enum: [sent, skipped, not_configured, failed]
+                    description: >-
+                      `skipped` for a GitHub invite or `notify: false`;
+                      `not_configured` when this instance has no email
+                      binding or sender address; `failed` when the send
+                      failed.
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
