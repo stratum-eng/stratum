@@ -181,8 +181,10 @@ jobs:
           fi
 
       # Fails closed: a count it can't read stops the review. Runs still going or
-      # queued count too (less this one), so dispatches made together can't each
-      # see room under the cap.
+      # queued count too, so dispatches made together can't each see room under
+      # the cap. Dispatched reviews may use the whole daily cap; reviews on
+      # pull_request events stop short of it (see the `review` job), so at least
+      # WORKSHOP_RESERVED of the day's reviews are always left for the workshop.
       - name: Daily review cap
         id: cap
         if: steps.pr.outputs.review == 'true'
@@ -190,30 +192,44 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DAILY_REVIEW_CAP: "20"
         run: |
-          today=$(date -u +%Y-%m-%d)
-          runs() {
-            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/claude-review.yml/runs?created=%3E%3D${today}&status=$1&per_page=1" --jq '.total_count'
+          # Reviews today, by how the run started. A run counts only when its
+          # "Claude Code review" step ran (a run the cap stopped reviewed nothing
+          # and doesn't use the cap up), or when it hasn't finished yet. This run
+          # is left out. Sets pr_reviews and dispatched_reviews; fails with 2.
+          count_reviews() {
+            today=$(date -u +%Y-%m-%d)
+            pr_reviews=0
+            dispatched_reviews=0
+            page=1
+            while :; do
+              runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/claude-review.yml/runs?created=%3E%3D${today}&per_page=100&page=${page}" --jq '[.workflow_runs[] | "\(.id) \(.event) \(.status)"] | .[]') || return 2
+              listed=0
+              while read -r id event status; do
+                [ -n "$id" ] || continue
+                listed=$((listed + 1))
+                [ "$id" = "$GITHUB_RUN_ID" ] && continue
+                if [ "$status" = completed ]; then
+                  ran=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" --jq '[.jobs[].steps[]? | select(.name == "Claude Code review" and .conclusion != null and .conclusion != "skipped")] | length') || return 2
+                  case "$ran" in ''|*[!0-9]*) return 2 ;; esac
+                  [ "$ran" -gt 0 ] || continue
+                fi
+                if [ "$event" = workflow_dispatch ]; then
+                  dispatched_reviews=$((dispatched_reviews + 1))
+                else
+                  pr_reviews=$((pr_reviews + 1))
+                fi
+              done <<< "$runs"
+              [ "$listed" -lt 100 ] && break
+              page=$((page + 1))
+            done
           }
-          # Finished runs, then every state a run passes through before it
-          # finishes (this one is in_progress, so it is taken off below).
-          count=0
-          for state in success in_progress queued requested waiting pending; do
-            n=$(runs "$state") || {
-              echo "::error::Couldn't count today's Claude review runs; not reviewing."
-              echo "under_cap=false" >> "$GITHUB_OUTPUT"
-              exit 1
-            }
-            case "$n" in
-              ''|*[!0-9]*)
-                echo "::error::Couldn't read today's Claude review count ($n); not reviewing."
-                echo "under_cap=false" >> "$GITHUB_OUTPUT"
-                exit 1 ;;
-            esac
-            count=$((count + n))
-          done
-          count=$((count - 1))
-          if [ "$count" -lt 0 ]; then count=0; fi
-          echo "Claude review runs today, finished or going: $count (cap: $DAILY_REVIEW_CAP)"
+          if ! count_reviews; then
+            echo "::error::Couldn't count today's Claude reviews; not reviewing."
+            echo "under_cap=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          count=$((pr_reviews + dispatched_reviews))
+          echo "Claude reviews today: $count ($pr_reviews on pull requests, $dispatched_reviews dispatched; cap: $DAILY_REVIEW_CAP)"
           if [ "$count" -ge "$DAILY_REVIEW_CAP" ]; then
             echo "::warning::Daily Claude review cap reached ($count/$DAILY_REVIEW_CAP); skipping review."
             echo "under_cap=false" >> "$GITHUB_OUTPUT"
@@ -431,37 +447,59 @@ jobs:
       # Past the cap the review is skipped and the job stays green. Fails closed
       # (SI-136): a count it can't read fails the job without reviewing, which the
       # report job notes on the PR and counts toward its streak alert. Runs still
-      # going or queued count too (less this one), as in review_dispatched. Unlike
+      # going (queued or in_progress) count too, as in review_dispatched. Unlike
       # that job there's no concurrency group (it would cancel queued reviews), so
       # two runs starting in the same moment can both pass: a run or two over.
+      # Pull request reviews stop WORKSHOP_RESERVED short of the daily cap, so the
+      # workshop's dispatched reviews always have room (they once found the cap
+      # spent by evening and left a green PR unmerged).
       - name: Daily review cap
         id: cap
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DAILY_REVIEW_CAP: "20"
+          WORKSHOP_RESERVED: "5"
         run: |
-          today=$(date -u +%Y-%m-%d)
-          runs() {
-            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/claude-review.yml/runs?created=%3E%3D${today}&status=$1&per_page=1" --jq '.total_count'
+          # Reviews today, by how the run started. A run counts only when its
+          # "Claude Code review" step ran (a run the cap stopped reviewed nothing
+          # and doesn't use the cap up), or when it hasn't finished yet. This run
+          # is left out. Sets pr_reviews and dispatched_reviews; fails with 2.
+          count_reviews() {
+            today=$(date -u +%Y-%m-%d)
+            pr_reviews=0
+            dispatched_reviews=0
+            page=1
+            while :; do
+              runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/claude-review.yml/runs?created=%3E%3D${today}&per_page=100&page=${page}" --jq '[.workflow_runs[] | "\(.id) \(.event) \(.status)"] | .[]') || return 2
+              listed=0
+              while read -r id event status; do
+                [ -n "$id" ] || continue
+                listed=$((listed + 1))
+                [ "$id" = "$GITHUB_RUN_ID" ] && continue
+                if [ "$status" = completed ]; then
+                  ran=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" --jq '[.jobs[].steps[]? | select(.name == "Claude Code review" and .conclusion != null and .conclusion != "skipped")] | length') || return 2
+                  case "$ran" in ''|*[!0-9]*) return 2 ;; esac
+                  [ "$ran" -gt 0 ] || continue
+                fi
+                if [ "$event" = workflow_dispatch ]; then
+                  dispatched_reviews=$((dispatched_reviews + 1))
+                else
+                  pr_reviews=$((pr_reviews + 1))
+                fi
+              done <<< "$runs"
+              [ "$listed" -lt 100 ] && break
+              page=$((page + 1))
+            done
           }
-          count=0
-          for state in success in_progress queued requested waiting pending; do
-            n=$(runs "$state") || {
-              echo "::error::Couldn't count today's Claude review runs; not reviewing."
-              exit 1
-            }
-            case "$n" in
-              ''|*[!0-9]*)
-                echo "::error::Couldn't read today's Claude review count ($n); not reviewing."
-                exit 1 ;;
-            esac
-            count=$((count + n))
-          done
-          count=$((count - 1))
-          if [ "$count" -lt 0 ]; then count=0; fi
-          echo "Claude review runs today, finished or going: $count (cap: $DAILY_REVIEW_CAP)"
-          if [ "$count" -ge "$DAILY_REVIEW_CAP" ]; then
-            echo "::warning::Daily Claude review cap reached ($count/$DAILY_REVIEW_CAP); skipping review."
+          if ! count_reviews; then
+            echo "::error::Couldn't count today's Claude reviews; not reviewing."
+            exit 1
+          fi
+          count=$((pr_reviews + dispatched_reviews))
+          pr_cap=$((DAILY_REVIEW_CAP - WORKSHOP_RESERVED))
+          echo "Claude reviews today: $count ($pr_reviews on pull requests, cap $pr_cap; $dispatched_reviews dispatched; total cap $DAILY_REVIEW_CAP)"
+          if [ "$count" -ge "$DAILY_REVIEW_CAP" ] || [ "$pr_reviews" -ge "$pr_cap" ]; then
+            echo "::warning::Daily Claude review cap reached ($pr_reviews/$pr_cap on pull requests, $count/$DAILY_REVIEW_CAP in all); skipping review."
             echo "under_cap=false" >> "$GITHUB_OUTPUT"
           else
             echo "under_cap=true" >> "$GITHUB_OUTPUT"
