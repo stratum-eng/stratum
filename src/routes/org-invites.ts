@@ -2,6 +2,7 @@
  * An organization's invites to teammates (SI-239).
  *
  *   POST   /api/orgs/:slug/invites         { email, role? }  invite someone by email
+ *                                           { github, role? } or by GitHub username (SI-250)
  *   GET    /api/orgs/:slug/invites         the org's invites, with where each stands
  *   DELETE /api/orgs/:slug/invites/:id     withdraw an unused invite
  *   POST   /api/orgs/:slug/invites/accept  join, as the account an invite names
@@ -20,13 +21,22 @@
  * sign-up invite; an existing account gets a note and joins only when its
  * owner accepts. Every send, use and withdrawal is audited, without the
  * address.
+ *
+ * A GitHub invite (SI-250) names a GitHub account instead: the login is
+ * resolved to GitHub's numeric user id through GitHub's public API when the
+ * invite is sent, and only that id matches, at sign-up or for an existing
+ * account linked to it. No email goes out for one, since the address isn't
+ * known: the admin sends the person the sign-up link.
  */
 import { Hono } from "hono";
 import { inviteOnlySignup } from "../beta/signup-access";
 import { getOrgInviteForAccountEmail, getSignupInviteEmail } from "../email/templates";
+import { normalizeGithubLogin, resolveGithubLogin } from "../services/github-login";
 import { recordAudit, recordAuditOncePerWindow } from "../storage/audit";
 import {
   DuplicateOrgInviteError,
+  type GithubInvitee,
+  type InviteeIdentity,
   type OrgInvite,
   OrgInviteLimitError,
   type OrgInviteRole,
@@ -69,6 +79,7 @@ function view(invite: OrgInvite, now: Date) {
   return {
     id: invite.id,
     email: invite.email,
+    github: invite.githubLogin,
     role: invite.role,
     state: orgInviteState(invite, now),
     invitedBy: invite.invitedBy,
@@ -182,14 +193,17 @@ async function deliverInvite(
   origin: string,
   logger: Logger,
 ): Promise<void> {
+  // A GitHub invite has no address to write to (SI-250).
+  if (invite.email === null) return;
+  const email = invite.email;
   try {
-    const account = await getUserByEmail(env.DB, invite.email, logger);
+    const account = await getUserByEmail(env.DB, email, logger);
     if (account.success) {
       const role = await getOrgMemberRole(env.DB, logger, org.id, account.data.id);
       if (role.success && role.data !== null) return;
       await sendEmail(
         env,
-        invite.email,
+        email,
         getOrgInviteForAccountEmail({
           orgSlug: org.slug,
           invitedBy: inviter,
@@ -201,9 +215,9 @@ async function deliverInvite(
     }
     await sendEmail(
       env,
-      invite.email,
+      email,
       getSignupInviteEmail({
-        email: invite.email,
+        email,
         signupUrl: new URL("/auth/signup", origin).toString(),
         org: { slug: org.slug, invitedBy: inviter },
       }),
@@ -221,7 +235,8 @@ export type AcceptOutcome =
   | { ok: false; reason: "none" | "failed" };
 
 /**
- * Join an org on the open invite addressed to this account's email: the API's
+ * Join an org on the open invite addressed to this account's email or its
+ * linked GitHub account (SI-250): the API's
  * accept and the dashboard's Join button (SI-246) both come here. With
  * `inviteId`, only that invite is accepted, so a stale page can't accept a
  * newer invite with another role. The invite is claimed for the account
@@ -231,12 +246,15 @@ export type AcceptOutcome =
 export async function acceptOrgInvite(
   db: D1Database,
   logger: Logger,
-  input: { org: Org; userId: string; email: string; via: string; inviteId?: string },
+  input: { org: Org; userId: string; via: string; inviteId?: string } & InviteeIdentity,
 ): Promise<AcceptOutcome> {
   const { org, userId } = input;
   let invite: OrgInvite | null;
   try {
-    invite = await findOpenOrgInviteForOrg(db, org.id, input.email);
+    invite = await findOpenOrgInviteForOrg(db, org.id, {
+      email: input.email,
+      githubId: input.githubId,
+    });
     // Given an id (the dashboard's Join), only that invite will do.
     if (invite !== null && input.inviteId !== undefined && invite.id !== input.inviteId) {
       invite = null;
@@ -291,16 +309,16 @@ export interface MyOrgInvite {
 }
 
 /**
- * The open invites addressed to this account's own email, across orgs
- * (SI-246). Takes the email from the account, never from the request, so it
- * can't list someone else's.
+ * The open invites addressed to this account's own email or its linked GitHub
+ * account, across orgs (SI-246, SI-250). Takes both from the account, never
+ * from the request, so it can't list someone else's.
  */
 export async function myOrgInvites(
   db: D1Database,
   logger: Logger,
-  email: string,
+  invitee: InviteeIdentity,
 ): Promise<MyOrgInvite[]> {
-  const invites = await listOpenOrgInvitesForEmail(db, email);
+  const invites = await listOpenOrgInvitesForEmail(db, invitee);
   const names = new Map<string, string>();
   const slugs = new Map<string, string | null>();
   const out: MyOrgInvite[] = [];
@@ -342,6 +360,42 @@ async function afterResponse(
   else await work;
 }
 
+/** What an admin is told when a GitHub username can't be invited. */
+export function githubLookupMessage(reason: "invalid" | "not_found" | "not_a_user"): string {
+  switch (reason) {
+    case "invalid":
+      return "That isn't a GitHub username";
+    case "not_found":
+      return "GitHub has no account with that username";
+    case "not_a_user":
+      return "That GitHub account is an organization or a bot, which can't sign in";
+  }
+}
+
+/**
+ * Resolve the username an admin typed to the GitHub account it names now
+ * (SI-250), or the response that says why it can't be invited.
+ */
+export async function resolveGithubInvitee(
+  raw: string,
+): Promise<{ ok: true; github: GithubInvitee } | { ok: false; response: Response }> {
+  const lookup = await resolveGithubLogin(normalizeGithubLogin(raw));
+  if (lookup.found) return { ok: true, github: { id: lookup.id, login: lookup.login } };
+  if (lookup.reason === "unavailable") {
+    return {
+      ok: false,
+      response: Response.json(
+        {
+          error: "GitHub didn't answer; try again in a minute",
+          code: "GITHUB_UNAVAILABLE",
+        },
+        { status: 503 },
+      ),
+    };
+  }
+  return { ok: false, response: badRequest(githubLookupMessage(lookup.reason)) };
+}
+
 export const NOT_ALLOWED_MESSAGE =
   "This organization can't send invites yet: its owner joined before invites, so ask the Stratum team to invite your teammates.";
 
@@ -350,28 +404,28 @@ export function limitMessage(limit: number): string {
 }
 
 export type InviteOutcome =
-  | { ok: true; invite: OrgInvite; emailed: "queued" | "not_configured" }
+  | { ok: true; invite: OrgInvite; emailed: "queued" | "not_configured" | "none" }
   | { ok: false; reason: "not_allowed" | "duplicate" | "failed" }
   | { ok: false; reason: "limit"; limit: number };
 
 /**
  * Send one invite for an org admin: the API's and the org page's shared
  * path (SI-244). The caller has checked that the inviter administers the org
- * and that the email is valid. Same answer for every address; the email goes
- * out after the response.
+ * and that the email is valid, or resolved the GitHub login to its id. Same
+ * answer for every address; the email goes out after the response, and none
+ * for a GitHub invite.
  */
 export async function inviteToOrg(
   c: { env: Env; executionCtx: { waitUntil: (p: Promise<unknown>) => void } },
   opts: {
     org: Org;
     inviterId: string;
-    email: string;
     role: OrgInviteRole;
     origin: string;
     logger: Logger;
-  },
+  } & ({ email: string; github?: undefined } | { email?: undefined; github: GithubInvitee }),
 ): Promise<InviteOutcome> {
-  const { org, inviterId, email, role, origin, logger } = opts;
+  const { org, inviterId, role, origin, logger } = opts;
   if (!(await mayInvite(c.env, org, inviterId, logger))) {
     return { ok: false, reason: "not_allowed" };
   }
@@ -379,13 +433,13 @@ export async function inviteToOrg(
   const limit = orgInviteLimit(c.env.ORG_INVITE_LIMIT);
   let invite: OrgInvite;
   try {
-    invite = await createOrgInvite(c.env.DB, {
-      orgId: org.id,
-      email,
-      role,
-      invitedBy: inviterId,
-      limit,
-    });
+    const common = { orgId: org.id, role, invitedBy: inviterId, limit };
+    invite = await createOrgInvite(
+      c.env.DB,
+      opts.github !== undefined
+        ? { ...common, github: opts.github }
+        : { ...common, email: opts.email },
+    );
   } catch (error) {
     if (error instanceof OrgInviteLimitError) return { ok: false, reason: "limit", limit };
     if (error instanceof DuplicateOrgInviteError) return { ok: false, reason: "duplicate" };
@@ -398,11 +452,21 @@ export async function inviteToOrg(
     actorId: inviterId,
     subject: invite.id,
     orgId: org.id,
-    detail: { role, expiresAt: invite.expiresAt },
+    detail: {
+      role,
+      expiresAt: invite.expiresAt,
+      kind: invite.githubId !== null ? "github" : "email",
+    },
   });
 
   // The same answer for every address; who it reaches is settled afterwards.
-  const emailed = c.env.EMAIL && c.env.EMAIL_FROM_ADDRESS ? "queued" : "not_configured";
+  // A GitHub invite sends nothing (SI-250).
+  const emailed =
+    invite.email === null
+      ? "none"
+      : c.env.EMAIL && c.env.EMAIL_FROM_ADDRESS
+        ? "queued"
+        : "not_configured";
   await afterResponse(
     c,
     usernameOf(c.env, inviterId, logger).then((inviter) =>
@@ -417,7 +481,10 @@ export const RESEND_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export type ResendOutcome =
   | { ok: true; emailed: "queued" | "not_configured" }
-  | { ok: false; reason: "not_found" | "not_open" | "too_soon" | "not_allowed" | "failed" };
+  | {
+      ok: false;
+      reason: "not_found" | "not_open" | "too_soon" | "not_allowed" | "no_email" | "failed";
+    };
 
 /**
  * Send an open invite's email again (SI-248): no new row, at most once per
@@ -448,6 +515,8 @@ export async function resendInvite(
   }
   if (invite === null || invite.orgId !== org.id) return { ok: false, reason: "not_found" };
   if (orgInviteState(invite) !== "open") return { ok: false, reason: "not_open" };
+  // A GitHub invite was never emailed, so there is nothing to send again (SI-250).
+  if (invite.email === null) return { ok: false, reason: "no_email" };
   const wrote = await recordAuditOncePerWindow(
     c.env.DB,
     logger,
@@ -476,7 +545,7 @@ export async function resendInvite(
 }
 
 export type RenewInviteOutcome =
-  | { ok: true; invite: OrgInvite; emailed: "queued" | "not_configured" }
+  | { ok: true; invite: OrgInvite; emailed: "queued" | "not_configured" | "none" }
   | { ok: false; reason: "not_found" | "not_expired" | "closed" | "not_allowed" | "failed" }
   | { ok: false; reason: "limit"; limit: number };
 
@@ -529,7 +598,12 @@ export async function renewInvite(
   return {
     ok: true,
     invite,
-    emailed: c.env.EMAIL && c.env.EMAIL_FROM_ADDRESS ? "queued" : "not_configured",
+    emailed:
+      invite.email === null
+        ? "none"
+        : c.env.EMAIL && c.env.EMAIL_FROM_ADDRESS
+          ? "queued"
+          : "not_configured",
   };
 }
 
@@ -538,23 +612,41 @@ app.post("/:slug/invites", async (c) => {
   if (!access.ok) return access.response;
   const { org, userId, logger } = access;
 
-  const body = await readJsonWithLimit<{ email?: unknown; role?: unknown }>(
+  const body = await readJsonWithLimit<{ email?: unknown; github?: unknown; role?: unknown }>(
     c,
     MAX_INVITE_BODY_BYTES,
     logger,
   );
   if (body instanceof Response) return body;
-  if (typeof body.email !== "string" || !validateEmail(body.email.trim(), logger).success) {
-    return badRequest("email must be a valid email address");
+  if ((body.email === undefined) === (body.github === undefined)) {
+    return badRequest("give exactly one of email or github");
   }
   if (body.role !== undefined && body.role !== "member" && body.role !== "admin") {
     return badRequest('role must be "member" or "admin"');
   }
-  const email = normalizeInviteValue(body.email);
   const role: OrgInviteRole = body.role === "admin" ? "admin" : "member";
-
   const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
-  const sent = await inviteToOrg(c, { org, inviterId: userId, email, role, origin, logger });
+
+  let sent: InviteOutcome;
+  if (body.github !== undefined) {
+    if (typeof body.github !== "string") return badRequest("github must be a GitHub username");
+    const resolved = await resolveGithubInvitee(body.github);
+    if (!resolved.ok) return resolved.response;
+    sent = await inviteToOrg(c, {
+      org,
+      inviterId: userId,
+      github: resolved.github,
+      role,
+      origin,
+      logger,
+    });
+  } else {
+    if (typeof body.email !== "string" || !validateEmail(body.email.trim(), logger).success) {
+      return badRequest("email must be a valid email address");
+    }
+    const email = normalizeInviteValue(body.email);
+    sent = await inviteToOrg(c, { org, inviterId: userId, email, role, origin, logger });
+  }
   if (!sent.ok) {
     if (sent.reason === "not_allowed") {
       return c.json({ error: NOT_ALLOWED_MESSAGE, code: "ORG_INVITES_NOT_ALLOWED" }, 403);
@@ -564,7 +656,13 @@ app.post("/:slug/invites", async (c) => {
     }
     if (sent.reason === "duplicate") {
       return c.json(
-        { error: "That email already has an open invite", code: "ALREADY_INVITED" },
+        {
+          error:
+            body.github !== undefined
+              ? "That GitHub account already has an open invite"
+              : "That email already has an open invite",
+          code: "ALREADY_INVITED",
+        },
         409,
       );
     }
@@ -595,6 +693,7 @@ app.post("/:slug/invites/accept", async (c) => {
     org,
     userId,
     email: user.data.email,
+    githubId: user.data.githubId,
     via: "accept",
   });
   if (!joined.ok) {
@@ -643,6 +742,15 @@ app.post("/:slug/invites/:id/resend", async (c) => {
       {
         error: "Only an open invite can be resent; renew an expired one",
         code: "INVITE_NOT_OPEN",
+      },
+      409,
+    );
+  }
+  if (sent.reason === "no_email") {
+    return c.json(
+      {
+        error: "A GitHub invite has no email to resend; send the person the sign-up link",
+        code: "INVITE_HAS_NO_EMAIL",
       },
       409,
     );
