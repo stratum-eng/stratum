@@ -9,7 +9,7 @@ import { isTargetDeleting } from "../storage/deletion";
 import { recordGaugeCharge } from "../storage/gauge-index";
 import { isAccountLinkedTo } from "../storage/github-installations";
 import { getOrgBySlug } from "../storage/orgs";
-import { getProjectAlias, setProjectAlias } from "../storage/project-alias";
+import { deleteProjectAlias, getProjectAlias, setProjectAlias } from "../storage/project-alias";
 import { projectRepoName, recordArtifactsRepoOwner } from "../storage/project-repo";
 import { deleteProject, getProjectByPath, setProject } from "../storage/state";
 import type { CredentialBinding, Env, ProjectEntry } from "../types";
@@ -59,9 +59,10 @@ function refuse(message: string, code: string, status: number): Result<never, Ap
  * installation is linked to the org, and a private project fits the org's
  * private-project limit.
  *
- * Writes go in an order where a failure partway leaves a working project at
- * the new path: the new record first, then the alias and indexes, then the D1
- * copies of the path, and the old record last.
+ * Writes go in a set order: the new record, then the alias and repo index,
+ * then the D1 copies of the path in one batch, and the old record last. A
+ * failure before the batch is rolled back; a failure after it leaves the
+ * project at the new path, and calling the move again finishes it.
  */
 export async function moveProjectToOrg(
   env: Env,
@@ -104,10 +105,17 @@ export async function moveProjectToOrg(
 
   const to = { namespace: `@${org.slug}`, slug: project.slug };
   const taken = await getProjectByPath(env.STATE, to.namespace, to.slug, logger);
-  if (taken.success) {
+  // The same project already at the new path is a move that stopped partway
+  // (the old record is deleted last): finish it rather than refuse it.
+  const resuming =
+    taken.success &&
+    taken.data.id === project.id &&
+    taken.data.ownerType === "org" &&
+    taken.data.ownerId === org.id;
+  if (taken.success && !resuming) {
     return refuse(`${to.namespace}/${to.slug} already holds a project`, "TARGET_TAKEN", 409);
   }
-  if (taken.error.code !== "NOT_FOUND") return err(taken.error);
+  if (!taken.success && taken.error.code !== "NOT_FOUND") return err(taken.error);
   if (await getProjectAlias(env.STATE, to.namespace, to.slug, logger)) {
     return refuse(
       `${to.namespace}/${to.slug} still sends visitors to a project that moved from there`,
@@ -155,7 +163,8 @@ export async function moveProjectToOrg(
 
   let gaugeSubjectId: string | undefined;
   let release: GaugeRelease | undefined;
-  if (project.visibility === "private") {
+  // A resumed move was already counted against the org's private-project limit.
+  if (project.visibility === "private" && !resuming) {
     const gauge = await checkPrivateProjectGauge(env, logger, {
       actorUserId: actor.userId,
       username: actor.username,
@@ -171,7 +180,15 @@ export async function moveProjectToOrg(
   }
 
   try {
-    return await writeMove(env, logger, { project, org, to, from, gaugeSubjectId, actor });
+    const preserved = resuming && taken.success ? taken.data.gaugeSubjectId : undefined;
+    return await writeMove(env, logger, {
+      project,
+      org,
+      to,
+      from,
+      gaugeSubjectId: gaugeSubjectId ?? preserved,
+      actor,
+    });
   } finally {
     await release?.();
   }
@@ -226,6 +243,7 @@ async function writeMove(
       error instanceof Error ? error : undefined,
       { projectId: project.id },
     );
+    await rollBack(env.STATE, project, to, from, logger);
     return err(new AppError("Failed to record the project's old path", "STORAGE_ERROR", 500));
   }
 
@@ -260,12 +278,18 @@ async function writeMove(
       error instanceof Error ? error : undefined,
       { projectId: project.id },
     );
+    await rollBack(env.STATE, project, to, from, logger);
     return err(new AppError("Failed to update the project's path", "DATABASE_ERROR", 500));
   }
 
   await moveKvSidecars(env.STATE, from, to, logger);
 
-  const removed = await deleteProject(env.STATE, from.namespace, from.slug, logger);
+  // Past the D1 batch the database already names the new path, so the move
+  // goes forward: the old record must go, or its old owner keeps reaching the
+  // project through it. One retry here; a failure after that is finished by
+  // calling the move again, which resumes it.
+  let removed = await deleteProject(env.STATE, from.namespace, from.slug, logger);
+  if (!removed.success) removed = await deleteProject(env.STATE, from.namespace, from.slug, logger);
   if (!removed.success) return err(removed.error);
 
   await recordAudit(env.DB, logger, {
@@ -277,6 +301,32 @@ async function writeMove(
     detail: { from: `${from.namespace}/${from.slug}`, to: display, orgId: org.id },
   });
   return ok({ project: moved, from });
+}
+
+/**
+ * Undo a move that failed before the database named the new path: drop the
+ * record at the new path and the alias, and write the original record back so
+ * its id index points at the old path again. Best effort; what it can't undo
+ * is finished by calling the move again, which resumes it.
+ */
+async function rollBack(
+  kv: KVNamespace,
+  original: ProjectEntry,
+  to: { namespace: string; slug: string },
+  from: { namespace: string; slug: string },
+  logger: Logger,
+): Promise<void> {
+  try {
+    await deleteProject(kv, to.namespace, to.slug, logger);
+    await setProject(kv, original, logger);
+    await deleteProjectAlias(kv, from.namespace, from.slug);
+  } catch (error) {
+    logger.error(
+      "Could not roll back a failed project move",
+      error instanceof Error ? error : undefined,
+      { projectId: original.id },
+    );
+  }
 }
 
 /** What still runs against the project: an evaluation, or an import or sync. */

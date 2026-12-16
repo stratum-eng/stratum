@@ -87,6 +87,7 @@ Returns `200` with `{ "project": {…}, "from": "@ada/api", "to": "@acme/api" }`
 | `409` | `TARGET_TAKEN` | The organization already has a project at that name, or one that moved away from it |
 | `409` | `CHANGE_EVALUATING` | A change is still being evaluated |
 | `409` | `IMPORT_RUNNING` | An import or sync is still running |
+| `409` | `TARGET_DELETING` | The project is being deleted |
 | `409` | `GITHUB_NOT_LINKED` | The project is linked to a GitHub repository whose Stratum GitHub App installation isn't linked to the organization; link it in the organization's settings first |
 
 Workspace remotes keep working, since they don't contain the project's path.

@@ -3,7 +3,12 @@ import { moveProjectToOrg } from "../src/services/project-move";
 import { getProjectAlias } from "../src/storage/project-alias";
 import { projectForChange } from "../src/storage/project-for-change";
 import { artifactsRepoOwner, repoNameForNewProject } from "../src/storage/project-repo";
-import { getProjectById, getProjectByPath, setProject } from "../src/storage/state";
+import {
+  getProjectById,
+  getProjectByPath,
+  projectIdIndexKey,
+  setProject,
+} from "../src/storage/state";
 import type { CredentialBinding, Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
@@ -150,6 +155,56 @@ describe("moving a personal project into an organization (SI-254)", () => {
       namespace: "@acme",
       slug: "api",
     });
+  });
+});
+
+describe("a move that fails partway (SI-254)", () => {
+  it("keeps the id index pointing at the moved project", async () => {
+    const { env, kv } = await world();
+    expect((await move(env)).success).toBe(true);
+    const indexed = kv.store.get(projectIdIndexKey("p-api"));
+    expect(indexed).toBeDefined();
+    expect(String(indexed)).toContain("@acme");
+  });
+
+  it("is rolled back when the database update fails, so the old owner keeps only the old path", async () => {
+    const { env, kv } = await world();
+    const failing = {
+      ...env,
+      DB: new Proxy(env.DB, {
+        get(target, prop, receiver) {
+          if (prop === "batch") return () => Promise.reject(new Error("d1 down"));
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      }),
+    } as Env;
+    const run = await move(failing);
+    expect(run.success).toBe(false);
+    expect((await getProjectByPath(kv, "@acme", "api", logger)).success).toBe(false);
+    const still = await getProjectByPath(kv, "@ada", "api", logger);
+    expect(still.success && still.data.ownerType).toBe("user");
+    const byId = await getProjectById(kv, "p-api", logger);
+    expect(byId.success && byId.data.namespace).toBe("@ada");
+    expect(await getProjectAlias(kv, "@ada", "api", logger)).toBeNull();
+    // And the move can simply be tried again.
+    expect((await move(env)).success).toBe(true);
+  });
+
+  it("is finished by trying again when the old record outlived it", async () => {
+    const { env, kv } = await world();
+    // A move that wrote the new record and stopped before deleting the old one.
+    await setProject(
+      kv,
+      personalProject({ namespace: "@acme", ownerType: "org", ownerId: "org_acme" }),
+      logger,
+    );
+    await setProject(kv, personalProject(), logger);
+    const run = await move(env);
+    expect(run.success).toBe(true);
+    expect((await getProjectByPath(kv, "@ada", "api", logger)).success).toBe(false);
+    const atNew = await getProjectByPath(kv, "@acme", "api", logger);
+    expect(atNew.success && atNew.data.ownerType).toBe("org");
   });
 });
 
