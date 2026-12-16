@@ -226,7 +226,7 @@ describe("deleteAccountCascade", () => {
     );
   });
 
-  it("withdraws the invites the account sent, audited in the same batch, before its memberships go (SI-274)", async () => {
+  it("withdraws the invites the account sent, audited in the same batch, after its memberships go (SI-274, SI-280)", async () => {
     const kv = makeKvStub(50);
     const { db, executed } = makeAccountD1();
     const result = await deleteAccountCascade(makeEnv(db, kv.kv), "usr_1", mockLogger);
@@ -258,7 +258,9 @@ describe("deleteAccountCascade", () => {
     expect(audit && executed.indexOf(audit)).toBeLessThan(
       withdraw ? executed.indexOf(withdraw) : -1,
     );
-    expect(sqlIndex(executed, "UPDATE org_invites SET withdrawn_at")).toBeLessThan(
+    // After the memberships go (SI-280): a new invite needs its sender in the
+    // org, so none can land after this, and one that raced it is caught here.
+    expect(sqlIndex(executed, "UPDATE org_invites SET withdrawn_at")).toBeGreaterThan(
       sqlIndex(executed, "DELETE FROM org_members WHERE user_id = ?"),
     );
   });
@@ -568,6 +570,7 @@ describe("deleteAccountCascade withdraws the account's org invites against real 
       const org = await createOrg(db, mockLogger, "usr_owner", slug, slug);
       if (!org.success) throw org.error;
       await addOrgMember(db, mockLogger, org.data.id, GONE, "admin");
+      await addOrgMember(db, mockLogger, org.data.id, "usr_owner", "admin");
       orgIds.push(org.data.id);
     }
     const [acme = "", globex = ""] = orgIds;

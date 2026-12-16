@@ -35,10 +35,11 @@ import {
   findOpenOrgInviteForGithub,
   getOrgInvite,
   isOrgInviteId,
+  joinOrgOnInvite,
   markOrgInviteAccepted,
   releaseOrgInvite,
+  releaseOrgInviteFor,
 } from "../storage/org-invites";
-import { ensureOrgMember } from "../storage/orgs";
 import {
   claimSignupInvite,
   findSignupInvite,
@@ -362,9 +363,14 @@ async function joinInvitingOrg(
     if (!(await markOrgInviteAccepted(env.DB, inviteId, userId))) return;
     const invite = await getOrgInvite(env.DB, inviteId);
     if (invite === null) return;
-    const joined = await ensureOrgMember(env.DB, logger, invite.orgId, userId, invite.role);
-    if (!joined.success) {
-      logger.error("Could not add an invited account to its org", joined.error, {
+    // One write adds the account only while the invite's sender is still in
+    // the org (SI-280).
+    const joined = await joinOrgOnInvite(env.DB, inviteId, userId);
+    if (joined === "refused") {
+      // The sender left the org after the claim: give the record back, so
+      // the invite doesn't read as used by an account it never admitted.
+      await releaseOrgInviteFor(env.DB, inviteId, userId);
+      logger.info("Org invite not taken up: its sender left the org", {
         orgId: invite.orgId,
         inviteId,
       });

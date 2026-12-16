@@ -36,15 +36,18 @@ import { recordAudit, recordAuditOncePerWindow } from "../storage/audit";
 import {
   DuplicateOrgInviteError,
   type GithubInvitee,
+  type InviteJoinOutcome,
   type InviteeIdentity,
   type OrgInvite,
   OrgInviteLimitError,
   type OrgInviteRole,
+  OrgInviteSenderGoneError,
   claimOrgInviteFor,
   createOrgInvite,
   findOpenOrgInviteForOrg,
   getOrgInvite,
   isOrgInviteId,
+  joinOrgOnInvite,
   listOpenOrgInvitesForEmail,
   listOrgInvites,
   listRecentlyExpiredOrgInvitesForEmail,
@@ -54,14 +57,7 @@ import {
   renewOrgInvite,
   withdrawOrgInvite,
 } from "../storage/org-invites";
-import {
-  type Org,
-  ensureOrgMember,
-  getOrg,
-  getOrgBySlug,
-  getOrgMemberRole,
-  isOrgAdmin,
-} from "../storage/orgs";
+import { type Org, getOrg, getOrgBySlug, getOrgMemberRole, isOrgAdmin } from "../storage/orgs";
 import { normalizeInviteValue } from "../storage/signup-invites";
 import { getUser, getUserByEmail } from "../storage/users";
 import type { Env } from "../types";
@@ -267,9 +263,25 @@ export async function acceptOrgInvite(
     logger.error("Could not read an org invite", error instanceof Error ? error : undefined);
     return { ok: false, reason: "failed" };
   }
-  const joined = await ensureOrgMember(db, logger, org.id, userId, invite.role);
-  if (!joined.success) {
-    // Not joined, so the invite stays open for another try.
+  // One write adds the account only while the invite's sender is still in
+  // the org (SI-280); a sender removed since the claim admits no one.
+  let joined: InviteJoinOutcome | "failed";
+  try {
+    joined = await joinOrgOnInvite(db, invite.id, userId);
+  } catch (error) {
+    logger.error(
+      "Could not add an invited account to its org",
+      error instanceof Error ? error : undefined,
+      {
+        inviteId: invite.id,
+      },
+    );
+    joined = "failed";
+  }
+  if (joined === "failed" || joined === "refused") {
+    // Not joined, so the claim is given back: after a failed write the
+    // invite is open for another try; after a refusal its sender has left
+    // the org and every read and claim refuses it.
     try {
       await releaseOrgInviteFor(db, invite.id, userId);
     } catch (error) {
@@ -279,7 +291,7 @@ export async function acceptOrgInvite(
         { inviteId: invite.id },
       );
     }
-    return { ok: false, reason: "failed" };
+    return { ok: false, reason: joined === "refused" ? "none" : "failed" };
   }
   // Audit never throws: the join and the invite already agree.
   await recordAudit(db, logger, {
@@ -465,6 +477,12 @@ export async function inviteToOrg(
   } catch (error) {
     if (error instanceof OrgInviteLimitError) return { ok: false, reason: "limit", limit };
     if (error instanceof DuplicateOrgInviteError) return { ok: false, reason: "duplicate" };
+    if (error instanceof OrgInviteSenderGoneError) {
+      // Removed from the org during this request (SI-280). A retry is
+      // refused at the admin check, with its own message.
+      logger.info("Invite not sent: the sender left the org", { orgId: org.id });
+      return { ok: false, reason: "failed" };
+    }
     logger.error("Could not create an org invite", error instanceof Error ? error : undefined);
     return { ok: false, reason: "failed" };
   }
