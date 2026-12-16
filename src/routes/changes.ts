@@ -62,7 +62,7 @@ import {
   resolveBillingSubject,
 } from "../storage/costs";
 import { isTargetDeleting } from "../storage/deletion";
-import { listEvalRuns } from "../storage/eval-runs";
+import { listEvalRuns, reviewPending } from "../storage/eval-runs";
 import {
   getExternalPullRequestByChange,
   listExternalChangeIds,
@@ -940,6 +940,9 @@ app.get("/changes/:id", async (c) => {
   logger.info("Change retrieved", { changeId: id });
   return ok({
     change: changeForViewer(change, canWrite),
+    // True while the AI review on the latest evaluation is still running
+    // (SI-282): the change can read `accepted` before its findings exist.
+    reviewPending: reviewPending(evalRunsResult.data),
     evalRuns: evalRunsResult.data.map((run) => evalRunForViewer(run, canWrite)),
     costs: costsResult.success ? costsResult.data : [],
     ...(external.success && external.data !== null
@@ -3242,6 +3245,21 @@ app.post("/changes/:id/github-pr", async (c) => {
   }
 });
 
+/**
+ * `{ reviewPending }` for a promotion's answer (SI-282): promoting stays
+ * allowed while the AI review runs, since it is advisory, but the caller is
+ * told its findings aren't in yet. Empty when the runs can't be read, rather
+ * than a guess either way.
+ */
+async function reviewPendingField(
+  db: D1Database,
+  logger: Logger,
+  changeId: string,
+): Promise<{ reviewPending?: boolean }> {
+  const runs = await listEvalRuns(db, logger, changeId);
+  return runs.success ? { reviewPending: reviewPending(runs.data) } : {};
+}
+
 async function promoteToGitHub(
   c: Context<{ Bindings: Env }, "/changes/:id/github-pr">,
   timing: PromotionTiming,
@@ -3777,6 +3795,7 @@ async function promoteToGitHub(
     );
     return okOrFormRedirect(c, id, {
       changeId: id,
+      ...(await reviewPendingField(c.env.DB, logger, id)),
       github: {
         owner: repo.owner,
         repo: repo.repo,
@@ -4060,6 +4079,7 @@ async function promoteToGitHub(
   });
   return okOrFormRedirect(c, id, {
     changeId: id,
+    ...(await reviewPendingField(c.env.DB, logger, id)),
     github: {
       owner: repo.owner,
       repo: repo.repo,

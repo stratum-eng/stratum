@@ -108,6 +108,9 @@ describe("MCP prompts (SI-230)", () => {
     expect(text).toContain("`.github/`");
     expect(text).toMatch(/merging the pull request happens on GitHub, by a person/);
     expect(text).toContain("landed");
+    // Waits for the background AI review before reading findings or promoting (SI-282).
+    expect(text).toContain("`reviewPending: true`");
+    expect(text).toMatch(/accepted\` and \`reviewPending\` is false, call stratum_promote_change/);
   });
 
   it("names only tools the server offers", () => {

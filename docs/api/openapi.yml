@@ -3251,6 +3251,12 @@ paths:
                 type: object
                 properties:
                   change: { $ref: "#/components/schemas/Change" }
+                  reviewPending:
+                    type: boolean
+                    description: >-
+                      True while the AI review on the change's latest evaluation is still
+                      running in the background. The change can already read `accepted`;
+                      wait for this to be false before acting on findings or promoting.
                   evalRuns:
                     type: array
                     items: { $ref: "#/components/schemas/EvalRun" }
