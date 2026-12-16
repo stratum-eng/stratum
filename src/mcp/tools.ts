@@ -1141,10 +1141,15 @@ export function buildTools(
     ),
     tool(
       "stratum_invite_org_member",
-      "Invite a teammate to an organization by email. The answer is the same whether or not the address has a Stratum account. The email is attempted after the answer; `emailed: queued` means attempted, not delivered. With no account, the invite lets that address sign up, even while sign-up is invite-only, and the new account joins the org with the role given. An existing account joins when its owner accepts (stratum_accept_org_invite). An invite admits only that address, into this org, for 14 days. Org admins only, and while sign-up is invite-only only an org whose owner came in by invite may send them, except an org the instance administrator owns or the instance administrator inviting as an org admin; each org holds a limited number of open invites. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Invite a teammate to an organization by email, or by GitHub username (`github`) for someone who signs in with GitHub: give exactly one. A GitHub invite is resolved to the GitHub account's numeric id when sent, admits only a Continue with GitHub sign-up by that account (or an existing account linked to it), and sends no email, so tell the person to sign up. For an email invite, the answer is the same whether or not the address has a Stratum account. The email is attempted after the answer; `emailed: queued` means attempted, not delivered. With no account, the invite lets that address sign up, even while sign-up is invite-only, and the new account joins the org with the role given. An existing account joins when its owner accepts (stratum_accept_org_invite). An invite admits only that address, into this org, for 14 days. Org admins only, and while sign-up is invite-only only an org whose owner came in by invite may send them, except an org the instance administrator owns or the instance administrator inviting as an org admin; each org holds a limited number of open invites. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {
         org: orgArg,
-        email: { type: "string", description: "The teammate's email address" },
+        email: { type: "string", description: "The teammate's email address", optional: true },
+        github: {
+          type: "string",
+          description: "The teammate's GitHub username, instead of an email",
+          optional: true,
+        },
         role: {
           type: "enum",
           values: ["member", "admin"],
@@ -1152,17 +1157,26 @@ export function buildTools(
           optional: true,
         },
       },
-      (a) => client.inviteOrgMember(a.org, a.email, a.role),
+      (a) => {
+        if ((a.email === undefined) === (a.github === undefined)) {
+          throw new InvalidArgumentError("Give exactly one of email or github.");
+        }
+        return client.inviteOrgMember(
+          a.org,
+          a.github !== undefined ? { github: a.github } : { email: a.email as string },
+          a.role,
+        );
+      },
     ),
     tool(
       "stratum_list_my_org_invites",
-      "List the open organization invites addressed to your account's email: each one's id, org slug, role, the inviting admin's username and when it expires. Join one with stratum_accept_org_invite. User credentials only (agent tokens are refused); not available to a token bound to one project or org.",
+      "List the open organization invites addressed to your account's email or to the GitHub account linked to it: each one's id, org slug, role, the inviting admin's username and when it expires. Join one with stratum_accept_org_invite. User credentials only (agent tokens are refused); not available to a token bound to one project or org.",
       {},
       () => client.listMyOrgInvites(),
     ),
     tool(
       "stratum_accept_org_invite",
-      "Accept an organization's invite to your account's email address and join it with the role the invite names (someone already in the org keeps their role). Answers not found when there is no open invite to your address from that org. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Accept an organization's invite to your account's email address, or to the GitHub account linked to it, and join it with the role the invite names (someone already in the org keeps their role). Answers not found when there is no open invite to your address from that org. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       { org: orgArg },
       (a) => client.acceptOrgInvite(a.org),
     ),

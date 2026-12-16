@@ -336,18 +336,23 @@ async function welcomeProject(
  */
 async function dashboardInvites(
   c: Context<{ Bindings: Env }>,
-  email: string,
+  user: { id: string; email: string },
   logger: ReturnType<typeof createLogger>,
 ): Promise<DashboardInvite[]> {
   if (c.get("authVia") !== "session" || c.get("agentOwnerId") !== undefined) return [];
   try {
-    return (await myOrgInvites(c.env.DB, logger, email)).map((invite) => ({
-      id: invite.id,
-      org: invite.org,
-      role: invite.role,
-      invitedBy: invite.invitedBy,
-      expiresAt: invite.expiresAt,
-    }));
+    // The account's linked GitHub account, for invites to it (SI-250).
+    const account = await getUser(c.env.DB, user.id, logger);
+    const githubId = account.success ? account.data.githubId : undefined;
+    return (await myOrgInvites(c.env.DB, logger, { email: user.email, githubId })).map(
+      (invite) => ({
+        id: invite.id,
+        org: invite.org,
+        role: invite.role,
+        invitedBy: invite.invitedBy,
+        expiresAt: invite.expiresAt,
+      }),
+    );
   } catch (error) {
     logger.warn("Could not load org invites for the dashboard", { error });
     return [];
@@ -430,7 +435,7 @@ app.get("/", async (c) => {
   const publicProject = !user && view.length === 0 ? await welcomeProject(c.env, logger) : null;
   const [orgInvites, inviteNotice] = user
     ? await Promise.all([
-        dashboardInvites(c, user.email, logger),
+        dashboardInvites(c, user, logger),
         dashboardInviteNotice(c, user.id, logger),
       ])
     : [[], null];

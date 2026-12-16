@@ -177,8 +177,28 @@ describe("inviting from the page", () => {
     const res = await post("/orgs/acme/invites", cookies.admin, { email: "not an email" });
     expect(res.status).toBe(400);
     const page = await res.text();
-    expect(page).toContain("Enter a valid email address.");
+    expect(page).toContain("Enter a valid email address or GitHub username.");
     expect(page).toContain('value="not an email"');
+  });
+
+  it("invites by GitHub username and says to send the sign-up link (SI-250)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ id: 583231, login: "octocat", type: "User" })),
+    );
+    try {
+      const res = await post("/orgs/acme/invites", cookies.admin, { email: "@octocat" });
+      expect(res.status).toBe(303);
+      const location = res.headers.get("Location") ?? "";
+      expect(location).toContain("invited_github=octocat");
+      const page = await (await get(location, cookies.admin)).text();
+      expect(page).toContain("Invited @octocat on GitHub.");
+      expect(page).toContain("/auth/signup");
+      // No Resend for a GitHub invite: there was no email.
+      expect(page).not.toContain("/resend");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("refuses a second open invite to the same address", async () => {

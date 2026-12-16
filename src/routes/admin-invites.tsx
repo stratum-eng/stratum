@@ -129,7 +129,7 @@ async function orgRows(
     const state = orgInviteState(invite, now);
     return {
       id: invite.id,
-      invitee: invite.email,
+      invitee: invite.email ?? `@${invite.githubLogin ?? invite.githubId} on GitHub`,
       note: `Org ${slugs.get(invite.orgId) ?? "unknown"}, as ${invite.role}`,
       invitedBy: names.get(invite.invitedBy) ?? "Unknown",
       createdAt: invite.createdAt,

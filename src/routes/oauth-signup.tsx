@@ -255,7 +255,7 @@ app.get("/", async (c) => {
   if (inviteOnly && !betaGate) {
     const admission = await checkSignupAdmission(
       c.env,
-      { email: record.email, githubLogin: record.github?.login },
+      { email: record.email, githubLogin: record.github?.login, githubId: record.github?.id },
       undefined,
       logger,
     );
@@ -412,7 +412,7 @@ app.post("/", async (c) => {
   // GitHub itself.
   const admission = await checkSignupAdmission(
     c.env,
-    { email: record.email, githubLogin: record.github?.login },
+    { email: record.email, githubLogin: record.github?.login, githubId: record.github?.id },
     inviteCode,
     logger,
   );
@@ -482,7 +482,13 @@ app.post("/", async (c) => {
     const delivery = recordSignupAdmission(
       c.env,
       admission,
-      { userId, email: record.email, inviteCode, source: `${record.provider}_oauth` },
+      {
+        userId,
+        email: record.email,
+        inviteCode,
+        source: `${record.provider}_oauth`,
+        githubId: record.github?.id,
+      },
       logger,
     );
     const waitUntil = getWaitUntil(c);
