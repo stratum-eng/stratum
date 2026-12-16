@@ -10,8 +10,8 @@
  * Where a value comes from, first answer wins:
  *   1. Flagship, through its Workers binding, when `FLAG_PROVIDER = "flagship"`
  *      and a `FLAGS` binding is present. An error or a disabled flag is no value.
- *   2. This instance's KV store (`STATE`, `flag:<name>`; `src/storage/flag-store.ts`),
- *      with per-org and per-project overrides.
+ *   2. This instance's KV store (`STATE`, `flag:<name>` and one key per org or
+ *      project override; `src/storage/flag-store.ts`).
  *   3. The env var, parsed exactly as the code parsed it before.
  *
  * `beta-gate` and `signup-mode` decide who may create an account, so they fail
@@ -19,7 +19,7 @@
  * a successful read may make sign-up more open than the var says.
  *
  * Call sites use {@link flags} and nothing else: never a provider, the KV
- * document or the binding. Read docs/developer/feature-flags.md before adding
+ * keys or the binding. Read docs/developer/feature-flags.md before adding
  * a flag. `DEV_LOGIN_ENABLED` is deliberately not a flag and never will be.
  */
 import { FlagshipServerProvider } from "@cloudflare/flagship/server";
@@ -30,6 +30,7 @@ import type {
   ResolutionDetails,
 } from "@openfeature/server-sdk";
 import { KvFlagProvider } from "./flag-providers/kv";
+import { isFlagOrg, isFlagProject } from "./storage/flag-store";
 import type { Env } from "./types";
 import { createLogger } from "./utils/logger";
 
@@ -185,13 +186,14 @@ export interface FlagScope {
   project?: string | undefined;
 }
 
-const ORG_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
-const PROJECT_SLUG = /^[a-z0-9_-]{1,64}$/;
-
-/** An org slug as flags key it: lower case, no `@`; null when it is not one. */
+/**
+ * An org slug as flags key it: lower case, no `@`; null when it is not one.
+ * The alphabet is the KV store's (`isFlagOrg`), which has no `:` or `/`, so a
+ * normalized org can never make two flag scopes share a KV key.
+ */
 export function normalizeOrg(value: string): string | null {
   const org = value.trim().toLowerCase().replace(/^@/, "");
-  return ORG_SLUG.test(org) ? org : null;
+  return isFlagOrg(org) ? org : null;
 }
 
 /** A project as flags key it: `<org>/<slug>`, lower case; null when it is not one. */
@@ -199,7 +201,9 @@ export function normalizeProject(value: string): string | null {
   const [org, slug, ...rest] = value.trim().toLowerCase().replace(/^@/, "").split("/");
   if (org === undefined || slug === undefined || rest.length > 0) return null;
   const normalizedOrg = normalizeOrg(org);
-  return normalizedOrg !== null && PROJECT_SLUG.test(slug) ? `${normalizedOrg}/${slug}` : null;
+  if (normalizedOrg === null) return null;
+  const project = `${normalizedOrg}/${slug}`;
+  return isFlagProject(project) ? project : null;
 }
 
 /** The scope of a project, for a call site that holds one. */

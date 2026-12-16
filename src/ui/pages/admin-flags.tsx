@@ -5,7 +5,9 @@ import { Layout } from "../layout";
 
 export type AdminFlagsNotice =
   | { kind: "changed"; flag: string; scope: string }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string }
+  /** The change was saved but needs a look; the message is one of the server's own. */
+  | { kind: "warning"; flag: string; scope: string; message: string };
 
 interface AdminFlagsPageProps {
   user: { id: string; email: string; username: string; displayName?: string | undefined };
@@ -207,13 +209,15 @@ export const AdminFlagsPage: FC<AdminFlagsPageProps> = ({
 
     {notice !== undefined && (
       <div
-        class={`card ${notice.kind === "error" ? "card-error" : "card-success"}`}
-        role={notice.kind === "error" ? "alert" : "status"}
+        class={`card ${notice.kind === "changed" ? "card-success" : "card-error"}`}
+        role={notice.kind === "changed" ? "status" : "alert"}
       >
         <p class="settings-help settings-notice">
           {notice.kind === "changed"
             ? `Changed ${notice.flag} for ${notice.scope}.`
-            : notice.message}
+            : notice.kind === "warning"
+              ? `Changed ${notice.flag} for ${notice.scope}. ${notice.message}`
+              : notice.message}
         </p>
       </div>
     )}

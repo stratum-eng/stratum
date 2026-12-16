@@ -171,6 +171,21 @@ app.post("/:name", bodyLimit({ maxSize: 8 * 1024 }), async (c) => {
     );
   }
   const scope = parsed.write.scope;
+  if (applied.warning !== undefined) {
+    // Saved, but Flagship changed underneath: show the page with the warning
+    // rather than redirect, so the server's own message reaches the admin.
+    return renderPage(c, logger, user, {
+      kind: "warning",
+      flag: name,
+      scope:
+        scope.kind === "default"
+          ? "everyone"
+          : scope.kind === "org"
+            ? `org ${scope.org}`
+            : `project ${scope.project}`,
+      message: applied.warning,
+    });
+  }
   const query = new URLSearchParams({
     changed: name,
     scope:

@@ -13,6 +13,18 @@
  * Flagship are edited in Flagship's dashboard. A value no variation holds yet
  * is added as a new variation.
  *
+ * Concurrent edits (SI-267). The API has no PATCH and no precondition: no
+ * version, ETag or If-Match on a flag (a flag carries only `updated_at` and
+ * `updated_by`), and Wrangler's own `flags update` is the same read, change,
+ * PUT-the-whole-flag cycle. So a PUT always sends back the rules it read. To
+ * keep an edit made in Flagship's dashboard at the same moment from being lost
+ * silently, the flag is read back after the PUT: when its rules are no longer
+ * the ones this write read and sent, or it no longer serves this value by
+ * default, the write still counts but carries a warning for the administrator
+ * to check the flag in the dashboard. An edit that reaches Flagship inside the
+ * one round trip between the read and the PUT is replaced by the PUT and cannot
+ * be seen afterwards; the dashboard's own change history shows it.
+ *
  * The host is a constant and every path segment is either configuration or a
  * registry flag name, so nothing a request carries chooses where this calls.
  * The token goes in the Authorization header and nowhere else: it is never
@@ -32,8 +44,20 @@ export interface FlagshipApiConfig {
   token: string;
 }
 
+/** Why a write that Flagship took still needs the administrator to look. */
+export interface FlagshipWriteWarning {
+  /**
+   * `rules-changed`: the rules read back are not the ones this write sent.
+   * `value-replaced`: Flagship no longer serves this value by default, or the flag is disabled.
+   * `unverified`: the flag could not be read back.
+   */
+  kind: "rules-changed" | "value-replaced" | "unverified";
+  /** Safe to show an administrator: names no secret and echoes no response body. */
+  message: string;
+}
+
 export type FlagshipWriteResult =
-  | { ok: true }
+  | { ok: true; warning?: FlagshipWriteWarning }
   | {
       ok: false;
       /** Safe to show an administrator: names no secret and echoes no response body. */
@@ -95,6 +119,61 @@ function isFlag(value: unknown): value is FlagshipFlag {
     flag.variations !== null &&
     Array.isArray(flag.rules)
   );
+}
+
+/** JSON with object keys sorted, so two equal rule sets compare equal as text. */
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, inner: unknown) =>
+    typeof inner === "object" && inner !== null && !Array.isArray(inner)
+      ? Object.fromEntries(
+          Object.entries(inner as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        )
+      : inner,
+  );
+}
+
+const WARNINGS: Record<FlagshipWriteWarning["kind"], string> = {
+  "rules-changed":
+    "Saved in Flagship, but this flag's targeting rules there changed while it was being saved. Check them in the Flagship dashboard.",
+  "value-replaced":
+    "Saved in Flagship, but the flag was changed there at the same moment and no longer serves this value by default. Check it in the Flagship dashboard, then save again if needed.",
+  unverified:
+    "Saved in Flagship, but the flag could not be read back to check that nothing else changed it at the same moment. Check it in the Flagship dashboard.",
+};
+
+function warning(kind: FlagshipWriteWarning["kind"]): FlagshipWriteWarning {
+  return { kind, message: WARNINGS[kind] };
+}
+
+/**
+ * Reads the flag back after a PUT and compares it with what the PUT sent. Any
+ * failure here is a warning, never an error: the write itself succeeded.
+ */
+async function verifyWrite(
+  config: FlagshipApiConfig,
+  key: string,
+  sent: { rules: unknown[]; defaultVariation: string },
+  fetchImpl: Fetch,
+): Promise<FlagshipWriteWarning | undefined> {
+  try {
+    const after = await fetchImpl(flagsUrl(config, key), {
+      method: "GET",
+      headers: headers(config),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!after.ok) return warning("unverified");
+    const body = (await after.json()) as { result?: unknown };
+    if (!isFlag(body.result)) return warning("unverified");
+    if (body.result.default_variation !== sent.defaultVariation || body.result.enabled !== true) {
+      return warning("value-replaced");
+    }
+    if (canonical(body.result.rules) !== canonical(sent.rules)) return warning("rules-changed");
+    return undefined;
+  } catch {
+    return warning("unverified");
+  }
 }
 
 /**
@@ -170,9 +249,16 @@ export async function setFlagshipFlagValue(
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    return updated.ok
-      ? { ok: true }
-      : { ok: false, message: `Flagship refused the change (HTTP ${updated.status}).` };
+    if (!updated.ok) {
+      return { ok: false, message: `Flagship refused the change (HTTP ${updated.status}).` };
+    }
+    const problem = await verifyWrite(
+      config,
+      key,
+      { rules: flag.rules, defaultVariation: name },
+      fetchImpl,
+    );
+    return problem === undefined ? { ok: true } : { ok: true, warning: problem };
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "TimeoutError";
     return {

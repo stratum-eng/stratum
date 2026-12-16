@@ -24,9 +24,10 @@ came here to do.) Two things earned the exception and are the terms of keeping i
 behaviour in a release nobody here chose — an unpinned CDN script on pages that render private
 repositories under an authenticated session is the risk this rule exists to prevent, and
 "it's only analytics" is not an answer to it. And it is **off unless switched on**, separately from
-server-side telemetry: in the app that means `BROWSER_ANALYTICS = "on"` in `wrangler.toml` plus a
-`POSTHOG_PUBLIC_KEY` (SI-188; the flag is never passed at deploy time, so turning it on is a
-reviewed change), and on the docs site the key alone, so a self-hoster never gets browser JavaScript
+server-side telemetry: in the app that means a `POSTHOG_PUBLIC_KEY` plus the `browser-analytics`
+runtime flag switched on (SI-188, SI-264): by `BROWSER_ANALYTICS = "on"` in `wrangler.toml`, a reviewed
+change, or by the instance administrator's audited flip at `/admin/flags`, recorded as `flag.changed`
+(docs/developer/feature-flags.md), never by a value passed at deploy time; and on the docs site the key alone, so a self-hoster never gets browser JavaScript
 they did not ask for. Do not widen this into a precedent for shipping client-side JS
 generally: the next thing that wants to be an exception needs its own argument, not this one.
 
