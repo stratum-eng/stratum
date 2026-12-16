@@ -8,13 +8,15 @@ the [error code reference](../api/errors.md).
 What a team meets first on the hosted instance while sign-up is invite-only.
 Each heading quotes what Stratum says.
 
-### *Invite-only for now*: "hasn't been invited to Stratum."
+### *Invite-only for now*: "Neither is on the invite list."
 
-Sign-up with **Continue with GitHub** or **Continue with Google** found no invite
-for that identity. The page names what the provider reported: the GitHub
-account (`@login`) and the verified email that account gives Stratum. The email
-form says the same thing as "This address hasn't been invited. Sign-up is
-invite-only for now."
+Sign-up found no invite for the identity it checked, and the page says which
+one. With **Continue with GitHub** it reads "We checked *address* (from GitHub)
+and the GitHub account *@login*. Neither is on the invite list.", where the
+address is the verified email GitHub gives Stratum. With **Continue with
+Google**, or the email form, it names the one address it checked: "It isn't on
+the invite list." Stratum shows only the identity you just used, and never says
+whether any other address is invited.
 
 An invite admits one exact email address, or one GitHub login through
 **Continue with GitHub**. Sign up again with the identity your invite names, or

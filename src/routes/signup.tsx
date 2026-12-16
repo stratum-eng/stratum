@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { telemetryConsentAtSignup } from "../analytics/consent";
 import { betaGateEnabled } from "../beta/gate";
 import { inviteOnlySignup } from "../beta/signup-access";
@@ -14,6 +14,42 @@ export const INVITE_ONLY_MESSAGES: Record<string, string> = {
   not_invited: "This address hasn't been invited. Sign-up is invite-only for now.",
   invite_check_failed: "We couldn't check invites just now. Please try again in a minute.",
 };
+
+/**
+ * The identity the invite check looked at, for a refused sign-up (SI-253).
+ * `provider` is set when the email came from GitHub or Google rather than
+ * being typed, and `githubLogin` for a GitHub sign-up.
+ */
+export interface CheckedIdentity {
+  email: string;
+  provider?: "GitHub" | "Google";
+  githubLogin?: string;
+}
+
+/**
+ * Says which email and GitHub account the invite check looked at, so a person
+ * refused because GitHub or Google reported another address can see why
+ * (SI-253). Only ever rendered into the response to the person's own sign-up,
+ * never put in a URL: it names the identity they just used and nothing about
+ * any other.
+ */
+export function CheckedIdentityLine({ identity }: { identity: CheckedIdentity }) {
+  if (identity.githubLogin !== undefined) {
+    return (
+      <>
+        We checked <strong>{identity.email}</strong> (from {identity.provider ?? "GitHub"}) and the
+        GitHub account <strong>@{identity.githubLogin}</strong>. Neither is on the invite list.
+      </>
+    );
+  }
+  return (
+    <>
+      We checked <strong>{identity.email}</strong>
+      {identity.provider !== undefined ? ` (from ${identity.provider})` : ""}. It isn't on the
+      invite list.
+    </>
+  );
+}
 
 /** Where an invite-only instance sends people without an invite, if it names a page. */
 function waitlistUrl(env: Env): string | undefined {
@@ -141,10 +177,34 @@ export function InviteCodeField({
 }
 
 // GET /auth/signup - Show signup form
-app.get("/", (c) => {
-  const errorCode = c.req.query("error");
-  const successCode = c.req.query("success");
-  const prefillEmail = c.req.query("email") ?? "";
+app.get("/", (c) =>
+  renderSignupPage(c, {
+    errorCode: c.req.query("error"),
+    successCode: c.req.query("success"),
+    prefillEmail: c.req.query("email") ?? "",
+  }),
+);
+
+/**
+ * The sign-up page. The GET renders it from the query's codes; the email form's
+ * POST renders it directly when the invite check refuses the address (SI-253),
+ * so the address it names never travels in a URL.
+ */
+export function renderSignupPage(
+  c: Context<{ Bindings: Env }>,
+  page: {
+    errorCode?: string | undefined;
+    successCode?: string | undefined;
+    prefillEmail?: string;
+    /** The username a refused submission had, to refill the form. */
+    prefillUsername?: string;
+    /** The address the invite check refused, said back to the person who typed it. */
+    refused?: CheckedIdentity;
+  },
+  status: 200 | 403 = 200,
+): Response | Promise<Response> {
+  const { errorCode, successCode, refused } = page;
+  const prefillEmail = page.prefillEmail ?? "";
   const betaGate = betaGateEnabled(c.env);
   const inviteOnly = inviteOnlySignup(c.env);
   const askTelemetryConsent = telemetryConsentAtSignup(c.env);
@@ -210,10 +270,16 @@ app.get("/", (c) => {
 
           {inviteOnly ? <SignupClosedNotice env={c.env} /> : null}
 
-          {error && (
+          {refused !== undefined ? (
             <p class="auth-shell-alert" role="alert">
-              {error}
+              <CheckedIdentityLine identity={refused} />
             </p>
+          ) : (
+            error && (
+              <p class="auth-shell-alert" role="alert">
+                {error}
+              </p>
+            )
           )}
 
           <form
@@ -235,7 +301,10 @@ app.get("/", (c) => {
               />
             </div>
 
-            <UsernameField hint="Your namespace: 3-39 lowercase letters, numbers, and hyphens. It's fixed while you own projects." />
+            <UsernameField
+              {...(page.prefillUsername !== undefined ? { value: page.prefillUsername } : {})}
+              hint="Your namespace: 3-39 lowercase letters, numbers, and hyphens. It's fixed while you own projects."
+            />
 
             {betaGate ? <InviteCodeField value={prefillInvite} required={!inviteOnly} /> : null}
 
@@ -296,8 +365,9 @@ app.get("/", (c) => {
         </>
       )}
     </AuthShell>,
+    status,
   );
-});
+}
 
 // Client-side JavaScript for username validation
 const SIGNUP_SCRIPT = `

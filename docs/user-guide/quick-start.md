@@ -30,7 +30,7 @@ Sign-up on the hosted instance is invite-only for now. Open
 Pick a username when asked. It becomes your namespace (`@you/...`). Each invite
 admits one account. If the page says you haven't been invited, check you used
 the identity the invite names, or ask the person who invited you
-([Troubleshooting](troubleshooting.md#invite-only-for-now-hasnt-been-invited-to-stratum)).
+([Troubleshooting](troubleshooting.md#invite-only-for-now-neither-is-on-the-invite-list)).
 
 ## 2. Bring your repository in
 

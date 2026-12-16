@@ -217,8 +217,10 @@ describe("POST /api/agent-signup", () => {
       }),
       closed,
     );
-    expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toContain("error=not_invited");
+    // Answered in place, naming the address it checked (SI-253).
+    expect(res.status).toBe(403);
+    expect(res.headers.get("location")).toBeNull();
+    expect(await res.text()).toContain("stranger@example.com");
     expect(sent).toHaveLength(0);
   });
 
