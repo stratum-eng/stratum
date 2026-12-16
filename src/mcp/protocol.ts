@@ -8,11 +8,12 @@
  * how `tests/mcp-endpoint.test.ts` exercises it.
  *
  * MCP is a thin layer over JSON-RPC, and the parts that matter here are the
- * handshake (`initialize`), discovery (`tools/list`) and invocation
- * (`tools/call`). Everything else in the spec — prompts, resources, sampling —
- * is capability-gated, and we advertise only `tools`, so a well-behaved client
- * never asks for the rest.
+ * handshake (`initialize`), discovery (`tools/list`, `prompts/list`) and
+ * invocation (`tools/call`, `prompts/get`). Everything else in the spec —
+ * resources, sampling — is capability-gated, and we advertise only `tools` and
+ * `prompts` (SI-230), so a well-behaved client never asks for the rest.
  */
+import { PromptRequestError, getPrompt, promptListing } from "./prompts";
 import type { ToolDef } from "./tools";
 import { staleToolListHint, toolListVersion, toolListing } from "./tools";
 
@@ -150,10 +151,10 @@ export async function handleMessage(
       if (isNotification) return null;
       return rpcResult(id, {
         protocolVersion: negotiateVersion(message.params),
-        // Only `tools`. Advertising a capability we do not implement invites
-        // clients to call into it and get a method-not-found they cannot
-        // distinguish from a bug.
-        capabilities: { tools: { listChanged: false } },
+        // Only `tools` and `prompts`. Advertising a capability we do not
+        // implement invites clients to call into it and get a method-not-found
+        // they cannot distinguish from a bug.
+        capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } },
         serverInfo: { name: SERVER_NAME, version: ctx.serverVersion },
         // The tool-list version rides along so a client that keeps this
         // handshake's list can be told apart from the server later: compare it
@@ -181,6 +182,27 @@ export async function handleMessage(
     case "tools/list": {
       if (isNotification) return null;
       return rpcResult(id, { tools: toolListing(ctx.tools) });
+    }
+
+    case "prompts/list": {
+      if (isNotification) return null;
+      return rpcResult(id, { prompts: promptListing() });
+    }
+
+    // A prompt only returns text, so it runs nothing a connection could not
+    // already read. An unknown name or a bad argument is invalid params, as
+    // the MCP spec asks.
+    case "prompts/get": {
+      if (isNotification) return null;
+      const params = (message.params ?? {}) as { name?: unknown; arguments?: unknown };
+      try {
+        return rpcResult(id, getPrompt(params.name, params.arguments));
+      } catch (error) {
+        if (error instanceof PromptRequestError) {
+          return rpcError(id, JSON_RPC.INVALID_PARAMS, error.message);
+        }
+        throw error;
+      }
     }
 
     case "tools/call": {

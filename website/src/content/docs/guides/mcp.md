@@ -211,6 +211,27 @@ stop working at once.
 Application names are chosen by the application at registration and are not
 vetted by anyone. A name you do not recognise should be disconnected.
 
+## The prompt
+
+The server offers one MCP prompt, `first-change`, which walks an agent through
+its first change on a project: who the connection acts as, the project, a
+workspace, a commit (checking what landed), the change and each gate's verdict,
+what to do with a failing gate or advisory findings, and promotion to a pull
+request. It also says what stays with a person: reviewing and merging on
+GitHub, and promoting a change that edits `.github/`.
+
+It takes one argument, `project`, a project reference such as `@acme/api` or
+`acme/api`. In Claude Code it is a slash command:
+
+```text
+/mcp__stratum__first-change @acme/api
+```
+
+Other clients list it with `prompts/list` and fetch it with `prompts/get`. A
+prompt only returns text and runs nothing, so a read-only connection can use
+it. An unknown prompt name, a missing `project`, or a `project` that isn't a
+project reference is answered with JSON-RPC error `-32602` (invalid params).
+
 ## The tools
 
 Forty-one tools cover the full contribution loop, from creating or importing

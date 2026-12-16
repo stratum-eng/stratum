@@ -85,7 +85,15 @@ claude mcp add --transport http stratum https://app.usestratum.dev/mcp
 ```
 
 The first tool call opens your browser to sign in and approve access. Then ask
-the agent for a small, real change, and to open it through Stratum. It will:
+the agent for a small, real change, and to open it through Stratum. The server's
+`first-change` prompt gives the agent the whole walk-through; in Claude Code,
+run it with your project:
+
+```text
+/mcp__stratum__first-change @acme/api
+```
+
+It will:
 
 1. Fork a workspace from your project and commit the change to it.
 2. Open a change. Your policy's gates run, and the verdict comes back with
