@@ -45,6 +45,7 @@ import { LLMEvaluator } from "../evaluation/llm-evaluator";
 import { WorkersAiProvider, gatewayZdrEnabled, operatorGateway } from "../evaluation/llm-provider";
 import { type ReviewCase, reviewCase } from "../evaluation/review-eval";
 import type { EvalPolicy, LlmEvaluatorConfig } from "../evaluation/types";
+import type { FlagEnv } from "../flags";
 import { parseOutcome } from "../storage/eval-runs";
 import { type NativeReadCount, nativeReadCounts } from "../storage/native-read-meter";
 import type { Env } from "../types";
@@ -304,11 +305,11 @@ export async function canaryExtraModels(
  * checks the model and the time it is given, not the review job queue, whose
  * health the queue-wait check and the advisory counts cover.
  */
-export function canaryPath(
+export async function canaryPath(
   model: string,
-  env: Partial<Pick<Env, "ASYNC_REVIEW" | "ASYNC_REVIEW_TIMEOUT_MS">>,
-): { policy: EvalPolicy; label: string } {
-  const budget = asyncReviewMode(env) === "off" ? undefined : asyncReviewTimeoutMs(env);
+  env: FlagEnv & Partial<Pick<Env, "ASYNC_REVIEW_TIMEOUT_MS">>,
+): Promise<{ policy: EvalPolicy; label: string }> {
+  const budget = (await asyncReviewMode(env)) === "off" ? undefined : asyncReviewTimeoutMs(env);
   if (budget === undefined) {
     const entry: LlmEvaluatorConfig = { type: "llm", model };
     return { policy: { evaluators: [entry] }, label: "inline timeout" };
@@ -473,7 +474,7 @@ export async function runEvaluationCanary(
   if (extras.length === 0) return { skipped: false, findings, ...unknown };
   const perModel = await Promise.all(
     extras.map(async (model) => {
-      const { policy, label } = canaryPath(model, env);
+      const { policy, label } = await canaryPath(model, env);
       const entry = policy.evaluators[0] as LlmEvaluatorConfig;
       const evaluator = evaluatorWith(llmTimeoutMs(entry));
       const outcomes = await Promise.all(

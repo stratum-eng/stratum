@@ -25,7 +25,7 @@
  */
 import type { MiddlewareHandler } from "hono";
 import { routePath } from "hono/route";
-import { SDK_PATH, webAnalyticsConfig } from "../analytics/web";
+import { SDK_PATH, browserAnalyticsSwitch, webAnalyticsConfig } from "../analytics/web";
 import { bootstrapScript } from "../analytics/web-snippet";
 import { isGitHttpPath } from "../routes/git-http";
 import type { Env } from "../types";
@@ -153,9 +153,15 @@ export const webAnalyticsMiddleware: MiddlewareHandler<{ Bindings: Env }> = asyn
   // only thing injecting would achieve is a pair of CSP violation reports.
   if (!nonce) return;
 
+  // The switch is a runtime flag (SI-264); it is read only when a key is set
+  // and telemetry is on, so an instance without browser analytics reads nothing.
+  const switchedOn =
+    c.env.STRATUM_TELEMETRY_DISABLED !== "true" &&
+    Boolean(c.env.POSTHOG_PUBLIC_KEY?.trim()) &&
+    (await browserAnalyticsSwitch(c.env));
   const config = webAnalyticsConfig({
     publicKey: c.env.POSTHOG_PUBLIC_KEY,
-    browserAnalytics: c.env.BROWSER_ANALYTICS,
+    browserAnalytics: switchedOn ? "on" : "off",
     host: c.env.POSTHOG_HOST,
     telemetryDisabled: c.env.STRATUM_TELEMETRY_DISABLED,
     environment: c.env.STRATUM_ENVIRONMENT,

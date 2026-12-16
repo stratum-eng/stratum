@@ -27,6 +27,7 @@
  * (SI-250) admits only a GitHub sign-up whose numeric GitHub id, as GitHub
  * reported it, is the one on the invite: never by login, never by email.
  */
+import { flags } from "../flags";
 import { recordAudit } from "../storage/audit";
 import {
   claimOrgInvite,
@@ -48,14 +49,17 @@ import type { Env } from "../types";
 import { type Logger, createLogger } from "../utils/logger";
 import { admitAndDeliverCodes, betaGateEnabled, validateInviteCode } from "./gate";
 
-/** Whether new accounts need an invite. */
-export function inviteOnlySignup(env: Env): boolean {
-  return env.SIGNUP_MODE === "invite-only";
+/**
+ * Whether new accounts need an invite: the `signup-mode` flag (SI-264), which
+ * falls back to `SIGNUP_MODE` and fails safe to it on any provider error.
+ */
+export async function inviteOnlySignup(env: Env): Promise<boolean> {
+  return (await flags.getString(env, "signup-mode")) === "invite-only";
 }
 
 /** Whether sign-up is gated at all, by the invite list or by referral codes. */
-export function signupGated(env: Env): boolean {
-  return inviteOnlySignup(env) || betaGateEnabled(env);
+export async function signupGated(env: Env): Promise<boolean> {
+  return (await inviteOnlySignup(env)) || (await betaGateEnabled(env));
 }
 
 export type SignupRefusal =
@@ -102,7 +106,7 @@ export async function checkSignupAdmission(
   inviteCode: string | undefined,
   logger: Logger,
 ): Promise<SignupAdmission> {
-  if (inviteOnlySignup(env)) {
+  if (await inviteOnlySignup(env)) {
     let inviteId: string | undefined;
     try {
       inviteId =
@@ -116,13 +120,13 @@ export async function checkSignupAdmission(
       return { allowed: false, reason: "invite_check_failed" };
     }
     if (inviteId !== undefined) return { allowed: true, inviteId, usedCode: false };
-    if (betaGateEnabled(env) && inviteCode) {
+    if ((await betaGateEnabled(env)) && inviteCode) {
       const check = await validateInviteCode(env, inviteCode, logger);
       if (check.valid) return { allowed: true, usedCode: true };
     }
     return { allowed: false, reason: "not_invited" };
   }
-  if (betaGateEnabled(env)) {
+  if (await betaGateEnabled(env)) {
     // An org's invite to this email admits it without a referral code. A
     // failed read only means a code is needed, as for anyone else.
     let orgInviteId: string | undefined;
@@ -173,7 +177,7 @@ export async function claimSignupAdmission(
       ? await claimOrgInvite(env.DB, admission.inviteId)
       : await claimSignupInvite(env.DB, admission.inviteId);
     if (claimed) return { claimed: true };
-    if (orgInvite && !signupGated(env)) {
+    if (orgInvite && !(await signupGated(env))) {
       // Open sign-up needed no invite: only the org join is lost (another
       // sign-up took it, or it was withdrawn or expired just now). Drop it so
       // nothing records this account against an invite it didn't take.

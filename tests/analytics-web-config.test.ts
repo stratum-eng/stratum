@@ -181,13 +181,13 @@ describe("webAnalyticsConfig — the code-side switch (SI-188)", () => {
 });
 
 describe("browserAnalyticsEnabled", () => {
-  it("keeps the proxy inert unless the switch is on, whatever the key", () => {
+  it("keeps the proxy inert unless the switch is on, whatever the key", async () => {
     const key = { POSTHOG_PUBLIC_KEY: "phc_abc123" };
-    expect(browserAnalyticsEnabled({ ...key, BROWSER_ANALYTICS: "on" })).toBe(true);
-    expect(browserAnalyticsEnabled(key)).toBe(false);
-    expect(browserAnalyticsEnabled({ ...key, BROWSER_ANALYTICS: "off" })).toBe(false);
+    expect(await browserAnalyticsEnabled({ ...key, BROWSER_ANALYTICS: "on" })).toBe(true);
+    expect(await browserAnalyticsEnabled(key)).toBe(false);
+    expect(await browserAnalyticsEnabled({ ...key, BROWSER_ANALYTICS: "off" })).toBe(false);
     expect(
-      browserAnalyticsEnabled({
+      await browserAnalyticsEnabled({
         ...key,
         BROWSER_ANALYTICS: "on",
         STRATUM_TELEMETRY_DISABLED: "true",

@@ -13,6 +13,7 @@
  * - fetchInviteCodes: read back the codes a user already holds (profile page)
  */
 import { getInviteCodesEmail } from "../email/templates";
+import { flags } from "../flags";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
 
@@ -30,9 +31,14 @@ export interface AdmitResult {
 // runs inline in the signup request, so a hung service must not hang signup.
 const REFERRAL_TIMEOUT_MS = 5000;
 
-/** True only when the gate is explicitly enabled AND a service URL is configured. */
-export function betaGateEnabled(env: Env): boolean {
-  return env.BETA_GATE === "1" && !!env.REFERRAL_SERVICE_URL;
+/**
+ * True only when the gate is switched on AND a service URL is configured. The
+ * switch is the `beta-gate` flag (SI-264), which falls back to `BETA_GATE` and
+ * fails safe to it on any provider error.
+ */
+export async function betaGateEnabled(env: Env): Promise<boolean> {
+  if (!env.REFERRAL_SERVICE_URL) return false;
+  return flags.getBoolean(env, "beta-gate");
 }
 
 function serviceUrl(env: Env, path: string): string {

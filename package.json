@@ -42,7 +42,10 @@
     "security:audit": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/security-audit-check.ts"
   },
   "dependencies": {
+    "@cloudflare/flagship": "0.7.1",
     "@isomorphic-git/lightning-fs": "^4.10.5",
+    "@openfeature/core": "1.12.0",
+    "@openfeature/server-sdk": "1.23.0",
     "@simplewebauthn/server": "^14.1.0",
     "diff": "^9.0.0",
     "hono": "^4.7.7",

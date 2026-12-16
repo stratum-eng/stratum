@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { flags, projectFlagScope } from "../flags";
 import { type EventActor, emitEvent } from "../queue/events";
 import { createChangeWithEvaluation, createWorkspaceFork } from "../services/change-flow";
 import {
@@ -1260,7 +1261,11 @@ gitHttpRouter.post("/:namespace/:slug/git-receive-pack", async (c) => {
     );
   }
 
-  const gatedEnabled = c.env.GIT_PUSH_GATED_ENABLED === "true";
+  const gatedEnabled = await flags.getBoolean(
+    c.env,
+    "git-push-gated-enabled",
+    projectFlagScope(project),
+  );
   // Same default-branch resolution the merge/sync paths use — a repo imported
   // with a `master` or `trunk` default must gate pushes to THAT ref, not to a
   // literal refs/heads/main it doesn't have.

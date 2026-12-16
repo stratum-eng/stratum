@@ -199,7 +199,7 @@ export function rateLimitMiddleware(opts?: RateLimitOptions): MiddlewareHandler<
     const subjectLimit = async (): Promise<number> => {
       const planLimit = await entitledRequestsPerMinute(c.env, userId);
       if (planLimit === null) return defaultLimit;
-      return enforcementBinding(c.env) ? planLimit : Math.max(planLimit, defaultLimit);
+      return (await enforcementBinding(c.env)) ? planLimit : Math.max(planLimit, defaultLimit);
     };
     // Far above what a real session produces and far below anything worth
     // relaying through someone else's Worker.

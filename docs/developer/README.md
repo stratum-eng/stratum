@@ -10,6 +10,7 @@
 6. [Deployment](deployment.md)
 7. [Releasing](releasing.md)
 8. [Moving a project into an organization](project-move.md)
+9. [Feature flags](feature-flags.md)
 
 ## Tech Stack
 

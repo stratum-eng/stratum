@@ -3,6 +3,7 @@ import { diffTouchesProtectedConfig, loadPolicy } from "../evaluation";
 import { diffFilePaths } from "../evaluation/diff-lines";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
 import type { EvalPolicy } from "../evaluation/types";
+import { flags, projectFlagScope } from "../flags";
 import { getAppBotLogin, resolveGitHubToken } from "../github/app-auth";
 import { reportChecksToGitHub } from "../github/check-status";
 import { GitHubClient } from "../github/client";
@@ -197,7 +198,7 @@ async function loadMergePolicyCached(
   project: ProjectEntry,
   logger: Logger,
 ): Promise<EvalPolicy> {
-  const cacheable = env.REPO_DO_ENABLED === "true";
+  const cacheable = await flags.getBoolean(env, "repo-do-enabled", projectFlagScope(project));
   const cached = cacheable ? policyCache.get(project.id) : undefined;
   if (cached && cached.expires > Date.now()) return cached.policy;
   let inflight = cacheable ? policyInflight.get(project.id) : undefined;
@@ -1207,8 +1208,9 @@ app.post("/changes/:id/merge", async (c) => {
   // RepoDO is keyed by the canonical project.id so one repo maps to exactly one DO
   // (change.project may be a name OR id depending on the creating path, which would
   // otherwise split a repo's ref cache across DOs).
-  const repoDo =
-    c.env.REPO_DO_ENABLED === "true" ? durableObjectNamespace(c.env, "REPO_DO") : undefined;
+  const repoDo = (await flags.getBoolean(c.env, "repo-do-enabled", projectFlagScope(project)))
+    ? durableObjectNamespace(c.env, "REPO_DO")
+    : undefined;
   const mergeQueue = durableObjectNamespace(c.env, "MERGE_QUEUE");
   let serializedMerge: (() => Promise<MergeOutcome>) | undefined;
   if (repoDo) {

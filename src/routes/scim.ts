@@ -512,7 +512,7 @@ app.post("/Users", async (c) => {
     // invite-only (SI-172) a new account needs an invite here too; existing
     // accounts are adopted as before.
     let inviteId: string | undefined;
-    if (inviteOnlySignup(c.env)) {
+    if (await inviteOnlySignup(c.env)) {
       let invite: Awaited<ReturnType<typeof findSignupInvite>>;
       try {
         invite = await findSignupInvite(c.env.DB, { email });

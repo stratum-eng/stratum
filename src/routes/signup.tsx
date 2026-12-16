@@ -192,7 +192,7 @@ app.get("/", (c) =>
  * POST renders it directly when the invite check refuses the address (SI-253),
  * so the address it names never travels in a URL.
  */
-export function renderSignupPage(
+export async function renderSignupPage(
   c: Context<{ Bindings: Env }>,
   page: {
     errorCode?: string | undefined;
@@ -204,11 +204,11 @@ export function renderSignupPage(
     refused?: CheckedIdentity;
   },
   status: 200 | 403 = 200,
-): Response | Promise<Response> {
+): Promise<Response> {
   const { errorCode, successCode, refused } = page;
   const prefillEmail = page.prefillEmail ?? "";
-  const betaGate = betaGateEnabled(c.env);
-  const inviteOnly = inviteOnlySignup(c.env);
+  const betaGate = await betaGateEnabled(c.env);
+  const inviteOnly = await inviteOnlySignup(c.env);
   const askTelemetryConsent = telemetryConsentAtSignup(c.env);
   // Signing up to connect an editor (#410): the consent screen is where this
   // ends, and an invite the MCP client put on its authorization URL pre-fills.

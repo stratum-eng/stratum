@@ -1,3 +1,4 @@
+import { flags } from "../flags";
 /**
  * Consulting entitlements: the one place a limit turns into a decision.
  *
@@ -116,8 +117,10 @@ function inert(): EnforcementDecision {
  * no service is a misconfiguration `entitlementsConfigError` reports; here it
  * simply cannot bind, because there is no limit to bind to.
  */
-export function enforcementBinding(env: Env): boolean {
-  return entitlementsEnabled(env) && env.ENTITLEMENTS_ENFORCE === "1";
+export async function enforcementBinding(env: Env): Promise<boolean> {
+  // The switch is the `entitlements-enforce` flag (SI-264), falling back to
+  // `ENTITLEMENTS_ENFORCE`; it is read only where a billing service exists.
+  return entitlementsEnabled(env) && (await flags.getBoolean(env, "entitlements-enforce"));
 }
 
 /**
@@ -408,7 +411,7 @@ export async function checkMeter(
   const stub = meterNamespace.get(
     meterNamespace.idFromName(usageMeterName(opts.subject.ownerType, opts.subject.ownerId)),
   );
-  const enforcing = enforcementBinding(env);
+  const enforcing = await enforcementBinding(env);
   // Observe-only counts what it refuses. The refusal does not bind, so the
   // spend it did not stop still happens; a counter that froze at the limit
   // would leave the measurement period unable to answer the one question it
@@ -549,7 +552,7 @@ export async function checkGauge(
   const adding = opts.hold ? opts.hold.paths.length : (opts.adding ?? 1);
   const entitlements = await entitlementsFor(env, logger, opts.subject);
   const limit = entitlements.counts[opts.count];
-  const enforcing = enforcementBinding(env);
+  const enforcing = await enforcementBinding(env);
   // Same reading of a limit as the meter: `-1` unlimited, `0` a hard block,
   // anything not a usable limit admits rather than blocking on a bad payload.
   const usable = Number.isInteger(limit) && limit >= 0;

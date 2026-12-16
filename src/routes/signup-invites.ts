@@ -172,7 +172,7 @@ app.get("/", async (c) => {
   try {
     const now = new Date();
     return ok({
-      inviteOnly: inviteOnlySignup(c.env),
+      inviteOnly: await inviteOnlySignup(c.env),
       invites: await listSignupInvites(c.env.DB),
       orgInvites: (await listAllOrgInvites(c.env.DB)).map((invite) => ({
         ...invite,

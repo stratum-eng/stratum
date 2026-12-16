@@ -27,26 +27,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("betaGateEnabled", () => {
-  it("is off by default (no env)", () => {
-    expect(betaGateEnabled(env())).toBe(false);
+describe("betaGateEnabled", async () => {
+  it("is off by default (no env)", async () => {
+    expect(await betaGateEnabled(env())).toBe(false);
   });
 
-  it("is off when BETA_GATE set but no service URL", () => {
-    expect(betaGateEnabled(env({ BETA_GATE: "1" }))).toBe(false);
+  it("is off when BETA_GATE set but no service URL", async () => {
+    expect(await betaGateEnabled(env({ BETA_GATE: "1" }))).toBe(false);
   });
 
-  it("is off when service URL set but BETA_GATE not '1'", () => {
-    expect(betaGateEnabled(env({ REFERRAL_SERVICE_URL: "https://x.dev" }))).toBe(false);
-    expect(betaGateEnabled(env({ BETA_GATE: "true", REFERRAL_SERVICE_URL: "https://x.dev" }))).toBe(
-      false,
-    );
+  it("is off when service URL set but BETA_GATE not '1'", async () => {
+    expect(await betaGateEnabled(env({ REFERRAL_SERVICE_URL: "https://x.dev" }))).toBe(false);
+    expect(
+      await betaGateEnabled(env({ BETA_GATE: "true", REFERRAL_SERVICE_URL: "https://x.dev" })),
+    ).toBe(false);
   });
 
-  it("is on only when both are configured", () => {
-    expect(betaGateEnabled(env({ BETA_GATE: "1", REFERRAL_SERVICE_URL: "https://x.dev" }))).toBe(
-      true,
-    );
+  it("is on only when both are configured", async () => {
+    expect(
+      await betaGateEnabled(env({ BETA_GATE: "1", REFERRAL_SERVICE_URL: "https://x.dev" })),
+    ).toBe(true);
   });
 });
 

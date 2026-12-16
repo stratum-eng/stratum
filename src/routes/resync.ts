@@ -29,6 +29,7 @@
  */
 
 import { Hono } from "hono";
+import { flags, projectFlagScope } from "../flags";
 import { requestPushMirror, sendNudge } from "../github/mirror";
 import {
   type ResyncOutcome,
@@ -229,8 +230,9 @@ async function dispatchResync(
   // (#453). The helper throws on an invalid jurisdiction, so it is resolved
   // inside the promise this function already turns into an outcome.
   const run = async (): Promise<ResyncOutcome> => {
-    const repoDo =
-      env.REPO_DO_ENABLED === "true" ? durableObjectNamespace(env, "REPO_DO") : undefined;
+    const repoDo = (await flags.getBoolean(env, "repo-do-enabled", projectFlagScope(project)))
+      ? durableObjectNamespace(env, "REPO_DO")
+      : undefined;
     if (repoDo === undefined) return runResync(env, project, source, pin, logger);
     const stub = repoDo.get(repoDo.idFromName(project.id)) as unknown as RepoDoResyncStub;
     return stub.resync({ project, source, ...pin });

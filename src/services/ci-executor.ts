@@ -21,6 +21,7 @@
  */
 import type { CiConfig, CiInstanceType } from "../evaluation/ci-config";
 import { hmacSha256Hex } from "../evaluation/signing-secret";
+import { type FlagEnv, flags, projectFlagScope } from "../flags";
 import type { CiMinutesUsage, CiPriceTable } from "../storage/checks";
 import { extractTokenSecret } from "../storage/git-ops";
 import type { Env } from "../types";
@@ -455,11 +456,13 @@ export async function ciMinutesView(
  * required, so a paused project merges where its CI does run (on GitHub, for a
  * mirrored project), never past steps nobody ran.
  */
-export function ciChecksPaused(
-  env: Pick<Env, "CI_CHECKS_PAUSED_PROJECTS">,
+export async function ciChecksPaused(
+  env: FlagEnv,
   project: { id: string; namespace?: string; slug?: string },
-): boolean {
-  return listsProject(projectList(env.CI_CHECKS_PAUSED_PROJECTS), project);
+): Promise<boolean> {
+  // A runtime flag since SI-264, falling back to `CI_CHECKS_PAUSED_PROJECTS`.
+  const list = await flags.getString(env, "ci-checks-paused-projects", projectFlagScope(project));
+  return listsProject(projectList(list), project);
 }
 
 /** A comma- or space-separated list of projects, lowercased, `@` stripped. */

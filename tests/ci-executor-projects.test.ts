@@ -61,25 +61,25 @@ describe("ciExecutorProjectRefusal", () => {
 });
 
 describe("ciChecksPaused", () => {
-  it("pauses no project when the setting is unset or blank", () => {
-    expect(ciChecksPaused({}, PROJECT)).toBe(false);
-    expect(ciChecksPaused({ CI_CHECKS_PAUSED_PROJECTS: " , \n" }, PROJECT)).toBe(false);
+  it("pauses no project when the setting is unset or blank", async () => {
+    expect(await ciChecksPaused({}, PROJECT)).toBe(false);
+    expect(await ciChecksPaused({ CI_CHECKS_PAUSED_PROJECTS: " , \n" }, PROJECT)).toBe(false);
   });
 
-  it("pauses a listed project by namespace/slug or id, in any case", () => {
+  it("pauses a listed project by namespace/slug or id, in any case", async () => {
     for (const value of ["@stratum/stratum", "Stratum/Stratum", `a/b ${PROJECT.id}`]) {
-      expect(ciChecksPaused({ CI_CHECKS_PAUSED_PROJECTS: value }, PROJECT)).toBe(true);
+      expect(await ciChecksPaused({ CI_CHECKS_PAUSED_PROJECTS: value }, PROJECT)).toBe(true);
     }
   });
 
-  it("leaves other projects alone, and does not match on the slug alone", () => {
+  it("leaves other projects alone, and does not match on the slug alone", async () => {
     expect(
-      ciChecksPaused(
+      await ciChecksPaused(
         { CI_CHECKS_PAUSED_PROJECTS: "@stratum/stratum" },
         { id: "prj_other", namespace: "@someone", slug: "stratum" },
       ),
     ).toBe(false);
-    expect(ciChecksPaused({ CI_CHECKS_PAUSED_PROJECTS: "stratum" }, PROJECT)).toBe(false);
+    expect(await ciChecksPaused({ CI_CHECKS_PAUSED_PROJECTS: "stratum" }, PROJECT)).toBe(false);
   });
 });
 

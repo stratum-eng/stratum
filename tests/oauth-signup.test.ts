@@ -58,7 +58,7 @@ vi.mock("../src/storage/identities", async () => {
 });
 
 vi.mock("../src/beta/gate", () => ({
-  betaGateEnabled: vi.fn(() => false),
+  betaGateEnabled: vi.fn(async () => false),
   validateInviteCode: vi.fn(),
   admitAndDeliverCodes: vi.fn().mockResolvedValue(undefined),
 }));
@@ -228,7 +228,7 @@ describe("OAuth signup: choosing a username", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.stubGlobal("fetch", fetchMock);
-    vi.mocked(betaGateEnabled).mockReturnValue(false);
+    vi.mocked(betaGateEnabled).mockResolvedValue(false);
     vi.mocked(getUserByEmail).mockResolvedValue(notFound);
     vi.mocked(getUserByGitHubId).mockResolvedValue(notFound);
     vi.mocked(getUserByUsername).mockResolvedValue(notFound);
@@ -623,7 +623,7 @@ describe("OAuth signup: choosing a username", () => {
     it("asks for an invite code while the beta gate is on", async () => {
       const app = makeApp();
       const env = makeEnv();
-      vi.mocked(betaGateEnabled).mockReturnValue(true);
+      vi.mocked(betaGateEnabled).mockResolvedValue(true);
       const token = park(env, GITHUB_RECORD);
 
       const res = await app.fetch(
@@ -892,7 +892,7 @@ describe("OAuth signup: choosing a username", () => {
 
     describe("under the closed beta", () => {
       beforeEach(() => {
-        vi.mocked(betaGateEnabled).mockReturnValue(true);
+        vi.mocked(betaGateEnabled).mockResolvedValue(true);
       });
 
       it("requires an invite code", async () => {

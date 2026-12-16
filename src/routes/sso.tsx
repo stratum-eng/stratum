@@ -735,7 +735,7 @@ async function resolveSsoUser(
     // sign-up is invite-only (SI-172) it needs an invite like any other new
     // account; members who already have one sign in as before.
     let inviteId: string | undefined;
-    if (inviteOnlySignup(env)) {
+    if (await inviteOnlySignup(env)) {
       let invite: Awaited<ReturnType<typeof findSignupInvite>>;
       try {
         invite = await findSignupInvite(db, { email: claims.email });
