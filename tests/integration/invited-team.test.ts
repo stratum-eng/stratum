@@ -91,6 +91,7 @@ let githubApi: Array<{ method: string; path: string; body: unknown; auth: string
 /** Prompts the model was sent. */
 let prompts: string[];
 let privatePem = "";
+let appPublicKey: CryptoKey;
 
 const ctx = {
   waitUntil: (promise: Promise<unknown>) => {
@@ -265,9 +266,12 @@ async function fakeGitHub(url: URL, init?: RequestInit): Promise<Response> {
     });
   }
   if (method === "GET" && url.pathname === `${repoPath}/installation`) {
+    if (!(await isAppJwt(auth))) return jsonResponse({ message: "Bad credentials" }, 401);
     return jsonResponse({ id: INSTALLATION_ID, account: { login: GH_OWNER, id: GH_ACCOUNT_ID } });
   }
   if (method === "POST" && url.pathname === `/app/installations/${INSTALLATION_ID}/access_tokens`) {
+    // GitHub swaps an installation token only for the App's own signed JWT.
+    if (!(await isAppJwt(auth))) return jsonResponse({ message: "Bad credentials" }, 401);
     return jsonResponse(
       { token: INSTALLATION_TOKEN, expires_at: new Date(Date.now() + 3_600_000).toISOString() },
       201,
@@ -277,6 +281,13 @@ async function fakeGitHub(url: URL, init?: RequestInit): Promise<Response> {
   if (method === "POST" && url.pathname === `${repoPath}/pulls`) {
     const request = body as { head: string; base: string; title: string; draft?: boolean };
     const head = await github.repo.ref(`refs/heads/${request.head}`);
+    // GitHub refuses a pull request whose head branch it does not have yet.
+    if (head === undefined) {
+      return jsonResponse(
+        { message: "Validation Failed", errors: [{ field: "head", code: "invalid" }] },
+        422,
+      );
+    }
     return jsonResponse(
       {
         number: PR_NUMBER,
@@ -465,6 +476,34 @@ function starterPolicy(): string {
   return match[1];
 }
 
+/**
+ * Whether `auth` is `Bearer <JWT>` signed with the fixture App's key, issued
+ * by its App id and not expired, as GitHub requires for the App's own calls.
+ */
+async function isAppJwt(auth: string | null): Promise<boolean> {
+  const jwt = auth?.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
+  const [header, payload, signature] = jwt.split(".");
+  if (!header || !payload || !signature || jwt.split(".").length !== 3) return false;
+  const decode = (part: string) =>
+    Uint8Array.from(atob(part.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  const signed = await crypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5",
+    appPublicKey,
+    decode(signature),
+    new TextEncoder().encode(`${header}.${payload}`),
+  );
+  if (!signed) return false;
+  const claims = JSON.parse(new TextDecoder().decode(decode(payload))) as {
+    iss?: unknown;
+    exp?: unknown;
+  };
+  return (
+    String(claims.iss) === "12345" &&
+    typeof claims.exp === "number" &&
+    claims.exp > Math.floor(Date.now() / 1000)
+  );
+}
+
 beforeAll(async () => {
   // The GitHub App's private key, made here so no key sits in the source.
   const pair = (await crypto.subtle.generateKey(
@@ -477,6 +516,7 @@ beforeAll(async () => {
     true,
     ["sign", "verify"],
   )) as CryptoKeyPair;
+  appPublicKey = pair.publicKey;
   const der = (await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer;
   let binary = "";
   for (const byte of new Uint8Array(der)) binary += String.fromCharCode(byte);
