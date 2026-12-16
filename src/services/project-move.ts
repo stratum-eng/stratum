@@ -8,6 +8,7 @@ import { recordAudit } from "../storage/audit";
 import { isTargetDeleting } from "../storage/deletion";
 import { recordGaugeCharge } from "../storage/gauge-index";
 import { isAccountLinkedTo } from "../storage/github-installations";
+import { claimProjectMove } from "../storage/move-claim";
 import { getOrgBySlug } from "../storage/orgs";
 import { deleteProjectAlias, getProjectAlias, setProjectAlias } from "../storage/project-alias";
 import { projectRepoName, recordArtifactsRepoOwner } from "../storage/project-repo";
@@ -161,6 +162,54 @@ export async function moveProjectToOrg(
     }
   }
 
+  // One move at a time (SI-260): a second move of this project to another org
+  // is refused while the first holds the claim.
+  const claim = await claimProjectMove(env, project.id, org.id, logger);
+  if (claim.status === "busy") {
+    return refuse(
+      "This project is already being moved into another organization",
+      "MOVE_IN_PROGRESS",
+      409,
+    );
+  }
+  if (claim.status === "unavailable") {
+    return refuse("The move couldn't start just now. Try again.", "MOVE_UNAVAILABLE", 503);
+  }
+  try {
+    // A move that finished just before this one claimed would leave the
+    // project already gone from its personal path: read it again under the
+    // claim, so a stale copy can't put it at a second path. A move that stopped
+    // partway still has its old record (deleted last) and goes on to finish.
+    const current = await getProjectByPath(env.STATE, from.namespace, from.slug, logger);
+    if (
+      !current.success ||
+      current.data.id !== project.id ||
+      current.data.ownerType !== "user" ||
+      current.data.ownerId !== project.ownerId
+    ) {
+      if (!current.success && current.error.code !== "NOT_FOUND") return err(current.error);
+      return refuse("This project has already moved", "ALREADY_IN_ORG", 409);
+    }
+    return await admitAndWrite(env, logger, input, { org, to, from, taken, resuming });
+  } finally {
+    if (claim.status === "claimed") await claim.release();
+  }
+}
+
+async function admitAndWrite(
+  env: Env,
+  logger: Logger,
+  input: MoveProjectInput,
+  ctx: {
+    org: { id: string; slug: string };
+    to: { namespace: string; slug: string };
+    from: { namespace: string; slug: string };
+    taken: Awaited<ReturnType<typeof getProjectByPath>>;
+    resuming: boolean;
+  },
+): Promise<Result<MovedProject, AppError>> {
+  const { project, actor } = input;
+  const { org, to, from, taken, resuming } = ctx;
   let gaugeSubjectId: string | undefined;
   let release: GaugeRelease | undefined;
   // A resumed move was already counted against the org's private-project limit.

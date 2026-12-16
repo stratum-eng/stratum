@@ -55,6 +55,10 @@ The cost is that a repo name no longer always matches the project's path:
 | `IMPORT_RUNNING` | An import or sync is running. |
 | `GITHUB_NOT_LINKED` | A linked GitHub account's App installation isn't linked to the org, so webhooks and pushes would stop. |
 | `PRIVATE_LIMIT` | The org is at its private-project limit. |
+| `MOVE_IN_PROGRESS` (409) | Another move of this project, to a different org, holds its claim (SI-260). |
+| `MOVE_UNAVAILABLE` (503) | The project's Durable Object couldn't be reached to take the claim. |
+
+**One move at a time (SI-260):** after the checks above pass, the move claims the project in its `RepoDO` (keyed by project id, `src/storage/move-claim.ts`). The claim names the target org, and each move holding it has its own hold that lapses after two minutes, so a move that crashed frees it. A Durable Object handles one call at a time, so the claim's read and write can't interleave with another move's. A live claim for a different org refuses the second move with `MOVE_IN_PROGRESS`; a claim for the same org doesn't, since both write the same record and a move that stopped partway must be able to finish. Under the claim the project is read again at its personal path: if it is gone or no longer the caller's, the move is refused with `ALREADY_IN_ORG`, so a stale copy can't put it at a second path. Each move releases only its own hold when it returns, whatever the outcome, so a move into the same org that finishes first can't free the claim while another is still writing. With no `REPO_DO` binding (tests) the move runs without a claim. No migration is involved.
 
 **Writes, in this order:**
 
@@ -78,5 +82,5 @@ KV writes aren't transactional, so recovery is best effort:
 
 ## Known limits
 
-- Two moves of the same project at the same moment have no lock. Two moves to the same org can both pass the target check before either writes; they then write the same record. Two moves to different orgs don't see each other: both can finish, leaving records with the same project id at two paths, and the `project-id:` index keeps only the last one written. Only someone who owns the project and is an admin of both orgs can start both.
+- The move claim lasts two minutes. A move that takes longer (it normally takes seconds) can be overlapped by a second move to another org once the claim lapses.
 - A project can't be moved back out of an org from here.

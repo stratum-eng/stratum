@@ -111,6 +111,8 @@ Returns `200` with `{ "project": {…}, "from": "@ada/api", "to": "@acme/api" }`
 | `409` | `IMPORT_RUNNING` | An import or sync is still running |
 | `409` | `TARGET_DELETING` | The project is being deleted |
 | `409` | `GITHUB_NOT_LINKED` | The project is linked to a GitHub repository whose Stratum GitHub App installation isn't linked to the organization; link it in the organization's settings first |
+| `409` | `MOVE_IN_PROGRESS` | Another move of this project, into a different organization, is still running |
+| `503` | `MOVE_UNAVAILABLE` | The move couldn't start just now; try again |
 
 Workspace remotes keep working, since they don't contain the project's path.
 Links, API calls and git remotes that use the old path are forwarded to the new
