@@ -20,7 +20,7 @@ import {
 } from "../storage/github-installations";
 import { deleteConnectionsForGitHubUser } from "../storage/github-user-connections";
 import { createImportJob, getLatestImportDepth } from "../storage/imports";
-import { forgetPrReview, recordPrReview } from "../storage/pr-review-state";
+import { dismissPrReview, recordPrReview } from "../storage/pr-review-state";
 import { layerModeAllowed, pushMirrorMode } from "../storage/push-mirrors";
 import { getWorkspace } from "../storage/state";
 import { getSyncStatus, isSyncInProgress, setSyncInProgress } from "../storage/sync";
@@ -481,6 +481,7 @@ export async function handlePullRequestReview(
     review: {
       state: string;
       user: { login: string };
+      id?: unknown;
       submitted_at?: unknown;
       commit_id?: unknown;
     };
@@ -570,16 +571,22 @@ export async function handlePullRequestReview(
         error: error instanceof Error ? error.message : String(error),
       }),
     );
+  const submittedAt =
+    typeof payload.review.submitted_at === "string"
+      ? payload.review.submitted_at
+      : new Date().toISOString();
+  const reviewId =
+    typeof payload.review.id === "number" && Number.isSafeInteger(payload.review.id)
+      ? { reviewId: payload.review.id }
+      : {};
   if (reviewState === "dismissed" || payload.action === "dismissed") {
-    await keepForList(forgetPrReview(env.STATE, existing.id));
-    logger.debug("GitHub review dismissed; review state cleared", { changeId: existing.id });
+    await keepForList(
+      dismissPrReview(env.STATE, existing.id, { submittedAt, ...reviewId }, logger),
+    );
+    logger.debug("GitHub review dismissed", { changeId: existing.id });
     return;
   }
   if (reviewState === "approved" || reviewState === "changes_requested") {
-    const submittedAt =
-      typeof payload.review.submitted_at === "string"
-        ? payload.review.submitted_at
-        : new Date().toISOString();
     await keepForList(
       recordPrReview(
         env.STATE,
@@ -591,6 +598,7 @@ export async function handlePullRequestReview(
           ...(typeof payload.review.commit_id === "string"
             ? { commitSha: payload.review.commit_id }
             : {}),
+          ...reviewId,
         },
         logger,
       ),

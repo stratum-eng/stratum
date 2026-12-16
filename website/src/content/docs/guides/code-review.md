@@ -259,8 +259,9 @@ The project's **Changes** list shows each promoted change's pull request,
 linked to GitHub, and where its review stands there: **Draft**, **Awaiting
 review**, **Approved**, **Changes requested**, **Merged** or **Closed**. The
 state comes from GitHub's review webhook, so the list never asks GitHub while it
-loads. The newest review on the pull request decides it, and a dismissed review
-takes it back to awaiting review. **Changes requested** next to the filters
+loads. The newest approval or request for changes decides it; a comment-only
+review leaves it as it was. Dismissing the newest one takes it back to awaiting
+review. **Changes requested** next to the filters
 lists only the open pull requests whose newest review asks for changes.
 
 The same two fields are on each change from `GET

@@ -129,6 +129,7 @@ function reviewEvent(
   state: string,
   submittedAt: string,
   action = "submitted",
+  id = 1,
 ) {
   return {
     action,
@@ -136,7 +137,13 @@ function reviewEvent(
       number: prNumber,
       head: { ref: `stratum/${changeId}`, repo: { full_name: "owner/app" } },
     },
-    review: { state, user: { login: "rev" }, submitted_at: submittedAt, commit_id: "abc123" },
+    review: {
+      id,
+      state,
+      user: { login: "rev" },
+      submitted_at: submittedAt,
+      commit_id: "abc123",
+    },
     repository: { owner: { login: "owner" }, name: "app" },
   };
 }
@@ -188,6 +195,7 @@ describe("the review webhook records the newest review (SI-243)", () => {
       reviewer: "rev",
       submittedAt: "2026-12-16T05:00:00Z",
       commitSha: "abc123",
+      reviewId: 1,
     });
     const row = await env.DB.prepare("SELECT status FROM changes WHERE id = ?")
       .bind("chg_approved")
@@ -222,6 +230,48 @@ describe("the review webhook records the newest review (SI-243)", () => {
       logger,
     );
     expect((await readPrReviews(env.STATE, ["chg_approved"], logger)).size).toBe(0);
+  });
+
+  it("keeps a newer review when an older one is dismissed after it", async () => {
+    await handlePullRequestReview(
+      env,
+      reviewEvent("chg_approved", 13, "changes_requested", "2026-12-16T05:00:00Z", "submitted", 1),
+      logger,
+    );
+    await handlePullRequestReview(
+      env,
+      reviewEvent("chg_approved", 13, "approved", "2026-12-16T06:00:00Z", "submitted", 2),
+      logger,
+    );
+    await handlePullRequestReview(
+      env,
+      reviewEvent("chg_approved", 13, "dismissed", "2026-12-16T05:00:00Z", "dismissed", 1),
+      logger,
+    );
+    const stored = await readPrReviews(env.STATE, ["chg_approved"], logger);
+    expect(stored.get("chg_approved")?.state).toBe("approved");
+  });
+
+  it("keeps a dismissed review dismissed when its delivery arrives late", async () => {
+    await handlePullRequestReview(
+      env,
+      reviewEvent("chg_approved", 13, "dismissed", "2026-12-16T05:00:00Z", "dismissed", 7),
+      logger,
+    );
+    await handlePullRequestReview(
+      env,
+      reviewEvent("chg_approved", 13, "approved", "2026-12-16T05:00:00Z", "submitted", 7),
+      logger,
+    );
+    expect((await readPrReviews(env.STATE, ["chg_approved"], logger)).size).toBe(0);
+    // A newer review after the dismissal still counts.
+    await handlePullRequestReview(
+      env,
+      reviewEvent("chg_approved", 13, "approved", "2026-12-16T06:00:00Z", "submitted", 8),
+      logger,
+    );
+    const stored = await readPrReviews(env.STATE, ["chg_approved"], logger);
+    expect(stored.get("chg_approved")?.state).toBe("approved");
   });
 
   it("ignores a comment-only review", async () => {
