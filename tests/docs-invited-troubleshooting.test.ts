@@ -3,7 +3,7 @@
  * (SI-241). Each quoted message must still appear in the code, so rewording one
  * in `src/` fails here until the guide says the same.
  */
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -31,10 +31,10 @@ const INVITED_TEAM_MESSAGES = [
 
 function sourceText(dir: string): string {
   let text = "";
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) text += sourceText(path);
-    else if (/\.(ts|tsx)$/.test(name)) text += `${readFileSync(path, "utf8")}\n`;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) text += sourceText(path);
+    else if (/\.(ts|tsx)$/.test(entry.name)) text += `${readFileSync(path, "utf8")}\n`;
   }
   return text;
 }
