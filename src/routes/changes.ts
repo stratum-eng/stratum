@@ -5,6 +5,7 @@ import { llmProviderCatalog } from "../evaluation/llm-providers";
 import type { EvalPolicy } from "../evaluation/types";
 import { flags, projectFlagScope } from "../flags";
 import { getAppBotLogin, resolveGitHubToken } from "../github/app-auth";
+import { githubSetupRefusal } from "../github/app-setup-refusal";
 import { reportChecksToGitHub } from "../github/check-status";
 import { GitHubClient } from "../github/client";
 import { requestPushMirror } from "../github/mirror";
@@ -3414,10 +3415,15 @@ async function promoteToGitHub(
   );
   if (!tokenResult.success) {
     const { statusCode, message, code } = tokenResult.error;
-    return c.json(
-      { error: message, code },
-      statusCode === 403 || statusCode === 409 ? statusCode : 400,
-    );
+    const status = statusCode === 403 || statusCode === 409 ? statusCode : 400;
+    // A refusal that setting up the GitHub App fixes says so in plain words,
+    // with the page that fixes it (SI-271). The code is unchanged, so a
+    // caller that branches on it keeps working. Reached only after the write
+    // check above, so a caller who can't see the change learns nothing here;
+    // the copy names only the repository and the owner the change page shows.
+    const setup = githubSetupRefusal(tokenResult.error, repo, project.namespace);
+    if (setup) return c.json(setup, status);
+    return c.json({ error: message, code }, status);
   }
   const githubToken = tokenResult.data.token;
 

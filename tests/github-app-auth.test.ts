@@ -375,6 +375,25 @@ describe("installation tokens (via a bound owner)", () => {
     expect(store.has("github_installation:acme/api")).toBe(false);
   });
 
+  it("says which permissions a narrowed token lacked, as data a caller can name (SI-271)", async () => {
+    const { kv } = makeKv();
+    routeGitHub({
+      token: jsonResponse(422, { message: "The permissions requested are not granted" }),
+    });
+
+    const result = await resolveGitHubToken(
+      bound(kv),
+      { ...target(), repoScope: { permissions: { contents: "write", pull_requests: "read" } } },
+      logger,
+    );
+
+    expect(!result.success && result.error.code).toBe("GITHUB_APP_PERMISSION_DENIED");
+    expect(!result.success && result.error.context?.permissions).toEqual({
+      contents: "write",
+      pull_requests: "read",
+    });
+  });
+
   it("reads the former GITHUB_APP_ALLOWED_OWNERS name too", async () => {
     const { kv } = makeKv();
     routeGitHub({});

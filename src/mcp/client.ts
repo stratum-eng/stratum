@@ -19,11 +19,13 @@
  */
 
 import type { DeployedBuild } from "../deployed-build";
+import { GITHUB_APP_SETUP_PATH } from "../github/app-setup-refusal";
 
 interface ApiErrorBody {
   error?: string;
   message?: string;
   reasons?: string[];
+  setupUrl?: unknown;
 }
 
 export interface ProjectRef {
@@ -123,6 +125,11 @@ export class StratumClient {
         message = err.error ?? err.message ?? message;
         if (err.reasons && err.reasons.length > 0) {
           message += `\n  - ${err.reasons.join("\n  - ")}`;
+        }
+        // The page that fixes a GitHub App refusal (SI-271), as an address the
+        // agent can hand its person. Only the one fixed path is passed on.
+        if (err.setupUrl === GITHUB_APP_SETUP_PATH) {
+          message += `\n  Set up the GitHub App: ${this.origin}${GITHUB_APP_SETUP_PATH}`;
         }
       } catch {
         message = response.statusText || message;

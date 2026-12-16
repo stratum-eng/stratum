@@ -164,6 +164,13 @@ interface ChangeDetailProps {
    */
   reviewInProgressSince?: string;
   /**
+   * With `reviewInProgressSince`: the longest that review may take, in whole
+   * minutes, from the budget its job's deadline is built from
+   * (`ASYNC_REVIEW_TIMEOUT_MS`, SI-273). Told to signed-in viewers, whose page
+   * does not refresh itself.
+   */
+  reviewBudgetMinutes?: number;
+  /**
    * The viewer's own Useful or Wrong marks on AI review findings (SI-263), by
    * finding key. Passed only to a viewer who may mark findings (a writer);
    * absent, the findings show no buttons.
@@ -485,6 +492,11 @@ function checkBadgeClass(status: CheckStatus): string {
   }
 }
 
+/** "1 minute", "10 minutes". */
+function minutesPhrase(minutes: number): string {
+  return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+}
+
 /** What the page says once evaluations have been started from it. */
 const EVALUATING_DONE = "The gates are running. Refresh the page to see the verdict.";
 
@@ -637,6 +649,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   usageNotice,
   nonce,
   reviewInProgressSince,
+  reviewBudgetMinutes,
   findingMarks,
 }) => {
   // Line-anchored comments (and their replies) render as threads beneath the
@@ -1055,8 +1068,16 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
               ) : (
                 "Evaluation in progress."
               )}{" "}
-              This page refreshes every 10 seconds; the change cannot be merged until the result is
-              recorded.
+              {autoRefresh ? (
+                "This page refreshes every 10 seconds; the change cannot be merged until the result is recorded."
+              ) : (
+                <>
+                  {reviewInProgressSince !== undefined && reviewBudgetMinutes !== undefined
+                    ? `The AI review can take up to about ${minutesPhrase(reviewBudgetMinutes)}, and the change cannot be merged until the result is recorded.`
+                    : "The change cannot be merged until the result is recorded."}{" "}
+                  <a href={`/changes/${change.id}`}>Refresh</a> to check again.
+                </>
+              )}
             </p>
           )}
           <dl class="detail-list">

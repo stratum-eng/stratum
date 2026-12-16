@@ -562,7 +562,29 @@ on the repository **and** that installation is linked to the project's owner
 the project's owner for the repository's GitHub owner. The instance-wide
 `GITHUB_TOKEN` is used only for such a binding. A project with neither gets
 `403`, and a project that is not the repository's canonical project gets
-`409 GITHUB_REPO_NOT_CANONICAL`. When no App credential could be obtained and
+`409 GITHUB_REPO_NOT_CANONICAL`.
+
+The three `403`s that setting up the GitHub App fixes say what is missing in
+plain words, naming the repository and the project's owner, and carry the
+setup page's path as `setupUrl`. The `code` is the same as before:
+
+| `code` | When |
+|---|---|
+| `GITHUB_NOT_AUTHORIZED` | No App installation could be used (it is not installed on the repository, for example), and no operator binding names the project's owner |
+| `GITHUB_APP_NOT_AUTHORIZED` | The App is installed, but the installation is not linked to the project's owner |
+| `GITHUB_APP_PERMISSION_DENIED` | The App lacks a permission it needs on the repository; when known, the message names the permissions asked for, at least one of which isn't granted |
+
+```json
+{
+  "error": "Stratum can't open a pull request on acme/widgets yet. Install the Stratum GitHub App on that repository and link it to @acme.",
+  "code": "GITHUB_APP_NOT_AUTHORIZED",
+  "setupUrl": "/github/app/setup"
+}
+```
+
+`setupUrl` is a path on this instance. The change page links to it when
+Promote is refused this way, and `stratum_promote_change` adds the full
+address to its error text. When no App credential could be obtained and
 `GITHUB_TOKEN` is unset, the answer is `400 GITHUB_NOT_CONFIGURED` rather than
 a refusal. That covers an instance with no App configured, a configured App
 that is not installed on the repository, and a configured App whose
