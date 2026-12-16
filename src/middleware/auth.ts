@@ -69,6 +69,14 @@ declare module "hono" {
      * callers, who have no preference to honor.
      */
     telemetryOptOut?: boolean;
+    /**
+     * Session callers only (SI-262): the Terms of Service version the account
+     * accepted, or null when it accepted none, read from the same `users` row
+     * this middleware already loads. The shared page chrome reads it to decide
+     * whether to show the "the terms have changed" notice without a query of
+     * its own. Absent for every other caller.
+     */
+    termsVersion?: string | null;
     /** Session callers only (#256): when the session was minted, i.e. when the
      * user last completed sign-in. Gates "fresh session" operations. */
     sessionCreatedAt?: string;
@@ -704,6 +712,7 @@ export const authMiddleware: MiddlewareHandler<{ Bindings: Env }> = async (c, ne
           c.set("sessionSsoOrgId", sessionResult.data.ssoOrgId);
         }
         c.set("telemetryOptOut", userResult.data.telemetryOptOut === true);
+        c.set("termsVersion", userResult.data.termsVersion ?? null);
 
         // Generate username from email if missing (backward compatibility)
         const username =

@@ -659,6 +659,18 @@ the sign-up forms link to both. The files ship as placeholders: publish the
 text by replacing them (and syncing), then set the var. The docs site footer links to both
 when its build runs with `LEGAL_PAGES_ENABLED=true` in the environment.
 
+With the var set, each account also records which Terms it accepted (SI-262):
+`users.terms_version` is the `last_updated` date of `docs/legal/terms.md` and
+`users.terms_accepted_at` the time. A sign-up form that names the Terms (email,
+GitHub, Google, an agent sign-up's approval page) records them as it creates
+the account. SSO, SCIM, the legacy one-field email form and dev-login show no
+Terms, so they record nothing. A signed-in person whose account has no version,
+or an older one, sees a notice on the app's pages with an **OK** button
+(`POST /settings/terms/accept`, browser sessions only) that records the current
+version. So to ask everyone to accept changed Terms, publish the new text with
+a later `last_updated` date. Run migration 113 before deploying this code; it
+only adds the two nullable columns, so the code deployed before it keeps working.
+
 ### Viewing Secrets
 
 ```bash

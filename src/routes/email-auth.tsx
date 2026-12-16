@@ -33,7 +33,9 @@ import { usernameNamespaceTaken } from "../storage/project-namespace";
 import { createUser, getUserByEmail, getUserByUsername } from "../storage/users";
 import type { Env } from "../types";
 import { AuthShell } from "../ui/components/auth-shell";
+import { LegalAgreement } from "../ui/components/legal-agreement";
 import { TelemetryConsentField } from "../ui/components/telemetry-consent";
+import { legalPagesEnabled, termsVersionAtSignup } from "../ui/legal";
 import { auditAuthFailure } from "../utils/auth-audit";
 import { hashToken } from "../utils/crypto";
 import { durableObjectNamespace } from "../utils/durable-objects";
@@ -283,6 +285,10 @@ app.post("/send-signup", async (c) => {
   // so a hand-crafted field is not allowed to leave a mark on the link.
   const telemetryConsent =
     telemetryConsentAtSignup(c.env) && telemetryConsentGiven(body[TELEMETRY_CONSENT_FIELD]);
+  // The sign-up form names the Terms while the legal pages are on (SI-262).
+  // The version it showed rides on the link, from the bundled terms file and
+  // never from the form, and is recorded when the account is created.
+  const termsVersion = termsVersionAtSignup(c.env);
 
   // Validate email format
   const emailValidation = validateEmail(email, logger);
@@ -378,6 +384,7 @@ app.post("/send-signup", async (c) => {
         rememberMe,
         inviteCode,
         ...(telemetryConsent ? { telemetryConsent: true } : {}),
+        ...(termsVersion !== undefined ? { termsVersion } : {}),
         ...bound,
       },
       15 * 60,
@@ -694,6 +701,7 @@ app.get("/verify", async (c) => {
             Approve and create account
           </button>
         </form>
+        {legalPagesEnabled(c.env) && <LegalAgreement />}
       </AuthShell>,
     );
   }
@@ -827,6 +835,9 @@ app.post("/verify", async (c) => {
           // The legacy one-field `/send` form mints signup links too and never
           // asks, so its links carry no consent and land here as `false`.
           telemetryConsent: tokenData.telemetryConsent === true,
+          // Likewise the Terms (SI-262): only a link from the sign-up form,
+          // which names them, carries the version it showed.
+          termsVersion: legalPagesEnabled(c.env) ? tokenData.termsVersion : undefined,
         },
         logger,
       );
@@ -1017,10 +1028,12 @@ async function createAccountFromSignupLink(
     inviteCode: string;
     source: string;
     telemetryConsent: boolean;
+    /** The Terms version the person was shown and agreed to (SI-262), if any. */
+    termsVersion: string | undefined;
   },
   logger: Logger,
 ): Promise<AccountCreation> {
-  const { email, username, inviteCode, source, telemetryConsent } = input;
+  const { email, username, inviteCode, source, telemetryConsent, termsVersion } = input;
   const emailHash = hashEmail(email);
 
   // Invite-only sign-up or the closed-beta gate (SI-172), checked again here,
@@ -1065,6 +1078,7 @@ async function createAccountFromSignupLink(
   // Create new user with selected username
   const createResult = await createUser(c.env.DB, email, logger, username, {
     telemetryOptOut: newAccountTelemetryOptOut(c.env, telemetryConsent),
+    ...(termsVersion !== undefined ? { termsVersion } : {}),
   });
   if (!createResult.success) await releaseSignupAdmission(c.env, admission);
   if (!createResult.success && createResult.error.statusCode === 409) {
@@ -1151,7 +1165,16 @@ async function completeAgentSignup(
 
   const account = await createAccountFromSignupLink(
     c,
-    { email, username, inviteCode, source: "agent_signup", telemetryConsent },
+    {
+      email,
+      username,
+      inviteCode,
+      source: "agent_signup",
+      telemetryConsent,
+      // The approval page is where the person first appears, and it names the
+      // Terms while the legal pages are on (SI-262).
+      termsVersion: termsVersionAtSignup(c.env),
+    },
     logger,
   );
   if (!account.ok) return emailAuthRedirect(c, "error", account.code, account.path);
