@@ -71,10 +71,18 @@ Then:
 : "${STRATUM_URL:?set STRATUM_URL first}" && echo "Instance: $STRATUM_URL"
 PROJECT=@stratum/stratum        # the dry run uses the staging project's path
 REPO=stratum-eng/stratum        # the dry run uses its scratch repository
-# STRATUM_TOKEN: Jordan's personal Stratum API token with the read_write scope.
-# Read it without typing it on a command line:
+# Jordan's personal Stratum API token with the read_write scope. Read it
+# without typing it on a command line, and keep it out of every command's
+# arguments too: curl reads the header from a file only this account can read
+# (printf is a shell builtin, so the token never reaches a process list).
 read -rs STRATUM_TOKEN
+STRATUM_AUTH=$(mktemp) && chmod 600 "$STRATUM_AUTH"
+printf 'header = "Authorization: Bearer %s"\n' "$STRATUM_TOKEN" > "$STRATUM_AUTH"
+unset STRATUM_TOKEN
+trap 'rm -f "$STRATUM_AUTH"' EXIT
 ```
+
+Every `curl` below passes `-K "$STRATUM_AUTH"` for that header.
 
 `gh` must be signed in as Jordan. Every `gh` command below runs with that
 GitHub sign-in, never with a token on the command line.
@@ -93,7 +101,7 @@ Stop every merge to GitHub `main`, by people and by automation.
    ```bash
    gh pr list -R "$REPO" --state open
    curl -s "$STRATUM_URL/api/projects/$PROJECT/changes?status=promoted" \
-     -H "Authorization: Bearer $STRATUM_TOKEN" | jq '.changes | length'
+     -K "$STRATUM_AUTH" | jq '.changes | length'
    ```
 
 3. Save the current ruleset and repository variables. The rollbacks restore
@@ -154,7 +162,7 @@ Bring Stratum's copy of the project level with GitHub `main`.
 
 ```bash
 curl -s -X POST "$STRATUM_URL/api/projects/$PROJECT/sync" \
-  -H "Authorization: Bearer $STRATUM_TOKEN"
+  -K "$STRATUM_AUTH"
 ```
 
 Or, over MCP, `stratum_sync_project`, then `stratum_get_sync_status`. A sync
@@ -166,11 +174,11 @@ project"; wait for it, then run this again. Repeat until the answer has
 
 ```bash
 curl -s "$STRATUM_URL/api/projects/$PROJECT/sync/status" \
-  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -K "$STRATUM_AUTH" \
   | jq '{lastSyncStatus, lastSyncedCommit, commitsBehind, hasUpdates}'
 gh api "repos/$REPO/commits/main" --jq .sha
 curl -s "$STRATUM_URL/api/projects/$PROJECT/branches" \
-  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -K "$STRATUM_AUTH" \
   | jq -r '.branches[] | select(.name == "main") | .oid'
 ```
 
@@ -196,7 +204,7 @@ The keys are described in [The merge protections](../user-guide/getting-started.
 
 ```bash
 curl -s "$STRATUM_URL/api/projects/$PROJECT/content?path=.stratum/policy.yaml" \
-  -H "Authorization: Bearer $STRATUM_TOKEN" | jq -r .value | sed -n '/^merge:/,$p'
+  -K "$STRATUM_AUTH" | jq -r .value | sed -n '/^merge:/,$p'
 ```
 
 If any value is not what you want, stop here and roll back step 1. In layer
@@ -298,7 +306,7 @@ contributor agreement**, and choose **Set up mirror**. Or:
 
 ```bash
 curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/mirror" \
-  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -K "$STRATUM_AUTH" \
   -H "Content-Type: application/json" \
   -d "{\"repo\": \"$REPO\", \"enabled\": true, \"acceptPullRequests\": true, \"requireContributorAgreement\": true}"
 ```
@@ -311,10 +319,10 @@ and sync is refused:
 
 ```bash
 curl -s "$STRATUM_URL/api/projects/$PROJECT/mirror" \
-  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -K "$STRATUM_AUTH" \
   | jq '.mirror | {enabled, state, pending, lastPushedSha, lastError, acceptPullRequests}'
 curl -s -X POST "$STRATUM_URL/api/projects/$PROJECT/sync" \
-  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -K "$STRATUM_AUTH" \
   -H "Content-Type: application/json"
 ```
 
@@ -330,7 +338,7 @@ from GitHub again:
 
 ```bash
 curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/mirror" \
-  -H "Authorization: Bearer $STRATUM_TOKEN" \
+  -K "$STRATUM_AUTH" \
   -H "Content-Type: application/json" \
   -d "{\"repo\": \"$REPO\", \"enabled\": false}"
 ```
@@ -338,6 +346,34 @@ curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/mirror" \
 Check the rollback with step 2's commands: the sync answers again, with
 `"hasUpdates": false`. Reject any `external` change the mirror brought in
 (`GET …/changes?status=external`); its pull request stays open on GitHub.
+
+**If the mirror is not `ok`, don't disable it yet.** While it is `failed`,
+`retrying`, `diverged` or `pending`, Stratum's `main` may hold merges GitHub
+doesn't have, and layer mode would leave them stranded: the next sync reads
+GitHub, which never had them. Keep the merge freeze, then:
+
+1. Write down Stratum's `main` commit (`GET …/branches`) and `lastPushedSha`.
+   The merges between them are the ones GitHub is missing.
+2. Read `lastError` and fix its cause, as
+   [Failures](../user-guide/push-mirror.md#failures) says: usually the App's
+   permission or step 4's bypass.
+3. Queue the push again, then wait for `ok` with `pending: false` and
+   `lastPushedSha` equal to Stratum's `main`:
+
+   ```bash
+   curl -s -X POST "$STRATUM_URL/api/projects/$PROJECT/mirror/resume" -K "$STRATUM_AUTH"
+   ```
+
+4. Only then disable the mirror, as above.
+
+If the state is `diverged`, something reached GitHub's `main` despite step 4's
+lock. Don't force either side, and don't run the break-glass resync from
+GitHub: it replaces Stratum's `main` with GitHub's and would drop the merges
+from item 1. Stay in forge mode with merges frozen, follow
+[Divergence](../user-guide/push-mirror.md#divergence) to bring the two
+branches back to one line, and roll back once the mirror is `ok`. A mirror that
+can't be brought back to `ok` means the rollback stops here: Stratum stays the
+place merges happen, still frozen, until it can.
 
 ### 6. Point deploys and releases at Stratum's pipelines
 
@@ -402,9 +438,14 @@ gh workflow enable release-autopilot.yml -R "$REPO"
 This proves steps 3 to 6 end to end. Use a small change, such as the row for
 today in the [cutover log](#cutover-log).
 
-1. Make it in a workspace and open it as a change:
+1. Make it in a workspace and open it as a change. `stratum commit` sends the
+   files staged in a local checkout of `main`, so edit and stage the log first:
 
    ```bash
+   git clone --depth 1 "https://github.com/$REPO.git" cutover && cd cutover
+   # Add today's row to the "Cutover log" table in this file, then:
+   "${EDITOR:-vi}" docs/developer/forge-mode-cutover.md
+   git add docs/developer/forge-mode-cutover.md
    stratum workspace create @stratum/stratum --name cutover-log
    stratum commit --project @stratum/stratum --workspace cutover-log -m "Record the forge mode cutover"
    stratum change create --project @stratum/stratum --workspace cutover-log --wait
@@ -422,11 +463,11 @@ today in the [cutover log](#cutover-log).
 ```bash
 # The mirror pushed the merge commit, through the ruleset from step 4.
 curl -s "$STRATUM_URL/api/projects/$PROJECT/mirror" \
-  -H "Authorization: Bearer $STRATUM_TOKEN" | jq '.mirror | {state, pending, lastPushedSha}'
+  -K "$STRATUM_AUTH" | jq '.mirror | {state, pending, lastPushedSha}'
 gh api "repos/$REPO/commits/main" --jq .sha
 # Staging deployed it; production waits for approval, then succeeds.
 curl -s "$STRATUM_URL/api/projects/$PROJECT/deployments?limit=5" \
-  -H "Authorization: Bearer $STRATUM_TOKEN" | jq '.deployments[] | {name, status}'
+  -K "$STRATUM_AUTH" | jq '.deployments[] | {name, status}'
 # GitHub Actions did not deploy it.
 gh run list -R "$REPO" --workflow ci.yml --limit 3
 ```
@@ -449,8 +490,10 @@ push failed or the deploys cannot be made to work, roll back the whole cutover.
 
 The order matters. Step 5's rollback runs while `main` is still locked to the
 App, so GitHub cannot move between the mirror's last push and the project's
-return to layer mode. Every merge made in Stratum stays: the mirror pushed it,
-so GitHub has it, and the next sync finds nothing new.
+return to layer mode. Every merge made in Stratum stays, because step 5's
+rollback disables the mirror only once it has pushed them all to GitHub, and
+the next sync finds nothing new. If the mirror can't get there, the rollback
+stops at step 5, as its rollback says.
 
 ## Dry run on staging
 
