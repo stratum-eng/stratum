@@ -539,6 +539,81 @@ export async function getProjectReviewCosts(
   }
 }
 
+/** One project's line on the org usage page (SI-258). */
+export interface OrgProjectReviewCosts extends ProjectReviewCosts {
+  projectId: string;
+}
+
+/**
+ * An org's AI reviews for a period (SI-258): each project's figures, from
+ * {@link getProjectReviewCosts} as its settings page reads them, and the org's
+ * own. The org's count, total and not-priced count are the sums of its
+ * projects', so the page adds up; its median is the median of every priced
+ * review across them, read in SQL the same way. With more projects than one
+ * query can name ({@link MAX_ORG_MEDIAN_PROJECTS}) the org median is null.
+ */
+export interface OrgReviewCosts {
+  org: ProjectReviewCosts;
+  /** Sorted by total, most expensive first. */
+  projects: OrgProjectReviewCosts[];
+}
+
+/** Projects one org-median query can name: D1 binds at most 100 values a statement. */
+export const MAX_ORG_MEDIAN_PROJECTS = 90;
+
+export async function getOrgReviewCosts(
+  db: D1Database,
+  logger: Logger,
+  projectIds: readonly string[],
+  start: string,
+  end: string,
+): Promise<Result<OrgReviewCosts, AppError>> {
+  const projects: OrgProjectReviewCosts[] = [];
+  for (const projectId of projectIds) {
+    const costs = await getProjectReviewCosts(db, logger, projectId, start, end);
+    if (!costs.success) return err(costs.error);
+    projects.push({ projectId, ...costs.data });
+  }
+  projects.sort((a, b) => b.totalUsd - a.totalUsd || b.reviews - a.reviews);
+  const reviews = projects.reduce((sum, p) => sum + p.reviews, 0);
+  // Summed in micros, as stored, so the total is the sum of the rows exactly.
+  const totalMicros = projects.reduce((sum, p) => sum + Math.round(p.totalUsd * MICROS_PER_USD), 0);
+  const notPriced = projects.reduce((sum, p) => sum + p.notPriced, 0);
+  let medianUsd: number | null = null;
+  if (reviews > 0 && projectIds.length <= MAX_ORG_MEDIAN_PROJECTS) {
+    try {
+      const marks = projectIds.map(() => "?").join(", ");
+      const middle = await db
+        .prepare(
+          `SELECT r.usd_micros AS usd_micros
+             FROM eval_runs r JOIN changes c ON c.id = r.change_id
+            WHERE c.project_id IN (${marks}) AND r.evaluator_type = 'llm'
+              AND r.ran_at >= ? AND r.ran_at < ? AND ${PRICED}
+            ORDER BY r.usd_micros LIMIT ? OFFSET ?`,
+        )
+        .bind(...projectIds, start, end, reviews % 2 === 1 ? 1 : 2, Math.floor((reviews - 1) / 2))
+        .all<{ usd_micros: number }>();
+      const values = (middle.results ?? []).map((row) => row.usd_micros);
+      if (values.length > 0) {
+        medianUsd = values.reduce((sum, v) => sum + v, 0) / values.length / MICROS_PER_USD;
+      }
+    } catch (error) {
+      const appError = new AppError(
+        error instanceof Error ? error.message : "Failed to read review costs",
+        "DATABASE_ERROR",
+        500,
+        { operation: "getOrgReviewCosts" },
+      );
+      logger.error("Failed to read the org review median", appError);
+      return err(appError);
+    }
+  }
+  return ok({
+    org: { reviews, totalUsd: totalMicros / MICROS_PER_USD, medianUsd, notPriced },
+    projects,
+  });
+}
+
 /** The calendar month containing `now`, in UTC, as `YYYY-MM-DD` days: `end` is exclusive. */
 export function reviewCostMonth(now: Date): { start: string; end: string } {
   const year = now.getUTCFullYear();

@@ -680,6 +680,18 @@ records no dollars. It is counted on its own line as *not priced*, and left
 out of the total and the median so it never reads as free. The Settings page is shown only to people
 who can write to the project, as the change page's cost figures are.
 
+### Across an organization
+
+An organization's admins see the same figures for the whole organization at
+**Settings → Organizations → Usage** (`/orgs/<org>/usage`): the month's priced
+reviews, their total and the median cost per review across all the
+organization's projects, then one line per project with its own count, total,
+median and not-priced count, the most expensive first. The organization's
+count and total are the sums of its projects' lines; its median is taken over
+every priced review in them. The same numbers come from
+`GET /api/orgs/<org>/usage`. Anyone who isn't an admin of the organization,
+members included, gets a 404.
+
 ## The agent reviewer (advisory)
 
 Stratum Review reads the change's diff. The **agent reviewer** reads the whole
