@@ -1,0 +1,130 @@
+/**
+ * Small Cloudflare REST client shared by the account-move scripts (SI-170).
+ *
+ * Tokens come only from the caller (who reads them from environment
+ * variables). They go in the Authorization header and nowhere else: never in a
+ * URL, never in a log line, never in an error message. Errors carry the HTTP
+ * status and Cloudflare's own error codes and messages, which do not echo the
+ * token.
+ */
+
+export const API_BASE = "https://api.cloudflare.com/client/v4";
+
+/** Cloudflare account ids are 32 lowercase hex characters. */
+const ACCOUNT_ID = /^[0-9a-f]{32}$/;
+
+/**
+ * Read a required environment variable, or throw naming the variable (never
+ * its value).
+ *
+ * @param {Record<string, string | undefined>} env
+ * @param {string} name
+ * @returns {string}
+ */
+export function requireEnv(env, name) {
+  const value = env[name];
+  if (value === undefined || value.trim() === "") {
+    throw new Error(`Missing environment variable ${name}`);
+  }
+  return value.trim();
+}
+
+/**
+ * @param {string} value
+ * @param {string} name Variable name, for the error message.
+ * @returns {string}
+ */
+export function checkedAccountId(value, name) {
+  if (!ACCOUNT_ID.test(value)) {
+    throw new Error(`${name} must be a 32-character lowercase hex Cloudflare account id`);
+  }
+  return value;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * A client bound to one account and one token.
+ *
+ * Paces requests to stay under the REST API's shared limit (1,200 requests per
+ * five minutes per user), and retries 429 and 5xx answers with backoff.
+ *
+ * @param {{ accountId: string, token: string, label: string, minIntervalMs?: number,
+ *   fetchImpl?: typeof fetch }} opts
+ */
+export function cfClient({ accountId, token, label, minIntervalMs = 260, fetchImpl = fetch }) {
+  let nextSlot = 0;
+
+  async function paced() {
+    const now = Date.now();
+    const wait = Math.max(0, nextSlot - now);
+    nextSlot = Math.max(now, nextSlot) + minIntervalMs;
+    if (wait > 0) await sleep(wait);
+  }
+
+  /**
+   * @param {string} method
+   * @param {string} path Path under /accounts/<id>, starting with "/".
+   * @param {{ json?: unknown, raw?: boolean, allow404?: boolean }} [opts]
+   */
+  async function request(method, path, opts = {}) {
+    const url = `${API_BASE}/accounts/${accountId}${path}`;
+    const headers = { Authorization: `Bearer ${token}` };
+    let body;
+    if (opts.json !== undefined) {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify(opts.json);
+    }
+    for (let attempt = 0; ; attempt++) {
+      await paced();
+      let res;
+      try {
+        res = await fetchImpl(url, { method, headers, body, redirect: "error" });
+      } catch (error) {
+        if (attempt < 4) {
+          await sleep(1000 * 2 ** attempt);
+          continue;
+        }
+        throw new Error(`${label}: ${method} request failed (${errorName(error)})`);
+      }
+      if (opts.allow404 && res.status === 404) return null;
+      if ((res.status === 429 || res.status >= 500) && attempt < 5) {
+        const retryAfter = Number(res.headers.get("retry-after"));
+        await sleep(
+          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000 * 2 ** attempt,
+        );
+        continue;
+      }
+      if (opts.raw) {
+        if (!res.ok) throw new Error(`${label}: ${method} answered HTTP ${res.status}`);
+        return new Uint8Array(await res.arrayBuffer());
+      }
+      let parsed;
+      try {
+        parsed = await res.json();
+      } catch {
+        throw new Error(`${label}: ${method} answered HTTP ${res.status} without JSON`);
+      }
+      if (!res.ok || parsed?.success === false) {
+        throw new Error(`${label}: ${method} answered HTTP ${res.status}${describeErrors(parsed)}`);
+      }
+      return parsed;
+    }
+  }
+
+  return { accountId, label, request };
+}
+
+/** Cloudflare's error codes and messages, which never contain the caller's token. */
+export function describeErrors(parsed) {
+  const errors = Array.isArray(parsed?.errors) ? parsed.errors : [];
+  if (errors.length === 0) return "";
+  const parts = errors
+    .slice(0, 3)
+    .map((e) => `${e?.code ?? "?"} ${String(e?.message ?? "").slice(0, 200)}`);
+  return `: ${parts.join("; ")}`;
+}
+
+function errorName(error) {
+  return error instanceof Error ? error.name : "unknown error";
+}
