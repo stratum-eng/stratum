@@ -129,6 +129,51 @@ export async function findOpenOrgInviteForOrg(
   return row ? fromRow(row) : null;
 }
 
+/**
+ * The open invites addressed to one email, across orgs, oldest first: what the
+ * signed-in person can join or decline (SI-246). The email must be the
+ * account's own, never a value from the request.
+ */
+export async function listOpenOrgInvitesForEmail(
+  db: D1Database,
+  email: string,
+  now: Date = new Date(),
+): Promise<OrgInvite[]> {
+  const result = await db
+    .prepare(
+      `SELECT ${COLUMNS} FROM org_invites
+        WHERE email = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
+          AND org_id IN (SELECT id FROM orgs)
+        ORDER BY created_at LIMIT 50`,
+    )
+    .bind(normalizeInviteValue(email), now.toISOString())
+    .all<OrgInviteRow>();
+  return (result.results ?? []).map(fromRow);
+}
+
+/**
+ * The invitee turning an open invite down (SI-246): closed like a withdrawal,
+ * but only by the address it names, in the org it is for. False when it was
+ * already used, withdrawn or expired, or names another address or org.
+ */
+export async function declineOrgInvite(
+  db: D1Database,
+  id: string,
+  opts: { orgId: string; email: string },
+  now: Date = new Date(),
+): Promise<boolean> {
+  const at = now.toISOString();
+  const result = await db
+    .prepare(
+      `UPDATE org_invites SET withdrawn_at = ?
+        WHERE id = ? AND org_id = ? AND email = ? AND accepted_at IS NULL
+          AND withdrawn_at IS NULL AND expires_at > ?`,
+    )
+    .bind(at, id, opts.orgId, normalizeInviteValue(opts.email), at)
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
 export async function getOrgInvite(db: D1Database, id: string): Promise<OrgInvite | null> {
   const row = await db
     .prepare(`SELECT ${COLUMNS} FROM org_invites WHERE id = ?`)

@@ -160,15 +160,17 @@ one.
   so let your teammate know to look for it.
 - Someone with no account gets an invite that lets that address sign up, and
   the new account joins the organization with the role you chose.
-- Someone who already has an account joins when they accept,
-  by asking their agent to accept the invite (`stratum_accept_org_invite`).
+- Someone who already has an account joins when they accept: **Join** on
+  their dashboard, or by asking their agent to accept the invite
+  (`stratum_accept_org_invite`). **Decline** turns it down.
   The answer you get is the same either way, so inviting never shows whether
   an address has an account.
 - An invite works for 14 days and only for the address it names. An org admin
   lists them with `GET /api/orgs/{slug}/invites` and withdraws one with
   `DELETE /api/orgs/{slug}/invites/{id}`.
 - Each organization holds up to `ORG_INVITE_LIMIT` open invites (10 by
-  default). A withdrawn invite still counts for a day; an expired one doesn't.
+  default; 0 turns org invites off). A withdrawn or declined invite still
+  counts for a day; an expired one doesn't.
 - While sign-up is invite-only, only an organization whose owner signed up from
   an invite can send them. The exceptions are an organization the instance
   administrator owns, and the instance administrator inviting as an admin of

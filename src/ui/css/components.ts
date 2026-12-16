@@ -80,6 +80,11 @@ export const COMPONENTS_CSS = `/* Sentence case, xs/500 (DESIGN.md "Badges"). */
 .welcome-lead + .welcome-lead { margin-top: var(--space-3); }
 .welcome-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-6); }
 
+/* The dashboard's org invites and what the last Join or Decline did (SI-246). */
+.dashboard-notice, .dashboard-invites { margin-bottom: var(--space-6); }
+.dashboard-invites { display: grid; gap: var(--space-3); }
+.dashboard-invite > p:first-child { color: var(--text-body); margin-bottom: var(--space-2); overflow-wrap: anywhere; }
+
 .file-list { list-style: none; }
 .file-item { padding: 0.3rem 0; border-bottom: 1px solid #161616; font-size: 0.85rem; color: var(--text-body); }
 .file-item:last-child { border-bottom: none; }

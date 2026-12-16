@@ -1,0 +1,2 @@
+### Added
+- **Join or decline an org invite from the dashboard.** When an org admin invites an email that already has an account, the dashboard shows the invite, naming the org and who sent it, with **Join** and **Decline**. Join adds you with the invite's role; Decline closes it and is audited as `org_invite.declined`. The invite email now links to the dashboard. `GET /api/me/org-invites` and the MCP tool `stratum_list_my_org_invites` list your own open invites.

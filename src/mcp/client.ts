@@ -247,6 +247,11 @@ export class StratumClient {
     });
   }
 
+  /** The open org invites addressed to this account's email (SI-246). */
+  async listMyOrgInvites() {
+    return this.request<unknown>("GET", "/api/me/org-invites");
+  }
+
   /** Accept an org's invite to this account's email (SI-239). */
   async acceptOrgInvite(org: string) {
     return this.request<unknown>("POST", `${orgPath(org)}/invites/accept`, {});

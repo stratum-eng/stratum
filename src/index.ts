@@ -53,6 +53,7 @@ import { issuesRouter } from "./routes/issues";
 import { loginRouter } from "./routes/login";
 import { mcpRouter } from "./routes/mcp";
 import { mcpOAuthRouter } from "./routes/mcp-oauth";
+import { meOrgInvitesRouter } from "./routes/me-org-invites";
 import { metricsRouter } from "./routes/metrics";
 import { mirrorRouter } from "./routes/mirror";
 import { oauthSignupRouter } from "./routes/oauth-signup";
@@ -350,6 +351,8 @@ app.route("/api", reviewsRouter);
 app.route("/api/orgs", orgsRouter);
 // An org admin's invites to teammates (SI-239).
 app.route("/api/orgs", orgInvitesRouter);
+// The signed-in person's own org invites, to join or decline (SI-246).
+app.route("/api/me/org-invites", meOrgInvitesRouter);
 // Org SSO admin API (/api/orgs/:slug/sso) — same authMiddleware chain as /api/orgs.
 app.route("/api/orgs", orgSsoRouter);
 // Org security policy (/api/orgs/:slug/security) — require a second factor (#256).

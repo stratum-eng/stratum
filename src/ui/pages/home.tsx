@@ -22,7 +22,87 @@ interface HomeProps {
    * instance has none, and a link to a 404 is worse than no link.
    */
   publicProject?: { namespace: string; slug: string } | null;
+  /** Open org invites to the signed-in person's email, to join or decline (SI-246). */
+  orgInvites?: DashboardInvite[];
+  /** What the last Join or Decline did. */
+  inviteNotice?: InviteNotice | null;
 }
+
+/** One open org invite as the dashboard shows it. */
+export interface DashboardInvite {
+  id: string;
+  org: string;
+  role: string;
+  invitedBy: string;
+  expiresAt: string;
+}
+
+export type InviteNotice =
+  | { kind: "joined"; org: string }
+  | { kind: "declined" }
+  | { kind: "gone" };
+
+function inviteNoticeText(notice: InviteNotice): string {
+  switch (notice.kind) {
+    case "joined":
+      return `You joined ${notice.org}.`;
+    case "declined":
+      return "You declined the invite.";
+    case "gone":
+      return "That invite is no longer open: it was used, withdrawn or has expired.";
+  }
+}
+
+/**
+ * The person's open org invites, each with Join and Decline. The forms post
+ * to the org's invite routes, which act only on an invite addressed to the
+ * signed-in account's own email.
+ */
+const OrgInviteNotices: FC<{ invites: DashboardInvite[]; notice: InviteNotice | null }> = ({
+  invites,
+  notice,
+}) => (
+  <>
+    {notice !== null && (
+      <div
+        class={`card dashboard-notice ${notice.kind === "gone" ? "card-error" : "card-success"}`}
+        role={notice.kind === "gone" ? "alert" : "status"}
+      >
+        <p class="settings-notice">{inviteNoticeText(notice)}</p>
+      </div>
+    )}
+    {invites.length > 0 && (
+      <section class="dashboard-invites" aria-labelledby="dashboard-invites-title">
+        <h2 id="dashboard-invites-title" class="visually-hidden">
+          Organization invites
+        </h2>
+        {invites.map((invite) => (
+          <div class="card dashboard-invite" key={invite.id}>
+            <p>
+              @{invite.invitedBy} invited you to join <strong>{invite.org}</strong> as{" "}
+              {invite.role === "admin" ? "an admin" : "a member"}.
+            </p>
+            <p class="settings-help">
+              The invite expires <Timestamp iso={invite.expiresAt} />.
+            </p>
+            <div class="settings-actions">
+              <form method="post" action={`/orgs/${invite.org}/invites/${invite.id}/join`}>
+                <button type="submit" class="btn btn-primary">
+                  Join {invite.org}
+                </button>
+              </form>
+              <form method="post" action={`/orgs/${invite.org}/invites/${invite.id}/decline`}>
+                <button type="submit" class="btn">
+                  Decline
+                </button>
+              </form>
+            </div>
+          </div>
+        ))}
+      </section>
+    )}
+  </>
+);
 
 /** Where the signed-out home links: Stratum's own project on the hosted instance. */
 export const PUBLIC_PROJECT = { namespace: "@stratum", slug: "stratum" } as const;
@@ -65,7 +145,14 @@ const WelcomePage: FC<{ publicProject: HomeProps["publicProject"] }> = ({ public
   );
 };
 
-export const HomePage: FC<HomeProps> = ({ projects, user, usageNotice, publicProject }) => {
+export const HomePage: FC<HomeProps> = ({
+  projects,
+  user,
+  usageNotice,
+  publicProject,
+  orgInvites = [],
+  inviteNotice = null,
+}) => {
   // An agent credential has no user but may still list projects; only a
   // visitor with nothing to show gets the welcome page.
   if (!user && projects.length === 0) return <WelcomePage publicProject={publicProject} />;
@@ -80,6 +167,7 @@ export const HomePage: FC<HomeProps> = ({ projects, user, usageNotice, publicPro
           </a>
         )}
       </div>
+      {user && <OrgInviteNotices invites={orgInvites} notice={inviteNotice} />}
       {projects.length === 0 && user ? (
         <div class="empty-state">
           <p>No projects yet. Import a repository from GitHub or start a blank one.</p>
