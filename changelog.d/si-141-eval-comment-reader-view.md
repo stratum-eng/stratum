@@ -1,0 +1,2 @@
+### Security
+- **The GitHub evaluation comment no longer says why an evaluator couldn't run.** The "Stratum Evaluation Results" comment on a mirrored pull request showed missing project secret names, operator settings and provider errors to anyone who can read the repository. It now shows the same reader view as the change page, with one line pointing writers to the change page. Verdicts (review findings, failed diff rules, test output) are unchanged.
