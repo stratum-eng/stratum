@@ -14,6 +14,7 @@ import {
   formatRepoBytes,
 } from "../../services/import-size-check";
 import type { IssueImportRun } from "../../storage/github-issue-import";
+import { MERGE_FREEZE_REASON_MAX, type MergeFreezeView } from "../../storage/merge-freezes";
 import type { ProjectSecretSummary } from "../../storage/project-secrets";
 import { FieldError, fieldAttrs } from "../components/field-error";
 import { ProjectHeader } from "../components/project-header";
@@ -155,6 +156,13 @@ interface ProjectSettingsProps {
    * admins, the people its route admits. `notice` is set after a save.
    */
   workspaceCleanup?: { enabled: boolean; notice?: "on" | "off" };
+  /**
+   * The merge freeze card (SI-293), present only for project admins, the same
+   * people its route admits. `current` is null when the freeze could not be
+   * read: the card then says so rather than offering a form that might undo a
+   * freeze the admin cannot see. `notice` is the outcome of the last form post.
+   */
+  mergeFreeze?: { current: MergeFreezeView | null; notice?: string };
   user?: { id: string; email: string; username: string } | null;
 }
 
@@ -541,6 +549,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   mirrorUnavailable,
   resync,
   workspaceCleanup,
+  mergeFreeze,
   gates,
   importedFromGitHub = false,
   user,
@@ -649,6 +658,8 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
           </form>
         </div>
       )}
+
+      {mergeFreeze && <MergeFreezeCard project={project} mergeFreeze={mergeFreeze} />}
 
       {mirrorUnavailable && (
         <div class="card" id="mirror">
@@ -1129,5 +1140,87 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
         </div>
       )}
     </Layout>
+  );
+};
+
+/**
+ * Freeze or lift merges into the project (SI-293). Two forms, one per state,
+ * so the button always says exactly what pressing it does.
+ */
+const MergeFreezeCard: FC<{
+  project: { namespace: string; slug: string };
+  mergeFreeze: NonNullable<ProjectSettingsProps["mergeFreeze"]>;
+}> = ({ project, mergeFreeze }) => {
+  const action = `/api/projects/${project.namespace}/${project.slug}/merge-freeze`;
+  const current = mergeFreeze.current;
+  return (
+    <div class="card" id="merge-freeze">
+      <h3 class="settings-card-title">Merge freeze</h3>
+      <p class="settings-help">
+        Stop every merge into this project while a cutover or a rollback runs. While merges are
+        frozen, nobody can merge a change here, people or agents, and force does not get past it.
+        Turning it on and off is recorded in the audit log.
+      </p>
+      {mergeFreeze.notice !== undefined && <p class="settings-help">{mergeFreeze.notice}</p>}
+      {current === null ? (
+        <p class="settings-help settings-help-error" role="alert">
+          Whether merges are frozen could not be read just now, so the freeze cannot be changed from
+          this page. Nothing has been changed. Reload the page to try again.
+        </p>
+      ) : current.frozen ? (
+        <>
+          <dl class="detail-list">
+            <dt>Status</dt>
+            <dd>
+              <span class="badge badge-rejected">Frozen</span>
+            </dd>
+            <dt>Frozen by</dt>
+            <dd>{current.frozenBy !== null ? `@${current.frozenBy}` : "A former admin"}</dd>
+            {current.frozenAt !== null && (
+              <>
+                <dt>Since</dt>
+                <dd>
+                  <Timestamp iso={current.frozenAt} />
+                </dd>
+              </>
+            )}
+            {current.reason !== null && (
+              <>
+                <dt>Reason</dt>
+                <dd>{current.reason}</dd>
+              </>
+            )}
+          </dl>
+          <form method="post" action={action} class="settings-stack-form">
+            <input type="hidden" name="frozen" value="false" />
+            <div class="action-row">
+              <button type="submit" class="btn btn-primary">
+                Lift the freeze
+              </button>
+            </div>
+          </form>
+        </>
+      ) : (
+        <form method="post" action={action} class="settings-stack-form">
+          <input type="hidden" name="frozen" value="true" />
+          <div class="mirror-field">
+            <label for="merge-freeze-reason">Reason (optional)</label>
+            <input
+              id="merge-freeze-reason"
+              type="text"
+              name="reason"
+              maxlength={MERGE_FREEZE_REASON_MAX}
+              placeholder="Forge mode cutover"
+              autocomplete="off"
+            />
+          </div>
+          <div class="action-row">
+            <button type="submit" class="btn btn-danger">
+              Freeze merges
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
   );
 };

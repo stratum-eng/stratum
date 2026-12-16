@@ -752,7 +752,7 @@ export function buildTools(
     ),
     tool(
       "stratum_merge_change",
-      "Merge a change that has passed its evaluation gates and required human approvals. Fails with the blocking reasons otherwise; a change still `evaluating` is refused (EVALUATION_PENDING), even with force, and a stale base is rejected until re-evaluated. Force requires the policy to allow it. User credentials only — agent tokens cannot merge, and neither can a connection bound to an agent; ask the user to merge, or to reconnect acting as themselves.",
+      "Merge a change that has passed its evaluation gates and required human approvals. Fails with the blocking reasons otherwise; a change still `evaluating` is refused (EVALUATION_PENDING), even with force, and a stale base is rejected until re-evaluated. Force requires the policy to allow it. While a project admin has frozen merges on the project, every merge is refused, forced or not, with a message that gives the reason; wait for the freeze to be lifted. User credentials only — agent tokens cannot merge, and neither can a connection bound to an agent; ask the user to merge, or to reconnect acting as themselves.",
       {
         change_id: { type: "string", description: "Change id" },
         force: {

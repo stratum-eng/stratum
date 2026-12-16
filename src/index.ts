@@ -58,6 +58,7 @@ import { loginRouter } from "./routes/login";
 import { mcpRouter } from "./routes/mcp";
 import { mcpOAuthRouter } from "./routes/mcp-oauth";
 import { meOrgInvitesRouter } from "./routes/me-org-invites";
+import { mergeFreezeRouter } from "./routes/merge-freeze";
 import { metricsRouter } from "./routes/metrics";
 import { mirrorRouter } from "./routes/mirror";
 import { oauthSignupRouter } from "./routes/oauth-signup";
@@ -336,6 +337,9 @@ app.route("/api/projects", mirrorRouter);
 app.route("/api/projects", resyncRouter);
 // The "Delete finished workspaces" setting (SI-242), ahead of projectsRouter too.
 app.route("/api/projects", workspaceCleanupSettingsRouter);
+// A project's merge freeze (SI-293), ahead of projectsRouter too. Deliberately
+// NOT mounted in the MCP dispatcher: lifting it is a person's act.
+app.route("/api/projects", mergeFreezeRouter);
 app.route("/api/projects", projectsRouter);
 // The CI executor's signed report on a pipeline deployment (#416). Its own
 // prefix, like /api/checks: it is outside the surfaces a project- or org-bound

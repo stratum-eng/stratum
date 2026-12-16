@@ -26,6 +26,11 @@ vi.mock("../src/storage/changes", () => ({
   markChangeMerged: vi.fn(async () => ({ success: true, data: { transitioned: true } })),
   mergeTransitionOpts: (_change: unknown, mergedAt: string) => ({ mergedAt }),
 }));
+// The merge freeze (SI-293) is read from D1, which these tests stub out; it
+// has its own suite (tests/merge-freeze.test.ts). Open here.
+vi.mock("../src/storage/merge-freezes", () => ({
+  frozenMergeOutcome: vi.fn(async () => null),
+}));
 vi.mock("../src/storage/state", () => ({
   getProject: vi.fn(),
   getWorkspace: vi.fn(),

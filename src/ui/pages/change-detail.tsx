@@ -14,6 +14,7 @@ import type { ChangeOverlap } from "../../storage/change-overlap";
 import type { ChangeComment, ChangeReview } from "../../storage/change-reviews";
 import type { CheckRunView, CheckStatus } from "../../storage/checks";
 import type { CostSummaryEntry } from "../../storage/costs";
+import type { MergeFreezeView } from "../../storage/merge-freezes";
 import { type FindingVerdict, findingKey, isFindingLine } from "../../storage/review-feedback";
 import type { PromotionWaitReason } from "../../types";
 import { evalRunForViewer } from "../../utils/reader-views";
@@ -143,6 +144,11 @@ interface ChangeDetailProps {
   layerMode?: boolean;
   /** Whether the current user may submit review verdicts. */
   canReview?: boolean;
+  /**
+   * The project's merge freeze (SI-293), passed to writers while it is on.
+   * The page then says who froze merges and when, in place of Merge.
+   */
+  mergeFreeze?: MergeFreezeView;
   /**
    * Whether the viewer opened this change, themselves or through their agent.
    * Their approval never counts toward required approvals (SI-86).
@@ -643,6 +649,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   layerMode = false,
   diffContext = null,
   canReview = false,
+  mergeFreeze,
   viewerIsAuthor = false,
   projectRef = null,
   user,
@@ -730,6 +737,9 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     change.evaluatedSha !== undefined &&
     !workspaceAheadOfEvaluation;
   const canMerge = !hasGithubPr && canReview && MERGEABLE_STATUSES.includes(change.status);
+  // The API refuses every merge while the project is frozen (SI-293), so the
+  // page says why in place of a button that can only fail.
+  const mergeFrozen = canMerge && mergeFreeze?.frozen === true ? mergeFreeze : undefined;
   const canReject = canReview && !TERMINAL_STATUSES.includes(change.status);
   const hasActions = hasGithubPr || canMerge || canReject;
   // The API refuses an approval while a run is pending (#412) — nothing pins
@@ -753,19 +763,20 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
 
   // Merging into Stratum is the next step only where the project's main lives
   // here; in layer mode Promote is, and Merge follows it unstyled (SI-86).
-  const mergeForm = canMerge ? (
-    <form
-      method="post"
-      action={`/api/changes/${change.id}/merge`}
-      data-inline-action
-      data-done-title="Merged"
-      data-done="This change is on the project's default branch now."
-    >
-      <button type="submit" class={layerMode ? "btn" : "btn btn-primary"} data-pending="Merging…">
-        Merge change
-      </button>
-    </form>
-  ) : null;
+  const mergeForm =
+    canMerge && mergeFrozen === undefined ? (
+      <form
+        method="post"
+        action={`/api/changes/${change.id}/merge`}
+        data-inline-action
+        data-done-title="Merged"
+        data-done="This change is on the project's default branch now."
+      >
+        <button type="submit" class={layerMode ? "btn" : "btn btn-primary"} data-pending="Merging…">
+          Merge change
+        </button>
+      </form>
+    ) : null;
 
   return (
     <Layout
@@ -893,6 +904,16 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
               )}
             {change.status === "accepted" && change.promotionWaiting !== undefined && (
               <PromotionWaitingCallout waiting={change.promotionWaiting} />
+            )}
+            {mergeFrozen !== undefined && (
+              <MergeFrozenCallout
+                freeze={mergeFrozen}
+                {...(projectRef
+                  ? {
+                      settingsHref: `/${projectRef.namespace}/${projectRef.slug}/settings#merge-freeze`,
+                    }
+                  : {})}
+              />
             )}
             <div class="action-row">
               {hasGithubPr ? (
@@ -1527,6 +1548,42 @@ const OverlapCallout: FC<{ overlaps: ChangeOverlap[] }> = ({ overlaps }) => (
         </li>
       ))}
     </ul>
+  </section>
+);
+
+/**
+ * Merges are frozen on the project (SI-293). The reason is the admin's own
+ * words, rendered as text.
+ */
+const MergeFrozenCallout: FC<{ freeze: MergeFreezeView; settingsHref?: string }> = ({
+  freeze,
+  settingsHref,
+}) => (
+  <section class="callout callout-warning" aria-labelledby="merge-frozen-title" data-merge-frozen>
+    <h3 class="callout-title" id="merge-frozen-title">
+      Merges are frozen on this project
+    </h3>
+    <p>
+      {freeze.frozenBy !== null ? `@${freeze.frozenBy}` : "A project admin"} froze merges
+      {freeze.frozenAt !== null && (
+        <>
+          {" "}
+          <Timestamp iso={freeze.frozenAt} />
+        </>
+      )}
+      . Nothing merges into this project until the freeze is lifted.
+    </p>
+    {freeze.reason !== null && <p>Reason: {freeze.reason}</p>}
+    <p>
+      A project admin can lift it
+      {settingsHref !== undefined ? (
+        <>
+          {" "}
+          in the project's <a href={settingsHref}>settings</a>
+        </>
+      ) : null}
+      .
+    </p>
   </section>
 );
 

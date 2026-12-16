@@ -1,0 +1,631 @@
+/**
+ * A project's merge freeze (SI-293), end to end.
+ *
+ * The whole Worker (`src/index.ts`, every middleware included) against a real
+ * SQLite D1 and the real policy parser. Only the edges are faked: the
+ * Artifacts git reads and the merge backend, whose `transitioned: false`
+ * answer keeps git out of these tests. Reaching it at all is what proves the
+ * freeze let a merge through.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
+import { MergeQueue } from "../src/queue/merge-queue";
+import { createAgent } from "../src/storage/agents";
+import { BACKUP_TABLES } from "../src/storage/d1-backup";
+import {
+  MERGE_FREEZE_REASON_MAX,
+  freezeMerges,
+  frozenMergeOutcome,
+  getMergeFreeze,
+  normalizeFreezeReason,
+  unfreezeMerges,
+} from "../src/storage/merge-freezes";
+import { issueTokens, registerClient } from "../src/storage/oauth";
+import { addOrgMember, createOrg } from "../src/storage/orgs";
+import { createSession } from "../src/storage/sessions";
+import { setProject } from "../src/storage/state";
+import { addTeamMember, createTeam } from "../src/storage/teams";
+import type { Env, ProjectEntry } from "../src/types";
+import { hashToken } from "../src/utils/crypto";
+import type { Logger } from "../src/utils/logger";
+import { makeFakeKV } from "./helpers/fake-kv";
+import { makeSqliteD1 } from "./helpers/sqlite-d1";
+
+vi.mock("../src/storage/git-ops", async (importActual) => {
+  const actual = await importActual<typeof import("../src/storage/git-ops")>();
+  return {
+    ...actual,
+    freshRepoToken: vi.fn(async () => ({ success: true, data: "tok" })),
+    getDiffBetweenRepos: vi.fn(),
+    readFileFromRepo: vi.fn(),
+    mergeWorkspaceIntoProject: vi.fn(),
+  };
+});
+
+vi.mock("../src/storage/artifacts-reads", async (importActual) => {
+  const actual = await importActual<typeof import("../src/storage/artifacts-reads")>();
+  return { ...actual, getCommitLogPreferNative: vi.fn() };
+});
+
+vi.mock("../src/storage/repo-snapshot", async (importActual) => {
+  const actual = await importActual<typeof import("../src/storage/repo-snapshot")>();
+  return { ...actual, readRepoSnapshot: vi.fn(async () => ({ success: true, data: null })) };
+});
+
+import { getCommitLogPreferNative } from "../src/storage/artifacts-reads";
+import {
+  getDiffBetweenRepos,
+  mergeWorkspaceIntoProject,
+  readFileFromRepo,
+} from "../src/storage/git-ops";
+import { fakeCredential } from "./helpers/fake-credential";
+
+const logger: Logger = {
+  trace: vi.fn(),
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  fatal: vi.fn(),
+  child: vi.fn(() => logger),
+} as unknown as Logger;
+
+const ORIGIN = "https://stratum.test";
+const ADMIN_TOKEN = fakeCredential("stratum_user_", "a".repeat(32));
+const WRITER_TOKEN = fakeCredential("stratum_user_", "b".repeat(32));
+const PROJECT_REMOTE = "https://acct.artifacts.cloudflare.net/git/x/prj-app.git";
+const WORKSPACE_REMOTE = "https://acct.artifacts.cloudflare.net/git/x/ws-feature.git";
+const FREEZE_PATH = "/api/projects/@acme/app/merge-freeze";
+
+let env: Env;
+let raw: ReturnType<typeof makeSqliteD1>["raw"];
+let project: ProjectEntry;
+/** How many merges reached the merge backend. */
+let backendMerges: number;
+
+const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+async function api<T>(
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  body?: unknown,
+): Promise<{ status: number; body: T }> {
+  const res = await worker.fetch(
+    new Request(`${ORIGIN}${path}`, {
+      method,
+      headers: {
+        ...headers,
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    }),
+    env,
+  );
+  return { status: res.status, body: (await res.json().catch(() => ({}))) as T };
+}
+
+interface FreezeBody {
+  frozen?: boolean;
+  reason?: string | null;
+  frozenBy?: string | null;
+  frozenAt?: string | null;
+  error?: string;
+  code?: string;
+}
+
+const freeze = (headers: Record<string, string>, body: unknown) =>
+  api<FreezeBody>("PUT", FREEZE_PATH, headers, body);
+
+/** An accepted change, ready to merge. */
+async function acceptedChange(): Promise<string> {
+  const res = await api<{ change: { id: string; status: string } }>(
+    "POST",
+    "/api/projects/@acme/app/changes",
+    bearer(ADMIN_TOKEN),
+    { workspace: "feature" },
+  );
+  expect([201, 202]).toContain(res.status);
+  expect(res.body.change.status).toBe("accepted");
+  return res.body.change.id;
+}
+
+const merge = (id: string, headers: Record<string, string> = bearer(ADMIN_TOKEN), query = "") =>
+  api<{ merged?: boolean; error?: string; code?: string; reason?: string; frozenBy?: string }>(
+    "POST",
+    `/api/changes/${id}/merge${query}`,
+    headers,
+  );
+
+function audits(action: string): Array<{ actor_id: string; detail: Record<string, unknown> }> {
+  return (
+    raw
+      .prepare("SELECT actor_id, detail FROM audit_log WHERE action = ? ORDER BY rowid")
+      .all(action) as Array<{ actor_id: string; detail: string }>
+  ).map((row) => ({ actor_id: row.actor_id, detail: JSON.parse(row.detail) }));
+}
+
+async function oauthToken(userId: string): Promise<string> {
+  const client = await registerClient(env.DB, logger, {
+    clientName: "Editor",
+    redirectUris: ["http://127.0.0.1:9000/cb"],
+  });
+  if (!client.success) throw client.error;
+  const grant = await issueTokens(env.DB, logger, {
+    clientId: client.data.client.id,
+    userId,
+    scope: "mcp:read mcp:write",
+  });
+  if (!grant.success) throw grant.error;
+  return grant.data.accessToken;
+}
+
+async function sessionCookie(userId: string): Promise<string> {
+  const s = await createSession(env.DB, userId, logger, true, {});
+  if (!s.success) throw s.error;
+  return `stratum_session=${s.data.id}`;
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  backendMerges = 0;
+  const sqlite = makeSqliteD1();
+  raw = sqlite.raw;
+  env = {
+    DB: sqlite.db,
+    STATE: makeFakeKV(),
+    ARTIFACTS: {} as Env["ARTIFACTS"],
+    APP_URL: ORIGIN,
+    MERGE_QUEUE: {
+      idFromName: () => "do-id",
+      get: () => ({
+        merge: async () => {
+          backendMerges++;
+          return { success: true, transitioned: false };
+        },
+      }),
+    },
+  } as unknown as Env;
+
+  for (const [id, username, token] of [
+    ["usr_admin", "admin", ADMIN_TOKEN],
+    ["usr_writer", "writer", WRITER_TOKEN],
+  ] as const) {
+    await env.DB.prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
+      .bind(id, `${username}@test`, username, await hashToken(token))
+      .run();
+  }
+  const org = await createOrg(env.DB, logger, "usr_admin", "Acme", "acme");
+  if (!org.success) throw org.error;
+  await addOrgMember(env.DB, logger, org.data.id, "usr_admin", "admin");
+  await addOrgMember(env.DB, logger, org.data.id, "usr_writer", "member");
+  const team = await createTeam(env.DB, logger, org.data.id, "Builders", "builders", "write");
+  if (!team.success) throw team.error;
+  await addTeamMember(env.DB, logger, team.data.id, "usr_writer");
+
+  project = {
+    id: "prj_app",
+    name: "app",
+    slug: "app",
+    namespace: "@acme",
+    ownerId: org.data.id,
+    ownerType: "org",
+    remote: PROJECT_REMOTE,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    visibility: "private",
+  };
+  const stored = await setProject(env.STATE, project, logger);
+  if (!stored.success) throw stored.error;
+  await env.STATE.put(
+    `workspace:${project.id}:feature`,
+    JSON.stringify({
+      name: "feature",
+      remote: WORKSPACE_REMOTE,
+      parent: project.id,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      createdByUserId: "usr_admin",
+    }),
+  );
+
+  vi.mocked(readFileFromRepo).mockImplementation((async (
+    _remote: string,
+    _token: string,
+    path: string,
+  ) => ({
+    success: true,
+    data: path === ".stratum/policy.yaml" ? "evaluators: []\n" : null,
+  })) as unknown as typeof readFileFromRepo);
+  vi.mocked(getDiffBetweenRepos).mockImplementation(async () => ({
+    success: true,
+    data: {
+      diff: "diff --git a/x b/x\n+hello\n",
+      workspaceOid: "tip-1",
+      workspaceTreeOid: "tree-tip-1",
+      workspaceSha: "tip-1",
+      baseOid: "base-1",
+      mergeBaseOid: "base-1",
+      behindBy: 0,
+      commits: [],
+    },
+  }));
+  vi.mocked(getCommitLogPreferNative).mockImplementation((async (
+    _artifacts: unknown,
+    remote: string,
+  ) => ({
+    success: true,
+    data: [{ sha: remote === WORKSPACE_REMOTE ? "tip-1" : "base-1" }],
+  })) as unknown as typeof getCommitLogPreferNative);
+});
+
+describe("freezing and lifting", () => {
+  it("leaves a freeze set after the lift read it, and doesn't audit a lift that didn't happen", async () => {
+    const first = await freezeMerges(env.DB, logger, {
+      project,
+      reason: "First",
+      userId: "usr_admin",
+      wasFrozen: false,
+    });
+    if (!first.success) throw first.error;
+    // A second freeze lands between the lift's read and its write.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const second = await freezeMerges(env.DB, logger, {
+      project,
+      reason: "Second",
+      userId: "usr_admin",
+      wasFrozen: true,
+    });
+    if (!second.success) throw second.error;
+
+    const stale = await unfreezeMerges(env.DB, logger, {
+      project,
+      userId: "usr_admin",
+      current: first.data,
+    });
+    expect(stale.success && stale.data).toBe("changed");
+    const still = await getMergeFreeze(env.DB, logger, project.id);
+    expect(still.success && still.data?.reason).toBe("Second");
+    expect(audits("project.merge_unfrozen")).toEqual([]);
+
+    const fresh = await unfreezeMerges(env.DB, logger, {
+      project,
+      userId: "usr_admin",
+      current: second.data,
+    });
+    expect(fresh.success && fresh.data).toBe("lifted");
+    const open = await getMergeFreeze(env.DB, logger, project.id);
+    expect(open.success && open.data).toBeNull();
+    expect(audits("project.merge_unfrozen")).toHaveLength(1);
+  });
+
+  it("lets a project admin freeze and lift merges, and audits both flips", async () => {
+    const open = await api<FreezeBody>("GET", FREEZE_PATH, bearer(ADMIN_TOKEN));
+    expect(open.status).toBe(200);
+    expect(open.body).toEqual({ frozen: false, reason: null, frozenBy: null, frozenAt: null });
+
+    const frozen = await freeze(bearer(ADMIN_TOKEN), {
+      frozen: true,
+      reason: "Forge mode cutover",
+    });
+    expect(frozen.status).toBe(200);
+    expect(frozen.body).toMatchObject({
+      frozen: true,
+      reason: "Forge mode cutover",
+      frozenBy: "admin",
+    });
+    expect(typeof frozen.body.frozenAt).toBe("string");
+
+    // A writer can read it, so they can see why their merge is refused.
+    const read = await api<FreezeBody>("GET", FREEZE_PATH, bearer(WRITER_TOKEN));
+    expect(read.status).toBe(200);
+    expect(read.body).toMatchObject({ frozen: true, reason: "Forge mode cutover" });
+
+    const lifted = await freeze(bearer(ADMIN_TOKEN), { frozen: false });
+    expect(lifted.status).toBe(200);
+    expect(lifted.body).toEqual({ frozen: false, reason: null, frozenBy: null, frozenAt: null });
+
+    expect(audits("project.merge_frozen")).toEqual([
+      {
+        actor_id: "usr_admin",
+        detail: { reason: "Forge mode cutover", wasFrozen: false },
+      },
+    ]);
+    expect(audits("project.merge_unfrozen")).toEqual([
+      {
+        actor_id: "usr_admin",
+        detail: {
+          reason: "Forge mode cutover",
+          frozenBy: "usr_admin",
+          frozenAt: frozen.body.frozenAt,
+        },
+      },
+    ]);
+    // Scoped to the project and its org, so the org's audit log shows them.
+    const row = raw
+      .prepare("SELECT org_id, project_id FROM audit_log WHERE action = 'project.merge_frozen'")
+      .get() as { org_id: string; project_id: string };
+    expect(row).toEqual({ org_id: project.ownerId, project_id: project.id });
+
+    // Lifting a freeze that is not on changes nothing and records nothing.
+    expect((await freeze(bearer(ADMIN_TOKEN), { frozen: false })).status).toBe(200);
+    expect(audits("project.merge_unfrozen")).toHaveLength(1);
+  });
+
+  it("refuses a writer who is not an admin, an agent and an OAuth grant, and changes nothing", async () => {
+    const writer = await freeze(bearer(WRITER_TOKEN), { frozen: true });
+    expect(writer.status).toBe(403);
+
+    const agent = await createAgent(env.DB, "usr_admin", "bot", logger);
+    if (!agent.success) throw agent.error;
+    const asAgent = await freeze(bearer(agent.data.plaintext), { frozen: true });
+    expect(asAgent.status).toBe(401);
+
+    // Even a grant the admin holds: an editor must not be able to lift it.
+    const grant = await freeze(bearer(await oauthToken("usr_admin")), { frozen: true });
+    expect(grant.status).toBe(403);
+    expect(grant.body.code).toBe("ADMIN_REQUIRES_DIRECT_CREDENTIAL");
+
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM project_merge_freezes").get()).toEqual({ n: 0 });
+    expect(audits("project.merge_frozen")).toEqual([]);
+
+    // The same refusals hold for lifting a freeze.
+    await freeze(bearer(ADMIN_TOKEN), { frozen: true });
+    expect((await freeze(bearer(WRITER_TOKEN), { frozen: false })).status).toBe(403);
+    expect((await freeze(bearer(agent.data.plaintext), { frozen: false })).status).toBe(401);
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM project_merge_freezes").get()).toEqual({ n: 1 });
+    expect(audits("project.merge_unfrozen")).toEqual([]);
+  });
+
+  it("hides the project from someone who cannot write to it, on both methods", async () => {
+    const OUTSIDER = fakeCredential("stratum_user_", "c".repeat(32));
+    await env.DB.prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
+      .bind("usr_out", "out@test", "out", await hashToken(OUTSIDER))
+      .run();
+    expect((await api("GET", FREEZE_PATH, bearer(OUTSIDER))).status).toBe(404);
+    expect((await freeze(bearer(OUTSIDER), { frozen: true })).status).toBe(404);
+    // Another project's path does not reach this one's freeze.
+    expect((await freeze(bearer(ADMIN_TOKEN), { frozen: true })).status).toBe(200);
+    expect(
+      (await api("GET", "/api/projects/@acme/other/merge-freeze", bearer(ADMIN_TOKEN))).status,
+    ).toBe(404);
+  });
+
+  it("validates the body and the reason", async () => {
+    expect((await freeze(bearer(ADMIN_TOKEN), { frozen: "yes" })).status).toBe(400);
+    expect((await freeze(bearer(ADMIN_TOKEN), [true])).status).toBe(400);
+    expect((await freeze(bearer(ADMIN_TOKEN), { frozen: true, reason: 7 })).status).toBe(400);
+    expect(
+      (
+        await freeze(bearer(ADMIN_TOKEN), {
+          frozen: true,
+          reason: "x".repeat(MERGE_FREEZE_REASON_MAX + 1),
+        })
+      ).status,
+    ).toBe(400);
+    expect((await freeze(bearer(ADMIN_TOKEN), { frozen: false, reason: "why" })).status).toBe(400);
+    expect(raw.prepare("SELECT COUNT(*) AS n FROM project_merge_freezes").get()).toEqual({ n: 0 });
+
+    // Control and direction characters never reach storage; a blank reason is none.
+    const stored = await freeze(bearer(ADMIN_TOKEN), {
+      frozen: true,
+      reason: " Roll\nback‮ in\tprogress ",
+    });
+    expect(stored.body.reason).toBe("Roll back in progress");
+    expect((await freeze(bearer(ADMIN_TOKEN), { frozen: true, reason: "   " })).body.reason).toBe(
+      null,
+    );
+    expect(normalizeFreezeReason("\u0000\u001b[31m")).toBe("[31m");
+  });
+
+  it("is in every backup", () => {
+    expect(BACKUP_TABLES).toContain("project_merge_freezes");
+  });
+});
+
+describe("merging while frozen", () => {
+  it("refuses a person's merge with MERGE_FROZEN, forced or not, and merges once lifted", async () => {
+    const id = await acceptedChange();
+    await freeze(bearer(ADMIN_TOKEN), { frozen: true, reason: "Rollback in progress" });
+
+    const refused = await merge(id);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      code: "MERGE_FROZEN",
+      error:
+        "Merges are frozen on this project: Rollback in progress. A project admin can lift the freeze.",
+      reason: "Rollback in progress",
+      frozenBy: "admin",
+    });
+    // Force never gets past it, even where the policy would allow force.
+    vi.mocked(readFileFromRepo).mockImplementation((async (
+      _remote: string,
+      _token: string,
+      path: string,
+    ) => ({
+      success: true,
+      data: path === ".stratum/policy.yaml" ? "evaluators: []\nmerge:\n  allowForce: true\n" : null,
+    })) as unknown as typeof readFileFromRepo);
+    expect((await merge(id, bearer(ADMIN_TOKEN), "?force=true")).body.code).toBe("MERGE_FROZEN");
+    // Nor does another writer.
+    expect((await merge(id, bearer(WRITER_TOKEN))).body.code).toBe("MERGE_FROZEN");
+    expect(backendMerges).toBe(0);
+    expect(
+      (raw.prepare("SELECT status FROM changes WHERE id = ?").get(id) as { status: string }).status,
+    ).toBe("accepted");
+
+    await freeze(bearer(ADMIN_TOKEN), { frozen: false });
+    const merged = await merge(id);
+    expect(merged.status).toBe(200);
+    expect(merged.body.merged).toBe(true);
+    expect(backendMerges).toBe(1);
+  });
+
+  it("refuses an agent: its token cannot merge, and its MCP tool gets the freeze's message", async () => {
+    const id = await acceptedChange();
+    await freeze(bearer(ADMIN_TOKEN), { frozen: true, reason: "Cutover" });
+
+    const agent = await createAgent(env.DB, "usr_admin", "bot", logger);
+    if (!agent.success) throw agent.error;
+    expect((await merge(id, bearer(agent.data.plaintext))).status).toBe(401);
+
+    // An editor connected as the admin, through the MCP tool an agent calls.
+    const grant = await oauthToken("usr_admin");
+    const call = async () => {
+      const res = await worker.fetch(
+        new Request(`${ORIGIN}/mcp`, {
+          method: "POST",
+          headers: { ...bearer(grant), "Content-Type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "stratum_merge_change", arguments: { change_id: id } },
+          }),
+        }),
+        env,
+      );
+      const reply = (await res.json()) as {
+        result?: { content?: Array<{ text: string }>; isError?: boolean };
+      };
+      return {
+        isError: reply.result?.isError === true,
+        text: reply.result?.content?.map((part) => part.text).join("\n") ?? "",
+      };
+    };
+    const refused = await call();
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain(
+      "Merges are frozen on this project: Cutover. A project admin can lift the freeze.",
+    );
+    expect(backendMerges).toBe(0);
+
+    await freeze(bearer(ADMIN_TOKEN), { frozen: false });
+    const allowed = await call();
+    expect(allowed.isError).toBe(false);
+    expect(backendMerges).toBe(1);
+  });
+
+  it("refuses the batch merge path too", async () => {
+    const id = await acceptedChange();
+    await freeze(bearer(ADMIN_TOKEN), { frozen: true });
+    const res = await api<{ code?: string; error?: string }>(
+      "POST",
+      "/api/projects/@acme%2Fapp/changes/merge-batch",
+      bearer(ADMIN_TOKEN),
+      { changeIds: [id] },
+    );
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({
+      code: "MERGE_FROZEN",
+      error: "Merges are frozen on this project. A project admin can lift the freeze.",
+    });
+  });
+
+  it("refuses when the freeze cannot be read, rather than reading that as open", async () => {
+    const id = await acceptedChange();
+    raw.exec("DROP TABLE project_merge_freezes");
+    const res = await merge(id);
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe("MERGE_FREEZE_UNVERIFIABLE");
+    expect(backendMerges).toBe(0);
+  });
+
+  it("stops a merge already queued in the merge backend when the freeze lands first", async () => {
+    const id = await acceptedChange();
+    await freeze(bearer(ADMIN_TOKEN), { frozen: true, reason: "Cutover" });
+    const queue = new MergeQueue({} as DurableObjectState, env);
+    const outcome = await queue.merge(id);
+    expect(outcome).toEqual({
+      success: false,
+      code: "MERGE_FROZEN",
+      error: "Merges are frozen on this project: Cutover. A project admin can lift the freeze.",
+    });
+    expect(mergeWorkspaceIntoProject).not.toHaveBeenCalled();
+    expect(await frozenMergeOutcome(env.DB, logger, "prj_other")).toBeNull();
+  });
+
+  it("passes the backend's refusal on as the route's own", async () => {
+    const id = await acceptedChange();
+    // The freeze lands while the merge waits its turn: the route saw it open.
+    env.MERGE_QUEUE = {
+      idFromName: () => "do-id",
+      get: () => ({
+        merge: async () => {
+          await freeze(bearer(ADMIN_TOKEN), { frozen: true, reason: "Late" });
+          return frozenMergeOutcome(env.DB, logger, project.id);
+        },
+      }),
+    } as unknown as Env["MERGE_QUEUE"];
+    const res = await merge(id);
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: "MERGE_FROZEN", reason: "Late", frozenBy: "admin" });
+  });
+});
+
+describe("pages", () => {
+  async function page(path: string, cookie: string): Promise<string> {
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}${path}`, { headers: { Cookie: cookie, Accept: "text/html" } }),
+      env,
+    );
+    expect(res.status).toBe(200);
+    return res.text();
+  }
+
+  it("says on the change page who froze merges and when, in place of Merge", async () => {
+    const id = await acceptedChange();
+    const cookie = await sessionCookie("usr_writer");
+    expect(await page(`/changes/${id}`, cookie)).toContain(`action="/api/changes/${id}/merge"`);
+
+    await freeze(bearer(ADMIN_TOKEN), { frozen: true, reason: "<b>Cutover</b>" });
+    const html = await page(`/changes/${id}`, cookie);
+    expect(html).not.toContain(`action="/api/changes/${id}/merge"`);
+    expect(html).toContain("Merges are frozen on this project");
+    expect(html).toContain("@admin froze merges");
+    expect(html).toContain('href="/@acme/app/settings#merge-freeze"');
+    // The admin's words are text, never markup.
+    expect(html).toContain("Reason: &lt;b&gt;Cutover&lt;/b&gt;");
+    expect(html).not.toContain("<b>Cutover</b>");
+  });
+
+  it("gives admins a card to freeze and lift from settings, and writers none", async () => {
+    const admin = await sessionCookie("usr_admin");
+    const writer = await sessionCookie("usr_writer");
+    expect(await page("/@acme/app/settings", writer)).not.toContain('id="merge-freeze"');
+
+    const openCard = await page("/@acme/app/settings", admin);
+    expect(openCard).toContain(`action="${FREEZE_PATH}"`);
+    expect(openCard).toContain("Freeze merges");
+
+    const post = (body: string) =>
+      worker.fetch(
+        new Request(`${ORIGIN}${FREEZE_PATH}`, {
+          method: "POST",
+          headers: {
+            Cookie: admin,
+            Origin: ORIGIN,
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body,
+          redirect: "manual",
+        }),
+        env,
+      );
+    const frozen = await post("frozen=true&reason=Cutover");
+    expect(frozen.status).toBe(302);
+    expect(frozen.headers.get("Location")).toBe("/@acme/app/settings?merges=frozen#merge-freeze");
+    const frozenCard = await page("/@acme/app/settings?merges=frozen", admin);
+    expect(frozenCard).toContain("Merges are frozen. Nothing merges into this project");
+    expect(frozenCard).toContain("Lift the freeze");
+    expect(frozenCard).toContain("Cutover");
+
+    const tooLong = await post(`frozen=true&reason=${"x".repeat(MERGE_FREEZE_REASON_MAX + 1)}`);
+    expect(tooLong.headers.get("Location")).toBe(
+      "/@acme/app/settings?merges=too-long#merge-freeze",
+    );
+
+    const lifted = await post("frozen=false");
+    expect(lifted.headers.get("Location")).toBe("/@acme/app/settings?merges=lifted#merge-freeze");
+    expect(audits("project.merge_frozen")).toHaveLength(1);
+    expect(audits("project.merge_unfrozen")).toHaveLength(1);
+  });
+});
