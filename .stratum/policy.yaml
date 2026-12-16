@@ -58,6 +58,17 @@ review:
         Do not count website/src/content/docs/** as documentation: it is generated from docs/
         and edited copies are overwritten. When failing, name the user-facing change and the
         docs page that should change.
+      # What the check is about (SI-219): a follow-up push that touches none of these keeps
+      # the check's last answer instead of asking it again (tests, CI, internal docs).
+      paths:
+        - src/**
+        - cli/**
+        - migrations/**
+        - wrangler.toml
+        - .stratum/**
+        - docs/user-guide/**
+        - docs/api/**
+        - README.md
 
 requireAll: true
 minScore: 0.6
