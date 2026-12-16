@@ -424,6 +424,11 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # As in review_dispatched: Claude Code scrubs secrets from the environment of
+      # anything it runs, and sends nothing but the model's own calls.
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
     outputs:
       # JSON from the review's --json-schema answer; the summary job posts it.
       result: ${{ steps.review.outputs.structured_output }}
@@ -439,10 +444,15 @@ jobs:
       actions: read # the cap step lists this workflow's runs
     steps:
       # Keeps the review from eating Jordan's own subscription window on a busy day.
-      # Best-effort (check-then-act), fails open: past the cap the review is skipped
-      # and the job stays green. Pull request reviews stop WORKSHOP_RESERVED short
-      # of the daily cap, so the workshop's dispatched reviews always have room
-      # (they once found the cap spent by evening and left a green PR unmerged).
+      # Past the cap the review is skipped and the job stays green. Fails closed
+      # (SI-136): a count it can't read fails the job without reviewing, which the
+      # report job notes on the PR and counts toward its streak alert. Runs still
+      # going (queued or in_progress) count too, as in review_dispatched. Unlike
+      # that job there's no concurrency group (it would cancel queued reviews), so
+      # two runs starting in the same moment can both pass: a run or two over.
+      # Pull request reviews stop WORKSHOP_RESERVED short of the daily cap, so the
+      # workshop's dispatched reviews always have room (they once found the cap
+      # spent by evening and left a green PR unmerged).
       - name: Daily review cap
         id: cap
         env:
@@ -482,9 +492,8 @@ jobs:
             done
           }
           if ! count_reviews; then
-            echo "::warning::Couldn't count today's Claude reviews; reviewing anyway."
-            echo "under_cap=true" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::error::Couldn't count today's Claude reviews; not reviewing."
+            exit 1
           fi
           count=$((pr_reviews + dispatched_reviews))
           pr_cap=$((DAILY_REVIEW_CAP - WORKSHOP_RESERVED))
@@ -573,7 +582,7 @@ jobs:
           claude_args: |
             --permission-mode default
             --allowedTools "Read(./**),mcp__github_inline_comment__create_inline_comment"
-            --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files,Read(//proc/**),Read(//sys/**),Read(//tmp/**),Read(//home/runner/work/_temp/**),Read(~/.claude/**),Read(~/.claude.json),Read(~/.config/**)"
+            --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files,Read(//proc/**),Read(//sys/**),Grep(//proc/**),Grep(//sys/**),Glob(//proc/**),Glob(//sys/**),Read(//tmp/**),Read(//home/runner/work/_temp/**),Read(~/.claude/**),Read(~/.claude.json),Read(~/.config/**)"
             --json-schema '{"type":"object","additionalProperties":false,"required":["summary"],"properties":{"summary":{"type":"string","maxLength":4000}}}'
 
   # Posts the review's summary as one PR comment. A job of its own so that the only token
