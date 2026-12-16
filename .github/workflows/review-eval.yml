@@ -19,7 +19,7 @@
 # run on Scout. Manual runs can still ask for more rounds with `+repeat=N` in
 # the model input.
 #
-# Required repository secrets (already used by ci.yml and pr-preview.yml):
+# Required repository secrets (already used by ci.yml):
 #   CLOUDFLARE_ACCOUNT_ID
 #   CLOUDFLARE_API_TOKEN   - needs Workers AI Read (the REST run endpoint)
 name: Review eval
@@ -58,10 +58,9 @@ jobs:
     name: Review eval
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Same trust rule as the preview deploy in pr-preview.yml: this runs the
-    # PR's own code with a Cloudflare token in its environment, so never on a
-    # fork, and never on a draft. Marking a PR ready is a person's step, and it
-    # is the approval for that code to run with the token.
+    # This runs the PR's own code with a Cloudflare token in its environment,
+    # so never on a fork, and never on a draft. Marking a PR ready is a
+    # person's step, and it is the approval for that code to run with the token.
     if: >
       github.repository == 'stratum-eng/stratum' &&
       (github.event_name == 'workflow_dispatch' ||

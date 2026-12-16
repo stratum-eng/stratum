@@ -1,63 +1,20 @@
 # PR Preview Environments
 
-This repository uses isolated preview environments for each Pull Request. Each PR gets its own:
-- **Cloudflare Worker** (e.g., `stratum-pr-34`)
-- **D1 Database** (e.g., `stratum-pr-34`)
-- **KV Namespace** (e.g., `stratum-preview-state-pr-34`)
-- **Subdomain** (e.g., `pr-34.staging.app.usestratum.dev`)
+Pull request previews are **off**. Pull requests get no preview Worker, database or URL.
 
-## How It Works
+## Why
 
-### On PR Open/Sync (or when a draft is marked ready)
+A preview deployed a pull request's own code (`npm ci`, the build, `wrangler deploy`) with a Cloudflare API token in its environment. An agent can open a pull request by promoting a Stratum change, so that code could reach the token. Previews are off so that no pull request's code runs with a Cloudflare token (SI-170).
 
-Draft PRs get no preview: the deploy runs the PR's code with the Cloudflare API
-token, so it waits until a person marks the PR ready for review.
+## What `pr-preview.yml` still does
 
-1. Creates a new D1 database for the PR
-2. Applies all migrations to the database
-3. Deploys a Worker with the PR's code
-4. Creates a DNS record for `pr-{NUMBER}.staging.app.usestratum.dev`
-5. Posts a comment on the PR with the preview URL
+It only deletes previews made before previews were turned off. It never runs on a pull request event and never checks out or runs a pull request's code.
 
-### On PR Close/Merge
-1. Deletes the D1 database
-2. Deletes the Worker
-3. Deletes the KV namespace
-4. Posts a comment confirming cleanup
+- **Daily sweep** (`schedule`): lists the account's `stratum-pr-<N>` Workers and D1 databases, `stratum-preview-state-pr-<N>` KV namespaces and `stratum-evaluations-pr-<N>` queues, and dispatches the cleanup for each whose pull request is no longer open.
+- **Cleanup** (`workflow_dispatch`, input `pr_number`): refuses a pull request that is still open, then deletes that pull request's Worker, D1 database, evaluation queue and KV namespace, and comments on the pull request.
 
-## Setup Required
+Both read the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
 
-Add these secrets to your GitHub repository:
+## Turning previews back on
 
-- `CLOUDFLARE_API_TOKEN` - API token with permissions for:
-  - Zone:Read, Zone:Edit (for DNS management)
-  - Cloudflare Workers:Edit, Cloudflare Workers Scripts:Edit
-  - D1:Read, D1:Edit (for database management)
-  - Workers KV:Edit (for creating/listing/deleting per-PR KV namespaces)
-
-- `CLOUDFLARE_ACCOUNT_ID` - Your Cloudflare account ID
-
-- `CLOUDFLARE_ZONE_ID` - Zone ID for `usestratum.dev`
-
-No KV secret is required — the workflow automatically creates a per-PR KV namespace (`stratum-preview-state-pr-{NUMBER}`) using `CLOUDFLARE_API_TOKEN` and deletes it when the PR closes.
-
-## DNS Configuration
-
-Ensure you have a wildcard DNS record:
-```txt
-*.staging.app.usestratum.dev → CNAME → your-workers-subdomain.workers.dev
-```
-
-## Benefits
-
-✅ **Isolation**: Each PR has its own database and KV namespace — no cross-PR state bleed  
-✅ **Testing**: Test freely without affecting other PRs or staging  
-✅ **Free**: Uses Cloudflare's generous free tier  
-✅ **Auto-cleanup**: Resources are automatically deleted when PR closes  
-✅ **Full Features**: Custom domain gives you access to all Worker features (email, etc.)
-
-## Limitations
-
-- D1 databases have a limit (free tier: 500MB per DB, 10GB total)
-- Preview environment databases persist data between PR syncs (databases are reused when the deploy job's "Create D1 Database" step finds an existing database by name), and are only deleted when the PR is closed or merged
-- Old/unused databases should be manually cleaned if you hit limits
+That would need a token that cannot reach production: a separate Cloudflare account on Workers Paid (the Free plan has no Artifacts and a 10 ms CPU limit), with its own token read only by the preview workflow. The deploy and its "a person marked it ready" guard are in this file's git history.

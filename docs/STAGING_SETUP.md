@@ -87,8 +87,8 @@ deploy-staging:
       run: npx wrangler deploy --env=staging
 ```
 
-Pull requests get their own isolated `stratum-pr-<number>` Worker instead
-(`.github/workflows/pr-preview.yml`). They deliberately do not publish over this
+Pull requests get no preview Worker: previews are off (see
+`.github/PREVIEW_ENVIRONMENTS.md`). They deliberately do not publish over this
 shared Worker — see [Why PRs don't deploy here](#why-prs-dont-deploy-here).
 
 ### Manual Deployment — emergency recovery only
