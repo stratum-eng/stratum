@@ -1363,18 +1363,14 @@ export async function deleteAccountCascade(
     if (!sessions.success) residuals.push(`account:sessions:${sessions.error.code}`);
     // The invites this person sent and that are still unused (SI-274): they
     // leave every org here, so none of their invites may still admit anyone.
-    // Withdrawn before the memberships go, each audited like a removal. A
-    // failure is a residual, so the re-drive withdraws them.
+    // Withdrawn before the memberships go, each with its audit row in the same
+    // batch, so a withdrawal is never left unaudited. A failure changes
+    // nothing and is a residual, so the re-drive withdraws and audits them.
     try {
-      for (const invite of await withdrawInvitesSentBy(db, userId)) {
-        await recordAudit(db, logger, {
-          action: "org_invite.withdrawn",
-          actorType: "system",
-          subject: invite.id,
-          orgId: invite.orgId,
-          detail: { via: "account.deleted" },
-        });
-      }
+      await withdrawInvitesSentBy(db, userId, {
+        actorType: "system",
+        detail: { via: "account.deleted" },
+      });
     } catch (error) {
       logger.error(
         "Could not withdraw a deleted account's org invites",

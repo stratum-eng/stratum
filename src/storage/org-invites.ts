@@ -467,27 +467,115 @@ export interface WithdrawnSentInvite {
 }
 
 /**
+ * Who withdrew the invites and why, for the `org_invite.withdrawn` row each
+ * one gets (SI-274). `detail` holds flat string fields only, written with
+ * SQLite's `json_object` in the order given, so a row reads the same as one
+ * `recordAudit` writes from the same object.
+ */
+export interface SentInviteWithdrawalAudit {
+  actorType: "user" | "system";
+  actorId?: string;
+  detail: Record<string, string>;
+}
+
+/**
+ * The invites one person sent that are still unused: unaccepted and
+ * unwithdrawn, open or expired. With `orgId`, only that org's. The audit
+ * insert and the withdrawing update share it, so they always name the same
+ * invites.
+ */
+function sentByPredicate(
+  invitedBy: string,
+  orgId: string | undefined,
+): { sql: string; values: string[] } {
+  const scoped = orgId !== undefined;
+  return {
+    sql: `invited_by = ?${scoped ? " AND org_id = ?" : ""}
+          AND accepted_at IS NULL AND withdrawn_at IS NULL`,
+    values: scoped ? [invitedBy, orgId] : [invitedBy],
+  };
+}
+
+/**
+ * One `org_invite.withdrawn` audit row for every invite that
+ * {@link withdrawInvitesSentByStatement} would withdraw, written as a single
+ * `INSERT … SELECT` over the same predicate (SI-274). It must run BEFORE the
+ * update in the same batch: the batch commits the rows and the withdrawals
+ * together or neither, and a re-drive that finds the invites already
+ * withdrawn has nothing left to audit.
+ *
+ * The id is made in SQL in `newId("aud")`'s shape: `aud_` and 32 lowercase
+ * hex digits. They are 128 random bits rather than a UUID v4's 122 (no
+ * version or variant nibble); nothing reads an audit id's digits, only
+ * compares and orders them. The org comes from each invite row, the project
+ * is none, the same scope `recordAudit` gives an explicit `orgId`.
+ */
+function auditWithdrawnInvitesSentByStatement(
+  db: D1Database,
+  invitedBy: string,
+  opts: { orgId?: string },
+  audit: SentInviteWithdrawalAudit,
+  now: Date = new Date(),
+): D1PreparedStatement {
+  const where = sentByPredicate(invitedBy, opts.orgId);
+  const detail = Object.entries(audit.detail);
+  return db
+    .prepare(
+      `INSERT INTO audit_log (id, action, actor_type, actor_id, subject, detail, created_at, org_id, project_id)
+       SELECT 'aud_' || lower(hex(randomblob(16))), 'org_invite.withdrawn', ?, ?, id,
+              json_object(${detail.map(() => "?, ?").join(", ")}), ?, org_id, NULL
+         FROM org_invites
+        WHERE ${where.sql}`,
+    )
+    .bind(
+      audit.actorType,
+      audit.actorId ?? null,
+      ...detail.flat(),
+      now.toISOString(),
+      ...where.values,
+    );
+}
+
+/**
  * The write that withdraws every unused invite one person sent (SI-274):
  * unaccepted and unwithdrawn, open or expired, so none can be accepted or
  * renewed once they are out of the org. With `orgId`, only that org's.
- * Returns the ids and orgs it withdrew, for the caller to audit. A statement
- * rather than a call, so a member's removal can run it in the same batch.
+ * Returns the ids and orgs it withdrew. Only ever run through
+ * {@link withdrawInvitesSentByStatements}, which audits each one in the same
+ * batch.
  */
-export function withdrawInvitesSentByStatement(
+function withdrawInvitesSentByStatement(
   db: D1Database,
   invitedBy: string,
   opts: { orgId?: string } = {},
   now: Date = new Date(),
 ): D1PreparedStatement {
-  const scoped = opts.orgId !== undefined;
+  const where = sentByPredicate(invitedBy, opts.orgId);
   return db
     .prepare(
       `UPDATE org_invites SET withdrawn_at = ?
-        WHERE invited_by = ?${scoped ? " AND org_id = ?" : ""}
-          AND accepted_at IS NULL AND withdrawn_at IS NULL
+        WHERE ${where.sql}
         RETURNING id, org_id`,
     )
-    .bind(now.toISOString(), invitedBy, ...(scoped ? [opts.orgId] : []));
+    .bind(now.toISOString(), ...where.values);
+}
+
+/**
+ * The audit insert, then the withdrawal, for one batch (SI-274): every invite
+ * withdrawn gets exactly one audit row, atomically. The withdrawal's result is
+ * the batch's second, and {@link withdrawnSentInvites} reads it.
+ */
+export function withdrawInvitesSentByStatements(
+  db: D1Database,
+  invitedBy: string,
+  opts: { orgId?: string },
+  audit: SentInviteWithdrawalAudit,
+  now: Date = new Date(),
+): [audit: D1PreparedStatement, withdraw: D1PreparedStatement] {
+  return [
+    auditWithdrawnInvitesSentByStatement(db, invitedBy, opts, audit, now),
+    withdrawInvitesSentByStatement(db, invitedBy, opts, now),
+  ];
 }
 
 /** The rows {@link withdrawInvitesSentByStatement} returned. */
@@ -499,17 +587,20 @@ export function withdrawnSentInvites(rows: unknown[] | undefined): WithdrawnSent
 }
 
 /**
- * Withdraw every unused invite one person sent, across orgs: for an account
- * being deleted, which leaves every org at once (SI-274). Throws on a failed
- * write.
+ * Withdraw every unused invite one person sent, across orgs, each audited in
+ * the same batch: for an account being deleted, which leaves every org at
+ * once (SI-274). Throws on a failed write, having changed nothing.
  */
 export async function withdrawInvitesSentBy(
   db: D1Database,
   invitedBy: string,
+  audit: SentInviteWithdrawalAudit,
   now: Date = new Date(),
 ): Promise<WithdrawnSentInvite[]> {
-  const result = await withdrawInvitesSentByStatement(db, invitedBy, {}, now).all();
-  return withdrawnSentInvites(result.results);
+  const [, withdrawn] = await db.batch(
+    withdrawInvitesSentByStatements(db, invitedBy, {}, audit, now),
+  );
+  return withdrawnSentInvites(withdrawn?.results);
 }
 
 /**

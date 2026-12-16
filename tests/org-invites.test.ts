@@ -9,6 +9,7 @@ import {
 import { orgInvitesRouter } from "../src/routes/org-invites";
 import { orgsRouter } from "../src/routes/orgs";
 import { signupInvitesRouter } from "../src/routes/signup-invites";
+import { queryAuditLog } from "../src/storage/audit";
 import {
   ORG_INVITE_TTL_MS,
   claimOrgInvite,
@@ -626,9 +627,36 @@ describe("removing a member withdraws the invites they sent (SI-274)", () => {
   function withdrawalAudits(raw: ReturnType<typeof makeSqliteD1>["raw"]) {
     return raw
       .prepare(
-        "SELECT actor_id, subject, org_id, detail FROM audit_log WHERE action = 'org_invite.withdrawn' ORDER BY subject",
+        `SELECT id, actor_type, actor_id, subject, org_id, project_id, detail, created_at
+           FROM audit_log WHERE action = 'org_invite.withdrawn' ORDER BY subject`,
       )
-      .all() as Array<{ actor_id: string; subject: string; org_id: string; detail: string }>;
+      .all() as Array<{
+      id: string;
+      actor_type: string;
+      actor_id: string;
+      subject: string;
+      org_id: string;
+      project_id: string | null;
+      detail: string;
+      created_at: string;
+    }>;
+  }
+
+  /** Every write to `audit_log` fails, as a full or broken audit table would. */
+  function failAuditInserts(env: Env): () => void {
+    const real = env.DB;
+    env.DB = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) =>
+          target.prepare(
+            sql.replace(/^\s*INSERT INTO audit_log\b/, "INSERT INTO no_such_audit_log"),
+          );
+      },
+    });
+    return () => {
+      env.DB = real;
+    };
   }
 
   it("withdraws their unused invites for that org only, and audits each", async () => {
@@ -651,6 +679,11 @@ describe("removing a member withdraws the invites they sent (SI-274)", () => {
       .run(new Date().toISOString(), "usr_existing", accepted.id);
     const elsewhere = await inviteFrom(env, other.data.id, "usr_member", "three@globex.test");
     const byAnotherAdmin = await inviteFrom(env, orgId, "usr_admin", "four@acme.test");
+    // Withdrawn before the removal: already audited then, so no second row.
+    const earlier = await inviteFrom(env, orgId, "usr_member", "five@acme.test");
+    raw
+      .prepare("UPDATE org_invites SET withdrawn_at = ? WHERE id = ?")
+      .run(new Date(Date.now() - 60_000).toISOString(), earlier.id);
 
     const res = await call("DELETE", "/api/orgs/acme/members/usr_member");
     expect(res.status).toBe(200);
@@ -668,12 +701,30 @@ describe("removing a member withdraws the invites they sent (SI-274)", () => {
     }
     expect((await getOrgInvite(env.DB, accepted.id))?.acceptedUserId).toBe("usr_existing");
 
+    // Exactly one row per invite the removal withdrew, written with it.
     const audits = withdrawalAudits(raw);
     expect(audits.map((a) => a.subject).sort()).toEqual([open.id, expired.id].sort());
     for (const audit of audits) {
+      expect(audit.id).toMatch(/^aud_[0-9a-f]{32}$/);
+      expect(audit.actor_type).toBe("user");
       expect(audit.actor_id).toBe("usr_admin");
       expect(audit.org_id).toBe(orgId);
-      expect(JSON.parse(audit.detail)).toEqual({ via: "member_removed", invitedBy: "usr_member" });
+      expect(audit.project_id).toBeNull();
+      expect(audit.detail).toBe(JSON.stringify({ via: "member_removed", invitedBy: "usr_member" }));
+      expect(audit.created_at).toBe((await getOrgInvite(env.DB, audit.subject))?.withdrawnAt);
+    }
+    expect(new Set(audits.map((a) => a.id)).size).toBe(audits.length);
+    // They read back through the org's audit trail like any other row.
+    const page = await queryAuditLog(env.DB, logger, { orgId, action: "org_invite.withdrawn" });
+    if (!page.success) throw page.error;
+    expect(page.data.entries.map((e) => e.subject).sort()).toEqual([open.id, expired.id].sort());
+    for (const entry of page.data.entries) {
+      expect(entry).toMatchObject({
+        actorType: "user",
+        actorId: "usr_admin",
+        orgId,
+        detail: { via: "member_removed", invitedBy: "usr_member" },
+      });
     }
   });
 
@@ -702,14 +753,15 @@ describe("removing a member withdraws the invites they sent (SI-274)", () => {
   });
 
   it("leaves the member in place and every invite open when the batch fails", async () => {
-    const { env, call, orgId } = await setup();
+    const { env, raw, call, orgId } = await setup();
     const open = await inviteFrom(env, orgId, "usr_member", "one@acme.test");
     const real = env.DB;
     env.DB = new Proxy(real, {
       get(target, prop, receiver) {
         if (prop !== "prepare") return Reflect.get(target, prop, receiver);
         return (sql: string) => {
-          // Fails inside the batch, after the invites' write ran in it.
+          // Fails inside the batch, after the audit rows and the invites'
+          // write ran in it.
           return target.prepare(
             sql.startsWith("DELETE FROM org_members")
               ? "DELETE FROM no_such_table WHERE org_id = ? AND user_id = ?"
@@ -725,6 +777,26 @@ describe("removing a member withdraws the invites they sent (SI-274)", () => {
       await getOrgMemberRole(env.DB, logger, orgId, "usr_member").then((r) => r.success && r.data),
     ).toBe("member");
     expect((await getOrgInvite(env.DB, open.id))?.withdrawnAt).toBeNull();
+    expect(withdrawalAudits(raw)).toEqual([]);
+  });
+
+  it("commits nothing when the audit rows can't be written: no removal, no withdrawal", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const open = await inviteFrom(env, orgId, "usr_member", "one@acme.test");
+    const restore = failAuditInserts(env);
+    const res = await call("DELETE", "/api/orgs/acme/members/usr_member");
+    restore();
+    expect(res.status).toBe(500);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_member").then((r) => r.success && r.data),
+    ).toBe("member");
+    expect((await getOrgInvite(env.DB, open.id))?.withdrawnAt).toBeNull();
+    expect(withdrawalAudits(raw)).toEqual([]);
+
+    // Asked again once auditing works, it withdraws and audits the invite.
+    expect((await call("DELETE", "/api/orgs/acme/members/usr_member")).status).toBe(200);
+    expect((await getOrgInvite(env.DB, open.id))?.withdrawnAt).not.toBeNull();
+    expect(withdrawalAudits(raw).map((a) => a.subject)).toEqual([open.id]);
   });
 
   it("leaves no way to accept a withdrawn invite: not the API, not sign-up", async () => {

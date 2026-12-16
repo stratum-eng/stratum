@@ -3,8 +3,9 @@ import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import {
+  type SentInviteWithdrawalAudit,
   type WithdrawnSentInvite,
-  withdrawInvitesSentByStatement,
+  withdrawInvitesSentByStatements,
   withdrawnSentInvites,
 } from "./org-invites";
 
@@ -408,23 +409,25 @@ export async function listOrgMembers(
 
 /**
  * Remove a member from an org, and withdraw the invites they sent for it that
- * are still unused (SI-274), in one batch: both happen or neither, so an
- * invite never outlives its sender's place in the org. Answers the invites
- * withdrawn, for the caller to audit. Invites they sent to other orgs, and
- * ones already accepted, are left alone.
+ * are still unused (SI-274), each with its `org_invite.withdrawn` audit row
+ * (`withdrawalAudit` says who and why), in one batch: all of it happens or
+ * none, so an invite never outlives its sender's place in the org and never
+ * goes unaudited. Answers the invites withdrawn. Invites they sent to other
+ * orgs, and ones already accepted, are left alone.
  */
 export async function removeOrgMember(
   db: D1Database,
   logger: Logger,
   orgId: string,
   userId: string,
+  withdrawalAudit: SentInviteWithdrawalAudit,
   now: Date = new Date(),
 ): Promise<Result<{ withdrawnInvites: WithdrawnSentInvite[] }, Error>> {
   logger.info("Removing org member", { orgId, userId });
 
   try {
-    const [withdrawn] = await db.batch([
-      withdrawInvitesSentByStatement(db, userId, { orgId }, now),
+    const [, withdrawn] = await db.batch([
+      ...withdrawInvitesSentByStatements(db, userId, { orgId }, withdrawalAudit, now),
       db.prepare("DELETE FROM org_members WHERE org_id = ? AND user_id = ?").bind(orgId, userId),
     ]);
     const withdrawnInvites = withdrawnSentInvites(withdrawn?.results);

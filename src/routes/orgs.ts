@@ -561,7 +561,7 @@ app.delete("/:slug/members/by-username/:username", async (c) => {
  * Remove `target` from the org: the caller themselves (leaving), or anyone
  * when the caller is an org admin. Audited when it removed someone. The
  * invites `target` sent for this org and that are still unused are withdrawn
- * with the removal, each audited (SI-274).
+ * with the removal, each audited in the same batch (SI-274).
  */
 async function removeMember(
   c: Context<{ Bindings: Env }>,
@@ -600,7 +600,13 @@ async function removeMember(
   }
 
   const priorRole = await getOrgMemberRole(c.env.DB, logger, org.id, uid);
-  const removeResult = await removeOrgMember(c.env.DB, logger, org.id, uid);
+  // The invites they sent for this org are withdrawn in the same batch as the
+  // removal, each with its audit row, like an admin's own withdrawal (SI-274).
+  const removeResult = await removeOrgMember(c.env.DB, logger, org.id, uid, {
+    actorType: "user",
+    actorId: userId,
+    detail: { via: "member_removed", invitedBy: uid },
+  });
   if (!removeResult.success) {
     logger.error("Failed to remove org member", removeResult.error, { orgId: org.id, userId: uid });
     return c.json({ error: "Failed to remove organization member" }, 500);
@@ -615,18 +621,6 @@ async function removeMember(
       subject: org.id,
       orgId: org.id,
       detail: { userId: uid, previousRole: priorRole.success ? priorRole.data : "unknown" },
-    });
-  }
-  // The invites they sent for this org, withdrawn in the same write as the
-  // removal (SI-274): one audit row each, like an admin's own withdrawal.
-  for (const invite of removeResult.data.withdrawnInvites) {
-    await recordAudit(c.env.DB, logger, {
-      action: "org_invite.withdrawn",
-      actorType: "user",
-      actorId: userId,
-      subject: invite.id,
-      orgId: org.id,
-      detail: { via: "member_removed", invitedBy: uid },
     });
   }
 
