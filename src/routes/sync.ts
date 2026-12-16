@@ -1,11 +1,12 @@
 import { Hono } from "hono";
 import { privateSourceAuth } from "../github/private-source";
 import { syncOrImportProject } from "../services/project-sync";
+import { projectRepoName } from "../storage/project-repo";
 import { layerModeAllowed, pushMirrorMode } from "../storage/push-mirrors";
 import { writeSnapshotFromRepo } from "../storage/repo-snapshot";
 import { listProjects, setProject } from "../storage/state";
 import { checkForSyncUpdates, getProjectSourceUrl, updateProjectAfterSync } from "../storage/sync";
-import { type Env, artifactsRepoName, projectDefaultBranch } from "../types";
+import { type Env, projectDefaultBranch } from "../types";
 import { createLogger } from "../utils/logger";
 
 // The former unauthenticated `POST /projects/:name/sync` handler was removed: it
@@ -83,7 +84,7 @@ export async function syncAllProjects(
         env.ARTIFACTS,
         {
           remote: project.remote,
-          artifactsRepoName: artifactsRepoName(project),
+          artifactsRepoName: projectRepoName(project),
           sourceUrl,
           branch,
           logContext: { namespace: project.namespace, slug: project.slug },

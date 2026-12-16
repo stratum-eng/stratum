@@ -1,10 +1,11 @@
 import type { Env, ProjectEntry, User } from "../types";
-import { getArtifactsRepoName, getUserNamespace } from "../types";
+import { getUserNamespace } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { type DeletionTarget, captureDeletionTarget } from "./deletion";
 import { createDeletionJob } from "./deletion-jobs";
+import { projectRepoName } from "./project-repo";
 import { deleteProject, getProjectByPath, namespaceHasProjects } from "./state";
 import { getUser } from "./users";
 
@@ -351,7 +352,7 @@ async function withdraw(
   if (!removed.success) removed = await deleteProject(env.STATE, namespace, slug, logger);
   if (!removed.success) return scheduleWithdrawal(env, project, removed.error, logger);
   try {
-    await env.ARTIFACTS.delete(getArtifactsRepoName(namespace, slug));
+    await env.ARTIFACTS.delete(projectRepoName(project));
   } catch (error) {
     logger.warn("Could not delete the backing repository of a withdrawn project", {
       namespace,
@@ -395,7 +396,7 @@ async function scheduleWithdrawal(
         name: project.name,
         workspaceNames: [],
         forkRepoNames: [],
-        projectRepoName: getArtifactsRepoName(namespace, slug),
+        projectRepoName: projectRepoName(project),
         changeIds: [],
         webhookIds: [],
         issueIds: [],
