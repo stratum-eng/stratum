@@ -4814,6 +4814,9 @@ paths:
                   type: string
                   enum: [member, admin]
                   default: member
+              oneOf:
+                - required: [userId]
+                - required: [username]
       responses:
         "200":
           description: Member added
