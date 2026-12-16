@@ -1073,6 +1073,37 @@ describe("an invite's sender checked in the same write as the join (SI-280)", ()
     ).toEqual({ n: 0 });
   });
 
+  it("gives a new account's claim back when its join fails, so it can still accept", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const invite = await createOrgInvite(env.DB, {
+      orgId,
+      email: "new@acme.test",
+      role: "member",
+      invitedBy: "usr_admin",
+      limit: 10,
+    });
+    raw
+      .prepare(
+        "CREATE TRIGGER no_join BEFORE INSERT ON org_members WHEN NEW.user_id = 'usr_new' BEGIN SELECT RAISE(ABORT, 'boom'); END",
+      )
+      .run();
+    expect(await signUp(env, raw, "new@acme.test", "usr_new")).toEqual({ admitted: true });
+    const stored = await getOrgInvite(env.DB, invite.id);
+    expect(stored?.acceptedAt).toBeNull();
+    expect(stored?.acceptedUserId).toBeNull();
+    raw.prepare("DROP TRIGGER no_join").run();
+    const accept = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_new" },
+    );
+    expect(accept.status).toBe(200);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_new").then((r) => r.success && r.data),
+    ).toBe("member");
+  });
+
   it("joins while the sender is in the org, and leaves an existing member's role alone", async () => {
     const { env, raw, orgId } = await setup();
     const forEve = await createOrgInvite(env.DB, {

@@ -30,6 +30,7 @@
 import { flags } from "../flags";
 import { recordAudit } from "../storage/audit";
 import {
+  type InviteJoinOutcome,
   claimOrgInvite,
   findOpenOrgInvite,
   findOpenOrgInviteForGithub,
@@ -365,7 +366,20 @@ async function joinInvitingOrg(
     if (invite === null) return;
     // One write adds the account only while the invite's sender is still in
     // the org (SI-280).
-    const joined = await joinOrgOnInvite(env.DB, inviteId, userId);
+    let joined: InviteJoinOutcome;
+    try {
+      joined = await joinOrgOnInvite(env.DB, inviteId, userId);
+    } catch (error) {
+      // Not added: give the record back, so the new account can still accept
+      // the invite from its dashboard.
+      logger.error(
+        "Could not add an invited account to its org",
+        error instanceof Error ? error : undefined,
+        { orgId: invite.orgId, inviteId },
+      );
+      await releaseOrgInviteFor(env.DB, inviteId, userId);
+      return;
+    }
     if (joined === "refused") {
       // The sender left the org after the claim: give the record back, so
       // the invite doesn't read as used by an account it never admitted.
