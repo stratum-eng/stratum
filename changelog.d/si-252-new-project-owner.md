@@ -1,0 +1,2 @@
+### Added
+- **Choose an organization as a new project's owner.** The New project page has an **Owner** select listing you and each organization where you can create projects, so a blank or imported project can go straight into your team's organization. The project page now shows **Organization** or **Personal** beside the project's name, and the quick start has invited teams create their organization before importing.
