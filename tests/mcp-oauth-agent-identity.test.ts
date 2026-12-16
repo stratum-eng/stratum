@@ -335,6 +335,8 @@ describe("a grant bound to a new agent", () => {
       actingAs: "agent",
       agent: { id: agentId, name: "Claude Code" },
       owner: { id: "usr_1", username: "alice" },
+      // The owner's organizations (SI-285); alice is in none here.
+      orgs: [],
     });
     // Beside the identity, only what the server runs (SI-81), which is public.
     expect(Object.keys(server as object).sort()).toEqual([

@@ -142,8 +142,11 @@ export class StratumClient {
 
   // ── Projects ────────────────────────────────────────────────────────────
 
-  async listProjects() {
-    return this.request<{ projects: unknown[] }>("GET", "/api/projects");
+  async listProjects(namespace?: string) {
+    // An empty namespace is sent too, so the API answers it with no projects
+    // rather than the client dropping the filter and listing everything.
+    const query = namespace !== undefined ? `?namespace=${encodeURIComponent(namespace)}` : "";
+    return this.request<{ projects: unknown[] }>("GET", `/api/projects${query}`);
   }
 
   async getProject(ref: ProjectRef) {
