@@ -911,6 +911,11 @@ CI_EXECUTOR_PROJECTS = "@stratum/stratum"
 # Delete this line to switch them back on.
 # Runtime flag `ci-checks-paused-projects` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 CI_CHECKS_PAUSED_PROJECTS = "@stratum/stratum"
+# Stratum's own repository goes into every daily backup run, not only when the
+# rotation reaches it (SI-165). About 25 MB a snapshot, well under
+# MAX_BACKUP_BYTES; 14 runs kept is under 0.5 GB of R2.
+# See docs/runbooks/backup-restore.md#pinned-projects.
+BACKUP_PINNED_PROJECTS = "@stratum/stratum"
 # AI reviews run as their own reviewer jobs, blocking ones included, with a
 # 10-minute budget (SI-33; see the commented examples under [vars]). Remove
 # both lines to go back to inline reviews.
