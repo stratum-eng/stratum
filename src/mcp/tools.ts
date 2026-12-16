@@ -737,7 +737,7 @@ export function buildTools(
     ),
     tool(
       "stratum_get_change",
-      "Get one change with its evaluation runs (per-gate score, pass/fail, reason) and metered costs (LLM tokens, sandbox time, git ops). Status `evaluating` means the gates are still running and no verdict exists yet; poll again rather than treating it as a result. `overlaps` lists the other open changes in the project whose last evaluated diff touches some of the same files, each with the shared paths: coordinate with them, or wait for one to merge, before both edit the same lines. It is absent when it could not be read.",
+      "Get one change with its evaluation runs (per-gate score, pass/fail, reason) and metered costs (LLM tokens, sandbox time, git ops). Status `evaluating` means the gates are still running and no verdict exists yet; poll again rather than treating it as a result. `reviewPending: true` means the AI review is still running in the background: the change can already read `accepted`, but the review's findings aren't in yet, so poll until it is false before acting on findings or promoting. `overlaps` lists the other open changes in the project whose last evaluated diff touches some of the same files, each with the shared paths: coordinate with them, or wait for one to merge, before both edit the same lines. It is absent when it could not be read.",
       { change_id: { type: "string", description: "Change id, e.g. chg_abc123" } },
       async (a) => {
         const change = await client.getChange(a.change_id);

@@ -207,6 +207,14 @@ In the browser, open **Settings**, then **Invites** next to your organization
 (`/orgs/{slug}/invites`) to invite, see where each invite stands and withdraw
 one.
 
+A teammate who joins as a member can read every project but not change one.
+To let them, and their agents, open workspaces, commit and open changes,
+create a team with write permission and add your teammates: on the members
+page (`/orgs/{slug}/members`, **Teams**), or with `POST /api/orgs/{slug}/teams`
+and `POST /api/orgs/{slug}/teams/{id}/members`. Until then their agent's
+first workspace, commit or change is refused with `PROJECT_READ_ONLY`, which
+says so.
+
 - Stratum tries to email every address you invite, after it answers you. The
   answer says only that the email was attempted (`emailed: "queued"`), or that
   this instance has no email set up (`"not_configured"`), not that it arrived,

@@ -2,6 +2,7 @@ import type { FC } from "hono/jsx";
 import type { OrgInviteRole, OrgInviteState } from "../../storage/org-invites";
 import { formatDate } from "../format";
 import { Layout } from "../layout";
+import { MEMBER_ROLE_HELP } from "./org-members";
 
 /** One of the org's invites as the page lists it (SI-244). */
 export interface OrgInviteRow {
@@ -205,6 +206,7 @@ export const OrgInvitesPage: FC<OrgInvitesPageProps> = ({
             {org.name}. Someone with an account joins once they accept. An invite works for 14 days.{" "}
             {counted} of {limit} open invites used.
           </p>
+          <p class="settings-help">{MEMBER_ROLE_HELP}</p>
           {/* `novalidate`: the server checks the value and re-renders with the reason. */}
           <form method="post" action={`/orgs/${org.slug}/invites`} class="settings-form" novalidate>
             <label>

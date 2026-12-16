@@ -442,7 +442,10 @@ decide the change as usual, and the review runs on its own afterwards:
 - While it runs, the change page and the pull request's evaluation comment show
   the review as "In progress" with no score. It counts as passing, as an
   advisory review always does, so the change is accepted or not on the other
-  gates alone.
+  gates alone. The API and `stratum_get_change` answer `reviewPending: true`
+  until it finishes, so an agent knows to wait for the findings before it acts
+  on them or promotes; promoting is still allowed, and its answer carries
+  `reviewPending` too.
 - When it finishes, its findings, the change's score and its reason are filled
   in and the pull request's comment, status and inline comments are updated.
   Whether the change passed never changes.
@@ -856,6 +859,17 @@ and these settings:
   straight away. It tries again about five and a half minutes later, once its
   hold on the review has run out, up to three times. A review the executor
   did take is finished by its report either way.
+
+## Advisory reviews on Stratum's own pull requests
+
+Stratum's own repository runs one more advisory reviewer on its GitHub pull
+requests: a Claude Code review from a GitHub Actions workflow, separate from
+Stratum Review and the agent reviewer, which never blocks a merge. It reviews
+at most about 20 pull requests a day (UTC): up to 15 opened or marked ready on
+GitHub, with at least 5 kept for the pull requests Stratum's workshop opens.
+Past the limit a pull request goes unreviewed by it that day, and a comment on
+the pull request says so. Setup and limits are in the
+[AI review runbook](https://github.com/stratum-eng/stratum/blob/main/docs/runbooks/ai-review.md#claude-code-review).
 
 ## Reference
 

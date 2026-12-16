@@ -95,6 +95,15 @@ export const COMPONENTS_CSS = `/* Sentence case, xs/500 (DESIGN.md "Badges"). */
 .dashboard-setup-intro { color: var(--text-muted); margin-bottom: var(--space-4); }
 /* A member's role on an org's members page: a select and its Save, on one line (SI-247). */
 .role-form { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+/* An org's teams on its members page (SI-281): one block per team, its
+   members one to a line with Remove beside each, then add and delete. */
+.team { padding: var(--space-3) 0; border-top: 1px solid var(--border); }
+.team:first-of-type { border-top: 0; }
+.team h3 { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); }
+.team-members { list-style: none; margin: 0 0 var(--space-2); padding: 0; }
+.team-members li { display: flex; align-items: center; gap: var(--space-2); min-height: var(--control-h); }
+.team-actions { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: center; }
+.inline-form { display: inline; }
 
 .file-list { list-style: none; }
 .file-item { padding: 0.3rem 0; border-bottom: 1px solid #161616; font-size: 0.85rem; color: var(--text-body); }

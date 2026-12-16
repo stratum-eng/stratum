@@ -364,6 +364,25 @@ export async function recordEvalRuns(
   }
 }
 
+/**
+ * Whether the change's latest evaluation still has an AI review running
+ * (SI-282): any run in the newest round whose outcome is `pending`. With
+ * background review (`ASYNC_REVIEW`) a change reads `accepted` before its
+ * review's findings exist, so an agent waits for this to be false before it
+ * acts on findings or promotes. Rounds are told apart by `roundId`, newest by
+ * a plain max as the merge gate does (rows from before migration 048 fall
+ * back to `ranAt`). False when there are no runs, or no `llm` gate.
+ */
+export function reviewPending(runs: readonly EvalRun[]): boolean {
+  const roundKey = (run: EvalRun): string => run.roundId ?? run.ranAt;
+  let latest: string | undefined;
+  for (const run of runs) {
+    const key = roundKey(run);
+    if (latest === undefined || key > latest) latest = key;
+  }
+  return runs.some((run) => roundKey(run) === latest && run.outcome?.kind === "pending");
+}
+
 export async function listEvalRuns(
   db: D1Database,
   logger: Logger,

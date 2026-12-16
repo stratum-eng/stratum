@@ -3264,6 +3264,12 @@ paths:
                 type: object
                 properties:
                   change: { $ref: "#/components/schemas/Change" }
+                  reviewPending:
+                    type: boolean
+                    description: >-
+                      True while the AI review on the change's latest evaluation is still
+                      running in the background. The change can already read `accepted`;
+                      wait for this to be false before acting on findings or promoting.
                   evalRuns:
                     type: array
                     items: { $ref: "#/components/schemas/EvalRun" }
@@ -3954,6 +3960,12 @@ paths:
                 type: object
                 properties:
                   changeId: { type: string }
+                  reviewPending:
+                    type: boolean
+                    description: >-
+                      True while the AI review on the change's latest evaluation is still
+                      running in the background: promoting is allowed, but its findings
+                      aren't in yet. Absent when the evaluation runs couldn't be read.
                   github:
                     type: object
                     properties:
