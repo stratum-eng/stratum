@@ -337,6 +337,10 @@ describe("the policy switch", () => {
     expect(sanitizeReviewConfig({ verify: "yes" }, logger)?.notes?.[0]).toContain(
       "'review.verify'",
     );
+    // With verify off, a bad model is only ignored: nothing claims findings were verified.
+    expect(sanitizeReviewConfig({ verifyModel: "not a model; rm" }, logger)?.notes).toEqual([
+      "'review.verifyModel' is not a usable model identifier, so it was ignored.",
+    ]);
   });
 
   it("stores and reads back what was dropped and what stood unverified", () => {

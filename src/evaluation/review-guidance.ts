@@ -273,7 +273,9 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
     if (!isUsableModelId(model)) {
       logger.warn("Ignoring policy 'review.verifyModel' that is not a model identifier");
       notes.push(
-        "'review.verifyModel' is not a usable model identifier, so findings are verified with the review's model.",
+        out.verify === true
+          ? "'review.verifyModel' is not a usable model identifier, so findings are verified with the review's model."
+          : "'review.verifyModel' is not a usable model identifier, so it was ignored.",
       );
     } else if (out.verify === true) {
       out.verifyModel = model;
