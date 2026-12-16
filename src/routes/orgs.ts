@@ -1,6 +1,7 @@
 import { type Context, Hono } from "hono";
 import { recordAudit } from "../storage/audit";
 import {
+  type Org,
   addOrgMember,
   createOrg,
   getOrgBySlug,
@@ -26,6 +27,7 @@ import { AppError } from "../utils/errors";
 import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, created, notFound, ok } from "../utils/response";
+import { isValidUsername } from "../utils/username-validation";
 import { isValidSlug } from "../utils/validation";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -199,33 +201,48 @@ app.post("/:slug/members", async (c) => {
     return c.json({ error: "Forbidden" }, 403);
   }
 
-  const body = await readJsonWithLimit<{ userId?: unknown; role?: unknown }>(
+  const body = await readJsonWithLimit<{ userId?: unknown; username?: unknown; role?: unknown }>(
     c,
     MAX_ORG_MEMBER_BODY_BYTES,
     logger,
   );
   if (body instanceof Response) return body;
-  if (typeof body.userId !== "string" || !body.userId.trim()) {
-    return badRequest("userId is required");
+  const byId = body.userId !== undefined;
+  const byName = body.username !== undefined;
+  if (byId === byName) {
+    return badRequest("Give exactly one of userId or username");
+  }
+  let target: string;
+  let username: string | undefined;
+  if (byId) {
+    if (typeof body.userId !== "string" || !body.userId.trim()) {
+      return badRequest("userId must be a non-empty string");
+    }
+    target = body.userId;
+  } else {
+    const found = await userByUsername(c, logger, body.username);
+    if (found instanceof Response) return found;
+    target = found.id;
+    username = found.username;
   }
 
   const role = body.role === "admin" ? "admin" : "member";
 
   // addOrgMember is an upsert, so the same request is an add, a role change,
   // or a no-op depending on the prior row; the audit says which (#255).
-  const priorRole = await getOrgMemberRole(c.env.DB, logger, org.id, body.userId);
+  const priorRole = await getOrgMemberRole(c.env.DB, logger, org.id, target);
 
   // Demoting an existing admin goes through the same guard as PATCH, so this
   // route can't leave the org with no admin either (SI-247).
   if (priorRole.success && priorRole.data === "admin" && role === "member") {
-    return changeRole(c, logger, { orgId: org.id, actorId: userId, target: body.userId, role });
+    return changeRole(c, logger, { orgId: org.id, actorId: userId, target, role });
   }
 
-  const addResult = await addOrgMember(c.env.DB, logger, org.id, body.userId, role);
+  const addResult = await addOrgMember(c.env.DB, logger, org.id, target, role);
   if (!addResult.success) {
     logger.error("Failed to add org member", addResult.error, {
       orgId: org.id,
-      userId: body.userId,
+      userId: target,
     });
     return c.json({ error: "Failed to add organization member" }, 500);
   }
@@ -239,15 +256,52 @@ app.post("/:slug/members", async (c) => {
       subject: org.id,
       orgId: org.id,
       detail:
-        previousRole === null
-          ? { userId: body.userId, role }
-          : { userId: body.userId, role, previousRole },
+        previousRole === null ? { userId: target, role } : { userId: target, role, previousRole },
     });
   }
 
-  logger.info("Org member added", { orgId: org.id, userId: body.userId, role });
-  return ok({ added: true, orgId: org.id, userId: body.userId, role });
+  logger.info("Org member added", { orgId: org.id, userId: target, role });
+  return ok({
+    added: true,
+    orgId: org.id,
+    userId: target,
+    ...(username !== undefined ? { username } : {}),
+    role,
+  });
 });
+
+/** Said when no account has the username asked for (SI-240). */
+export const NO_SUCH_USERNAME_MESSAGE = "No Stratum account with that username";
+
+/**
+ * A username as people write it, `@sam` or `sam`, in the form usernames are
+ * stored in: no leading `@`, trimmed, lowercase. Null when it can't be a
+ * username at all.
+ */
+export function normalizeUsernameInput(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const name = value.trim().replace(/^@/, "").toLowerCase();
+  return isValidUsername(name) ? name : null;
+}
+
+/**
+ * Resolve a username to its account (SI-240), or the response to send: 400
+ * for something that can't be a username, 404 for one no account has. The
+ * lookup is by username only, so the answer says nothing about any email.
+ */
+async function userByUsername(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+  value: unknown,
+): Promise<{ id: string; username: string } | Response> {
+  const name = normalizeUsernameInput(value);
+  if (name === null) return badRequest("username must be a Stratum username, like @sam");
+  const found = await getUserByUsername(c.env.DB, name, logger);
+  if (!found.success) {
+    return c.json({ error: NO_SUCH_USERNAME_MESSAGE, code: "USER_NOT_FOUND" }, 404);
+  }
+  return { id: found.data.id, username: found.data.username };
+}
 
 /** Said when a change would leave the org with no admin. */
 export const LAST_ADMIN_MESSAGE =
@@ -347,7 +401,40 @@ app.delete("/:slug/members/:uid", async (c) => {
     logger.warn("Org not found for member removal", { slug });
     return notFound("Org", slug);
   }
+  return removeMember(c, logger, { org: orgResult.data, actorId: userId, target: uid });
+});
+
+// Remove a member by username, `sam` or `@sam` (SI-240). The caller has to be
+// in the org before the name is looked up, so a stranger learns nothing here.
+app.delete("/:slug/members/by-username/:username", async (c) => {
+  const userId = c.get("userId");
+  if (!userId) return c.json({ error: "Unauthorized" }, 401);
+
+  const { slug, username } = c.req.param();
+  const logger = createLogger({ path: c.req.path, userId, slug });
+
+  const orgResult = await getOrgBySlug(c.env.DB, logger, slug);
+  if (!orgResult.success) return notFound("Org", slug);
   const org = orgResult.data;
+
+  const memberResult = await isOrgMember(c.env.DB, logger, org.id, userId);
+  if (!memberResult.success || !memberResult.data) return notFound("Org", slug);
+
+  const found = await userByUsername(c, logger, username);
+  if (found instanceof Response) return found;
+  return removeMember(c, logger, { org, actorId: userId, target: found.id });
+});
+
+/**
+ * Remove `target` from the org: the caller themselves (leaving), or anyone
+ * when the caller is an org admin. Audited when it removed someone.
+ */
+async function removeMember(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+  input: { org: Org; actorId: string; target: string },
+): Promise<Response> {
+  const { org, actorId: userId, target: uid } = input;
 
   // A member may always remove THEMSELVES. Membership is granted by the org
   // without the member's consent, so leaving must never depend on the org —
@@ -368,7 +455,7 @@ app.delete("/:slug/members/:uid", async (c) => {
     const memberResult = await isOrgMember(c.env.DB, logger, org.id, userId);
     if (!memberResult.success || !memberResult.data) {
       logger.debug("Self-removal by a non-member", { orgId: org.id });
-      return notFound("Org", slug);
+      return notFound("Org", org.slug);
     }
   } else {
     const adminResult = await isOrgAdmin(c.env.DB, logger, org.id, userId);
@@ -399,7 +486,7 @@ app.delete("/:slug/members/:uid", async (c) => {
 
   logger.info("Org member removed", { orgId: org.id, userId: uid });
   return ok({ removed: true, orgId: org.id, userId: uid });
-});
+}
 
 app.post("/:slug/teams", async (c) => {
   const userId = c.get("userId");

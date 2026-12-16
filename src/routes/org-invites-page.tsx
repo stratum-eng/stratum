@@ -11,6 +11,7 @@
  *   POST /orgs/:slug/invites/:id/decline      decline your own open invite (SI-246)
  *   GET  /orgs/:slug/members                  the org's members and their roles (SI-247)
  *   POST /orgs/:slug/members/:uid/role        change a member's role (SI-247)
+ *   POST /orgs/:slug/members/add              add an existing account by username (SI-240)
  *
  * The invites and members pages are shown only to the org's admins, signed in
  * with a browser session; everyone else gets the ordinary 404, so the pages
@@ -41,13 +42,14 @@ import {
 } from "../storage/org-invites";
 import {
   type Org,
+  addOrgMemberIfAbsent,
   getOrgBySlug,
   isOrgAdmin,
   listOrgMembers,
   setOrgMemberRole,
 } from "../storage/orgs";
 import { normalizeInviteValue } from "../storage/signup-invites";
-import { getUser } from "../storage/users";
+import { getUser, getUserByUsername } from "../storage/users";
 import type { Env } from "../types";
 import { notFoundResponse, serverErrorResponse } from "../ui/pages/error";
 import { type OrgInviteRow, type OrgInvitesNotice, OrgInvitesPage } from "../ui/pages/org-invites";
@@ -64,7 +66,7 @@ import {
   renewInvite,
   resendInvite,
 } from "./org-invites";
-import { LAST_ADMIN_MESSAGE } from "./orgs";
+import { LAST_ADMIN_MESSAGE, NO_SUCH_USERNAME_MESSAGE, normalizeUsernameInput } from "./orgs";
 
 type AppContext = Context<{ Bindings: Env }>;
 
@@ -431,7 +433,11 @@ app.post("/:slug/invites/:id/decline", async (c) => {
 async function renderMembers(
   c: AppContext,
   access: NonNullable<Access>,
-  opts: { notice?: OrgMembersNotice; status?: 200 | 400 | 404 | 409 } = {},
+  opts: {
+    notice?: OrgMembersNotice;
+    status?: 200 | 400 | 404 | 409;
+    form?: { username: string; role: "member" | "admin" };
+  } = {},
 ): Promise<Response> {
   const { user, org, logger } = access;
   let members: Awaited<ReturnType<typeof listOrgMembers>>;
@@ -452,6 +458,7 @@ async function renderMembers(
         joinedAt: member.joinedAt,
       }))}
       {...(opts.notice !== undefined ? { notice: opts.notice } : {})}
+      {...(opts.form !== undefined ? { form: opts.form } : {})}
     />,
     opts.status ?? 200,
   );
@@ -460,6 +467,17 @@ async function renderMembers(
 app.get("/:slug/members", async (c) => {
   const access = await orgAdminSession(c);
   if (access === null) return notFoundResponse(c);
+  const added = c.req.query("added");
+  if (added !== undefined) {
+    // As for `changed` below: only a real member's name reaches the page.
+    const members = await listOrgMembers(c.env.DB, access.org.id).catch(() => []);
+    const match = members.find((member) => member.username === added);
+    if (match) {
+      return renderMembers(c, access, {
+        notice: { kind: "added", username: match.username, role: match.role },
+      });
+    }
+  }
   const changed = c.req.query("changed");
   const role = c.req.query("role");
   if (changed !== undefined && (role === "member" || role === "admin")) {
@@ -474,6 +492,60 @@ app.get("/:slug/members", async (c) => {
     }
   }
   return renderMembers(c, access);
+});
+
+app.post("/:slug/members/add", bodyLimit({ maxSize: 1024 }), async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { org, user, logger } = access;
+  const body = await c.req.parseBody();
+  const typed = typeof body.username === "string" ? body.username.slice(0, 100) : "";
+  const role = body.role === "admin" ? "admin" : "member";
+  const form = { username: typed, role } as const;
+  const name = normalizeUsernameInput(typed);
+  if (name === null) {
+    return renderMembers(c, access, {
+      notice: { kind: "error", message: "Enter a Stratum username, like @sam." },
+      status: 400,
+      form,
+    });
+  }
+  const found = await getUserByUsername(c.env.DB, name, logger);
+  if (!found.success) {
+    return renderMembers(c, access, {
+      notice: { kind: "error", message: `${NO_SUCH_USERNAME_MESSAGE}.` },
+      status: 404,
+      form,
+    });
+  }
+  let added: boolean;
+  try {
+    added = await addOrgMemberIfAbsent(c.env.DB, org.id, found.data.id, role);
+  } catch (error) {
+    logger.error("Could not add an org member", error instanceof Error ? error : undefined);
+    return serverErrorResponse(c);
+  }
+  if (!added) {
+    return renderMembers(c, access, {
+      notice: {
+        kind: "error",
+        message: `@${found.data.username} is already in this organization. Change their role in the list.`,
+      },
+      status: 409,
+    });
+  }
+  await recordAudit(c.env.DB, logger, {
+    action: "org.member.added",
+    actorType: "user",
+    actorId: user.id,
+    subject: org.id,
+    orgId: org.id,
+    detail: { userId: found.data.id, role, via: "page" },
+  });
+  return c.redirect(
+    `/orgs/${org.slug}/members?added=${encodeURIComponent(found.data.username)}`,
+    303,
+  );
 });
 
 app.post("/:slug/members/:uid/role", bodyLimit({ maxSize: 1024 }), async (c) => {

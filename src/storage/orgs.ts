@@ -291,6 +291,26 @@ export async function ensureOrgMember(
 }
 
 /**
+ * Add a user to an org unless they are already in it, and say whether this
+ * call added them (SI-240). Never changes an existing member's role, and two
+ * adds at once insert one row, so the caller audits only a real add.
+ */
+export async function addOrgMemberIfAbsent(
+  db: D1Database,
+  orgId: string,
+  userId: string,
+  role: "member" | "admin",
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      "INSERT INTO org_members (org_id, user_id, role, joined_at) VALUES (?, ?, ?, ?) ON CONFLICT (org_id, user_id) DO NOTHING",
+    )
+    .bind(orgId, userId, role, new Date().toISOString())
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+/**
  * A member's stored role, or null when they are not a member. Lets the
  * membership routes tell an add from a role change from a no-op, so the audit
  * trail records what actually happened (#255).

@@ -232,9 +232,15 @@ export class StratumClient {
     return this.request<unknown>("GET", orgPath(org));
   }
 
-  async addOrgMember(org: string, userId: string, role?: "member" | "admin") {
+  /** Add a member by user id or by username (SI-240), or change their role. */
+  async addOrgMember(
+    org: string,
+    who: string | { userId: string } | { username: string },
+    role?: "member" | "admin",
+  ) {
+    const ref = typeof who === "string" ? { userId: who } : who;
     return this.request<unknown>("POST", `${orgPath(org)}/members`, {
-      userId,
+      ...ref,
       ...(role !== undefined ? { role } : {}),
     });
   }
@@ -264,7 +270,16 @@ export class StratumClient {
     return this.request<unknown>("POST", `${orgPath(org)}/invites/accept`, {});
   }
 
-  async removeOrgMember(org: string, userId: string) {
+  /** Remove a member by user id or by username (SI-240). */
+  async removeOrgMember(org: string, who: string | { userId: string } | { username: string }) {
+    if (typeof who !== "string" && "username" in who) {
+      const name = who.username.trim().replace(/^@/, "");
+      return this.request<unknown>(
+        "DELETE",
+        `${orgPath(org)}/members/by-username/${encodeURIComponent(name)}`,
+      );
+    }
+    const userId = typeof who === "string" ? who : who.userId;
     return this.request<unknown>("DELETE", `${orgPath(org)}/members/${encodeURIComponent(userId)}`);
   }
 

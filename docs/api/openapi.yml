@@ -4794,15 +4794,22 @@ paths:
       operationId: addOrgMember
       tags: [orgs]
       summary: Add an organization member (admins only)
+      description: >-
+        Adds an existing account, named by `userId` or by `username` (`sam` or
+        `@sam`); exactly one is required (`400` otherwise). A username no
+        account has answers `404 USER_NOT_FOUND`, which says nothing about any
+        email. For an existing member this changes their role, and it can't
+        demote the org's last admin (`409 LAST_ORG_ADMIN`). To bring in someone
+        without an account, invite them by email.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [userId]
               properties:
                 userId: { type: string }
+                username: { type: string, description: "A Stratum username, with or without the leading @" }
                 role:
                   type: string
                   enum: [member, admin]
@@ -4818,6 +4825,7 @@ paths:
                   added: { type: boolean }
                   orgId: { type: string }
                   userId: { type: string }
+                  username: { type: string, description: Present when the request named a username }
                   role: { type: string, enum: [member, admin] }
         "400":
           $ref: "#/components/responses/BadRequest"
@@ -4901,6 +4909,51 @@ paths:
                   removed: { type: boolean }
                   orgId: { type: string }
                   userId: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The owner tried to leave (code OWNER_CANNOT_LEAVE)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/orgs/{slug}/members/by-username/{username}:
+    parameters:
+      - $ref: "#/components/parameters/OrgSlug"
+      - name: username
+        in: path
+        required: true
+        schema: { type: string }
+        description: The member's username, with or without the leading @ (encoded as %40)
+    delete:
+      operationId: removeOrgMemberByUsername
+      tags: [orgs]
+      summary: Remove an organization member by username (admins), or leave the org (any member)
+      description: >-
+        The same as `DELETE /api/orgs/{slug}/members/{uid}`, naming the member
+        by username. A caller who isn't in the org gets the org's `404` before
+        the name is looked up; a username no account has answers `404
+        USER_NOT_FOUND`. Leaving past the org's second-factor policy or IP
+        allowlist works only by user id.
+      responses:
+        "200":
+          description: Member removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed: { type: boolean }
+                  orgId: { type: string }
+                  userId: { type: string }
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
