@@ -26,6 +26,7 @@ import {
   recordImportStarted,
 } from "../storage/metrics";
 import { scanForSubmoduleContentNative } from "../storage/native-repo-checks";
+import { projectRepoName } from "../storage/project-repo";
 import { pushMirrorMode } from "../storage/push-mirrors";
 import { writeSnapshotFromRepo } from "../storage/repo-snapshot";
 import { getProjectByPath, setProject } from "../storage/state";
@@ -613,7 +614,6 @@ async function processSyncJob(
   msg: Message<SyncJobMessage>,
 ): Promise<void> {
   const { importId, projectId, namespace, slug, githubUrl, branch, depth } = message;
-  const artifactsRepoName = getArtifactsRepoName(namespace, slug);
 
   // Record start time for duration tracking
   const startedAt = Date.now();
@@ -732,7 +732,7 @@ async function processSyncJob(
       env.ARTIFACTS,
       {
         remote: project.remote,
-        artifactsRepoName,
+        artifactsRepoName: projectRepoName(project),
         sourceUrl: githubUrl,
         branch,
         depth,

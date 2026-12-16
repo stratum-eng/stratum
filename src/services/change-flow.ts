@@ -46,6 +46,7 @@ import { recordEvalRuns } from "../storage/eval-runs";
 import { artifactsRepoNameFromRemote, freshRepoToken } from "../storage/git-ops";
 import { getDiffBetweenReposPreferNative } from "../storage/native-diff";
 import { nativeReviewFiles } from "../storage/native-reads";
+import { projectRepoName } from "../storage/project-repo";
 import { readRepoSnapshot } from "../storage/repo-snapshot";
 import { forkArtifactsRepo } from "../storage/rpc-dispose";
 import { setWorkspace } from "../storage/state";
@@ -53,7 +54,6 @@ import {
   type Change,
   type Env,
   type ProjectEntry,
-  getArtifactsRepoName,
   projectDefaultBranch,
   projectDisplayName,
 } from "../types";
@@ -1363,7 +1363,7 @@ export async function createWorkspaceFork(
     return err(new AppError("Project has no namespace/slug", "INVALID_PROJECT", 400));
   }
 
-  const artifactsRepoName = getArtifactsRepoName(project.namespace, project.slug);
+  const artifactsRepoName = projectRepoName(project);
   let remote: string;
   try {
     ({ remote } = await forkArtifactsRepo(env.ARTIFACTS, artifactsRepoName, workspaceName));

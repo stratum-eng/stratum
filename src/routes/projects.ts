@@ -66,6 +66,7 @@ import {
   confirmOwnerNamespace,
   releaseNamespaceClaim,
 } from "../storage/project-namespace";
+import { projectRepoName } from "../storage/project-repo";
 import { listProvenance } from "../storage/provenance";
 import { getPushMirror, pushMirrorMode } from "../storage/push-mirrors";
 import { writeSnapshotFromRepo } from "../storage/repo-snapshot";
@@ -1205,7 +1206,7 @@ async function processImportJob(
   depth: number = DEFAULT_CLONE_DEPTH,
 ) {
   const { namespace, slug } = project;
-  const artifactsRepoName = getArtifactsRepoName(namespace, slug);
+  const artifactsRepoName = projectRepoName(project);
 
   // Helper to check for cancellation
   const checkCancelled = async (): Promise<boolean> => {
@@ -3065,7 +3066,7 @@ export async function processSyncJob(
   depth: number,
 ) {
   const { namespace, slug } = project;
-  const artifactsRepoName = getArtifactsRepoName(namespace, slug);
+  const artifactsRepoName = projectRepoName(project);
 
   try {
     // Update status to cloning

@@ -58,6 +58,7 @@ import {
   updateImportProgressById,
   updateImportStatus,
 } from "../storage/imports";
+import { artifactsRepoOwner } from "../storage/project-repo";
 import { readRepoSnapshot, writeSnapshotFromRepo } from "../storage/repo-snapshot";
 import { getProjectById, getProjectByPath, getWorkspace } from "../storage/state";
 import {
@@ -187,11 +188,21 @@ export function comparableSourceUrl(url: string): string | null {
 }
 
 /** The project whose Artifacts repo is `repoName`, if Stratum stored one. */
-async function projectForRepo(
+export async function projectForRepo(
   env: Pick<Env, "STATE">,
   repoName: string,
   logger: Logger,
 ): Promise<ProjectEntry | null> {
+  // A moved project keeps its repo under its old path's name (SI-254): the
+  // index says which project owns it. Like the path guess below, it counts only
+  // when that project's stored remote IS this repo.
+  const ownerId = await artifactsRepoOwner(env.STATE, repoName).catch(() => null);
+  if (ownerId) {
+    const owner = await getProjectById(env.STATE, ownerId, logger);
+    if (owner.success && artifactsRepoNameFromRemote(owner.data.remote) === repoName) {
+      return owner.data;
+    }
+  }
   const split = repoName.indexOf("__");
   if (split <= 0 || split + 2 >= repoName.length) return null;
   const namespace = repoName.slice(0, split);

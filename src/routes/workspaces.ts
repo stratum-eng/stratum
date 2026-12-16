@@ -53,6 +53,7 @@ import {
   withDiffBuildSlot,
 } from "../storage/git-ops";
 import { writeIndexFromTree } from "../storage/index-from-tree";
+import { projectRepoName } from "../storage/project-repo";
 import { artifactsRepoExists, forkArtifactsRepo } from "../storage/rpc-dispose";
 import {
   type FencedProject,
@@ -77,7 +78,7 @@ import {
 } from "../storage/workspace-git-credentials";
 import { workspaceEntryKey } from "../storage/workspace-key";
 import type { Env, ProjectEntry, WorkspaceEntry } from "../types";
-import { getArtifactsRepoName, projectDefaultBranch } from "../types";
+import { projectDefaultBranch } from "../types";
 import {
   canWriteProject,
   canWriteWorkspace,
@@ -163,8 +164,8 @@ app.post("/:namespace/:slug/workspaces", async (c) => {
   if (body instanceof Response) return body;
   const workspaceName = isValidSlug(body.name) ? body.name : `ws-${Date.now()}`;
 
-  // Get the Artifacts repo using the namespaced name
-  const artifactsRepoName = getArtifactsRepoName(namespace, slug);
+  // The repo the project's remote names, which outlives a move (SI-254).
+  const artifactsRepoName = projectRepoName(project);
   const forked = await forkArtifactsRepo(c.env.ARTIFACTS, artifactsRepoName, workspaceName);
 
   const setResult = await setWorkspace(
