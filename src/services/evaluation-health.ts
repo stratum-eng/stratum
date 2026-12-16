@@ -35,6 +35,7 @@ import {
   splitAdvisory,
 } from "../evaluation/advisory";
 import { AI_LIMIT_REACHED_PREFIX } from "../evaluation/ai-limit";
+import { llmTimeoutMs } from "../evaluation/limits";
 import { LLMEvaluator } from "../evaluation/llm-evaluator";
 import { WorkersAiProvider, gatewayZdrEnabled, operatorGateway } from "../evaluation/llm-provider";
 import { type ReviewCase, reviewCase } from "../evaluation/review-eval";
@@ -222,29 +223,34 @@ export function parseCanaryExtraModels(
 /**
  * The models `llm` reviews ran with over the last {@link IN_USE_WINDOW_DAYS}
  * days, most used first, from `eval_runs.llm_model`. Only names the instance's
- * AI binding serves (`@cf/...`, or a catalog name such as `openai/...`, both
- * with a `/`, filtered in the query so the limit counts only those): a project
- * on its own provider key (BYOK) records its provider's bare model name, which
- * the canary cannot call. Empty when the runs could not be read: the canary
- * then checks what it was told to and no more.
+ * AI binding serves, filtered in the query so the limit counts only those: a
+ * name with a `/` (`@cf/...`, or a catalog name such as `openai/...`), or,
+ * when the operator allows provider keys (`LLM_PROVIDERS`), only `@cf/` names,
+ * since a project's own provider can record a catalog-looking name and the run
+ * does not say which provider served it. Null when the runs could not be read,
+ * so the health check does not take an unread list for a clean one.
  */
 export async function reviewModelsInUse(
-  env: Partial<Pick<Env, "DB">>,
+  env: Partial<Pick<Env, "DB" | "LLM_PROVIDERS">>,
   logger: Logger,
   now: Date,
-): Promise<string[]> {
-  if (!env.DB) return [];
+): Promise<string[] | null> {
+  if (!env.DB) return null;
+  // With provider keys allowed (BYOK), a project's own provider can record a
+  // name with a `/` too, and nothing on the run says which provider served it.
+  // Only Workers AI names (`@cf/`) are then sure to be the binding's.
+  const bindingOnly = (env.LLM_PROVIDERS ?? "").trim() !== "";
   const since = new Date(now.getTime() - IN_USE_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
   try {
     const rows = await env.DB.prepare(
       `SELECT llm_model AS model, COUNT(*) AS runs
          FROM eval_runs
-        WHERE evaluator_type = 'llm' AND ran_at >= ? AND llm_model LIKE '%/%'
+        WHERE evaluator_type = 'llm' AND ran_at >= ? AND llm_model LIKE ?
         GROUP BY llm_model
         ORDER BY runs DESC, llm_model
         LIMIT ${MAX_CANARY_MODELS * 4}`,
     )
-      .bind(since)
+      .bind(since, bindingOnly ? "@cf/%" : "%/%")
       .all<{ model: string; runs: number }>();
     return (rows.results ?? [])
       .map((row) => String(row.model ?? "").trim())
@@ -254,7 +260,7 @@ export async function reviewModelsInUse(
       "Evaluation health: could not read the review models in use",
       error instanceof Error ? error : undefined,
     );
-    return [];
+    return null;
   }
 }
 
@@ -265,18 +271,22 @@ export async function reviewModelsInUse(
  * read unless the variable asks for it.
  */
 export async function canaryExtraModels(
-  env: Partial<Pick<Env, "DB" | "CANARY_EXTRA_MODELS">>,
+  env: Partial<Pick<Env, "DB" | "CANARY_EXTRA_MODELS" | "LLM_PROVIDERS">>,
   logger: Logger,
   now: Date,
-): Promise<string[]> {
+): Promise<{ models: string[]; unknown?: true }> {
   const { models, inUse } = parseCanaryExtraModels(env.CANARY_EXTRA_MODELS, logger);
   const extras = [...models];
+  let unknown = false;
   if (inUse) {
-    for (const model of await reviewModelsInUse(env, logger, now)) {
+    const found = await reviewModelsInUse(env, logger, now);
+    if (found === null) unknown = true;
+    for (const model of found ?? []) {
       if (model !== CANARY_MODEL && !extras.includes(model)) extras.push(model);
     }
   }
-  return extras.slice(0, MAX_CANARY_MODELS - 1);
+  const capped = extras.slice(0, MAX_CANARY_MODELS - 1);
+  return unknown ? { models: capped, unknown: true } : { models: capped };
 }
 
 /**
@@ -409,23 +419,36 @@ async function attemptCanaryCase(
  */
 export async function runEvaluationCanary(
   env: Pick<Env, "AI" | "AI_GATEWAY_ZDR" | "REVIEW_AI_GATEWAY_ID" | "STRATUM_ENVIRONMENT"> &
-    Partial<Pick<Env, "DB" | "CANARY_EXTRA_MODELS" | "ASYNC_REVIEW" | "ASYNC_REVIEW_TIMEOUT_MS">>,
+    Partial<
+      Pick<
+        Env,
+        "DB" | "CANARY_EXTRA_MODELS" | "ASYNC_REVIEW" | "ASYNC_REVIEW_TIMEOUT_MS" | "LLM_PROVIDERS"
+      >
+    >,
   logger: Logger,
   now: Date = new Date(),
-): Promise<{ skipped: true } | { skipped: false; findings: string[]; failingModels?: string[] }> {
+): Promise<
+  | { skipped: true }
+  | { skipped: false; findings: string[]; failingModels?: string[]; modelsUnknown?: true }
+> {
   if (!env.AI) return { skipped: true };
+  const ai = env.AI;
   // Through the operator's gateway, like every review call, so its spend
-  // limit and logs see the canary too.
-  const evaluator = new LLMEvaluator(
-    new WorkersAiProvider(env.AI, {
-      ...operatorGateway(
-        env.REVIEW_AI_GATEWAY_ID,
-        { stratum_source: "canary" },
-        env.STRATUM_ENVIRONMENT,
-      ),
-      zeroDataRetention: gatewayZdrEnabled(env.AI_GATEWAY_ZDR),
-    }),
-  );
+  // limit and logs see the canary too. The binding gets the same deadline as
+  // the evaluator, as on a real review, so neither gives up first.
+  const evaluatorWith = (timeoutMs?: number) =>
+    new LLMEvaluator(
+      new WorkersAiProvider(ai, {
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...operatorGateway(
+          env.REVIEW_AI_GATEWAY_ID,
+          { stratum_source: "canary" },
+          env.STRATUM_ENVIRONMENT,
+        ),
+        zeroDataRetention: gatewayZdrEnabled(env.AI_GATEWAY_ZDR),
+      }),
+    );
+  const evaluator = evaluatorWith();
 
   const findings: string[] = [];
   for (const testCase of CANARY_CASES) {
@@ -438,11 +461,15 @@ export async function runEvaluationCanary(
   // The models projects really review with, when the operator asks (SI-255).
   // Side by side, so the canary fits in its cron; each finding names its
   // model and the time it was given.
-  const extras = await canaryExtraModels(env, logger, now);
-  if (extras.length === 0) return { skipped: false, findings };
+  const discovered = await canaryExtraModels(env, logger, now);
+  const extras = discovered.models;
+  const unknown = discovered.unknown === true ? { modelsUnknown: true as const } : {};
+  if (extras.length === 0) return { skipped: false, findings, ...unknown };
   const perModel = await Promise.all(
     extras.map(async (model) => {
       const { policy, label } = canaryPath(model, env);
+      const entry = policy.evaluators[0] as LlmEvaluatorConfig;
+      const evaluator = evaluatorWith(llmTimeoutMs(entry));
       const outcomes = await Promise.all(
         CANARY_CASES.map(async (testCase) => {
           const first = await attemptCanaryCase(evaluator, testCase, logger, policy);
@@ -463,8 +490,8 @@ export async function runEvaluationCanary(
     failing: failingModels.length,
   });
   return failingModels.length > 0
-    ? { skipped: false, findings, failingModels }
-    : { skipped: false, findings };
+    ? { skipped: false, findings, failingModels, ...unknown }
+    : { skipped: false, findings, ...unknown };
 }
 
 /**
@@ -661,7 +688,12 @@ function alertBody(
  */
 export async function runEvaluationHealthCheck(
   env: Pick<Env, "AI" | "REVIEW_AI_GATEWAY_ID" | "STRATUM_ENVIRONMENT"> &
-    Partial<Pick<Env, "CANARY_EXTRA_MODELS" | "ASYNC_REVIEW" | "ASYNC_REVIEW_TIMEOUT_MS">> &
+    Partial<
+      Pick<
+        Env,
+        "CANARY_EXTRA_MODELS" | "ASYNC_REVIEW" | "ASYNC_REVIEW_TIMEOUT_MS" | "LLM_PROVIDERS"
+      >
+    > &
     OpsAlertEnv,
   logger: Logger,
   now: Date = new Date(),
@@ -694,7 +726,9 @@ export async function runEvaluationHealthCheck(
         })
       : counted.unknown || advisory.unknown
         ? { status: "unchanged" as const, why: "a count could not read its runs" }
-        : await resolveOpsAlert(env, logger, EVALUATION_HEALTH_ALERT_TITLE);
+        : !canary.skipped && canary.modelsUnknown === true
+          ? { status: "unchanged" as const, why: "the review models in use could not be read" }
+          : await resolveOpsAlert(env, logger, EVALUATION_HEALTH_ALERT_TITLE);
 
   logger.info("Evaluation health check finished", {
     findings: findings.length,
