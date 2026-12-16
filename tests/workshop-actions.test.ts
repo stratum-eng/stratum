@@ -26,7 +26,10 @@ import {
   // @ts-expect-error - plain .mjs script the workflow runs with node; no types.
 } from "../scripts/workshop-mcp-proxy.mjs";
 import {
+  BUILDER_CLAIMED_LABEL,
+  CHANGES_PAGE,
   CREDENTIAL_PATTERN,
+  LIVE_CHANGE_STATUSES,
   MAX_REVIEW_ATTEMPTS,
   MAX_REVIEW_FAILURES,
   MERGED_MARKER,
@@ -40,6 +43,7 @@ import {
   centralTime,
   checkPlan,
   claimForRun,
+  claimedIssueNumbers,
   decodedViews,
   expectedArtifacts,
   gate,
@@ -50,9 +54,14 @@ import {
   isReviewBot,
   isTrustedGithubIssue,
   isTrustedStratumAuthor,
+  isWorkshopChange,
+  isWorkshopPull,
   looksLikeCredential,
   mergeDecision,
   mergePass,
+  namesIssue,
+  outsideWorkListing,
+  outsideWorkOn,
   parkedMarker,
   parseWorkshopSection,
   postDispatchedReview,
@@ -362,6 +371,8 @@ describe("the daily cap and the plan", () => {
       vi.fn(async (url: string, init: RequestInit) => {
         if (url.endsWith("/api/users/me")) return Response.json({ id: "usr_owner" });
         if (url.endsWith("/api/agents")) return Response.json({ agents: [] });
+        if (url.includes("/changes?")) return Response.json({ changes: [] });
+        if (url.includes("/issues?")) return Response.json({ issues: [], hasMore: false });
         const number = Number(url.match(/\/issues\/(\d+)$/)?.[1]);
         if ((init.method ?? "GET") === "GET" && number)
           return Response.json({ issue: issues[number] });
@@ -385,8 +396,13 @@ describe("the daily cap and the plan", () => {
     );
     const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
     const core = { setOutput: vi.fn(), summary };
+    const github = { rest: { pulls: { list: vi.fn(async () => ({ data: [] })) } } };
     try {
-      await checkPlan({ core });
+      await checkPlan({
+        github,
+        context: { repo: { owner: "stratum-eng", repo: "stratum" } },
+        core,
+      });
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
@@ -601,6 +617,486 @@ describe("the daily cap and the plan", () => {
       /not open/,
     );
     expect(assignmentFitsIssue({ kind: "new" }, null)).toMatch(/not open/);
+  });
+});
+
+describe("work the workshop doesn't own (SI-279)", () => {
+  const repoContext = { repo: { owner: "stratum-eng", repo: "stratum" } };
+  const ownerIssue = (body: string, extra: Record<string, unknown> = {}) => ({
+    number: 274,
+    status: "open",
+    title: "Org invite cleanup",
+    body,
+    authorType: "user",
+    authorId: "usr_owner",
+    labels: [],
+    ...extra,
+  });
+  const workshopPull = (number: number, issue: number) => ({
+    number,
+    state: "open",
+    title: `Workshop change (SI-${issue})`,
+    body: `Fixes SI-${issue}\n\nWorkshop: SI-${issue}`,
+    head: { ref: `stratum/chg_w${number}`, repo: { full_name: "stratum-eng/stratum" } },
+  });
+
+  async function runPlan({
+    issues,
+    assignments,
+    changes = {},
+    pulls = [],
+    changesFail = false,
+    pullsFail = false,
+    issuesFail = false,
+  }: {
+    issues: Record<number, unknown>;
+    assignments: unknown[];
+    changes?: Record<string, unknown[]>;
+    pulls?: unknown[];
+    changesFail?: boolean;
+    pullsFail?: boolean;
+    issuesFail?: boolean;
+  }) {
+    const posted: string[] = [];
+    const changeUrls: string[] = [];
+    const issueListings: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        if (url.endsWith("/api/users/me")) return Response.json({ id: "usr_owner" });
+        if (url.endsWith("/api/agents")) return Response.json({ agents: [] });
+        if (url.includes("/changes?")) {
+          changeUrls.push(url);
+          if (changesFail) return new Response("down", { status: 503 });
+          const status = new URL(url).searchParams.get("status") ?? "";
+          return Response.json({ changes: changes[status] ?? [] });
+        }
+        if (url.includes("/issues?")) {
+          issueListings.push(url);
+          if (issuesFail) return new Response("down", { status: 503 });
+          return Response.json({ issues: Object.values(issues), hasMore: false });
+        }
+        const number = Number(url.match(/\/issues\/(\d+)$/)?.[1]);
+        if ((init.method ?? "GET") === "GET" && number)
+          return Response.json({ issue: issues[number] });
+        posted.push(String(init.body));
+        return Response.json({ ok: true });
+      }),
+    );
+    vi.stubEnv("STRATUM_API_TOKEN", "t0k");
+    vi.stubEnv("WORKSHOP_SLOTS", "3");
+    vi.stubEnv("WORKSHOP_REMAINING_NEW", "3");
+    vi.stubEnv("WORKSHOP_SCOREBOARD", "700");
+    vi.stubEnv("FOREMAN_PLAN", JSON.stringify({ assignments, report: "" }));
+    const pullsList = vi.fn(async () => {
+      if (pullsFail) throw new Error("GitHub answered 502");
+      return { data: pulls };
+    });
+    const github = {
+      rest: {
+        pulls: {
+          list: pullsList,
+          get: vi.fn(async ({ pull_number }: { pull_number: number }) => ({
+            data: workshopPull(pull_number, 274),
+          })),
+        },
+      },
+    };
+    const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+    const core = { setOutput: vi.fn(), summary, warning: vi.fn() };
+    try {
+      await checkPlan({ github, context: repoContext, core });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+    const matrix = JSON.parse(
+      String(core.setOutput.mock.calls.find((call) => call[0] === "matrix")?.[1] ?? "{}"),
+    );
+    return {
+      kept: (matrix.include ?? []).map(
+        (a: { issue: number; kind: string }) => `${a.issue}:${a.kind}`,
+      ),
+      text: String(summary.addRaw.mock.calls[0]?.[0]),
+      posted,
+      changeUrls,
+      pullsList,
+      issueListings,
+    };
+  }
+
+  it("names an issue only as a whole token", () => {
+    expect(namesIssue("Clean up org invites (SI-274)", 274)).toBe(true);
+    expect(namesIssue("Fixes SI-274.", 274)).toBe(true);
+    expect(namesIssue("Fixes SI-274", 27)).toBe(false);
+    expect(namesIssue("Fixes SI-2745", 274)).toBe(false);
+    expect(namesIssue("XSI-274", 274)).toBe(false);
+    expect(namesIssue(undefined, 274)).toBe(false);
+    expect(namesIssue("SI-274", Number.NaN)).toBe(false);
+  });
+
+  it("knows the workshop's own changes and pull requests by their Workshop line and its claim", () => {
+    const claimed = new Set([274]);
+    expect(isWorkshopChange({ description: "Before.\n\nWorkshop: SI-274" }, claimed)).toBe(true);
+    expect(isWorkshopChange({ description: "Fixes SI-274" }, claimed)).toBe(false);
+    expect(isWorkshopChange({}, claimed)).toBe(false);
+    // The line for an issue the workshop hasn't claimed is anyone's text.
+    expect(isWorkshopChange({ description: "Workshop: SI-275" }, claimed)).toBe(false);
+    expect(isWorkshopChange({ description: "Workshop: SI-274" }, undefined)).toBe(false);
+    expect(isWorkshopPull(workshopPull(900, 274), "stratum-eng", "stratum", claimed)).toBe(true);
+    expect(isWorkshopPull(workshopPull(900, 275), "stratum-eng", "stratum", claimed)).toBe(false);
+    // The channel builder's promoted change: a Stratum branch, but no Workshop line.
+    expect(
+      isWorkshopPull(
+        { ...workshopPull(886, 274), body: "Fixes SI-274" },
+        "stratum-eng",
+        "stratum",
+        claimed,
+      ),
+    ).toBe(false);
+    // A fork's pull request carrying the line isn't the workshop's.
+    expect(
+      isWorkshopPull(
+        {
+          ...workshopPull(901, 274),
+          head: { ref: "stratum/chg_x", repo: { full_name: "x/stratum" } },
+        },
+        "stratum-eng",
+        "stratum",
+        claimed,
+      ),
+    ).toBe(false);
+  });
+
+  it("counts as claimed only the owner's open issues with a claimed Workshop status", () => {
+    const trusted = { userId: "usr_owner", agentIds: new Set<string>() };
+    const issue = (number: number, status: string, extra: Record<string, unknown> = {}) => ({
+      ...ownerIssue(contract(status)),
+      number,
+      ...extra,
+    });
+    expect([
+      ...claimedIssueNumbers(
+        [
+          issue(1, "claimed 2026-12-16 by builder"),
+          issue(2, "contracted 2026-12-16"),
+          issue(3, "claimed 2026-12-16 by builder", { status: "closed" }),
+          issue(4, "claimed 2026-12-16 by builder", { authorId: "usr_someone" }),
+          { ...ownerIssue("no section"), number: 5 },
+        ],
+        trusted,
+      ),
+    ]).toEqual([1]);
+  });
+
+  it("counts a change that only carries a Workshop line as outside work", async () => {
+    const result = await runPlan({
+      issues: { 274: ownerIssue(contract("contracted")) },
+      assignments: [{ issue: 274, role: "builder", kind: "new" }],
+      changes: {
+        open: [
+          {
+            id: "chg_spoof",
+            status: "open",
+            title: "Org invites",
+            description: "Fixes SI-274\n\nWorkshop: SI-274",
+          },
+        ],
+      },
+      pulls: [{ ...workshopPull(902, 274), title: "Org invites" }],
+    });
+    expect(result.kept).toEqual([]);
+    expect(result.text).toContain("open change chg_spoof (open) from outside the workshop");
+    expect(result.text).toContain("open pull request #902 from outside the workshop");
+    expect(result.issueListings).toHaveLength(1);
+  });
+
+  it("starts no new task when the open issues can't be listed", async () => {
+    const result = await runPlan({
+      issues: { 275: { ...ownerIssue(contract("contracted")), number: 275 } },
+      assignments: [{ issue: 275, role: "builder", kind: "new" }],
+      issuesFail: true,
+    });
+    expect(result.kept).toEqual([]);
+    expect(result.text).toContain("the open issues couldn't be listed");
+  });
+
+  it("lists only the statuses of a change in flight", () => {
+    expect(LIVE_CHANGE_STATUSES).toEqual(
+      expect.arrayContaining(["open", "evaluating", "accepted", "promoted"]),
+    );
+    expect(LIVE_CHANGE_STATUSES).not.toContain("merged");
+    expect(LIVE_CHANGE_STATUSES).not.toContain("rejected");
+  });
+
+  it("refuses a new task when a change from outside the workshop names the issue", async () => {
+    const result = await runPlan({
+      issues: { 274: ownerIssue(contract("contracted")) },
+      assignments: [{ issue: 274, role: "builder", kind: "new" }],
+      changes: {
+        accepted: [
+          {
+            id: "chg_channel1",
+            status: "accepted",
+            title: "Clean up org invites (SI-274)",
+            description: "Fixes SI-274",
+          },
+        ],
+      },
+    });
+    expect(result.kept).toEqual([]);
+    expect(result.text).toContain(
+      "SI-274 as builder: skipped: open change chg_channel1 (accepted) from outside the workshop",
+    );
+    // Nothing counted against the day's cap and nothing claimed.
+    expect(result.posted).toEqual([]);
+    // One listing per in-flight status, a full page each.
+    expect(result.changeUrls).toHaveLength(LIVE_CHANGE_STATUSES.length);
+    expect(result.changeUrls[0]).toContain(`limit=${CHANGES_PAGE}`);
+  });
+
+  it("refuses a new task when the issue's linked change is from outside the workshop", async () => {
+    const result = await runPlan({
+      issues: { 274: ownerIssue(contract("contracted"), { linkedChangeId: "chg_linked" }) },
+      assignments: [{ issue: 274, role: "builder", kind: "new" }],
+      changes: {
+        open: [{ id: "chg_linked", status: "open", title: "Invite cleanup", description: "" }],
+      },
+    });
+    expect(result.kept).toEqual([]);
+    expect(result.text).toContain("open change chg_linked (open) from outside the workshop");
+  });
+
+  it("refuses a new task when a pull request from outside the workshop names the issue", async () => {
+    const result = await runPlan({
+      issues: { 274: ownerIssue(contract("contracted")) },
+      assignments: [{ issue: 274, role: "builder", kind: "new" }],
+      pulls: [
+        {
+          number: 886,
+          state: "open",
+          title: "Clean up org invites",
+          body: "Fixes SI-274",
+          head: { ref: "stratum/chg_channel1", repo: { full_name: "stratum-eng/stratum" } },
+        },
+      ],
+    });
+    expect(result.kept).toEqual([]);
+    expect(result.text).toContain(
+      "SI-274 as builder: skipped: open pull request #886 from outside the workshop",
+    );
+    expect(result.pullsList).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a pull request from a fork that names the issue", async () => {
+    const result = await runPlan({
+      issues: { 274: ownerIssue(contract("contracted")) },
+      assignments: [{ issue: 274, role: "builder", kind: "new" }],
+      pulls: [
+        {
+          number: 999,
+          state: "open",
+          title: "SI-274",
+          body: "Fixes SI-274",
+          head: { ref: "patch-1", repo: { full_name: "someone/stratum" } },
+        },
+      ],
+    });
+    expect(result.kept).toHaveLength(1);
+    expect(result.text).not.toContain("#999");
+  });
+
+  it(`refuses a new task when the issue is labelled ${BUILDER_CLAIMED_LABEL}`, async () => {
+    const result = await runPlan({
+      issues: {
+        274: ownerIssue(contract("contracted"), { labels: [{ name: BUILDER_CLAIMED_LABEL }] }),
+      },
+      assignments: [{ issue: 274, role: "builder", kind: "new" }],
+    });
+    expect(result.kept).toEqual([]);
+    expect(result.text).toContain(`SI-274 as builder: skipped: labelled ${BUILDER_CLAIMED_LABEL}`);
+  });
+
+  it("lets the workshop's own change and pull request through, and resumes as today", async () => {
+    const own = {
+      id: "chg_workshop",
+      status: "needs_changes",
+      title: "Org invite cleanup (SI-274)",
+      description: "Fixes SI-274\n\nWorkshop: SI-274",
+    };
+    const result = await runPlan({
+      issues: {
+        274: ownerIssue(contract("claimed 2026-12-16 by builder"), {
+          linkedChangeId: "chg_workshop",
+        }),
+        275: { ...ownerIssue(contract("contracted")), number: 275, title: "Next" },
+      },
+      assignments: [
+        { issue: 274, role: "builder", kind: "resume", pr: 900 },
+        { issue: 275, role: "builder", kind: "new" },
+      ],
+      changes: { needs_changes: [own] },
+      pulls: [workshopPull(900, 274)],
+    });
+    expect(result.kept).toEqual(["274:resume", "275:new"]);
+  });
+
+  it("doesn't take SI-274's change for SI-27", async () => {
+    const result = await runPlan({
+      issues: { 27: { ...ownerIssue(contract("contracted")), number: 27 } },
+      assignments: [{ issue: 27, role: "builder", kind: "new" }],
+      changes: {
+        open: [{ id: "chg_other", status: "open", title: "SI-274", description: "Fixes SI-274" }],
+      },
+      pulls: [{ number: 886, state: "open", title: "SI-274", body: "Fixes SI-274", head: {} }],
+    });
+    expect(result.kept).toEqual(["27:new"]);
+  });
+
+  it("starts no new task when the changes can't be listed, and still resumes", async () => {
+    const result = await runPlan({
+      issues: {
+        274: ownerIssue(contract("claimed 2026-12-16 by builder")),
+        275: { ...ownerIssue(contract("contracted")), number: 275 },
+      },
+      assignments: [
+        { issue: 274, role: "builder", kind: "resume" },
+        { issue: 275, role: "builder", kind: "new" },
+      ],
+      changesFail: true,
+    });
+    expect(result.kept).toEqual(["274:resume"]);
+    expect(result.text).toContain(
+      "SI-275 as builder: skipped: the Stratum changes couldn't be listed, so no new task starts this run",
+    );
+    expect(result.posted).toEqual([]);
+  });
+
+  it("starts no new task when the pull requests can't be listed", async () => {
+    const result = await runPlan({
+      issues: { 275: { ...ownerIssue(contract("contracted")), number: 275 } },
+      assignments: [{ issue: 275, role: "builder", kind: "new" }],
+      pullsFail: true,
+    });
+    expect(result.kept).toEqual([]);
+    expect(result.text).toContain("the open pull requests couldn't be listed");
+  });
+
+  it("fails closed on a full page of changes, which may hide more", async () => {
+    const stratum = {
+      changes: async (status: string) =>
+        status === "open"
+          ? Array.from({ length: CHANGES_PAGE }, (_, i) => ({ id: `chg_${i}`, status }))
+          : [],
+    };
+    const github = { rest: { pulls: { list: vi.fn(async () => ({ data: [] })) } } };
+    const outside = await outsideWorkListing({
+      stratum,
+      github,
+      owner: "stratum-eng",
+      repo: "stratum",
+      issues: [],
+    });
+    expect(outside.ok).toBe(false);
+    expect(outsideWorkOn(5, { labels: [] }, outside)).toEqual([
+      "the Stratum changes couldn't be listed, so no new task starts this run",
+    ]);
+  });
+
+  it("marks taken issues in the foreman's intake", async () => {
+    const dir = mkdtempSync("/tmp/workshop-intake-");
+    const fetchFor = (changesOk: boolean) =>
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/api/users/me")) return Response.json({ id: "usr_owner" });
+        if (url.endsWith("/api/agents")) return Response.json({ agents: [] });
+        if (url.includes("/changes?")) {
+          if (!changesOk) return new Response("down", { status: 503 });
+          return new URL(url).searchParams.get("status") === "promoted"
+            ? Response.json({
+                changes: [
+                  { id: "chg_channel1", status: "promoted", title: "Invites (SI-274)" },
+                  {
+                    id: "chg_workshop",
+                    status: "promoted",
+                    title: "Webhooks (SI-276)",
+                    description: "Workshop: SI-276",
+                  },
+                ],
+              })
+            : Response.json({ changes: [] });
+        }
+        if (url.includes("/issues?"))
+          return Response.json({
+            issues: [274, 275, 276, 277].map((number) => ({
+              number,
+              title: `Issue ${number}`,
+              authorType: "user",
+              authorId: "usr_owner",
+              status: "open",
+              // SI-276 is the workshop's: its own change names it.
+              body: number === 276 ? contract("claimed 2026-12-16 by builder") : "real",
+              labels: number === 277 ? [BUILDER_CLAIMED_LABEL] : [],
+            })),
+            hasMore: false,
+          });
+        return Response.json({ comments: [] });
+      });
+    const github = {
+      rest: {
+        issues: { listForRepo: vi.fn(async () => ({ data: [] })) },
+        pulls: {
+          list: vi.fn(async () => ({
+            data: [
+              {
+                number: 887,
+                title: "Something else",
+                body: "Closes SI-275",
+                head: { ref: "feature", repo: { full_name: "stratum-eng/stratum" } },
+              },
+            ],
+          })),
+        },
+      },
+    };
+    const run = async (changesOk: boolean) => {
+      vi.stubGlobal("fetch", fetchFor(changesOk));
+      vi.stubEnv("STRATUM_API_TOKEN", "t0k");
+      vi.stubEnv("WORKSHOP_SCOREBOARD", "700");
+      vi.stubEnv("INTAKE_FILE", `${dir}/intake.json`);
+      const summary = { addRaw: vi.fn(), write: vi.fn(async () => undefined) };
+      const core = { setOutput: vi.fn(), summary, warning: vi.fn() };
+      try {
+        await intake({ github, context: repoContext, core });
+        const { readFileSync } = await import("node:fs");
+        return JSON.parse(readFileSync(`${dir}/intake.json`, "utf8"));
+      } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+      }
+    };
+    try {
+      const data = await run(true);
+      const taken = Object.fromEntries(
+        data.stratumIssues.map((i: { number: number; outsideWork?: string[] }) => [
+          i.number,
+          i.outsideWork ?? [],
+        ]),
+      );
+      expect(taken).toEqual({
+        274: ["open change chg_channel1 (promoted) from outside the workshop"],
+        275: ["open pull request #887 from outside the workshop"],
+        276: [],
+        277: [`labelled ${BUILDER_CLAIMED_LABEL}`],
+      });
+      expect(data.outsideWorkCheck).toMatch(/contract and assign none/);
+      // The pull requests were listed once, for the workshop's and everyone else's.
+      expect(github.rest.pulls.list).toHaveBeenCalledTimes(1);
+
+      const failed = await run(false);
+      expect(failed.outsideWorkCheck).toMatch(/^Failed: .*no new task this run/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
