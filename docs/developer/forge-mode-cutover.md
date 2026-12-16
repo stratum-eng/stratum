@@ -55,12 +55,13 @@ both. Nothing has a default, so a dry run cannot inherit production: the
 instance, the project and the GitHub repository are all set together.
 
 For the dry run, with the staging project and the scratch repository from
-[Dry run on staging](#dry-run-on-staging):
+[Dry run on staging](#dry-run-on-staging). Replace both values in quotes
+before running it:
 
 ```bash
 STRATUM_URL=https://staging.app.usestratum.dev
-PROJECT=@<staging-namespace>/<scratch-project>
-REPO=<owner>/<scratch-repository>
+PROJECT='@staging-namespace/scratch-project'
+REPO='owner/scratch-repository'
 ```
 
 For the cutover:
