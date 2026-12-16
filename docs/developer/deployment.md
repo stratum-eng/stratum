@@ -656,7 +656,9 @@ and says what became of it the same way. Each invite can be resent once every
 10 minutes; a second try within that time is refused, as is a used invite or a
 GitHub invite. A resend that fails still counts; one on an instance with no
 email set up does not. Agent credentials can't resend. Each resend is audited
-as `signup_invite.resent`. Invites don't expire.
+as `signup_invite.resent`, written before the email goes (that row is the
+limit), and `signup_invite.resend_outcome`, with what became of the email; an
+instance with no email set up writes only the outcome. Invites don't expire.
 
 For local `wrangler dev`, put the four secrets in a gitignored `.dev.vars`
 rather than in `wrangler.toml`.

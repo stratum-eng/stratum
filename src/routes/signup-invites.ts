@@ -18,7 +18,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { inviteOnlySignup } from "../beta/signup-access";
 import { getSignupInviteEmail } from "../email/templates";
-import { recordAudit } from "../storage/audit";
+import { insertAuditOncePerWindow, recordAudit } from "../storage/audit";
 import {
   getOrgInvite,
   isOrgInviteId,
@@ -140,32 +140,51 @@ export async function emailSignupInvite(
 /** How long after one resend of an invite the next is refused (SI-275). */
 export const RESEND_INTERVAL_SECONDS = 10 * 60;
 
-/** The `STATE` key that marks an invite as resent in the last ten minutes. */
-function resendKey(id: string): string {
-  return `signup-invite-resend:${id}`;
-}
-
 export type ResendSignupInviteResult =
   | { ok: true; invite: SignupInvite; emailed: InviteEmailOutcome }
   | { ok: false; reason: "not_found" | "used" | "no_email" | "failed" }
   | { ok: false; reason: "too_soon"; retryAfterSeconds: number };
 
 /**
+ * Seconds until an invite may be resent again, from its newest
+ * `signup_invite.resent` row: at least a minute, at most the full interval,
+ * and the full interval when the row can't be read.
+ */
+async function resendRetryAfter(env: Env, inviteId: string, now: Date): Promise<number> {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT MAX(created_at) AS last FROM audit_log WHERE action = ? AND subject = ? AND org_id IS NULL",
+    )
+      .bind("signup_invite.resent", inviteId)
+      .first<{ last: string | null }>();
+    const since = Math.floor((now.getTime() - Date.parse(row?.last ?? "")) / 1000);
+    const left = Number.isFinite(since) ? RESEND_INTERVAL_SECONDS - since : RESEND_INTERVAL_SECONDS;
+    return Math.min(RESEND_INTERVAL_SECONDS, Math.max(60, left));
+  } catch {
+    return RESEND_INTERVAL_SECONDS;
+  }
+}
+
+/**
  * Email an unused email invite again (SI-275), for the admin API and the
  * `/admin/invites` page alike. The email goes only to the address the invite
- * holds, through {@link emailSignupInvite}, and the outcome is audited as
- * `signup_invite.resent` (the invite id and the outcome, never the address).
+ * holds, through {@link emailSignupInvite}. Nothing written names the address.
  *
- * At most one resend per invite in ten minutes, marked by a `STATE` key with
- * a ten-minute TTL. The key is written before the send, so two clicks close
- * together send one email. KV is eventually consistent and has no
- * compare-and-set, so two requests landing at the same moment in different
- * locations could both pass; for a control only the instance administrator
- * holds, that is an acceptable bound. The key stays when the send fails, so
- * a broken mail setup is not retried in a loop; the admin waits ten minutes
- * or tells the person directly. An instance with no email set up takes no
- * key, since nothing was sent. A failed read or write of the key refuses
- * the resend rather than risk sending without a limit.
+ * At most one resend per invite in ten minutes. The limit is the
+ * `signup_invite.resent` audit row itself, written BEFORE the send by one
+ * guarded statement (`INSERT … SELECT … WHERE NOT EXISTS` on that invite's
+ * rows from the last ten minutes, as `recordAuditOncePerWindow` does). D1
+ * runs a statement atomically and serializes writes, so of two requests at
+ * the same moment exactly one writes the row and sends; the other is refused.
+ * The audit trail is append-only, so the row can't be amended afterwards:
+ * what became of the email is recorded in a `signup_invite.resend_outcome`
+ * row (the outcome and the credential, never the address).
+ *
+ * The row stays when the send fails, so a broken mail setup is not retried
+ * in a loop; the admin waits ten minutes or tells the person directly. An
+ * instance with no email set up takes no `resent` row, since nothing was
+ * sent, and records only the outcome. A failed reservation refuses the
+ * resend rather than risk sending without a limit.
  */
 export async function resendSignupInvite(
   env: Env,
@@ -187,41 +206,44 @@ export async function resendSignupInvite(
   if (invite.acceptedAt !== null) return { ok: false, reason: "used" };
   if (invite.email === null) return { ok: false, reason: "no_email" };
 
+  const who = {
+    actorType: actor.actorId !== undefined ? ("user" as const) : ("system" as const),
+    ...(actor.actorId !== undefined ? { actorId: actor.actorId } : {}),
+    subject: invite.id,
+  };
   let emailed: InviteEmailOutcome;
   if (!env.EMAIL || !env.EMAIL_FROM_ADDRESS) {
     emailed = "not_configured";
   } else {
-    const key = resendKey(invite.id);
+    let reserved: boolean;
     try {
-      const last = await env.STATE.get(key);
-      if (last !== null) {
-        const since = Math.floor((now.getTime() - Date.parse(last)) / 1000);
-        const left = Number.isFinite(since)
-          ? RESEND_INTERVAL_SECONDS - since
-          : RESEND_INTERVAL_SECONDS;
-        return {
-          ok: false,
-          reason: "too_soon",
-          retryAfterSeconds: Math.min(RESEND_INTERVAL_SECONDS, Math.max(60, left)),
-        };
-      }
-      await env.STATE.put(key, now.toISOString(), { expirationTtl: RESEND_INTERVAL_SECONDS });
+      reserved = await insertAuditOncePerWindow(
+        env.DB,
+        { action: "signup_invite.resent", ...who, detail: { via: actor.via } },
+        new Date(now.getTime() - RESEND_INTERVAL_SECONDS * 1000).toISOString(),
+        now.toISOString(),
+      );
     } catch (error) {
       logger.error(
-        "Could not check the resend limit for a sign-up invite",
+        "Could not take the resend limit for a sign-up invite",
         error instanceof Error ? error : undefined,
         { inviteId: invite.id },
       );
       return { ok: false, reason: "failed" };
     }
+    if (!reserved) {
+      return {
+        ok: false,
+        reason: "too_soon",
+        retryAfterSeconds: await resendRetryAfter(env, invite.id, now),
+      };
+    }
     emailed = await emailSignupInvite(env, invite, requestUrl, logger);
   }
 
   await recordAudit(env.DB, logger, {
-    action: "signup_invite.resent",
-    actorType: actor.actorId !== undefined ? "user" : "system",
-    ...(actor.actorId !== undefined ? { actorId: actor.actorId } : {}),
-    subject: invite.id,
+    action: "signup_invite.resend_outcome",
+    ...who,
     detail: { emailed, via: actor.via },
   });
   return { ok: true, invite, emailed };

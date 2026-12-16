@@ -7917,9 +7917,10 @@ paths:
         the address the invite holds; no new invite is made. Only for an unused
         email invite: a used invite, a GitHub invite and a withdrawn one (which
         no longer exists) are refused. At most once per invite in 10 minutes.
-        Agent credentials are refused. Audited as `signup_invite.resent`, with
-        what became of the email but not the address. `emailed` in the answer
-        says what became of it, as when the invite was added.
+        Agent credentials are refused. Audited as `signup_invite.resent`, written
+        before the email goes, and `signup_invite.resend_outcome`, with what
+        became of it; neither holds the address. `emailed` in the answer says
+        what became of it, as when the invite was added.
       security:
         - bearerAuth: []
         - adminApiKey: []

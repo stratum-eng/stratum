@@ -6,7 +6,7 @@ import {
   recordSignupAdmission,
   releaseSignupAdmission,
 } from "../src/beta/signup-access";
-import { signupInvitesRouter } from "../src/routes/signup-invites";
+import { resendSignupInvite, signupInvitesRouter } from "../src/routes/signup-invites";
 import {
   DuplicateInviteError,
   createSignupInvite,
@@ -413,12 +413,12 @@ describe("resending an invite (SI-275)", () => {
         }),
         env,
       );
-    const store = (env.STATE as unknown as { store: Map<string, string> }).store;
-    const audits = () =>
+    const audits = (action = "signup_invite.resent") =>
       raw
-        .prepare("SELECT action, subject, detail FROM audit_log WHERE action = ?")
-        .all("signup_invite.resent") as { action: string; subject: string; detail: string }[];
-    return { env, raw, call, sent, store, audits };
+        .prepare("SELECT action, subject, actor_type, detail FROM audit_log WHERE action = ?")
+        .all(action) as { action: string; subject: string; actor_type: string; detail: string }[];
+    const outcomes = () => audits("signup_invite.resend_outcome");
+    return { env, raw, call, sent, audits, outcomes };
   }
 
   async function addQuietly(
@@ -431,8 +431,7 @@ describe("resending an invite (SI-275)", () => {
   }
 
   it("emails an unused email invite once, to its own address, and records the outcome", async () => {
-    const { env, call, sent, store, audits } = setup();
-    const put = vi.spyOn(env.STATE, "put");
+    const { call, sent, audits, outcomes } = setup();
     const id = await addQuietly(call, { email: "Ada@Example.com" });
 
     const res = await call("POST", `/${id}/resend`, { email: "someone-else@example.com" });
@@ -442,38 +441,62 @@ describe("resending an invite (SI-275)", () => {
     expect(sent).toHaveLength(1);
     // The stored address, never one the request names.
     expect(sent[0]?.to).toBe("ada@example.com");
-    expect(store.has(`signup-invite-resend:${id}`)).toBe(true);
-    expect(put).toHaveBeenCalledWith(`signup-invite-resend:${id}`, expect.any(String), {
-      expirationTtl: 600,
-    });
 
+    // One reservation row, taken before the send, and one outcome row after.
     const rows = audits();
     expect(rows).toHaveLength(1);
     expect(rows[0]?.subject).toBe(id);
-    expect(JSON.parse(rows[0]?.detail ?? "{}")).toEqual({ emailed: "sent", via: "api-key" });
-    expect(JSON.stringify(rows)).not.toContain("ada@example.com");
+    expect(rows[0]?.actor_type).toBe("system");
+    expect(JSON.parse(rows[0]?.detail ?? "{}")).toEqual({ via: "api-key" });
+    const outcome = outcomes();
+    expect(outcome).toHaveLength(1);
+    expect(outcome[0]?.subject).toBe(id);
+    expect(JSON.parse(outcome[0]?.detail ?? "{}")).toEqual({ emailed: "sent", via: "api-key" });
+    expect(JSON.stringify([...rows, ...outcome])).not.toContain("ada@example.com");
   });
 
-  it("refuses a second resend within 10 minutes, then allows one once the mark expires", async () => {
-    const { call, sent, store, audits } = setup();
+  it("refuses a second resend within 10 minutes, then allows one once the window has passed", async () => {
+    const { raw, call, sent, audits } = setup();
     const id = await addQuietly(call, { email: "ada@example.com" });
     expect((await call("POST", `/${id}/resend`)).status).toBe(200);
 
     const again = await call("POST", `/${id}/resend`);
     expect(again.status).toBe(429);
     expect(((await again.json()) as { code: string }).code).toBe("RESEND_TOO_SOON");
-    expect(Number(again.headers.get("Retry-After"))).toBeGreaterThan(0);
+    const retryAfter = Number(again.headers.get("Retry-After"));
+    expect(retryAfter).toBeGreaterThan(540);
+    expect(retryAfter).toBeLessThanOrEqual(600);
     expect(sent).toHaveLength(1);
     expect(audits()).toHaveLength(1);
 
-    // KV drops the key after its 10-minute TTL.
-    store.delete(`signup-invite-resend:${id}`);
+    // Move that resend 11 minutes into the past. The trail is append-only, so
+    // the trigger that guards it is set aside for this one rewrite.
+    const eleven = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+    raw.exec("DROP TRIGGER audit_log_no_update");
+    raw
+      .prepare("UPDATE audit_log SET created_at = ? WHERE action = ? AND subject = ?")
+      .run(eleven, "signup_invite.resent", id);
     expect((await call("POST", `/${id}/resend`)).status).toBe(200);
     expect(sent).toHaveLength(2);
+    expect(audits()).toHaveLength(2);
+  });
+
+  it("sends exactly one email when two resends race", async () => {
+    const { env, call, sent, audits, outcomes } = setup();
+    const id = await addQuietly(call, { email: "ada@example.com" });
+    // Called directly, the two run step for step, so both reach the limit
+    // before either has sent: only the guarded insert keeps them apart.
+    const resend = () =>
+      resendSignupInvite(env, id, "https://stratum.test/", { via: "api-key" }, logger);
+    const results = await Promise.all([resend(), resend()]);
+    expect(results.map((r) => (r.ok ? "sent" : r.reason)).sort()).toEqual(["sent", "too_soon"]);
+    expect(sent).toHaveLength(1);
+    expect(audits()).toHaveLength(1);
+    expect(outcomes()).toHaveLength(1);
   });
 
   it("records a failed send and still holds the limit", async () => {
-    const { call, audits } = setup({
+    const { call, sent, outcomes } = setup({
       send: async () => {
         throw new Error("mail down");
       },
@@ -482,21 +505,41 @@ describe("resending an invite (SI-275)", () => {
     const res = await call("POST", `/${id}/resend`);
     expect(res.status).toBe(200);
     expect(((await res.json()) as { emailed: string }).emailed).toBe("failed");
-    expect(JSON.parse(audits()[0]?.detail ?? "{}")).toMatchObject({ emailed: "failed" });
+    expect(JSON.parse(outcomes()[0]?.detail ?? "{}")).toMatchObject({ emailed: "failed" });
     expect((await call("POST", `/${id}/resend`)).status).toBe(429);
+    expect(sent).toHaveLength(1);
   });
 
   it("says when this instance has no email set up, without taking the limit", async () => {
-    const { call, store } = setup({ email: false });
+    const { call, audits, outcomes } = setup({ email: false });
     const id = await addQuietly(call, { email: "ada@example.com" });
+    for (let i = 0; i < 2; i++) {
+      const res = await call("POST", `/${id}/resend`);
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { emailed: string }).emailed).toBe("not_configured");
+    }
+    expect(audits()).toHaveLength(0);
+    expect(outcomes().map((row) => JSON.parse(row.detail))).toEqual([
+      { emailed: "not_configured", via: "api-key" },
+      { emailed: "not_configured", via: "api-key" },
+    ]);
+  });
+
+  it("refuses with a 500 and sends nothing when the limit can't be taken", async () => {
+    const { env, call, sent } = setup();
+    const id = await addQuietly(call, { email: "ada@example.com" });
+    const prepare = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
+      if (sql.includes("WHERE NOT EXISTS")) throw new Error("D1 unavailable");
+      return prepare(sql);
+    });
     const res = await call("POST", `/${id}/resend`);
-    expect(res.status).toBe(200);
-    expect(((await res.json()) as { emailed: string }).emailed).toBe("not_configured");
-    expect(store.size).toBe(0);
+    expect(res.status).toBe(500);
+    expect(sent).toHaveLength(0);
   });
 
   it("refuses a used, withdrawn or GitHub invite, and sends nothing", async () => {
-    const { env, call, sent, audits } = setup();
+    const { env, call, sent, audits, outcomes } = setup();
     const used = await addQuietly(call, { email: "used@example.com" });
     await markSignupInviteAccepted(env.DB, used, "usr_someone");
     const usedRes = await call("POST", `/${used}/resend`);
@@ -515,6 +558,7 @@ describe("resending an invite (SI-275)", () => {
     expect((await call("POST", "/not-an-id/resend")).status).toBe(400);
     expect(sent).toHaveLength(0);
     expect(audits()).toHaveLength(0);
+    expect(outcomes()).toHaveLength(0);
   });
 
   it("refuses a caller without admin access, a non-admin account and an agent", async () => {

@@ -359,11 +359,16 @@ describe("resending from the invites page (SI-275)", () => {
     const page = await (await get(res.headers.get("Location") ?? "", cookies.admin)).text();
     expect(page).toContain("Emailed ada@example.com the sign-up link again.");
     const audit = raw
-      .prepare("SELECT action, actor_id, detail FROM audit_log WHERE subject = ?")
+      .prepare("SELECT action, actor_id, detail FROM audit_log WHERE subject = ? ORDER BY rowid")
       .all(invite.id) as { action: string; actor_id: string; detail: string }[];
     expect(audit).toEqual([
       {
         action: "signup_invite.resent",
+        actor_id: "usr_admin",
+        detail: JSON.stringify({ via: "page" }),
+      },
+      {
+        action: "signup_invite.resend_outcome",
         actor_id: "usr_admin",
         detail: JSON.stringify({ emailed: "sent", via: "page" }),
       },
@@ -373,6 +378,41 @@ describe("resending from the invites page (SI-275)", () => {
     expect(again.status).toBe(429);
     expect(await again.text()).toContain("That invite was emailed in the last 10 minutes.");
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("resends again once 10 minutes have passed, and sends one email for two racing posts", async () => {
+    const send = vi.fn(async () => undefined);
+    Object.assign(env, { EMAIL: { send }, EMAIL_FROM_ADDRESS: "noreply@stratum.test" });
+    const invite = await createSignupInvite(env.DB, { email: "ada@example.com" });
+
+    const racing = await Promise.all([
+      post(`/admin/invites/${invite.id}/resend`, cookies.admin),
+      post(`/admin/invites/${invite.id}/resend`, cookies.admin),
+    ]);
+    expect(racing.map((r) => r.status).sort()).toEqual([303, 429]);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Move that resend 11 minutes into the past; the append-only trigger is
+    // set aside for this one rewrite.
+    raw.exec("DROP TRIGGER audit_log_no_update");
+    raw
+      .prepare("UPDATE audit_log SET created_at = ? WHERE action = ? AND subject = ?")
+      .run(new Date(Date.now() - 11 * 60 * 1000).toISOString(), "signup_invite.resent", invite.id);
+    expect((await post(`/admin/invites/${invite.id}/resend`, cookies.admin)).status).toBe(303);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes no limit when this instance has no email set up", async () => {
+    const invite = await createSignupInvite(env.DB, { email: "ada@example.com" });
+    for (let i = 0; i < 2; i++) {
+      const res = await post(`/admin/invites/${invite.id}/resend`, cookies.admin);
+      expect(res.status).toBe(303);
+      expect(res.headers.get("Location")).toContain("emailed=not_configured");
+    }
+    const reserved = raw
+      .prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = ? AND subject = ?")
+      .get("signup_invite.resent", invite.id) as { n: number };
+    expect(reserved.n).toBe(0);
   });
 
   it("refuses a used invite with a plain message", async () => {
