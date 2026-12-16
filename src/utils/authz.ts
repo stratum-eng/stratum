@@ -96,6 +96,38 @@ export function refuseProjectAccess(
   return forbidden("Project access denied");
 }
 
+/** The words a read-only org member gets when they try to change a project (SI-281). */
+export const PROJECT_READ_ONLY_MESSAGE =
+  "You can read this project but not change it. An org admin can add you to a team with write permission.";
+
+/**
+ * The refusal for a caller who can read an org project but not change it
+ * (SI-281): an org member whose role and teams give read only. A `403` with
+ * code `PROJECT_READ_ONLY` that says how to get write access, so their agent's
+ * first workspace, commit or change doesn't end in a bare "access denied" or
+ * "not found". Null for anyone else, who keeps the route's own refusal: a
+ * non-member, a caller outside the binding, or a project not owned by an org.
+ * Only a member learns from it that they're a member, which they know.
+ */
+export async function readOnlyMemberRefusal(
+  db: D1Database,
+  project: ProjectEntry,
+  binding: CredentialBinding,
+  userId?: string,
+  agentOwnerId?: string,
+): Promise<Response | null> {
+  if (project.ownerType !== "org" || !bindingCoversProject(binding, project)) return null;
+  const actor = userId ?? agentOwnerId;
+  if (!actor) return null;
+  // `record` off: the write check just before this already counted any
+  // second-factor or IP-allowlist refusal for this request.
+  if ((await effectiveOrgAccessLevel(db, project.ownerId, actor, false)) !== "read") return null;
+  return Response.json(
+    { error: PROJECT_READ_ONLY_MESSAGE, code: "PROJECT_READ_ONLY" },
+    { status: 403 },
+  );
+}
+
 /**
  * Whether the binding admits creating a project owned by `owner`. A project
  * binding never does — it names one EXISTING project — and an org binding only

@@ -2,6 +2,14 @@ import type { FC } from "hono/jsx";
 import { formatDate } from "../format";
 import { Layout } from "../layout";
 
+/**
+ * What the Member role allows, said on the members and invites pages (SI-281):
+ * an invited teammate who joins as Member can only read until a team gives
+ * them write.
+ */
+export const MEMBER_ROLE_HELP =
+  "A Member can read every project. Add them to a team with write permission to let them, and their agents, make changes.";
+
 /** One of the org's members as the page lists it (SI-247). */
 export interface OrgMemberRow {
   userId: string;
@@ -10,15 +18,35 @@ export interface OrgMemberRow {
   joinedAt: string;
 }
 
+/** One of the org's teams as the page lists it (SI-281). */
+export interface OrgTeamRow {
+  id: string;
+  name: string;
+  permissions: "read" | "write" | "admin";
+  members: Array<{ userId: string; username: string }>;
+}
+
 export type OrgMembersNotice =
   | { kind: "changed"; username: string; role: "member" | "admin" }
   | { kind: "added"; username: string; role: "member" | "admin" }
+  | { kind: "team_created"; team: string }
+  | { kind: "team_member_added"; team: string; username: string }
+  | { kind: "team_member_removed"; team: string; username: string }
+  | { kind: "team_deleted" }
   | { kind: "error"; message: string };
+
+/** What a team's permission lets its members do, in the page's words. */
+export const TEAM_PERMISSION_LABEL: Record<OrgTeamRow["permissions"], string> = {
+  read: "Read",
+  write: "Write",
+  admin: "Admin",
+};
 
 interface OrgMembersPageProps {
   user: { id: string; email: string; username: string; displayName?: string | undefined };
   org: { slug: string; name: string; ownerId: string };
   members: OrgMemberRow[];
+  teams: OrgTeamRow[];
   notice?: OrgMembersNotice;
   /** What the admin typed, kept when an add is refused (SI-240). */
   form?: { username: string; role: "member" | "admin" };
@@ -26,6 +54,12 @@ interface OrgMembersPageProps {
 
 function noticeText(notice: OrgMembersNotice): string {
   if (notice.kind === "error") return notice.message;
+  if (notice.kind === "team_created") return `Team ${notice.team} created.`;
+  if (notice.kind === "team_member_added") return `@${notice.username} is now in ${notice.team}.`;
+  if (notice.kind === "team_member_removed") {
+    return `@${notice.username} is no longer in ${notice.team}.`;
+  }
+  if (notice.kind === "team_deleted") return "Team deleted.";
   if (notice.kind === "added") {
     return `@${notice.username} joined as ${notice.role === "admin" ? "an admin" : "a member"}.`;
   }
@@ -38,7 +72,14 @@ function noticeText(notice: OrgMembersNotice): string {
  * made a member: someone else has to be made an admin first. Server-rendered
  * with no script: each row's role is its own small form.
  */
-export const OrgMembersPage: FC<OrgMembersPageProps> = ({ user, org, members, notice, form }) => {
+export const OrgMembersPage: FC<OrgMembersPageProps> = ({
+  user,
+  org,
+  members,
+  teams,
+  notice,
+  form,
+}) => {
   const admins = members.filter((member) => member.role === "admin").length;
   return (
     <Layout title={`Members · ${org.name}`} user={user}>
@@ -101,6 +142,7 @@ export const OrgMembersPage: FC<OrgMembersPageProps> = ({ user, org, members, no
           Admins can invite and remove people and change roles. An organization always keeps at
           least one admin.
         </p>
+        <p class="settings-help">{MEMBER_ROLE_HELP}</p>
         <div class="table-scroll">
           <table class="table table-stack">
             <thead>
@@ -153,6 +195,108 @@ export const OrgMembersPage: FC<OrgMembersPageProps> = ({ user, org, members, no
             </tbody>
           </table>
         </div>
+      </div>
+
+      <div class="card" id="teams">
+        <h2>Teams</h2>
+        <p class="settings-help">
+          A team gives its members more than reading. Write lets them, and their agents, open
+          workspaces, commit and open changes in every project of {org.name}. Admin works the same
+          as Write for projects.
+        </p>
+        {teams.length === 0 ? (
+          <p class="settings-help">No teams yet.</p>
+        ) : (
+          teams.map((team) => {
+            const outside = members.filter(
+              (member) => !team.members.some((m) => m.userId === member.userId),
+            );
+            return (
+              <section class="team" key={team.id} aria-label={`Team ${team.name}`}>
+                <h3>
+                  {team.name} <span class="badge">{TEAM_PERMISSION_LABEL[team.permissions]}</span>
+                </h3>
+                {team.members.length === 0 ? (
+                  <p class="settings-help">No one in this team yet.</p>
+                ) : (
+                  <ul class="team-members">
+                    {team.members.map((member) => (
+                      <li key={member.userId}>
+                        @{member.username}{" "}
+                        <form
+                          method="post"
+                          action={`/orgs/${org.slug}/teams/${team.id}/members/${member.userId}/remove`}
+                          class="inline-form"
+                        >
+                          <button type="submit" class="btn btn-small">
+                            <span>Remove</span>
+                            <span class="visually-hidden">
+                              {" "}
+                              @{member.username} from {team.name}
+                            </span>
+                          </button>
+                        </form>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div class="team-actions">
+                  {outside.length > 0 && (
+                    <form
+                      method="post"
+                      action={`/orgs/${org.slug}/teams/${team.id}/members`}
+                      class="role-form"
+                    >
+                      <label>
+                        <span class="visually-hidden">Add to {team.name}</span>
+                        <select name="userId">
+                          {outside.map((member) => (
+                            <option key={member.userId} value={member.userId}>
+                              @{member.username}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <button type="submit" class="btn btn-small">
+                        Add to team
+                      </button>
+                    </form>
+                  )}
+                  <form
+                    method="post"
+                    action={`/orgs/${org.slug}/teams/${team.id}/delete`}
+                    class="inline-form"
+                  >
+                    <button type="submit" class="btn btn-small btn-danger">
+                      <span>Delete team</span>
+                      <span class="visually-hidden"> {team.name}</span>
+                    </button>
+                  </form>
+                </div>
+              </section>
+            );
+          })
+        )}
+        <h3>Create a team</h3>
+        <form method="post" action={`/orgs/${org.slug}/teams`} class="settings-form">
+          <label>
+            Name
+            <input type="text" name="name" required maxlength={64} autocomplete="off" />
+          </label>
+          <label>
+            Permission
+            <select name="permissions">
+              <option value="read">Read</option>
+              <option value="write" selected>
+                Write
+              </option>
+              <option value="admin">Admin</option>
+            </select>
+          </label>
+          <button type="submit" class="btn">
+            Create team
+          </button>
+        </form>
       </div>
     </Layout>
   );

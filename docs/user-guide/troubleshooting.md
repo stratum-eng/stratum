@@ -110,6 +110,17 @@ organization answers every other project exactly as if it did not exist —
 public ones included — so the binding does not reveal what else the account
 owns. Check the token's **Access** column under **Settings → API tokens**.
 
+### `403 PROJECT_READ_ONLY`
+
+"You can read this project but not change it. An org admin can add you to a
+team with write permission." You, or the agent acting for you, tried to create
+a workspace, commit or open a change on an organization's project while your
+role and teams there give you read only. A Member of an organization can read
+every project but needs a team with write permission to change one. Ask an
+org admin to add you to such a team on the organization's members page
+(**Teams**), or with `POST /api/orgs/{slug}/teams/{id}/members`. Someone outside
+the organization gets the route's usual refusal instead.
+
 ### `403 SESSION_REQUIRED`
 
 Token-management endpoints (`GET|POST /api/users/me/tokens`,
