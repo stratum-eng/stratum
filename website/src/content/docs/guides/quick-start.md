@@ -100,7 +100,20 @@ evaluators:
 The secret scan always runs, with or without a policy. Without one, the
 default size limits are the only other evaluator (checks from
 `.stratum/ci.yaml` still run): the project page says **No policy file** and
-offers this starter to copy, and every verdict says which evaluators ran. A file
+offers this starter to copy, and every verdict says which evaluators ran. For a
+project imported from GitHub, the notice adds that in layer mode the file goes
+on the GitHub repository's default branch and syncs into Stratum.
+
+To see which gates a change will meet before you open one, open the project's
+**Settings**: the **Gates on this project** card lists them in order, from the
+same policy the evaluator loads. It starts with the secret scan, then each
+evaluator in the policy, each marked **Blocking** or **Advisory**, with the AI
+review's model (or the default model, by name) and its named review checks. A
+secret the policy uses is shown by its name, never its value. With no policy
+file the card lists the defaults that run and offers the starter policy; with a
+file that doesn't parse it shows the error the evaluator reports, word for word.
+The card is read-only, and like the rest of project settings it is shown only
+to people who can write to the project. A file
 that doesn't parse blocks every merge until it is fixed, so check it before you
 commit it: `stratum policy check <namespace>/<project>` reads
 `.stratum/policy.yaml` and prints each problem with its line, and the MCP tool

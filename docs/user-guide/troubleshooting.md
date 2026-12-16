@@ -51,7 +51,9 @@ until it is fixed; the reason in brackets says what is wrong. Check a policy
 before committing it: `stratum policy check <namespace>/<project>`, the MCP tool
 `stratum_check_policy`, or `POST /api/projects/{namespace}/{slug}/policy/check`
 each list the problems they find with line and column. Some only show up once
-the ones before them are fixed, so check again after each fix. See
+the ones before them are fixed, so check again after each fix. The **Gates on
+this project** card in the project's **Settings** shows the same message, and
+the gates changes still meet until the file is fixed. See
 [Add a policy](quick-start.md#3-add-a-policy).
 
 ### "...so its only evaluators were the secret scan and the default size limits."
@@ -60,7 +62,8 @@ The default branch has neither `.stratum/policy.yaml` nor `stratum.config.json`,
 so a change gets only the secret scan and the default size limits, and no AI
 review. Every verdict says so, and the project page shows **No policy file**
 with a starter to copy. Commit `.stratum/policy.yaml` on the default branch; the
-next evaluation reads it.
+next evaluation reads it. For a project imported from GitHub in layer mode, that
+is the GitHub repository's default branch: the file syncs into Stratum from there.
 
 ## Authentication and tokens
 

@@ -1,5 +1,9 @@
 import type { FC } from "hono/jsx";
-import { POLICY_DOCS_URL, STARTER_POLICY } from "../../evaluation/policy-notice";
+import {
+  LAYER_MODE_POLICY_LINE,
+  POLICY_DOCS_URL,
+  STARTER_POLICY,
+} from "../../evaluation/policy-notice";
 import type { GitProvider, ImportProgress } from "../../types";
 import { toneBadgeClass } from "../change-status";
 import { FileTree } from "../components/file-tree";
@@ -83,6 +87,11 @@ interface RepoProps {
    * only. Shown to writers, who can add one.
    */
   policyAbsent?: boolean;
+  /**
+   * The project is imported from GitHub (SI-277): the no-policy notice then
+   * says that in layer mode the file goes on GitHub's default branch.
+   */
+  importedFromGitHub?: boolean;
 }
 
 function truncateCommit(sha?: string): string {
@@ -119,6 +128,7 @@ export const RepoPage: FC<RepoProps> = ({
   behindAt,
   githubAppMissing,
   policyAbsent,
+  importedFromGitHub,
 }) => {
   const hasSource = !!project.sourceUrl;
   const currentRef = refName ?? defaultBranch;
@@ -285,6 +295,7 @@ export const RepoPage: FC<RepoProps> = ({
               How policies work
             </a>
           </p>
+          {importedFromGitHub && <p class="repo-no-policy-layer">{LAYER_MODE_POLICY_LINE}</p>}
           <pre>
             <code>{STARTER_POLICY}</code>
           </pre>
