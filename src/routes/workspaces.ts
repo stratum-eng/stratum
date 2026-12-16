@@ -84,6 +84,7 @@ import {
   canWriteProject,
   canWriteWorkspace,
   credentialBindingFrom,
+  readOnlyMemberRefusal,
   refuseProjectAccess,
 } from "../utils/authz";
 import { commitPathProblem, isStringArray } from "../utils/commit-paths";
@@ -147,8 +148,17 @@ app.post("/:namespace/:slug/workspaces", async (c) => {
   const project = projectResult.data;
 
   if (!(await canWriteProject(c.env.DB, project, credentialBindingFrom(c), userId, agentOwnerId)))
-    return refuseProjectAccess(credentialBindingFrom(c), project, () =>
-      notFound("Project", `${namespace}/${slug}`),
+    return (
+      (await readOnlyMemberRefusal(
+        c.env.DB,
+        project,
+        credentialBindingFrom(c),
+        userId,
+        agentOwnerId,
+      )) ??
+      refuseProjectAccess(credentialBindingFrom(c), project, () =>
+        notFound("Project", `${namespace}/${slug}`),
+      )
     );
 
   // Refuse creating a workspace/fork while the project is being deleted — a new
@@ -1226,6 +1236,18 @@ async function authorizeCommit(
       workspaceName,
       projectId: project.id,
     });
+    // A member who can read the project but not change it is told how to get
+    // write access (SI-281); they can already see the project and its changes.
+    if (!canWriteProj) {
+      const readOnly = await readOnlyMemberRefusal(
+        c.env.DB,
+        project,
+        credentialBindingFrom(c),
+        userId,
+        agentOwnerId,
+      );
+      if (readOnly) return readOnly;
+    }
     return notFound("Workspace", workspaceName);
   }
   const locked = await workspaceLockRefusal(c.env.DB, logger, project, workspaceName);

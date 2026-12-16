@@ -12,6 +12,10 @@
  *   GET  /orgs/:slug/members                  the org's members and their roles (SI-247)
  *   POST /orgs/:slug/members/:uid/role        change a member's role (SI-247)
  *   POST /orgs/:slug/members/add              add an existing account by username (SI-240)
+ *   POST /orgs/:slug/teams                    create a team (SI-281)
+ *   POST /orgs/:slug/teams/:id/members        add an org member to a team (SI-281)
+ *   POST /orgs/:slug/teams/:id/members/:uid/remove  take someone out of a team (SI-281)
+ *   POST /orgs/:slug/teams/:id/delete         delete a team (SI-281)
  *   GET  /orgs/:slug/usage                    this month's AI review count and cost (SI-258)
  *
  * The invites, members and usage pages are shown only to the org's admins,
@@ -52,15 +56,25 @@ import {
   setOrgMemberRole,
 } from "../storage/orgs";
 import { normalizeInviteValue } from "../storage/signup-invites";
+import {
+  type Team,
+  addTeamMember,
+  createTeam,
+  deleteTeam,
+  getTeam,
+  listTeamMembers,
+  listTeams,
+  removeTeamMember,
+} from "../storage/teams";
 import { getUser, getUserByUsername } from "../storage/users";
 import type { Env } from "../types";
 import { notFoundResponse, serverErrorResponse } from "../ui/pages/error";
 import { type OrgInviteRow, type OrgInvitesNotice, OrgInvitesPage } from "../ui/pages/org-invites";
-import { type OrgMembersNotice, OrgMembersPage } from "../ui/pages/org-members";
+import { type OrgMembersNotice, OrgMembersPage, type OrgTeamRow } from "../ui/pages/org-members";
 import { OrgUsagePage } from "../ui/pages/org-usage";
 import { NotFoundError } from "../utils/errors";
 import { type Logger, createLogger } from "../utils/logger";
-import { validateEmail } from "../utils/validation";
+import { isValidSlug, validateEmail } from "../utils/validation";
 import {
   type InviteOutcome,
   NOT_ALLOWED_MESSAGE,
@@ -495,6 +509,67 @@ app.post("/:slug/invites/:id/decline", async (c) => {
   return c.redirect("/?declined=1", 303);
 });
 
+/**
+ * The org's teams with their members, by username (SI-281). Only people still
+ * in the org are listed: a team row left behind by someone who has gone gives
+ * them nothing, since every access check starts from the org's members.
+ * Throws when a read fails, for the page's error.
+ */
+async function teamRows(
+  c: AppContext,
+  logger: Logger,
+  orgId: string,
+  members: Array<{ userId: string; username: string }>,
+): Promise<OrgTeamRow[]> {
+  const listed = await listTeams(c.env.DB, logger, orgId);
+  if (!listed.success) throw listed.error;
+  const names = new Map(members.map((member) => [member.userId, member.username]));
+  const rows: OrgTeamRow[] = [];
+  for (const team of [...listed.data].sort((a, b) => a.name.localeCompare(b.name))) {
+    const ids = await listTeamMembers(c.env.DB, logger, team.id);
+    if (!ids.success) throw ids.error;
+    rows.push({
+      id: team.id,
+      name: team.name,
+      permissions: team.permissions,
+      members: ids.data
+        .filter((id) => names.has(id))
+        .map((id) => ({ userId: id, username: names.get(id) ?? "" }))
+        .sort((a, b) => a.username.localeCompare(b.username)),
+    });
+  }
+  return rows;
+}
+
+/** A team of this org by id, or null for any other id (a 404 on the page). */
+async function orgTeam(
+  c: AppContext,
+  logger: Logger,
+  orgId: string,
+  id: string,
+): Promise<Team | null> {
+  if (!/^team_[A-Za-z0-9_-]{1,64}$/.test(id)) return null;
+  const team = await getTeam(c.env.DB, logger, id);
+  return team.success && team.data.orgId === orgId ? team.data : null;
+}
+
+/** A slug for a team from its name: lowercase words joined by hyphens. */
+export function teamSlugFromName(name: string): string {
+  return name
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64)
+    .replace(/-+$/g, "");
+}
+
+/** Back to the members page's teams card, with a notice the GET re-checks. */
+function teamsRedirect(c: AppContext, org: Org, params: Record<string, string>): Response {
+  return c.redirect(`/orgs/${org.slug}/members?${new URLSearchParams(params)}#teams`, 303);
+}
+
 async function renderMembers(
   c: AppContext,
   access: NonNullable<Access>,
@@ -506,8 +581,10 @@ async function renderMembers(
 ): Promise<Response> {
   const { user, org, logger } = access;
   let members: Awaited<ReturnType<typeof listOrgMembers>>;
+  let teams: OrgTeamRow[];
   try {
     members = await listOrgMembers(c.env.DB, org.id);
+    teams = await teamRows(c, logger, org.id, members);
   } catch (error) {
     logger.error("Could not load the org members page", error instanceof Error ? error : undefined);
     return serverErrorResponse(c);
@@ -522,6 +599,7 @@ async function renderMembers(
         role: member.role,
         joinedAt: member.joinedAt,
       }))}
+      teams={teams}
       {...(opts.notice !== undefined ? { notice: opts.notice } : {})}
       {...(opts.form !== undefined ? { form: opts.form } : {})}
     />,
@@ -558,6 +636,8 @@ app.get("/:slug/members", async (c) => {
       });
     }
   }
+  const teamNotice = await teamNoticeFromQuery(c, access);
+  if (teamNotice !== null) return renderMembers(c, access, { notice: teamNotice });
   const changed = c.req.query("changed");
   const role = c.req.query("role");
   if (changed !== undefined && (role === "member" || role === "admin")) {
@@ -684,6 +764,171 @@ app.post("/:slug/members/:uid/role", bodyLimit({ maxSize: 1024 }), async (c) => 
     `/orgs/${org.slug}/members?changed=${encodeURIComponent(name)}&role=${role}`,
     303,
   );
+});
+
+/**
+ * The notice a team action's redirect asked for, shown only when the org's
+ * teams say it's true now, so a crafted link can't put other words on the
+ * page (SI-281). Null when there's nothing to show.
+ */
+async function teamNoticeFromQuery(
+  c: AppContext,
+  access: NonNullable<Access>,
+): Promise<OrgMembersNotice | null> {
+  const did = c.req.query("team_did");
+  if (did === undefined) return null;
+  if (did === "deleted") return { kind: "team_deleted" };
+  const team = await orgTeam(c, access.logger, access.org.id, c.req.query("team") ?? "").catch(
+    () => null,
+  );
+  if (team === null) return null;
+  if (did === "created") return { kind: "team_created", team: team.name };
+  const username = c.req.query("user");
+  if (username === undefined) return null;
+  const members = await listOrgMembers(c.env.DB, access.org.id).catch(() => []);
+  const member = members.find((m) => m.username === username);
+  if (!member) return null;
+  const inTeam = await listTeamMembers(c.env.DB, access.logger, team.id);
+  if (!inTeam.success) return null;
+  const isIn = inTeam.data.includes(member.userId);
+  if (did === "added" && isIn) {
+    return { kind: "team_member_added", team: team.name, username: member.username };
+  }
+  if (did === "removed" && !isIn) {
+    return { kind: "team_member_removed", team: team.name, username: member.username };
+  }
+  return null;
+}
+
+const TEAM_PERMISSIONS = ["read", "write", "admin"] as const;
+
+app.post("/:slug/teams", bodyLimit({ maxSize: 1024 }), async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { org, user, logger } = access;
+  const body = await c.req.parseBody();
+  const name = typeof body.name === "string" ? body.name.trim().slice(0, 64) : "";
+  const permissions = TEAM_PERMISSIONS.find((p) => p === body.permissions);
+  if (permissions === undefined) {
+    return renderMembers(c, access, {
+      notice: { kind: "error", message: "Choose Read, Write or Admin for the team." },
+      status: 400,
+    });
+  }
+  const slug = teamSlugFromName(name);
+  if (!name || !isValidSlug(slug)) {
+    return renderMembers(c, access, {
+      notice: {
+        kind: "error",
+        message: "Give the team a name with at least one letter or digit, like Engineering.",
+      },
+      status: 400,
+    });
+  }
+  const existing = await listTeams(c.env.DB, logger, org.id);
+  if (existing.success && existing.data.some((team) => team.slug === slug)) {
+    return renderMembers(c, access, {
+      notice: { kind: "error", message: `${org.name} already has a team called ${name}.` },
+      status: 409,
+    });
+  }
+  const created = await createTeam(c.env.DB, logger, org.id, name, slug, permissions);
+  if (!created.success) {
+    // Two creates at once: the unique (org, slug) index lets one through.
+    if (/UNIQUE/i.test(created.error.message)) {
+      return renderMembers(c, access, {
+        notice: { kind: "error", message: `${org.name} already has a team called ${name}.` },
+        status: 409,
+      });
+    }
+    return serverErrorResponse(c);
+  }
+  // The same row the team API writes.
+  await recordAudit(c.env.DB, logger, {
+    action: "team.created",
+    actorType: "user",
+    actorId: user.id,
+    subject: created.data.id,
+    orgId: org.id,
+    detail: { slug, permissions },
+  });
+  return teamsRedirect(c, org, { team_did: "created", team: created.data.id });
+});
+
+app.post("/:slug/teams/:id/members", bodyLimit({ maxSize: 1024 }), async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { org, user, logger } = access;
+  const team = await orgTeam(c, logger, org.id, c.req.param("id") ?? "");
+  if (team === null) return notFoundResponse(c);
+  const body = await c.req.parseBody();
+  const uid = typeof body.userId === "string" ? body.userId : "";
+  // Only someone in the org: the page offers no one else, and a team row for
+  // anyone else would give them nothing.
+  const members = await listOrgMembers(c.env.DB, org.id).catch(() => null);
+  if (members === null) return serverErrorResponse(c);
+  const member = members.find((m) => m.userId === uid);
+  if (!member) {
+    return renderMembers(c, access, {
+      notice: { kind: "error", message: "That person is no longer in this organization." },
+      status: 404,
+    });
+  }
+  const added = await addTeamMember(c.env.DB, logger, team.id, member.userId);
+  if (!added.success) return serverErrorResponse(c);
+  await recordAudit(c.env.DB, logger, {
+    action: "team.member.added",
+    actorType: "user",
+    actorId: user.id,
+    subject: team.id,
+    orgId: org.id,
+    detail: { userId: member.userId, teamId: team.id, teamSlug: team.slug },
+  });
+  return teamsRedirect(c, org, { team_did: "added", team: team.id, user: member.username });
+});
+
+app.post("/:slug/teams/:id/members/:uid/remove", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { org, user, logger } = access;
+  const team = await orgTeam(c, logger, org.id, c.req.param("id") ?? "");
+  if (team === null) return notFoundResponse(c);
+  const uid = c.req.param("uid");
+  const removed = await removeTeamMember(c.env.DB, logger, team.id, uid);
+  if (!removed.success) return serverErrorResponse(c);
+  await recordAudit(c.env.DB, logger, {
+    action: "team.member.removed",
+    actorType: "user",
+    actorId: user.id,
+    subject: team.id,
+    orgId: org.id,
+    detail: { userId: uid, teamId: team.id, teamSlug: team.slug },
+  });
+  const target = await getUser(c.env.DB, uid, logger);
+  return teamsRedirect(c, org, {
+    team_did: "removed",
+    team: team.id,
+    user: target.success ? target.data.username : "",
+  });
+});
+
+app.post("/:slug/teams/:id/delete", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { org, user, logger } = access;
+  const team = await orgTeam(c, logger, org.id, c.req.param("id") ?? "");
+  if (team === null) return notFoundResponse(c);
+  const deleted = await deleteTeam(c.env.DB, logger, team.id);
+  if (!deleted.success) return serverErrorResponse(c);
+  await recordAudit(c.env.DB, logger, {
+    action: "team.deleted",
+    actorType: "user",
+    actorId: user.id,
+    subject: team.id,
+    orgId: org.id,
+    detail: { slug: team.slug },
+  });
+  return teamsRedirect(c, org, { team_did: "deleted" });
 });
 
 export { app as orgInvitesPageRouter };
