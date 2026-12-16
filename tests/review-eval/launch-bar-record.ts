@@ -7,7 +7,7 @@
  * `--record` also appends it to the file, creating the file with its header
  * the first time. Earlier rows are never rewritten.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { BAR_PRS, LAUNCH_BAR, type LaunchBarThresholds, type LaunchBarVerdict } from "./launch-bar";
 
 /** Where the history lives, from the repository root. */
@@ -139,7 +139,22 @@ export function recordLaunchBarRow(
   row: string,
   thresholds: LaunchBarThresholds = LAUNCH_BAR,
 ): void {
-  const before = existsSync(path) ? readFileSync(path, "utf8") : launchBarRunsHeader(thresholds);
-  const separator = before === "" || before.endsWith("\n") ? "" : "\n";
-  writeFileSync(path, `${before}${separator}${row}\n`);
+  // Read, then append: no separate existence check that the file could change
+  // after. A history that appears between the read and the create is not
+  // overwritten: `wx` refuses to create over it.
+  let before: string;
+  try {
+    before = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const header = launchBarRunsHeader(thresholds);
+    writeFileSync(path, `${header}${separatorAfter(header)}${row}\n`, { flag: "wx" });
+    return;
+  }
+  appendFileSync(path, `${separatorAfter(before)}${row}\n`);
+}
+
+/** A newline to put after `text` before a new line, unless it already ends one. */
+function separatorAfter(text: string): string {
+  return text === "" || text.endsWith("\n") ? "" : "\n";
 }
