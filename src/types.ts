@@ -296,6 +296,14 @@ export interface Env {
    */
   WORKSHOP_DISPATCH_PROJECT?: string;
   /**
+   * The workflow file the workshop dispatch starts, in that repository's
+   * `.github/workflows/`. Default `workshop.yml`. Must be a plain file name
+   * ending in `.yml` or `.yaml`, or the dispatch does nothing (SI-234).
+   */
+  WORKSHOP_DISPATCH_WORKFLOW?: string;
+  /** The branch the workshop dispatch runs that workflow on. Default `main` (SI-234). */
+  WORKSHOP_DISPATCH_REF?: string;
+  /**
    * The Worker Version this request runs on (`[version_metadata]` in
    * wrangler.toml): its id and upload time, reported by `GET /api/health`.
    * Absent on a deployment that does not declare it. See `src/deployed-build.ts`.

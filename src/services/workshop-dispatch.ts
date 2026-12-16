@@ -15,10 +15,15 @@
  * so a run a person started and this cron don't both run. The workflow's
  * own `WORKSHOP` variable still decides whether a started run does anything.
  *
+ * The workflow file and branch default to `workshop.yml` on `main`, and
+ * `WORKSHOP_DISPATCH_WORKFLOW` and `WORKSHOP_DISPATCH_REF` change them (SI-234).
+ * A value that isn't a plain workflow file name or branch name is refused, and
+ * nothing is requested.
+ *
  * The GitHub credential is an App installation token minted for this one call,
  * limited to that repository and to Actions access. Nothing here takes input
- * from a request: the workflow file and the branch are constants, and the
- * project comes from the instance's configuration.
+ * from a request: the project, the workflow file and the branch all come from
+ * the instance's configuration.
  */
 import { resolveGitHubToken } from "../github/app-auth";
 import { resolveGitHubRepo } from "../github/sync";
@@ -28,9 +33,29 @@ import type { Env, ProjectEntry } from "../types";
 import type { Logger } from "../utils/logger";
 import { parseAlertProject } from "./ops-alerts";
 
-/** The workflow this starts, and the branch it runs from. Not configurable. */
+/** The workflow this starts, and the branch it runs from, unless configured. */
 export const WORKSHOP_WORKFLOW = "workshop.yml";
 export const WORKSHOP_REF = "main";
+
+/** A workflow file name: one path segment ending in .yml or .yaml. */
+const WORKFLOW_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml$/;
+/** A branch name: plain segments, no `..`, no leading or trailing slash. */
+const BRANCH_NAME = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+
+/**
+ * The workflow file and branch to dispatch, from configuration or the
+ * defaults. Null when a configured value isn't a plain file or branch name,
+ * so a typo never becomes part of a GitHub API path.
+ */
+export function workshopTarget(
+  env: Pick<Env, "WORKSHOP_DISPATCH_WORKFLOW" | "WORKSHOP_DISPATCH_REF">,
+): { workflow: string; ref: string } | null {
+  const workflow = env.WORKSHOP_DISPATCH_WORKFLOW?.trim() || WORKSHOP_WORKFLOW;
+  const ref = env.WORKSHOP_DISPATCH_REF?.trim() || WORKSHOP_REF;
+  if (!WORKFLOW_FILE.test(workflow)) return null;
+  if (ref.length > 200 || !BRANCH_NAME.test(ref) || ref.includes("..")) return null;
+  return { workflow, ref };
+}
 
 /** KV key holding when this cron last dispatched the workshop. */
 export const WORKSHOP_DISPATCH_KEY = "workshop-dispatch:last";
@@ -55,6 +80,8 @@ export type WorkshopDispatchEnv = Pick<
   | "GITHUB_ALLOWED_OWNERS"
   | "GITHUB_APP_ALLOWED_OWNERS"
   | "WORKSHOP_DISPATCH_PROJECT"
+  | "WORKSHOP_DISPATCH_WORKFLOW"
+  | "WORKSHOP_DISPATCH_REF"
 >;
 
 export type WorkshopDispatchOutcome =
@@ -116,6 +143,13 @@ export async function dispatchWorkshop(
 ): Promise<WorkshopDispatchOutcome> {
   const projectPath = env.WORKSHOP_DISPATCH_PROJECT?.trim();
   if (!projectPath) return { status: "skipped", why: "WORKSHOP_DISPATCH_PROJECT is not set" };
+  const target = workshopTarget(env);
+  if (!target) {
+    return {
+      status: "skipped",
+      why: "WORKSHOP_DISPATCH_WORKFLOW or WORKSHOP_DISPATCH_REF is not a plain file or branch name",
+    };
+  }
   const doFetch = deps.fetch ?? fetch;
   const now = (deps.now ?? (() => new Date()))();
   if (!inWorkshopHours(now)) return { status: "skipped", why: "outside working hours" };
@@ -149,7 +183,7 @@ export async function dispatchWorkshop(
       "User-Agent": "stratum",
       Authorization: `Bearer ${token.data.token}`,
     };
-    const workflowPath = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/actions/workflows/${WORKSHOP_WORKFLOW}`;
+    const workflowPath = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/actions/workflows/${encodeURIComponent(target.workflow)}`;
 
     // The newest run, whatever started it: a person or this cron.
     const runs = await doFetch(`${GITHUB_API}${workflowPath}/runs?per_page=1`, {
@@ -185,7 +219,7 @@ export async function dispatchWorkshop(
     const dispatched = await doFetch(`${GITHUB_API}${workflowPath}/dispatches`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({ ref: WORKSHOP_REF }),
+      body: JSON.stringify({ ref: target.ref }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!dispatched.ok) {

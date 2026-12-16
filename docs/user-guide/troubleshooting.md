@@ -340,8 +340,10 @@ its `30 * * * *` cron, from 8 AM to 8 PM Central, it dispatches the workflow on
 `main`, unless the workflow's newest run is still queued or running or started
 under 45 minutes ago. It uses the instance's GitHub App, which needs Actions
 read and write on the repository, with a token limited to that repository's
-Actions. Unset, the default, it does nothing; a missing credential or a GitHub
-error skips that hour.
+Actions. `WORKSHOP_DISPATCH_WORKFLOW` and `WORKSHOP_DISPATCH_REF` change the
+workflow file and branch (`workshop.yml` and `main` by default); a value that
+isn't a plain file or branch name stops it. Unset, the default, it does
+nothing; a missing project or credential, or a GitHub error, skips that hour.
 
 ### `... allowance is used up` or an evaluation rate limit
 

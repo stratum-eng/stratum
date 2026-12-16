@@ -53,7 +53,9 @@ Hourly from 8 AM to 8 PM Central. GitHub starts this repository's scheduled
 runs hours late or not at all, so the workflow has no `schedule`: Stratum's own
 Worker starts it, at half past each hour, with `workflow_dispatch` on `main`
 (`src/services/workshop-dispatch.ts`, on while `WORKSHOP_DISPATCH_PROJECT` is
-set in `wrangler.toml`; delete that line to stop it). It skips an hour while
+set in `wrangler.toml`; delete that line to stop it). `WORKSHOP_DISPATCH_WORKFLOW`
+and `WORKSHOP_DISPATCH_REF` change the workflow file and branch it starts
+(`workshop.yml` on `main` by default). It skips an hour while
 the newest workshop run is still going or started under 45 minutes ago, and
 uses a GitHub App token limited to this repository's Actions. Without that
 setting nothing starts the workshop on its own. `workflow_dispatch` runs it any time, and

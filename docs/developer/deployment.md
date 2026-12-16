@@ -918,6 +918,11 @@ first (the workflow runs one at a time) and plans again within the workshop's
 daily cap. A missing project, credential or GitHub error skips the tick. The
 hosted instance sets it to `@stratum/stratum` in `[env.production.vars]`;
 staging leaves it unset.
+`WORKSHOP_DISPATCH_WORKFLOW` and `WORKSHOP_DISPATCH_REF` name the workflow file
+and the branch it starts, `workshop.yml` on `main` by default. Each must be a
+plain file or branch name; anything else skips every tick without a request.
+On an instance that copies this `wrangler.toml` but has no project at that path,
+every tick finds no project and stops: nothing reaches GitHub.
 
 `ASYNC_REVIEW` moves an advisory AI review out of the evaluation and into a
 job of its own (`src/services/review-job.ts`). Unset or `"off"`, the default,

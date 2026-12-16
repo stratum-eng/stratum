@@ -8,6 +8,7 @@ import {
   WORKSHOP_DISPATCH_KEY,
   dispatchWorkshop,
   inWorkshopHours,
+  workshopTarget,
 } from "../src/services/workshop-dispatch";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
@@ -136,6 +137,60 @@ describe("dispatchWorkshop", () => {
     expect(JSON.stringify((logger.info as ReturnType<typeof vi.fn>).mock.calls)).not.toContain(
       "tok",
     );
+  });
+
+  it("dispatches the configured workflow file and branch (SI-234)", async () => {
+    const { env } = makeEnv({
+      WORKSHOP_DISPATCH_WORKFLOW: "agents.yaml",
+      WORKSHOP_DISPATCH_REF: "release/next",
+    });
+    const { doFetch, calls } = fakeGitHub({ status: "completed", created_at: at(90) });
+    const outcome = await dispatchWorkshop(env, logger, { fetch: doFetch, now: () => NOW });
+    expect(outcome.status).toBe("dispatched");
+    expect(calls.map((c) => c.path)).toEqual([
+      "/repos/stratum-eng/stratum/actions/workflows/agents.yaml/runs?per_page=1",
+      "/repos/stratum-eng/stratum/actions/workflows/agents.yaml/dispatches",
+    ]);
+    expect(calls[1]?.body).toBe(JSON.stringify({ ref: "release/next" }));
+  });
+
+  it("refuses a workflow or branch that isn't a plain name, before any request", async () => {
+    expect(workshopTarget({})).toEqual({ workflow: "workshop.yml", ref: "main" });
+    expect(workshopTarget({ WORKSHOP_DISPATCH_WORKFLOW: " ", WORKSHOP_DISPATCH_REF: "" })).toEqual({
+      workflow: "workshop.yml",
+      ref: "main",
+    });
+    for (const bad of [
+      { WORKSHOP_DISPATCH_WORKFLOW: "../../pulls" },
+      { WORKSHOP_DISPATCH_WORKFLOW: "dir/workshop.yml" },
+      { WORKSHOP_DISPATCH_WORKFLOW: "workshop.json" },
+      { WORKSHOP_DISPATCH_WORKFLOW: "workshop.yml?x=1" },
+      { WORKSHOP_DISPATCH_REF: "../main" },
+      { WORKSHOP_DISPATCH_REF: "/main" },
+      { WORKSHOP_DISPATCH_REF: "main/" },
+      { WORKSHOP_DISPATCH_REF: "a..b" },
+      { WORKSHOP_DISPATCH_REF: "main branch" },
+    ]) {
+      expect(workshopTarget(bad), JSON.stringify(bad)).toBeNull();
+    }
+    const { env } = makeEnv({ WORKSHOP_DISPATCH_WORKFLOW: "../../pulls" });
+    const { doFetch } = fakeGitHub();
+    const outcome = await dispatchWorkshop(env, logger, { fetch: doFetch, now: () => NOW });
+    expect(outcome.status).toBe("skipped");
+    expect(doFetch).not.toHaveBeenCalled();
+    expect(tokenMock).not.toHaveBeenCalled();
+  });
+
+  it("does nothing on an instance without the configured project, as a copied wrangler.toml would", async () => {
+    const { env, kv } = makeEnv();
+    kv.store.delete("project:@stratum:stratum");
+    const { doFetch } = fakeGitHub();
+    const outcome = await dispatchWorkshop(env, logger, { fetch: doFetch, now: () => NOW });
+    expect(outcome.status).toBe("skipped");
+    expect(doFetch).not.toHaveBeenCalled();
+    expect(tokenMock).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it("dispatches when the workflow has never run", async () => {

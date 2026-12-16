@@ -557,6 +557,10 @@ ENTITLEMENTS_ENFORCE = "0"
 # tick while the newest workshop run is still going or started under 45 minutes
 # ago. Unset, the default, it does nothing.
 # WORKSHOP_DISPATCH_PROJECT = "@your-org/your-repo-project"
+# The workflow file and branch it starts; these are the defaults. A value that
+# isn't a plain file or branch name stops the dispatch.
+# WORKSHOP_DISPATCH_WORKFLOW = "workshop.yml"
+# WORKSHOP_DISPATCH_REF = "main"
 #
 # Dollar budgets for AI review this instance pays for (SI-38). They hold whether
 # or not a billing service is configured, and never count a project's own
