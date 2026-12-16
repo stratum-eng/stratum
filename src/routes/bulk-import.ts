@@ -10,6 +10,7 @@ import {
   checkPrivateProjectGauge,
   gaugePath,
 } from "../billing/private-project-gauge";
+import { recordGaugeCharge } from "../storage/gauge-index";
 import {
   detectProvider,
   isValidRepoUrl,
@@ -32,15 +33,81 @@ import type { Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, created, forbidden, notFound, ok, unauthorized } from "../utils/response";
 import { isValidNamespace, isValidSlug, validateCloneDepth } from "../utils/validation";
+import { resolveImportTargetOwner } from "./projects";
 
 const app = new Hono<{ Bindings: Env }>();
 
 // At most 50 repo entries (enforced below), each a handful of short strings.
 const MAX_BULK_IMPORT_BODY_BYTES = 1024 * 1024;
 
-// In-memory storage for bulk import jobs (should be moved to D1 in production)
-// Key: jobId, Value: BulkImportJob
-const bulkImportJobs = new Map<string, BulkImportJob>();
+/**
+ * Bulk import jobs live in KV (SI-288), so their status reads the same from
+ * every isolate: `bulk-import:<id>` holds the job, and `bulk-import-user:<userId>`
+ * the owner's job ids, newest first. Both expire a week after their last write.
+ */
+const JOB_TTL_SECONDS = 7 * 24 * 60 * 60;
+const MAX_LISTED_JOBS = 50;
+/** KV allows one write a second to a key; progress writes stay under that. */
+const MIN_PROGRESS_WRITE_MS = 1000;
+const JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const jobKey = (jobId: string) => `bulk-import:${jobId}`;
+const userIndexKey = (userId: string) => `bulk-import-user:${userId}`;
+
+/**
+ * The running batch's own copy of each job. Only the request that started a
+ * job writes it, so its counters live here for the batch's lifetime and KV is
+ * written from them whole, never read back and patched.
+ */
+const runningJobs = new Map<string, BulkImportJob>();
+const lastJobWrite = new Map<string, number>();
+
+/** Write a job to KV. Failures are logged: the import itself goes on. */
+async function saveJob(env: Env, job: BulkImportJob, logger: Logger): Promise<void> {
+  try {
+    await env.STATE.put(jobKey(job.id), JSON.stringify(job), { expirationTtl: JOB_TTL_SECONDS });
+    lastJobWrite.set(job.id, Date.now());
+  } catch (error) {
+    logger.warn("Could not save bulk import job status", {
+      jobId: job.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/** Save progress after a repo finishes, at most once a second per job. */
+async function saveProgress(env: Env, job: BulkImportJob, logger: Logger): Promise<void> {
+  const last = lastJobWrite.get(job.id) ?? 0;
+  if (Date.now() - last < MIN_PROGRESS_WRITE_MS) return;
+  await saveJob(env, job, logger);
+}
+
+/** Read a job from KV; null when it is absent, expired or unreadable. */
+export async function loadBulkImportJob(
+  env: Pick<Env, "STATE">,
+  jobId: string,
+): Promise<BulkImportJob | null> {
+  if (!JOB_ID.test(jobId)) return null;
+  const raw = await env.STATE.get(jobKey(jobId));
+  if (raw === null) return null;
+  try {
+    return JSON.parse(raw) as BulkImportJob;
+  } catch {
+    return null;
+  }
+}
+
+/** The owner's job ids, newest first. */
+async function loadUserJobIds(env: Pick<Env, "STATE">, userId: string): Promise<string[]> {
+  const raw = await env.STATE.get(userIndexKey(userId));
+  if (raw === null) return [];
+  try {
+    const ids = JSON.parse(raw) as unknown;
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Individual repo import request
@@ -90,28 +157,38 @@ function importTarget(
 }
 
 /**
- * The private projects this batch would actually create, as gauge paths:
- * entries that will fail the own-namespace or slug checks create nothing, and
- * neither does one whose project already exists (it is reported as a success
- * untouched). A re-run after a partial import is therefore not charged for
- * what the first run already made.
+ * The private projects this batch would actually create, as gauge paths, by
+ * target namespace: entries that will fail the namespace or slug checks create
+ * nothing, and neither does one whose project already exists (it is reported
+ * as a success untouched). A re-run after a partial import is therefore not
+ * charged for what the first run already made.
  */
 async function newPrivateProjectPaths(
   env: Env,
   logger: Logger,
   repos: RepoImportRequest[],
   username: string,
-): Promise<string[]> {
-  const own = getUserNamespace(username);
-  const paths: string[] = [];
+  owners: ReadonlyMap<string, ImportOwner>,
+): Promise<Map<string, string[]>> {
+  const byNamespace = new Map<string, string[]>();
   for (const [index, request] of repos.entries()) {
     const { namespace, slug, visibility } = importTarget(request, username, index);
-    if (visibility !== "private" || namespace !== own || !isValidSlug(slug)) continue;
+    if (visibility !== "private" || !owners.has(namespace) || !isValidSlug(slug)) continue;
     const existing = await getProjectByPath(env.STATE, namespace, slug, logger);
-    if (!existing.success) paths.push(gaugePath(namespace, slug));
+    if (existing.success) continue;
+    const paths = byNamespace.get(namespace) ?? [];
+    paths.push(gaugePath(namespace, slug));
+    byNamespace.set(namespace, paths);
   }
-  return paths;
+  return byNamespace;
 }
+
+/** Who owns a project a bulk import creates: the caller, or an org (SI-288). */
+export type ImportOwner = { id: string; type: "user" | "org" };
+
+/** The refusal for a namespace the caller may not import into. */
+export const BULK_IMPORT_NAMESPACE_REFUSAL =
+  "You can only import projects into your own namespace or an organization you have write access to";
 
 /**
  * Process a single repo import (async background job). Exported for tests.
@@ -131,6 +208,7 @@ export async function processRepoImport(
   total: number,
   gaugeSubjectId?: string,
   releaseGaugeHold?: GaugeRelease,
+  targetOwner?: ImportOwner,
 ): Promise<{ success: boolean; error?: string; repo: string }> {
   const logger = createLogger({
     requestId: jobId,
@@ -143,11 +221,8 @@ export async function processRepoImport(
   const { namespace, slug, visibility } = importTarget(request, username, index);
 
   // Update job progress
-  const job = bulkImportJobs.get(jobId);
-  if (job) {
-    job.processedRepos++;
-    bulkImportJobs.set(jobId, job);
-  }
+  const job = runningJobs.get(jobId);
+  if (job) job.processedRepos++;
 
   try {
     // Validate namespace
@@ -156,17 +231,20 @@ export async function processRepoImport(
       return { success: false, error: "Invalid namespace", repo: url };
     }
 
-    // Ownership: a caller may only import into their OWN namespace. Without this
-    // check a caller-supplied `namespace` could create a project (owned by them)
-    // under another user's @handle or an org they aren't in — namespace squatting
-    // / impersonation. Mirrors the single-import path in projects.ts.
-    if (namespace !== getUserNamespace(username)) {
+    // Ownership: the caller's OWN namespace, or an org the request already
+    // checked they can write to (SI-288), resolved by the same rule as single
+    // import (`resolveImportTargetOwner`) before this ran. Anything else would
+    // let a caller-supplied `namespace` create a project under another user's
+    // @handle or an org they aren't in: namespace squatting / impersonation.
+    const owner: ImportOwner | undefined =
+      namespace === getUserNamespace(username)
+        ? { id: ownerId, type: "user" }
+        : targetOwner?.type === "org"
+          ? targetOwner
+          : undefined;
+    if (owner === undefined) {
       job && job.failedRepos++;
-      return {
-        success: false,
-        error: "You can only import projects into your own namespace",
-        repo: url,
-      };
+      return { success: false, error: BULK_IMPORT_NAMESPACE_REFUSAL, repo: url };
     }
 
     // Validate slug
@@ -248,8 +326,8 @@ export async function processRepoImport(
       name: slug,
       slug,
       namespace,
-      ownerId,
-      ownerType: "user",
+      ownerId: owner.id,
+      ownerType: owner.type,
       remote: repo.remote,
       createdAt: new Date().toISOString(),
       sourceUrl: url,
@@ -261,26 +339,53 @@ export async function processRepoImport(
       ...(visibility === "private" && gaugeSubjectId !== undefined ? { gaugeSubjectId } : {}),
     };
 
-    // Claim before the KV write, as project creation does.
-    const claimed = await claimNamespace(env.DB, { ownerId, namespace, slug }, logger);
-    if (!claimed.success) {
-      job && job.failedRepos++;
-      return { success: false, error: claimed.error.message, repo: url };
+    // Claim before the KV write, as project creation does. Only a personal
+    // namespace is claimed: the claim orders a project write against a
+    // USERNAME change, and an org slug is not renamed that way.
+    if (owner.type === "user") {
+      const claimed = await claimNamespace(env.DB, { ownerId, namespace, slug }, logger);
+      if (!claimed.success) {
+        job && job.failedRepos++;
+        return { success: false, error: claimed.error.message, repo: url };
+      }
+    }
+
+    // Charged to the actor but stored under an org: index it under the
+    // actor before the project entry, as single import does.
+    if (owner.type === "org" && project.gaugeSubjectId !== undefined) {
+      if (project.gaugeSubjectId !== owner.id) {
+        const indexed = await recordGaugeCharge(env.STATE, logger, {
+          subjectId: project.gaugeSubjectId,
+          namespace,
+          slug,
+          projectId,
+        });
+        if (!indexed.success) {
+          job && job.failedRepos++;
+          return {
+            success: false,
+            error: "Failed to record the private project charge",
+            repo: url,
+          };
+        }
+      }
     }
 
     const setResult = await setProject(env.STATE, project, logger);
     if (!setResult.success) {
       job && job.failedRepos++;
-      await releaseNamespaceClaim(env.DB, namespace, slug, logger);
+      if (owner.type === "user") await releaseNamespaceClaim(env.DB, namespace, slug, logger);
       return { success: false, error: setResult.error.message, repo: url };
     }
 
     // The owner's username was read when the bulk job started; see
     // confirmOwnerNamespace for the rename it may have crossed since.
-    const confirmed = await confirmOwnerNamespace(env, ownerId, project, logger);
-    if (!confirmed.success) {
-      job && job.failedRepos++;
-      return { success: false, error: confirmed.error.message, repo: url };
+    if (owner.type === "user") {
+      const confirmed = await confirmOwnerNamespace(env, ownerId, project, logger);
+      if (!confirmed.success) {
+        job && job.failedRepos++;
+        return { success: false, error: confirmed.error.message, repo: url };
+      }
     }
 
     // Enqueue the clone FIRST, then mark "queued" only once it's accepted — so a
@@ -405,35 +510,54 @@ app.post("/", async (c) => {
 
   const userNamespace = getUserNamespace(username);
 
+  // Who would own each target namespace (SI-288): the caller's own, or an org
+  // they can write to, by the rule single import uses. Resolved here, while
+  // the request is in hand, since the org check reads the request's IP and
+  // second factor and the imports run after the response. A namespace that
+  // resolves to nothing stays out of the map, and its repos fail one by one.
+  const owners = new Map<string, ImportOwner>();
+  for (const [index, repo] of body.repos.entries()) {
+    const { namespace } = importTarget(repo, username, index);
+    if (owners.has(namespace) || !isValidNamespace(namespace)) continue;
+    const resolved = await resolveImportTargetOwner(c, namespace, "import projects", logger);
+    if (!("response" in resolved)) owners.set(namespace, resolved.owner);
+  }
+
   // The private-project gauge, for the whole batch at once: the imports below
   // run concurrently, so checking each one would let a batch admitted one at a
   // time land well past the limit. A batch that does not fit is refused before
   // any of it is created. Gated first so a self-hoster pays no existence reads.
+  // Each target namespace is checked against its own owner, as single import
+  // checks one; if any is refused, the holds already taken are given back.
   //
   // The whole batch is HELD from here, not merely counted: its projects are
   // written in the background after this responds, and a second batch sent
   // straight after would otherwise count against the same starting total
   // (#384). Each repo releases its own slot as it lands or fails.
-  let gaugeSubjectId: string | undefined;
-  let releaseGaugeHold: GaugeRelease | undefined;
+  const gauges = new Map<string, { gaugeSubjectId?: string; release?: GaugeRelease }>();
   if (entitlementsEnabled(c.env)) {
-    const paths = await newPrivateProjectPaths(c.env, logger, body.repos, username);
-    if (paths.length > 0) {
+    const byNamespace = await newPrivateProjectPaths(c.env, logger, body.repos, username, owners);
+    for (const [namespace, paths] of byNamespace) {
+      const owner = owners.get(namespace);
+      if (owner === undefined) continue;
       const gauge = await checkPrivateProjectGauge(c.env, logger, {
         actorUserId: userId,
         username,
-        owner: { id: userId, type: "user" },
-        targetNamespace: userNamespace,
+        owner,
+        targetNamespace: namespace,
         paths,
         waitUntil: getWaitUntil(c),
       });
-      if (!gauge.admitted) return forbidden(gauge.reason);
-      gaugeSubjectId = gauge.gaugeSubjectId;
-      releaseGaugeHold = gauge.release;
+      if (!gauge.admitted) {
+        for (const held of gauges.values()) await held.release?.();
+        return forbidden(gauge.reason);
+      }
+      gauges.set(namespace, { gaugeSubjectId: gauge.gaugeSubjectId, release: gauge.release });
     }
   }
 
-  // Create bulk import job
+  // Create bulk import job. One status from creation on: the create answer
+  // says what the stored job says (SI-288).
   const jobId = generateProjectId();
   const job: BulkImportJob = {
     id: jobId,
@@ -448,7 +572,22 @@ app.post("/", async (c) => {
     errors: [],
   };
 
-  bulkImportJobs.set(jobId, job);
+  runningJobs.set(jobId, job);
+  await saveJob(c.env, job, logger);
+  // Index it under the caller, newest first. Read-modify-write: two batches a
+  // caller starts in the same instant can drop one from the list, never show
+  // one to anyone else.
+  try {
+    const ids = [jobId, ...(await loadUserJobIds(c.env, userId)).filter((id) => id !== jobId)];
+    await c.env.STATE.put(userIndexKey(userId), JSON.stringify(ids.slice(0, MAX_LISTED_JOBS)), {
+      expirationTtl: JOB_TTL_SECONDS,
+    });
+  } catch (error) {
+    logger.warn("Could not index bulk import job", {
+      jobId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 
   const repos = body.repos;
 
@@ -458,9 +597,10 @@ app.post("/", async (c) => {
   });
 
   // Process imports in background
-  // Note: In production, this should be queued to a background worker
-  const importPromises = repos.map((repoRequest, index) =>
-    processRepoImport(
+  const importPromises = repos.map((repoRequest, index) => {
+    const { namespace } = importTarget(repoRequest, username, index);
+    const gauge = gauges.get(namespace);
+    return processRepoImport(
       c.env,
       jobId,
       repoRequest,
@@ -468,64 +608,58 @@ app.post("/", async (c) => {
       username,
       index,
       repos.length,
-      gaugeSubjectId,
-      releaseGaugeHold,
-    ).then((result) => {
+      gauge?.gaugeSubjectId,
+      gauge?.release,
+      owners.get(namespace),
+    ).then(async (result) => {
       if (!result.success && result.error) {
-        const currentJob = bulkImportJobs.get(jobId);
-        if (currentJob) {
-          currentJob.errors.push({
-            repo: result.repo,
-            error: result.error,
-          });
-        }
+        job.errors.push({ repo: result.repo, error: result.error });
       }
+      await saveProgress(c.env, job, logger);
       return result;
-    }),
-  );
+    });
+  });
 
   // Wait for all imports to complete. Handed to `waitUntil` where there is one,
   // so the runtime does not cancel the batch — and with it each repo's gauge
   // release — once the response below has gone.
   const batch = Promise.all(importPromises)
     .then(() => {
-      const finalJob = bulkImportJobs.get(jobId);
-      if (finalJob) {
-        finalJob.completedAt = new Date().toISOString();
-
-        if (finalJob.failedRepos === 0) {
-          finalJob.status = "completed";
-        } else if (finalJob.successfulRepos === 0) {
-          finalJob.status = "failed";
-        } else {
-          finalJob.status = "partial";
-        }
-
-        bulkImportJobs.set(jobId, finalJob);
-
-        logger.info("Bulk import job completed", {
-          jobId,
-          total: finalJob.totalRepos,
-          successful: finalJob.successfulRepos,
-          failed: finalJob.failedRepos,
-        });
+      job.completedAt = new Date().toISOString();
+      if (job.failedRepos === 0) {
+        job.status = "completed";
+      } else if (job.successfulRepos === 0) {
+        job.status = "failed";
+      } else {
+        job.status = "partial";
       }
+      logger.info("Bulk import job completed", {
+        jobId,
+        total: job.totalRepos,
+        successful: job.successfulRepos,
+        failed: job.failedRepos,
+      });
     })
     .catch((error) => {
       logger.error("Bulk import job failed", error instanceof Error ? error : undefined, { jobId });
-      const finalJob = bulkImportJobs.get(jobId);
-      if (finalJob) {
-        finalJob.status = "failed";
-        finalJob.completedAt = new Date().toISOString();
-        bulkImportJobs.set(jobId, finalJob);
-      }
+      job.status = "failed";
+      job.completedAt = new Date().toISOString();
+    })
+    .then(async () => {
+      // The final write always lands, a second after the last progress write
+      // at the soonest, so KV's one-write-a-second limit can't drop it.
+      const wait = MIN_PROGRESS_WRITE_MS - (Date.now() - (lastJobWrite.get(jobId) ?? 0));
+      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      await saveJob(c.env, job, logger);
+      runningJobs.delete(jobId);
+      lastJobWrite.delete(jobId);
     });
   getWaitUntil(c)?.(batch);
 
   // Return immediately with job ID
   return created({
     jobId,
-    status: "queued",
+    status: job.status,
     totalRepos: body.repos.length,
     message: "Bulk import job started. Check status with GET /api/bulk-import/{jobId}",
   });
@@ -546,15 +680,12 @@ app.get("/:id", async (c) => {
   if (!userId) return unauthorized("Authentication required");
 
   const jobId = c.req.param("id");
-  const job = bulkImportJobs.get(jobId);
+  const job = await loadBulkImportJob(c.env, jobId);
 
-  if (!job) {
+  // Someone else's job reads as missing, not forbidden, so a job id says
+  // nothing about whether it exists (SI-288).
+  if (!job || job.ownerId !== userId) {
     return notFound("Bulk import job", jobId);
-  }
-
-  // Users can only view their own jobs
-  if (job.ownerId !== userId) {
-    return forbidden("You can only view your own bulk import jobs");
   }
 
   logger.debug("Bulk import job status retrieved", { jobId, status: job.status });
@@ -584,12 +715,11 @@ app.get("/", async (c) => {
   const userId = c.get("userId");
   if (!userId) return unauthorized("Authentication required");
 
-  // Filter jobs by user
   const userJobs: BulkImportJob[] = [];
-  for (const job of bulkImportJobs.values()) {
-    if (job.ownerId === userId) {
-      userJobs.push(job);
-    }
+  for (const id of await loadUserJobIds(c.env, userId)) {
+    const job = await loadBulkImportJob(c.env, id);
+    // The index is the caller's own, but a job is still shown only to its owner.
+    if (job && job.ownerId === userId) userJobs.push(job);
   }
 
   // Sort by creation date (newest first)
