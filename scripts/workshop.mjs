@@ -234,24 +234,49 @@ export function namesIssue(text, issue) {
 }
 
 /**
- * A change the workshop opened: its description carries the `Workshop: SI-<n>`
- * line every workshop builder writes (roles/builder.md), which the merge pass
- * and the promotion pass already go by. Workshop workspaces have no naming
- * scheme of their own, so this line is what marks one.
+ * The issues the workshop is working on now: open, opened by the project's
+ * owner or one of their agents (the only issues the workshop takes), with a
+ * `## Workshop` section whose status the orchestrator set to `claimed ...`
+ * when it started the task. Only these can have a workshop change or pull
+ * request (SI-279).
  */
-export function isWorkshopChange(change) {
-  return workshopIssueNumber(change?.description) !== null;
+export function claimedIssueNumbers(issues, trusted) {
+  const claimed = new Set();
+  for (const issue of issues ?? []) {
+    if (!issue || issue.status !== "open" || !Number.isInteger(issue.number)) continue;
+    if (!isTrustedStratumAuthor(issue, trusted)) continue;
+    const status = parseWorkshopSection(issue.body)?.status.toLowerCase() ?? "";
+    if (status.startsWith("claimed")) claimed.add(issue.number);
+  }
+  return claimed;
 }
 
 /**
- * A workshop pull request for any issue: from Stratum's `stratum/chg_` branch
- * in this repository, with a `Workshop: SI-<n>` line in its body.
+ * A change the workshop opened: its description carries the `Workshop: SI-<n>`
+ * line every workshop builder writes (roles/builder.md), and SI-<n> is an
+ * issue the workshop has claimed. The line alone is text anyone opening a
+ * change can write, so it counts only when the workshop's own record, the
+ * issue's Workshop status, says the workshop holds that issue. A change that
+ * carries the line for an issue the workshop hasn't claimed counts as
+ * outside work.
  */
-export function isWorkshopPull(pr, owner, repo) {
+export function isWorkshopChange(change, claimed) {
+  const issue = workshopIssueNumber(change?.description);
+  return issue !== null && Boolean(claimed?.has(issue));
+}
+
+/**
+ * A workshop pull request for any issue the workshop has claimed: from
+ * Stratum's `stratum/chg_` branch in this repository, with a `Workshop: SI-<n>`
+ * line in its body naming a claimed issue.
+ */
+export function isWorkshopPull(pr, owner, repo, claimed) {
+  const issue = workshopIssueNumber(pr?.body);
   return Boolean(
     pr?.head?.ref?.startsWith("stratum/chg_") &&
       pr.head?.repo?.full_name === `${owner}/${repo}` &&
-      workshopIssueNumber(pr.body) !== null,
+      issue !== null &&
+      claimed?.has(issue),
   );
 }
 
@@ -264,11 +289,35 @@ const changeIdText = (id) =>
  * open pull requests into `main` that aren't the workshop's own, read once per
  * run (SI-279). On 16 Dec the workshop built SI-274 a second time while the
  * channel builder's change for it was open; this is what lets it see one.
+ * A change or pull request is the workshop's own only when its Workshop line
+ * names an issue the workshop has claimed (see `isWorkshopChange`).
  * Fails closed: a listing that fails, or a status with a full page (there may
  * be more), answers `{ ok: false, reason }` and no new task starts. Pass
- * `pulls` to reuse a listing the caller already made.
+ * `pulls` to reuse a listing the caller already made, and `issues` (the open
+ * issues) to reuse that one.
  */
-export async function outsideWorkListing({ stratum, github, owner, repo, pulls, core }) {
+export async function outsideWorkListing({
+  stratum,
+  github,
+  owner,
+  repo,
+  pulls,
+  issues,
+  trusted,
+  core,
+}) {
+  let open = issues;
+  if (!Array.isArray(open)) {
+    try {
+      open = await stratum.list({ status: "open" });
+    } catch (error) {
+      core?.warning?.(
+        `Listing Stratum issues failed: ${error instanceof Error ? error.message : error}`,
+      );
+      return { ok: false, reason: "the open issues couldn't be listed" };
+    }
+  }
+  const claimed = claimedIssueNumbers(open, trusted);
   const changes = [];
   try {
     for (const status of LIVE_CHANGE_STATUSES) {
@@ -284,10 +333,10 @@ export async function outsideWorkListing({ stratum, github, owner, repo, pulls, 
     );
     return { ok: false, reason: "the Stratum changes couldn't be listed" };
   }
-  let open = pulls;
-  if (!Array.isArray(open)) {
+  let openPulls = pulls;
+  if (!Array.isArray(openPulls)) {
     try {
-      open = await paginate(github, github.rest.pulls.list, {
+      openPulls = await paginate(github, github.rest.pulls.list, {
         owner,
         repo,
         state: "open",
@@ -302,13 +351,15 @@ export async function outsideWorkListing({ stratum, github, owner, repo, pulls, 
   }
   return {
     ok: true,
-    changes: changes.filter((change) => change && !isWorkshopChange(change)),
+    changes: changes.filter((change) => change && !isWorkshopChange(change, claimed)),
     // Only branches in this repository count: anyone can open a pull request
     // from a fork with any title, and that mustn't be able to keep the
     // workshop off an issue.
-    pulls: open.filter(
+    pulls: openPulls.filter(
       (pr) =>
-        pr && pr.head?.repo?.full_name === `${owner}/${repo}` && !isWorkshopPull(pr, owner, repo),
+        pr &&
+        pr.head?.repo?.full_name === `${owner}/${repo}` &&
+        !isWorkshopPull(pr, owner, repo, claimed),
     ),
   };
 }
@@ -1292,7 +1343,16 @@ export async function intake({ github, context, core }) {
   // Issues someone outside the workshop already has (SI-279): the foreman
   // contracts and assigns none of them. The pull request listing above is
   // reused; the Stratum changes are listed once.
-  const outside = await outsideWorkListing({ stratum, github, owner, repo, pulls, core });
+  const outside = await outsideWorkListing({
+    stratum,
+    github,
+    owner,
+    repo,
+    pulls,
+    issues: open,
+    trusted,
+    core,
+  });
   const byNumber = new Map(open.map((issue) => [issue.number, issue]));
   for (const entry of stratumIssues) {
     const facts = outsideWorkOn(entry.number, byNumber.get(entry.number), outside);
@@ -2059,7 +2119,14 @@ export async function checkPlan({ github, context, core }) {
   const outsideWork = async () => {
     if (!outside) {
       const { owner, repo } = context?.repo ?? {};
-      outside = await outsideWorkListing({ stratum, github, owner, repo, core }).catch(() => ({
+      outside = await outsideWorkListing({
+        stratum,
+        github,
+        owner,
+        repo,
+        trusted,
+        core,
+      }).catch(() => ({
         ok: false,
         reason: "open work couldn't be checked",
       }));

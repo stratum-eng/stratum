@@ -43,6 +43,7 @@ import {
   centralTime,
   checkPlan,
   claimForRun,
+  claimedIssueNumbers,
   decodedViews,
   expectedArtifacts,
   gate,
@@ -371,6 +372,7 @@ describe("the daily cap and the plan", () => {
         if (url.endsWith("/api/users/me")) return Response.json({ id: "usr_owner" });
         if (url.endsWith("/api/agents")) return Response.json({ agents: [] });
         if (url.includes("/changes?")) return Response.json({ changes: [] });
+        if (url.includes("/issues?")) return Response.json({ issues: [], hasMore: false });
         const number = Number(url.match(/\/issues\/(\d+)$/)?.[1]);
         if ((init.method ?? "GET") === "GET" && number)
           return Response.json({ issue: issues[number] });
@@ -645,6 +647,7 @@ describe("work the workshop doesn't own (SI-279)", () => {
     pulls = [],
     changesFail = false,
     pullsFail = false,
+    issuesFail = false,
   }: {
     issues: Record<number, unknown>;
     assignments: unknown[];
@@ -652,9 +655,11 @@ describe("work the workshop doesn't own (SI-279)", () => {
     pulls?: unknown[];
     changesFail?: boolean;
     pullsFail?: boolean;
+    issuesFail?: boolean;
   }) {
     const posted: string[] = [];
     const changeUrls: string[] = [];
+    const issueListings: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init: RequestInit) => {
@@ -665,6 +670,11 @@ describe("work the workshop doesn't own (SI-279)", () => {
           if (changesFail) return new Response("down", { status: 503 });
           const status = new URL(url).searchParams.get("status") ?? "";
           return Response.json({ changes: changes[status] ?? [] });
+        }
+        if (url.includes("/issues?")) {
+          issueListings.push(url);
+          if (issuesFail) return new Response("down", { status: 503 });
+          return Response.json({ issues: Object.values(issues), hasMore: false });
         }
         const number = Number(url.match(/\/issues\/(\d+)$/)?.[1]);
         if ((init.method ?? "GET") === "GET" && number)
@@ -711,6 +721,7 @@ describe("work the workshop doesn't own (SI-279)", () => {
       posted,
       changeUrls,
       pullsList,
+      issueListings,
     };
   }
 
@@ -724,14 +735,24 @@ describe("work the workshop doesn't own (SI-279)", () => {
     expect(namesIssue("SI-274", Number.NaN)).toBe(false);
   });
 
-  it("knows the workshop's own changes and pull requests by their Workshop line", () => {
-    expect(isWorkshopChange({ description: "Before.\n\nWorkshop: SI-274" })).toBe(true);
-    expect(isWorkshopChange({ description: "Fixes SI-274" })).toBe(false);
-    expect(isWorkshopChange({})).toBe(false);
-    expect(isWorkshopPull(workshopPull(900, 274), "stratum-eng", "stratum")).toBe(true);
+  it("knows the workshop's own changes and pull requests by their Workshop line and its claim", () => {
+    const claimed = new Set([274]);
+    expect(isWorkshopChange({ description: "Before.\n\nWorkshop: SI-274" }, claimed)).toBe(true);
+    expect(isWorkshopChange({ description: "Fixes SI-274" }, claimed)).toBe(false);
+    expect(isWorkshopChange({}, claimed)).toBe(false);
+    // The line for an issue the workshop hasn't claimed is anyone's text.
+    expect(isWorkshopChange({ description: "Workshop: SI-275" }, claimed)).toBe(false);
+    expect(isWorkshopChange({ description: "Workshop: SI-274" }, undefined)).toBe(false);
+    expect(isWorkshopPull(workshopPull(900, 274), "stratum-eng", "stratum", claimed)).toBe(true);
+    expect(isWorkshopPull(workshopPull(900, 275), "stratum-eng", "stratum", claimed)).toBe(false);
     // The channel builder's promoted change: a Stratum branch, but no Workshop line.
     expect(
-      isWorkshopPull({ ...workshopPull(886, 274), body: "Fixes SI-274" }, "stratum-eng", "stratum"),
+      isWorkshopPull(
+        { ...workshopPull(886, 274), body: "Fixes SI-274" },
+        "stratum-eng",
+        "stratum",
+        claimed,
+      ),
     ).toBe(false);
     // A fork's pull request carrying the line isn't the workshop's.
     expect(
@@ -742,8 +763,62 @@ describe("work the workshop doesn't own (SI-279)", () => {
         },
         "stratum-eng",
         "stratum",
+        claimed,
       ),
     ).toBe(false);
+  });
+
+  it("counts as claimed only the owner's open issues with a claimed Workshop status", () => {
+    const trusted = { userId: "usr_owner", agentIds: new Set<string>() };
+    const issue = (number: number, status: string, extra: Record<string, unknown> = {}) => ({
+      ...ownerIssue(contract(status)),
+      number,
+      ...extra,
+    });
+    expect([
+      ...claimedIssueNumbers(
+        [
+          issue(1, "claimed 2026-12-16 by builder"),
+          issue(2, "contracted 2026-12-16"),
+          issue(3, "claimed 2026-12-16 by builder", { status: "closed" }),
+          issue(4, "claimed 2026-12-16 by builder", { authorId: "usr_someone" }),
+          { ...ownerIssue("no section"), number: 5 },
+        ],
+        trusted,
+      ),
+    ]).toEqual([1]);
+  });
+
+  it("counts a change that only carries a Workshop line as outside work", async () => {
+    const result = await runPlan({
+      issues: { 274: ownerIssue(contract("contracted")) },
+      assignments: [{ issue: 274, role: "builder", kind: "new" }],
+      changes: {
+        open: [
+          {
+            id: "chg_spoof",
+            status: "open",
+            title: "Org invites",
+            description: "Fixes SI-274\n\nWorkshop: SI-274",
+          },
+        ],
+      },
+      pulls: [{ ...workshopPull(902, 274), title: "Org invites" }],
+    });
+    expect(result.kept).toEqual([]);
+    expect(result.text).toContain("open change chg_spoof (open) from outside the workshop");
+    expect(result.text).toContain("open pull request #902 from outside the workshop");
+    expect(result.issueListings).toHaveLength(1);
+  });
+
+  it("starts no new task when the open issues can't be listed", async () => {
+    const result = await runPlan({
+      issues: { 275: { ...ownerIssue(contract("contracted")), number: 275 } },
+      assignments: [{ issue: 275, role: "builder", kind: "new" }],
+      issuesFail: true,
+    });
+    expect(result.kept).toEqual([]);
+    expect(result.text).toContain("the open issues couldn't be listed");
   });
 
   it("lists only the statuses of a change in flight", () => {
@@ -920,6 +995,7 @@ describe("work the workshop doesn't own (SI-279)", () => {
       github,
       owner: "stratum-eng",
       repo: "stratum",
+      issues: [],
     });
     expect(outside.ok).toBe(false);
     expect(outsideWorkOn(5, { labels: [] }, outside)).toEqual([
@@ -956,7 +1032,9 @@ describe("work the workshop doesn't own (SI-279)", () => {
               title: `Issue ${number}`,
               authorType: "user",
               authorId: "usr_owner",
-              body: "real",
+              status: "open",
+              // SI-276 is the workshop's: its own change names it.
+              body: number === 276 ? contract("claimed 2026-12-16 by builder") : "real",
               labels: number === 277 ? [BUILDER_CLAIMED_LABEL] : [],
             })),
             hasMore: false,
