@@ -7,6 +7,10 @@ jobs:
   deploy:
     name: Deploy Production
     runs-on: ubuntu-latest
+    # The `production` environment, so this manual redeploy reads the same
+    # protection rules and Cloudflare credentials as ci.yml's production deploy,
+    # not the repository-level secrets other workflows share.
+    environment: production
     # Shared with ci.yml's production deploy. Never cancel a deploy in progress:
     # one killed between its migrations and `wrangler deploy` leaves production
     # running code older than its schema (Stratum issue #3).
