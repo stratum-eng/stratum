@@ -239,6 +239,14 @@ export class StratumClient {
     });
   }
 
+  /** Invite a teammate by email (SI-239); an existing account is added at once. */
+  async inviteOrgMember(org: string, email: string, role?: "member" | "admin") {
+    return this.request<unknown>("POST", `${orgPath(org)}/invites`, {
+      email,
+      ...(role !== undefined ? { role } : {}),
+    });
+  }
+
   async removeOrgMember(org: string, userId: string) {
     return this.request<unknown>("DELETE", `${orgPath(org)}/members/${encodeURIComponent(userId)}`);
   }

@@ -610,6 +610,12 @@ export interface SignupInviteEmailData {
   email: string;
   /** Where to sign up: this instance's origin and `/auth/signup`. */
   signupUrl: string;
+  /**
+   * For an org admin's invite (SI-239): the org's slug and the inviter's
+   * username, both limited to name characters by their own validation, so the
+   * mail can't carry text or links someone typed into a display name.
+   */
+  org?: { slug: string; invitedBy: string };
 }
 
 /**
@@ -628,11 +634,17 @@ export function getSignupInviteEmail(data: SignupInviteEmailData): {
   // The GitHub App setup page on the same instance (SI-227), where the install
   // link is. Built from the sign-up URL's origin, never from anything else.
   const setupUrl = isValid ? new URL("/github/app/setup", safeUrl).toString() : undefined;
-  const subject = "You're invited to Stratum";
+  const org = data.org;
+  const subject = org
+    ? `@${org.invitedBy} invited you to ${org.slug} on Stratum`
+    : "You're invited to Stratum";
+  const lead = org
+    ? `@${org.invitedBy} invited you to join the ${org.slug} organization on Stratum.`
+    : "You've been invited to Stratum.";
 
   const text = `Hi there,
 
-You've been invited to Stratum. Sign up with this email address (${email}), or with the GitHub account linked to it:
+${lead} Sign up with this email address (${email}), or with the GitHub account linked to it:
 
 ${safeUrl}
 
@@ -658,10 +670,10 @@ Your code management platform`;
     "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 16px; line-height: 1.6; color: #a0a0a0; padding-bottom: 24px;";
   const body = `
     <div class="text-primary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 20px; font-weight: 600; color: #e5e5e5; padding-bottom: 16px;">
-      You're invited to Stratum
+      ${escapeHtml(org ? `Join ${org.slug} on Stratum` : "You're invited to Stratum")}
     </div>
     <div class="text-secondary" style="${paragraph}">
-      Sign up with <strong style="color: #e5e5e5;">${escapeHtml(email)}</strong>, or with the GitHub account linked to it.
+      ${org ? `${escapeHtml(lead)} ` : ""}Sign up with <strong style="color: #e5e5e5;">${escapeHtml(email)}</strong>, or with the GitHub account linked to it.
     </div>
     <table role="presentation" cellspacing="0" cellpadding="0" border="0">
       <tr>
@@ -684,6 +696,54 @@ Your code management platform`;
     }
     <div class="text-secondary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 14px; line-height: 1.6; color: #a0a0a0;">
       If you weren't expecting this, you can ignore this email.
+    </div>`;
+
+  return { subject, text, html: wrapEmail({ title: subject, body }) };
+}
+
+export interface OrgMemberAddedEmailData {
+  /** The org's slug. */
+  orgSlug: string;
+  /** The username of the admin who added them. */
+  addedBy: string;
+}
+
+/**
+ * Sent to an existing account an org admin's invite added straight to the org
+ * (SI-239), so nobody is put in an org without hearing about it. Names only
+ * the org's slug and the admin's username, which their own validation limits
+ * to name characters.
+ */
+export function getOrgMemberAddedEmail(data: OrgMemberAddedEmailData): {
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const { orgSlug, addedBy } = data;
+  const subject = `@${addedBy} added you to ${orgSlug} on Stratum`;
+  const lead = `@${addedBy} added your Stratum account to the ${orgSlug} organization, so you can now see its projects.`;
+  const leave = `If you don't know this organization, you can leave it: remove yourself with the stratum_remove_org_member MCP tool, or ask @${addedBy} to.`;
+  const text = `Hi there,
+
+${lead}
+
+${leave}
+
+--
+Stratum
+Your code management platform`;
+
+  const paragraph =
+    "font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 16px; line-height: 1.6; color: #a0a0a0; padding-bottom: 24px;";
+  const body = `
+    <div class="text-primary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 20px; font-weight: 600; color: #e5e5e5; padding-bottom: 16px;">
+      ${escapeHtml(`You're in ${orgSlug}`)}
+    </div>
+    <div class="text-secondary" style="${paragraph}">
+      ${escapeHtml(lead)}
+    </div>
+    <div class="text-secondary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 14px; line-height: 1.6; color: #a0a0a0;">
+      ${escapeHtml(leave)}
     </div>`;
 
   return { subject, text, html: wrapEmail({ title: subject, body }) };
