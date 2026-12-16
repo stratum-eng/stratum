@@ -73,7 +73,8 @@ function fromRow(row: OrgInviteRow): OrgInvite {
 
 export function orgInviteState(invite: OrgInvite, now: Date = new Date()): OrgInviteState {
   if (invite.acceptedAt !== null) return "accepted";
-  if (invite.withdrawnAt !== null) return "withdrawn";
+  // Closed at its own expiry when the address was invited again: it expired.
+  if (invite.withdrawnAt !== null && invite.withdrawnAt < invite.expiresAt) return "withdrawn";
   return Date.parse(invite.expiresAt) > now.getTime() ? "open" : "expired";
 }
 
@@ -182,13 +183,16 @@ export async function createOrgInvite(
     acceptedUserId: null,
     withdrawnAt: null,
   };
+  // Close an expired invite to the same address so the unique index allows a
+  // new one. It is stamped with its own expiry, not now, so it never counts as
+  // a recent withdrawal against the cap (SI-245).
   await db
     .prepare(
-      `UPDATE org_invites SET withdrawn_at = ?
+      `UPDATE org_invites SET withdrawn_at = expires_at
         WHERE org_id = ? AND email = ? AND accepted_at IS NULL AND withdrawn_at IS NULL
           AND expires_at <= ?`,
     )
-    .bind(invite.createdAt, invite.orgId, invite.email, invite.createdAt)
+    .bind(invite.orgId, invite.email, invite.createdAt)
     .run();
   let changes: number;
   try {
@@ -198,7 +202,8 @@ export async function createOrgInvite(
          SELECT ?, ?, ?, ?, ?, ?, ?
           WHERE (SELECT COUNT(*) FROM org_invites
                   WHERE org_id = ? AND accepted_at IS NULL
-                    AND ((withdrawn_at IS NULL AND expires_at > ?) OR withdrawn_at > ?)) < ?`,
+                    AND ((withdrawn_at IS NULL AND expires_at > ?)
+                      OR (withdrawn_at > ? AND withdrawn_at < expires_at))) < ?`,
       )
       .bind(
         invite.id,

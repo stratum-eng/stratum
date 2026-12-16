@@ -144,7 +144,9 @@ above, your change still gets its verdict from the other gates.
 ## 6. Bring your team in
 
 Teammates don't need their own invite from us. Create an organization for
-your team, then invite each teammate by email. Through your agent:
+your team, then invite each teammate by email. Inviting acts as you, so
+connect your agent as **Me** on the consent screen (see the
+[MCP guide](/guides/mcp/)); a connection that acts as a new agent is refused. Then:
 
 ```text
 Invite ada@example.com to the acme organization as a member.
@@ -156,19 +158,25 @@ In the browser, open **Settings**, then **Invites** next to your organization
 (`/orgs/{slug}/invites`) to invite, see where each invite stands and withdraw
 one.
 
-- Someone with no account gets an email. The invite lets that address sign up,
-  and the new account joins the organization with the role you chose.
-- Someone who already has an account gets an email and joins when they accept,
+- Stratum tries to email every address you invite, after it answers you. The
+  answer says only that the email was attempted (`emailed: "queued"`), or that
+  this instance has no email set up (`"not_configured"`), not that it arrived,
+  so let your teammate know to look for it.
+- Someone with no account gets an invite that lets that address sign up, and
+  the new account joins the organization with the role you chose.
+- Someone who already has an account joins when they accept,
   by asking their agent to accept the invite (`stratum_accept_org_invite`).
   The answer you get is the same either way, so inviting never shows whether
   an address has an account.
 - An invite works for 14 days and only for the address it names. An org admin
   lists them with `GET /api/orgs/{slug}/invites` and withdraws one with
   `DELETE /api/orgs/{slug}/invites/{id}`.
-- Each organization holds up to 10 open invites. A withdrawn invite still
-  counts for a day.
+- Each organization holds up to `ORG_INVITE_LIMIT` open invites (10 by
+  default). A withdrawn invite still counts for a day; an expired one doesn't.
 - While sign-up is invite-only, only an organization whose owner signed up from
-  an invite, or that the instance administrator runs, can send them.
+  an invite can send them. The exceptions are an organization the instance
+  administrator owns, and the instance administrator inviting as an admin of
+  any organization.
 
 ## 7. Getting help
 

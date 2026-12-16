@@ -251,6 +251,27 @@ describe("POST /api/orgs/:slug/invites", () => {
     );
   });
 
+  it("doesn't count an expired invite against the cap when the address is invited again (SI-245)", async () => {
+    const { env, call, orgId } = await setup({ ORG_INVITE_LIMIT: "1" } as Partial<Env>);
+    await createOrgInvite(
+      env.DB,
+      { orgId, email: "a@acme.test", role: "member", invitedBy: "usr_admin", limit: 1 },
+      new Date(Date.now() - ORG_INVITE_TTL_MS - 1000),
+    );
+    expect((await call("POST", "/api/orgs/acme/invites", { email: "a@acme.test" })).status).toBe(
+      201,
+    );
+
+    // The old one reads as expired, not withdrawn, and the new one holds the only slot.
+    const listed = (await (await call("GET", "/api/orgs/acme/invites")).json()) as {
+      invites: { email: string; state: string }[];
+    };
+    expect(listed.invites.map((i) => i.state).sort()).toEqual(["expired", "open"]);
+    expect((await call("POST", "/api/orgs/acme/invites", { email: "b@acme.test" })).status).toBe(
+      429,
+    );
+  });
+
   it("refuses a second open invite to the same address", async () => {
     const { call } = await setup();
     expect((await call("POST", "/api/orgs/acme/invites", { email: "a@acme.test" })).status).toBe(

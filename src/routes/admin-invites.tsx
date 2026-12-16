@@ -303,7 +303,7 @@ app.post("/:id/withdraw", async (c) => {
       return renderPage(c, logger, user, {
         notice: {
           kind: "error",
-          message: `The invite for ${inviteeOf(invite)} was used just now, so it stays.`,
+          message: `The invite for ${inviteeOf(invite)} was used or closed just now, so it stays.`,
         },
         status: 409,
       });
@@ -346,7 +346,7 @@ async function withdrawOrgInviteFromPage(
       return renderPage(c, logger, user, {
         notice: {
           kind: "error",
-          message: `The invite for ${invite.email} was used just now, so it stays.`,
+          message: `The invite for ${invite.email} was used or closed just now, so it stays.`,
         },
         status: 409,
       });

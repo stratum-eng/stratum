@@ -1108,7 +1108,7 @@ export function buildTools(
     ),
     tool(
       "stratum_invite_org_member",
-      "Invite a teammate to an organization by email. The answer is the same whether or not the address has a Stratum account. With no account, the invite email lets that address sign up, even while sign-up is invite-only, and the new account joins the org with the role given. An existing account gets an email and joins when its owner accepts (stratum_accept_org_invite). An invite admits only that address, into this org, for 14 days. Org admins only, and while sign-up is invite-only only an org whose owner came in by invite (or the instance administrator) may send them; each org holds a limited number of open invites. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Invite a teammate to an organization by email. The answer is the same whether or not the address has a Stratum account. The email is attempted after the answer; `emailed: queued` means attempted, not delivered. With no account, the invite lets that address sign up, even while sign-up is invite-only, and the new account joins the org with the role given. An existing account joins when its owner accepts (stratum_accept_org_invite). An invite admits only that address, into this org, for 14 days. Org admins only, and while sign-up is invite-only only an org whose owner came in by invite may send them, except an org the instance administrator owns or the instance administrator inviting as an org admin; each org holds a limited number of open invites. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {
         org: orgArg,
         email: { type: "string", description: "The teammate's email address" },

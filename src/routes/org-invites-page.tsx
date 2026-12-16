@@ -106,7 +106,8 @@ function countedAgainstCap(invites: OrgInvite[], now: Date): number {
     return (
       state === "withdrawn" &&
       invite.withdrawnAt !== null &&
-      new Date(invite.withdrawnAt).getTime() > since
+      new Date(invite.withdrawnAt).getTime() > since &&
+      invite.withdrawnAt < invite.expiresAt
     );
   }).length;
 }

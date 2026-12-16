@@ -236,7 +236,7 @@ describe("the admin's invites page", () => {
     });
     const res = await post(`/admin/invites/${invite.id}/withdraw`, cookies.admin);
     expect(res.status).toBe(409);
-    expect(await res.text()).toContain("was used just now, so it stays.");
+    expect(await res.text()).toContain("was used or closed just now, so it stays.");
     expect(await listSignupInvites(env.DB)).toHaveLength(1);
   });
 
