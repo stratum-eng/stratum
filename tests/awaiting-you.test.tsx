@@ -2,12 +2,15 @@
  * SI-299: "Awaiting you" lists, across a person's projects and orgs, the
  * accepted changes only a person can promote (they edit GitHub workflows or
  * the merge-protection config), and only those the person could promote.
+ * SI-302: a change whose evaluated diff edits `.github/` is listed as soon as
+ * it is accepted, before any agent tries to promote it.
  *
  * The whole Worker against a real SQLite D1 and a fake KV.
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import worker from "../src/index";
 import { AWAITING_LIMIT, listAwaitingChanges } from "../src/storage/awaiting-changes";
+import { updateChangeStatus } from "../src/storage/changes";
 import { addOrgMember, createOrg } from "../src/storage/orgs";
 import { setProject } from "../src/storage/state";
 import type { Env, ProjectEntry } from "../src/types";
@@ -69,6 +72,8 @@ interface ChangeSeed {
   status: string;
   title?: string | null;
   touches?: boolean;
+  /** Whether the evaluated diff edits `.github/`; left out, NULL, as on a row from before SI-302. */
+  touchesGitHub?: boolean;
   /** A recorded refusal: its reason, and whether it is for the evaluated revision. */
   waiting?: { reason: string; current: boolean };
   evaluatedAt?: string;
@@ -77,9 +82,9 @@ interface ChangeSeed {
 async function seedChange(change: ChangeSeed): Promise<void> {
   await env.DB.prepare(
     `INSERT INTO changes (id, project, project_id, workspace, title, status, created_at,
-       touches_protected_config, evaluated_sha, promotion_waiting_sha, promotion_waiting_reason,
-       promotion_waiting_since)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       touches_protected_config, touches_github_config, evaluated_sha, promotion_waiting_sha,
+       promotion_waiting_reason, promotion_waiting_since)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       change.id,
@@ -90,6 +95,7 @@ async function seedChange(change: ChangeSeed): Promise<void> {
       change.status,
       "2026-12-01T00:00:00.000Z",
       change.touches === true ? 1 : 0,
+      change.touchesGitHub === undefined ? null : change.touchesGitHub ? 1 : 0,
       "sha-evaluated",
       change.waiting ? (change.waiting.current ? "sha-evaluated" : "sha-older") : null,
       change.waiting?.reason ?? null,
@@ -380,5 +386,120 @@ describe("listAwaitingChanges", () => {
     if (!result.success) throw result.error;
     expect(result.data.rows.map((row) => row.id)).toEqual(["chg_web"]);
     expect(result.data.hasMore).toBe(false);
+  });
+});
+
+describe("a change that edits .github/ (SI-302)", () => {
+  it("is listed as soon as it is accepted, with no promote attempt", async () => {
+    await seedChange({
+      id: "chg_gh",
+      projectId: "prj_app",
+      status: "accepted",
+      title: "Add workflow x.yml",
+      touchesGitHub: true,
+      evaluatedAt: "2026-12-11 07:00:00",
+    });
+    const { body } = await api("alice");
+    expect(body.changes.find((c) => c.id === "chg_gh")).toMatchObject({
+      project: "@alice/app",
+      reason: "github_workflows",
+      reasonText: "Edits GitHub workflows",
+      title: "Add workflow x.yml",
+      waitingSince: "2026-12-11T07:00:00Z",
+    });
+    expect(body.count).toBe(4);
+
+    const html = await (await get("/awaiting", "alice")).text();
+    expect(pageIds(html)).toContain("chg_gh");
+  });
+
+  it("drops off once promoted", async () => {
+    await seedChange({
+      id: "chg_gh",
+      projectId: "prj_app",
+      status: "accepted",
+      touchesGitHub: true,
+    });
+    expect((await api("alice")).body.changes.map((c) => c.id)).toContain("chg_gh");
+
+    const promoted = await updateChangeStatus(env.DB, logger, "chg_gh", "promoted");
+    if (!promoted.success) throw promoted.error;
+    expect((await api("alice")).body.changes.map((c) => c.id)).not.toContain("chg_gh");
+  });
+
+  it("drops off once re-evaluated without the .github/ edit", async () => {
+    await seedChange({
+      id: "chg_gh",
+      projectId: "prj_app",
+      status: "accepted",
+      touchesGitHub: true,
+    });
+    expect((await api("alice")).body.changes.map((c) => c.id)).toContain("chg_gh");
+
+    const reevaluated = await updateChangeStatus(env.DB, logger, "chg_gh", "accepted", {
+      evaluatedSha: "sha-without-github",
+      touchesGitHubConfig: false,
+      touchesProtectedConfig: false,
+    });
+    if (!reevaluated.success) throw reevaluated.error;
+    expect((await api("alice")).body.changes.map((c) => c.id)).not.toContain("chg_gh");
+  });
+
+  it("keeps a row from before the flag (NULL) off unless an agent was refused", async () => {
+    // Every seed in beforeEach leaves the flag NULL: the list is SI-299's.
+    const { body } = await api("alice");
+    expect(body.changes.map((c) => c.id).sort()).toEqual(["chg_policy", "chg_web", "chg_workflow"]);
+    const row = raw
+      .prepare("SELECT touches_github_config AS flag FROM changes WHERE id = 'chg_plain'")
+      .get() as { flag: number | null };
+    expect(row.flag).toBeNull();
+  });
+
+  it("still leaves out a forge-mode project's flagged change", async () => {
+    await seedChange({
+      id: "chg_forge_gh",
+      projectId: "prj_forge",
+      status: "accepted",
+      touchesGitHub: true,
+    });
+    expect((await api("alice")).body.changes.map((c) => c.id)).not.toContain("chg_forge_gh");
+    const result = await listAwaitingChanges(env.DB, logger, ["prj_forge"]);
+    if (!result.success) throw result.error;
+    expect(result.data.rows).toEqual([]);
+  });
+
+  it("is shown only to people who can write the project", async () => {
+    await seedChange({
+      id: "chg_secret_gh",
+      projectId: "prj_secret",
+      status: "accepted",
+      title: "Bob's secret workflow",
+      touchesGitHub: true,
+    });
+    await seedChange({
+      id: "chg_web_gh",
+      projectId: "prj_web",
+      status: "accepted",
+      touchesGitHub: true,
+    });
+    const alice = await api("alice");
+    expect(alice.body.changes.map((c) => c.id)).toContain("chg_web_gh");
+    expect(JSON.stringify(alice.body)).not.toContain("secret");
+    expect((await api("bob")).body.changes.map((c) => c.id).sort()).toEqual([
+      "chg_secret",
+      "chg_secret_gh",
+    ]);
+    expect((await api("carol")).body).toEqual({ changes: [], count: 0, hasMore: false });
+    expect((await api("dave")).body).toEqual({ changes: [], count: 0, hasMore: false });
+  });
+
+  it("leaves a change in a project with no GitHub repository off", async () => {
+    await seedChange({
+      id: "chg_local_gh",
+      projectId: "prj_local",
+      status: "accepted",
+      touchesGitHub: true,
+    });
+    expect((await api("alice")).body.changes.map((c) => c.id)).not.toContain("chg_local_gh");
   });
 });

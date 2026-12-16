@@ -90,6 +90,13 @@ workflows" or "Edits merge protection config") and how long it has waited, and
 links to the change page, where **Promote** is. When nothing waits, the page
 says "Nothing is waiting on you."
 
+A change is listed as soon as it is accepted: whether its diff edits `.github/`
+or the merge-protection config is recorded when it is evaluated, so it does not
+wait for an agent's promotion to be refused first. It drops off once it is
+promoted, or once it is evaluated again without that edit. A change last
+evaluated before Stratum recorded `.github/` edits shows only after an agent's
+promotion of it is refused, until it is evaluated again.
+
 It lists only changes you could promote yourself: accepted, in a project you
 can write to (after its org's second-factor and IP-allowlist rules), that
 promotes to GitHub. The dashboard says how many are waiting when there are
