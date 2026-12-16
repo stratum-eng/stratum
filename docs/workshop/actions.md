@@ -214,10 +214,8 @@ report adds them up.
   as "no issues found", and a run for a commit the pull request moved past
   fails too. Only dispatched review runs count toward a merge. Its findings are
   redacted before they are posted.
-- **No preview for code no person approved.** The PR preview runs a PR's own
-  code with the Cloudflare token once the PR is out of draft. When the workshop,
-  or any other app rather than a person, marked it ready, `pr-preview.yml`'s
-  guard skips the preview, also on later pushes.
+- **No preview runs a PR's code.** PR previews are off, so `pr-preview.yml`
+  never runs a PR's code with the Cloudflare token, whoever marked it ready.
 - **Agents see only trusted words.** The intake job (plain code) lists the
   open Stratum issues opened by the project's owner (the token's user) or the
   agents they own, the workflow's own scoreboard comments, GitHub issues a

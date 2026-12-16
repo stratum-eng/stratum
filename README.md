@@ -477,8 +477,8 @@ Published at [docs.usestratum.dev](https://docs.usestratum.dev), built from
   builds on every pull request. It deliberately deploys nothing: a PR deploying over the
   shared staging Worker desynchronised its Durable Object migration tag and red-lined
   `main`.
-- **`pr-preview.yml`** — the per-PR preview instead: an isolated `stratum-pr-<N>` Worker
-  with its own D1 and KV, torn down when the PR closes. Fork PRs get none.
+- **`pr-preview.yml`** — previews are off, so no preview runs a PR's code with a Cloudflare token.
+  It only deletes `stratum-pr-<N>` previews made before, daily or on a manual run.
 - **`ci.yml`** — the same gates on every push to `main`, then deploys to staging and to
   production. Both deploys are gated by GitHub deployment environments, so production waits
   for whatever approvals that environment requires.

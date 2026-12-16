@@ -13,7 +13,6 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import claudeReviewWorkflow from "../.github/workflows/claude-review.yml?raw";
-import prPreviewWorkflow from "../.github/workflows/pr-preview.yml?raw";
 import {
   CREDENTIAL_PATTERN,
   postDispatchedReview,
@@ -535,22 +534,6 @@ describe("the Claude review's daily cap", () => {
       expect(run, name).toContain("jobs?filter=all");
       expect(run, name).toContain(".run_attempt");
     }
-  });
-});
-
-describe("the PR preview", () => {
-  it("won't deploy a PR the workshop marked ready, since no person approved its code", () => {
-    const preview = parse(prPreviewWorkflow) as Workflow;
-    const guard = job(preview, "preview_guard");
-    expect(guard.permissions).toEqual({ "pull-requests": "read", issues: "read" });
-    expect(guard.steps[0]?.run).toContain('select(.event == "ready_for_review")');
-    // Only a person counts: any app (the workshop's github-actions[bot] among
-    // them) is a Bot.
-    expect(guard.steps[0]?.run).toContain(".actor.type");
-    expect(guard.steps[0]?.run).toContain('[ "$last" != "User" ]');
-    const deploy = job(preview, "deploy");
-    expect(deploy.needs).toBe("preview_guard");
-    expect(deploy.if).toContain("needs.preview_guard.outputs.allowed == 'true'");
   });
 });
 
