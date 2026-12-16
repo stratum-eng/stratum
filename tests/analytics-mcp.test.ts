@@ -124,7 +124,14 @@ describe("describeMcpAnalytics", () => {
   });
 
   it("keeps the real name for every method the server implements", () => {
-    for (const method of ["initialize", "ping", "tools/list", "tools/call"]) {
+    for (const method of [
+      "initialize",
+      "ping",
+      "tools/list",
+      "tools/call",
+      "prompts/list",
+      "prompts/get",
+    ]) {
       const props = describeMcpAnalytics(
         { jsonrpc: "2.0", id: 1, method },
         { jsonrpc: "2.0", id: 1, result: {} },

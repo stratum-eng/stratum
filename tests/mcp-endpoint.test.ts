@@ -172,7 +172,7 @@ describe("authentication", () => {
 });
 
 describe("handshake", () => {
-  it("reports tools capability and identifies the server", async () => {
+  it("reports the tools and prompts capabilities and identifies the server", async () => {
     const reply = (await (
       await rpc({
         jsonrpc: "2.0",
@@ -184,10 +184,10 @@ describe("handshake", () => {
 
     expect(reply.result?.protocolVersion).toBe(LATEST_PROTOCOL_VERSION);
     expect(reply.result?.serverInfo).toMatchObject({ name: "stratum" });
-    // Only what we implement: advertising prompts or resources invites calls we
-    // would answer with a method-not-found the client cannot distinguish from a
-    // bug.
-    expect(Object.keys(reply.result?.capabilities as object)).toEqual(["tools"]);
+    // Only what we implement (prompts since SI-230): advertising resources
+    // invites calls we would answer with a method-not-found the client cannot
+    // distinguish from a bug.
+    expect(Object.keys(reply.result?.capabilities as object)).toEqual(["tools", "prompts"]);
   });
 
   it("echoes an older revision it knows, and falls back for one it does not", async () => {
