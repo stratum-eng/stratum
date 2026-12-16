@@ -318,3 +318,236 @@ async function settingsPage(cookie: Record<string, string>): Promise<string> {
   expect(res.status).toBe(200);
   return res.text();
 }
+
+describe("the helpers", () => {
+  it("record a version only while the legal pages are on", () => {
+    expect(termsVersionAtSignup({ LEGAL_PAGES_ENABLED: "true" })).toBe(VERSION);
+    expect(termsVersionAtSignup({})).toBeUndefined();
+    expect(termsVersionAtSignup({ LEGAL_PAGES_ENABLED: "1" })).toBeUndefined();
+  });
+
+  it("ask for acceptance when nothing or an older version was accepted", () => {
+    expect(termsAcceptanceDue(LEGAL_ON, null)).toBe(true);
+    expect(termsAcceptanceDue(LEGAL_ON, undefined)).toBe(true);
+    expect(termsAcceptanceDue(LEGAL_ON, "2026-11-30")).toBe(true);
+    expect(termsAcceptanceDue(LEGAL_ON, VERSION)).toBe(false);
+    expect(termsAcceptanceDue(LEGAL_ON, "2027-01-01")).toBe(false);
+    expect(termsAcceptanceDue({}, null)).toBe(false);
+  });
+
+  it("follow only a same-site path back", () => {
+    expect(safeReturnPath("/settings?tab=1")).toBe("/settings?tab=1");
+    for (const bad of [
+      undefined,
+      "",
+      "https://evil.test/",
+      "//evil.test/",
+      "/\\evil.test",
+      "/a\\b",
+      "/a\nb",
+      "javascript:alert(1)",
+      "settings",
+    ]) {
+      expect(safeReturnPath(bad), String(bad)).toBe("/");
+    }
+  });
+});
+
+describe('with LEGAL_PAGES_ENABLED = "true"', () => {
+  beforeEach(() => {
+    env = makeEnv(LEGAL_ON);
+  });
+
+  describe("sign-up records the version and the time", () => {
+    it("through a magic-link sign-up", async () => {
+      await magicLinkSignup("m@example.com", "magicperson");
+      expectRecorded("m@example.com");
+    });
+
+    it("through the GitHub or Google username step", async () => {
+      await oauthSignup("o@example.com", "oauthperson");
+      expectRecorded("o@example.com");
+    });
+
+    it("through an agent-requested sign-up, whose approval page names the Terms", async () => {
+      await requestAgentSignup("a@example.com", "agenthuman");
+      const page = await (await call(`/auth/email/verify?token=${linkTokenFromEmail()}`)).text();
+      expect(page).toContain('name="userCode"');
+      expect(page).toContain('href="/terms"');
+
+      env = makeEnv(LEGAL_ON);
+      await agentSignup("a@example.com", "agenthuman");
+      expectRecorded("a@example.com");
+    });
+
+    it("from the version the form showed, not from anything in the request", async () => {
+      await post("/auth/email/send-signup", {
+        email: "m@example.com",
+        username: "magicperson",
+        termsVersion: "2099-01-01",
+      });
+      await post("/auth/email/verify", { token: linkTokenFromEmail(), termsVersion: "2099-01-01" });
+      expectRecorded("m@example.com");
+    });
+
+    it("and the new account sees no notice", async () => {
+      await magicLinkSignup("m@example.com", "magicperson");
+      const id = (
+        raw.prepare("SELECT id FROM users WHERE email = ?").get("m@example.com") as { id: string }
+      ).id;
+      const session = await createSession(env.DB, id, logger);
+      if (!session.success) throw session.error;
+      const html = await settingsPage({ Cookie: `stratum_session=${session.data.id}` });
+      expect(noticeIn(html)).toBeNull();
+    });
+  });
+
+  describe("paths where nobody is shown the Terms record nothing", () => {
+    it("the legacy one-field magic-link form", async () => {
+      await post("/auth/email/send", { email: "legacy@example.com" });
+      await post("/auth/email/verify", { token: linkTokenFromEmail() });
+      expectNotRecorded("legacy@example.com");
+    });
+
+    it("an SSO just-in-time account", async () => {
+      await ssoJitSignIn(`jit@${SSO_DOMAIN}`);
+      expectNotRecorded(`jit@${SSO_DOMAIN}`);
+    });
+
+    it("a SCIM-provisioned account", async () => {
+      await scimProvision(`scim@${SSO_DOMAIN}`);
+      expectNotRecorded(`scim@${SSO_DOMAIN}`);
+    });
+  });
+
+  describe("an account that has not accepted the current version", () => {
+    it.each([
+      ["no version", null],
+      ["an older version", "2026-06-01"],
+    ])("with %s sees the notice, and OK records the current one", async (_label, version) => {
+      const { cookie } = await existingAccount(version);
+
+      const before = noticeIn(await settingsPage(cookie));
+      expect(before).not.toBeNull();
+      expect(before).toContain('href="/terms"');
+      expect(before).toContain(`action="${ACCEPT}"`);
+      expect(before).toContain('name="return_to" value="/settings"');
+      expect(before).toContain(">OK<");
+      expect(before?.includes("have changed")).toBe(version !== null);
+
+      const ok = await post(ACCEPT, { return_to: "/settings" }, cookie);
+      expect(ok.status).toBe(303);
+      expect(ok.headers.get("Location")).toBe("/settings");
+      expectRecorded("old@example.com");
+      const recorded = termsOf("old@example.com")?.terms_accepted_at;
+      expect(recorded).not.toBe("2026-01-01T00:00:00.000Z");
+
+      expect(noticeIn(await settingsPage(cookie))).toBeNull();
+
+      const audit = raw
+        .prepare("SELECT actor_id, detail FROM audit_log WHERE action = 'user.terms_accepted'")
+        .all() as Array<{ actor_id: string; detail: string }>;
+      expect(audit).toEqual([
+        { actor_id: "usr_old", detail: JSON.stringify({ termsVersion: VERSION }) },
+      ]);
+    });
+
+    it("is not blocked: the page renders in full under the notice", async () => {
+      const { cookie } = await existingAccount(null);
+      const html = await settingsPage(cookie);
+      expect(noticeIn(html)).not.toBeNull();
+      expect(html).toContain('name="analytics"');
+    });
+
+    it("never goes back off-site, and ignores a version in the form", async () => {
+      const { cookie } = await existingAccount(null);
+      const ok = await post(
+        ACCEPT,
+        { return_to: "//evil.test/x", termsVersion: "2099-01-01", userId: "usr_owner" },
+        cookie,
+      );
+      expect(ok.headers.get("Location")).toBe("/");
+      expectRecorded("old@example.com");
+    });
+
+    it("does not record again once accepted", async () => {
+      const { cookie } = await existingAccount(VERSION);
+      expect(noticeIn(await settingsPage(cookie))).toBeNull();
+      const ok = await post(ACCEPT, {}, cookie);
+      expect(ok.status).toBe(303);
+      expect(termsOf("old@example.com")?.terms_accepted_at).toBe("2026-01-01T00:00:00.000Z");
+    });
+  });
+
+  describe("the accept route refuses", () => {
+    it("an oversized form, recording nothing", async () => {
+      const { cookie } = await existingAccount(null);
+      const res = await post(ACCEPT, { return_to: "/settings", pad: "x".repeat(9000) }, cookie);
+      expect(res.status).toBe(413);
+      expectNotRecorded("old@example.com");
+    });
+
+    it("a request with no session, recording nothing", async () => {
+      await existingAccount(null);
+      const res = await post(ACCEPT, {});
+      expect(res.status).toBe(302);
+      expect(res.headers.get("Location")).toBe("/auth/login");
+      expectNotRecorded("old@example.com");
+    });
+
+    it("a cross-site form post", async () => {
+      const { cookie } = await existingAccount(null);
+      const res = await post(ACCEPT, {}, { ...cookie, Origin: "https://evil.test" });
+      expect(res.status).toBe(403);
+      expectNotRecorded("old@example.com");
+    });
+
+    it("an API token", async () => {
+      const created = await createUser(env.DB, "tok@example.com", logger, "tokenperson");
+      if (!created.success) throw created.error;
+      const res = await call(ACCEPT, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${created.data.plaintext}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: "",
+      });
+      expect(res.status).toBe(403);
+      expectNotRecorded("tok@example.com");
+    });
+  });
+});
+
+describe("with LEGAL_PAGES_ENABLED unset", () => {
+  beforeEach(() => {
+    env = makeEnv();
+  });
+
+  it("records nothing at sign-up", async () => {
+    await magicLinkSignup("m@example.com", "magicperson");
+    expectNotRecorded("m@example.com");
+
+    await oauthSignup("o@example.com", "oauthperson");
+    expectNotRecorded("o@example.com");
+
+    await agentSignup("a@example.com", "agenthuman");
+    expectNotRecorded("a@example.com");
+  });
+
+  it("shows no notice and no Terms line on the agent approval page", async () => {
+    const { cookie } = await existingAccount(null);
+    expect(noticeIn(await settingsPage(cookie))).toBeNull();
+
+    await requestAgentSignup("a@example.com", "agenthuman");
+    const page = await (await call(`/auth/email/verify?token=${linkTokenFromEmail()}`)).text();
+    expect(page).not.toContain('href="/terms"');
+  });
+
+  it("answers 404 on the accept route, recording nothing", async () => {
+    const { cookie } = await existingAccount(null);
+    const res = await post(ACCEPT, {}, cookie);
+    expect(res.status).toBe(404);
+    expectNotRecorded("old@example.com");
+  });
+});
