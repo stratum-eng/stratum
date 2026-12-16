@@ -50,27 +50,37 @@ for example a [break-glass resync](../runbooks/break-glass-self-hosting.md).
 
 ## Set up the shell
 
-Use one shell for the whole cutover. Run ONE of the two `STRATUM_URL` lines,
-not both. There is no default, so a dry run cannot inherit production.
+Use one shell for the whole cutover. Run ONE of the two blocks below, not
+both. Nothing has a default, so a dry run cannot inherit production: the
+instance, the project and the GitHub repository are all set together.
 
-For the dry run:
+For the dry run, with the staging project and the scratch repository from
+[Dry run on staging](#dry-run-on-staging):
 
 ```bash
 STRATUM_URL=https://staging.app.usestratum.dev
+PROJECT=@<staging-namespace>/<scratch-project>
+REPO=<owner>/<scratch-repository>
 ```
 
 For the cutover:
 
 ```bash
 STRATUM_URL=https://app.usestratum.dev
+PROJECT=@stratum/stratum
+REPO=stratum-eng/stratum
 ```
 
 Then:
 
 ```bash
-: "${STRATUM_URL:?set STRATUM_URL first}" && echo "Instance: $STRATUM_URL"
-PROJECT=@stratum/stratum        # the dry run uses the staging project's path
-REPO=stratum-eng/stratum        # the dry run uses its scratch repository
+: "${STRATUM_URL:?set STRATUM_URL first}" "${PROJECT:?set PROJECT first}" "${REPO:?set REPO first}"
+case "$STRATUM_URL|$PROJECT|$REPO" in
+  https://app.usestratum.dev\|@stratum/stratum\|stratum-eng/stratum) echo "PRODUCTION cutover" ;;
+  https://staging.app.usestratum.dev\|*) [ "$REPO" != stratum-eng/stratum ] && [ "$PROJECT" != @stratum/stratum ] \
+    && echo "Staging dry run on $PROJECT and $REPO" || echo "STOP: the dry run must not use production's project or repository" ;;
+  *) echo "STOP: instance, project and repository don't match one of the two blocks" ;;
+esac
 # Jordan's personal Stratum API token with the read_write scope. Read it
 # without typing it on a command line, and keep it out of every command's
 # arguments too: curl reads the header from a file only this account can read
@@ -82,6 +92,7 @@ unset STRATUM_TOKEN
 trap 'rm -f "$STRATUM_AUTH"' EXIT
 ```
 
+If the check printed STOP, set the three values again before going on.
 Every `curl` below passes `-K "$STRATUM_AUTH"` for that header.
 
 `gh` must be signed in as Jordan. Every `gh` command below runs with that
@@ -387,9 +398,11 @@ in Stratum, on the CI executor, with the deploy targets from
 
 A push by the mirror's App starts `push` workflows on GitHub like any other
 push. So turn off the GitHub workflow that deploys on every push to `main`, or
-each merge would deploy twice:
+each merge would deploy twice. Save the workflows' states first, so the
+rollback turns back on only what was on:
 
 ```bash
+gh workflow list -R "$REPO" --all --json name,path,state > workflows-before.json
 gh workflow disable ci.yml -R "$REPO"          # CI - Main Branch
 ```
 
@@ -425,12 +438,17 @@ gh workflow list -R "$REPO" --all      # CI - Main Branch and Release Autopilot 
 
 The deploys themselves are checked in step 7.
 
-**Rollback:** turn the two workflows back on, and approve no Stratum
-deployment that is still waiting at `pending_approval`.
+**Rollback:** turn back on whichever of the two workflows was on before step
+6, and approve no Stratum deployment that is still waiting at
+`pending_approval`.
 
 ```bash
-gh workflow enable ci.yml -R "$REPO"
-gh workflow enable release-autopilot.yml -R "$REPO"
+for wf in ci.yml release-autopilot.yml; do
+  if jq -e --arg p ".github/workflows/$wf" \
+      'any(.[]; .path == $p and .state == "active")' workflows-before.json > /dev/null; then
+    gh workflow enable "$wf" -R "$REPO"
+  fi
+done
 ```
 
 ### 7. Merge the first change through Stratum
