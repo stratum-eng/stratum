@@ -3947,6 +3947,12 @@ paths:
                 type: object
                 properties:
                   changeId: { type: string }
+                  reviewPending:
+                    type: boolean
+                    description: >-
+                      True while the AI review on the change's latest evaluation is still
+                      running in the background: promoting is allowed, but its findings
+                      aren't in yet. Absent when the evaluation runs couldn't be read.
                   github:
                     type: object
                     properties:
