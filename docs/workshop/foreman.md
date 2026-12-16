@@ -70,6 +70,11 @@ Only S work enters: under a day of agent work, one concern, roughly 400 changed
 lines or fewer, and none of it in the out-of-bounds paths in the README. Bigger
 issues go to the engineering manager with a proposed split into S children.
 
+Don't contract an issue, or name it as a new task, when it already has an open
+change or pull request from outside the workshop or the `builder-claimed` label
+(the intake file lists these under each issue's `outsideWork`); say so in the
+report: "SI-n: skipped: open change <id> by the channel builder".
+
 For an S issue, append this section to the end of its body with
 `stratum_update_issue` (pass the whole existing body, unchanged, followed by the
 section). Write it in your own words.
