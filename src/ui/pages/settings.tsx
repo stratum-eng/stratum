@@ -151,6 +151,8 @@ interface SettingsPageProps {
   usageNotice?: UsageBannerNotice | null;
   /** Absent when the deployment has not turned the feature on; the card is then not rendered. */
   githubConnection?: GitHubConnectionView;
+  /** The orgs this account administers (SI-244), each with a link to its invites. */
+  adminOrgs?: { slug: string; name: string }[];
 }
 
 /**
@@ -500,6 +502,7 @@ export const SettingsPage: FC<SettingsPageProps> = ({
   telemetryOptOut,
   usageNotice,
   githubConnection,
+  adminOrgs,
 }) => {
   const now = Date.now();
   // Mirrors the server-side cap in `createApiToken`: an expired row occupies no
@@ -577,6 +580,31 @@ export const SettingsPage: FC<SettingsPageProps> = ({
         fieldError={fieldError}
         formValues={formValues}
       />
+
+      {adminOrgs !== undefined && adminOrgs.length > 0 && (
+        <div class="card" id="organizations">
+          <h2>Organizations</h2>
+          <p class="settings-help">
+            Invite teammates to an organization you administer, and see where each invite stands.
+          </p>
+          <div class="table-scroll">
+            <table class="table">
+              <tbody>
+                {adminOrgs.map((org) => (
+                  <tr key={org.slug}>
+                    <td class="cell-primary">{org.name}</td>
+                    <td class="cell-actions">
+                      <a class="btn btn-small" href={`/orgs/${org.slug}/invites`}>
+                        Invites
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {invites !== undefined && (
         <InviteCodesCard

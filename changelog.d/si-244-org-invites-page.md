@@ -1,0 +1,2 @@
+### Added
+- **An invites page for org admins.** `/orgs/{slug}/invites`, linked from Settings under Organizations, lets an org admin invite a teammate by email with a role, see each invite's state, and withdraw open ones, without an agent or an API call. It holds to the same limits as `POST /api/orgs/{slug}/invites`: org admins only, the per-org cap, the invite-only rule, the same answer for every address, and audit.

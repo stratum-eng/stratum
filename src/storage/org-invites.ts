@@ -10,7 +10,7 @@ import { normalizeInviteValue } from "./signup-invites";
 export const ORG_INVITE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 /** How long a withdrawn invite still counts toward its org's cap. */
-const WITHDRAWN_COUNTS_MS = 24 * 60 * 60 * 1000;
+export const WITHDRAWN_COUNTS_MS = 24 * 60 * 60 * 1000;
 
 /** Open invites an org may hold at once, unless `ORG_INVITE_LIMIT` says otherwise. */
 export const DEFAULT_ORG_INVITE_LIMIT = 10;

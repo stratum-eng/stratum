@@ -152,6 +152,9 @@ Invite ada@example.com to the acme organization as a member.
 
 That calls `stratum_invite_org_member`. Over the API it is
 `POST /api/orgs/{slug}/invites` with `{ "email": "...", "role": "member" }`.
+In the browser, open **Settings**, then **Invites** next to your organization
+(`/orgs/{slug}/invites`) to invite, see where each invite stands and withdraw
+one.
 
 - Someone with no account gets an email. The invite lets that address sign up,
   and the new account joins the organization with the role you chose.

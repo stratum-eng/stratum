@@ -1,0 +1,248 @@
+/**
+ * An org admin's invites page (SI-244).
+ *
+ *   GET  /orgs/:slug/invites                  the org's invites, and the invite form
+ *   GET  /orgs/:slug/invites?withdraw=:id     the same, with a confirm card for one open invite
+ *   POST /orgs/:slug/invites                  invite someone by email
+ *   POST /orgs/:slug/invites/:id/withdraw     withdraw an open invite
+ *
+ * Shown only to the org's admins, signed in with a browser session; everyone
+ * else gets the ordinary 404, so the page doesn't advertise which orgs exist.
+ * Sending goes through the API's own path (`inviteToOrg`), so the cap, the
+ * invite-only rule, the audit and the same answer for every address all hold
+ * here too. Forms are guarded by the app-wide same-origin check
+ * (csrfMiddleware).
+ */
+import { type Context, Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { recordAudit } from "../storage/audit";
+import {
+  type OrgInvite,
+  type OrgInviteRole,
+  WITHDRAWN_COUNTS_MS,
+  isOrgInviteId,
+  listOrgInvites,
+  orgInviteLimit,
+  orgInviteState,
+  withdrawOrgInvite,
+} from "../storage/org-invites";
+import { type Org, getOrgBySlug, isOrgAdmin } from "../storage/orgs";
+import { normalizeInviteValue } from "../storage/signup-invites";
+import { getUser } from "../storage/users";
+import type { Env } from "../types";
+import { notFoundResponse, serverErrorResponse } from "../ui/pages/error";
+import { type OrgInviteRow, type OrgInvitesNotice, OrgInvitesPage } from "../ui/pages/org-invites";
+import { type Logger, createLogger } from "../utils/logger";
+import { validateEmail } from "../utils/validation";
+import { NOT_ALLOWED_MESSAGE, inviteToOrg, limitMessage, mayInvite } from "./org-invites";
+
+type AppContext = Context<{ Bindings: Env }>;
+
+const app = new Hono<{ Bindings: Env }>();
+
+interface PageUser {
+  id: string;
+  email: string;
+  username: string;
+  displayName?: string | undefined;
+}
+
+type Access = { user: PageUser; org: Org; logger: Logger } | null;
+
+/** The signed-in admin of the org in the path, or null for anyone else (a 404). */
+async function orgAdminSession(c: AppContext): Promise<Access> {
+  const userId = c.get("userId");
+  if (userId === undefined || c.get("authVia") !== "session") return null;
+  const slug = c.req.param("slug") ?? "";
+  const logger = createLogger({ userId, slug, path: c.req.path, method: c.req.method });
+  const org = await getOrgBySlug(c.env.DB, logger, slug);
+  if (!org.success) return null;
+  const admin = await isOrgAdmin(c.env.DB, logger, org.data.id, userId);
+  if (!admin.success || !admin.data) return null;
+  const user = await getUser(c.env.DB, userId, logger);
+  if (!user.success) return null;
+  return {
+    user: {
+      id: user.data.id,
+      email: user.data.email,
+      username: user.data.username,
+      ...(user.data.displayName ? { displayName: user.data.displayName } : {}),
+    },
+    org: org.data,
+    logger,
+  };
+}
+
+/** Who sent each invite, by username: one lookup per distinct account. */
+async function toRows(
+  c: AppContext,
+  logger: Logger,
+  invites: OrgInvite[],
+): Promise<OrgInviteRow[]> {
+  const now = new Date();
+  const names = new Map<string, string>();
+  for (const id of new Set(invites.map((invite) => invite.invitedBy))) {
+    const user = await getUser(c.env.DB, id, logger);
+    names.set(id, user.success ? `@${user.data.username}` : "Unknown");
+  }
+  return invites.map((invite) => ({
+    id: invite.id,
+    email: invite.email,
+    role: invite.role,
+    state: orgInviteState(invite, now),
+    invitedBy: names.get(invite.invitedBy) ?? "Unknown",
+    createdAt: invite.createdAt,
+    expiresAt: invite.expiresAt,
+    acceptedAt: invite.acceptedAt,
+  }));
+}
+
+/** Invites the cap counts now: open ones, and ones withdrawn in the last day. */
+function countedAgainstCap(invites: OrgInvite[], now: Date): number {
+  const since = now.getTime() - WITHDRAWN_COUNTS_MS;
+  return invites.filter((invite) => {
+    const state = orgInviteState(invite, now);
+    if (state === "open") return true;
+    return (
+      state === "withdrawn" &&
+      invite.withdrawnAt !== null &&
+      new Date(invite.withdrawnAt).getTime() > since
+    );
+  }).length;
+}
+
+async function renderPage(
+  c: AppContext,
+  access: NonNullable<Access>,
+  opts: {
+    notice?: OrgInvitesNotice;
+    form?: { email: string; role: OrgInviteRole };
+    withdraw?: string;
+    status?: 200 | 400 | 403 | 409 | 429;
+  } = {},
+): Promise<Response> {
+  const { user, org, logger } = access;
+  let invites: OrgInvite[];
+  let canInvite: boolean;
+  try {
+    invites = await listOrgInvites(c.env.DB, org.id);
+    canInvite = await mayInvite(c.env, org, user.id, logger);
+  } catch (error) {
+    logger.error("Could not load the org invites page", error instanceof Error ? error : undefined);
+    return serverErrorResponse(c);
+  }
+  const rows = await toRows(c, logger, invites);
+  const confirm =
+    opts.withdraw !== undefined
+      ? rows.find((row) => row.id === opts.withdraw && row.state === "open")
+      : undefined;
+  return c.html(
+    <OrgInvitesPage
+      user={user}
+      org={{ slug: org.slug, name: org.name }}
+      invites={rows}
+      limit={orgInviteLimit(c.env.ORG_INVITE_LIMIT)}
+      counted={countedAgainstCap(invites, new Date())}
+      canInvite={canInvite}
+      {...(opts.notice !== undefined ? { notice: opts.notice } : {})}
+      {...(opts.form !== undefined ? { form: opts.form } : {})}
+      {...(confirm !== undefined ? { confirm } : {})}
+    />,
+    opts.status ?? 200,
+  );
+}
+
+app.get("/:slug/invites", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const invited = c.req.query("invited");
+  const withdraw = c.req.query("withdraw");
+  // Only an email is echoed back, so a crafted link can't put other words in
+  // the notice.
+  const notice: OrgInvitesNotice | undefined =
+    invited !== undefined && invited.length <= 254 && validateEmail(invited, access.logger).success
+      ? {
+          kind: "invited",
+          email: invited,
+          emailed: c.req.query("emailed") === "queued" ? "queued" : "not_configured",
+        }
+      : c.req.query("withdrawn") === "1"
+        ? { kind: "withdrawn" }
+        : undefined;
+  return renderPage(c, access, {
+    ...(notice !== undefined ? { notice } : {}),
+    ...(withdraw !== undefined && isOrgInviteId(withdraw) ? { withdraw } : {}),
+  });
+});
+
+app.post("/:slug/invites", bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { user, org, logger } = access;
+
+  const body = await c.req.parseBody();
+  const raw = typeof body.email === "string" ? body.email.trim() : "";
+  const role: OrgInviteRole = body.role === "admin" ? "admin" : "member";
+  const form = { email: raw, role };
+  if (raw === "" || !validateEmail(raw, logger).success) {
+    return renderPage(c, access, {
+      notice: { kind: "error", message: "Enter a valid email address." },
+      form,
+      status: 400,
+    });
+  }
+
+  const email = normalizeInviteValue(raw);
+  const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
+  const sent = await inviteToOrg(c, { org, inviterId: user.id, email, role, origin, logger });
+  if (sent.ok) {
+    const query = new URLSearchParams({ invited: sent.invite.email, emailed: sent.emailed });
+    return c.redirect(`/orgs/${org.slug}/invites?${query.toString()}`, 303);
+  }
+  if (sent.reason === "failed") return serverErrorResponse(c);
+  const refusal =
+    sent.reason === "not_allowed"
+      ? { message: NOT_ALLOWED_MESSAGE, status: 403 as const }
+      : sent.reason === "limit"
+        ? { message: limitMessage(sent.limit), status: 429 as const }
+        : { message: `${email} already has an open invite.`, status: 409 as const };
+  return renderPage(c, access, {
+    notice: { kind: "error", message: refusal.message },
+    form,
+    status: refusal.status,
+  });
+});
+
+app.post("/:slug/invites/:id/withdraw", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { user, org, logger } = access;
+  const id = c.req.param("id");
+  if (!isOrgInviteId(id)) return notFoundResponse(c);
+
+  let withdrawn: boolean;
+  try {
+    withdrawn = await withdrawOrgInvite(c.env.DB, id, { orgId: org.id });
+  } catch (error) {
+    logger.error("Could not withdraw an org invite", error instanceof Error ? error : undefined);
+    return serverErrorResponse(c);
+  }
+  // Used, withdrawn already, or another org's: nothing changed.
+  if (!withdrawn) {
+    return renderPage(c, access, {
+      notice: { kind: "error", message: "That invite was already used or withdrawn." },
+      status: 409,
+    });
+  }
+  await recordAudit(c.env.DB, logger, {
+    action: "org_invite.withdrawn",
+    actorType: "user",
+    actorId: user.id,
+    subject: id,
+    orgId: org.id,
+    detail: { via: "page" },
+  });
+  return c.redirect(`/orgs/${org.slug}/invites?withdrawn=1`, 303);
+});
+
+export { app as orgInvitesPageRouter };

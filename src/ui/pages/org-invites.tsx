@@ -1,0 +1,212 @@
+import type { FC } from "hono/jsx";
+import type { OrgInviteRole, OrgInviteState } from "../../storage/org-invites";
+import { formatDate } from "../format";
+import { Layout } from "../layout";
+
+/** One of the org's invites as the page lists it (SI-244). */
+export interface OrgInviteRow {
+  id: string;
+  email: string;
+  role: OrgInviteRole;
+  state: OrgInviteState;
+  /** Who sent it: `@username`, or "Unknown" for a removed account. */
+  invitedBy: string;
+  createdAt: string;
+  expiresAt: string;
+  acceptedAt: string | null;
+}
+
+export type OrgInvitesNotice =
+  | { kind: "invited"; email: string; emailed: "queued" | "not_configured" }
+  | { kind: "withdrawn" }
+  | { kind: "error"; message: string };
+
+interface OrgInvitesPageProps {
+  user: { id: string; email: string; username: string; displayName?: string | undefined };
+  org: { slug: string; name: string };
+  invites: OrgInviteRow[];
+  /** The most invites the org may hold open, from `ORG_INVITE_LIMIT`. */
+  limit: number;
+  /** How many count against it now: open ones, and ones withdrawn in the last day. */
+  counted: number;
+  /** False while sign-up is invite-only and the org's owner didn't come in by invite. */
+  canInvite: boolean;
+  notice?: OrgInvitesNotice;
+  /** What the form held when it was refused, so it is not typed again. */
+  form?: { email: string; role: OrgInviteRole };
+  /** An open invite to confirm withdrawing. */
+  confirm?: OrgInviteRow;
+}
+
+const STATE_LABELS: Record<OrgInviteState, string> = {
+  open: "Open",
+  expired: "Expired",
+  accepted: "Used",
+  withdrawn: "Withdrawn",
+};
+
+function invitedText(email: string, emailed: "queued" | "not_configured"): string {
+  return emailed === "queued"
+    ? `Invited ${email}. They'll get an email with how to join.`
+    : `Invited ${email}. This instance can't send email, so tell them yourself.`;
+}
+
+const InviteTable: FC<{ slug: string; invites: OrgInviteRow[] }> = ({ slug, invites }) => (
+  <div class="table-scroll">
+    <table class="table table-stack">
+      <thead>
+        <tr>
+          <th scope="col">Email</th>
+          <th scope="col">Role</th>
+          <th scope="col">State</th>
+          <th scope="col">Sent by</th>
+          <th scope="col">Expires</th>
+          <th scope="col">
+            <span class="visually-hidden">Actions</span>
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {invites.map((invite) => (
+          <tr key={invite.id}>
+            <td class="cell-primary">{invite.email}</td>
+            <td data-label="Role">{invite.role}</td>
+            <td data-label="State">
+              {STATE_LABELS[invite.state]}
+              {invite.state === "accepted" && invite.acceptedAt !== null
+                ? ` ${formatDate(invite.acceptedAt)}`
+                : ""}
+            </td>
+            <td data-label="Sent by">{invite.invitedBy}</td>
+            <td data-label="Expires">{formatDate(invite.expiresAt)}</td>
+            <td class="cell-actions">
+              {invite.state === "open" ? (
+                <a
+                  class="btn btn-small btn-danger"
+                  href={`/orgs/${slug}/invites?withdraw=${invite.id}#withdraw`}
+                >
+                  Withdraw
+                </a>
+              ) : (
+                "—"
+              )}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+);
+
+/**
+ * `GET /orgs/:slug/invites` — an org admin invites teammates, sees where each
+ * invite stands and withdraws open ones (SI-244). The same as
+ * `/api/orgs/:slug/invites`, without an agent or an HTTP call. Server-rendered
+ * with no script: withdrawing goes through a confirm card the list opens.
+ */
+export const OrgInvitesPage: FC<OrgInvitesPageProps> = ({
+  user,
+  org,
+  invites,
+  limit,
+  counted,
+  canInvite,
+  notice,
+  form,
+  confirm,
+}) => (
+  <Layout title={`Invites · ${org.name}`} user={user}>
+    <div class="page-header">
+      <h1>Invites to {org.name}</h1>
+    </div>
+
+    {notice !== undefined && (
+      <div
+        class={`card ${notice.kind === "error" ? "card-error" : "card-success"}`}
+        role={notice.kind === "error" ? "alert" : "status"}
+      >
+        <p class="settings-help settings-notice">
+          {notice.kind === "invited"
+            ? invitedText(notice.email, notice.emailed)
+            : notice.kind === "withdrawn"
+              ? "Invite withdrawn."
+              : notice.message}
+        </p>
+      </div>
+    )}
+
+    {confirm !== undefined && (
+      <div class="card danger-zone" id="withdraw">
+        <h2>Withdraw the invite for {confirm.email}?</h2>
+        <p>
+          It will no longer let them join. It still counts toward the org's open invites for a day.
+        </p>
+        <div class="settings-actions">
+          <form method="post" action={`/orgs/${org.slug}/invites/${confirm.id}/withdraw`}>
+            <button type="submit" class="btn btn-danger">
+              Withdraw invite
+            </button>
+          </form>
+          <a class="btn" href={`/orgs/${org.slug}/invites`}>
+            Cancel
+          </a>
+        </div>
+      </div>
+    )}
+
+    <div class="card" id="invite">
+      <h2>Invite a teammate</h2>
+      {canInvite ? (
+        <>
+          <p class="settings-help">
+            Someone without an account can sign up with the invited email and joins {org.name}.
+            Someone with an account joins once they accept. An invite works for 14 days. {counted}{" "}
+            of {limit} open invites used.
+          </p>
+          {/* `novalidate`: the server checks the value and re-renders with the reason. */}
+          <form method="post" action={`/orgs/${org.slug}/invites`} class="settings-form" novalidate>
+            <label>
+              Email
+              <input
+                type="email"
+                name="email"
+                required
+                maxlength={254}
+                autocomplete="off"
+                value={form?.email ?? ""}
+              />
+            </label>
+            <label>
+              Role
+              <select name="role">
+                <option value="member" selected={form?.role !== "admin"}>
+                  Member
+                </option>
+                <option value="admin" selected={form?.role === "admin"}>
+                  Admin
+                </option>
+              </select>
+            </label>
+            <button type="submit" class="btn btn-primary" disabled={counted >= limit}>
+              Invite
+            </button>
+          </form>
+        </>
+      ) : (
+        <p class="settings-help">
+          This organization can't send invites yet: its owner joined before invites. Ask the Stratum
+          team to invite your teammates.
+        </p>
+      )}
+    </div>
+
+    <div class="card" id="invites">
+      <h2>Invites</h2>
+      {invites.length === 0 ? (
+        <p class="settings-help">No invites yet.</p>
+      ) : (
+        <InviteTable slug={org.slug} invites={invites} />
+      )}
+    </div>
+  </Layout>
+);

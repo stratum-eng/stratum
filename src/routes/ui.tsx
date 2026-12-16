@@ -80,7 +80,7 @@ import { listIssueComments } from "../storage/issue-comments";
 import { getLabelsForIssues, listIssueLabels } from "../storage/issue-labels";
 import { getIssueByNumber, listIssues } from "../storage/issues";
 import { type OAuthGrantSummary, listGrantsForUser, revokeGrantForUser } from "../storage/oauth";
-import { listOrgsForUser } from "../storage/orgs";
+import { isOrgAdmin, listOrgsForUser } from "../storage/orgs";
 import { ownerHasClaims, usernameNamespaceTaken } from "../storage/project-namespace";
 import { listSecretNames } from "../storage/project-secrets";
 import { getProvenance } from "../storage/provenance";
@@ -597,6 +597,25 @@ async function githubConnectionView(
   return { state: "not_connected", canConnect: user.hasGitHubIdentity };
 }
 
+/**
+ * The orgs this account administers, for the settings page's links to their
+ * invites (SI-244). A failed read only hides the card.
+ */
+async function loadAdminOrgs(
+  db: D1Database,
+  userId: string,
+  logger: ReturnType<typeof createLogger>,
+): Promise<{ slug: string; name: string }[]> {
+  const orgs = await listOrgsForUser(db, logger, userId);
+  if (!orgs.success) return [];
+  const admins: { slug: string; name: string }[] = [];
+  for (const org of orgs.data) {
+    const admin = await isOrgAdmin(db, logger, org.id, userId);
+    if (admin.success && admin.data) admins.push({ slug: org.slug, name: org.name });
+  }
+  return admins;
+}
+
 /** The settings page plus everything it lists, in one round of loads. */
 async function renderSettings(
   c: Context<{ Bindings: Env }>,
@@ -610,21 +629,30 @@ async function renderSettings(
     formValues?: SettingsFormValues;
   } = {},
 ) {
-  const [agents, tokens, grants, usernameChange, invites, usageNotice, githubConnection] =
-    await Promise.all([
-      loadAgentSummaries(c.env.DB, user.id, logger),
-      loadApiTokens(c.env, user.id, logger),
-      loadOAuthGrants(c.env.DB, user.id, logger),
-      usernameChangeState(c.env, user, logger),
-      // Keyed off the service URL alone, not `betaGateEnabled`: codes minted while
-      // the gate was on stay redeemable after it is switched off, so gating the
-      // listing on the gate would hide real codes from the users holding them.
-      referralServiceConfigured(c.env)
-        ? fetchInviteCodes(c.env, user.id, logger)
-        : Promise.resolve(undefined),
-      usageBannerFor(c, logger),
-      githubConnectionView(c.env, user, logger),
-    ]);
+  const [
+    agents,
+    tokens,
+    grants,
+    usernameChange,
+    invites,
+    usageNotice,
+    githubConnection,
+    adminOrgs,
+  ] = await Promise.all([
+    loadAgentSummaries(c.env.DB, user.id, logger),
+    loadApiTokens(c.env, user.id, logger),
+    loadOAuthGrants(c.env.DB, user.id, logger),
+    usernameChangeState(c.env, user, logger),
+    // Keyed off the service URL alone, not `betaGateEnabled`: codes minted while
+    // the gate was on stay redeemable after it is switched off, so gating the
+    // listing on the gate would hide real codes from the users holding them.
+    referralServiceConfigured(c.env)
+      ? fetchInviteCodes(c.env, user.id, logger)
+      : Promise.resolve(undefined),
+    usageBannerFor(c, logger),
+    githubConnectionView(c.env, user, logger),
+    loadAdminOrgs(c.env.DB, user.id, logger),
+  ]);
   // A notice about the action just taken outranks a listing's own failure —
   // the caller needs to know what their POST did first.
   const notice = extras.notice ?? tokens.notice ?? grants.notice;
@@ -653,6 +681,7 @@ async function renderSettings(
       telemetryOptOut={telemetryOptOut}
       usageNotice={usageNotice}
       {...(githubConnection !== undefined ? { githubConnection } : {})}
+      adminOrgs={adminOrgs}
       // Threaded here rather than at each call site: this helper is the single
       // render path for the settings page, so the CSP nonce main added cannot
       // be forgotten by a future caller.
