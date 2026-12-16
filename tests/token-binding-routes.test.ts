@@ -558,8 +558,10 @@ describe("unbound credentials are unchanged", () => {
     );
   });
 
-  it("an unbound token lists the personal namespace, as before", async () => {
+  it("an unbound token lists the personal namespace and its orgs' projects (SI-285)", async () => {
     expect(await listedPaths(tokens.unbound)).toEqual([
+      "/@acme/app",
+      "/@globex/app",
       "/@owner/mine",
       "/@owner/other",
       "/@owner/public",

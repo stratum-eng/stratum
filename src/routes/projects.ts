@@ -61,7 +61,7 @@ import {
   updateImportStatus,
 } from "../storage/imports";
 import { resolveTagDetailsNative, startPointOnBranchNative } from "../storage/native-repo-checks";
-import { getOrg, getOrgBySlug } from "../storage/orgs";
+import { getOrg, getOrgBySlug, listOrgMembershipsForUser } from "../storage/orgs";
 import {
   claimNamespace,
   confirmOwnerNamespace,
@@ -87,6 +87,7 @@ import {
   updateProjectAfterSync,
   updateProjectSyncError,
 } from "../storage/sync";
+import { getUser } from "../storage/users";
 import type {
   ArtifactsCreateResult,
   CredentialBinding,
@@ -119,7 +120,7 @@ import {
   isBound,
   isDirectOwner,
 } from "../utils/authz";
-import type { AppError } from "../utils/errors";
+import { AppError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
@@ -492,12 +493,40 @@ app.post("/", async (c) => {
 async function listCandidateProjects(
   env: Env,
   binding: CredentialBinding,
-  username: string,
+  principal: { id: string; username: string },
   logger: Logger,
 ): Promise<Result<ProjectEntry[], AppError>> {
   switch (binding.kind) {
-    case "unbound":
-      return listProjectsByNamespace(env.STATE, getUserNamespace(username), logger);
+    case "unbound": {
+      // The principal's own namespace and every org they belong to (SI-285),
+      // as the dashboard lists them. Membership only nominates a namespace:
+      // `filterReadableProjects` still decides each project, so an org whose
+      // IP allowlist or second-factor rule refuses this request lists nothing.
+      let orgs: Awaited<ReturnType<typeof listOrgMembershipsForUser>>;
+      try {
+        orgs = await listOrgMembershipsForUser(env.DB, principal.id);
+      } catch (error) {
+        return {
+          success: false,
+          error: new AppError(
+            `Could not list the caller's organizations: ${error instanceof Error ? error.message : error}`,
+            "INTERNAL_ERROR",
+            500,
+          ),
+        };
+      }
+      const namespaces = [
+        getUserNamespace(principal.username),
+        ...orgs.map((org) => `@${org.slug}`),
+      ];
+      const projects: ProjectEntry[] = [];
+      for (const namespace of new Set(namespaces)) {
+        const listed = await listProjectsByNamespace(env.STATE, namespace, logger);
+        if (!listed.success) return listed;
+        projects.push(...listed.data);
+      }
+      return { success: true, data: projects };
+    }
     case "project": {
       const found = await getProjectById(env.STATE, binding.projectId, logger);
       if (found.success) return { success: true, data: [found.data] };
@@ -525,19 +554,35 @@ app.get("/", async (c) => {
   });
 
   const userId = c.get("userId");
-  const username = c.get("username");
   const agentOwnerId = c.get("agentOwnerId");
 
-  if (!userId || !username) {
+  // A user lists for themselves; an agent for its owner, filtered by the
+  // owner's access, so it never sees more than its owner could (SI-285).
+  const principalId = userId ?? agentOwnerId;
+  if (!principalId) return ok({ projects: [] });
+  let username: string | undefined = userId ? c.get("username") : undefined;
+  if (username === undefined) {
+    const owner = await getUser(c.env.DB, principalId, logger);
+    if (!owner.success) return ok({ projects: [] });
+    username = owner.data.username;
+  }
+  const principal = { id: principalId, username };
+
+  // `?namespace=` keeps one namespace's projects (SI-285); anything that
+  // isn't a namespace's shape lists nothing rather than everything.
+  const wanted = c.req.query("namespace");
+  const namespace =
+    wanted === undefined ? undefined : wanted.startsWith("@") ? wanted : `@${wanted}`;
+  if (namespace !== undefined && !/^@[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(namespace)) {
     return ok({ projects: [] });
   }
 
-  // An unbound caller lists their own namespace, as always. A bound token
-  // (#323) lists what it is bound to instead — its personal namespace would
-  // otherwise be filtered to nothing for an org- or foreign-project binding,
-  // which tells the MCP `list_projects` tool "you have no projects".
+  // An unbound caller lists their own namespace and their orgs'. A bound
+  // token (#323) lists what it is bound to instead — its personal namespace
+  // would otherwise be filtered to nothing for an org- or foreign-project
+  // binding, which tells the MCP `list_projects` tool "you have no projects".
   const binding = credentialBindingFrom(c);
-  const projectsResult = await listCandidateProjects(c.env, binding, username, logger);
+  const projectsResult = await listCandidateProjects(c.env, binding, principal, logger);
 
   if (!projectsResult.success) {
     logger.error("Failed to list projects", projectsResult.error);
@@ -546,7 +591,9 @@ app.get("/", async (c) => {
 
   const projects = await filterReadableProjects(
     c.env.DB,
-    projectsResult.data,
+    namespace === undefined
+      ? projectsResult.data
+      : projectsResult.data.filter((project) => project.namespace === namespace),
     binding,
     userId,
     agentOwnerId,

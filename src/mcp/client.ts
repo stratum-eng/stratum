@@ -142,8 +142,9 @@ export class StratumClient {
 
   // ── Projects ────────────────────────────────────────────────────────────
 
-  async listProjects() {
-    return this.request<{ projects: unknown[] }>("GET", "/api/projects");
+  async listProjects(namespace?: string) {
+    const query = namespace ? `?namespace=${encodeURIComponent(namespace)}` : "";
+    return this.request<{ projects: unknown[] }>("GET", `/api/projects${query}`);
   }
 
   async getProject(ref: ProjectRef) {

@@ -230,6 +230,34 @@ export async function listOrgsForUser(
   }
 }
 
+/** One org a user belongs to, as `whoami` lists it (SI-285). */
+export interface OrgMembershipSummary {
+  orgId: string;
+  slug: string;
+  role: string;
+}
+
+/**
+ * The orgs a user belongs to, with their role in each, ordered by slug
+ * (SI-285). Throws on a failed read, so a caller can tell "none" from
+ * "unknown".
+ */
+export async function listOrgMembershipsForUser(
+  db: D1Database,
+  userId: string,
+): Promise<OrgMembershipSummary[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT o.id AS org_id, o.slug AS slug, m.role AS role
+         FROM org_members m JOIN orgs o ON o.id = m.org_id
+        WHERE m.user_id = ?
+        ORDER BY o.slug`,
+    )
+    .bind(userId)
+    .all<{ org_id: string; slug: string; role: string }>();
+  return results.map((row) => ({ orgId: row.org_id, slug: row.slug, role: row.role }));
+}
+
 export async function addOrgMember(
   db: D1Database,
   logger: Logger,

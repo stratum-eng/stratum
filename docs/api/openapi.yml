@@ -257,8 +257,21 @@ paths:
     get:
       operationId: listProjects
       tags: [projects]
-      summary: List projects in the caller's namespace
-      description: Returns an empty list for unauthenticated callers. Results are filtered to projects the caller can read.
+      summary: List the projects the caller can work on
+      description: |
+        Lists the caller's own namespace and the namespace of every
+        organization they belong to, filtered to projects the caller can read
+        (an organization whose IP allowlist or second-factor rule refuses the
+        request is left out). An agent token, or a connection bound to an
+        agent, lists its owner's projects, filtered by the owner's access. A
+        token bound to one project or organization lists only that. Returns an
+        empty list for unauthenticated callers.
+      parameters:
+        - name: namespace
+          in: query
+          required: false
+          description: Only this namespace's projects, like `@acme` (the `@` is optional). A value that isn't a namespace lists nothing.
+          schema: { type: string }
       responses:
         "200":
           description: Projects the caller can read
@@ -6248,6 +6261,19 @@ paths:
                     properties:
                       id: { type: string }
                       username: { type: string }
+                  orgs:
+                    type: array
+                    description: |
+                      The organizations the user (or the agent's owner) belongs
+                      to. A token bound to one organization lists only that one;
+                      one bound to a project lists none. Left out if the
+                      memberships couldn't be read.
+                    items:
+                      type: object
+                      required: [slug, role]
+                      properties:
+                        slug: { type: string }
+                        role: { type: string }
         "401":
           $ref: "#/components/responses/Unauthorized"
     delete:
