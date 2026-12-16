@@ -3756,9 +3756,16 @@ describe("the workflow", () => {
     const steps = job(workflow, "work").steps;
     const names = steps.map((step) => step.name);
     const install = names.indexOf("Install");
-    expect(install).toBeGreaterThan(names.indexOf("Drop root for the agent"));
-    expect(install).toBeGreaterThan(names.indexOf("Start the Stratum relay"));
-    expect(install).toBeGreaterThan(names.indexOf("Trusted review feedback"));
+    // Every step the order is checked against must exist, or the check passes
+    // vacuously against -1.
+    for (const before of [
+      "Drop root for the agent",
+      "Start the Stratum relay",
+      "Trusted review feedback",
+    ]) {
+      expect(names.indexOf(before), before).toBeGreaterThanOrEqual(0);
+      expect(install, before).toBeGreaterThan(names.indexOf(before));
+    }
     const claude = steps.findIndex((step) =>
       step.uses?.startsWith("anthropics/claude-code-action"),
     );
