@@ -7,6 +7,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-16
+
+### Changed
+- **The welcome email links the quick start.** The email a newly admitted account gets now points to the quick start for invited teams, in both its text and HTML versions, before the invite codes.
+- **The sandbox evaluator and the post-merge check fetch their code inside the sandbox.** Both
+  now check the pinned commit out with git inside the Cloudflare Sandbox, using a short-lived
+  read-only token that is deleted before any project command runs, instead of Stratum reading
+  the whole repository and copying it in file by file. Large repositories and binary files no
+  longer pass through Stratum. The post-merge check now judges the merge commit itself rather
+  than the branch tip, skips rather than reverts when that commit cannot be checked out, and is
+  handed no token that can push. Both still need the `SANDBOX` binding, which is off by default.
+- Deleting an account now also removes the address and request path from its refused-request entries under an org's IP allowlist (`org.ip_access_denied`), and from its agents' (SI-180).
+- **The MCP guide says how to land a large generated file.** A regenerated lockfile
+  whose diff is too big to send through a tool call usually fits as a git bundle sent
+  in parts with `stratum_commit_part`: the bundle holds the file as a compressed delta
+  against the workspace's copy, often a tenth of the diff's size.
+- Creating a branch from a full commit sha no longer clones the default branch's history when the commit is within the last 5,000 commits of its first-parent history: the commit is found with a read of the repository and only the ref is pushed. A commit further back, or reachable only through a merge, is still checked against the full history (SI-211).
+- **Releases now come weekly, on Monday.** Between them a release is cut only for a
+  security fix. The hosted service still updates on every merge.
+- **A re-run at the same commit reuses the AI review.** Re-evaluating a change whose workspace hasn't moved since its last finished AI review, against the same base and under the same policy and model, records that review again instead of paying for a new one. Its reason says so. Add `?rereview=true` (or `rereview: true` on `stratum_evaluate_change`) to review again anyway. A review that was cut short is never reused.
+- **Background AI reviews are follow-ups too.** On an instance that runs AI reviews in the
+  background (`ASYNC_REVIEW`), a review after a follow-up push now reads only the commits since
+  the last review and re-checks its findings, as an inline review already did, including after a
+  catch-up merge of the default branch. Before, every background review read the whole change.
+- **Named review checks no longer force a full review.** A follow-up answers each check for the
+  whole change: one whose new optional `paths` globs the new commits don't touch keeps its last
+  answer, and any other is asked again from the new commits, told its last answer. A failed check
+  no longer stops the next push from being reviewed as a follow-up.
+- **The workshop dispatch's workflow and branch are settings.** `WORKSHOP_DISPATCH_WORKFLOW` and `WORKSHOP_DISPATCH_REF` name the workflow file and branch it starts (`workshop.yml` on `main` by default); a value that isn't a plain file or branch name stops it without a request. It still does nothing unless `WORKSHOP_DISPATCH_PROJECT` names a project on your instance, so a self-hosted deploy that copies Stratum's `wrangler.toml` makes no GitHub request (SI-234).
+- **Finished workspaces are deleted a week after their change merges.** The nightly sweep deletes a workspace 7 days after its change merged, when no other change from it is open and nothing was pushed to it after the change's last evaluated commit, through the same delete path as before. A project admin can turn this off under **Workspaces** on the project's settings page, or with `POST /api/projects/{namespace}/{slug}/workspace-cleanup`. Every workspace is still deleted after 30 days with no open change; a rejected change's workspace waits for those 30 days.
+- **Invite addresses aren't kept once they're no longer needed.** The daily housekeeping now deletes org invites 30 days after they were used, withdrawn, declined or expired, and instance sign-up invites never used within 90 days. A used sign-up invite keeps its row (it records that the account came in by invite) but loses its email address once the account exists, and the admin's invites page shows "Address removed" for it. The trust page lists both.
+- A workspace commit sent as a bundle or a git diff no longer checks out the workspace's files first. The bundle only adds objects and moves a ref, and the diff is staged against an index written straight from the head tree, so a large repository no longer holds every file's contents in memory a second time during these commits (SI-45).
+
+### Security
+- **The docs site is built with Astro 7, Starlight 0.43 and sharp 0.35.** This clears
+  the build-time advisories in Astro 5, its bundled sharp 0.34 and Zod that the
+  dependency audit allowed until now. Pages, search, the sitemap and `llms.txt` are
+  unchanged.
+
+### Added
+- `block` in the policy's `llm` entry: `[blocker]` or `[blocker, major]`. With it set, the AI review passes or fails a change on findings of those severities alone, not on its score, so `[blocker]` lets a change with only major findings through while still listing them. Unset, the review blocks as before (SI-131).
+- Audit log retention: an operator can set `AUDIT_LOG_RETENTION_DAYS` (90 to 36,500 days) to have the daily housekeeping delete older audit entries. Unset, every entry is kept as before, and the database refuses to delete anything from the last 90 days (SI-180).
+- **An off-by-default switch for Zero Data Retention on AI review calls.** Operators can set `AI_GATEWAY_ZDR=on` to have review calls to third-party models through AI Gateway (such as `openai/gpt-5.6-luna`) send `cf-aig-zdr: true`, so the model's provider keeps neither the request nor the response. Any other value leaves it off, and it is never sent for Workers AI models. Turn it on only for a model Cloudflare serves under Zero Data Retention.
+- **Conditional issue edits.** `PATCH .../issues/{number}` and `stratum_update_issue`
+  take the issue's `updatedAt` as you read it (`ifUpdatedAt` / `if_updated_at`) and
+  write only if nobody changed the issue since; otherwise they answer `409
+  ISSUE_CHANGED` with the current issue and write nothing.
+- **A promoted change can open ready for review.** With `promotion: { openAs: ready_when_gates_pass }` in the policy on a project's default branch, a change whose gates passed on the revision being pushed opens its pull request ready for review, an agent's promotion included, and promoting it again keeps it ready. `draft: true` still opens a draft, and the default stays a draft. The promote answer now says `readyForReview`, and why a pull request is a draft when the setting is on.
+- **This month's AI review cost on project settings.** A project's Settings page shows how many AI reviews of its changes ran this calendar month (UTC), their total cost and the median cost per review. Reviews with no dollars recorded (the project's own key, or a model with no price) are listed as not priced and left out of both figures. Only people who can write to the project see it.
+- **An admin page for sign-up invites.** Signed in as the instance's `ADMIN_EMAIL` account, `/admin/invites` lists every invite with its note, who added it and whether it was used, adds one by email address or GitHub login, and withdraws an unused one after a confirm step. Everyone else gets a 404. It uses the same checks and audit entries as `/api/admin/signup-invites`.
+- **Invited people get an email.** Adding an email address to the sign-up invite list, on `/admin/invites` or through `POST /api/admin/signup-invites`, emails them the sign-up link and the quick start for invited teams. Clear the box on the page, or send `"notify": false`, to skip it. Adding the same address again sends nothing, a GitHub-login invite sends nothing, and a failed send leaves the invite in place and says so.
+- **Import and sync private GitHub repositories.** A private GitHub repository can now be imported when the Stratum GitHub App is installed on it and the installation is linked to the project's owner. Its pushes sync, and its issues import (with the App's Issues: read permission). Every operation uses a token limited to that one repository with read-only access, minted for the operation and never stored or logged. Without a linked installation, the import is refused with a message that names the fix. A private repository's project is always private.
+- **Install the GitHub App from Stratum.** The GitHub App setup page now starts with an **Install on GitHub** step, so an invited team can install the Stratum GitHub App without asking for the link. A project imported from GitHub that no linked installation covers tells its writers to connect GitHub, and the sign-up invite email links the setup page. Operators can set the App's slug with `GITHUB_APP_SLUG`; without it, the page reads the slug from GitHub.
+- **Stratum says when a project has no policy file.** Without `.stratum/policy.yaml` (or `stratum.config.json`) on the default branch, a change's only evaluators are the secret scan and the default size limits. The project page now tells its writers so and offers the starter policy to copy, and the change page, the GitHub evaluation comment and the change API (`policyAbsent: true`, which MCP answers carry) say which gates ran.
+- Check a policy file before committing it: `stratum policy check <project> [file]`, the MCP tool `stratum_check_policy` and `POST /api/projects/{namespace}/{slug}/policy/check`. They run the merge gate's own rules and return each problem with its line and column, so a broken `.stratum/policy.yaml` no longer blocks every merge before anyone sees why (SI-229).
+- **A `first-change` prompt on the MCP server.** Agents connected to Stratum can fetch a walk-through of their first change on a project, from a workspace to a pull request with the verdict on it, including what stays with a person. In Claude Code it's `/mcp__stratum__first-change @acme/api`. The server now advertises the `prompts` capability and answers `prompts/list` and `prompts/get`.
+- **A history of launch-bar runs for the review eval.** `npm run eval:review` now prints one table row per run (date, commit, reviewer, budget, repeats, bar recall with the range across rounds, median and mean dollars per review, and each bar's verdict), and `--record` appends it to `docs/developer/launch-bar-runs.md`, so progress toward the launch bars across models, prompts and budgets is in one place.
+- **Agents can read the pull request's review through Stratum.** The new MCP tool `stratum_get_pr_feedback` (and `GET /api/changes/{id}/pr-feedback`) returns a promoted change's GitHub reviews, line comments and conversation comments, read through the Stratum GitHub App with a read-only token for that one repository. Each item says whether it came after the change was last promoted, so an agent without a GitHub credential of its own can answer the review.
+- **Org admins can invite their teammates.** `POST /api/orgs/{slug}/invites` (and the MCP tool `stratum_invite_org_member`) invites a teammate by email with a role. Stratum attempts an email to the address after answering (`emailed: "queued"` says it was attempted, not delivered). Someone without an account gets an invite that lets that address sign up, even while sign-up is invite-only, and joins the org; someone with an account joins when they accept (`stratum_accept_org_invite`). The answer is the same either way, so inviting never shows whether an address has an account. Invites last 14 days, admit only the address they name, and each org holds up to `ORG_INVITE_LIMIT` open invites (10 by default; a withdrawn one counts for a day, an expired one doesn't). While sign-up is invite-only, only an org whose owner signed up from an invite may send them, except an org the instance administrator owns or the instance administrator inviting as an org admin. Every send, use and withdrawal is audited, and the instance administrator sees and can withdraw them on the invites page.
+- **Add or remove an org member by username.** `POST /api/orgs/{slug}/members` takes `{ "username": "sam" }` (or `@sam`) as well as `userId`, exactly one; `DELETE /api/orgs/{slug}/members/by-username/{username}` removes by name; and `stratum_add_org_member` and `stratum_remove_org_member` take `username`. An unknown username answers `404 USER_NOT_FOUND` and says nothing about email. The org's members page has an **Add member** form for admins.
+- **An invites page for org admins.** `/orgs/{slug}/invites`, linked from Settings under Organizations, lets an org admin invite a teammate by email with a role, see each invite's state, and withdraw open ones, without an agent or an API call. It holds to the same limits as `POST /api/orgs/{slug}/invites`: org admins only, the per-org cap, the invite-only rule, the same answer for every address, and audit.
+- **Join or decline an org invite from the dashboard.** When an org admin invites an email that already has an account, the dashboard shows the invite, naming the org and who sent it, with **Join** and **Decline**. Join adds you with the invite's role; Decline closes it and is audited as `org_invite.declined`. The invite email now links to the dashboard. `GET /api/me/org-invites` and the MCP tool `stratum_list_my_org_invites` list your own open invites.
+- **Change an org member's role.** Org admins can make a member an admin or an admin a member with `PATCH /api/orgs/{slug}/members/{uid}`, the MCP tool `stratum_set_org_member_role`, or the new members page at `/orgs/{slug}/members` (linked from Settings under Organizations). Team memberships stay as they were, and each change is audited as `org.member.role_changed` with the old and new role.
+- **Resend or renew an org invite.** On the org invites page, or with `POST /api/orgs/{slug}/invites/{id}/resend` and `.../renew`, an org admin can send an open invite's email again (once per invite in 24 hours) or give an expired, unused invite a fresh 14 days and send its email. Neither changes the address or role, and no new invite is made, so a retry no longer uses up a slot the way withdrawing and inviting again did. A renewed invite counts toward the org's cap. Both are audited (`org_invite.resent`, `org_invite.renewed`) without the address.
+
+### Fixed
+- **First-party CI caps decide jobs one at a time.** With `CI_EXECUTOR_MONTHLY_MINUTES`
+  or `CI_EXECUTOR_MONTHLY_USD` set, two CI jobs dispatched at the same moment were
+  each judged against counts the other wasn't settled in, so both could be refused
+  though there was room for one. A job now waits to be admitted, counts toward
+  neither cap until it is, and is admitted in one database write that counts
+  again, so jobs decided together are let through as they would be one after the
+  other. A job superseded after it started also keeps its remaining time counted
+  until its deadline, since its container may run on if the executor's cancel
+  doesn't reach it.
+- **Editing a change's title or description gets a fresh AI review.** A re-run at the same commit used to reuse the last AI review even after the description was edited, so no model read the new words. The review's identity now includes the title and description it read; a re-run after an edit reviews again, and an unchanged change still reuses its review at no cost.
+- **An org always keeps an admin.** Demoting the last admin, including through `POST /api/orgs/{slug}/members`, is now refused with `409 LAST_ORG_ADMIN`.
+- **A long build is no longer taken over while it is still running.** Builds of a
+  change's diff run one at a time in each worker, and a build whose request was
+  cancelled is taken over once its heartbeat stops. A long synchronous step could
+  make a live build look stopped, so a second build could start beside it and run
+  the worker out of memory. A waiting build now takes over only after six of its
+  own checks, five seconds apart, find the heartbeat unmoved.
+- **The daily review spend check compares like with like.** Every platform-paid AI Gateway call now carries the deployment it came from, and the daily comparison of recorded review spend with AI Gateway's cost counts only this deployment's review calls, leaving staging's and the canary's out. It no longer filters to Workers AI, so the third-party reviewer model's cost is counted. A day with any calls from before the tag is skipped rather than compared.
+
 ## [0.9.0] - 2026-12-15
 
 ### Fixed
@@ -2668,7 +2753,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes, GitHub import/sync, server-rendered web UI, email and GitHub OAuth authentication,
   API tokens, agent identities, and provenance tracking.
 
-[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/stratum-eng/stratum/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/stratum-eng/stratum/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/stratum-eng/stratum/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/stratum-eng/stratum/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/stratum-eng/stratum/compare/v0.6.0...v0.7.0
