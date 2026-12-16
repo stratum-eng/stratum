@@ -336,30 +336,61 @@ describe("the empty dashboard's setup steps read the person's own state (SI-270)
   }
 
   it("shows nothing done for a person in no org with nothing linked", async () => {
-    expect(done(await dashboard(TOKENS.loner))).toEqual([false, false, false]);
+    expect(done(await dashboard(TOKENS.loner))).toEqual([false, false, false, false]);
   });
 
   it("marks the org step done for an org member", async () => {
-    expect(done(await dashboard(TOKENS.writer))).toEqual([true, false, false]);
+    expect(done(await dashboard(TOKENS.writer))).toEqual([true, false, false, false]);
   });
 
   it("marks the App step done once an installation is linked to them or their org", async () => {
     await installation(1, "user:usr_loner");
-    expect(done(await dashboard(TOKENS.loner))).toEqual([false, true, false]);
+    expect(done(await dashboard(TOKENS.loner))).toEqual([false, true, false, false]);
     await installation(2, "org:org_acme");
-    expect(done(await dashboard(TOKENS.admin))).toEqual([true, true, false]);
+    expect(done(await dashboard(TOKENS.admin))).toEqual([true, true, false, false]);
   });
 
   it("doesn't count an unlinked, suspended or someone else's installation", async () => {
     await installation(3, null);
     await installation(4, "user:usr_loner", true);
     await installation(5, "user:usr_admin");
-    expect(done(await dashboard(TOKENS.loner))).toEqual([false, false, false]);
+    expect(done(await dashboard(TOKENS.loner))).toEqual([false, false, false, false]);
+  });
+
+  it("marks the agent step done for a live MCP connection or an agent token (SI-286)", async () => {
+    await env.DB.prepare(
+      `INSERT INTO oauth_clients (id, client_name, redirect_uris, scope, token_endpoint_auth_method, created_at)
+       VALUES ('cli_1', 'Editor', '["http://127.0.0.1/cb"]', 'mcp:read', 'none', '2026-12-01T00:00:00Z')`,
+    ).run();
+    await env.DB.prepare(
+      `INSERT INTO oauth_tokens (id, access_token_hash, client_id, user_id, scope, access_expires_at, created_at)
+       VALUES ('tok_1', 'h1', 'cli_1', 'usr_loner', 'mcp:read', '2999-01-01T00:00:00Z', '2026-12-01T00:00:00Z')`,
+    ).run();
+    expect(done(await dashboard(TOKENS.loner))).toEqual([false, false, false, true]);
+    await env.DB.prepare(
+      "INSERT INTO agents (id, name, owner_id, token_hash) VALUES ('agt_1', 'bot', 'usr_writer', 'h2')",
+    ).run();
+    expect(done(await dashboard(TOKENS.writer))).toEqual([true, false, false, true]);
+  });
+
+  it("doesn't count a revoked connection or an agent made for a connection", async () => {
+    await env.DB.prepare(
+      `INSERT INTO oauth_clients (id, client_name, redirect_uris, scope, token_endpoint_auth_method, created_at)
+       VALUES ('cli_1', 'Editor', '["http://127.0.0.1/cb"]', 'mcp:read', 'none', '2026-12-01T00:00:00Z')`,
+    ).run();
+    await env.DB.prepare(
+      `INSERT INTO oauth_tokens (id, access_token_hash, client_id, user_id, scope, access_expires_at, created_at, revoked_at)
+       VALUES ('tok_1', 'h1', 'cli_1', 'usr_loner', 'mcp:read', '2999-01-01T00:00:00Z', '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z')`,
+    ).run();
+    await env.DB.prepare(
+      "INSERT INTO agents (id, name, owner_id, token_hash, credential) VALUES ('agt_2', 'bot', 'usr_loner', 'h3', 'oauth_grant')",
+    ).run();
+    expect(done(await dashboard(TOKENS.loner))).toEqual([false, false, false, false]);
   });
 
   it("shows a step not done, not an error, when its lookup fails", async () => {
     await env.DB.prepare("DROP TABLE github_app_installations").run();
-    expect(done(await dashboard(TOKENS.writer))).toEqual([true, false, false]);
+    expect(done(await dashboard(TOKENS.writer))).toEqual([true, false, false, false]);
   });
 });
 

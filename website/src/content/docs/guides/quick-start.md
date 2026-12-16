@@ -131,7 +131,15 @@ Connect your agent to Stratum. For Claude Code:
 claude mcp add --transport http stratum https://app.usestratum.dev/mcp
 ```
 
-The first tool call opens your browser to sign in and approve access. Then ask
+Settings shows your instance's address and this command under **Connected
+applications**; click either to select all of it.
+
+The first tool call opens your browser to sign in and approve access. The page
+asks who the agent connects as. Choose **Me** to let it do everything you can,
+including merging. Choose **A new agent** to give it an identity of its own,
+so its work is marked as the agent's: it can fork, commit, open and promote
+changes and file issues, but it can't merge, reject, review or triage issues.
+[Connecting as an agent](/guides/mcp/#connecting-as-an-agent) has the details. Then ask
 the agent for a small, real change, and to open it through Stratum. The server's
 `first-change` prompt gives the agent the whole walk-through; in Claude Code,
 run it with your project:
