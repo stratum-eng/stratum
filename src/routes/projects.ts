@@ -213,13 +213,18 @@ app.post("/", async (c) => {
   // routes/form-pages.tsx).
   const isForm = !contentType.includes("application/json");
   const formName = typeof body.name === "string" ? body.name : undefined;
+  const formOrg = typeof body.org === "string" && body.org !== "" ? body.org : undefined;
   const backToForm = (code: string, status: 400 | 409) =>
     renderNewProjectPage(
       c,
       logger,
       {
         error: newProjectError(code),
-        values: { mode: "blank", ...(formName !== undefined ? { name: formName } : {}) },
+        values: {
+          mode: "blank",
+          ...(formName !== undefined ? { name: formName } : {}),
+          ...(formOrg !== undefined ? { org: formOrg } : {}),
+        },
       },
       status,
     );
@@ -672,13 +677,22 @@ app.post(
         // The form is re-rendered from this request, with its own values, not
         // redirected with them in the query: a link that prefilled an import URL
         // could lure someone into importing a repository of the sender's choosing.
+        // An import into an org came from the form's Owner select (SI-252): a
+        // refilled form keeps it chosen, so "Import anyway" goes to the same place.
+        const importOrg =
+          namespace === getUserNamespace(username) ? {} : { org: namespace.slice(1) };
         const refuseToForm = async (
           code: string,
           values: NewProjectFormValues,
           status: 400 | 403 = 400,
         ) => {
           await releaseImportLock(c.env.STATE, namespace, slug, logger);
-          return renderNewProjectPage(c, logger, { error: newProjectError(code), values }, status);
+          return renderNewProjectPage(
+            c,
+            logger,
+            { error: newProjectError(code), values: { ...values, ...importOrg } },
+            status,
+          );
         };
         if (!isValidSlug(slug)) {
           if (isForm) {
@@ -822,6 +836,7 @@ app.post(
           mode: "import" as const,
           name: slug,
           ...(typeof body.url === "string" ? { url: body.url } : {}),
+          ...importOrg,
         };
         if (!isValidRepoUrl(body.url) && !isValidGitHubUrl(body.url)) {
           if (isForm) return refuseToForm(NEW_PROJECT_ERROR_INVALID_URL, formValues);

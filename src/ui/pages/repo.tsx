@@ -18,6 +18,7 @@ interface RepoProps {
     namespace: string;
     slug: string;
     visibility?: string;
+    ownerType?: "user" | "org" | "agent";
     remote: string;
     createdAt: string;
     sourceUrl?: string;

@@ -15,6 +15,11 @@ export interface ProjectRef {
   namespace: string;
   slug: string;
   visibility?: string;
+  /**
+   * Whose namespace the project is in. Shown beside the name (SI-252), so a
+   * project imported into a personal namespace by mistake is plain to see.
+   */
+  ownerType?: "user" | "org" | "agent";
 }
 
 /** Tabs shown on a phone before the rest move into "More" (DESIGN.md, "Tabs"). */
@@ -107,6 +112,8 @@ export const ProjectHeader: FC<ProjectHeaderProps> = ({
           ) : (
             <h1 class="project-crumb-title">{crumb}</h1>
           )}
+          {project.ownerType === "org" && <span class="badge badge-owner">Organization</span>}
+          {project.ownerType === "user" && <span class="badge badge-owner">Personal</span>}
           {project.visibility === "public" && <span class="badge badge-public">Public</span>}
         </div>
         {children ? <div class="header-actions">{children}</div> : null}

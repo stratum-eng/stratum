@@ -14,6 +14,7 @@
 import type { Context, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { ImportSizeCheck } from "../services/import-size-check";
+import { listOrgsForUser } from "../storage/orgs";
 import { getUser } from "../storage/users";
 import { listDeliveries, listWebhooks } from "../storage/webhooks";
 import type { Env, ProjectEntry } from "../types";
@@ -22,8 +23,10 @@ import {
   type NewProjectError,
   type NewProjectFormValues,
   NewProjectPage,
+  type ProjectOwnerChoice,
 } from "../ui/pages/new-project";
 import { type WebhookFormError, type WebhookFormValues, WebhooksPage } from "../ui/pages/webhooks";
+import { effectiveOrgAccessLevel } from "../utils/authz";
 import { createLogger } from "../utils/logger";
 
 type Logger = ReturnType<typeof createLogger>;
@@ -53,6 +56,30 @@ export async function getCurrentUser(
 type FormStatus = ContentfulStatusCode;
 
 /**
+ * The organizations the person can create a project in, for the new-project
+ * form's Owner select (SI-252): those where they are an owner or admin, or on
+ * a team with write. Each is checked with the same rule project creation and
+ * import apply (`effectiveOrgAccessLevel`, so an org's second-factor and IP
+ * rules count), without recording a refusal: listing is not an attempt. The
+ * POST checks again, so this only decides what is offered.
+ */
+export async function projectOwnerChoices(
+  db: D1Database,
+  logger: Logger,
+  userId: string,
+): Promise<ProjectOwnerChoice[]> {
+  const orgs = await listOrgsForUser(db, logger, userId);
+  if (!orgs.success) return [];
+  const levels = await Promise.all(
+    orgs.data.map((org) => effectiveOrgAccessLevel(db, org.id, userId, false)),
+  );
+  return orgs.data
+    .filter((_, index) => levels[index] === "write" || levels[index] === "admin")
+    .map((org) => ({ slug: org.slug, name: org.name }))
+    .sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+/**
  * The new-project form, optionally with a refusal and the values the user
  * submitted. `values` must come from the request body being refused, never
  * from the query string (see the module comment).
@@ -69,9 +96,11 @@ export async function renderNewProjectPage(
   status: FormStatus = 200,
 ): Promise<Response> {
   const user = await getCurrentUser(c, logger);
+  const owners = user ? await projectOwnerChoices(c.env.DB, logger, user.id) : [];
   return c.html(
     <NewProjectPage
       user={user}
+      owners={owners}
       nonce={c.get("cspNonce") ?? ""}
       error={form.error}
       {...(form.values !== undefined ? { values: form.values } : {})}
@@ -173,6 +202,7 @@ async function submittedValues(c: Context<{ Bindings: Env }>): Promise<NewProjec
     mode,
     ...(typeof name === "string" ? { name } : {}),
     ...(typeof form.url === "string" ? { url: form.url } : {}),
+    ...(typeof form.org === "string" && form.org !== "" ? { org: form.org } : {}),
   };
 }
 

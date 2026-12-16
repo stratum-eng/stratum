@@ -19,6 +19,8 @@ export const COMPONENTS_CSS = `/* Sentence case, xs/500 (DESIGN.md "Badges"). */
 .badge-merged   { background: var(--merged-surface); color: var(--merged-text); }
 .badge-rejected { background: var(--danger-surface); color: var(--error-text); }
 .badge-public   { background: var(--success-surface); color: var(--success-text); margin-left: 0.5rem; font-size: 0.75rem; }
+/* Whose namespace a project is in, beside its name (SI-252): neutral, like a label. */
+.badge-owner    { margin-left: 0.5rem; font-size: 0.75rem; }
 
 /* Status badges (sync + import cards) */
 .badge-info     { background: var(--info-surface); color: var(--info-text); }
