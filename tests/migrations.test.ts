@@ -284,6 +284,85 @@ describe("migrations", () => {
     db.close();
   });
 
+  it("adds the terms columns to users without touching a row (SI-262)", () => {
+    const db = new DatabaseSync(":memory:");
+    const target = "113_users_terms_acceptance.sql";
+    for (const [name, sql] of migrations) if (name < target) db.exec(sql);
+    const insert = db.prepare(
+      `INSERT INTO users (id, email, username, token_hash, created_at, telemetry_opt_out,
+         display_name, deleting_at, disabled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const rows: Array<Array<string | number | null>> = [
+      // Plain, opted out with a display name, deleting, and disabled.
+      ["usr_a", "a@example.com", "alice", "hash_a", "2026-01-01 00:00:00", 0, null, null, null],
+      ["usr_b", "b@example.com", "bob", "hash_b", "2026-02-01 00:00:00", 1, "Bob B", null, null],
+      [
+        "usr_c",
+        "c@example.com",
+        "carol",
+        "hash_c",
+        "2026-03-01 00:00:00",
+        0,
+        null,
+        "2026-12-01T00:00:00.000Z",
+        null,
+      ],
+      [
+        "usr_d",
+        "d@example.com",
+        "dave",
+        "hash_d",
+        "2026-04-01 00:00:00",
+        0,
+        null,
+        null,
+        "2026-12-02T00:00:00.000Z",
+      ],
+    ];
+    for (const row of rows) insert.run(...row);
+    const all = () => db.prepare("SELECT * FROM users ORDER BY id").all();
+    const count = () => (db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n;
+    const before = all();
+    expect(count()).toBe(rows.length);
+
+    db.exec(migrations.find(([name]) => name === target)?.[1] ?? "");
+
+    expect(count()).toBe(rows.length);
+    const after = all() as Array<Record<string, unknown>>;
+    // Every existing column keeps its value; the two new ones are NULL.
+    expect(after.map(({ terms_version, terms_accepted_at, ...rest }) => rest)).toEqual(before);
+    for (const row of after) {
+      expect(row.terms_version).toBeNull();
+      expect(row.terms_accepted_at).toBeNull();
+    }
+    const columns = (
+      db.prepare("PRAGMA table_info(users)").all() as Array<{
+        name: string;
+        notnull: number;
+        dflt_value: unknown;
+      }>
+    ).filter((column) => column.name.startsWith("terms_"));
+    expect(columns).toEqual([
+      expect.objectContaining({ name: "terms_version", notnull: 0, dflt_value: null }),
+      expect.objectContaining({ name: "terms_accepted_at", notnull: 0, dflt_value: null }),
+    ]);
+
+    // What the code deployed before it still writes: an INSERT without them.
+    db.prepare(
+      "INSERT INTO users (id, email, username, token_hash, telemetry_opt_out) VALUES (?, ?, ?, ?, ?)",
+    ).run("usr_e", "e@example.com", "erin", "hash_e", 0);
+    expect(
+      db.prepare("SELECT terms_version, terms_accepted_at FROM users WHERE id = 'usr_e'").get(),
+    ).toEqual({ terms_version: null, terms_accepted_at: null });
+    // And what this change writes.
+    db.prepare(
+      `INSERT INTO users (id, email, username, token_hash, telemetry_opt_out, terms_version,
+         terms_accepted_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run("usr_f", "f@example.com", "frank", "hash_f", 0, "2026-12-01", "2026-12-16T00:00:00.000Z");
+    expect(count()).toBe(rows.length + 2);
+    db.close();
+  });
+
   it("produces the load-bearing schema", () => {
     const db = applyAllMigrations();
     const tables = tableNames(db);
