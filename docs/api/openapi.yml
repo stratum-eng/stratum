@@ -7104,6 +7104,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: >-
+            The job could not be stored, after three tries. Nothing was started
+            and no job id was given out; send the request again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
     get:
       operationId: listBulkImportJobs
       tags: [bulk-import]
