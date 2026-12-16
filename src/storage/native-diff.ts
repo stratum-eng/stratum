@@ -42,7 +42,7 @@ import {
   getDiffBetweenRepos,
   submoduleUnsupportedError,
 } from "./git-ops";
-import { withNativeRepo } from "./native-reads";
+import { readNatively } from "./native-reads";
 
 /** What {@link getDiffBetweenRepos} answers on success. */
 export type ChangeDiffResult = Extract<
@@ -360,8 +360,8 @@ export async function getDiffBetweenReposNative(
 
   let outer: Result<Result<Result<ChangeDiffResult, AppError>, AppError>, AppError>;
   try {
-    outer = await withNativeRepo(artifacts, workspaceRemote, logger, (workspaceRepo) =>
-      withNativeRepo(artifacts, baseRemote, logger, (baseRepo) =>
+    outer = await readNatively("diff", artifacts, workspaceRemote, logger, (workspaceRepo) =>
+      readNatively("diff-base", artifacts, baseRemote, logger, (baseRepo) =>
         // Anything thrown here (a budget, a missing object, a method the
         // runtime lacks) comes back as an error from withNativeRepo.
         buildNative(workspaceRepo, baseRepo, branch),

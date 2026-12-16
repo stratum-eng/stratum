@@ -380,6 +380,35 @@ describe("the alert for an added model", () => {
     expect(await openAlerts(env)).toHaveLength(1);
   });
 
+  it("leaves an open alert as it is when configured native read counts cannot be read (SI-257)", async () => {
+    const { env } = makeEnv({ CANARY_EXTRA_MODELS: LUNA, AI: makeAi([LUNA]) } as Partial<Env>);
+    expect((await runEvaluationHealthCheck(env, logger, NOW)).alert.status).toBe("opened");
+    // The next day the model passes, but the analytics API is down.
+    const sql = vi.fn(async () => new Response("unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", sql);
+    try {
+      const next = await runEvaluationHealthCheck(
+        {
+          ...env,
+          AI: makeAi(),
+          CLOUDFLARE_ACCOUNT_ID: "acct_1",
+          REVIEW_RECONCILE_API_TOKEN: "token",
+          STRATUM_ENVIRONMENT: "production",
+        },
+        logger,
+        NOW,
+      );
+      expect(sql).toHaveBeenCalled();
+      expect(next.alert).toEqual({
+        status: "unchanged",
+        why: "the native read counts could not be read",
+      });
+      expect(await openAlerts(env)).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("says nothing about added models when only the canary's own model fails", async () => {
     const { env } = makeEnv({
       CANARY_EXTRA_MODELS: LUNA,

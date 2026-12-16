@@ -86,6 +86,7 @@ import { webhooksRouter } from "./routes/webhooks";
 import { workspaceCleanupSettingsRouter } from "./routes/workspace-cleanup-settings";
 import { workspacesRouter } from "./routes/workspaces";
 import { runScheduledJobs } from "./scheduled";
+import { setNativeReadSink } from "./storage/native-read-meter";
 import { createSession } from "./storage/sessions";
 import { createUser, getUserByEmail } from "./storage/users";
 import type {
@@ -433,12 +434,19 @@ app.onError((err, c) => {
 });
 
 export default {
-  fetch: app.fetch,
+  fetch(...args: Parameters<typeof app.fetch>) {
+    // Native repository reads are counted on this deployment's own dataset (SI-257).
+    const env = args[1] as Partial<Env> | undefined;
+    setNativeReadSink(env?.ANALYTICS, env?.STRATUM_ENVIRONMENT);
+    return app.fetch(...args);
+  },
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    setNativeReadSink(env.ANALYTICS, env.STRATUM_ENVIRONMENT);
     const logger = createLogger({ component: "scheduled" });
     runScheduledJobs(event.cron, env, logger, (promise) => ctx.waitUntil(promise));
   },
   async queue(batch: MessageBatch<unknown>, env: Env, ctx?: ExecutionContext): Promise<void> {
+    setNativeReadSink(env.ANALYTICS, env.STRATUM_ENVIRONMENT);
     const logger = createLogger({ component: "queue" });
 
     // Route by queue-name prefix: Cloudflare queues are account-level, so each

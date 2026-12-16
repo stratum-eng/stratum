@@ -21,7 +21,7 @@
  */
 import type { ArtifactsNamespace } from "../types";
 import type { Logger } from "../utils/logger";
-import { withNativeRepo } from "./native-reads";
+import { readNatively } from "./native-reads";
 
 /** At most this many unseen tips are read while a page waits; more are read after it. */
 export const MAX_TIP_READS = 20;
@@ -106,7 +106,7 @@ export function nativeTipDateReader(
 ): TipDateReader {
   return async (oids) => {
     if (oids.length === 0) return {};
-    const result = await withNativeRepo(artifacts, remote, logger, async (repo) => {
+    const result = await readNatively("tip-date", artifacts, remote, logger, async (repo) => {
       const dates: TipDates = {};
       let next = 0;
       const worker = async () => {

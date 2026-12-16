@@ -1,0 +1,2 @@
+### Added
+- **The daily evaluation health check counts native reads that fall back to a clone.** Each read through the Artifacts binding is counted per helper in the existing `ANALYTICS` dataset, and the check logs the last day's reads and fallbacks per helper. It reports a helper that falls back on more than a fifth of its reads. Reading the counts needs `CLOUDFLARE_ACCOUNT_ID` and the `REVIEW_RECONCILE_API_TOKEN` secret; without them the check logs why and reports nothing.

@@ -21,6 +21,11 @@
  * - **Queue wait** (SI-122): the last day's p50 and p95 wait between a run
  *   being requested and a consumer picking it up, logged with the result. The
  *   alert on it runs hourly; see `evaluation-queue-health.ts`.
+ * - **Native reads that fell back to a clone** (SI-257), per helper, from the
+ *   Analytics Engine points `readNatively` writes. Logged every day so the
+ *   clone fallbacks can be removed once they stop (SI-137); a finding only
+ *   when a helper falls back on more than a fifth of its reads, which means
+ *   native reads are broken for it.
  * - **Advisory reviews that didn't finish** (SI-104). An advisory review never
  *   fails a change, so one that times out or errors on every run leaves every
  *   change green with nothing reviewed. Its reason starts with the advisory
@@ -41,6 +46,7 @@ import { WorkersAiProvider, gatewayZdrEnabled, operatorGateway } from "../evalua
 import { type ReviewCase, reviewCase } from "../evaluation/review-eval";
 import type { EvalPolicy, LlmEvaluatorConfig } from "../evaluation/types";
 import { parseOutcome } from "../storage/eval-runs";
+import { type NativeReadCount, nativeReadCounts } from "../storage/native-read-meter";
 import type { Env } from "../types";
 import type { Logger } from "../utils/logger";
 import { type QueueWaitStats, dailyQueueWaitSummary } from "./evaluation-queue-health";
@@ -648,10 +654,76 @@ export async function countUnfinishedAdvisoryReviews(
   }
 }
 
+/**
+ * A helper's share of native reads that fell back to a clone over the day
+ * above which the health check reports it (SI-257): past it, native reads are
+ * broken for that helper rather than missing the odd object.
+ */
+export const NATIVE_FALLBACK_ALERT_SHARE = 0.2;
+
+/** Reads a helper needs in the day before its share counts: a quiet helper's two reads say little. */
+export const NATIVE_FALLBACK_MIN_READS = 20;
+
+/**
+ * The last day's native reads that fell back to a clone, per helper (SI-257).
+ * `counts` is null, with `why`, when they could not be read: Analytics Engine
+ * is read through Cloudflare's SQL API, which needs `CLOUDFLARE_ACCOUNT_ID`
+ * and a token with Account Analytics Read (`REVIEW_RECONCILE_API_TOKEN`, the
+ * one the review spend reconciliation uses). Not knowing is no finding and no
+ * clean result either; it is logged.
+ */
+export async function countNativeReadFallbacks(
+  env: Partial<
+    Pick<Env, "CLOUDFLARE_ACCOUNT_ID" | "REVIEW_RECONCILE_API_TOKEN" | "STRATUM_ENVIRONMENT">
+  >,
+  fetcher: typeof fetch = fetch,
+): Promise<{
+  findings: string[];
+  counts: NativeReadCount[] | null;
+  why?: string;
+  /** True when the counts are configured but could not be read: an open alert stays open. */
+  unknown?: true;
+}> {
+  const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  const apiToken = env.REVIEW_RECONCILE_API_TOKEN?.trim();
+  const environment = env.STRATUM_ENVIRONMENT?.trim();
+  if (!accountId || !apiToken || !environment) {
+    const missing = [
+      accountId ? null : "CLOUDFLARE_ACCOUNT_ID",
+      apiToken ? null : "REVIEW_RECONCILE_API_TOKEN",
+      environment ? null : "STRATUM_ENVIRONMENT",
+    ].filter((name): name is string => name !== null);
+    return { findings: [], counts: null, why: `not configured: ${missing.join(", ")} unset` };
+  }
+  const read = await nativeReadCounts({ accountId, apiToken, environment }, fetcher);
+  // Configured but unread: the check can't say native reads are healthy, so
+  // an alert this finding raised is not resolved on a day it can't see them.
+  // Unconfigured is different: the instance doesn't count them at all.
+  if (!read.ok) return { findings: [], counts: null, why: read.why, unknown: true };
+  const findings = read.counts
+    .filter(
+      ({ reads, fallbacks }) =>
+        reads >= NATIVE_FALLBACK_MIN_READS && fallbacks > reads * NATIVE_FALLBACK_ALERT_SHARE,
+    )
+    .map(({ helper, reads, fallbacks, reasons }) => {
+      const why = Object.entries(reasons)
+        .filter(([, n]) => (n ?? 0) > 0)
+        .map(([reason, n]) => `${n} ${reason.replace("_", " ")}`)
+        .join(", ");
+      return `Native \`${helper}\` reads fell back to a clone on ${fallbacks} of ${reads} reads in the last 24 hours (${Math.round((fallbacks / reads) * 100)}%${why ? `: ${why}` : ""}). Each fallback holds a clone in memory, so native reads are probably broken for this helper.`;
+    });
+  return { findings, counts: read.counts };
+}
+
+/** The day's native read counts as one log field: `helper fallbacks/reads`, comma separated. */
+function nativeReadSummary(counts: NativeReadCount[]): string {
+  return counts.map(({ helper, reads, fallbacks }) => `${helper} ${fallbacks}/${reads}`).join(", ");
+}
+
 function alertBody(
   findings: string[],
   model: string,
-  found: { blocking: boolean; advisory: boolean; extraModels?: string[] },
+  found: { blocking: boolean; advisory: boolean; extraModels?: string[]; nativeReads?: boolean },
 ): string {
   return [
     "Stratum's daily evaluation health check found a problem.",
@@ -672,6 +744,11 @@ function alertBody(
         ]
       : []),
     "- The `stratum-evaluations` queue consumer in the Worker's logs, for runs ending in `exceededMemory` or `exceededCpu`.",
+    ...(found.nativeReads
+      ? [
+          "- For native reads that fell back: the `Artifacts native read failed` warnings in the Worker's logs, which name the helper and the error. A clone fallback still gives the right answer, but uses far more memory.",
+        ]
+      : []),
     ...(found.advisory
       ? [
           "- For advisory reviews that ran out of time: the `llm` entry's `timeoutMs` and `maxOutputTokens` in the project's policy. A large change is reviewed in parts, and each part has the whole timeout. For provider errors: the project's provider key, or the instance's AI binding.",
@@ -694,6 +771,7 @@ export async function runEvaluationHealthCheck(
         "CANARY_EXTRA_MODELS" | "ASYNC_REVIEW" | "ASYNC_REVIEW_TIMEOUT_MS" | "LLM_PROVIDERS"
       >
     > &
+    Partial<Pick<Env, "CLOUDFLARE_ACCOUNT_ID" | "REVIEW_RECONCILE_API_TOKEN">> &
     OpsAlertEnv,
   logger: Logger,
   now: Date = new Date(),
@@ -707,8 +785,9 @@ export async function runEvaluationHealthCheck(
   const counted = await countEvaluationFailures(env, logger, now);
   const advisory = await countUnfinishedAdvisoryReviews(env, logger, now);
   const queueWait = await dailyQueueWaitSummary(env, logger, now);
+  const nativeReads = await countNativeReadFallbacks(env);
   const blocking = [...(canary.skipped ? [] : canary.findings), ...counted.findings];
-  const findings = [...blocking, ...advisory.findings];
+  const findings = [...blocking, ...advisory.findings, ...nativeReads.findings];
 
   // With nothing found but a count that couldn't read its runs, the check
   // can't say evaluation is healthy, so an open alert stays open.
@@ -722,13 +801,16 @@ export async function runEvaluationHealthCheck(
             ...(!canary.skipped && canary.failingModels !== undefined
               ? { extraModels: canary.failingModels }
               : {}),
+            nativeReads: nativeReads.findings.length > 0,
           }),
         })
       : counted.unknown || advisory.unknown
         ? { status: "unchanged" as const, why: "a count could not read its runs" }
-        : !canary.skipped && canary.modelsUnknown === true
-          ? { status: "unchanged" as const, why: "the review models in use could not be read" }
-          : await resolveOpsAlert(env, logger, EVALUATION_HEALTH_ALERT_TITLE);
+        : nativeReads.unknown
+          ? { status: "unchanged" as const, why: "the native read counts could not be read" }
+          : !canary.skipped && canary.modelsUnknown === true
+            ? { status: "unchanged" as const, why: "the review models in use could not be read" }
+            : await resolveOpsAlert(env, logger, EVALUATION_HEALTH_ALERT_TITLE);
 
   logger.info("Evaluation health check finished", {
     findings: findings.length,
@@ -741,6 +823,16 @@ export async function runEvaluationHealthCheck(
           queueWaitP95Ms: queueWait.p95Ms,
         }
       : {}),
+    ...(nativeReads.counts !== null
+      ? {
+          nativeReads: nativeReads.counts.reduce((sum, { reads }) => sum + reads, 0),
+          nativeReadFallbacks: nativeReads.counts.reduce(
+            (sum, { fallbacks }) => sum + fallbacks,
+            0,
+          ),
+          nativeReadsByHelper: nativeReadSummary(nativeReads.counts),
+        }
+      : { nativeReadsUnknown: nativeReads.why ?? "unknown" }),
   });
   return { findings, canarySkipped: canary.skipped, queueWait, alert };
 }
