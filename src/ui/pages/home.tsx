@@ -86,7 +86,7 @@ const OrgInviteNotices: FC<{ invites: DashboardInvite[]; notice: InviteNotice | 
               The invite expires <Timestamp iso={invite.expiresAt} />.
             </p>
             <div class="settings-actions">
-              <form method="post" action={`/orgs/${invite.org}/invites/join`}>
+              <form method="post" action={`/orgs/${invite.org}/invites/${invite.id}/join`}>
                 <button type="submit" class="btn btn-primary">
                   Join {invite.org}
                 </button>

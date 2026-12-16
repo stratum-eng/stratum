@@ -123,7 +123,7 @@ describe("the dashboard's org invite notice", () => {
     const sent = await invite("eve@elsewhere.test", { role: "admin" });
     const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
     expect(page).toContain("@ari invited you to join <strong>acme</strong> as an admin.");
-    expect(page).toContain('action="/orgs/acme/invites/join"');
+    expect(page).toContain(`action="/orgs/acme/invites/${sent.id}/join"`);
     expect(page).toContain(`action="/orgs/acme/invites/${sent.id}/decline"`);
   });
 
@@ -136,8 +136,10 @@ describe("the dashboard's org invite notice", () => {
     expect(page).not.toContain("invited you to join");
 
     // Used: joined, then the dashboard no longer offers it.
-    await invite("eve@elsewhere.test");
-    const join = await request("POST", "/orgs/acme/invites/join", { cookie: cookies.eve });
+    const used = await invite("eve@elsewhere.test");
+    const join = await request("POST", `/orgs/acme/invites/${used.id}/join`, {
+      cookie: cookies.eve,
+    });
     expect(join.status).toBe(303);
     const after = await (await request("GET", "/", { cookie: cookies.eve })).text();
     expect(after).not.toContain("invited you to join");
@@ -146,8 +148,10 @@ describe("the dashboard's org invite notice", () => {
 
 describe("Join", () => {
   it("makes the person a member with the invite's role and says so", async () => {
-    await invite("eve@elsewhere.test", { role: "admin" });
-    const res = await request("POST", "/orgs/acme/invites/join", { cookie: cookies.eve });
+    const sent = await invite("eve@elsewhere.test", { role: "admin" });
+    const res = await request("POST", `/orgs/acme/invites/${sent.id}/join`, {
+      cookie: cookies.eve,
+    });
     expect(res.status).toBe(303);
     expect(res.headers.get("Location")).toBe("/?joined=acme");
     const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_eve");
@@ -157,9 +161,44 @@ describe("Join", () => {
     expect(page).toContain("You joined acme.");
   });
 
+  it("accepts only the invite the card showed, not a newer one with another role", async () => {
+    const shown = await invite("eve@elsewhere.test");
+    await withdrawOrgInvite(env.DB, shown.id);
+    await invite("eve@elsewhere.test", { role: "admin" });
+    const res = await request("POST", `/orgs/acme/invites/${shown.id}/join`, {
+      cookie: cookies.eve,
+    });
+    expect(res.headers.get("Location")).toBe("/?invite=gone");
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_eve");
+    expect(role.success && role.data).toBeNull();
+  });
+
+  it("says a failed lookup is an error, not that the invite is gone", async () => {
+    const sent = await invite("eve@elsewhere.test");
+    const real = env.DB;
+    env.DB = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) => {
+          if (sql.includes("FROM orgs WHERE slug")) throw new Error("D1 is down");
+          return target.prepare(sql);
+        };
+      },
+    });
+    const res = await request("POST", `/orgs/acme/invites/${sent.id}/join`, {
+      cookie: cookies.eve,
+    });
+    env.DB = real;
+    expect(res.status).toBe(500);
+    const stored = await getOrgInvite(env.DB, sent.id);
+    expect(stored && orgInviteState(stored)).toBe("open");
+  });
+
   it("doesn't let someone join on another person's invite", async () => {
-    await invite("eve@elsewhere.test");
-    const res = await request("POST", "/orgs/acme/invites/join", { cookie: cookies.otto });
+    const sent = await invite("eve@elsewhere.test");
+    const res = await request("POST", `/orgs/acme/invites/${sent.id}/join`, {
+      cookie: cookies.otto,
+    });
     expect(res.headers.get("Location")).toBe("/?invite=gone");
     const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_otto");
     expect(role.success && role.data).toBeNull();
@@ -212,7 +251,7 @@ describe("Decline", () => {
       origin: false,
     });
     expect(decline.status).toBe(403);
-    const join = await request("POST", "/orgs/acme/invites/join", {
+    const join = await request("POST", `/orgs/acme/invites/${sent.id}/join`, {
       cookie: cookies.eve,
       origin: false,
     });

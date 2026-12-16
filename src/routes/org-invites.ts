@@ -220,19 +220,25 @@ export type AcceptOutcome =
 
 /**
  * Join an org on the open invite addressed to this account's email: the API's
- * accept and the dashboard's Join button (SI-246) both come here. The invite
- * is claimed for the account first, so two tries can't both join on it, and
- * given back if the join fails. Audited as `org_invite.accepted`.
+ * accept and the dashboard's Join button (SI-246) both come here. With
+ * `inviteId`, only that invite is accepted, so a stale page can't accept a
+ * newer invite with another role. The invite is claimed for the account
+ * first, so two tries can't both join on it, and given back if the join fails.
+ * Audited as `org_invite.accepted`.
  */
 export async function acceptOrgInvite(
   db: D1Database,
   logger: Logger,
-  input: { org: Org; userId: string; email: string; via: string },
+  input: { org: Org; userId: string; email: string; via: string; inviteId?: string },
 ): Promise<AcceptOutcome> {
   const { org, userId } = input;
   let invite: OrgInvite | null;
   try {
     invite = await findOpenOrgInviteForOrg(db, org.id, input.email);
+    // Given an id (the dashboard's Join), only that invite will do.
+    if (invite !== null && input.inviteId !== undefined && invite.id !== input.inviteId) {
+      invite = null;
+    }
     if (invite === null || !(await claimOrgInviteFor(db, invite.id, userId))) {
       return { ok: false, reason: "none" };
     }

@@ -5,7 +5,7 @@
  *   GET  /orgs/:slug/invites?withdraw=:id     the same, with a confirm card for one open invite
  *   POST /orgs/:slug/invites                  invite someone by email
  *   POST /orgs/:slug/invites/:id/withdraw     withdraw an open invite
- *   POST /orgs/:slug/invites/join             join on your own open invite (SI-246)
+ *   POST /orgs/:slug/invites/:id/join         join on your own open invite (SI-246)
  *   POST /orgs/:slug/invites/:id/decline      decline your own open invite (SI-246)
  *
  * The page is shown only to the org's admins, signed in with a browser session;
@@ -40,6 +40,7 @@ import { getUser } from "../storage/users";
 import type { Env } from "../types";
 import { notFoundResponse, serverErrorResponse } from "../ui/pages/error";
 import { type OrgInviteRow, type OrgInvitesNotice, OrgInvitesPage } from "../ui/pages/org-invites";
+import { NotFoundError } from "../utils/errors";
 import { type Logger, createLogger } from "../utils/logger";
 import { validateEmail } from "../utils/validation";
 import {
@@ -275,20 +276,40 @@ async function sessionUser(
 /** Back to the dashboard, saying the invite is no longer open. */
 const inviteGone = (c: AppContext) => c.redirect("/?invite=gone", 303);
 
-app.post("/:slug/invites/join", async (c) => {
+/**
+ * The org in the path: a missing org reads as an invite that is no longer
+ * open, but a failed lookup is an error, never "gone" for an invite that may
+ * still be open.
+ */
+async function orgForInvite(
+  c: AppContext,
+  logger: Logger,
+): Promise<{ org: Org } | { response: Response }> {
+  const org = await getOrgBySlug(c.env.DB, logger, c.req.param("slug") ?? "");
+  if (org.success) return { org: org.data };
+  return {
+    response: org.error instanceof NotFoundError ? inviteGone(c) : await serverErrorResponse(c),
+  };
+}
+
+app.post("/:slug/invites/:id/join", async (c) => {
   const user = await sessionUser(c);
   if (user === null) return notFoundResponse(c);
-  const slug = c.req.param("slug");
-  const org = await getOrgBySlug(c.env.DB, user.logger, slug);
-  if (!org.success) return inviteGone(c);
+  const id = c.req.param("id");
+  if (!isOrgInviteId(id)) return inviteGone(c);
+  const found = await orgForInvite(c, user.logger);
+  if ("response" in found) return found.response;
+  // The exact invite the card showed: a stale card can't accept a newer one
+  // with another role.
   const joined = await acceptOrgInvite(c.env.DB, user.logger, {
-    org: org.data,
+    org: found.org,
     userId: user.id,
     email: user.email,
     via: "dashboard",
+    inviteId: id,
   });
   if (!joined.ok) return joined.reason === "none" ? inviteGone(c) : serverErrorResponse(c);
-  return c.redirect(`/?joined=${encodeURIComponent(org.data.slug)}`, 303);
+  return c.redirect(`/?joined=${encodeURIComponent(found.org.slug)}`, 303);
 });
 
 app.post("/:slug/invites/:id/decline", async (c) => {
@@ -296,11 +317,12 @@ app.post("/:slug/invites/:id/decline", async (c) => {
   if (user === null) return notFoundResponse(c);
   const id = c.req.param("id");
   if (!isOrgInviteId(id)) return inviteGone(c);
-  const org = await getOrgBySlug(c.env.DB, user.logger, c.req.param("slug"));
-  if (!org.success) return inviteGone(c);
+  const found = await orgForInvite(c, user.logger);
+  if ("response" in found) return found.response;
+  const org = found.org;
   let declined: boolean;
   try {
-    declined = await declineOrgInvite(c.env.DB, id, { orgId: org.data.id, email: user.email });
+    declined = await declineOrgInvite(c.env.DB, id, { orgId: org.id, email: user.email });
   } catch (error) {
     user.logger.error(
       "Could not decline an org invite",
@@ -314,7 +336,7 @@ app.post("/:slug/invites/:id/decline", async (c) => {
     actorType: "user",
     actorId: user.id,
     subject: id,
-    orgId: org.data.id,
+    orgId: org.id,
     detail: { via: "dashboard" },
   });
   return c.redirect("/?declined=1", 303);
