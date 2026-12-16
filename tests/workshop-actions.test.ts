@@ -3360,6 +3360,43 @@ describe("the workflow", () => {
     expect(String(check?.run)).not.toContain("review=false");
   });
 
+  it("keeps the pull request review job shell-free, scrubbed and capped fail-closed (SI-136)", () => {
+    // The pull_request review can't take review_dispatched's egress block yet: it
+    // trades an OIDC token for the Claude app's token at a runner-specific host.
+    // What it does have: no shell, web or file writes, no reads under /proc or
+    // /sys by any file tool, a scrubbed environment, and a cap that can't fail open.
+    const review = parse(claudeReviewWorkflow) as Workflow;
+    const j = job(review, "review");
+    const env = (j as Job & { env?: Record<string, string> }).env ?? {};
+    expect(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe("1");
+    expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
+    const claude = j.steps.find((step) => step.uses?.startsWith("anthropics/claude-code-action"));
+    const args = String(claude?.with?.claude_args ?? "");
+    const denied = args.slice(args.indexOf("--disallowedTools"));
+    for (const tool of ["Bash", "Edit", "Write", "WebFetch", "WebSearch"]) {
+      expect(denied, tool).toMatch(new RegExp(`[",]${tool}[",]`));
+    }
+    for (const rule of [
+      "Read(//proc/**)",
+      "Grep(//proc/**)",
+      "Glob(//proc/**)",
+      "Read(//sys/**)",
+      "Grep(//sys/**)",
+      "Glob(//sys/**)",
+    ]) {
+      expect(denied, rule).toContain(rule);
+    }
+    const cap = String(j.steps.find((step) => step.name === "Daily review cap")?.run ?? "");
+    expect(cap).not.toContain("|| echo 0");
+    expect(cap).toContain("in_progress");
+    expect(cap).toContain("exit 1");
+    // A count it can't read must not look like the cap: the report job would
+    // call that "daily cap reached" and leave it out of the failure streak.
+    for (const line of cap.split("\n").filter((l) => l.includes("Couldn't"))) {
+      expect(line).not.toContain("under_cap");
+    }
+  });
+
   it("lets every agent job reach Ubuntu's package servers over HTTP and HTTPS", () => {
     // The runner's apt mirror list falls back to security.ubuntu.com over HTTPS;
     // with only port 80 allowed, the sandbox install failed and the foreman never
