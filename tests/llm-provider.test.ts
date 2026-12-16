@@ -16,6 +16,7 @@ import type { AiBinding } from "../src/types";
 import { ExternalServiceError } from "../src/utils/errors";
 import type { Logger } from "../src/utils/logger";
 import { ok } from "../src/utils/result";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 
 const mockLogger: Logger = {
   trace: vi.fn(),
@@ -27,7 +28,7 @@ const mockLogger: Logger = {
   child: vi.fn(() => mockLogger),
 };
 
-const POLICY: EvalPolicy = { evaluators: [{ type: "llm" }] };
+const POLICY: EvalPolicy = { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }] };
 
 /** A JSON body from a provider, as `fetch` would hand it back. */
 function jsonResponse(status: number, body: unknown) {

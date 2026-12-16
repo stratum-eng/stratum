@@ -5,6 +5,7 @@ import { SecretScanEvaluator } from "../src/evaluation/secret-scanner";
 import type { EvalPolicy } from "../src/evaluation/types";
 import type { AiBinding } from "../src/types";
 import type { Logger } from "../src/utils/logger";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 
 // Stratum issue #7. Asked to review for "leaked credentials", the `llm` gate
 // failed a policy for naming a project secret (`secretRef:
@@ -23,7 +24,11 @@ const mockLogger: Logger = {
   child: vi.fn(() => mockLogger),
 };
 
-const policy: EvalPolicy = { evaluators: [{ type: "llm" }], requireAll: true, minScore: 0.7 };
+const policy: EvalPolicy = {
+  evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }],
+  requireAll: true,
+  minScore: 0.7,
+};
 
 // Assembled at runtime so this file never holds a complete credential-shaped
 // literal, which the secret scan (and push protection) would block.

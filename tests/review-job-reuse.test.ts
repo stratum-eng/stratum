@@ -84,6 +84,7 @@ import { listEvalRuns } from "../src/storage/eval-runs";
 import { getDiffBetweenRepos } from "../src/storage/git-ops";
 import { buildReviewDelta } from "../src/storage/review-delta";
 import { getProject, getWorkspace } from "../src/storage/state";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 
 const AUTH = { Authorization: "Bearer stratum_user_testtoken00000000000000000" };
 
@@ -201,7 +202,9 @@ describe("reuse an AI review of the same commit (SI-218)", () => {
     };
     vi.mocked(getProject).mockResolvedValue({ success: true, data: project });
     vi.mocked(getWorkspace).mockResolvedValue({ success: true, data: workspace });
-    vi.mocked(loadPolicy).mockResolvedValue({ evaluators: [{ type: "llm" }] });
+    vi.mocked(loadPolicy).mockResolvedValue({
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }],
+    });
     secretScanEvaluate.mockResolvedValue({
       success: true,
       data: { score: 1, passed: true, reason: "No secrets detected" },
@@ -324,7 +327,7 @@ describe("reuse an AI review of the same commit (SI-218)", () => {
   it("reviews again under a different policy", async () => {
     const id = await firstRun();
     vi.mocked(loadPolicy).mockResolvedValue({
-      evaluators: [{ type: "llm" }],
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }],
       review: { instructions: "Check every array index." },
     });
     await againRun(id);
