@@ -253,9 +253,13 @@ export class StratumClient {
   }
 
   /** Invite a teammate by email (SI-239). */
-  async inviteOrgMember(org: string, email: string, role?: "member" | "admin") {
+  async inviteOrgMember(
+    org: string,
+    invitee: { email: string } | { github: string },
+    role?: "member" | "admin",
+  ) {
     return this.request<unknown>("POST", `${orgPath(org)}/invites`, {
-      email,
+      ...invitee,
       ...(role !== undefined ? { role } : {}),
     });
   }
@@ -554,6 +558,18 @@ export class StratumClient {
       "POST",
       `/api/changes/${encodeURIComponent(id)}/comments`,
       comment,
+    );
+  }
+
+  async markReviewFinding(
+    id: string,
+    findingKey: string,
+    feedback: { verdict: "useful" | "wrong"; note?: string },
+  ) {
+    return this.request<unknown>(
+      "POST",
+      `/api/changes/${encodeURIComponent(id)}/review-findings/${encodeURIComponent(findingKey)}/feedback`,
+      feedback,
     );
   }
 

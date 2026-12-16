@@ -22,6 +22,7 @@
  */
 import type { Logger } from "../utils/logger";
 import { type AgentReviewSettings, sanitizeAgentReviewConfig } from "./agent-review";
+import { isUsableModelId } from "./model-id";
 import {
   MAX_REVIEW_CHECKS,
   MAX_REVIEW_CHECK_INSTRUCTION_CHARS,
@@ -95,6 +96,17 @@ export interface ReviewGuidance {
    */
   agent?: AgentReviewSettings;
   /**
+   * `review.verify: true` (SI-131): after the review answers, a second call
+   * checks each finding against the code it cites and drops the ones that do
+   * not hold. Only `true` is kept; off by default. Not guidance to the model.
+   */
+  verify?: true;
+  /**
+   * `review.verifyModel`: the model the verify call uses, on the review's own
+   * provider. Defaults to the review's model. Kept only with `verify: true`.
+   */
+  verifyModel?: string;
+  /**
    * What was dropped or shortened, in words the change's author can act on.
    * Shown with the review's findings, because guidance the maintainers wrote
    * and the reviewer never saw should not disappear silently.
@@ -118,8 +130,8 @@ function chars(n: number): string {
  * Validate a policy file's `review:` block.
  *
  * A whitelist: `instructions`, `pathInstructions`, `checks`, `inlineComments`,
- * `inlineMinorFindings`,
- * `budgetUsd` and `agent` are the only keys read, and each value is rebuilt. Returns undefined when there is nothing usable
+ * `inlineMinorFindings`, `budgetUsd`, `agent`, `verify` and `verifyModel` are
+ * the only keys read, and each value is rebuilt. Returns undefined when there is nothing usable
  * and nothing to say about it.
  */
 export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidance | undefined {
@@ -140,7 +152,9 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
       key !== "inlineComments" &&
       key !== "inlineMinorFindings" &&
       key !== "budgetUsd" &&
-      key !== "agent"
+      key !== "agent" &&
+      key !== "verify" &&
+      key !== "verifyModel"
     ) {
       logger.warn("Ignoring unknown policy field", { field: `review.${key}` });
       notes.push(`Policy field 'review.${key}' is not recognised, so it was ignored.`);
@@ -246,6 +260,26 @@ export function sanitizeReviewConfig(raw: unknown, logger: Logger): ReviewGuidan
     notes.push(
       "'review.budgetUsd' is not a number of dollars, so no per-review budget applies; the instance's budgets still do.",
     );
+  }
+
+  if (source.verify === true) {
+    out.verify = true;
+  } else if (source.verify !== undefined && source.verify !== false) {
+    logger.warn("Ignoring policy 'review.verify' that is not true or false");
+    notes.push("'review.verify' is not true or false, so findings were not verified.");
+  }
+  if (source.verifyModel !== undefined) {
+    const model = typeof source.verifyModel === "string" ? source.verifyModel.trim() : "";
+    if (!isUsableModelId(model)) {
+      logger.warn("Ignoring policy 'review.verifyModel' that is not a model identifier");
+      notes.push(
+        out.verify === true
+          ? "'review.verifyModel' is not a usable model identifier, so findings are verified with the review's model."
+          : "'review.verifyModel' is not a usable model identifier, so it was ignored.",
+      );
+    } else if (out.verify === true) {
+      out.verifyModel = model;
+    }
   }
 
   const agent = sanitizeAgentReviewConfig(source.agent, logger, notes);

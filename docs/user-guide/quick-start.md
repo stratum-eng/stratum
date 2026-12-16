@@ -35,9 +35,11 @@ the identity the invite names, or ask the person who invited you
 ## 2. Bring your repository in
 
 Create your team's organization first, so the project goes into it and your
-teammates can see it. A project imported into your own namespace (`@you/...`)
-stays there: teammates who join the organization can't see it, and it can't be
-moved yet. Ask your agent, connected as **Me** (see the [MCP guide](mcp.md)):
+teammates can see it. Teammates who join the organization can't see a project
+imported into your own namespace (`@you/...`) until you move it, from the
+project's **Settings** page
+([Moving a personal import](importing.md#moving-a-personal-import-into-an-organization)).
+Ask your agent, connected as **Me** (see the [MCP guide](mcp.md)):
 
 ```text
 Create an organization called Acme with the slug acme.
@@ -168,7 +170,8 @@ Invite ada@example.com to the acme organization as a member.
 ```
 
 That calls `stratum_invite_org_member`. Over the API it is
-`POST /api/orgs/{slug}/invites` with `{ "email": "...", "role": "member" }`.
+`POST /api/orgs/{slug}/invites` with `{ "email": "...", "role": "member" }`,
+or `{ "github": "octocat" }` to invite by GitHub username.
 In the browser, open **Settings**, then **Invites** next to your organization
 (`/orgs/{slug}/invites`) to invite, see where each invite stands and withdraw
 one.
@@ -179,18 +182,27 @@ one.
   so let your teammate know to look for it.
 - Someone with no account gets an invite that lets that address sign up, and
   the new account joins the organization with the role you chose.
+- You can invite by GitHub username instead of email, for someone who signs in
+  with **Continue with GitHub**. Stratum looks the username up on GitHub when
+  you send the invite and keeps the account's GitHub id, so the invite still
+  works if they rename the account, and not for anyone who takes the old name
+  later. Only a GitHub sign-in by that account is admitted, never an email
+  sign-up. No email goes out for a GitHub invite, so send them the sign-up
+  link yourself. Someone who already has an account linked to that GitHub
+  account sees the invite on their dashboard.
 - Someone who already has an account joins when they accept: **Join** on
   their dashboard, or by asking their agent to accept the invite
   (`stratum_accept_org_invite`). **Decline** turns it down.
   The answer you get is the same either way, so inviting never shows whether
   an address has an account.
-- An invite works for 14 days and only for the address it names. An org admin
+- An invite works for 14 days and only for the address or GitHub account it
+  names. An org admin
   lists them with `GET /api/orgs/{slug}/invites` and withdraws one with
   `DELETE /api/orgs/{slug}/invites/{id}`. On the invites page, **Resend** sends
-  an open invite's email again (once a day), and **Renew** reopens an expired
-  one for another 14 days.
+  an open email invite's email again (once a day), and **Renew** reopens an
+  expired one for another 14 days.
 - Each organization holds up to `ORG_INVITE_LIMIT` open invites (10 by
-  default; 0 turns org invites off). A withdrawn or declined invite still
+  default; 0 turns org invites off), email and GitHub invites together. A withdrawn or declined invite still
   counts for a day; an expired one doesn't.
 - While sign-up is invite-only, only an organization whose owner signed up from
   an invite can send them. The exceptions are an organization the instance

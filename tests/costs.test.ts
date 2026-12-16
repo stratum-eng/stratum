@@ -6,6 +6,7 @@ import type { EvalPolicy } from "../src/evaluation/types";
 import { getChangeCostSummary, recordCosts } from "../src/storage/costs";
 import type { AiBinding, SandboxBinding } from "../src/types";
 import type { Logger } from "../src/utils/logger";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const mockLogger: Logger = {
@@ -217,7 +218,7 @@ describe("evaluator cost reporting", () => {
         response: JSON.stringify({ score: 0.9, passed: true, reason: "looks good" }),
       }),
     };
-    const policy: EvalPolicy = { evaluators: [{ type: "llm" }] };
+    const policy: EvalPolicy = { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }] };
 
     const result = await new LLMEvaluator(new WorkersAiProvider(ai)).evaluate(
       "diff content",
@@ -237,7 +238,7 @@ describe("evaluator cost reporting", () => {
     const ai: AiBinding = {
       run: vi.fn().mockResolvedValue({ response: "not json at all" }),
     };
-    const policy: EvalPolicy = { evaluators: [{ type: "llm" }] };
+    const policy: EvalPolicy = { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }] };
 
     const result = await new LLMEvaluator(new WorkersAiProvider(ai)).evaluate(
       "diff",

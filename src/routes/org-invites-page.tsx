@@ -12,9 +12,10 @@
  *   GET  /orgs/:slug/members                  the org's members and their roles (SI-247)
  *   POST /orgs/:slug/members/:uid/role        change a member's role (SI-247)
  *   POST /orgs/:slug/members/add              add an existing account by username (SI-240)
+ *   GET  /orgs/:slug/usage                    this month's AI review count and cost (SI-258)
  *
- * The invites and members pages are shown only to the org's admins, signed in
- * with a browser session; everyone else gets the ordinary 404, so the pages
+ * The invites, members and usage pages are shown only to the org's admins,
+ * signed in with a browser session; everyone else gets the ordinary 404, so the pages
  * don't advertise which orgs exist.
  * Sending goes through the API's own path (`inviteToOrg`), so the cap, the
  * invite-only rule, the audit and the same answer for every address all hold
@@ -28,6 +29,7 @@
  */
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { isGithubLogin, normalizeGithubLogin, resolveGithubLogin } from "../services/github-login";
 import { recordAudit } from "../storage/audit";
 import {
   type OrgInvite,
@@ -40,6 +42,7 @@ import {
   orgInviteState,
   withdrawOrgInvite,
 } from "../storage/org-invites";
+import { readOrgUsage } from "../storage/org-usage";
 import {
   type Org,
   addOrgMemberIfAbsent,
@@ -54,12 +57,15 @@ import type { Env } from "../types";
 import { notFoundResponse, serverErrorResponse } from "../ui/pages/error";
 import { type OrgInviteRow, type OrgInvitesNotice, OrgInvitesPage } from "../ui/pages/org-invites";
 import { type OrgMembersNotice, OrgMembersPage } from "../ui/pages/org-members";
+import { OrgUsagePage } from "../ui/pages/org-usage";
 import { NotFoundError } from "../utils/errors";
 import { type Logger, createLogger } from "../utils/logger";
 import { validateEmail } from "../utils/validation";
 import {
+  type InviteOutcome,
   NOT_ALLOWED_MESSAGE,
   acceptOrgInvite,
+  githubLookupMessage,
   inviteToOrg,
   limitMessage,
   mayInvite,
@@ -119,7 +125,8 @@ async function toRows(
   }
   return invites.map((invite) => ({
     id: invite.id,
-    email: invite.email,
+    invitee: invite.email ?? `@${invite.githubLogin ?? invite.githubId}`,
+    github: invite.email === null,
     role: invite.role,
     state: orgInviteState(invite, now),
     invitedBy: names.get(invite.invitedBy) ?? "Unknown",
@@ -150,9 +157,9 @@ async function renderPage(
   access: NonNullable<Access>,
   opts: {
     notice?: OrgInvitesNotice;
-    form?: { email: string; role: OrgInviteRole };
+    form?: { invitee: string; role: OrgInviteRole };
     withdraw?: string;
-    status?: 200 | 400 | 403 | 404 | 409 | 429;
+    status?: 200 | 400 | 403 | 404 | 409 | 429 | 503;
   } = {},
 ): Promise<Response> {
   const { user, org, logger } = access;
@@ -190,9 +197,10 @@ app.get("/:slug/invites", async (c) => {
   const access = await orgAdminSession(c);
   if (access === null) return notFoundResponse(c);
   const invited = c.req.query("invited");
+  const invitedGithub = c.req.query("invited_github");
   const withdraw = c.req.query("withdraw");
-  // Only an email is echoed back, so a crafted link can't put other words in
-  // the notice.
+  // Only an email or a GitHub login is echoed back, so a crafted link can't
+  // put other words in the notice.
   const notice: OrgInvitesNotice | undefined =
     invited !== undefined && invited.length <= 254 && validateEmail(invited, access.logger).success
       ? {
@@ -200,13 +208,17 @@ app.get("/:slug/invites", async (c) => {
           email: invited,
           emailed: c.req.query("emailed") === "queued" ? "queued" : "not_configured",
         }
-      : c.req.query("withdrawn") === "1"
-        ? { kind: "withdrawn" }
-        : c.req.query("resent") === "1"
-          ? { kind: "resent" }
-          : c.req.query("renewed") === "1"
-            ? { kind: "renewed" }
-            : undefined;
+      : invitedGithub !== undefined && isGithubLogin(invitedGithub)
+        ? { kind: "invited_github", login: invitedGithub, signupUrl: signupUrl(c) }
+        : c.req.query("withdrawn") === "1"
+          ? { kind: "withdrawn" }
+          : c.req.query("resent") === "1"
+            ? { kind: "resent" }
+            : c.req.query("renewed") === "1"
+              ? { kind: "renewed" }
+              : c.req.query("renewed") === "github"
+                ? { kind: "renewed_github" }
+                : undefined;
   return renderPage(c, access, {
     ...(notice !== undefined ? { notice } : {}),
     ...(withdraw !== undefined && isOrgInviteId(withdraw) ? { withdraw } : {}),
@@ -221,20 +233,50 @@ app.post("/:slug/invites", bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
   const body = await c.req.parseBody();
   const raw = typeof body.email === "string" ? body.email.trim() : "";
   const role: OrgInviteRole = body.role === "admin" ? "admin" : "member";
-  const form = { email: raw, role };
-  if (raw === "" || !validateEmail(raw, logger).success) {
-    return renderPage(c, access, {
-      notice: { kind: "error", message: "Enter a valid email address." },
-      form,
-      status: 400,
+  const form = { invitee: raw, role };
+  const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
+  const error = (message: string, status: 400 | 503 = 400) =>
+    renderPage(c, access, { notice: { kind: "error", message }, form, status });
+
+  // One field takes either: an address is an email invite, anything else a
+  // GitHub username (SI-250).
+  let sent: InviteOutcome;
+  let invitee: string;
+  if (raw.includes("@") && !raw.startsWith("@")) {
+    if (!validateEmail(raw, logger).success) return error("Enter a valid email address.");
+    const email = normalizeInviteValue(raw);
+    invitee = email;
+    sent = await inviteToOrg(c, { org, inviterId: user.id, email, role, origin, logger });
+  } else {
+    const login = normalizeGithubLogin(raw);
+    if (!isGithubLogin(login)) {
+      return error("Enter a valid email address or GitHub username.");
+    }
+    const lookup = await resolveGithubLogin(login);
+    if (!lookup.found) {
+      return lookup.reason === "unavailable"
+        ? error("GitHub didn't answer. Try again in a minute.", 503)
+        : error(`${githubLookupMessage(lookup.reason)}.`);
+    }
+    invitee = `@${lookup.login}`;
+    sent = await inviteToOrg(c, {
+      org,
+      inviterId: user.id,
+      github: { id: lookup.id, login: lookup.login },
+      role,
+      origin,
+      logger,
     });
   }
-
-  const email = normalizeInviteValue(raw);
-  const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
-  const sent = await inviteToOrg(c, { org, inviterId: user.id, email, role, origin, logger });
   if (sent.ok) {
-    const query = new URLSearchParams({ invited: sent.invite.email, emailed: sent.emailed });
+    const query = new URLSearchParams(
+      sent.invite.email !== null
+        ? {
+            invited: sent.invite.email,
+            emailed: sent.emailed === "queued" ? "queued" : "not_configured",
+          }
+        : { invited_github: sent.invite.githubLogin ?? "" },
+    );
     return c.redirect(`/orgs/${org.slug}/invites?${query.toString()}`, 303);
   }
   if (sent.reason === "failed") return serverErrorResponse(c);
@@ -243,7 +285,7 @@ app.post("/:slug/invites", bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
       ? { message: NOT_ALLOWED_MESSAGE, status: 403 as const }
       : sent.reason === "limit"
         ? { message: limitMessage(sent.limit), status: 429 as const }
-        : { message: `${email} already has an open invite.`, status: 409 as const };
+        : { message: `${invitee} already has an open invite.`, status: 409 as const };
   return renderPage(c, access, {
     notice: { kind: "error", message: refusal.message },
     form,
@@ -273,6 +315,10 @@ app.post("/:slug/invites/:id/resend", async (c) => {
     not_open: { status: 409, message: "Only an open invite can be resent. Renew an expired one." },
     too_soon: { status: 429, message: "That invite was already resent in the last 24 hours." },
     not_allowed: { status: 403, message: NOT_ALLOWED_MESSAGE },
+    no_email: {
+      status: 409,
+      message: "A GitHub invite has no email to resend. Send them the sign-up link instead.",
+    },
   } as const;
   const refusal = refusals[sent.reason];
   return renderPage(c, access, {
@@ -296,7 +342,10 @@ app.post("/:slug/invites/:id/renew", async (c) => {
     via: "page",
     logger,
   });
-  if (renewed.ok) return c.redirect(`/orgs/${org.slug}/invites?renewed=1`, 303);
+  if (renewed.ok) {
+    const which = renewed.invite.email === null ? "github" : "1";
+    return c.redirect(`/orgs/${org.slug}/invites?renewed=${which}`, 303);
+  }
   if (renewed.reason === "failed") return serverErrorResponse(c);
   if (renewed.reason === "limit") {
     return renderPage(c, access, {
@@ -352,13 +401,24 @@ app.post("/:slug/invites/:id/withdraw", async (c) => {
 /** The signed-in account, from a browser session only, or null. */
 async function sessionUser(
   c: AppContext,
-): Promise<{ id: string; email: string; logger: Logger } | null> {
+): Promise<{ id: string; email: string; githubId?: string; logger: Logger } | null> {
   const userId = c.get("userId");
   if (userId === undefined || c.get("authVia") !== "session") return null;
   const logger = createLogger({ userId, path: c.req.path, method: c.req.method });
   const user = await getUser(c.env.DB, userId, logger);
   if (!user.success) return null;
-  return { id: user.data.id, email: user.data.email, logger };
+  return {
+    id: user.data.id,
+    email: user.data.email,
+    ...(user.data.githubId !== undefined ? { githubId: user.data.githubId } : {}),
+    logger,
+  };
+}
+
+/** Where a GitHub invitee signs up: the admin sends it to them (SI-250). */
+function signupUrl(c: AppContext): string {
+  const origin = c.env.APP_URL?.trim() ? c.env.APP_URL.trim() : c.req.url;
+  return new URL("/auth/signup", origin).toString();
 }
 
 /** Back to the dashboard, saying the invite is no longer open. */
@@ -393,6 +453,7 @@ app.post("/:slug/invites/:id/join", async (c) => {
     org: found.org,
     userId: user.id,
     email: user.email,
+    githubId: user.githubId,
     via: "dashboard",
     inviteId: id,
   });
@@ -410,7 +471,11 @@ app.post("/:slug/invites/:id/decline", async (c) => {
   const org = found.org;
   let declined: boolean;
   try {
-    declined = await declineOrgInvite(c.env.DB, id, { orgId: org.id, email: user.email });
+    declined = await declineOrgInvite(c.env.DB, id, {
+      orgId: org.id,
+      email: user.email,
+      githubId: user.githubId,
+    });
   } catch (error) {
     user.logger.error(
       "Could not decline an org invite",
@@ -463,6 +528,21 @@ async function renderMembers(
     opts.status ?? 200,
   );
 }
+
+app.get("/:slug/usage", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { user, org, logger } = access;
+  // A failed read is its own state on the page, never zero reviews.
+  const usage = await readOrgUsage(c.env, logger, org, new Date());
+  return c.html(
+    <OrgUsagePage
+      user={user}
+      org={{ slug: org.slug, name: org.name }}
+      usage={usage.success ? usage.data : null}
+    />,
+  );
+});
 
 app.get("/:slug/members", async (c) => {
   const access = await orgAdminSession(c);

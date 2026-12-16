@@ -21,6 +21,7 @@ import {
   MIN_TOTAL_BUDGET_MS,
 } from "./limits";
 import type { LlmProviderCatalog } from "./llm-providers";
+import { isUsableModelId } from "./model-id";
 import {
   REVIEW_FILE_PATH,
   sanitizeReviewConfig,
@@ -848,16 +849,6 @@ const MAX_LLM_IGNORE_GLOB_LENGTH = 200;
 const IGNORE_GLOB_PATTERN = /^[^\s\p{Cc}]+$/u;
 
 /**
- * Longest `model` a policy may name. Generous for every provider's identifiers
- * (`@cf/meta/llama-4-scout-17b-16e-instruct`, `anthropic/claude-sonnet-4-5`) and short
- * enough that the value cannot become a payload in its own right.
- */
-const MAX_MODEL_LENGTH = 128;
-
-/** Model identifiers across the three providers: slugs with `/`, `.`, `:`, `@`, `-`, `_`. */
-const MODEL_PATTERN = /^[A-Za-z0-9._:@/-]+$/;
-
-/**
  * Keep only whitelisted, well-typed fields from a user-supplied `llm` entry,
  * resolving `provider` against the operator's allowlist.
  *
@@ -919,7 +910,7 @@ export function sanitizeLlmConfig(
 
   if (source.model !== undefined) {
     const model = typeof source.model === "string" ? source.model.trim() : "";
-    if (model.length === 0 || model.length > MAX_MODEL_LENGTH || !MODEL_PATTERN.test(model)) {
+    if (!isUsableModelId(model)) {
       logger.error("Dropping llm evaluator entry with an unusable model", undefined, {
         submitted: forLog(source.model),
       });
@@ -928,8 +919,8 @@ export function sanitizeLlmConfig(
     config.model = model;
   }
 
-  // A BYOK entry must name its model. The default (`@cf/meta/llama-4-scout-17b-16e-instruct`)
-  // is a Workers AI model id, and posting it to Anthropic or an OpenAI-compatible
+  // A BYOK entry must name its model. The default (`openai/gpt-5.6-luna`) is an
+  // id in the AI binding's catalog, and posting it to Anthropic or an OpenAI-compatible
   // endpoint fails every single call — a gate that never runs, discovered one
   // merge at a time. Requiring the field is clearer than inventing a default per
   // provider kind, which would silently pick a model (and a price) for the
@@ -939,7 +930,7 @@ export function sanitizeLlmConfig(
       provider: config.provider,
     });
     return reject(
-      `llm evaluator names provider "${config.provider}" but no "model"; a provider entry must name the model to run, since the default is a Workers AI model id`,
+      `llm evaluator names provider "${config.provider}" but no "model"; a provider entry must name the model to run, since the default is a model the instance's AI binding serves`,
     );
   }
 

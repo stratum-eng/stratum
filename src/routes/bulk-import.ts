@@ -22,9 +22,10 @@ import {
   confirmOwnerNamespace,
   releaseNamespaceClaim,
 } from "../storage/project-namespace";
+import { repoNameForNewProject } from "../storage/project-repo";
 import { getProjectByPath, setProject } from "../storage/state";
 import type { ArtifactsCreateResult, BulkImportJob, Env, ProjectEntry } from "../types";
-import { getArtifactsRepoName, getUserNamespace } from "../types";
+import { getUserNamespace } from "../types";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
@@ -220,8 +221,8 @@ export async function processRepoImport(
       return { success: false, error: createImportResult.error.message, repo: url };
     }
 
-    // Create Artifacts repo
-    const artifactsRepoName = getArtifactsRepoName(namespace, slug);
+    // Create Artifacts repo; a name a moved project still uses gets a suffix (SI-254).
+    const artifactsRepoName = await repoNameForNewProject(env.STATE, namespace, slug, logger);
     let repo: ArtifactsCreateResult;
 
     try {

@@ -20,6 +20,7 @@ import {
 } from "../middleware/rate-limit";
 import { emitEvent } from "../queue/events";
 import { describeImportSizeCheck, inspectImportSource } from "../services/import-size-check";
+import { moveProjectToOrg } from "../services/project-move";
 import { importProjectSource, syncOrImportProject } from "../services/project-sync";
 import {
   MAX_NATIVE_LOG_DEPTH,
@@ -66,7 +67,7 @@ import {
   confirmOwnerNamespace,
   releaseNamespaceClaim,
 } from "../storage/project-namespace";
-import { projectRepoName } from "../storage/project-repo";
+import { projectRepoName, repoNameForNewProject } from "../storage/project-repo";
 import { listProvenance } from "../storage/provenance";
 import { getPushMirror, pushMirrorMode } from "../storage/push-mirrors";
 import { writeSnapshotFromRepo } from "../storage/repo-snapshot";
@@ -93,7 +94,7 @@ import type {
   ImportStatus,
   ProjectEntry,
 } from "../types";
-import { getArtifactsRepoName, getUserNamespace, projectDefaultBranch } from "../types";
+import { getUserNamespace, projectDefaultBranch } from "../types";
 import { getFileContent, isValidFilePath } from "../ui/file-content";
 import {
   NEW_PROJECT_ERROR_INVALID_NAME,
@@ -123,7 +124,7 @@ import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
 import { eventsForViewer, importProgressForViewer } from "../utils/reader-views";
-import { readJsonWithLimit } from "../utils/request-body";
+import { readFormWithLimit, readJsonWithLimit } from "../utils/request-body";
 import {
   appError,
   badRequest,
@@ -341,8 +342,9 @@ app.post("/", async (c) => {
         return badRequest(`Project '${slug}' already exists in your namespace`);
       }
 
-      // Create Artifacts repo with namespaced name
-      const artifactsRepoName = getArtifactsRepoName(namespace, slug);
+      // Create Artifacts repo with namespaced name; a name a moved project still
+      // uses gets a suffix, so it is never deleted as an orphan (SI-254).
+      const artifactsRepoName = await repoNameForNewProject(c.env.STATE, namespace, slug, logger);
       let repo: Awaited<ReturnType<typeof c.env.ARTIFACTS.create>>;
       try {
         repo = await c.env.ARTIFACTS.create(artifactsRepoName);
@@ -1008,8 +1010,9 @@ app.post(
         }
 
         // Create the project entry immediately (marked as being imported)
-        // For now, we'll create a placeholder Artifacts repo
-        const artifactsRepoName = getArtifactsRepoName(namespace, slug);
+        // For now, we'll create a placeholder Artifacts repo. A name a moved
+        // project still uses gets a suffix, so it is never deleted (SI-254).
+        const artifactsRepoName = await repoNameForNewProject(c.env.STATE, namespace, slug, logger);
         let repo: ArtifactsCreateResult;
 
         try {
@@ -3361,6 +3364,87 @@ async function handleProjectDelete(c: Context<{ Bindings: Env }>) {
   }
   return c.json({ status: "deleting", jobId: job.id }, 202);
 }
+
+// POST /projects/:namespace/:slug/move - Move a personal project into an org (SI-254)
+// Body: { org: string, confirm: "@namespace/slug" }
+app.post("/:namespace/:slug/move", async (c) => {
+  const logger = createLogger({
+    requestId: crypto.randomUUID(),
+    userId: c.get("userId"),
+    path: c.req.path,
+    method: c.req.method,
+  });
+  const userId = c.get("userId");
+  const username = c.get("username");
+  // A person moves a project, not an agent: the move hands it to every org member.
+  if (!userId || !username || c.get("agentId")) {
+    return unauthorized("Moving a project needs a signed-in person");
+  }
+  const namespace = c.req.param("namespace");
+  const slug = c.req.param("slug");
+
+  const projectResult = await getProjectByPath(c.env.STATE, namespace, slug, logger);
+  if (!projectResult.success) return notFound("Project", `${namespace}/${slug}`);
+  const project = projectResult.data;
+  // Hide the project from anyone who doesn't own it, as delete does.
+  if (!isDirectOwner(project, credentialBindingFrom(c), userId)) {
+    return notFound("Project", `${namespace}/${slug}`);
+  }
+
+  // The settings page posts a form; it gets a page back, never JSON.
+  const isJson = c.req.header("content-type")?.includes("application/json") ?? false;
+  const settingsPath = `/${project.namespace}/${project.slug}/settings`;
+  const backToSettings = (code: string) =>
+    c.redirect(`${settingsPath}?move_error=${encodeURIComponent(code)}#move`, 303);
+
+  let body: { org?: unknown; confirm?: unknown };
+  if (isJson) {
+    const parsed = await readJsonWithLimit<{ org?: unknown; confirm?: unknown }>(
+      c,
+      MAX_PROJECT_DELETE_BODY_BYTES,
+      logger,
+    ).catch(() => ({}) as { org?: unknown; confirm?: unknown });
+    if (parsed instanceof Response) return parsed;
+    body = parsed;
+  } else {
+    // Capped like the JSON read; a body that can't be read is a failed confirm.
+    const form = await readFormWithLimit(c, MAX_PROJECT_DELETE_BODY_BYTES, logger).catch(
+      () => null,
+    );
+    if (form instanceof Response) return form;
+    if (form === null) return backToSettings("CONFIRM");
+    body = { org: form.get("org") ?? undefined, confirm: form.get("confirm") ?? undefined };
+  }
+  if (typeof body.org !== "string" || body.org === "") {
+    if (!isJson) return backToSettings("ORG_NOT_FOUND");
+    return badRequest("org must be the slug of the organization to move the project into");
+  }
+  const expected = `${project.namespace}/${project.slug}`;
+  if (body.confirm !== expected) {
+    if (!isJson) return backToSettings("CONFIRM");
+    return badRequest(`Confirmation must exactly equal "${expected}"`);
+  }
+
+  const moved = await moveProjectToOrg(c.env, logger, {
+    project,
+    orgSlug: body.org,
+    actor: { userId, username },
+    binding: credentialBindingFrom(c),
+    waitUntil: getWaitUntil(c),
+  });
+  if (!moved.success) {
+    if (!isJson && moved.error.statusCode < 500) return backToSettings(moved.error.code);
+    return appError(moved.error);
+  }
+  if (!isJson) {
+    return c.redirect(`/${moved.data.project.namespace}/${moved.data.project.slug}/settings`, 303);
+  }
+  return c.json({
+    project: moved.data.project,
+    from: `${moved.data.from.namespace}/${moved.data.from.slug}`,
+    to: `${moved.data.project.namespace}/${moved.data.project.slug}`,
+  });
+});
 
 app.delete("/:namespace/:slug", handleProjectDelete);
 // Form-friendly alias for the UI "Danger Zone" (browsers can't send DELETE).

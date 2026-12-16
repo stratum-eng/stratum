@@ -11,6 +11,7 @@ import { authMiddleware } from "./middleware/auth";
 import { configGuardMiddleware } from "./middleware/config-guard";
 import { csrfMiddleware } from "./middleware/csrf";
 import { htmlErrorPagesMiddleware } from "./middleware/html-errors";
+import { movedProjectMiddleware } from "./middleware/moved-project";
 import { orgIpAllowlistMiddleware } from "./middleware/org-ip-allowlist";
 import { orgSecondFactorMiddleware } from "./middleware/org-second-factor";
 import { rateLimitMiddleware } from "./middleware/rate-limit";
@@ -50,6 +51,7 @@ import { githubAppRouter } from "./routes/github-app";
 import { healthRouter } from "./routes/health";
 import { issueImportRouter } from "./routes/issue-import";
 import { issuesRouter } from "./routes/issues";
+import { legalRouter } from "./routes/legal";
 import { loginRouter } from "./routes/login";
 import { mcpRouter } from "./routes/mcp";
 import { mcpOAuthRouter } from "./routes/mcp-oauth";
@@ -85,6 +87,7 @@ import { webhooksRouter } from "./routes/webhooks";
 import { workspaceCleanupSettingsRouter } from "./routes/workspace-cleanup-settings";
 import { workspacesRouter } from "./routes/workspaces";
 import { runScheduledJobs } from "./scheduled";
+import { setNativeReadSink } from "./storage/native-read-meter";
 import { createSession } from "./storage/sessions";
 import { createUser, getUserByEmail } from "./storage/users";
 import type {
@@ -153,6 +156,9 @@ app.use("*", orgSecondFactorMiddleware);
 // resources — `/api/orgs/:slug/*` here, org projects through authz.
 app.use("*", orgIpAllowlistMiddleware);
 app.use("*", rateLimitMiddleware());
+// After auth: a 404 at the path a project moved away from forwards to its new
+// path, for callers who may read it (SI-254).
+app.use("*", movedProjectMiddleware);
 
 app.get("/health", (c) => c.json({ status: "ok", service: "stratum" }));
 
@@ -395,6 +401,9 @@ app.route("/orgs", orgInvitesPageRouter);
 // Passkey settings page (#256), ahead of uiRouter and its catch-alls.
 app.route("/settings/security", securitySettingsRouter);
 
+// Terms and Privacy (SI-261): 404 until LEGAL_PAGES_ENABLED is "true".
+app.route("/", legalRouter);
+
 // Mount the UI router last: its /:namespace/:slug catch-all would otherwise
 // shadow two-segment API paths like GET /api/projects.
 app.route("/", uiRouter);
@@ -429,12 +438,19 @@ app.onError((err, c) => {
 });
 
 export default {
-  fetch: app.fetch,
+  fetch(...args: Parameters<typeof app.fetch>) {
+    // Native repository reads are counted on this deployment's own dataset (SI-257).
+    const env = args[1] as Partial<Env> | undefined;
+    setNativeReadSink(env?.ANALYTICS, env?.STRATUM_ENVIRONMENT);
+    return app.fetch(...args);
+  },
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    setNativeReadSink(env.ANALYTICS, env.STRATUM_ENVIRONMENT);
     const logger = createLogger({ component: "scheduled" });
     runScheduledJobs(event.cron, env, logger, (promise) => ctx.waitUntil(promise));
   },
   async queue(batch: MessageBatch<unknown>, env: Env, ctx?: ExecutionContext): Promise<void> {
+    setNativeReadSink(env.ANALYTICS, env.STRATUM_ENVIRONMENT);
     const logger = createLogger({ component: "queue" });
 
     // Route by queue-name prefix: Cloudflare queues are account-level, so each

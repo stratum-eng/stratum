@@ -309,7 +309,9 @@ instead, exactly as it would have if you had never connected, when:
 - you are not connected;
 - your authorization has lapsed or been revoked (connect again);
 - another promotion of yours is renewing your authorization at that same
-  moment, which lasts a few seconds;
+  moment, which lasts a few seconds. A promotion that gets there after the
+  renewal is stored uses the renewed authorization instead, and two at once
+  never cost you the connection;
 - your stored authorization cannot be read or renewed just then;
 - GitHub will not let you open a pull request on that repository.
 
@@ -499,6 +501,12 @@ review:
   inlineMinorFindings: true
   # Optional. The most one AI review of a change may spend, in dollars.
   budgetUsd: 0.10
+  # Optional. true checks each finding against the code it cites in a second
+  # call, and drops the ones that do not hold. Off by default.
+  verify: true
+  # Optional, with verify. The model that second call uses. Defaults to the
+  # review's own model.
+  verifyModel: openai/gpt-5.6-luna
 ```
 
 `inlineComments` is not guidance: the reviewer never sees it. It decides only
@@ -520,6 +528,23 @@ on its own, so a re-run starts from zero. It applies on top of the instance's
 daily and monthly budgets, never instead of them, and has no effect on review
 through a project's own provider key. A value that is not a number above zero
 is ignored, and the review's findings say so.
+
+`verify` is not guidance either. With `verify: true`, once every part of the
+review has answered, a second call is shown each finding with the lines of the
+file it cites (at the reviewed commit) and the change's diff for that file, and
+confirms or drops it. A dropped finding is not posted and does not fail the
+change; it is kept with the verifier's reason in the stored review. A finding
+the verifier can't check stands as reported, and the review's text says how
+many were not verified and why: its call was refused by a budget, ran out of
+time, or answered something that couldn't be read. Nothing that goes wrong in
+the verify call can drop a finding. Each verify call that is sent adds model
+tokens to the review, and they count toward the same token allowance and
+budgets as the review's, `budgetUsd` included. It uses the review's own provider, so
+with a project's own key `verifyModel` must be a model that provider serves. It
+runs inside the review's deadline, so it suits a review run as a job
+(`ASYNC_REVIEW`), whose budget leaves room for the extra call. A value other
+than `true` or `false`, or a `verifyModel` that is not a model name, is ignored
+and the review's findings say so.
 
 Globs are repository paths: `**` crosses directories, `*` and `?` stay within
 one, and a glob with no `/` (`*.sql`) matches the file name at any depth.
@@ -664,6 +689,24 @@ evaluators:
 - A reviewer that answers in the older form, with no severities, is judged as
   before.
 
+### Marking findings useful or wrong
+
+Each AI review finding on the change page has **Mark useful** and **Mark
+wrong**, for anyone who can write to the project. **Mark wrong** takes an
+optional one-line reason. You have one mark per finding, and marking again
+replaces it. The marks measure how often the review is right on real changes,
+and whether the verifier pass (`verify`) drops the findings people mark wrong.
+
+The same is `POST /api/changes/{id}/review-findings/{findingKey}/feedback`
+with `{ "verdict": "useful" | "wrong", "note": "..." }`, and the
+`stratum_mark_review_finding` tool, which agents may call too. A finding's
+key is `<eval run id>.<index>`: the AI review run's id and the finding's
+place in that run's `issues`, counting from 0. Marks are kept for 180 days.
+
+On an instance that posts the weekly AI review cost report, the report counts
+the findings marked useful and wrong that week, per model and with the
+verifier on or off.
+
 ## What AI review costs a project this month
 
 A project's **Settings** page shows, under *AI review this month*, how many
@@ -677,6 +720,18 @@ A finished review run on the project's own key, or on a model with no price,
 records no dollars. It is counted on its own line as *not priced*, and left
 out of the total and the median so it never reads as free. The Settings page is shown only to people
 who can write to the project, as the change page's cost figures are.
+
+### Across an organization
+
+An organization's admins see the same figures for the whole organization at
+**Settings → Organizations → Usage** (`/orgs/<org>/usage`): the month's priced
+reviews, their total and the median cost per review across all the
+organization's projects, then one line per project with its own count, total,
+median and not-priced count, the most expensive first. The organization's
+count and total are the sums of its projects' lines; its median is taken over
+every priced review in them. The same numbers come from
+`GET /api/orgs/<org>/usage`. Anyone who isn't an admin of the organization,
+members included, gets a 404.
 
 ## The agent reviewer (advisory)
 

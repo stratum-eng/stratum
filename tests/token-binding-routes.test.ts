@@ -884,6 +884,9 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   "POST /api/changes/:id/import",
   "POST /api/changes/:id/merge",
   "POST /api/changes/:id/reject",
+  // SI-263: marking an AI review finding. canReadProject, then canWriteProject,
+  // both with the request's binding.
+  "POST /api/changes/:id/review-findings/:findingKey/feedback",
   "POST /api/changes/:id/reviews",
   "POST /api/deployments/:id/approve",
   "POST /api/deployments/:id/retry",
@@ -895,6 +898,9 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   "POST /api/projects/:name/changes/merge-batch",
   "POST /api/projects/:namespace/:slug/branches",
   "POST /api/projects/:namespace/:slug/delete",
+  // SI-254: owner-only through isDirectOwner with the request's binding, then
+  // bindingAllowsCreateIn for the target org, so a project-bound token is refused.
+  "POST /api/projects/:namespace/:slug/move",
   "POST /api/projects/:namespace/:slug/issues",
   "POST /api/projects/:namespace/:slug/issues/:number/close",
   "POST /api/projects/:namespace/:slug/issues/:number/comments",

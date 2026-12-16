@@ -1,0 +1,2 @@
+### Added
+- **Terms and Privacy pages, off until published.** `/terms` and `/privacy` render `docs/legal/terms.md` and `docs/legal/privacy.md` with a "Last updated" date, and the app footer, the sign-up forms and the docs site footer link to them. All of it stays off, with both routes answering 404, until `LEGAL_PAGES_ENABLED` is `"true"`. The files ship as placeholders, so the final text can ship as a content change.

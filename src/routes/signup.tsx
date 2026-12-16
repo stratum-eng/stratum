@@ -4,7 +4,9 @@ import { betaGateEnabled } from "../beta/gate";
 import { inviteOnlySignup } from "../beta/signup-access";
 import type { Env } from "../types";
 import { AuthShell } from "../ui/components/auth-shell";
+import { LegalAgreement } from "../ui/components/legal-agreement";
 import { TelemetryConsentField } from "../ui/components/telemetry-consent";
+import { legalPagesEnabled } from "../ui/legal";
 import { inviteFromAuthorizeTarget, pendingOAuthAuthorize } from "../utils/post-login-redirect";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -322,6 +324,8 @@ export function renderSignupPage(
               </button>
             </div>
           </form>
+
+          {legalPagesEnabled(c.env) && <LegalAgreement />}
 
           <p class="auth-shell-divider">or</p>
 

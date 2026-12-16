@@ -85,6 +85,8 @@ export default defineConfig({
         Header: "./src/components/Header.astro",
         // Dark unless the reader picks otherwise (SI-73).
         ThemeProvider: "./src/components/ThemeProvider.astro",
+        // Adds the Terms and Privacy links once they are published (SI-261).
+        Footer: "./src/components/Footer.astro",
       },
       // header.css is generated from the app's stylesheet by
       // scripts/mirror-header.mjs; theme.css maps the rest of the brand onto

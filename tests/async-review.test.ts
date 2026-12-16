@@ -97,6 +97,7 @@ import {
 import { listEvalRuns } from "../src/storage/eval-runs";
 import { getDiffBetweenRepos } from "../src/storage/git-ops";
 import { getProject, getWorkspace } from "../src/storage/state";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 
 const AUTH = { Authorization: "Bearer stratum_user_testtoken00000000000000000" };
 
@@ -129,7 +130,7 @@ const logger: Logger = {
 };
 
 const ADVISORY_POLICY: EvalPolicy = {
-  evaluators: [{ type: "llm", advisory: true }],
+  evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, advisory: true }],
   merge: { requiredEvaluators: ["llm"] },
 };
 
@@ -722,7 +723,7 @@ describe("async advisory AI review (SI-33 part 3)", () => {
     vi.mocked(loadPolicy).mockResolvedValue({
       evaluators: [
         { type: "webhook", url: "https://hooks.example.com/x", secret: "fixture-not-a-secret" },
-        { type: "llm", advisory: true },
+        { type: "llm", model: WORKERS_AI_TEST_MODEL, advisory: true },
       ],
     });
     vi.stubGlobal(
@@ -743,7 +744,9 @@ describe("async advisory AI review (SI-33 part 3)", () => {
   });
 
   it("keeps a blocking review inline with the switch on", async () => {
-    vi.mocked(loadPolicy).mockResolvedValue({ evaluators: [{ type: "llm" }] });
+    vi.mocked(loadPolicy).mockResolvedValue({
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }],
+    });
     const { id } = await evaluated();
     expect(aiRun).toHaveBeenCalledTimes(1);
     expect(reviewMessages()).toHaveLength(0);
@@ -784,7 +787,7 @@ describe("combining a verdict with a pending review (SI-33 part 3)", () => {
   const pass = (score = 1): EvalResult => ({ score, passed: true, reason: "fine" });
   const fail = (score = 0): EvalResult => ({ score, passed: false, reason: "broken" });
   const policy = (requireAll: boolean): EvalPolicy => ({
-    evaluators: [{ type: "diff" }, { type: "llm", advisory: true }],
+    evaluators: [{ type: "diff" }, { type: "llm", model: WORKERS_AI_TEST_MODEL, advisory: true }],
     requireAll,
   });
 
@@ -844,11 +847,14 @@ describe("async blocking AI review (SI-33 part 4)", () => {
   // The review sits between two evaluators, so the order the verdict's
   // reasons read in is part of what must match the inline run.
   const BLOCKING_POLICY: EvalPolicy = {
-    evaluators: [{ type: "llm" }, { type: "diff" }],
+    evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }, { type: "diff" }],
     merge: { requiredEvaluators: ["llm"], allowForce: true },
   };
   const FAILING_DIFF_POLICY: EvalPolicy = {
-    evaluators: [{ type: "llm" }, { type: "diff", forbiddenPatterns: ["hello"] }],
+    evaluators: [
+      { type: "llm", model: WORKERS_AI_TEST_MODEL },
+      { type: "diff", forbiddenPatterns: ["hello"] },
+    ],
   };
 
   let db: D1Database;
@@ -1341,7 +1347,7 @@ describe("async blocking AI review (SI-33 part 4)", () => {
     vi.mocked(loadPolicy).mockResolvedValue({
       evaluators: [
         { type: "webhook", url: "https://hooks.example.com/x", secret: "fixture-not-a-secret" },
-        { type: "llm" },
+        { type: "llm", model: WORKERS_AI_TEST_MODEL },
       ],
     });
     vi.stubGlobal(

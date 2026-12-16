@@ -97,6 +97,7 @@ import {
   releaseRepoViewRefresh,
   writeRepoViewCache,
 } from "../storage/repo-view-cache";
+import { type FindingVerdict, isFindingLine, listChangeFeedback } from "../storage/review-feedback";
 import { findOpenReviewerJob } from "../storage/reviewer-jobs";
 import {
   getProject,
@@ -146,7 +147,11 @@ import {
 } from "../ui/pages/home";
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../ui/pages/issues";
 import { newProjectError } from "../ui/pages/new-project";
-import { ProjectSettingsPage, type RepoSizeView } from "../ui/pages/project-settings";
+import {
+  ProjectSettingsPage,
+  type RepoSizeView,
+  moveErrorMessage,
+} from "../ui/pages/project-settings";
 import { RepoPage } from "../ui/pages/repo";
 import {
   type FreshCredential,
@@ -174,6 +179,7 @@ import {
   canReadProject,
   canWriteProject,
   credentialBindingFrom,
+  effectiveOrgAccessLevel,
   filterMemberProjects,
   isProjectAdmin,
 } from "../utils/authz";
@@ -331,18 +337,23 @@ async function welcomeProject(
  */
 async function dashboardInvites(
   c: Context<{ Bindings: Env }>,
-  email: string,
+  user: { id: string; email: string },
   logger: ReturnType<typeof createLogger>,
 ): Promise<DashboardInvite[]> {
   if (c.get("authVia") !== "session" || c.get("agentOwnerId") !== undefined) return [];
   try {
-    return (await myOrgInvites(c.env.DB, logger, email)).map((invite) => ({
-      id: invite.id,
-      org: invite.org,
-      role: invite.role,
-      invitedBy: invite.invitedBy,
-      expiresAt: invite.expiresAt,
-    }));
+    // The account's linked GitHub account, for invites to it (SI-250).
+    const account = await getUser(c.env.DB, user.id, logger);
+    const githubId = account.success ? account.data.githubId : undefined;
+    return (await myOrgInvites(c.env.DB, logger, { email: user.email, githubId })).map(
+      (invite) => ({
+        id: invite.id,
+        org: invite.org,
+        role: invite.role,
+        invitedBy: invite.invitedBy,
+        expiresAt: invite.expiresAt,
+      }),
+    );
   } catch (error) {
     logger.warn("Could not load org invites for the dashboard", { error });
     return [];
@@ -425,7 +436,7 @@ app.get("/", async (c) => {
   const publicProject = !user && view.length === 0 ? await welcomeProject(c.env, logger) : null;
   const [orgInvites, inviteNotice] = user
     ? await Promise.all([
-        dashboardInvites(c, user.email, logger),
+        dashboardInvites(c, user, logger),
         dashboardInviteNotice(c, user.id, logger),
       ])
     : [[], null];
@@ -2117,6 +2128,25 @@ app.get("/changes/:id", async (c) => {
       reviewInProgressSince = job.data.startedAt ?? job.data.createdAt;
     }
   }
+  // The viewer's own Useful and Wrong marks on AI review findings (SI-263):
+  // a writer marks findings, so only a writer gets them, and only when a
+  // review left findings to mark. A failed read shows the buttons unmarked.
+  let findingMarks: Record<string, FindingVerdict> | undefined;
+  if (canReview && userResult && evalRuns.some((run) => run.issues?.some(isFindingLine))) {
+    findingMarks = {};
+    try {
+      for (const vote of await listChangeFeedback(c.env.STATE, change.id)) {
+        if (vote.voter.type === "user" && vote.voter.id === userResult.id) {
+          findingMarks[vote.findingKey] = vote.verdict;
+        }
+      }
+    } catch (error) {
+      logger.warn("Could not read the marks on review findings", {
+        changeId: change.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
   logger.debug("Rendering change detail page", { id });
   return c.html(
     <ChangeDetailPage
@@ -2185,6 +2215,7 @@ app.get("/changes/:id", async (c) => {
       user={userResult}
       usageNotice={usageNotice}
       {...(reviewInProgressSince !== undefined ? { reviewInProgressSince } : {})}
+      {...(findingMarks !== undefined ? { findingMarks } : {})}
       nonce={c.get("cspNonce") ?? ""}
     />,
   );
@@ -3500,6 +3531,20 @@ app.get("/:namespace/:slug/settings", async (c) => {
   // page can write to the project, as the change page's cost figures require.
   const reviewCost = await projectReviewCostView(c.env.DB, logger, project.id, now);
 
+  // Organizations this owner administers, which the project can move into (SI-254).
+  const moveTargets: { slug: string; name: string }[] = [];
+  if (isOwner) {
+    const orgs = await listOrgsForUser(c.env.DB, logger, userId);
+    if (orgs.success) {
+      for (const org of orgs.data) {
+        if ((await effectiveOrgAccessLevel(c.env.DB, org.id, userId, false)) === "admin") {
+          moveTargets.push({ slug: org.slug, name: org.name });
+        }
+      }
+    }
+  }
+  const moveError = moveErrorMessage(c.req.query("move_error"));
+
   return c.html(
     <ProjectSettingsPage
       project={{
@@ -3511,6 +3556,8 @@ app.get("/:namespace/:slug/settings", async (c) => {
       {...(ciMinutes !== null ? { ciMinutes } : {})}
       reviewCost={reviewCost}
       isOwner={isOwner}
+      moveTargets={moveTargets}
+      {...(moveError !== undefined ? { moveError } : {})}
       canManageSecrets={showSecrets}
       secrets={secretsResult?.success ? secretsResult.data : []}
       secretsUnavailable={secretsResult !== null && !secretsResult.success}

@@ -469,7 +469,63 @@ describe("the token a promotion is given", () => {
       resolvePrAuthor(env, "usr_alice", logger, later),
     ]);
     const kinds = [one, two].map((a) => (a.kind === "user" ? "user" : a.reason)).sort();
-    expect(kinds).toEqual(["refresh_in_progress", "user"]);
+    // Which one sees what depends on how the two interleave: the loser either
+    // finds the lease held, or arrives after the new pair is stored and uses it.
+    // Either way the refresh token is spent once and the connection stays.
+    expect([
+      ["refresh_in_progress", "user"],
+      ["user", "user"],
+    ]).toContainEqual(kinds);
+    expect(stub.refreshTokens).toHaveLength(2);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("uses the new pair, not the spent refresh token, when it read the row before another refresh stored it", async () => {
+    await connectAs("alice", ALICE);
+    const later = Date.now() + 9 * HOUR;
+
+    // Hold the slow promotion at its lease claim, after it has read the old
+    // pair, until the fast one has refreshed and stored the new pair.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reachedClaim: () => void = () => {};
+    const atClaim = new Promise<void>((resolve) => {
+      reachedClaim = resolve;
+    });
+    const db = env.DB;
+    const slowDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes("SET refresh_lease_until = ?")) return statement;
+          return {
+            bind: (...values: unknown[]) => {
+              const bound = statement.bind(...values);
+              return {
+                run: async () => {
+                  reachedClaim();
+                  await held;
+                  return bound.run();
+                },
+              };
+            },
+          };
+        };
+      },
+    }) as D1Database;
+
+    const slow = resolvePrAuthor({ ...env, DB: slowDb }, "usr_alice", logger, later);
+    await atClaim;
+    const fast = await resolvePrAuthor(env, "usr_alice", logger, later);
+    release();
+    const late = await slow;
+
+    expect(fast).toMatchObject({ kind: "user", token: stub.tokens[1] });
+    expect(late).toMatchObject({ kind: "user", token: stub.tokens[1] });
+    // One refresh only: the retired refresh token was never sent again.
     expect(stub.refreshTokens).toHaveLength(2);
     expect(rows()).toHaveLength(1);
   });

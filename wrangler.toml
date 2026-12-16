@@ -364,6 +364,10 @@ name = "EMAIL"
 # reviewed change to this file. Anything but "on" leaves it off.
 BROWSER_ANALYTICS = "off"
 POSTHOG_HOST = "https://app.posthog.com"
+# Terms and Privacy pages (SI-261): /terms, /privacy and the links to them in
+# the footer and under sign-up show only when this is "true". Leave it unset
+# until docs/legal/*.md hold the published text.
+# LEGAL_PAGES_ENABLED = "true"
 # POSTHOG_PROJECT_ID = "12345"  # numeric; with the POSTHOG_PERSONAL_API_KEY secret, account deletion deletes the PostHog person
 # Labels this deployment on every analytics event, so staging traffic can be
 # told apart from production's in one PostHog project. Any string; events from

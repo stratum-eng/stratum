@@ -252,6 +252,12 @@ export interface Env {
    * reviewed change. It does not affect the docs site.
    */
   BROWSER_ANALYTICS?: string;
+  /**
+   * The Terms of Service and Privacy Policy pages (`/terms`, `/privacy`) and
+   * every link to them show only when this is exactly `"true"` (SI-261).
+   * Unset, the routes answer 404, so placeholder text never reaches a reader.
+   */
+  LEGAL_PAGES_ENABLED?: string;
   POSTHOG_HOST?: string;
   /**
    * A PostHog personal API key with the `person:write` scope, used only to
@@ -371,6 +377,21 @@ export interface Env {
    * budget. Inline reviews never read it.
    */
   ASYNC_REVIEW_TIMEOUT_MS?: string;
+  /**
+   * Models the daily evaluation canary reviews with besides its own (SI-255),
+   * separated by commas or spaces: the models projects really review with, so
+   * an outage of one of them shows up before users meet it. `in-use` adds the
+   * models `llm` reviews ran with over the last 7 days (only `@cf/` models
+   * when `LLM_PROVIDERS` allows provider keys). At most five models in
+   * all, the canary's own included. Each gets the time a real review of it
+   * gets: the reviewer-job budget (capped at 4 minutes) when `ASYNC_REVIEW`
+   * and `ASYNC_REVIEW_TIMEOUT_MS` are set, the inline timeout otherwise. The
+   * cron calls the model itself; the job queue is not exercised.
+   * Each added model is two reviews a day, or four when one is retried, billed
+   * like any review of that model. Unset, the default, the canary reviews with
+   * its own model alone.
+   */
+  CANARY_EXTRA_MODELS?: string;
   /**
    * This instance's Cloudflare account id, for the daily review-spend
    * reconciliation's analytics query. Not a secret.

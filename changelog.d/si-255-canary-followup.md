@@ -1,0 +1,2 @@
+### Fixed
+- **The canary's added models get their real deadline and skip provider-key models.** An added model's call now waits as long as its review budget allows instead of stopping at 30 seconds. With `LLM_PROVIDERS` set, `in-use` takes only Workers AI models, since a project's own provider can record a catalog-looking name. A day on which the models in use can't be read leaves an open health alert as it is.

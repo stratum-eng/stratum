@@ -86,6 +86,7 @@ import { listEvalRuns } from "../src/storage/eval-runs";
 import { getDiffBetweenRepos } from "../src/storage/git-ops";
 import { buildReviewDelta } from "../src/storage/review-delta";
 import { getProject, getWorkspace } from "../src/storage/state";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 
 const AUTH = { Authorization: "Bearer stratum_user_testtoken00000000000000000" };
 
@@ -205,7 +206,9 @@ describe("review every push (SI-36)", () => {
     };
     vi.mocked(getProject).mockResolvedValue({ success: true, data: project });
     vi.mocked(getWorkspace).mockResolvedValue({ success: true, data: workspace });
-    vi.mocked(loadPolicy).mockResolvedValue({ evaluators: [{ type: "llm" }] });
+    vi.mocked(loadPolicy).mockResolvedValue({
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }],
+    });
     secretScanEvaluate.mockResolvedValue({
       success: true,
       data: { score: 1, passed: true, reason: "No secrets detected" },
@@ -426,7 +429,7 @@ describe("review every push (SI-36)", () => {
 
   it("asks a named check again from the new commits, told its last answer (SI-219)", async () => {
     vi.mocked(loadPolicy).mockResolvedValue({
-      evaluators: [{ type: "llm" }],
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }],
       review: { checks: [DOCS_CHECK] },
     });
     const id = await twoPushes(
@@ -459,7 +462,7 @@ describe("review every push (SI-36)", () => {
 
   it("carries a named check's last answer when the new commits touch none of its paths (SI-219)", async () => {
     vi.mocked(loadPolicy).mockResolvedValue({
-      evaluators: [{ type: "llm" }],
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }],
       review: { checks: [{ ...DOCS_CHECK, mode: "error", paths: ["docs/**", "README.md"] }] },
     });
     const id = await twoPushes(
@@ -487,9 +490,11 @@ describe("review every push (SI-36)", () => {
   });
 
   it("reviews the whole change when the last review did not answer a named check", async () => {
-    vi.mocked(loadPolicy).mockResolvedValueOnce({ evaluators: [{ type: "llm" }] });
+    vi.mocked(loadPolicy).mockResolvedValueOnce({
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }],
+    });
     vi.mocked(loadPolicy).mockResolvedValue({
-      evaluators: [{ type: "llm" }],
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }],
       review: { checks: [DOCS_CHECK] },
     });
     const id = await twoPushes(
@@ -525,7 +530,13 @@ describe("review every push (SI-36)", () => {
       it(`reviews a follow-up push as its new commits and resolves the finding they fix (${mode})`, async () => {
         env.ASYNC_REVIEW = mode;
         vi.mocked(loadPolicy).mockResolvedValue({
-          evaluators: [{ type: "llm", ...(mode === "advisory" ? { mode: "advisory" } : {}) }],
+          evaluators: [
+            {
+              type: "llm",
+              model: WORKERS_AI_TEST_MODEL,
+              ...(mode === "advisory" ? { mode: "advisory" } : {}),
+            },
+          ],
         });
         const id = await twoPushes(
           {
@@ -634,7 +645,7 @@ describe("review every push (SI-36)", () => {
     it("carries a named check the new commits do not touch", async () => {
       env.ASYNC_REVIEW = "all";
       vi.mocked(loadPolicy).mockResolvedValue({
-        evaluators: [{ type: "llm" }],
+        evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }],
         review: { checks: [{ ...DOCS_CHECK, paths: ["docs/**"] }] },
       });
       const id = await twoPushes(

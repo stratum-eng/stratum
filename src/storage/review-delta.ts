@@ -41,7 +41,7 @@ import {
   nativeHistory,
   readTexts,
 } from "./native-diff";
-import { withNativeRepo } from "./native-reads";
+import { readNatively } from "./native-reads";
 
 export type ReviewDelta =
   | {
@@ -75,7 +75,7 @@ export async function buildReviewDelta(
   if (artifacts === undefined) return { kind: "full", why: "no Artifacts binding" };
   if (reviewedSha === tipSha) return { kind: "full", why: "no commits since the last review" };
 
-  const read = await withNativeRepo(artifacts, workspaceRemote, logger, (repo) =>
+  const read = await readNatively("review-delta", artifacts, workspaceRemote, logger, (repo) =>
     deltaFrom(repo, args),
   );
   if (!read.success) return { kind: "full", why: read.error.message };

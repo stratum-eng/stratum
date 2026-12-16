@@ -16,7 +16,7 @@ import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, ok } from "../utils/result";
 import type { SubmoduleContentReport, TagDetails } from "./git-ops";
-import { withNativeRepo } from "./native-reads";
+import { readNatively } from "./native-reads";
 
 /** What {@link rootEntryDiffersNative} reports, the same shape as `rootEntryDiffers`. */
 export interface RootEntryComparison {
@@ -38,7 +38,7 @@ async function rootEntryAt(
   name: string,
   logger: Logger,
 ): Promise<Result<{ tip: string; entry: string | null; oid: string | null }, AppError>> {
-  return withNativeRepo(artifacts, remote, logger, async (repo) => {
+  return readNatively("root-entry", artifacts, remote, logger, async (repo) => {
     const [head] = await repo.log({ ref: branch, limit: 1 });
     if (!head) throw new Error(`no commits on ${branch}`);
     const tree = await repo.readTree(head.treeHash);
@@ -112,7 +112,7 @@ export async function scanForSubmoduleContentNative(
   branch: string,
   logger: Logger,
 ): Promise<Result<SubmoduleContentReport, AppError>> {
-  return withNativeRepo(artifacts, remote, logger, async (repo) => {
+  return readNatively("submodule-scan", artifacts, remote, logger, async (repo) => {
     const [head] = await repo.log({ ref: branch, limit: 1 });
     if (!head) throw new Error(`no commits on ${branch}`);
     const gitlinkPaths: string[] = [];
@@ -309,7 +309,7 @@ export async function resolveTagDetailsNative(
   logger: Logger,
 ): Promise<Result<Map<string, TagDetails>, AppError>> {
   if (oids.length === 0) return ok(new Map());
-  return withNativeRepo(artifacts, remote, logger, async (repo) => {
+  return readNatively("tag-details", artifacts, remote, logger, async (repo) => {
     const resolved = new Map<string, TagDetails>();
     for (let start = 0; start < oids.length; start += TAG_RESOLVE_CONCURRENCY) {
       const batch = oids.slice(start, start + TAG_RESOLVE_CONCURRENCY);
@@ -354,7 +354,7 @@ export async function startPointOnBranchNative(
   sha: string,
   logger: Logger,
 ): Promise<Result<"found" | "not-found" | "missing", AppError>> {
-  return withNativeRepo(artifacts, remote, logger, async (repo) => {
+  return readNatively("start-point", artifacts, remote, logger, async (repo) => {
     const commit = await repo.readCommit(sha);
     if (commit === null || commit.hash !== sha) return "missing" as const;
     for (let offset = 0; offset < MAX_START_POINT_COMMITS; offset += START_POINT_LOG_PAGE) {

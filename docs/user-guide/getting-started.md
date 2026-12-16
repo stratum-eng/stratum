@@ -192,7 +192,7 @@ evaluators:
 
   # AI review of the diff, scored 0.0-1.0. With no `provider` this runs on
   # the instance's Workers AI binding, and omitting `model` uses the default
-  # (@cf/meta/llama-4-scout-17b-16e-instruct); a model id Workers AI doesn't serve makes
+  # (openai/gpt-5.6-luna, through AI Gateway); a model id the binding doesn't serve makes
   # this evaluator fail closed. Naming a `provider` runs the review on your own
   # key instead (see below) and then `model` is required.
   - type: llm
@@ -299,9 +299,9 @@ fixture or a doc that merely shows a policy file's diff is not one.
   when you need it is *not* a failing install, but a native module that
   installs unbuilt and then fails when the test command loads it.
 - **`llm`** — sends the diff to an LLM for review against your criteria.
-  `model` picks the reviewer (default: `@cf/meta/llama-4-scout-17b-16e-instruct`, which
-  the **Workers AI binding** serves; a third-party model in the binding's catalog, such as
-  `openai/gpt-5.6-luna`, runs through AI Gateway and is billed to the account's
+  `model` picks the reviewer (default: `openai/gpt-5.6-luna`. A Workers AI model, such as
+  `@cf/meta/llama-4-scout-17b-16e-instruct`, runs on the **Workers AI binding** itself; a
+  third-party model in the binding's catalog, such as the default, runs through AI Gateway and is billed to the account's
   Cloudflare credits, so the operator must have credits loaded. It uses the gateway named by the
   Worker variable `REVIEW_AI_GATEWAY_ID` when one is set, and otherwise the account's `default`
   gateway, which Cloudflare creates on first use, so its limits and logs are the `default`
@@ -315,7 +315,8 @@ fixture or a doc that merely shows a policy file's diff is not one.
   1,000,000); `ignore` lists globs for files the review leaves out (see below);
   `defaultIgnore: false` turns the built-in list of left-out files off, so only
   `ignore` decides what is left out (see below);
-  `timeoutMs` is how long each call may take (default 30s,
+  `timeoutMs` is how long each call may take (default 30s, or 90s when the entry names no
+  `model`, since the default model reasons before it answers;
   clamped to 1s–120s; on an instance that runs AI reviews in the background, a
   value of 120s means "as long as the background review's time budget allows") — a model that has not answered by then **fails closed**,
   score 0 (a model that reasons before it answers can take longer than the

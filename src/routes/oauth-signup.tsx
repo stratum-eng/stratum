@@ -23,7 +23,9 @@ import { getSession } from "../storage/sessions";
 import { createUser, getUserByEmail, getUserByUsername, linkGitHub } from "../storage/users";
 import type { Env } from "../types";
 import { AuthShell } from "../ui/components/auth-shell";
+import { LegalAgreement } from "../ui/components/legal-agreement";
 import { TelemetryConsentField } from "../ui/components/telemetry-consent";
+import { legalPagesEnabled } from "../ui/legal";
 /**
  * The "choose your username" step of a GitHub or Google signup.
  *
@@ -255,7 +257,7 @@ app.get("/", async (c) => {
   if (inviteOnly && !betaGate) {
     const admission = await checkSignupAdmission(
       c.env,
-      { email: record.email, githubLogin: record.github?.login },
+      { email: record.email, githubLogin: record.github?.login, githubId: record.github?.id },
       undefined,
       logger,
     );
@@ -329,6 +331,8 @@ app.get("/", async (c) => {
           Create account
         </button>
       </form>
+
+      {legalPagesEnabled(c.env) && <LegalAgreement />}
 
       <p class="auth-shell-alt">
         Not you? <a href="/auth/login">Sign in with a different account</a>
@@ -412,7 +416,7 @@ app.post("/", async (c) => {
   // GitHub itself.
   const admission = await checkSignupAdmission(
     c.env,
-    { email: record.email, githubLogin: record.github?.login },
+    { email: record.email, githubLogin: record.github?.login, githubId: record.github?.id },
     inviteCode,
     logger,
   );
@@ -482,7 +486,13 @@ app.post("/", async (c) => {
     const delivery = recordSignupAdmission(
       c.env,
       admission,
-      { userId, email: record.email, inviteCode, source: `${record.provider}_oauth` },
+      {
+        userId,
+        email: record.email,
+        inviteCode,
+        source: `${record.provider}_oauth`,
+        githubId: record.github?.id,
+      },
       logger,
     );
     const waitUntil = getWaitUntil(c);

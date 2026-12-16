@@ -212,9 +212,17 @@ export async function readConnection(
 /**
  * Takes the right to refresh a person's token, for {@link REFRESH_LEASE_SECONDS}.
  *
+ * Only while the row still holds the tokens the caller read: `readAccessExpiresAt`
+ * is the access token's expiry as the caller saw it, and every refresh stores
+ * a later one. Without that, a caller that read the old pair before another
+ * finished refreshing would find the lease free again and spend a refresh
+ * token GitHub has already retired, and the refusal would remove a connection
+ * that works.
+ *
  * @param db - D1 database
  * @param userId - The Stratum user
  * @param nowSeconds - The current time, epoch seconds
+ * @param readAccessExpiresAt - `access_expires_at` as the caller read it
  * @param logger - Request logger
  * @returns True for the one caller that may spend the refresh token
  */
@@ -222,15 +230,17 @@ export async function claimRefresh(
   db: D1Database,
   userId: string,
   nowSeconds: number,
+  readAccessExpiresAt: number,
   logger: Logger,
 ): Promise<Result<boolean, AppError>> {
   try {
     const claimed = await db
       .prepare(
         `UPDATE github_user_connections SET refresh_lease_until = ?
-         WHERE user_id = ? AND (refresh_lease_until IS NULL OR refresh_lease_until <= ?)`,
+         WHERE user_id = ? AND access_expires_at = ?
+           AND (refresh_lease_until IS NULL OR refresh_lease_until <= ?)`,
       )
-      .bind(nowSeconds + REFRESH_LEASE_SECONDS, userId, nowSeconds)
+      .bind(nowSeconds + REFRESH_LEASE_SECONDS, userId, readAccessExpiresAt, nowSeconds)
       .run();
     return ok((claimed.meta.changes ?? 0) > 0);
   } catch (error) {

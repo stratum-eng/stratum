@@ -163,6 +163,127 @@ describe("migrations", () => {
     db.close();
   });
 
+  it("rebuilds org_invites for GitHub invites without losing a row (SI-250)", () => {
+    const db = new DatabaseSync(":memory:");
+    const target = "112_org_invites_github.sql";
+    for (const [name, sql] of migrations) if (name < target) db.exec(sql);
+    const insert = db.prepare(
+      `INSERT INTO org_invites (id, org_id, email, role, invited_by, created_at, expires_at,
+         accepted_at, accepted_user_id, withdrawn_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const rows: Array<Array<string | null>> = [
+      // Open, accepted, withdrawn and expired, across two orgs.
+      [
+        "oinv_a",
+        "org_1",
+        "a@example.com",
+        "member",
+        "usr_1",
+        "2026-12-01T00:00:00.000Z",
+        "2026-12-15T00:00:00.000Z",
+        null,
+        null,
+        null,
+      ],
+      [
+        "oinv_b",
+        "org_1",
+        "b@example.com",
+        "admin",
+        "usr_1",
+        "2026-12-02T00:00:00.000Z",
+        "2026-12-16T00:00:00.000Z",
+        "2026-12-03T00:00:00.000Z",
+        "usr_2",
+        null,
+      ],
+      [
+        "oinv_c",
+        "org_2",
+        "a@example.com",
+        "member",
+        "usr_3",
+        "2026-12-04T00:00:00.000Z",
+        "2026-12-18T00:00:00.000Z",
+        null,
+        null,
+        "2026-12-05T00:00:00.000Z",
+      ],
+      [
+        "oinv_d",
+        "org_2",
+        "d@example.com",
+        "member",
+        "usr_3",
+        "2026-11-01T00:00:00.000Z",
+        "2026-11-15T00:00:00.000Z",
+        null,
+        null,
+        null,
+      ],
+    ];
+    for (const row of rows) insert.run(...row);
+    const all = () =>
+      db
+        .prepare(
+          `SELECT id, org_id, email, role, invited_by, created_at, expires_at, accepted_at,
+             accepted_user_id, withdrawn_at FROM org_invites ORDER BY id`,
+        )
+        .all();
+    const before = all();
+    const count = () =>
+      (db.prepare("SELECT COUNT(*) AS n FROM org_invites").get() as { n: number }).n;
+    expect(count()).toBe(rows.length);
+
+    db.exec(migrations.find(([name]) => name === target)?.[1] ?? "");
+
+    expect(count()).toBe(rows.length);
+    expect(all()).toEqual(before);
+    const indexes = (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'org_invites'")
+        .all() as Array<{ name: string }>
+    )
+      .map((row) => row.name)
+      .filter((name) => !name.startsWith("sqlite_"))
+      .sort();
+    expect(indexes).toEqual([
+      "idx_org_invites_email",
+      "idx_org_invites_github",
+      "idx_org_invites_org",
+      "idx_org_invites_unused",
+      "idx_org_invites_unused_github",
+    ]);
+    expect(tableNames(db)).not.toContain("org_invites_new");
+
+    // What the code deployed before it still writes: an email invite.
+    insert.run(
+      "oinv_e",
+      "org_1",
+      "e@example.com",
+      "member",
+      "usr_1",
+      "2026-12-06T00:00:00.000Z",
+      "2026-12-20T00:00:00.000Z",
+      null,
+      null,
+      null,
+    );
+    // A GitHub invite, and the rules on one.
+    const github = db.prepare(
+      `INSERT INTO org_invites (id, org_id, email, github_id, github_login, role, invited_by,
+         created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'member', 'usr_1',
+         '2026-12-06T00:00:00.000Z', '2026-12-20T00:00:00.000Z')`,
+    );
+    github.run("oinv_f", "org_1", null, "583231", "octocat");
+    expect(() => github.run("oinv_g", "org_1", null, "583231", "octocat")).toThrow(/UNIQUE/);
+    expect(() => github.run("oinv_h", "org_2", null, null, null)).toThrow(/CHECK/);
+    expect(() => github.run("oinv_i", "org_2", "x@example.com", "1", "x")).toThrow(/CHECK/);
+    github.run("oinv_j", "org_2", null, "583231", "octocat");
+    expect(count()).toBe(rows.length + 3);
+    db.close();
+  });
+
   it("produces the load-bearing schema", () => {
     const db = applyAllMigrations();
     const tables = tableNames(db);

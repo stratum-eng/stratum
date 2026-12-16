@@ -647,6 +647,18 @@ asks for.
 For local `wrangler dev`, put the four secrets in a gitignored `.dev.vars`
 rather than in `wrangler.toml`.
 
+### Terms and Privacy pages
+
+`/terms` and `/privacy` render `docs/legal/terms.md` and `docs/legal/privacy.md`
+(their `title` and `last_updated` front matter, then Markdown) with the app's
+renderer and sanitizer. After editing either file, run `npm run sync:legal`,
+which copies them into `src/ui/legal-text.ts` for the Worker build; a test
+fails while the two differ. They answer 404, and nothing links to them, until
+`LEGAL_PAGES_ENABLED = "true"` is set in `[vars]`. Once set, the app footer and
+the sign-up forms link to both. The files ship as placeholders: publish the
+text by replacing them (and syncing), then set the var. The docs site footer links to both
+when its build runs with `LEGAL_PAGES_ENABLED=true` in the environment.
+
 ### Viewing Secrets
 
 ```bash
@@ -990,6 +1002,21 @@ minute or so under that limit, so a review that uses all of it still has time
 to record its result. Unset, jobs keep the inline budget, and inline reviews
 never read it. Staging and production set `ASYNC_REVIEW = "all"` and a 600000
 budget.
+
+`CANARY_EXTRA_MODELS` adds models to the daily evaluation canary, which
+otherwise reviews only with Llama 4 Scout. List model names separated by
+commas or spaces, or add `in-use` for the models `llm` reviews ran with over
+the last 7 days on the instance's AI binding (a project's own provider key is
+left out, and with `LLM_PROVIDERS` set only `@cf/` models are taken, since a
+provider-key run can record a catalog-looking name); at most five models run
+in all, Scout included. Each gets the
+time a real review of it gets (the reviewer-job budget when `ASYNC_REVIEW` and
+`ASYNC_REVIEW_TIMEOUT_MS` are set, capped at 4 minutes so the canary fits in
+its cron; the inline timeout otherwise), and a failure names the model and
+that time in the *Evaluation health check is failing* issue. The cron calls
+the model itself, so this checks the model, not the review job queue. Each
+added model costs two reviews a day, or up to four when one is retried.
+Unset, the default.
 
 `TELEMETRY_CONSENT_AT_SIGNUP` makes telemetry opt-in for **new** accounts. Only
 the literal `"true"` turns it on. With it on, every signup form (magic link, the

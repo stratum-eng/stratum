@@ -15,7 +15,7 @@
  * the tree for that `dir`, so a large repository never reaches memory and the
  * deploy that would have published it fails with a reason, as it did before.
  */
-import { withNativeRepo } from "../storage/native-reads";
+import { readNatively } from "../storage/native-reads";
 import type { ArtifactsNamespace, ArtifactsRepo } from "../types";
 import type { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
@@ -205,7 +205,7 @@ export async function readDeployTreeNative(
   dirsFor: (config: ReadonlyMap<string, Uint8Array>) => readonly (string | undefined)[],
   logger: Logger,
 ): Promise<Result<DeployTree, AppError>> {
-  return withNativeRepo(artifacts, remote, logger, async (repo) => {
+  return readNatively("deploy-tree", artifacts, remote, logger, async (repo) => {
     const commit = await repo.readCommit(commitSha);
     if (!commit || commit.hash !== commitSha) throw new Error(`commit ${commitSha} is missing`);
 

@@ -363,6 +363,81 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/projects/{namespace}/{slug}/move:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+    post:
+      operationId: moveProject
+      tags: [projects]
+      summary: Move a personal project into an organization
+      description: |
+        Moves the project from the caller's personal namespace into an
+        organization (`@ada/api` becomes `@acme/api`). The project keeps its
+        id, repository, workspaces, changes, issues, settings and secrets; the
+        organization owns it from then on, so its members and org-bound tokens
+        can reach it. Owner only, and the caller must be an admin of the
+        organization. Agent tokens and tokens limited to one project can't
+        move a project.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [org, confirm]
+              properties:
+                org:
+                  type: string
+                  description: Slug of the organization to move the project into
+                confirm:
+                  type: string
+                  description: The project's current path, exactly (`@namespace/slug`)
+      responses:
+        "200":
+          description: The project moved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [project, from, to]
+                properties:
+                  project: { $ref: "#/components/schemas/Project" }
+                  from: { type: string, example: "@ada/api" }
+                  to: { type: string, example: "@acme/api" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: >
+            Not an admin of the organization (`NOT_ORG_ADMIN`), a token limited
+            to one project or organization (`TOKEN_CANNOT_MOVE`), or a private
+            project over the organization's private-project limit
+            (`PRIVATE_LIMIT`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: >
+            Not the project's owner (answered as not found), or no such
+            organization (`ORG_NOT_FOUND`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: >
+            Already in an organization (`ALREADY_IN_ORG`); the organization
+            already has a project, or a forwarding name, at that slug
+            (`TARGET_TAKEN`); a change is evaluating (`CHANGE_EVALUATING`); an
+            import or sync is running (`IMPORT_RUNNING`); the linked GitHub
+            repository's App installation isn't linked to the organization
+            (`GITHUB_NOT_LINKED`); or the project is being deleted
+            (`TARGET_DELETING`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /api/projects/{namespace}/{slug}/import:
     parameters:
       - $ref: "#/components/parameters/Namespace"
@@ -4191,6 +4266,66 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/changes/{id}/review-findings/{findingKey}/feedback:
+    parameters:
+      - $ref: "#/components/parameters/ChangeId"
+      - name: findingKey
+        in: path
+        required: true
+        description: >
+          `<eval run id>.<index>`: the id of an AI review run in the change's
+          `evalRuns` and the finding's place in that run's `issues`, counting
+          from 0. Only a line that starts with a severity such as `[major]` is
+          a finding.
+        schema: { type: string }
+    post:
+      operationId: markReviewFinding
+      tags: [reviews]
+      summary: Mark an AI review finding useful or wrong (SI-263)
+      description: |
+        Records whether one AI review finding was right, so review precision
+        can be measured on real changes. One mark per person or agent per
+        finding; marking again replaces it. Needs write access to the project;
+        agent tokens may mark. The weekly AI review cost report counts the
+        marks per model, with the verifier pass on or off. Marks are kept for
+        180 days.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verdict]
+              properties:
+                verdict: { type: string, enum: [useful, wrong] }
+                note: { type: string, description: "With `wrong` only: one line on why; the first 200 characters are kept" }
+      responses:
+        "200":
+          description: Marked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  feedback:
+                    type: object
+                    properties:
+                      findingKey: { type: string }
+                      verdict: { type: string, enum: [useful, wrong] }
+                      at: { type: string, format: date-time }
+                      finding: { type: string, description: The finding's text }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The caller can read the change but not write to the project
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/changes/{id}/reviews:
     parameters:
       - $ref: "#/components/parameters/ChangeId"
@@ -5033,8 +5168,14 @@ paths:
     post:
       operationId: inviteOrgMember
       tags: [orgs]
-      summary: Invite a teammate by email (org admins)
+      summary: Invite a teammate by email or GitHub username (org admins)
       description: >
+        Give exactly one of `email` or `github`. A GitHub username is looked up
+        on GitHub when the invite is sent (`503 GITHUB_UNAVAILABLE` when GitHub
+        doesn't answer) and the invite keeps the account's numeric id: it
+        admits only a GitHub sign-up by that account, or an existing account
+        linked to it, even after a rename. No email is sent for a GitHub
+        invite (`emailed: none`).
         Every invite gets the same answer, whether or not the address has an
         account, and the email is attempted after the answer (`emailed`
         doesn't confirm delivery). An address with no account gets an invite
@@ -5057,9 +5198,14 @@ paths:
           application/json:
             schema:
               type: object
-              required: [email]
+              oneOf:
+                - required: [email]
+                  not: { required: [github] }
+                - required: [github]
+                  not: { required: [email] }
               properties:
                 email: { type: string, format: email }
+                github: { type: string, description: A GitHub username, with or without a leading @ }
                 role: { type: string, enum: [member, admin], default: member }
       responses:
         "201":
@@ -5073,8 +5219,8 @@ paths:
                   invite: { $ref: "#/components/schemas/OrgInvite" }
                   emailed:
                     type: string
-                    enum: [queued, not_configured]
-                    description: "`queued` means the email will be attempted after the answer, not that it was delivered; `not_configured` means this instance sends no email"
+                    enum: [queued, not_configured, none]
+                    description: "`queued` means the email will be attempted after the answer, not that it was delivered; `not_configured` means this instance sends no email; `none` is a GitHub invite, which sends none"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -5087,7 +5233,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The address already has an open invite (code ALREADY_INVITED)
+          description: The address or GitHub account already has an open invite (code ALREADY_INVITED)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -9910,7 +10056,8 @@ components:
       properties:
         id: { type: string, description: "oinv_ and 32 hex digits" }
         orgId: { type: string, description: Present in the instance administrator's list }
-        email: { type: string }
+        email: { type: string, nullable: true, description: Null on a GitHub invite }
+        github: { type: string, nullable: true, description: "The GitHub login a GitHub invite was sent to (SI-250); null on an email invite" }
         role: { type: string, enum: [member, admin] }
         state:
           type: string

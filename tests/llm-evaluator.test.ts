@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_LLM_TIMEOUT_MS,
+  DEFAULT_MODEL_LLM_TIMEOUT_MS,
   MAX_LLM_TIMEOUT_MS,
   MIN_LLM_TIMEOUT_MS,
   llmTimeoutMs,
@@ -14,6 +15,7 @@ import {
 import type { EvalPolicy } from "../src/evaluation/types";
 import type { AiBinding } from "../src/types";
 import type { Logger } from "../src/utils/logger";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 
 const mockLogger: Logger = {
   trace: vi.fn(),
@@ -33,7 +35,7 @@ function makeMockAi(response: string): AiBinding {
 
 function makePolicy(overrides: Partial<EvalPolicy> = {}): EvalPolicy {
   return {
-    evaluators: [{ type: "llm" }],
+    evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }],
     ...overrides,
   };
 }
@@ -151,7 +153,9 @@ describe("LLMEvaluator — valid JSON responses", () => {
   it("score 0.5 with explicit threshold 0.4 → passed: true", async () => {
     const ai = makeMockAi(JSON.stringify({ score: 0.5, passed: true, reason: "OK", issues: [] }));
     const evaluator = new LLMEvaluator(new WorkersAiProvider(ai));
-    const policy = makePolicy({ evaluators: [{ type: "llm", threshold: 0.4 }] });
+    const policy = makePolicy({
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, threshold: 0.4 }],
+    });
     const result = await evaluator.evaluate("diff content", policy, mockLogger);
     expect(result.success).toBe(true);
     if (result.success) {
@@ -304,7 +308,9 @@ describe("LLMEvaluator — diff window per call", () => {
   it("policy maxDiffChars overrides the default window", async () => {
     const ai = makeMockAi(JSON.stringify({ score: 0.9, passed: true, reason: "OK" }));
     const evaluator = new LLMEvaluator(new WorkersAiProvider(ai));
-    const policy = makePolicy({ evaluators: [{ type: "llm", maxDiffChars: 2000 }] });
+    const policy = makePolicy({
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, maxDiffChars: 2000 }],
+    });
     await evaluator.evaluate("a".repeat(5000), policy, mockLogger);
     expect(sentDiffPortion(ai).length).toBe(2000);
   });
@@ -312,7 +318,9 @@ describe("LLMEvaluator — diff window per call", () => {
   it("a tiny maxDiffChars is raised to the 1000-char floor, never an empty diff", async () => {
     const ai = makeMockAi(JSON.stringify({ score: 0.9, passed: true, reason: "OK" }));
     const evaluator = new LLMEvaluator(new WorkersAiProvider(ai));
-    const policy = makePolicy({ evaluators: [{ type: "llm", maxDiffChars: 5 }] });
+    const policy = makePolicy({
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, maxDiffChars: 5 }],
+    });
     await evaluator.evaluate("a".repeat(5000), policy, mockLogger);
     expect(sentDiffPortion(ai).length).toBe(1000);
   });
@@ -320,7 +328,9 @@ describe("LLMEvaluator — diff window per call", () => {
   it("a fractional maxDiffChars is floored to an integer window", async () => {
     const ai = makeMockAi(JSON.stringify({ score: 0.9, passed: true, reason: "OK" }));
     const evaluator = new LLMEvaluator(new WorkersAiProvider(ai));
-    const policy = makePolicy({ evaluators: [{ type: "llm", maxDiffChars: 2000.7 }] });
+    const policy = makePolicy({
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, maxDiffChars: 2000.7 }],
+    });
     await evaluator.evaluate("a".repeat(5000), policy, mockLogger);
     expect(sentDiffPortion(ai).length).toBe(2000);
   });
@@ -328,7 +338,9 @@ describe("LLMEvaluator — diff window per call", () => {
   it("a fractional value below one still sends a non-empty diff", async () => {
     const ai = makeMockAi(JSON.stringify({ score: 0.9, passed: true, reason: "OK" }));
     const evaluator = new LLMEvaluator(new WorkersAiProvider(ai));
-    const policy = makePolicy({ evaluators: [{ type: "llm", maxDiffChars: 0.5 }] });
+    const policy = makePolicy({
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, maxDiffChars: 0.5 }],
+    });
     await evaluator.evaluate("a".repeat(5000), policy, mockLogger);
     expect(sentDiffPortion(ai).length).toBe(1000);
   });
@@ -336,7 +348,9 @@ describe("LLMEvaluator — diff window per call", () => {
   it("policy maxDiffChars is capped at the 100k ceiling", async () => {
     const ai = makeMockAi(JSON.stringify({ score: 0.9, passed: true, reason: "OK" }));
     const evaluator = new LLMEvaluator(new WorkersAiProvider(ai));
-    const policy = makePolicy({ evaluators: [{ type: "llm", maxDiffChars: 5_000_000 }] });
+    const policy = makePolicy({
+      evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, maxDiffChars: 5_000_000 }],
+    });
     await evaluator.evaluate("a".repeat(200_000), policy, mockLogger);
     expect(sentDiffPortion(ai).length).toBe(100_000);
   });
@@ -445,7 +459,9 @@ describe("LLMEvaluator — timeout (#412)", () => {
       const evaluator = new LLMEvaluator(hanging);
       const pending = evaluator.evaluate(
         "diff content",
-        makePolicy({ evaluators: [{ type: "llm", timeoutMs: 5_000 }] }),
+        makePolicy({
+          evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, timeoutMs: 5_000 }],
+        }),
         mockLogger,
       );
 
@@ -484,7 +500,9 @@ describe("LLMEvaluator — timeout (#412)", () => {
       };
       const pending = new LLMEvaluator(slow).evaluate(
         "diff",
-        makePolicy({ evaluators: [{ type: "llm", timeoutMs: 5_000 }] }),
+        makePolicy({
+          evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, timeoutMs: 5_000 }],
+        }),
         mockLogger,
       );
       await vi.advanceTimersByTimeAsync(1_000);
@@ -496,9 +514,11 @@ describe("LLMEvaluator — timeout (#412)", () => {
   });
 
   it("clamps the configured timeout into its window", () => {
-    expect(llmTimeoutMs(undefined)).toBe(DEFAULT_LLM_TIMEOUT_MS);
+    // No model named: the default model, a reasoning model, gets longer.
+    expect(llmTimeoutMs(undefined)).toBe(DEFAULT_MODEL_LLM_TIMEOUT_MS);
+    expect(llmTimeoutMs({ model: WORKERS_AI_TEST_MODEL })).toBe(DEFAULT_LLM_TIMEOUT_MS);
     expect(llmTimeoutMs({ timeoutMs: 1 })).toBe(MIN_LLM_TIMEOUT_MS);
     expect(llmTimeoutMs({ timeoutMs: 10_000_000 })).toBe(MAX_LLM_TIMEOUT_MS);
-    expect(llmTimeoutMs({ timeoutMs: Number.NaN })).toBe(DEFAULT_LLM_TIMEOUT_MS);
+    expect(llmTimeoutMs({ timeoutMs: Number.NaN })).toBe(DEFAULT_MODEL_LLM_TIMEOUT_MS);
   });
 });

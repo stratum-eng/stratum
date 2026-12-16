@@ -14,6 +14,7 @@ import type { ChangeOverlap } from "../../storage/change-overlap";
 import type { ChangeComment, ChangeReview } from "../../storage/change-reviews";
 import type { CheckRunView, CheckStatus } from "../../storage/checks";
 import type { CostSummaryEntry } from "../../storage/costs";
+import { type FindingVerdict, findingKey, isFindingLine } from "../../storage/review-feedback";
 import type { PromotionWaitReason } from "../../types";
 import { evalRunForViewer } from "../../utils/reader-views";
 import { type StatusFacts, changeStatusLabel, toneBadgeClass } from "../change-status";
@@ -162,6 +163,12 @@ interface ChangeDetailProps {
    * job (SI-33): when that review began, or was queued.
    */
   reviewInProgressSince?: string;
+  /**
+   * The viewer's own Useful or Wrong marks on AI review findings (SI-263), by
+   * finding key. Passed only to a viewer who may mark findings (a writer);
+   * absent, the findings show no buttons.
+   */
+  findingMarks?: Record<string, FindingVerdict>;
 }
 
 interface EvalRunView {
@@ -257,7 +264,56 @@ function reviewSpendSummary(runs: EvalRunView[]): string | null {
   return priced.length === 1 ? amount : `${amount} across ${priced.length} reviews`;
 }
 
-const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
+/** What a finding's buttons need: the change, and the viewer's marks by finding key. */
+interface FindingFeedbackView {
+  changeId: string;
+  marks: Record<string, FindingVerdict>;
+}
+
+/**
+ * Mark useful / Mark wrong beside one AI review finding (SI-263), for a writer.
+ * Plain form posts that come back to the finding; Wrong takes an optional
+ * one-line reason behind a disclosure, so a list of findings stays readable.
+ */
+const FindingFeedback: FC<{ feedback: FindingFeedbackView; findingKey: string }> = ({
+  feedback,
+  findingKey: key,
+}) => {
+  const action = `/api/changes/${feedback.changeId}/review-findings/${key}/feedback`;
+  const mark = feedback.marks[key];
+  const noteId = `finding-note-${key}`;
+  return (
+    <div class="finding-feedback">
+      <form method="post" action={action}>
+        <input type="hidden" name="verdict" value="useful" />
+        <button type="submit" class="btn btn-small" disabled={mark === "useful"}>
+          Mark useful
+        </button>
+      </form>
+      <details class="finding-wrong">
+        <summary class="btn btn-small">Mark wrong</summary>
+        <form method="post" action={action} class="finding-wrong-form">
+          <input type="hidden" name="verdict" value="wrong" />
+          <label for={noteId}>Why it's wrong (optional)</label>
+          <input id={noteId} name="note" type="text" maxlength={200} />
+          <button type="submit" class="btn btn-small">
+            Mark wrong
+          </button>
+        </form>
+      </details>
+      {mark !== undefined && (
+        <span class="finding-feedback-state">
+          {mark === "useful" ? "You marked this useful" : "You marked this wrong"}
+        </span>
+      )}
+    </div>
+  );
+};
+
+const EvalRunTable: FC<{ runs: EvalRunView[]; feedback?: FindingFeedbackView }> = ({
+  runs,
+  feedback,
+}) => (
   <div class="table-scroll">
     <table class="table table-stack evidence-table">
       <thead>
@@ -302,9 +358,16 @@ const EvalRunTable: FC<{ runs: EvalRunView[] }> = ({ runs }) => (
                       findingsBlock(run, outcome) ? "issue-list" : "issue-list issue-list-note"
                     }
                   >
-                    {issuesToShow(run, outcome).map((issue) => (
-                      <li key={issue}>{issue}</li>
-                    ))}
+                    {issuesToShow(run, outcome).map(({ text, index }) => {
+                      const key = findingKey(run.id, index);
+                      const markable = feedback !== undefined && isFindingLine(text);
+                      return (
+                        <li key={key} {...(markable ? { id: `finding-${key}` } : {})}>
+                          {text}
+                          {markable && <FindingFeedback feedback={feedback} findingKey={key} />}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
                 <ReviewCostLine run={run} />
@@ -370,10 +433,14 @@ function findingsBlock(run: EvalRunView, outcome: ReviewOutcome | null): boolean
  * A run's issue lines, less the evaluator's own "Not reviewed (no verdict …)"
  * groups when the stored outcome already lists those files above them.
  */
-function issuesToShow(run: EvalRunView, outcome: ReviewOutcome | null): string[] {
-  const issues = run.issues ?? [];
+function issuesToShow(
+  run: EvalRunView,
+  outcome: ReviewOutcome | null,
+): Array<{ text: string; index: number }> {
+  // Each keeps its place in the stored list: a finding's key is that place.
+  const issues = (run.issues ?? []).map((text, index) => ({ text, index }));
   if (outcome?.kind !== "incomplete" || !outcome.unreviewed?.length) return issues;
-  return issues.filter((issue) => !issue.startsWith("Not reviewed (no verdict"));
+  return issues.filter(({ text }) => !text.startsWith("Not reviewed (no verdict"));
 }
 
 /**
@@ -570,6 +637,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   usageNotice,
   nonce,
   reviewInProgressSince,
+  findingMarks,
 }) => {
   // Line-anchored comments (and their replies) render as threads beneath the
   // diff; anchorless comments stay in the change-level discussion below.
@@ -591,6 +659,11 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     ? allEvalRuns
     : allEvalRuns.map((run) => evalRunForViewer(run, false) as EvalRunView);
   const rounds = splitEvalRounds(evalRuns);
+  // Only a writer marks findings (SI-263); the route passes marks to no one else.
+  const findingFeedback: FindingFeedbackView | undefined =
+    canReview && findingMarks !== undefined
+      ? { changeId: change.id, marks: findingMarks }
+      : undefined;
   const reviewSpend = reviewSpendSummary(evalRuns);
   const latestRanAt = rounds.latest[0]?.ranAt;
   const additions = (diff ?? []).reduce((sum, file) => sum + file.additions, 0);
@@ -1043,7 +1116,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                 )}
                 . The result above is this one.
               </p>
-              <EvalRunTable runs={rounds.latest} />
+              <EvalRunTable runs={rounds.latest} feedback={findingFeedback} />
               {rounds.stillCounted.length > 0 && (
                 <>
                   <p class="text-muted">
@@ -1052,7 +1125,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                     merging is decided on{" "}
                     {rounds.stillCounted.length === 1 ? "this result" : "these results"} as well.
                   </p>
-                  <EvalRunTable runs={rounds.stillCounted} />
+                  <EvalRunTable runs={rounds.stillCounted} feedback={findingFeedback} />
                 </>
               )}
               {rounds.earlier.length > 0 && (
