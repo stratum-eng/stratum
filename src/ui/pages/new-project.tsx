@@ -85,10 +85,23 @@ export interface NewProjectFormValues {
   name?: string;
   url?: string;
   visibility?: "private" | "public";
+  /** The organization chosen as owner; absent for the person's own namespace. */
+  org?: string;
+}
+
+/** An organization the person can create a project in (SI-252). */
+export interface ProjectOwnerChoice {
+  slug: string;
+  name: string;
 }
 
 interface NewProjectProps {
   user?: { id: string; email: string; username: string } | null;
+  /**
+   * Organizations the person can create a project in. With none, the Owner
+   * select is left out and the project goes to the person's own namespace.
+   */
+  owners?: ProjectOwnerChoice[];
   /** A refused submission's reason, resolved from its `?error=` code. */
   error?: NewProjectError | undefined;
   /** What the user had entered before the refusal, to refill the form. */
@@ -208,8 +221,12 @@ const NEW_PROJECT_SCRIPT = `
         event.preventDefault();
         return;
       }
+      // An organization chosen as owner is the import's namespace (SI-252);
+      // blank mode sends it as the form's org field instead.
+      var ownerSelect = form.querySelector('[name=org]');
+      var owner = ownerSelect && ownerSelect.value ? ownerSelect.value : username;
       form.action =
-        '/api/projects/@' + encodeURIComponent(username) +
+        '/api/projects/@' + encodeURIComponent(owner) +
         '/' + encodeURIComponent(nameInput.value) + '/import';
     } else {
       form.action = '/api/projects';
@@ -220,6 +237,7 @@ const NEW_PROJECT_SCRIPT = `
 
 export const NewProjectPage: FC<NewProjectProps> = ({
   user,
+  owners = [],
   error,
   values = {},
   nonce,
@@ -293,6 +311,26 @@ export const NewProjectPage: FC<NewProjectProps> = ({
             </p>
           </div>
 
+          {owners.length > 0 && (
+            <div class="form-field">
+              <label for="np-owner">Owner</label>
+              <select id="np-owner" name="org" aria-describedby="np-owner-help">
+                <option value="" selected={!owners.some((owner) => owner.slug === values.org)}>
+                  @{username} (you)
+                </option>
+                {owners.map((owner) => (
+                  <option key={owner.slug} value={owner.slug} selected={owner.slug === values.org}>
+                    @{owner.slug} ({owner.name})
+                  </option>
+                ))}
+              </select>
+              <p class="help-text" id="np-owner-help">
+                Pick your organization so its members can see the project. A project in your own
+                namespace can't be moved to an organization yet.
+              </p>
+            </div>
+          )}
+
           <div class="form-field">
             <label for="np-name">Project name</label>
             <input
@@ -320,7 +358,9 @@ export const NewProjectPage: FC<NewProjectProps> = ({
                 Public (anyone can see it)
               </option>
               <option value="private" selected={values.visibility !== "public"}>
-                Private (only you can see it)
+                {owners.length > 0
+                  ? "Private (only its owner can see it: you, or the organization's members)"
+                  : "Private (only you can see it)"}
               </option>
             </select>
           </div>

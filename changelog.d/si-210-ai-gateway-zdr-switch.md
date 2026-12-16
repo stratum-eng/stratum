@@ -1,2 +1,0 @@
-### Added
-- **An off-by-default switch for Zero Data Retention on AI review calls.** Operators can set `AI_GATEWAY_ZDR=on` to have review calls to third-party models through AI Gateway (such as `openai/gpt-5.6-luna`) send `cf-aig-zdr: true`, so the model's provider keeps neither the request nor the response. Any other value leaves it off, and it is never sent for Workers AI models. Turn it on only for a model Cloudflare serves under Zero Data Retention.

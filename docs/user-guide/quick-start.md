@@ -34,19 +34,33 @@ the identity the invite names, or ask the person who invited you
 
 ## 2. Bring your repository in
 
-1. On the dashboard, choose **New project**, then **Import from GitHub**. Paste
-   the repository URL and choose **Import project**. The import runs in the
-   background and the project page shows its progress. A private repository
-   can't be imported until the App is installed and linked, so for one, do
-   steps 2 and 3 first ([Troubleshooting](troubleshooting.md#invited-teams)).
+Create your team's organization first, so the project goes into it and your
+teammates can see it. A project imported into your own namespace (`@you/...`)
+stays there: teammates who join the organization can't see it, and it can't be
+moved yet. Ask your agent, connected as **Me** (see the [MCP guide](mcp.md)):
+
+```text
+Create an organization called Acme with the slug acme.
+```
+
+That calls `stratum_create_org`. Over the API it is `POST /api/orgs` with
+`{ "name": "Acme", "slug": "acme" }`. You become its admin.
+
+1. On the dashboard, choose **New project**, then **Import from GitHub**. Under
+   **Owner**, pick your organization. Paste the repository URL and choose
+   **Import project**. The import runs in the background and the project page
+   shows its progress, with **Organization** beside its name. A private
+   repository can't be imported until the App is installed and linked, so for
+   one, do steps 2 and 3 first
+   ([Troubleshooting](troubleshooting.md#invited-teams)).
 2. Open `https://app.usestratum.dev/github/app/setup` and choose **Install on
    GitHub**. Install the App on the account or organization that owns the
    repository, and pick the repository. The App reads and writes contents, pull
    requests and commit statuses, so Stratum can open pull requests and post its
    verdict.
 3. Back on the same page, work through the remaining steps: **Sign in with
-   GitHub**, **Find installations I can link**, then link the installation for
-   your personal account or an organization you own. Until you do, the project
+   GitHub**, **Find installations I can link**, then link the installation to
+   the organization the project is in. Until you do, the project
    page says **Connect GitHub so Stratum can open pull requests**.
 
 From then on, a push to the repository's default branch on GitHub brings it into
@@ -143,8 +157,9 @@ above, your change still gets its verdict from the other gates.
 
 ## 6. Bring your team in
 
-Teammates don't need their own invite from us. Create an organization for
-your team, then invite each teammate by email. Inviting acts as you, so
+Teammates don't need their own invite from us. Invite each teammate by email to
+the organization you created in [step 2](#2-bring-your-repository-in). Inviting
+acts as you, so
 connect your agent as **Me** on the consent screen (see the
 [MCP guide](mcp.md)); a connection that acts as a new agent is refused. Then:
 
