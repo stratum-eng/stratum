@@ -10,6 +10,7 @@ import { orgInvitesRouter } from "../src/routes/org-invites";
 import { signupInvitesRouter } from "../src/routes/signup-invites";
 import {
   ORG_INVITE_TTL_MS,
+  claimOrgInvite,
   createOrgInvite,
   findOpenOrgInvite,
   orgInviteLimit,
@@ -576,9 +577,13 @@ describe("an org invite at the gate", () => {
       invitedBy: "usr_admin",
       limit: 10,
     });
+    // Read while the org still existed: the claim still refuses once it's gone.
+    const read = await findOpenOrgInvite(env.DB, "gone@acme.test");
     raw.prepare("PRAGMA foreign_keys = OFF").run();
     raw.prepare("DELETE FROM orgs WHERE id = ?").run(orgId);
     expect(await findOpenOrgInvite(env.DB, "gone@acme.test")).toBeNull();
+    expect(read).not.toBeNull();
+    expect(await claimOrgInvite(env.DB, read?.id ?? "")).toBe(false);
   });
 });
 

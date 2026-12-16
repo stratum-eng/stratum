@@ -262,7 +262,8 @@ export async function claimOrgInvite(
   const result = await db
     .prepare(
       `UPDATE org_invites SET accepted_at = ?
-        WHERE id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?`,
+        WHERE id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
+          AND org_id IN (SELECT id FROM orgs)`,
     )
     .bind(at, id, at)
     .run();
@@ -284,7 +285,8 @@ export async function claimOrgInviteFor(
   const result = await db
     .prepare(
       `UPDATE org_invites SET accepted_at = ?, accepted_user_id = ?
-        WHERE id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?`,
+        WHERE id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
+          AND org_id IN (SELECT id FROM orgs)`,
     )
     .bind(at, userId, id, at)
     .run();
