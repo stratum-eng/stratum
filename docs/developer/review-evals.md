@@ -245,6 +245,10 @@ SI-223 on run on the job budget unless the Gate column says `--budget inline`. D
 as like for like: a case that timed out on the inline budget may finish on the job's, which raises
 recall and can raise cost per review.
 
+Rows that name Scout as "the gate's model" date from before SI-256. Since then a policy that names no
+`model` reviews with `openai/gpt-5.6-luna`; Scout runs only where a policy names it, and in the daily
+canary.
+
 | Date | Gate | Model / judge | Cases | Recall (anywhere) | FP / case | Verdicts right | Tokens in+out | $ / review | p50 latency |
 |---|---|---|---|---|---|---|---|---|---|
 | 2026-12-05 | production, observed | Scout / by reading | 4 bug-carrying cases (11 findings) | 0% (0%) | 0 | 0 of 4 | 2,332–9,132 total | | |
