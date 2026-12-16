@@ -97,6 +97,7 @@ import {
   releaseRepoViewRefresh,
   writeRepoViewCache,
 } from "../storage/repo-view-cache";
+import { type FindingVerdict, isFindingLine, listChangeFeedback } from "../storage/review-feedback";
 import { findOpenReviewerJob } from "../storage/reviewer-jobs";
 import {
   getProject,
@@ -2122,6 +2123,25 @@ app.get("/changes/:id", async (c) => {
       reviewInProgressSince = job.data.startedAt ?? job.data.createdAt;
     }
   }
+  // The viewer's own Useful and Wrong marks on AI review findings (SI-263):
+  // a writer marks findings, so only a writer gets them, and only when a
+  // review left findings to mark. A failed read shows the buttons unmarked.
+  let findingMarks: Record<string, FindingVerdict> | undefined;
+  if (canReview && userResult && evalRuns.some((run) => run.issues?.some(isFindingLine))) {
+    findingMarks = {};
+    try {
+      for (const vote of await listChangeFeedback(c.env.STATE, change.id)) {
+        if (vote.voter.type === "user" && vote.voter.id === userResult.id) {
+          findingMarks[vote.findingKey] = vote.verdict;
+        }
+      }
+    } catch (error) {
+      logger.warn("Could not read the marks on review findings", {
+        changeId: change.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
   logger.debug("Rendering change detail page", { id });
   return c.html(
     <ChangeDetailPage
@@ -2190,6 +2210,7 @@ app.get("/changes/:id", async (c) => {
       user={userResult}
       usageNotice={usageNotice}
       {...(reviewInProgressSince !== undefined ? { reviewInProgressSince } : {})}
+      {...(findingMarks !== undefined ? { findingMarks } : {})}
       nonce={c.get("cspNonce") ?? ""}
     />,
   );
