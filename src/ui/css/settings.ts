@@ -84,6 +84,13 @@ export const PROJECT_SETTINGS_CSS = `/* Project settings: card titles, the mirro
 .settings-points { padding-left: var(--space-5); }
 .settings-points li { margin: 0 0 var(--space-1); }
 .settings-after-form { margin-top: var(--space-4); }
+/* The starter policy and a policy's parse error in the "Gates on this project" card:
+   kept as written (a parse error points at a column) and scrolled in their own box on a phone. */
+.gates-code {
+  margin: 0 0 var(--space-3); padding: var(--space-3) var(--space-4); overflow-x: auto;
+  background: var(--bg-panel); border: 1px solid var(--border); border-radius: var(--radius-md);
+  font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-body);
+}
 .mirror-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
 .mirror-form {
   display: flex; flex-direction: column; gap: var(--space-4);

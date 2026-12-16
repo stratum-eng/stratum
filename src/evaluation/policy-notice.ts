@@ -21,6 +21,13 @@ evaluators:
     advisory: true    # it posts findings but never blocks the change
 `;
 
+/**
+ * For a project imported from GitHub (SI-277): in layer mode `main` lives on
+ * GitHub and Stratum syncs it in, so "the default branch" means GitHub's.
+ */
+export const LAYER_MODE_POLICY_LINE =
+  "In layer mode, commit it to the GitHub repository's default branch, and it syncs into Stratum.";
+
 /** The policy files Stratum reads off the default branch, either of which counts. */
 export const POLICY_FILE_PATHS = [".stratum/policy.yaml", "stratum.config.json"] as const;
 

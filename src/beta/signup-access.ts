@@ -43,6 +43,7 @@ import {
   claimSignupInvite,
   findSignupInvite,
   markSignupInviteAccepted,
+  normalizeInviteValue,
   releaseSignupInvite,
 } from "../storage/signup-invites";
 import type { Env } from "../types";
@@ -81,6 +82,39 @@ export interface SignupIdentity {
   email: string;
   githubLogin?: string | undefined;
   githubId?: string | undefined;
+  /**
+   * The identity's other provider-verified addresses, besides `email`, in the
+   * provider's own order (SI-276). Only GitHub sign-up sets it, from
+   * `/user/emails`, and only with addresses GitHub marks verified: an
+   * unverified one must never reach here. An invite to one of them admits the
+   * sign-up, and the account is then created with that address.
+   */
+  otherVerifiedEmails?: readonly string[] | undefined;
+}
+
+/**
+ * How many verified emails a GitHub sign-up carries, its main one included
+ * (SI-276). GitHub allows many; this bounds the KV record and the invite
+ * lookups a single sign-up can cause.
+ */
+export const MAX_VERIFIED_EMAILS = 20;
+
+/**
+ * The identity's other verified addresses, normalized as invites are, in the
+ * order given, without its main email or repeats, and capped.
+ */
+function otherInviteEmails(identity: SignupIdentity): string[] {
+  const seen = new Set([normalizeInviteValue(identity.email)]);
+  const others: string[] = [];
+  for (const raw of identity.otherVerifiedEmails ?? []) {
+    if (typeof raw !== "string") continue;
+    const email = normalizeInviteValue(raw);
+    if (email === "" || seen.has(email)) continue;
+    seen.add(email);
+    others.push(email);
+    if (others.length >= MAX_VERIFIED_EMAILS - 1) break;
+  }
+  return others;
 }
 
 /** An org's open invite to this identity: by its email, else by its GitHub account. */
@@ -91,9 +125,59 @@ async function findOrgInviteFor(db: D1Database, identity: SignupIdentity) {
   return findOpenOrgInviteForGithub(db, identity.githubId);
 }
 
+/**
+ * The invite that admits this identity, if any: an instance sign-up invite
+ * (only when `signupInvites`, i.e. invite-only) or an org's open invite.
+ *
+ * The choice is deterministic (SI-276). The main identity is tried first, as
+ * before: its email (GitHub's primary verified one), GitHub login and GitHub
+ * id. Only when none of those is invited are the other verified emails tried,
+ * one at a time in GitHub's order, and the first invited one wins. `email` is
+ * set only then: the address the account must be created with. Throws on a
+ * failed read.
+ */
+async function findAdmittingInvite(
+  db: D1Database,
+  identity: SignupIdentity,
+  signupInvites: boolean,
+): Promise<{ id: string; email?: string } | null> {
+  const main =
+    (signupInvites ? await findSignupInvite(db, identity) : null) ??
+    (await findOrgInviteFor(db, identity));
+  if (main !== null) return { id: main.id };
+  for (const email of otherInviteEmails(identity)) {
+    // By address only: the login and the GitHub id were checked above.
+    const invite =
+      (signupInvites ? await findSignupInvite(db, { email }) : null) ??
+      (await findOpenOrgInvite(db, email));
+    if (invite !== null) return { id: invite.id, email };
+  }
+  return null;
+}
+
 export type SignupAdmission =
-  | { allowed: true; inviteId?: string; usedCode: boolean }
+  | {
+      allowed: true;
+      inviteId?: string;
+      usedCode: boolean;
+      /**
+       * Set only when the invite matched one of the identity's other verified
+       * emails (SI-276): the account is created with this address instead of
+       * the identity's main email. Normalized as invites are.
+       */
+      email?: string;
+    }
   | { allowed: false; reason: SignupRefusal };
+
+/** An admission for a found invite, carrying the address it matched when that was another email. */
+function admittedBy(invite: { id: string; email?: string }): SignupAdmission {
+  return {
+    allowed: true,
+    inviteId: invite.id,
+    usedCode: false,
+    ...(invite.email !== undefined ? { email: invite.email } : {}),
+  };
+}
 
 /**
  * Whether a new account may be created for this identity. `email` and
@@ -107,11 +191,9 @@ export async function checkSignupAdmission(
   logger: Logger,
 ): Promise<SignupAdmission> {
   if (await inviteOnlySignup(env)) {
-    let inviteId: string | undefined;
+    let invite: { id: string; email?: string } | null;
     try {
-      inviteId =
-        (await findSignupInvite(env.DB, identity))?.id ??
-        (await findOrgInviteFor(env.DB, identity))?.id;
+      invite = await findAdmittingInvite(env.DB, identity, true);
     } catch (error) {
       logger.error(
         "Could not read the sign-up invite list",
@@ -119,7 +201,7 @@ export async function checkSignupAdmission(
       );
       return { allowed: false, reason: "invite_check_failed" };
     }
-    if (inviteId !== undefined) return { allowed: true, inviteId, usedCode: false };
+    if (invite !== null) return admittedBy(invite);
     if ((await betaGateEnabled(env)) && inviteCode) {
       const check = await validateInviteCode(env, inviteCode, logger);
       if (check.valid) return { allowed: true, usedCode: true };
@@ -129,17 +211,15 @@ export async function checkSignupAdmission(
   if (await betaGateEnabled(env)) {
     // An org's invite to this email admits it without a referral code. A
     // failed read only means a code is needed, as for anyone else.
-    let orgInviteId: string | undefined;
+    let orgInvite: { id: string; email?: string } | null = null;
     try {
-      orgInviteId = (await findOrgInviteFor(env.DB, identity))?.id;
+      orgInvite = await findAdmittingInvite(env.DB, identity, false);
     } catch (error) {
       logger.warn("Could not read org invites; a referral code is needed", {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    if (orgInviteId !== undefined) {
-      return { allowed: true, inviteId: orgInviteId, usedCode: false };
-    }
+    if (orgInvite !== null) return admittedBy(orgInvite);
     if (!inviteCode) return { allowed: false, reason: "invite_required" };
     const check = await validateInviteCode(env, inviteCode, logger);
     if (!check.valid) return { allowed: false, reason: "invalid_invite" };
@@ -148,8 +228,8 @@ export async function checkSignupAdmission(
   // Open sign-up: nothing to admit, but an org's open invite still brings the
   // new account into that org. A failed read only costs the join.
   try {
-    const orgInvite = await findOrgInviteFor(env.DB, identity);
-    if (orgInvite !== null) return { allowed: true, inviteId: orgInvite.id, usedCode: false };
+    const orgInvite = await findAdmittingInvite(env.DB, identity, false);
+    if (orgInvite !== null) return admittedBy(orgInvite);
   } catch (error) {
     logger.warn("Could not read org invites; signing up without one", {
       error: error instanceof Error ? error.message : String(error),

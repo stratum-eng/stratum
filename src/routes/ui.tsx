@@ -169,6 +169,7 @@ import { SyncPage } from "../ui/pages/sync";
 import { TagsPage } from "../ui/pages/tags";
 import { UsagePage } from "../ui/pages/usage";
 import { WorkspacesPage } from "../ui/pages/workspaces";
+import { type ProjectGatesView, projectGatesView } from "../ui/project-gates";
 import {
   MAX_RAW_FILE_BYTES,
   etagMatches,
@@ -199,7 +200,7 @@ import {
 } from "../utils/reader-views";
 import { type Result, ok } from "../utils/result";
 import { isValidNamespace, isValidSlug } from "../utils/validation";
-import { importNotice } from "./changes";
+import { importNotice, loadMergePolicyCached } from "./changes";
 import { canManageSecrets, secretErrorMessage } from "./deployments";
 import { getCurrentUser, renderNewProjectPage, renderWebhooksPage } from "./form-pages";
 import { issueImportNotice } from "./issue-import";
@@ -1775,6 +1776,7 @@ app.get("/p/:name", async (c) => {
       nonce={c.get("cspNonce") ?? ""}
       githubAppMissing={githubAppMissing}
       policyAbsent={policyFileMissing(files, filesUnavailable, true, canWrite)}
+      importedFromGitHub={githubRepoKey(project) !== null}
     />,
   );
 });
@@ -3599,6 +3601,20 @@ app.get("/:namespace/:slug/settings", async (c) => {
   }
   const moveError = moveErrorMessage(c.req.query("move_error"));
 
+  // The gates a change meets (SI-277), from the evaluator's own cached policy
+  // load, so this page costs no read the merge path's cache would not. Every
+  // viewer of this page can write to the project; the view holds names and
+  // sentences only, never a secret's value.
+  let gates: ProjectGatesView;
+  try {
+    gates = projectGatesView(await loadMergePolicyCached(c.env, project, logger));
+  } catch (error) {
+    logger.warn("Failed to load the project policy for settings", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    gates = { state: "unavailable" };
+  }
+
   return c.html(
     <ProjectSettingsPage
       project={{
@@ -3624,6 +3640,8 @@ app.get("/:namespace/:slug/settings", async (c) => {
       {...(mirrorUnavailable ? { mirrorUnavailable: true } : {})}
       {...(resync !== undefined ? { resync } : {})}
       {...(workspaceCleanup !== undefined ? { workspaceCleanup } : {})}
+      gates={gates}
+      importedFromGitHub={issueImportRepo !== null}
       user={userResult}
     />,
   );
@@ -4030,6 +4048,7 @@ app.get("/:namespace/:slug", async (c) => {
       behindAt={behindAt}
       githubAppMissing={githubAppMissing}
       policyAbsent={policyFileMissing(files, filesUnavailable, isDefaultBranch, canWrite)}
+      importedFromGitHub={githubRepoKey(project) !== null}
     />,
   );
 });

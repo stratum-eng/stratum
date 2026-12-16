@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { MAX_VERIFIED_EMAILS } from "../beta/signup-access";
 import { completeBrowserSignIn } from "../services/second-factor";
 import { getIdentityByIssuerSubject, upsertIdentity } from "../storage/identities";
 import { deleteSession, getSession } from "../storage/sessions";
@@ -255,6 +256,22 @@ app.get("/github/callback", async (c) => {
     ?.trim()
     .toLowerCase();
 
+  // Every verified address on the account, in GitHub's order, for the
+  // sign-up invite check only (SI-276): an invite to a secondary verified
+  // email admits a first-time sign-up too. Normalized as above and as the
+  // invite list is, and capped, since GitHub allows many. Sign-in and linking
+  // an existing account below still use `verifiedEmail` alone.
+  const otherVerifiedEmails: string[] = [];
+  for (const entry of emails) {
+    if (otherVerifiedEmails.length >= MAX_VERIFIED_EMAILS - 1) break;
+    if (entry?.verified !== true || typeof entry.email !== "string") continue;
+    const address = entry.email.trim().toLowerCase();
+    if (address === "" || address === verifiedEmail || otherVerifiedEmails.includes(address)) {
+      continue;
+    }
+    otherVerifiedEmails.push(address);
+  }
+
   const githubId = String(githubUser.id);
 
   // A returning, already-linked user's credential is the GitHub account id
@@ -307,6 +324,8 @@ app.get("/github/callback", async (c) => {
     return beginPendingSignup(c, {
       provider: "github",
       email: verifiedEmail,
+      // Kept in the server-side record, never in anything the browser holds.
+      ...(otherVerifiedEmails.length > 0 ? { otherVerifiedEmails } : {}),
       suggestedUsername: suggestUsername(githubUser.login),
       github: { id: githubId, login: githubUser.login },
       ...(nextPath !== undefined ? { next: nextPath } : {}),

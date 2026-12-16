@@ -10,6 +10,9 @@ import {
 import type { AuthKind } from "../analytics/events";
 import { betaGateEnabled } from "../beta/gate";
 import {
+  MAX_VERIFIED_EMAILS,
+  type SignupAdmission,
+  type SignupIdentity,
   checkSignupAdmission,
   claimSignupAdmission,
   inviteOnlySignup,
@@ -62,6 +65,13 @@ export interface PendingSignup {
   provider: OAuthProvider;
   /** Verified by the provider — an unverified address must never reach here. */
   email: string;
+  /**
+   * GitHub only (SI-276): the account's other verified emails, in GitHub's
+   * order, normalized and capped by the callback. Used only to match a
+   * sign-up invite; an invite to one of them makes it the new account's email.
+   * Lives only in this server-side record, never in the cookie or the form.
+   */
+  otherVerifiedEmails?: string[];
   /** Prefilled into the form; null when nothing usable could be derived. */
   suggestedUsername: string | null;
   /** Present for GitHub, so the account is linked as it is created. */
@@ -84,8 +94,14 @@ const ERROR_MESSAGES: Record<string, string> = {
   invite_required: "Stratum is in closed beta — an invite code is required to sign up.",
   invalid_invite: "That invite code isn't valid or has already been used.",
   signup_failed: "Failed to create account. Please try again.",
+  // The same words the email sign-up uses for an address that has an account.
+  email_exists: "An account with this email already exists. Please sign in instead.",
   ...INVITE_ONLY_MESSAGES,
 };
+
+/** Said on a refused GitHub sign-up, after the identity it checked (SI-276). */
+export const INVITED_ADDRESS_HINT =
+  "You can also sign up with the email link sent to the invited address.";
 
 const PROVIDER_LABEL: Record<OAuthProvider, "GitHub" | "Google"> = {
   github: "GitHub",
@@ -136,6 +152,24 @@ export async function beginPendingSignup(
   return c.redirect(COMPLETE_SIGNUP_PATH);
 }
 
+/** Who the invite check looks at for a parked sign-up: all of it from the provider. */
+function signupIdentity(record: PendingSignup): SignupIdentity {
+  return {
+    email: record.email,
+    githubLogin: record.github?.login,
+    githubId: record.github?.id,
+    otherVerifiedEmails: record.otherVerifiedEmails,
+  };
+}
+
+/**
+ * The address the new account gets: the invited one when the invite matched
+ * another verified GitHub email (SI-276), otherwise the provider's main one.
+ */
+function accountEmail(record: PendingSignup, admission: SignupAdmission): string {
+  return admission.allowed && admission.email !== undefined ? admission.email : record.email;
+}
+
 function isProvider(value: unknown): value is OAuthProvider {
   return value === "github" || value === "google";
 }
@@ -151,7 +185,16 @@ async function loadPendingSignup(
   try {
     const parsed = JSON.parse(raw) as Partial<PendingSignup>;
     if (!isProvider(parsed.provider) || typeof parsed.email !== "string") return null;
-    return { token, record: parsed as PendingSignup };
+    const { otherVerifiedEmails, ...rest } = parsed as PendingSignup;
+    const record: PendingSignup = rest;
+    // Written only by the GitHub callback, but read defensively all the same:
+    // strings only, and no more than the callback would have kept.
+    if (Array.isArray(otherVerifiedEmails) && record.provider === "github") {
+      record.otherVerifiedEmails = otherVerifiedEmails
+        .filter((email): email is string => typeof email === "string")
+        .slice(0, MAX_VERIFIED_EMAILS - 1);
+    }
+    return { token, record };
   } catch {
     return null;
   }
@@ -254,14 +297,13 @@ app.get("/", async (c) => {
 
   // Invite-only with no code to offer instead (SI-172): an identity that isn't
   // invited is told so here, not after choosing a name. The POST checks again.
-  if (inviteOnly && !betaGate) {
-    const admission = await checkSignupAdmission(
-      c.env,
-      { email: record.email, githubLogin: record.github?.login, githubId: record.github?.id },
-      undefined,
-      logger,
-    );
-    if (!admission.allowed) {
+  // Also checked when GitHub reported other verified emails, so the page names
+  // the address the account will actually get (SI-276).
+  let shownEmail = record.email;
+  if (inviteOnly || (record.otherVerifiedEmails?.length ?? 0) > 0) {
+    const admission = await checkSignupAdmission(c.env, signupIdentity(record), undefined, logger);
+    shownEmail = accountEmail(record, admission);
+    if (!admission.allowed && inviteOnly && !betaGate) {
       return c.html(
         <AuthShell title="Invite-only for now">
           <h1 class="auth-shell-title">Invite-only for now</h1>
@@ -280,6 +322,8 @@ app.get("/", async (c) => {
                     ...(record.github ? { githubLogin: record.github.login } : {}),
                   }}
                 />
+                {/* An invite mailed to an address GitHub doesn't list as verified (SI-276). */}
+                {record.github ? ` ${INVITED_ADDRESS_HINT}` : null}
               </p>
               <SignupClosedNotice env={c.env} />
             </>
@@ -305,7 +349,7 @@ app.get("/", async (c) => {
       <h1 class="auth-shell-title">Choose your username</h1>
       <p class="auth-shell-lead">
         Signing up with {providerLabel}
-        {record.github ? ` as @${record.github.login}` : ""} using <strong>{record.email}</strong>.
+        {record.github ? ` as @${record.github.login}` : ""} using <strong>{shownEmail}</strong>.
         One more thing: pick the name your projects will live under.
       </p>
 
@@ -414,18 +458,30 @@ app.post("/", async (c) => {
   // in the callback, which is what lets an OAuth signup present a code at all.
   // The email is the provider's verified one, and the GitHub login comes from
   // GitHub itself.
-  const admission = await checkSignupAdmission(
-    c.env,
-    { email: record.email, githubLogin: record.github?.login, githubId: record.github?.id },
-    inviteCode,
-    logger,
-  );
+  const admission = await checkSignupAdmission(c.env, signupIdentity(record), inviteCode, logger);
   if (!admission.allowed) {
     logger.warn("OAuth sign-up refused by the invite check", {
       provider: record.provider,
       reason: admission.reason,
     });
     return formError(c, admission.reason, username);
+  }
+
+  // Admitted by an invite to another of the GitHub account's verified emails
+  // (SI-276): the account is created with that address. If an account already
+  // has it, this is not a sign-in to that account (the check above, by the
+  // main email, is the only path that links one) and not a second account
+  // with the same address: refused as the email sign-up refuses a taken
+  // address, before the invite is claimed.
+  const email = accountEmail(record, admission);
+  if (email !== record.email) {
+    const owner = await getUserByEmail(c.env.DB, email, logger);
+    if (owner.success) {
+      logger.warn("Invited address already has an account; OAuth sign-up refused", {
+        provider: record.provider,
+      });
+      return formError(c, "email_exists", username);
+    }
   }
 
   const taken = await getUserByUsername(c.env.DB, username, logger);
@@ -446,7 +502,7 @@ app.post("/", async (c) => {
   // The "Choose your username" page names the Terms while the legal pages are
   // on, so the account records the version it showed (SI-262).
   const termsVersion = termsVersionAtSignup(c.env);
-  const created = await createUser(c.env.DB, record.email, logger, username, {
+  const created = await createUser(c.env.DB, email, logger, username, {
     telemetryOptOut: newAccountTelemetryOptOut(
       c.env,
       telemetryConsentGiven(body[TELEMETRY_CONSENT_FIELD]),
@@ -492,7 +548,7 @@ app.post("/", async (c) => {
       admission,
       {
         userId,
-        email: record.email,
+        email,
         inviteCode,
         source: `${record.provider}_oauth`,
         githubId: record.github?.id,

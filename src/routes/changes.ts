@@ -190,11 +190,15 @@ function draftReasonFor(change: Change, body: { draft?: boolean }): string {
  * costs repository reads, lengthening it widens the window where a revoked rule still
  * applies.
  *
+ * Also what the project settings page lists as the project's gates (SI-277), so
+ * the page shows the policy the evaluator would run and costs no read the cache
+ * would not.
+ *
  * @param project - The project whose merge policy to load
  * @returns The project's merge policy
  * @throws If a read token cannot be minted or the policy cannot be loaded
  */
-async function loadMergePolicyCached(
+export async function loadMergePolicyCached(
   env: Env,
   project: ProjectEntry,
   logger: Logger,

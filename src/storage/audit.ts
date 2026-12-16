@@ -60,10 +60,17 @@ export type AuditAction =
   | "deletion.incomplete"
   | "deletion.redrive"
   // An admin invited an email or GitHub login to sign up while sign-up is
-  // invite-only (SI-172), or withdrew an invite. Records the invite id and
-  // which credential granted admin; never the address itself.
+  // invite-only (SI-172), withdrew an invite, or emailed one again (SI-275).
+  // Records the invite id and which credential granted admin; never the
+  // address itself. `signup_invite.resent` is written BEFORE the email goes
+  // and is the resend limit itself (one per invite in ten minutes, taken by a
+  // guarded insert); the trail is append-only, so what became of the email
+  // follows in its own `signup_invite.resend_outcome` row, as does a resend
+  // on an instance with no email set up, which takes no `resent` row.
   | "signup_invite.created"
   | "signup_invite.deleted"
+  | "signup_invite.resent"
+  | "signup_invite.resend_outcome"
   // The instance administrator changed a runtime feature flag (SI-264), on
   // /admin/flags or /api/admin/flags. Records the flag, the value before and
   // after, the scope (everyone, one org or one project) and which provider
@@ -477,34 +484,8 @@ export async function recordAuditOncePerWindow(
   opts: RecordAuditOptions & { subject: string },
   sinceIso: string,
 ): Promise<boolean> {
-  const scope = resolveAuditScope(opts);
   try {
-    const result = await db
-      .prepare(
-        `INSERT INTO audit_log (id, action, actor_type, actor_id, subject, detail, created_at, org_id, project_id)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE NOT EXISTS (
-            SELECT 1 FROM audit_log
-             WHERE action = ? AND subject = ? AND org_id IS ? AND created_at >= ?
-          )`,
-      )
-      .bind(
-        newId("aud"),
-        opts.action,
-        opts.actorType,
-        opts.actorId ?? null,
-        opts.subject,
-        JSON.stringify(opts.detail ?? {}),
-        new Date().toISOString(),
-        scope.orgId,
-        scope.projectId,
-        opts.action,
-        opts.subject,
-        scope.orgId,
-        sinceIso,
-      )
-      .run();
-    return (result.meta?.changes ?? 0) > 0;
+    return await insertAuditOncePerWindow(db, opts, sinceIso);
   } catch (error) {
     logger.warn("Guarded audit insert failed; recording without dedupe", {
       action: opts.action,
@@ -513,4 +494,48 @@ export async function recordAuditOncePerWindow(
     const fallback = await recordAudit(db, logger, opts);
     return fallback.success;
   }
+}
+
+/**
+ * The guarded insert behind {@link recordAuditOncePerWindow}, without its
+ * fallback: writes the row unless one with the same (action, subject, org
+ * scope) was written at or after `sinceIso`, and returns whether it did. One
+ * statement, so it is atomic the same way. THROWS when the statement fails,
+ * for a caller that uses the row as a reservation (a sign-up invite's resend
+ * limit, SI-275) and must refuse rather than act unguarded. `createdAt`
+ * defaults to now.
+ */
+export async function insertAuditOncePerWindow(
+  db: D1Database,
+  opts: RecordAuditOptions & { subject: string },
+  sinceIso: string,
+  createdAt: string = new Date().toISOString(),
+): Promise<boolean> {
+  const scope = resolveAuditScope(opts);
+  const result = await db
+    .prepare(
+      `INSERT INTO audit_log (id, action, actor_type, actor_id, subject, detail, created_at, org_id, project_id)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (
+          SELECT 1 FROM audit_log
+           WHERE action = ? AND subject = ? AND org_id IS ? AND created_at >= ?
+        )`,
+    )
+    .bind(
+      newId("aud"),
+      opts.action,
+      opts.actorType,
+      opts.actorId ?? null,
+      opts.subject,
+      JSON.stringify(opts.detail ?? {}),
+      createdAt,
+      scope.orgId,
+      scope.projectId,
+      opts.action,
+      opts.subject,
+      scope.orgId,
+      sinceIso,
+    )
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
 }
