@@ -329,6 +329,16 @@ Once a day an instance checks its own evaluation in three ways:
   oversized policy), are named but not counted. For
   timeouts, raise the `llm` entry's `timeoutMs` (a large change is reviewed in
   parts, and each part gets the whole timeout).
+- **Native reads that fell back to a clone.** Evaluation reads repositories
+  through the Artifacts binding and clones only when that read fails, which
+  uses far more memory. Each read is counted in the `ANALYTICS` Analytics
+  Engine dataset under the helper that made it. The check logs the last day's
+  reads and fallbacks per helper (`nativeReadsByHelper`), and reports a helper
+  that fell back on more than a fifth of at least 20 reads, since native reads
+  are then broken for it. Reading the counts needs `CLOUDFLARE_ACCOUNT_ID` and
+  the `REVIEW_RECONCILE_API_TOKEN` secret (a token with Account Analytics
+  Read); without them the log says so (`nativeReadsUnknown`) and nothing is
+  reported.
 - **The AI Gateway spend limit.** When the gateway refuses a model call for its
   spend limit (a `402`, or a `403` or `429` whose body names a spend limit, a
   budget or a balance), the review is recorded as not run with the reason
