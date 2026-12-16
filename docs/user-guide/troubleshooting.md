@@ -334,7 +334,8 @@ Once a day an instance checks its own evaluation in three ways:
   are then broken for it. Reading the counts needs `CLOUDFLARE_ACCOUNT_ID` and
   the `REVIEW_RECONCILE_API_TOKEN` secret (a token with Account Analytics
   Read); without them the log says so (`nativeReadsUnknown`) and nothing is
-  reported.
+  reported. When they are set but the counts can't be read, the log says why
+  and an alert already open stays open.
 - **The AI Gateway spend limit.** When the gateway refuses a model call for its
   spend limit (a `402`, or a `403` or `429` whose body names a spend limit, a
   budget or a balance), the review is recorded as not run with the reason

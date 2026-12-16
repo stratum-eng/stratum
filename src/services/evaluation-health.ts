@@ -22,7 +22,7 @@
  *   being requested and a consumer picking it up, logged with the result. The
  *   alert on it runs hourly; see `evaluation-queue-health.ts`.
  * - **Native reads that fell back to a clone** (SI-257), per helper, from the
- *   Analytics Engine points `withNativeRepo` writes. Logged every day so the
+ *   Analytics Engine points `readNatively` writes. Logged every day so the
  *   clone fallbacks can be removed once they stop (SI-137); a finding only
  *   when a helper falls back on more than a fifth of its reads, which means
  *   native reads are broken for it.
@@ -677,7 +677,13 @@ export async function countNativeReadFallbacks(
     Pick<Env, "CLOUDFLARE_ACCOUNT_ID" | "REVIEW_RECONCILE_API_TOKEN" | "STRATUM_ENVIRONMENT">
   >,
   fetcher: typeof fetch = fetch,
-): Promise<{ findings: string[]; counts: NativeReadCount[] | null; why?: string }> {
+): Promise<{
+  findings: string[];
+  counts: NativeReadCount[] | null;
+  why?: string;
+  /** True when the counts are configured but could not be read: an open alert stays open. */
+  unknown?: true;
+}> {
   const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const apiToken = env.REVIEW_RECONCILE_API_TOKEN?.trim();
   const environment = env.STRATUM_ENVIRONMENT?.trim();
@@ -690,7 +696,10 @@ export async function countNativeReadFallbacks(
     return { findings: [], counts: null, why: `not configured: ${missing.join(", ")} unset` };
   }
   const read = await nativeReadCounts({ accountId, apiToken, environment }, fetcher);
-  if (!read.ok) return { findings: [], counts: null, why: read.why };
+  // Configured but unread: the check can't say native reads are healthy, so
+  // an alert this finding raised is not resolved on a day it can't see them.
+  // Unconfigured is different: the instance doesn't count them at all.
+  if (!read.ok) return { findings: [], counts: null, why: read.why, unknown: true };
   const findings = read.counts
     .filter(
       ({ reads, fallbacks }) =>
@@ -797,9 +806,11 @@ export async function runEvaluationHealthCheck(
         })
       : counted.unknown || advisory.unknown
         ? { status: "unchanged" as const, why: "a count could not read its runs" }
-        : !canary.skipped && canary.modelsUnknown === true
-          ? { status: "unchanged" as const, why: "the review models in use could not be read" }
-          : await resolveOpsAlert(env, logger, EVALUATION_HEALTH_ALERT_TITLE);
+        : nativeReads.unknown
+          ? { status: "unchanged" as const, why: "the native read counts could not be read" }
+          : !canary.skipped && canary.modelsUnknown === true
+            ? { status: "unchanged" as const, why: "the review models in use could not be read" }
+            : await resolveOpsAlert(env, logger, EVALUATION_HEALTH_ALERT_TITLE);
 
   logger.info("Evaluation health check finished", {
     findings: findings.length,

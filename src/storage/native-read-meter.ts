@@ -4,9 +4,10 @@
  * (SI-137). Each fallback holds a clone in a 128 MB isolate, which is what
  * limits evaluation concurrency.
  *
- * Every native read goes through `withNativeRepo` (`native-reads.ts`), which
- * records one data point per read here: the helper's name, whether it was
- * read natively or failed (and the caller cloned instead), and why it failed.
+ * Every native read goes through `readNatively` (`native-reads.ts`), directly
+ * or through `withNativeRepo`, which counts its reads as "other". It records
+ * one data point per read here: the helper's name, whether it was read
+ * natively or failed (and the caller cloned instead), and why it failed.
  * The points go to the Analytics Engine dataset already bound as `ANALYTICS`;
  * the daily evaluation health check reads them back through Cloudflare's SQL
  * API (see {@link nativeReadCounts}). No binding is added: with `ANALYTICS`
@@ -129,8 +130,10 @@ export async function nativeReadCounts(
   opts: { accountId: string; apiToken: string; environment: string },
   fetcher: typeof fetch = fetch,
 ): Promise<{ ok: true; counts: NativeReadCount[] } | { ok: false; why: string }> {
-  // The environment goes into the query text: the SQL API takes no bound
-  // parameters, so it is checked against a narrow pattern first.
+  // The environment goes into the query text: this endpoint takes the raw
+  // SQL as the request body, with no bound parameters
+  // (developers.cloudflare.com/analytics/analytics-engine/sql-api/), so it is
+  // checked against a narrow pattern first.
   if (!ENVIRONMENT_PATTERN.test(opts.environment)) {
     return { ok: false, why: "the environment name is not one the query can use" };
   }

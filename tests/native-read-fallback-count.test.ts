@@ -200,6 +200,16 @@ describe("the health check's native read finding", () => {
     expect(result.findings).toEqual([]);
   });
 
+  it("marks counts it was configured to read but could not as unknown", async () => {
+    const result = await countNativeReadFallbacks(env, sqlApi([], 500));
+    expect(result).toEqual({
+      findings: [],
+      counts: null,
+      why: "analytics API answered HTTP 500",
+      unknown: true,
+    });
+  });
+
   it("says what is missing when it cannot read the counts", async () => {
     const fetcher = sqlApi([]);
     const result = await countNativeReadFallbacks({ STRATUM_ENVIRONMENT: "production" }, fetcher);
