@@ -16,7 +16,8 @@
  *    read the commit's check runs through the App's installation and fill the
  *    check runs from them.
  * 3. {@link closeGitHubCheckBranch}: once the change merges or is rejected,
- *    the sweep closes the pull request and deletes the branch. Best effort.
+ *    the sweep closes the pull request and deletes the branch. Best effort,
+ *    and only for the push it selected: a branch pushed again meanwhile stays.
  *
  * ## What counts as a result
  *
@@ -36,9 +37,14 @@
  *   names.
  *
  * Of the runs that pass, the newest (highest id) per name counts. An untrusted
- * run is skipped, never allowed to hide a trusted one. A read that fails
- * stops the name for this pass rather than fall back to an older run.
- * "Passed" needs both the check run and its job to say `success`.
+ * run is skipped, never allowed to hide a trusted one: every check run of the
+ * name on the commit is read, and candidates are verified newest first until
+ * one passes or none is left. Reading and verifying are bounded
+ * ({@link MAX_CHECK_RUN_PAGES}, {@link MAX_VERIFICATIONS_PER_NAME}); past
+ * either bound the check is errored with a summary that says so, never left
+ * waiting and never passed. A read that fails stops the name for this pass
+ * rather than fall back to an older run. "Passed" needs both the check run and
+ * its job to say `success`.
  *
  * ## Secrets
  *
@@ -66,6 +72,7 @@ import { cloneRepo, freshRepoToken, resolveLocalTip } from "../storage/git-ops";
 import {
   type GitHubCheckBranch,
   getGitHubCheckBranch,
+  getGitHubCheckBranchStillToClose,
   githubChecksBranch,
   listActiveGitHubCheckBranchesBySha,
   listGitHubCheckBranchesAwaitingResults,
@@ -102,14 +109,39 @@ export const GITHUB_CHECKS_SECRET_REF = "GITHUB_ACTIONS";
 /** How long a GitHub check may stay unfinished when the entry sets no `deadlineMs`. */
 export const DEFAULT_GITHUB_CHECK_DEADLINE_MS = 60 * 60_000;
 
-/** Pages of check runs read per commit: 300 runs, far more than one push makes. */
-const MAX_CHECK_RUN_PAGES = 3;
+/**
+ * GitHub Actions' App id on github.com. Narrows the read of a commit's check
+ * runs to that App's, so another App's runs cannot crowd the read; each run's
+ * App is still checked by slug, as before.
+ */
+export const GITHUB_ACTIONS_APP_ID = 15368;
+
+/** Check runs per page of a read. GitHub's most. */
+const CHECK_RUNS_PER_PAGE = 100;
 
 /**
- * Candidates verified per name in one pass, newest first. Untrusted runs
- * beyond this many can only keep a check waiting, never pass it.
+ * Most pages of check runs read for one name on one commit: 1,000 runs, far
+ * more than re-runs of one job make. Past it the check is errored with
+ * {@link tooManyCheckRunsSummary}, never left waiting.
  */
-const MAX_CANDIDATES_PER_NAME = 5;
+export const MAX_CHECK_RUN_PAGES = 10;
+
+/**
+ * Most candidates whose job is read for one name in one pass, newest first.
+ * Each costs a request. Past it, with none verified, the check is errored with
+ * {@link tooManyCheckRunsSummary}: an untrusted run can never pass a check,
+ * and enough of them can no longer keep one waiting either.
+ */
+export const MAX_VERIFICATIONS_PER_NAME = 50;
+
+/** Why a check was errored when its name's check runs could not all be weighed. */
+export function tooManyCheckRunsSummary(name: string, why: "read" | "verified"): string {
+  const limit =
+    why === "read"
+      ? `more than ${MAX_CHECK_RUN_PAGES * CHECK_RUNS_PER_PAGE} GitHub Actions check runs`
+      : `more than ${MAX_VERIFICATIONS_PER_NAME} newer GitHub Actions check runs that are not jobs of an allowed workflow`;
+  return `Too many check runs: this commit has ${limit} named '${name}', so Stratum cannot tell which one is the job's. Find what is creating them on GitHub, then re-run the check.`;
+}
 
 /** Branches the sweep closes, and reads results for, per tick. */
 const SWEEP_LIMIT = 10;
@@ -320,6 +352,7 @@ async function sendRevision(
     repoName: repo,
     headSha: target.headSha,
     workflows: entry.workflows,
+    ...(entry.deadlineMs !== undefined ? { deadlineMs: entry.deadlineMs } : {}),
   });
   if (!recorded.success) return { kind: "failed", reason: "the push could not be recorded" };
 
@@ -405,7 +438,21 @@ async function ensurePullRequest(
   if (!isOurPullRequest(created.pr, args)) {
     return "GitHub answered with a pull request that is not this change's";
   }
-  await recordGitHubCheckPullRequest(env.DB, logger, args.changeId, created.pr.number);
+  const stored = await recordGitHubCheckPullRequest(
+    env.DB,
+    logger,
+    args.changeId,
+    created.pr.number,
+  );
+  if (!stored.success) {
+    // The pull request is open and the checks run, so the dispatch stands.
+    // Only cleanup needs the number, and it finds the pull request by its
+    // branch when none is stored; the next dispatch records it again.
+    logger.warn("Could not record the GitHub checks pull request; cleanup finds it by branch", {
+      changeId: args.changeId,
+      prNumber: created.pr.number,
+    });
+  }
   logger.info("GitHub checks pull request ready", {
     changeId: args.changeId,
     prNumber: created.pr.number,
@@ -629,26 +676,55 @@ export function outcomeOf(run: Pick<VerifiedRun, "candidate" | "jobStatus" | "jo
   };
 }
 
-/** Every check run GitHub has on the commit, or null when they could not be read whole. */
+type CheckRunsRead =
+  | { kind: "read"; runs: GitHubCheckRunFacts[] }
+  /** GitHub could not be read whole. Nothing is decided for the name in this pass. */
+  | { kind: "unavailable" }
+  /** More runs of the name than {@link MAX_CHECK_RUN_PAGES} pages hold. */
+  | { kind: "too_many" };
+
+/**
+ * Every GitHub Actions check run with this name on the commit, read page by
+ * page until GitHub has no more: none is left out, so none can hide the job's
+ * run. Bounded by {@link MAX_CHECK_RUN_PAGES}.
+ */
 async function readCheckRuns(
   client: GitHubClient,
   owner: string,
   repo: string,
   sha: string,
-): Promise<GitHubCheckRunFacts[] | null> {
-  const all: GitHubCheckRunFacts[] = [];
+  name: string,
+): Promise<CheckRunsRead> {
+  const runs: GitHubCheckRunFacts[] = [];
+  let seen = 0;
   for (let page = 1; page <= MAX_CHECK_RUN_PAGES; page++) {
-    const read = await client.listCommitCheckRuns(owner, repo, sha, page);
-    if (!read.success) return null;
-    const runs = (read.data as { check_runs?: unknown } | null)?.check_runs;
-    if (!Array.isArray(runs)) return null;
-    for (const value of runs) {
-      const run = parseCheckRun(value);
-      if (run !== null) all.push(run);
+    const read = await client.listCommitCheckRuns(owner, repo, sha, {
+      checkName: name,
+      appId: GITHUB_ACTIONS_APP_ID,
+      page,
+      perPage: CHECK_RUNS_PER_PAGE,
+    });
+    if (!read.success) return { kind: "unavailable" };
+    const body = read.data as { total_count?: unknown; check_runs?: unknown } | null;
+    const pageRuns = body?.check_runs;
+    if (!Array.isArray(pageRuns)) return { kind: "unavailable" };
+    const total =
+      typeof body?.total_count === "number" && Number.isSafeInteger(body.total_count)
+        ? body.total_count
+        : undefined;
+    if (total !== undefined && total > MAX_CHECK_RUN_PAGES * CHECK_RUNS_PER_PAGE) {
+      return { kind: "too_many" };
     }
-    if (runs.length < 100) break;
+    seen += pageRuns.length;
+    for (const value of pageRuns) {
+      const run = parseCheckRun(value);
+      if (run !== null) runs.push(run);
+    }
+    if (pageRuns.length < CHECK_RUNS_PER_PAGE || (total !== undefined && seen >= total)) {
+      return { kind: "read", runs };
+    }
   }
-  return all;
+  return { kind: "too_many" };
 }
 
 /**
@@ -733,40 +809,61 @@ async function reconcileUnsafe(
     return 0;
   }
   const client = new GitHubClient(token.data.token, logger);
-  const checkRuns = await readCheckRuns(client, record.repoOwner, record.repoName, sha);
-  if (checkRuns === null) {
-    logger.warn("GitHub check runs could not be read", { changeId: record.changeId });
-    return 0;
-  }
 
   const workflowRuns = new Map<number, Promise<WorkflowRunFacts | "unavailable" | null>>();
   let changed = 0;
   for (const row of rows) {
-    // The two tests that need no request first, so the requests below are
-    // spent only on runs that could count.
-    const candidates = checkRuns
-      .filter(
-        (run) =>
-          run.name === row.name && run.headSha === sha && run.appSlug === GITHUB_ACTIONS_APP_SLUG,
-      )
-      .sort((a, b) => b.id - a.id)
-      .slice(0, MAX_CANDIDATES_PER_NAME);
-    // Nothing newer than the finished result it already holds.
-    if (
-      isTerminalCheckStatus(row.status) &&
-      row.githubCheckRunId !== undefined &&
-      candidates[0]?.id === row.githubCheckRunId
-    ) {
+    const terminal = isTerminalCheckStatus(row.status);
+    // A check that ended without a GitHub result (its deadline, a dispatch
+    // that failed) is never reopened by one, so there is nothing to read.
+    if (terminal && row.githubCheckRunId === undefined) continue;
+    const read = await readCheckRuns(client, record.repoOwner, record.repoName, sha, row.name);
+    if (read.kind === "unavailable") {
+      logger.warn("GitHub check runs could not be read", {
+        changeId: record.changeId,
+        name: row.name,
+      });
       continue;
     }
+    if (read.kind === "too_many") {
+      if (
+        await failClosed(env, logger, record, row, tooManyCheckRunsSummary(row.name, "read"), now)
+      ) {
+        changed++;
+      }
+      continue;
+    }
+    // Only a run newer than the one the check holds can change it: a finished
+    // check is replaced only by a newer job, and a pending one never goes back
+    // to an older one. The two tests that need no request come first, so the
+    // requests below are spent only on runs that could count.
+    const held = row.githubCheckRunId ?? 0;
+    const candidates = read.runs
+      .filter(
+        (run) =>
+          run.name === row.name &&
+          run.headSha === sha &&
+          run.appSlug === GITHUB_ACTIONS_APP_SLUG &&
+          (terminal ? run.id > held : run.id >= held),
+      )
+      .sort((a, b) => b.id - a.id);
     let verified: VerifiedRun | undefined;
-    for (const candidate of candidates) {
+    let outcome: "verified" | "none" | "unavailable" | "exhausted" = "none";
+    for (const [index, candidate] of candidates.entries()) {
+      if (index >= MAX_VERIFICATIONS_PER_NAME) {
+        outcome = "exhausted";
+        break;
+      }
       const result = await verifyCheckRun(client, record, sha, candidate, workflowRuns);
       if (result.kind === "verified") {
         verified = result.run;
+        outcome = "verified";
         break;
       }
-      if (result.kind === "unavailable") break;
+      if (result.kind === "unavailable") {
+        outcome = "unavailable";
+        break;
+      }
       logger.info("GitHub check run does not count", {
         changeId: record.changeId,
         name: row.name,
@@ -774,8 +871,13 @@ async function reconcileUnsafe(
         reason: result.reason,
       });
     }
+    if (outcome === "exhausted") {
+      const summary = tooManyCheckRunsSummary(row.name, "verified");
+      if (await failClosed(env, logger, record, row, summary, now)) changed++;
+      continue;
+    }
     if (verified === undefined) continue;
-    if (await applyVerified(env, logger, row, verified, now)) changed++;
+    if (await applyVerified(env, logger, record, row, verified, now)) changed++;
   }
   if (changed > 0) {
     logger.info("GitHub check results recorded", { changeId: record.changeId, changed });
@@ -783,15 +885,80 @@ async function reconcileUnsafe(
   return changed;
 }
 
+/** How long a GitHub check may stay unfinished: the entry's deadline at the last push. */
+function deadlineMsOf(record: Pick<GitHubCheckBranch, "deadlineMs">): number {
+  return record.deadlineMs ?? DEFAULT_GITHUB_CHECK_DEADLINE_MS;
+}
+
+/**
+ * The newest attempt of `row`'s name to write a result into: `row` itself
+ * while it is pending, or a new attempt when it has finished. `undefined` when
+ * a new attempt could not be created.
+ */
+async function writableAttempt(
+  env: Env,
+  logger: Logger,
+  record: Pick<GitHubCheckBranch, "deadlineMs">,
+  row: CheckRun,
+  now: Date,
+): Promise<CheckRun | undefined> {
+  if (!isTerminalCheckStatus(row.status)) return row;
+  const attempt = await createCheckRuns(env.DB, logger, {
+    changeId: row.changeId,
+    projectId: row.projectId,
+    revision: row.revision,
+    ...(row.baseSha !== undefined ? { baseSha: row.baseSha } : {}),
+    names: [row.name],
+    secretRef: GITHUB_CHECKS_SECRET_REF,
+    source: "github_actions",
+    deadlineAt: new Date(now.getTime() + deadlineMsOf(record)).toISOString(),
+    supersede: "same-names",
+    now: now.toISOString(),
+  });
+  if (!attempt.success) return undefined;
+  return attempt.data[0];
+}
+
+/**
+ * End a check as `errored` because its name's check runs could not all be
+ * weighed: fail closed, with why, rather than wait for a deadline or keep a
+ * result a newer run might overturn. A finished check gets a new errored
+ * attempt, once: one already errored for this reason is left as it is.
+ */
+async function failClosed(
+  env: Env,
+  logger: Logger,
+  record: GitHubCheckBranch,
+  row: CheckRun,
+  summary: string,
+  now: Date,
+): Promise<boolean> {
+  logger.warn("Too many GitHub check runs to weigh; erroring the check", {
+    changeId: record.changeId,
+    name: row.name,
+  });
+  if (row.status === "errored" && row.summary === summary) return false;
+  const target = await writableAttempt(env, logger, record, row, now);
+  if (target === undefined) return false;
+  const failed = await failCheckRuns(env.DB, logger, {
+    ids: [target.id],
+    summary,
+    now: now.toISOString(),
+  });
+  return failed.success && failed.data > 0;
+}
+
 /**
  * Record a verified result on the newest attempt of its name. A finished
  * attempt is replaced by a new one only for a newer GitHub run than the one it
- * holds (a job re-run on GitHub); one that ended without a GitHub result
- * (deadline, re-dispatch) is not reopened by a late one.
+ * holds (a job re-run on GitHub), with the deadline the entry set; one that
+ * ended without a GitHub result (deadline, re-dispatch) is not reopened by a
+ * late one.
  */
 async function applyVerified(
   env: Env,
   logger: Logger,
+  record: GitHubCheckBranch,
   row: CheckRun,
   verified: VerifiedRun,
   now: Date,
@@ -805,29 +972,10 @@ async function applyVerified(
     ...(verified.detailsUrl !== undefined ? { detailsUrl: verified.detailsUrl } : {}),
     now: now.toISOString(),
   };
-  let target = row;
   if (isTerminalCheckStatus(row.status)) {
     if (row.githubCheckRunId === undefined || verified.candidate.id <= row.githubCheckRunId) {
       return false;
     }
-    const deadlineMs = Math.max(
-      Date.parse(row.deadlineAt) - Date.parse(row.createdAt),
-      DEFAULT_GITHUB_CHECK_DEADLINE_MS,
-    );
-    const attempt = await createCheckRuns(env.DB, logger, {
-      changeId: row.changeId,
-      projectId: row.projectId,
-      revision: row.revision,
-      ...(row.baseSha !== undefined ? { baseSha: row.baseSha } : {}),
-      names: [row.name],
-      secretRef: GITHUB_CHECKS_SECRET_REF,
-      source: "github_actions",
-      deadlineAt: new Date(now.getTime() + deadlineMs).toISOString(),
-      supersede: "same-names",
-      now: now.toISOString(),
-    });
-    if (!attempt.success || attempt.data[0] === undefined) return false;
-    target = attempt.data[0];
   } else if (
     row.githubCheckRunId === verified.candidate.id &&
     row.status === outcome.status &&
@@ -835,6 +983,8 @@ async function applyVerified(
   ) {
     return false;
   }
+  const target = await writableAttempt(env, logger, record, row, now);
+  if (target === undefined) return false;
   const applied = await applyGitHubCheckResult(env.DB, logger, { id: target.id, ...report });
   return applied.success && applied.data.applied;
 }
@@ -911,10 +1061,38 @@ export async function handleGitHubChecksEvent(
   }
 }
 
+/** Whether a pull request GitHub listed is open from this branch of this repository. */
+function isOpenFromBranch(
+  value: unknown,
+  expected: { owner: string; repo: string; branch: string },
+): value is { number: number } {
+  const pr = value as {
+    number?: unknown;
+    state?: unknown;
+    head?: { ref?: unknown; repo?: { full_name?: unknown } | null };
+  } | null;
+  return (
+    typeof pr?.number === "number" &&
+    Number.isSafeInteger(pr.number) &&
+    pr.number > 0 &&
+    pr.state === "open" &&
+    pr.head?.ref === expected.branch &&
+    typeof pr.head?.repo?.full_name === "string" &&
+    pr.head.repo.full_name.toLowerCase() === `${expected.owner}/${expected.repo}`.toLowerCase()
+  );
+}
+
 /**
  * Close a merged or rejected change's draft pull request and delete its
  * branch. Best effort: a failure is logged and counted, and the sweep tries
  * again, up to a limit.
+ *
+ * Only for the push `record` was selected at: right before each call to
+ * GitHub the record is read again, and a branch that a new evaluation pushed
+ * meanwhile (a new generation or commit), or whose change is open again, is
+ * left alone. What is recorded afterwards is conditional on the same push.
+ * When no pull request number was recorded, the pull request is found by its
+ * branch.
  */
 export async function closeGitHubCheckBranch(
   env: Env,
@@ -926,14 +1104,31 @@ export async function closeGitHubCheckBranch(
       changeId: record.changeId,
       error,
     });
-    await recordGitHubCheckCleanup(env.DB, logger, record.changeId, { closed: false, error });
+    await recordGitHubCheckCleanup(env.DB, logger, record, { closed: false, error });
     return false;
+  };
+  /** Whether the selected push is still the one to close; logs why not. */
+  const stillToClose = async (): Promise<boolean> => {
+    const current = await getGitHubCheckBranchStillToClose(env.DB, logger, record);
+    if (!current.success) {
+      logger.warn("Could not read a GitHub checks branch again; cleanup waits", {
+        changeId: record.changeId,
+      });
+      return false;
+    }
+    if (current.data === null) {
+      logger.info("GitHub checks branch was pushed again or reopened; cleanup skipped", {
+        changeId: record.changeId,
+      });
+      return false;
+    }
+    return true;
   };
   try {
     const project = await getProjectById(env.STATE, record.projectId, logger);
     if (!project.success) {
       if (project.error.code === "NOT_FOUND") {
-        await recordGitHubCheckCleanup(env.DB, logger, record.changeId, { closed: true });
+        await recordGitHubCheckCleanup(env.DB, logger, record, { closed: true });
         return true;
       }
       return fail("the project could not be read");
@@ -951,21 +1146,50 @@ export async function closeGitHubCheckBranch(
     );
     if (!token.success) return fail(`no GitHub credential (${token.error.code})`);
     const client = new GitHubClient(token.data.token, logger);
+    const where = { owner: record.repoOwner, repo: record.repoName, branch: record.branch };
+
+    let pullNumbers: number[];
     if (record.prNumber !== undefined) {
+      pullNumbers = [record.prNumber];
+    } else {
+      const listed = await client.listOpenPullRequestsForHead(
+        record.repoOwner,
+        record.repoName,
+        record.branch,
+      );
+      if (!listed.success) {
+        return fail(`listing the branch's pull requests failed (HTTP ${listed.status})`);
+      }
+      if (!Array.isArray(listed.data)) return fail("GitHub did not list pull requests");
+      pullNumbers = listed.data
+        .filter((pr) => isOpenFromBranch(pr, where))
+        .map((pr) => (pr as { number: number }).number);
+    }
+    for (const pullNumber of pullNumbers) {
+      if (!(await stillToClose())) return false;
       const closed = await client.updatePR({
         owner: record.repoOwner,
         repo: record.repoName,
-        pull_number: record.prNumber,
+        pull_number: pullNumber,
         state: "closed",
       });
       // Already closed, or merged by GitHub when its commits reached `main`.
       if (!closed.success && closed.status !== 404 && closed.status !== 422) {
-        return fail(`closing pull request #${record.prNumber} failed (HTTP ${closed.status})`);
+        return fail(`closing pull request #${pullNumber} failed (HTTP ${closed.status})`);
       }
     }
+    if (!(await stillToClose())) return false;
     const deleted = await client.deleteBranch(record.repoOwner, record.repoName, record.branch);
     if (!deleted.success) return fail(`deleting the branch failed (HTTP ${deleted.status})`);
-    await recordGitHubCheckCleanup(env.DB, logger, record.changeId, { closed: true });
+    const recorded = await recordGitHubCheckCleanup(env.DB, logger, record, { closed: true });
+    if (recorded.success && !recorded.data) {
+      // Pushed again between the last read and the delete: the next dispatch
+      // pushes the branch and opens a pull request again.
+      logger.warn("GitHub checks branch was pushed again during its cleanup; left open", {
+        changeId: record.changeId,
+      });
+      return false;
+    }
     logger.info("Closed a GitHub checks branch", { changeId: record.changeId });
     return true;
   } catch (error) {

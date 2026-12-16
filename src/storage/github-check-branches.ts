@@ -4,7 +4,8 @@
  *
  * One row per change. `headSha` is the commit last pushed: a GitHub result
  * counts only for it. `workflows` are the workflow files the base policy
- * allowed at that push.
+ * allowed at that push. `generation` counts the pushes, so a cleanup can act
+ * only on the push it selected.
  */
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
@@ -29,6 +30,10 @@ export interface GitHubCheckBranch {
   state: "active" | "closed";
   cleanupAttempts: number;
   lastError?: string;
+  /** Counts pushes to the branch, from 1; each push adds one. */
+  generation: number;
+  /** The entry's `deadlineMs` at the last push; absent for the default. */
+  deadlineMs?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -45,6 +50,8 @@ interface Row {
   state: string;
   cleanup_attempts: number;
   last_error: string | null;
+  generation: number;
+  deadline_ms: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -74,6 +81,8 @@ function fromRow(row: Row): GitHubCheckBranch {
     state: row.state === "closed" ? "closed" : "active",
     cleanupAttempts: row.cleanup_attempts,
     ...(row.last_error !== null ? { lastError: row.last_error } : {}),
+    generation: row.generation,
+    ...(row.deadline_ms !== null ? { deadlineMs: row.deadline_ms } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -86,7 +95,8 @@ function toError(error: unknown): Error {
 /**
  * Record that `headSha` was pushed to the change's branch. Creates the row, or
  * reopens and repoints it: a change rejected and evaluated again gets its
- * branch back.
+ * branch back. Either way the push is a new generation, which a cleanup
+ * selected before it does not close.
  */
 export async function recordGitHubCheckPush(
   db: D1Database,
@@ -98,6 +108,8 @@ export async function recordGitHubCheckPush(
     repoName: string;
     headSha: string;
     workflows: string[];
+    /** The entry's `deadlineMs`, if it sets one. */
+    deadlineMs?: number;
     now?: string;
   },
 ): Promise<Result<void, Error>> {
@@ -107,12 +119,14 @@ export async function recordGitHubCheckPush(
       .prepare(
         `INSERT INTO github_check_branches (
            change_id, project_id, repo_owner, repo_name, branch, head_sha, workflows,
-           state, cleanup_attempts, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?)
+           deadline_ms, state, cleanup_attempts, generation, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 0, 1, ?, ?)
          ON CONFLICT (change_id) DO UPDATE SET
            project_id = excluded.project_id,
            head_sha = excluded.head_sha,
            workflows = excluded.workflows,
+           deadline_ms = excluded.deadline_ms,
+           generation = generation + 1,
            -- A different repository means a different pull request.
            pr_number = CASE
              WHEN repo_owner = excluded.repo_owner AND repo_name = excluded.repo_name
@@ -132,6 +146,7 @@ export async function recordGitHubCheckPush(
         githubChecksBranch(args.changeId),
         args.headSha,
         JSON.stringify(args.workflows),
+        args.deadlineMs ?? null,
         now,
         now,
       )
@@ -255,6 +270,12 @@ export async function touchGitHubCheckBranch(
   }
 }
 
+/** An open branch whose change has merged, been rejected or been reverted (or is gone). */
+const TO_CLOSE = `SELECT b.* FROM github_check_branches b
+         LEFT JOIN changes c ON c.id = b.change_id
+         WHERE b.state = 'active'
+           AND (c.id IS NULL OR c.status IN ('merged', 'rejected', 'reverted'))`;
+
 /** Open branches whose change has merged, been rejected or been reverted. */
 export async function listGitHubCheckBranchesToClose(
   db: D1Database,
@@ -263,18 +284,37 @@ export async function listGitHubCheckBranchesToClose(
 ): Promise<Result<GitHubCheckBranch[], Error>> {
   try {
     const rows = await db
-      .prepare(
-        `SELECT b.* FROM github_check_branches b
-         LEFT JOIN changes c ON c.id = b.change_id
-         WHERE b.state = 'active'
-           AND (c.id IS NULL OR c.status IN ('merged', 'rejected', 'reverted'))
-         ORDER BY b.updated_at LIMIT ?`,
-      )
+      .prepare(`${TO_CLOSE} ORDER BY b.updated_at LIMIT ?`)
       .bind(limit)
       .all<Row>();
     return ok(rows.results.map(fromRow));
   } catch (error) {
     logger.error("Failed to list GitHub checks branches to close", toError(error));
+    return err(toError(error));
+  }
+}
+
+/**
+ * The branch a cleanup selected, read again: null unless it is still open, its
+ * change still merged, rejected or reverted, and nothing was pushed to it since
+ * (the same generation and commit). A cleanup asks this right before each
+ * call to GitHub, so a branch a new evaluation reactivated is left alone.
+ */
+export async function getGitHubCheckBranchStillToClose(
+  db: D1Database,
+  logger: Logger,
+  selected: Pick<GitHubCheckBranch, "changeId" | "generation" | "headSha">,
+): Promise<Result<GitHubCheckBranch | null, Error>> {
+  try {
+    const row = await db
+      .prepare(`${TO_CLOSE} AND b.change_id = ? AND b.generation = ? AND b.head_sha IS ?`)
+      .bind(selected.changeId, selected.generation, selected.headSha ?? null)
+      .first<Row>();
+    return ok(row ? fromRow(row) : null);
+  } catch (error) {
+    logger.error("Failed to read a GitHub checks branch to close", toError(error), {
+      changeId: selected.changeId,
+    });
     return err(toError(error));
   }
 }
@@ -286,36 +326,40 @@ export const MAX_GITHUB_CHECK_CLEANUP_ATTEMPTS = 5;
  * Record how one cleanup went: closed when it worked, or one more failed
  * attempt. After the last attempt the row is closed anyway, keeping the error,
  * so the sweep stops spending requests on it.
+ *
+ * Only for the push the cleanup selected: a row pushed again since (a new
+ * generation or commit) is left as it is, and the answer is `false`.
  */
 export async function recordGitHubCheckCleanup(
   db: D1Database,
   logger: Logger,
-  changeId: string,
+  selected: Pick<GitHubCheckBranch, "changeId" | "generation" | "headSha">,
   outcome: { closed: true } | { closed: false; error: string },
-): Promise<Result<void, Error>> {
+): Promise<Result<boolean, Error>> {
   const now = new Date().toISOString();
+  const { changeId } = selected;
+  const guard = "WHERE change_id = ? AND state = 'active' AND generation = ? AND head_sha IS ?";
+  const guardValues = [changeId, selected.generation, selected.headSha ?? null];
   try {
-    if (outcome.closed) {
-      await db
-        .prepare(
-          "UPDATE github_check_branches SET state = 'closed', last_error = NULL, updated_at = ? WHERE change_id = ?",
-        )
-        .bind(now, changeId)
-        .run();
-    } else {
-      await db
-        .prepare(
-          `UPDATE github_check_branches SET
-             cleanup_attempts = cleanup_attempts + 1,
-             last_error = ?,
-             state = CASE WHEN cleanup_attempts + 1 >= ? THEN 'closed' ELSE state END,
-             updated_at = ?
-           WHERE change_id = ?`,
-        )
-        .bind(outcome.error.slice(0, 500), MAX_GITHUB_CHECK_CLEANUP_ATTEMPTS, now, changeId)
-        .run();
-    }
-    return ok(undefined);
+    const result = outcome.closed
+      ? await db
+          .prepare(
+            `UPDATE github_check_branches SET state = 'closed', last_error = NULL, updated_at = ? ${guard}`,
+          )
+          .bind(now, ...guardValues)
+          .run()
+      : await db
+          .prepare(
+            `UPDATE github_check_branches SET
+               cleanup_attempts = cleanup_attempts + 1,
+               last_error = ?,
+               state = CASE WHEN cleanup_attempts + 1 >= ? THEN 'closed' ELSE state END,
+               updated_at = ?
+             ${guard}`,
+          )
+          .bind(outcome.error.slice(0, 500), MAX_GITHUB_CHECK_CLEANUP_ATTEMPTS, now, ...guardValues)
+          .run();
+    return ok((result.meta.changes ?? 0) > 0);
   } catch (error) {
     logger.error("Failed to record a GitHub checks cleanup", toError(error), { changeId });
     return err(toError(error));

@@ -13,13 +13,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parsePolicyContent } from "../src/evaluation/policy-loader";
 import { hmacSha256Hex } from "../src/evaluation/signing-secret";
 import {
+  GITHUB_ACTIONS_APP_ID,
   type GitHubCheckRunFacts,
+  MAX_VERIFICATIONS_PER_NAME,
+  closeGitHubCheckBranch,
   outcomeOf,
   parseCheckRun,
   sweepGitHubChecks,
 } from "../src/github/actions-checks";
 import worker from "../src/index";
+import { missingGitHubCheckReason } from "../src/merge/protection";
 import { sweepOverdueChecks } from "../src/services/check-runs";
+import {
+  listGitHubCheckBranchesToClose,
+  recordGitHubCheckCleanup,
+  recordGitHubCheckPush,
+} from "../src/storage/github-check-branches";
 import { putSecret } from "../src/storage/project-secrets";
 import { upsertPushMirror } from "../src/storage/push-mirrors";
 import { setProject } from "../src/storage/state";
@@ -141,6 +150,10 @@ interface FakeGitHub {
   deletedRefs: string[];
   /** Every API call, as `METHOD path`. */
   calls: string[];
+  /** The query of every check-run list read. */
+  checkRunQueries: URLSearchParams[];
+  /** Runs when a pull request is closed, before GitHub answers. */
+  onClosePull?: () => void;
 }
 
 let env: Env;
@@ -265,7 +278,7 @@ function actionsJob(
     head_sha: sha,
     status,
     conclusion: status === "completed" ? conclusion : null,
-    app: { slug: "github-actions" },
+    app: ACTIONS_APP,
   });
   github.jobs.set(id, {
     id,
@@ -295,6 +308,24 @@ function actionsJob(
 
 let currentBranch = "";
 
+/** The App GitHub Actions' check runs carry. */
+const ACTIONS_APP = { id: GITHUB_ACTIONS_APP_ID, slug: "github-actions" };
+
+/**
+ * A check run created through the API with a workflow's own token: GitHub
+ * Actions' App, but no Actions job behind it, so it never counts.
+ */
+function apiCheckRun(name: string, id: number, conclusion = "failure"): void {
+  github.checkRuns.push({
+    id,
+    name,
+    head_sha: SHA,
+    status: "completed",
+    conclusion,
+    app: ACTIONS_APP,
+  });
+}
+
 function passAll(names = NAMES): void {
   for (const name of names) actionsJob(name);
 }
@@ -318,8 +349,24 @@ function fakeGitHubFetch(input: RequestInfo | URL, init?: RequestInit): Response
 
   let match = /^\/commits\/([0-9a-f]+)\/check-runs$/.exec(rest);
   if (match && method === "GET") {
-    const runs = github.checkRuns.filter((run) => run.head_sha === match?.[1]);
-    return json(200, { total_count: runs.length, check_runs: runs });
+    // As GitHub filters: exact name, App id; paged, in GitHub's own order
+    // (here, the order the runs were created in, not newest first).
+    const query = url.searchParams;
+    github.checkRunQueries.push(query);
+    const name = query.get("check_name");
+    const appId = query.get("app_id");
+    const runs = github.checkRuns.filter(
+      (run) =>
+        run.head_sha === match?.[1] &&
+        (name === null || run.name === name) &&
+        (appId === null || (run.app as { id?: number } | null)?.id === Number(appId)),
+    );
+    const perPage = Number(query.get("per_page") ?? "30");
+    const page = Number(query.get("page") ?? "1");
+    return json(200, {
+      total_count: runs.length,
+      check_runs: runs.slice((page - 1) * perPage, page * perPage),
+    });
   }
   match = /^\/actions\/jobs\/(\d+)$/.exec(rest);
   if (match && method === "GET") {
@@ -330,6 +377,16 @@ function fakeGitHubFetch(input: RequestInfo | URL, init?: RequestInit): Response
   if (match && method === "GET") {
     const run = github.runs.get(Number(match[1]));
     return run ? json(200, run) : json(404, { message: "Not Found" });
+  }
+  if (rest === "/pulls" && method === "GET") {
+    const head = url.searchParams.get("head");
+    const open = [...github.pulls.values()].filter(
+      (pr) =>
+        pr.state === "open" &&
+        `${OWNER}:${(pr.head as { ref: string }).ref}` === head &&
+        url.searchParams.get("state") === "open",
+    );
+    return json(200, open);
   }
   if (rest === "/pulls" && method === "POST") {
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -353,6 +410,7 @@ function fakeGitHubFetch(input: RequestInfo | URL, init?: RequestInit): Response
     if (method === "PATCH") {
       const body = JSON.parse(String(init?.body)) as { state?: string };
       if (body.state === "closed") {
+        github.onClosePull?.();
         pr.state = "closed";
         github.closedPulls.push(Number(match[1]));
       }
@@ -423,6 +481,7 @@ beforeEach(async () => {
     closedPulls: [],
     deletedRefs: [],
     calls: [],
+    checkRunQueries: [],
   };
   workspaceTip = SHA;
   basePolicy = BASE_POLICY;
@@ -539,8 +598,13 @@ describe("sending a change to GitHub", () => {
     expect(await listChecks(id)).toEqual([]);
     const merged = await mergeChange(id);
     expect(merged.status).toBe(403);
-    expect(merged.body.reasons?.join("\n")).toContain(
-      "It runs on GitHub Actions, which Stratum reads only for a project that mirrors to GitHub",
+    // By design: in layer mode the change merges on GitHub, and the reason
+    // says so plainly rather than reading as a fault.
+    expect(merged.body.reasons).toEqual(
+      NAMES.map((name) => missingGitHubCheckReason(name, "layer")),
+    );
+    expect(merged.body.reasons?.[0]).toBe(
+      "Required check 'Lint' runs on GitHub Actions, and this project merges on GitHub (layer mode): merge the change's pull request on GitHub, where branch protection gates on the same job. Stratum fills GitHub checks itself only for a project that mirrors to GitHub (forge mode)",
     );
   });
 });
@@ -639,6 +703,29 @@ describe("filling checks from GitHub", () => {
     expect((await mergeChange(id)).status).toBe(200);
   });
 
+  it("gives a job re-run on GitHub the entry's deadline, a shorter one included", async () => {
+    basePolicy = BASE_POLICY.replace(
+      `workflows: ["${WORKFLOW}"]`,
+      `workflows: ["${WORKFLOW}"]\n    deadlineMs: 120000`,
+    );
+    const id = await openForgeChange();
+    passAll(["Lint", "Type Check", "Integration Tests"]);
+    actionsJob("Unit Tests", { conclusion: "failure", id: 5000 });
+    await checkRunEvent();
+    actionsJob("Unit Tests", { conclusion: "success", id: 6000 });
+    await checkRunEvent();
+
+    const rows = raw
+      .prepare(
+        "SELECT attempt, created_at, deadline_at FROM checks WHERE change_id = ? AND name = 'Unit Tests' ORDER BY attempt",
+      )
+      .all(id) as Array<{ attempt: number; created_at: string; deadline_at: string }>;
+    expect(rows.map((row) => row.attempt)).toEqual([1, 2]);
+    for (const row of rows) {
+      expect(Date.parse(row.deadline_at) - Date.parse(row.created_at)).toBe(120_000);
+    }
+  });
+
   it("does not let a late result reopen a check its deadline ended", async () => {
     const id = await openForgeChange();
     raw.prepare("UPDATE checks SET deadline_at = '2000-01-01T00:00:00.000Z'").run();
@@ -671,7 +758,7 @@ describe("what counts as a GitHub result", () => {
       head_sha: SHA,
       status: "completed",
       conclusion: "success",
-      app: { slug: "some-other-ci" },
+      app: { id: 999, slug: "some-other-ci" },
     });
     await checkRunEvent();
     expect(statuses(await listChecks(id))["Unit Tests"]).toBe("queued");
@@ -683,14 +770,7 @@ describe("what counts as a GitHub result", () => {
     passAll(["Lint", "Type Check", "Integration Tests"]);
     // `github.rest.checks.create` with the job's token: app is github-actions,
     // but GitHub has no Actions job with that id.
-    github.checkRuns.push({
-      id: 9002,
-      name: "Unit Tests",
-      head_sha: SHA,
-      status: "completed",
-      conclusion: "success",
-      app: { slug: "github-actions" },
-    });
+    apiCheckRun("Unit Tests", 9002, "success");
     await checkRunEvent();
     expect(statuses(await listChecks(id))["Unit Tests"]).toBe("queued");
     expect(github.calls).toContain(`GET /repos/${OWNER}/${REPO}/actions/jobs/9002`);
@@ -700,14 +780,7 @@ describe("what counts as a GitHub result", () => {
   it("does not let an untrusted newer run hide the trusted result", async () => {
     const id = await openForgeChange();
     passAll();
-    github.checkRuns.push({
-      id: 999_999,
-      name: "Unit Tests",
-      head_sha: SHA,
-      status: "completed",
-      conclusion: "failure",
-      app: { slug: "github-actions" },
-    });
+    apiCheckRun("Unit Tests", 999_999);
     await checkRunEvent();
     expect(statuses(await listChecks(id))["Unit Tests"]).toBe("passed");
   });
@@ -769,6 +842,87 @@ describe("what counts as a GitHub result", () => {
     );
     expect(res.status).toBe(401);
     expect(statuses(await listChecks(id))[check.name]).toBe("queued");
+  });
+});
+
+describe("a flood of check runs with a job's name", () => {
+  it("finds the job's run behind more runs than one page, newer untrusted ones and another App's", async () => {
+    const id = await openForgeChange();
+    passAll(["Lint", "Type Check", "Integration Tests"]);
+    // Older runs created through the API: they fill GitHub's first page, so
+    // the job's run is on the second.
+    for (let i = 0; i < 120; i++) apiCheckRun("Unit Tests", 20_000 + i);
+    actionsJob("Unit Tests", { id: 50_000 });
+    // Newer runs created through the API, more than the five candidates once
+    // verified, and another App's runs, more than three pages once read.
+    for (let i = 0; i < 40; i++) apiCheckRun("Unit Tests", 60_000 + i);
+    for (let i = 0; i < 1_200; i++) {
+      github.checkRuns.push({
+        id: 70_000 + i,
+        name: "Unit Tests",
+        head_sha: SHA,
+        status: "completed",
+        conclusion: "failure",
+        app: { id: 999, slug: "some-other-ci" },
+      });
+    }
+    await checkRunEvent();
+
+    expect(statuses(await listChecks(id))["Unit Tests"]).toBe("passed");
+    expect((await mergeChange(id)).status).toBe(200);
+    // Read by name, through GitHub Actions' App, every attempt, page by page.
+    const units = github.checkRunQueries.filter((q) => q.get("check_name") === "Unit Tests");
+    expect(units.map((q) => q.get("page"))).toEqual(["1", "2"]);
+    expect(units.every((q) => q.get("app_id") === String(GITHUB_ACTIONS_APP_ID))).toBe(true);
+    expect(units.every((q) => q.get("filter") === "all")).toBe(true);
+  });
+
+  it("errors the check, saying why, when more newer runs than it verifies hide the job's", async () => {
+    const id = await openForgeChange();
+    passAll(["Lint", "Type Check", "Integration Tests"]);
+    actionsJob("Unit Tests", { id: 50_000 });
+    for (let i = 0; i <= MAX_VERIFICATIONS_PER_NAME; i++) apiCheckRun("Unit Tests", 60_000 + i);
+    const before = github.calls.length;
+    await checkRunEvent();
+
+    const unit = (await listChecks(id)).find((check) => check.name === "Unit Tests");
+    expect(unit?.status).toBe("errored");
+    expect(unit?.summary).toContain("Too many check runs");
+    const jobReads = github.calls.slice(before).filter((call) => call.includes("/actions/jobs/"));
+    // Three other names, one job each, and the bound for this one.
+    expect(jobReads.length).toBe(3 + MAX_VERIFICATIONS_PER_NAME);
+    const merged = await mergeChange(id);
+    expect(merged.status).toBe(403);
+    expect(merged.body.reasons).toEqual(["Required check 'Unit Tests' errored"]);
+  });
+
+  it("errors the check, saying why, when the commit has more runs of the name than it reads", async () => {
+    const id = await openForgeChange();
+    passAll(["Lint", "Type Check", "Integration Tests"]);
+    actionsJob("Unit Tests", { id: 50_000 });
+    for (let i = 0; i < 1_000; i++) apiCheckRun("Unit Tests", 60_000 + i);
+    await checkRunEvent();
+
+    const unit = (await listChecks(id)).find((check) => check.name === "Unit Tests");
+    expect(unit?.status).toBe("errored");
+    expect(unit?.summary).toContain("Too many check runs");
+    expect(unit?.summary).toContain("more than 1000 GitHub Actions check runs named 'Unit Tests'");
+    expect((await mergeChange(id)).status).toBe(403);
+  });
+
+  it("does not let a flood after a pass keep that pass: the check is errored once, not every pass", async () => {
+    const id = await openForgeChange();
+    passAll();
+    await checkRunEvent();
+    expect(statuses(await listChecks(id))["Unit Tests"]).toBe("passed");
+
+    for (let i = 0; i <= MAX_VERIFICATIONS_PER_NAME; i++) apiCheckRun("Unit Tests", 600_000 + i);
+    await checkRunEvent();
+    await checkRunEvent();
+    const units = (await listChecks(id)).filter((check) => check.name === "Unit Tests");
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ status: "errored", attempt: 2 });
+    expect((await mergeChange(id)).status).toBe(403);
   });
 });
 
@@ -902,6 +1056,99 @@ describe("cleanup", () => {
     const id = await openForgeChange();
     raw.prepare("UPDATE changes SET status = 'merged' WHERE id = ?").run(id);
     await sweepGitHubChecks(env, logger);
+    expect(github.closedPulls).toEqual([7]);
+    expect(github.deletedRefs).toEqual([`stratum/checks/${id}`]);
+  });
+
+  it("leaves a branch a new evaluation pushed after the cleanup selected it", async () => {
+    const id = await openForgeChange();
+    const open = raw.prepare("SELECT status FROM changes WHERE id = ?").get(id) as {
+      status: string;
+    };
+    raw.prepare("UPDATE changes SET status = 'rejected' WHERE id = ?").run(id);
+    const listed = await listGitHubCheckBranchesToClose(env.DB, logger, 10);
+    if (!listed.success || listed.data[0] === undefined) throw new Error("nothing to close");
+    const selected = listed.data[0];
+
+    // Evaluated again: the change is open and its branch pushed once more.
+    raw.prepare("UPDATE changes SET status = ? WHERE id = ?").run(open.status, id);
+    const pushed = await recordGitHubCheckPush(env.DB, logger, {
+      changeId: id,
+      projectId: PROJECT.id,
+      repoOwner: OWNER,
+      repoName: REPO,
+      headSha: SHA,
+      workflows: [WORKFLOW],
+    });
+    if (!pushed.success) throw pushed.error;
+
+    expect(await closeGitHubCheckBranch(env, logger, selected)).toBe(false);
+    expect(github.closedPulls).toEqual([]);
+    expect(github.deletedRefs).toEqual([]);
+    const row = raw
+      .prepare("SELECT state, generation FROM github_check_branches WHERE change_id = ?")
+      .get(id) as { state: string; generation: number };
+    expect(row).toEqual({ state: "active", generation: selected.generation + 1 });
+
+    // Nor does a stale record of the cleanup close it.
+    const stale = await recordGitHubCheckCleanup(env.DB, logger, selected, { closed: true });
+    expect(stale).toEqual({ success: true, data: false });
+    const after = raw
+      .prepare("SELECT state FROM github_check_branches WHERE change_id = ?")
+      .get(id) as { state: string };
+    expect(after.state).toBe("active");
+  });
+
+  it("reads the branch again before each GitHub call, so a push mid-cleanup keeps its branch", async () => {
+    const id = await openForgeChange();
+    raw.prepare("UPDATE changes SET status = 'rejected' WHERE id = ?").run(id);
+    // The push lands while GitHub closes the pull request.
+    github.onClosePull = () => {
+      raw
+        .prepare("UPDATE github_check_branches SET generation = generation + 1 WHERE change_id = ?")
+        .run(id);
+    };
+    const swept = await sweepGitHubChecks(env, logger);
+    expect(swept.closed).toBe(0);
+    expect(github.closedPulls).toEqual([7]);
+    expect(github.deletedRefs).toEqual([]);
+    const row = raw
+      .prepare("SELECT state, cleanup_attempts FROM github_check_branches WHERE change_id = ?")
+      .get(id) as { state: string; cleanup_attempts: number };
+    expect(row).toEqual({ state: "active", cleanup_attempts: 0 });
+  });
+
+  it("finds the pull request by its branch when its number could not be recorded", async () => {
+    raw.exec(
+      "CREATE TRIGGER no_pr_number BEFORE UPDATE OF pr_number ON github_check_branches BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    );
+    // The Worker's own logger (pino) writes its lines to stdout.
+    const lines: string[] = [];
+    const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    let id: string;
+    try {
+      id = await openForgeChange();
+    } finally {
+      spy.mockRestore();
+    }
+    // The dispatch stands: the pull request is open and the checks wait on it,
+    // and the failed write is logged.
+    expect(github.createdPulls).toHaveLength(1);
+    expect(Object.values(statuses(await listChecks(id))).every((s) => s === "queued")).toBe(true);
+    expect(
+      lines.some((line) => line.includes("Could not record the GitHub checks pull request")),
+    ).toBe(true);
+    const stored = raw
+      .prepare("SELECT pr_number FROM github_check_branches WHERE change_id = ?")
+      .get(id) as { pr_number: number | null };
+    expect(stored.pr_number).toBeNull();
+
+    raw.prepare("UPDATE changes SET status = 'rejected' WHERE id = ?").run(id);
+    const swept = await sweepGitHubChecks(env, logger);
+    expect(swept.closed).toBe(1);
     expect(github.closedPulls).toEqual([7]);
     expect(github.deletedRefs).toEqual([`stratum/checks/${id}`]);
   });
@@ -1065,6 +1312,18 @@ describe("how GitHub's answers map", () => {
         jobConclusion,
       }).status,
     ).toBe(expected);
+  });
+
+  it("says where a missing GitHub check runs, by the project's mode", () => {
+    expect(missingGitHubCheckReason("Lint", "layer")).toContain(
+      "this project merges on GitHub (layer mode): merge the change's pull request on GitHub",
+    );
+    expect(missingGitHubCheckReason("Lint", "forge")).toContain(
+      "re-evaluate the change to send it there",
+    );
+    expect(missingGitHubCheckReason("Lint", "unknown")).toContain(
+      "re-evaluate the change if this one does",
+    );
   });
 
   it("reads only well-formed check runs", () => {

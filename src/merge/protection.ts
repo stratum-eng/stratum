@@ -4,7 +4,7 @@ import type { EvalPolicy, GitHubChecksEvaluatorConfig } from "../evaluation/type
 import { countApprovals } from "../storage/change-reviews";
 import { type CheckRun, latestChecksForRevision, projectHasCiRuns } from "../storage/checks";
 import { listEvalRuns } from "../storage/eval-runs";
-import { pushMirrorMode } from "../storage/push-mirrors";
+import { type PushMirrorMode, pushMirrorMode } from "../storage/push-mirrors";
 import type { Change } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
@@ -157,12 +157,24 @@ export async function checkMergeProtection(
       if (!ran.success) return err(new AppError(ran.error.message, "DATABASE_ERROR", 500));
       if (ran.data) reasons.push(CI_UNVERIFIED_REASON);
     }
+    // A required GitHub check with no run at all is, in layer mode, one this
+    // project never runs here: the change merges on GitHub, where branch
+    // protection gates on the same job. The reason says so, so it is read
+    // only when such a check is missing.
+    const fromGitHub = new Set(githubChecksEntryOf(policy)?.checks ?? []);
+    const missingFromGitHub = requiredChecks.some(
+      (name) => fromGitHub.has(name) && !latest.some((check) => check.name === name),
+    );
+    const mode: PushMirrorMode =
+      missingFromGitHub && change.projectId !== undefined
+        ? await pushMirrorMode(db, logger, change.projectId)
+        : "unknown";
     reasons.push(
       ...requiredCheckReasons(
         latest,
         requiredChecks.filter((name) => !stale.includes(name)),
         new Date(),
-        new Set(githubChecksEntryOf(policy)?.checks ?? []),
+        { names: fromGitHub, mode },
       ),
     );
   }
@@ -246,6 +258,23 @@ export function githubChecksNotFromGitHub(
         !entry.workflows.includes(check.githubWorkflowPath))
     );
   });
+}
+
+/**
+ * Why a required GitHub Actions check with no run blocks (SI-301). In layer
+ * mode that is by design, not a fault: the change merges on GitHub, whose
+ * branch protection gates on the same job, so a merge in Stratum is refused
+ * and the reason says where to merge instead.
+ */
+export function missingGitHubCheckReason(name: string, mode: PushMirrorMode): string {
+  switch (mode) {
+    case "layer":
+      return `Required check '${name}' runs on GitHub Actions, and this project merges on GitHub (layer mode): merge the change's pull request on GitHub, where branch protection gates on the same job. Stratum fills GitHub checks itself only for a project that mirrors to GitHub (forge mode)`;
+    case "forge":
+      return `Required check '${name}' has not been reported for the evaluated revision. It runs on GitHub Actions: re-evaluate the change to send it there`;
+    case "unknown":
+      return `Required check '${name}' has not been reported for the evaluated revision. It runs on GitHub Actions, which Stratum reads only for a project that mirrors to GitHub; re-evaluate the change if this one does`;
+  }
 }
 
 /** Why a required GitHub check whose run is not a GitHub one blocks. */
@@ -350,8 +379,14 @@ export function requiredCheckReasons(
   latest: Array<Pick<CheckRun, "name" | "status" | "deadlineAt">>,
   requiredChecks: string[] | undefined,
   now: Date,
-  /** Names read from GitHub Actions (SI-301), whose missing run says so. */
-  fromGitHub: ReadonlySet<string> = new Set(),
+  /**
+   * Names read from GitHub Actions (SI-301), whose missing run says where it
+   * runs, and the project's mode, which decides what that reason says.
+   */
+  github: { names: ReadonlySet<string>; mode: PushMirrorMode } = {
+    names: new Set(),
+    mode: "unknown",
+  },
 ): string[] {
   if (!requiredChecks || requiredChecks.length === 0) return [];
 
@@ -362,8 +397,8 @@ export function requiredCheckReasons(
     const check = byName.get(required);
     if (!check) {
       reasons.push(
-        fromGitHub.has(required)
-          ? `Required check '${required}' has not been reported for the evaluated revision. It runs on GitHub Actions, which Stratum reads only for a project that mirrors to GitHub; re-evaluate the change if this one does`
+        github.names.has(required)
+          ? missingGitHubCheckReason(required, github.mode)
           : `Required check '${required}' has not been reported for the evaluated revision`,
       );
       continue;

@@ -490,7 +490,9 @@ spaces.
    newest GitHub job of its name.
 3. Once the change merges or is rejected, the sweep closes the pull request and
    deletes the branch, within five minutes. A cleanup GitHub refuses is tried
-   again, up to five times, and then left with its error in the log.
+   again, up to five times, and then left with its error in the log. A branch
+   that is pushed again while its cleanup runs (the change is evaluated again)
+   is left open for that new push.
 
 A new revision starts again from step 1, on the same branch and pull request.
 
@@ -511,8 +513,16 @@ with the App's own token, and fills a check only when:
 
 Of the runs that pass these tests, the newest counts. To run a job again, re-run
 it on GitHub: the newer job replaces the older one as a new attempt of the
-check. A run that does not pass the tests is skipped; it never hides a newer
-or an older run that does.
+check, with the entry's `deadlineMs`. A run that does not pass the tests is
+skipped; it never hides a newer or an older run that does. Stratum reads every
+GitHub Actions check run of the name on the commit, and tries them newest
+first until one passes the tests.
+
+Both are bounded. If the commit has more than 1,000 GitHub Actions check runs
+of one name, or more than 50 newer ones that fail the tests before one passes,
+the check is `errored` with a summary that begins "Too many check runs", rather
+than left waiting or passed. Find what is creating them on GitHub, then re-run
+the check in Stratum.
 
 | GitHub says | The check is |
 |---|---|
@@ -551,8 +561,11 @@ get a new result.
 A project without an enabled push mirror merges on GitHub, where GitHub's own
 branch protection gates on these jobs. Stratum creates no check runs for a
 `github_checks` entry there and pushes nothing. If `merge.requiredChecks` names
-them, a merge in Stratum is refused with a reason that says the checks run on
-GitHub.
+them, a merge in Stratum is refused, by design: the change merges on GitHub,
+not in Stratum. The reason says so, for example "Required check 'Lint' runs on
+GitHub Actions, and this project merges on GitHub (layer mode): merge the
+change's pull request on GitHub, where branch protection gates on the same
+job". Promote the change and merge its pull request there.
 
 ### Setting it up
 

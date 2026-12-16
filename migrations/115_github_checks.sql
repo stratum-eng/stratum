@@ -19,6 +19,11 @@
 --   state: `active` while the change is open; `closed` once the pull request
 --     was closed and the branch deleted (or cleanup gave up, see last_error).
 --   cleanup_attempts, last_error: best-effort cleanup after a merge or reject.
+--   generation: counts pushes to `branch`, from 1. A cleanup acts only on the
+--     generation it selected, so a push that reactivates the branch while a
+--     cleanup is running is never closed by it.
+--   deadline_ms: the `deadlineMs` the policy's entry set at that push (NULL
+--     for the default). A check re-run on GitHub gets the same deadline.
 --
 -- checks.source: NULL for every existing row (a project runner or the CI
 --   executor); `github_actions` for a row filled from GitHub. Such a row has no
@@ -47,6 +52,8 @@ CREATE TABLE IF NOT EXISTS github_check_branches (
   state TEXT NOT NULL CHECK (state IN ('active', 'closed')),
   cleanup_attempts INTEGER NOT NULL DEFAULT 0,
   last_error TEXT,
+  generation INTEGER NOT NULL DEFAULT 1,
+  deadline_ms INTEGER,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

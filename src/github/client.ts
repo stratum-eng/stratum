@@ -1380,18 +1380,29 @@ export class GitHubClient {
   }
 
   /**
-   * One page of the check runs on a commit, every attempt included
-   * (`filter=all`), as GitHub returns them (SI-301). Unnarrowed: the caller
-   * checks each field it uses.
+   * One page of the check runs on a commit with one name, every attempt
+   * included (`filter=all`), as GitHub returns them (SI-301). `appId` narrows
+   * the read to one App's runs. Unnarrowed: the caller checks each field it
+   * uses, the name and App included.
+   *
+   * Never `filter=latest`: that keeps only the newest run of the name, which
+   * anything able to create a check run could then hide the job's run behind.
    */
   async listCommitCheckRuns(
     owner: string,
     repo: string,
     sha: string,
-    page: number,
+    opts: { checkName: string; appId?: number; page: number; perPage: number },
   ): Promise<{ success: true; data: unknown } | { success: false; error: string; status: number }> {
+    const query = new URLSearchParams({
+      check_name: opts.checkName,
+      filter: "all",
+      per_page: String(opts.perPage),
+      page: String(opts.page),
+    });
+    if (opts.appId !== undefined) query.set("app_id", String(opts.appId));
     const result = await this.request<unknown>(
-      `/repos/${owner}/${repo}/commits/${sha}/check-runs?filter=all&per_page=100&page=${page}`,
+      `/repos/${owner}/${repo}/commits/${sha}/check-runs?${query.toString()}`,
       {},
       { timeoutMs: DEFAULT_TIMEOUT_MS },
     );
@@ -1429,6 +1440,25 @@ export class GitHubClient {
   ): Promise<{ success: true; data: unknown } | { success: false; error: string; status: number }> {
     const result = await this.request<unknown>(
       `/repos/${owner}/${repo}/actions/runs/${runId}`,
+      {},
+      { timeoutMs: DEFAULT_TIMEOUT_MS },
+    );
+    if (!result.success) return { success: false, error: result.error, status: result.status };
+    return { success: true, data: result.data };
+  }
+
+  /**
+   * The open pull requests whose head is `head` in this repository, unnarrowed
+   * (SI-301): the caller checks each one's head and repository. One page of
+   * 100; a branch has at most one open pull request per base.
+   */
+  async listOpenPullRequestsForHead(
+    owner: string,
+    repo: string,
+    head: string,
+  ): Promise<{ success: true; data: unknown } | { success: false; error: string; status: number }> {
+    const result = await this.request<unknown>(
+      `/repos/${owner}/${repo}/pulls?head=${encodeURIComponent(`${owner}:${head}`)}&state=open&per_page=100`,
       {},
       { timeoutMs: DEFAULT_TIMEOUT_MS },
     );
