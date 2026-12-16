@@ -720,7 +720,7 @@ export function buildTools(
     ),
     tool(
       "stratum_list_changes",
-      "List changes for a Stratum project, optionally filtered by status (open, evaluating, external, needs_changes, accepted, approved, promoted, merged, rejected). `external` is a pull request from the project's GitHub mirror that a maintainer has not imported yet: it cannot be evaluated, reviewed or merged until a person imports it in Stratum.",
+      "List changes for a Stratum project, optionally filtered by status (open, evaluating, external, needs_changes, accepted, approved, promoted, merged, rejected). `external` is a pull request from the project's GitHub mirror that a maintainer has not imported yet: it cannot be evaluated, reviewed or merged until a person imports it in Stratum. Each change carries `prNumber` (its GitHub pull request, or null) and `prReviewState`: draft, awaiting_review, approved, changes_requested, merged or closed, from GitHub's latest review on that pull request, or null with no pull request.",
       {
         project: projectArg,
         status: { type: "string", description: "Optional status filter", optional: true },

@@ -249,6 +249,27 @@ was opened, the PR has no status until the change is evaluated again, and a
 required check would hold the merge. Promote the change again to re-post it. See
 [Getting Started](getting-started.md#choose-your-level-of-buy-in-layer-mode-vs-forge-mode).
 
+### Seeing review state on the changes list
+
+The project's **Changes** list shows each promoted change's pull request,
+linked to GitHub, and where its review stands there: **Draft**, **Awaiting
+review**, **Approved**, **Changes requested**, **Merged** or **Closed**. The
+state comes from GitHub's review webhook, so the list never asks GitHub while it
+loads. The newest review on the pull request decides it, and a dismissed review
+takes it back to awaiting review. **Changes requested** next to the filters
+lists only the open pull requests whose newest review asks for changes.
+
+The same two fields are on each change from `GET
+/api/projects/{namespace}/{slug}/changes` and `stratum_list_changes`:
+`prNumber` (or `null`) and `prReviewState` (`draft`, `awaiting_review`,
+`approved`, `changes_requested`, `merged`, `closed`, or `null` with no pull
+request).
+
+A GitHub approval is shown, never acted on. A GitHub account isn't a Stratum
+user, so an approval there doesn't count toward Stratum's
+[human-only reviews](#reviews-are-human-only) or move a change toward merge.
+Only a request for changes does, by marking the change **Needs changes**.
+
 ### Who the pull request is opened as
 
 GitHub records whoever's credential created a pull request as its author. By

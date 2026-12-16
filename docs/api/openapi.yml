@@ -2975,7 +2975,22 @@ paths:
                   project: { type: string }
                   changes:
                     type: array
-                    items: { $ref: "#/components/schemas/Change" }
+                    items:
+                      allOf:
+                        - $ref: "#/components/schemas/Change"
+                        - type: object
+                          properties:
+                            prNumber:
+                              type: [integer, "null"]
+                              description: The change's GitHub pull request, or null when it has none.
+                            prReviewState:
+                              type: [string, "null"]
+                              enum: [draft, awaiting_review, approved, changes_requested, merged, closed, null]
+                              description: |
+                                Where the pull request's review stands on GitHub, from the
+                                newest review the review webhook recorded; null with no pull
+                                request. Display only: a GitHub approval never counts toward
+                                Stratum's own reviews.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":

@@ -86,6 +86,7 @@ import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
 import { pushMissingToGitHub } from "../storage/github-push";
 import { rootEntryDiffersNative } from "../storage/native-repo-checks";
+import { prReviewState, readPrReviews } from "../storage/pr-review-state";
 import { recordProvenance } from "../storage/provenance";
 import { pushMirrorMode } from "../storage/push-mirrors";
 import { getProject, getWorkspace } from "../storage/state";
@@ -835,10 +836,24 @@ async function listChangesRoute(c: Context<{ Bindings: Env }>, projectName: stri
     userId,
     agentOwnerId,
   );
+  // Each promoted change's pull request and its GitHub review state (SI-243),
+  // so an agent can find the ones a reviewer asked to change. Read from what
+  // the review webhook stored; nothing here calls GitHub.
+  const prReviews = await readPrReviews(
+    c.env.STATE,
+    changesResult.data
+      .filter((change) => change.githubPrNumber !== undefined)
+      .map((change) => change.id),
+    logger,
+  );
   logger.info("Changes listed", { project: projectName, status, count: changesResult.data.length });
   return ok({
     project: projectName,
-    changes: changesResult.data.map((change) => changeForViewer(change, canWrite)),
+    changes: changesResult.data.map((change) => ({
+      ...changeForViewer(change, canWrite),
+      prNumber: change.githubPrNumber ?? null,
+      prReviewState: prReviewState(change, prReviews.get(change.id)) ?? null,
+    })),
   });
 }
 

@@ -73,12 +73,16 @@ const Gates: FC<{ gates: ChangeRowView["gates"] }> = ({ gates }) => {
   );
 };
 
+/** The pull request, linked to GitHub, and its review state there (SI-243). */
 const PrLink: FC<{ pr: NonNullable<ChangeRowView["pr"]> }> = ({ pr }) => (
-  <a class="change-pr" href={pr.url} target="_blank" rel="noopener noreferrer">
-    {pr.draft ? "Draft PR" : "PR"} #{pr.number}
-    <span aria-hidden="true"> ↗</span>
-    <span class="visually-hidden"> (opens GitHub)</span>
-  </a>
+  <span class="change-pr-state">
+    <a class="change-pr" href={pr.url} target="_blank" rel="noopener noreferrer">
+      PR #{pr.number}
+      <span aria-hidden="true"> ↗</span>
+      <span class="visually-hidden"> (opens GitHub)</span>
+    </a>{" "}
+    <span class={`${toneBadgeClass(pr.review.tone)} change-pr-review`}>{pr.review.label}</span>
+  </span>
 );
 
 /**
@@ -263,7 +267,8 @@ export const ChangesPage: FC<ChangesProps> = ({
   usageNotice,
 }) => {
   const base = `/${project.namespace}/${project.slug}/changes`;
-  const filtered = filters.author !== undefined || filters.q !== undefined;
+  const filtered =
+    filters.author !== undefined || filters.q !== undefined || filters.review !== undefined;
   const shown =
     filters.state === "open" ? groups.reduce((n, g) => n + g.rows.length, 0) : rows.length;
   const stateLabel = STATE_TABS.find((tab) => tab.key === filters.state)?.label ?? "Open";
@@ -290,6 +295,18 @@ export const ChangesPage: FC<ChangesProps> = ({
             </nav>
             <div class="changes-filters">
               <AuthorMenu base={base} filters={filters} authors={authors} />
+              <a
+                class={`btn btn-secondary changes-review-filter${
+                  filters.review !== undefined ? " changes-review-filter-on" : ""
+                }`}
+                href={changeListHref(base, filters, {
+                  review: filters.review === undefined ? "changes_requested" : undefined,
+                  page: 1,
+                })}
+                aria-current={filters.review !== undefined ? "true" : undefined}
+              >
+                Changes requested
+              </a>
               <form class="changes-search" method="get" action={base}>
                 {filters.state !== "open" && (
                   <input type="hidden" name="state" value={filters.state} />
@@ -304,6 +321,9 @@ export const ChangesPage: FC<ChangesProps> = ({
                         : filters.author.kind
                     }
                   />
+                )}
+                {filters.review !== undefined && (
+                  <input type="hidden" name="review" value={filters.review} />
                 )}
                 <label class="changes-search-label" for="changes-q">
                   Filter
@@ -329,6 +349,7 @@ export const ChangesPage: FC<ChangesProps> = ({
               {[
                 filters.author !== undefined ? `author ${authorLabel(filters.author)}` : undefined,
                 filters.q !== undefined ? `"${filters.q}"` : undefined,
+                filters.review !== undefined ? "changes requested on GitHub" : undefined,
               ]
                 .filter((part) => part !== undefined)
                 .join(" and ")}

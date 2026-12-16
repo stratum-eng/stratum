@@ -82,6 +82,7 @@ import { getLabelsForIssues, listIssueLabels } from "../storage/issue-labels";
 import { getIssueByNumber, listIssues } from "../storage/issues";
 import { type OAuthGrantSummary, listGrantsForUser, revokeGrantForUser } from "../storage/oauth";
 import { getOrgBySlug, getOrgMemberRole, isOrgAdmin, listOrgsForUser } from "../storage/orgs";
+import { prReviewState, readPrReviews } from "../storage/pr-review-state";
 import { ownerHasClaims, usernameNamespaceTaken } from "../storage/project-namespace";
 import { listSecretNames } from "../storage/project-secrets";
 import { getProvenance } from "../storage/provenance";
@@ -1716,6 +1717,9 @@ app.get("/p/:name", async (c) => {
   );
 });
 
+/** How many open pull requests the "Changes requested" filter looks through (SI-243). */
+const REVIEW_FILTER_SCAN = 200;
+
 /**
  * The Changes list (forge #21) for a project the caller can read: one tab of
  * changes for the URL's filters, the tab counts, and each row's gates,
@@ -1731,6 +1735,7 @@ async function renderChangesList(
     state: c.req.query("state"),
     author: c.req.query("author"),
     q: c.req.query("q"),
+    review: c.req.query("review"),
     page: c.req.query("page"),
   });
   const scope = { projectId: project.id, projectName: project.name };
@@ -1739,13 +1744,24 @@ async function renderChangesList(
     ...(filters.author !== undefined ? { author: filters.author } : {}),
     ...(filters.q !== undefined ? { q: filters.q } : {}),
   };
+  // "Changes requested" (SI-243) reads each pull request's GitHub review from
+  // KV, which SQL can't filter on: it scans the open changes that have a pull
+  // request, newest first, keeps those whose latest review asks for changes,
+  // and pages through them here. Merged and closed pull requests never ask.
+  const reviewFilter = filters.review !== undefined;
   const [pageResult, countsResult, authors, canWrite] = await Promise.all([
-    listChangePage(c.env.DB, logger, {
-      ...query,
-      state: filters.state,
-      limit: CHANGES_PAGE_SIZE,
-      offset: (filters.page - 1) * CHANGES_PAGE_SIZE,
-    }),
+    listChangePage(
+      c.env.DB,
+      logger,
+      reviewFilter
+        ? { ...query, state: "open", withPullRequest: true, limit: REVIEW_FILTER_SCAN, offset: 0 }
+        : {
+            ...query,
+            state: filters.state,
+            limit: CHANGES_PAGE_SIZE,
+            offset: (filters.page - 1) * CHANGES_PAGE_SIZE,
+          },
+    ),
     countChangesByState(c.env.DB, logger, query),
     listChangeAuthors(c.env.DB, logger, scope),
     canWriteProject(c.env.DB, project, credentialBindingFrom(c), c.get("userId")),
@@ -1754,13 +1770,35 @@ async function renderChangesList(
     return c.html(errorPage(500, "Error loading changes. Please try again.", userResult), 500);
   }
 
-  const { rows, hasMore } = pageResult.data;
+  let { rows, hasMore } = pageResult.data;
+  let counts = countsResult.data;
+  const prReviews = await readPrReviews(
+    c.env.STATE,
+    rows.filter((row) => row.githubPrNumber !== undefined).map((row) => row.id),
+    logger,
+  );
+  if (reviewFilter) {
+    if (hasMore) {
+      logger.warn("Changes-requested filter scanned only the newest open pull requests", {
+        scanned: REVIEW_FILTER_SCAN,
+      });
+    }
+    const asking = rows.filter(
+      (row) => prReviewState(row, prReviews.get(row.id)) === "changes_requested",
+    );
+    counts = { open: asking.length, merged: 0, closed: 0, all: asking.length };
+    const inTab = filters.state === "open" || filters.state === "all" ? asking : [];
+    const start = (filters.page - 1) * CHANGES_PAGE_SIZE;
+    rows = inTab.slice(start, start + CHANGES_PAGE_SIZE);
+    hasMore = inTab.length > start + CHANGES_PAGE_SIZE;
+  }
   const rowIds = rows.map((row) => row.id);
   const [facts, overlaps] = await Promise.all([
     loadChangeListFacts(c.env.DB, logger, rowIds),
     findOverlappingChanges(c.env.DB, logger, rowIds),
   ]);
   facts.overlaps = overlaps;
+  facts.prReviews = prReviews;
   const now = new Date();
   const layerMode = await promotesToGitHub(c.env, logger, project);
   const views = rows.map((row) => ({ row, view: toChangeRowView(row, facts, { now, layerMode }) }));
@@ -1770,7 +1808,7 @@ async function renderChangesList(
       project={projectRef(project)}
       canWrite={canWrite}
       filters={filters}
-      counts={countsResult.data}
+      counts={counts}
       groups={
         filters.state === "open"
           ? groupChangeRows(views, { viewerCanWrite: canWrite, layerMode })
