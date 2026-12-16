@@ -57,7 +57,7 @@ import { findOverlappingChanges } from "../storage/change-overlap";
 import { listComments, listReviews } from "../storage/change-reviews";
 import { getChange, getChangesByIds } from "../storage/changes";
 import { ciMinutesUsedSince, latestChecksForRevision, toCheckRunView } from "../storage/checks";
-import { getChangeCostSummary } from "../storage/costs";
+import { getChangeCostSummary, projectReviewCostView } from "../storage/costs";
 import { getDeployment, listDeployments } from "../storage/deployments";
 import { listEvalRuns } from "../storage/eval-runs";
 import { listProjectEvents } from "../storage/events";
@@ -3330,6 +3330,10 @@ app.get("/:namespace/:slug/settings", async (c) => {
     }),
   );
 
+  // This month's AI reviews and what they cost (SI-220). Every viewer of this
+  // page can write to the project, as the change page's cost figures require.
+  const reviewCost = await projectReviewCostView(c.env.DB, logger, project.id, now);
+
   return c.html(
     <ProjectSettingsPage
       project={{
@@ -3339,6 +3343,7 @@ app.get("/:namespace/:slug/settings", async (c) => {
       }}
       repoSize={repoSize}
       {...(ciMinutes !== null ? { ciMinutes } : {})}
+      reviewCost={reviewCost}
       isOwner={isOwner}
       canManageSecrets={showSecrets}
       secrets={secretsResult?.success ? secretsResult.data : []}

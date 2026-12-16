@@ -613,6 +613,20 @@ evaluators:
 - A reviewer that answers in the older form, with no severities, is judged as
   before.
 
+## What AI review costs a project this month
+
+A project's **Settings** page shows, under *AI review this month*, how many AI
+reviews of its changes ran this calendar month (UTC), what they cost in total
+and the median cost per review. It counts reviews that called a model and
+recorded a dollar figure, the same ones the change page prices. A run that
+needed no model call, such as a change that touches only a lockfile, is not a
+review and is left out.
+
+A review run on the project's own key, or on a model with no price, records no
+dollars. It is listed as *not priced* and left out of the total and the
+median, so it never reads as free. The Settings page is shown only to people
+who can write to the project, as the change page's cost figures are.
+
 ## The agent reviewer (advisory)
 
 Stratum Review reads the change's diff. The **agent reviewer** reads the whole

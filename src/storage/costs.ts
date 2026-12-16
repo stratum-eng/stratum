@@ -1,3 +1,4 @@
+import { type ReviewCostRow, summarizeReviewCosts } from "../billing/review-cost-report";
 import { noticeUsageThresholds } from "../billing/usage-notifications";
 import type { Env } from "../types";
 import { AppError } from "../utils/errors";
@@ -447,4 +448,100 @@ export async function getChangeCostSummary(
     logger.error("Failed to get change cost summary", appError, { changeId });
     return err(appError);
   }
+}
+
+/**
+ * One project's AI reviews for a period (SI-220), for its settings page.
+ *
+ * `reviews`, `totalUsd` and `medianUsd` cover the reviews that called a model
+ * and carry a dollar figure, read and summarized exactly as the weekly cost
+ * report does (`src/billing/review-cost-report.ts`), so the two cannot
+ * disagree about what a review cost. `notPriced` counts reviews that called a
+ * model but recorded no dollars (run on the project's own key, or a model
+ * with no price): they are left out of the total and the median rather than
+ * counted as free.
+ */
+export interface ProjectReviewCosts {
+  reviews: number;
+  totalUsd: number;
+  /** Null when no priced review ran in the period. */
+  medianUsd: number | null;
+  notPriced: number;
+}
+
+/** Rows read for one project's month. Far above a month's reviews; a bound, not a sample. */
+const MAX_PROJECT_REVIEW_ROWS = 50_000;
+
+/** A review run as read: no dollars recorded is `null`, which the weekly report never reads. */
+type ProjectReviewRow = Omit<ReviewCostRow, "usd_micros"> & { usd_micros: number | null };
+
+/**
+ * AI review runs on `projectId`'s changes between `start` (inclusive) and
+ * `end` (exclusive), as `YYYY-MM-DD` days. Read-only.
+ */
+export async function getProjectReviewCosts(
+  db: D1Database,
+  logger: Logger,
+  projectId: string,
+  start: string,
+  end: string,
+): Promise<Result<ProjectReviewCosts, AppError>> {
+  try {
+    const result = await db
+      .prepare(
+        `SELECT r.usd_micros AS usd_micros, r.llm_tokens AS llm_tokens, r.llm_model AS llm_model,
+           r.review IS NOT NULL AS has_review
+         FROM eval_runs r JOIN changes c ON c.id = r.change_id
+         WHERE c.project_id = ? AND r.evaluator_type = 'llm' AND r.ran_at >= ? AND r.ran_at < ?
+           AND (r.usd_micros IS NOT NULL OR r.llm_tokens IS NOT NULL)
+         LIMIT ?`,
+      )
+      .bind(projectId, start, end, MAX_PROJECT_REVIEW_ROWS)
+      .all<ProjectReviewRow>();
+    const rows = result.results ?? [];
+    const priced = rows.filter((row): row is ReviewCostRow => row.usd_micros !== null);
+    const notPriced = rows.filter((row) => row.usd_micros === null).length;
+    const { overall } = summarizeReviewCosts(priced);
+    return ok({
+      reviews: overall?.reviews ?? 0,
+      totalUsd: overall?.totalUsd ?? 0,
+      medianUsd: overall ? overall.medianUsd : null,
+      notPriced,
+    });
+  } catch (error) {
+    const appError =
+      error instanceof AppError
+        ? error
+        : new AppError(
+            error instanceof Error ? error.message : "Failed to read review costs",
+            "DATABASE_ERROR",
+            500,
+            { operation: "getProjectReviewCosts", projectId },
+          );
+    logger.error("Failed to read project review costs", appError, { projectId });
+    return err(appError);
+  }
+}
+
+/** The calendar month containing `now`, in UTC, as `YYYY-MM-DD` days: `end` is exclusive. */
+export function reviewCostMonth(now: Date): { start: string; end: string } {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  const day = (at: number) => new Date(at).toISOString().slice(0, 10);
+  return { start: day(Date.UTC(year, month, 1)), end: day(Date.UTC(year, month + 1, 1)) };
+}
+
+/**
+ * This month's AI reviews of one project, as the settings page shows them
+ * (SI-220). A failed read is its own state, never zero reviews.
+ */
+export async function projectReviewCostView(
+  db: D1Database,
+  logger: Logger,
+  projectId: string,
+  now: Date,
+): Promise<({ state: "read" } & ProjectReviewCosts) | { state: "unavailable" }> {
+  const { start, end } = reviewCostMonth(now);
+  const costs = await getProjectReviewCosts(db, logger, projectId, start, end);
+  return costs.success ? { state: "read", ...costs.data } : { state: "unavailable" };
 }
