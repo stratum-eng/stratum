@@ -184,11 +184,16 @@ export async function postDispatchedReview({ github, context, core }) {
     throw new Error("The review returned a finding with no text; failing the run.");
   }
   // A finding is model output over code anyone could have written: post nothing
-  // shaped like a credential.
+  // shaped like a credential, in its text or in its path (a path GitHub can't
+  // place is printed in a comment).
   const payload = reviewPayload(
     findings.map((finding) =>
       finding && typeof finding === "object"
-        ? { ...finding, body: redactForPosting(String(finding.body ?? "")) }
+        ? {
+            ...finding,
+            body: redactForPosting(String(finding.body ?? "")),
+            path: typeof finding.path === "string" ? redactForPosting(finding.path) : finding.path,
+          }
         : finding,
     ),
     sha,

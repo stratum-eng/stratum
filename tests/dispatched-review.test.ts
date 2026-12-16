@@ -332,6 +332,36 @@ describe("the dispatched review's own guardrails", () => {
     expect(redactForPosting(`leaked ${token} here`)).toBe("leaked [redacted] here");
   });
 
+  it("redacts a credential shape in a finding's path, inline and in the fallback comment", async () => {
+    const token = `ghp_${"b".repeat(36)}`;
+    vi.stubEnv(
+      "REVIEW",
+      JSON.stringify({
+        reviewed: true,
+        findings: [{ path: `src/${token}.ts`, line: 4, body: "Look here." }],
+      }),
+    );
+    vi.stubEnv("PR_NUMBER", "612");
+    vi.stubEnv("HEAD_SHA", SHA);
+    const createReview = vi.fn().mockRejectedValue(new Error("line not in diff"));
+    const createComment = vi.fn();
+    const github = { rest: { issues: { createComment }, pulls: { createReview } } };
+    try {
+      await expect(
+        postDispatchedReview({
+          github,
+          context: { repo: { owner: "o", repo: "r" } },
+          core: { warning: vi.fn() },
+        }),
+      ).rejects.toThrow(/couldn't be placed on a line/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const sent = JSON.stringify([createReview.mock.calls, createComment.mock.calls]);
+    expect(sent).not.toContain(token);
+    expect(sent).toContain("src/[redacted].ts");
+  });
+
   it("still sees a token with a hidden character inside it", () => {
     for (const point of [0x00ad, 0x180e, 0x200b, 0x200f, 0x202a, 0x202e, 0x2060, 0x2064, 0xfeff]) {
       const token = `ghp_${"a".repeat(18)}${String.fromCodePoint(point)}${"a".repeat(18)}`;
