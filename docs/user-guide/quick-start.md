@@ -29,7 +29,8 @@ Sign-up on the hosted instance is invite-only for now. Open
 
 Pick a username when asked. It becomes your namespace (`@you/...`). Each invite
 admits one account. If the page says you haven't been invited, check you used
-the identity the invite names, or ask the person who invited you.
+the identity the invite names, or ask the person who invited you
+([Troubleshooting](troubleshooting.md#invite-only-for-now-hasnt-been-invited-to-stratum)).
 
 ## 2. Bring your repository in
 
@@ -44,7 +45,9 @@ the identity the invite names, or ask the person who invited you.
 3. Back on the same page, work through the remaining steps: **Sign in with
    GitHub**, **Find installations I can link**, then link the installation for
    your personal account or an organization you own. Until you do, the project
-   page says **Connect GitHub so Stratum can open pull requests**.
+   page says **Connect GitHub so Stratum can open pull requests**. A private
+   repository needs this before it can be imported at all
+   ([Troubleshooting](troubleshooting.md#invited-teams)).
 
 From then on, a push to the repository's default branch on GitHub brings it into
 Stratum. Pushes to other branches don't.
@@ -69,7 +72,8 @@ offers this starter to copy, and every verdict says which evaluators ran. A file
 that doesn't parse blocks every merge until it is fixed, so check it before you
 commit it: `stratum policy check <namespace>/<project>` reads
 `.stratum/policy.yaml` and prints each problem with its line, and the MCP tool
-`stratum_check_policy` does the same for an agent. The full list of
+`stratum_check_policy` does the same for an agent
+([Troubleshooting](troubleshooting.md#invited-teams) covers both messages). The full list of
 evaluators is in [Getting started](getting-started.md#3-write-your-evaluation-policy).
 
 ## 4. Get a verdict on a pull request

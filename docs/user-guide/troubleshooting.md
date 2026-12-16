@@ -3,6 +3,61 @@
 Symptoms grouped by where they surface. Machine-readable codes are listed in
 the [error code reference](../api/errors.md).
 
+## Invited teams
+
+What a team meets first on the hosted instance while sign-up is invite-only.
+Each heading quotes what Stratum says.
+
+### *Invite-only for now*: "hasn't been invited to Stratum."
+
+Sign-up with **Continue with GitHub** or **Continue with Google** found no invite
+for that identity. The page names what the provider reported: the GitHub
+account (`@login`) and the verified email that account gives Stratum. The email
+form says the same thing as "This address hasn't been invited. Sign-up is
+invite-only for now."
+
+An invite admits one exact email address, or one GitHub login through
+**Continue with GitHub**. Sign up again with the identity your invite names, or
+ask the person who invited you to invite the address or login the page shows.
+For GitHub, the address that counts is the verified email GitHub reports, which
+may not be the one you expected.
+
+### "Connect GitHub so Stratum can open pull requests."
+
+The project page shows this when the project is imported from GitHub and no
+Stratum GitHub App installation linked to its owner covers the repository. Until
+it does, promoting a change can't open a pull request. Open `/github/app/setup`,
+install the App on the account or organization that owns the repository, pick
+the repository, then link the installation, as in
+[the quick start](quick-start.md#2-bring-your-repository-in).
+
+### "This GitHub repository is private, or Stratum can't see it."
+
+Importing a repository Stratum can't read anonymously needs a GitHub App
+installation that covers it and is linked to the account importing it. The full
+message says what to do: "Install the Stratum GitHub App on it, link the
+installation at /github/app/setup, then import again." A private repository
+also becomes a private project: asking for a public one is refused with "This
+GitHub repository is private, so its project has to be private too."
+
+### "Policy file .stratum/policy.yaml is present but invalid (...); merges are blocked until it is fixed."
+
+The policy file on the default branch doesn't parse, or names an evaluator
+Stratum can't build. The merge gate fails closed, so every merge is blocked
+until it is fixed; the reason in brackets says what is wrong. Check a policy
+before committing it: `stratum policy check <namespace>/<project>`, the MCP tool
+`stratum_check_policy`, or `POST /api/projects/{namespace}/{slug}/policy/check`
+each return every problem with its line and column. See
+[Add a policy](quick-start.md#3-add-a-policy).
+
+### "...so its only evaluators were the secret scan and the default size limits."
+
+There is no `.stratum/policy.yaml` on the default branch, so a change gets only
+the secret scan and the default size limits, and no AI review. Every verdict
+says so, and the project page shows **No policy file** with a starter to copy.
+Commit `.stratum/policy.yaml` on the default branch; the next evaluation reads
+it.
+
 ## Authentication and tokens
 
 ### `401 Unauthorized`
