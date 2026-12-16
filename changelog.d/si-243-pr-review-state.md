@@ -1,0 +1,2 @@
+### Added
+- **Pull request review state on the changes list.** Each promoted change shows its pull request, linked to GitHub, with where its review stands there: Draft, Awaiting review, Approved, Changes requested, Merged or Closed. **Changes requested** filters the list to the pull requests whose newest review asks for changes. `GET /api/projects/{namespace}/{slug}/changes` and `stratum_list_changes` return the same as `prNumber` and `prReviewState`. A GitHub approval is shown only: it never counts toward Stratum's own reviews.
