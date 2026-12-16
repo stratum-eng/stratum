@@ -31,6 +31,7 @@ import { changeChecksRouter } from "../routes/checks";
 import { healthRouter } from "../routes/health";
 import { issuesRouter } from "../routes/issues";
 import { orgsRouter } from "../routes/orgs";
+import { prFeedbackRouter } from "../routes/pr-feedback";
 import { projectsRouter } from "../routes/projects";
 import { reviewsRouter } from "../routes/reviews";
 import { usersRouter } from "../routes/users";
@@ -91,6 +92,7 @@ api.route("/api", changesRouter);
 // so it is not mounted here and no tool call can reach it.
 api.route("/api", changeChecksRouter);
 api.route("/api", changeOverlapsRouter);
+api.route("/api", prFeedbackRouter);
 api.route("/api", reviewsRouter);
 // Only the org/member/team router. SSO, security policy and audit export stay
 // off the MCP surface: they are administrative settings with no tool, and a

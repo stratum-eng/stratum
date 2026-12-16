@@ -62,6 +62,7 @@ import { orgsRouter } from "./routes/orgs";
 import { passkeysRouter } from "./routes/passkeys";
 import { policyCheckRouter } from "./routes/policy-check";
 import { posthogProxyRouter } from "./routes/posthog-proxy";
+import { prFeedbackRouter } from "./routes/pr-feedback";
 import { projectsRouter } from "./routes/projects";
 import { restoreRouter } from "./routes/restore";
 import { resyncRouter } from "./routes/resync";
@@ -340,6 +341,8 @@ app.route("/api", changesRouter);
 app.route("/api", changeChecksRouter);
 // Other open changes that edit the same files (SI-59).
 app.route("/api", changeOverlapsRouter);
+// A promoted change's pull request reviews and comments (SI-238).
+app.route("/api", prFeedbackRouter);
 app.route("/api/checks", checkCallbackRouter);
 app.route("/api", reviewsRouter);
 app.route("/api/orgs", orgsRouter);
