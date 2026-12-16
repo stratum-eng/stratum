@@ -1,0 +1,2 @@
+### Added
+- **The daily evaluation canary can check the models projects really review with.** It reviews with Llama 4 Scout, which is no longer the default review model. Set `CANARY_EXTRA_MODELS` to a list of models, or to `in-use` for the models reviews ran with over the last 7 days, and each also reviews the canary's two diffs on the path a real review takes (a reviewer job with the job budget, or inline). A failure names the model and the path. At most five models in all; unset by default, so nothing changes until an operator sets it.

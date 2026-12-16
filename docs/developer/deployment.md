@@ -991,6 +991,17 @@ to record its result. Unset, jobs keep the inline budget, and inline reviews
 never read it. Staging and production set `ASYNC_REVIEW = "all"` and a 600000
 budget.
 
+`CANARY_EXTRA_MODELS` adds models to the daily evaluation canary, which
+otherwise reviews only with Llama 4 Scout. List model names separated by
+commas or spaces, or add `in-use` for the models `llm` reviews ran with over
+the last 7 days on the instance's AI binding (a project's own provider key is
+left out); at most five models run in all, Scout included. Each runs on
+the path a real review takes (a reviewer job when `ASYNC_REVIEW` and
+`ASYNC_REVIEW_TIMEOUT_MS` are set, with the budget capped at 4 minutes so the
+canary fits in its cron; inline otherwise), and a failure names the model and
+path in the *Evaluation health check is failing* issue. Each added model costs
+two reviews a day, or up to four when one is retried. Unset, the default.
+
 `TELEMETRY_CONSENT_AT_SIGNUP` makes telemetry opt-in for **new** accounts. Only
 the literal `"true"` turns it on. With it on, every signup form (magic link, the
 username step after GitHub or Google, and the approval page of an
