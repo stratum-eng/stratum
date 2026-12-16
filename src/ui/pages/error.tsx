@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import type { FC } from "hono/jsx";
+import { GITHUB_APP_SETUP_PATH } from "../../github/app-setup-refusal";
 import { isGitHttpPath } from "../../routes/git-http";
 import { getUser } from "../../storage/users";
 import type { Env } from "../../types";
@@ -52,6 +53,11 @@ interface ErrorPageProps {
    * the way back to try again. A same-origin path, never a full URL.
    */
   back?: string | undefined;
+  /**
+   * The refusal is one that setting up the GitHub App fixes (SI-271): the
+   * page's next step is the setup page. Only ever that one fixed path.
+   */
+  githubAppSetup?: boolean | undefined;
 }
 
 /**
@@ -59,10 +65,25 @@ interface ErrorPageProps {
  * the secondary link names it as the home page rather than a dashboard the
  * visitor does not have.
  */
-const ErrorActions: FC<{ user: ErrorPageProps["user"]; back?: string | undefined }> = ({
-  user,
-  back,
-}) => {
+const ErrorActions: FC<{
+  user: ErrorPageProps["user"];
+  back?: string | undefined;
+  githubAppSetup?: boolean | undefined;
+}> = ({ user, back, githubAppSetup }) => {
+  // A promotion that the GitHub App's setup would let through: setting it up
+  // is the next step, and going back to try again comes after.
+  if (back !== undefined && githubAppSetup && user !== null) {
+    return (
+      <>
+        <a class="btn btn-primary" href={GITHUB_APP_SETUP_PATH}>
+          Set up the GitHub App
+        </a>
+        <a class="btn btn-secondary" href={back}>
+          Go back
+        </a>
+      </>
+    );
+  }
   // A form that failed: going back to it is the next step, and the only
   // primary one. Signed out, signing in comes before trying again.
   if (back !== undefined) {
@@ -117,7 +138,7 @@ const ErrorActions: FC<{ user: ErrorPageProps["user"]; back?: string | undefined
   );
 };
 
-export const ErrorPage: FC<ErrorPageProps> = ({ status, message, user, back }) => {
+export const ErrorPage: FC<ErrorPageProps> = ({ status, message, user, back, githubAppSetup }) => {
   const copy = STATUS_COPY[status];
   return (
     <Layout title={copy.title} user={user}>
@@ -128,7 +149,7 @@ export const ErrorPage: FC<ErrorPageProps> = ({ status, message, user, back }) =
         <h1 class="error-page-title">{copy.title}</h1>
         <p class="error-page-hint">{message ?? copy.hint}</p>
         <div class="error-page-actions">
-          <ErrorActions user={user} back={back} />
+          <ErrorActions user={user} back={back} githubAppSetup={githubAppSetup} />
         </div>
       </div>
     </Layout>

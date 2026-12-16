@@ -1,5 +1,6 @@
 import type { MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { GITHUB_APP_SETUP_PATH } from "../github/app-setup-refusal";
 import type { Env } from "../types";
 import {
   ErrorPage,
@@ -64,6 +65,25 @@ async function messageFor(res: Response, form: boolean): Promise<string | undefi
 }
 
 /**
+ * Whether a refused form's answer points to the GitHub App's setup page
+ * (SI-271): a 4xx whose body's `setupUrl` is that one fixed path. The page
+ * links to the path itself, never to what the body says.
+ */
+async function pointsToGitHubAppSetup(res: Response, form: boolean): Promise<boolean> {
+  if (!form || res.status < 400 || res.status >= 500) return false;
+  try {
+    const body: unknown = await res.clone().json();
+    return (
+      typeof body === "object" &&
+      body !== null &&
+      (body as { setupUrl?: unknown }).setupUrl === GITHUB_APP_SETUP_PATH
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The one error path for pages (SI-23). A person who follows a link or types a
  * URL must never land on a raw JSON body, whichever route or middleware
  * produced it: a page navigation (GET or HEAD, `Accept: text/html`, outside
@@ -91,6 +111,7 @@ export const htmlErrorPagesMiddleware: MiddlewareHandler<{ Bindings: Env }> = as
   const status = pageStatus(res.status);
   const message = await messageFor(res, form);
   const back = form ? backPath(c) : undefined;
+  const githubAppSetup = await pointsToGitHubAppSetup(res, form);
   // No user lookup for a 500: the failure may well be the database itself, so
   // the page does not know who is looking (undefined, not signed out).
   const user = status === 500 ? undefined : await currentUser(c);
@@ -105,6 +126,7 @@ export const htmlErrorPagesMiddleware: MiddlewareHandler<{ Bindings: Env }> = as
       {...(message !== undefined ? { message } : {})}
       user={user}
       back={back}
+      githubAppSetup={githubAppSetup}
     />,
     res.status as ContentfulStatusCode,
   );

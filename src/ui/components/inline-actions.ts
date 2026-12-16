@@ -1,3 +1,5 @@
+import { GITHUB_APP_SETUP_PATH } from "../../github/app-setup-refusal";
+
 /**
  * Change page actions that run in place (SI-87).
  *
@@ -30,6 +32,11 @@
  *   top of the card the button was in, and focus moves to it, so a keyboard
  *   or screen reader user is told what happened and is not left on `<body>`.
  *
+ * A refusal that setting up the GitHub App fixes (SI-271) carries
+ * `setupUrl`. When it is the one fixed setup path, the callout also links to
+ * that path; the link's address is this script's own constant, never the
+ * value from the response.
+ *
  * Anything unexpected (a redirect somewhere else, a region missing from the
  * answer, a success that is not a page) falls back to loading the page the
  * normal way. Only DOM APIs that set text are used for anything that came in
@@ -49,6 +56,7 @@ export const INLINE_ACTIONS_SCRIPT = `
     "Stratum could not be reached. Check your connection, then reload the page to see where the change stands.";
   var UNREADABLE =
     "Stratum answered, but the page could not be updated. Reload the page to see where the change stands.";
+  var SETUP_PATH = ${JSON.stringify(GITHUB_APP_SETUP_PATH)};
   var busy = false;
 
   function messageFor(status, body) {
@@ -204,9 +212,17 @@ export const INLINE_ACTIONS_SCRIPT = `
       }
     }
 
-    function fail(message) {
+    function fail(message, setup) {
       restore();
       var box = callout("error", "Not done", message);
+      if (setup) {
+        var setupLink = document.createElement("a");
+        setupLink.href = SETUP_PATH;
+        setupLink.textContent = "Set up the GitHub App";
+        var setupLine = document.createElement("p");
+        setupLine.appendChild(setupLink);
+        box.appendChild(setupLine);
+      }
       box.setAttribute("role", "alert");
       if (card) place(card, box);
       else form.parentNode.insertBefore(box, form);
@@ -272,7 +288,9 @@ export const INLINE_ACTIONS_SCRIPT = `
         }
         return res.json().then(
           function (body) {
-            fail(messageFor(res.status, body));
+            var setup =
+              res.status < 500 && !!body && typeof body === "object" && body.setupUrl === SETUP_PATH;
+            fail(messageFor(res.status, body), setup);
           },
           function () {
             fail(messageFor(res.status, null));

@@ -3991,7 +3991,11 @@ paths:
           description: |
             No project access, or no GitHub credential may act on the repository
             for the project's owner (`GITHUB_APP_NOT_AUTHORIZED`,
-            `GITHUB_NOT_AUTHORIZED`). Or `PROMOTION_NEEDS_PERSON` — this
+            `GITHUB_NOT_AUTHORIZED`), or the GitHub App lacks a permission it
+            needs there (`GITHUB_APP_PERMISSION_DENIED`). Those three say what is
+            missing in plain words, naming the repository and the project's
+            owner, and carry `setupUrl` (`/github/app/setup`), the page that
+            fixes them. Or `PROMOTION_NEEDS_PERSON` — this
             credential may not promote this change: its `.github/` differs from
             the project's or it edits the merge-protection config, or an agent
             asked for a pull request that is not a draft. A person has to do it,
@@ -8774,6 +8778,13 @@ components:
             INVALID_SIGNATURE, INVALID_REPORT, STALE_REVISION, CHECK_SUPERSEDED,
             CHECK_TERMINAL, CHECK_DEADLINE_EXCEEDED, CHECK_DISPATCH_FAILED,
             CHECK_HAS_NO_LOG, CHECK_LOG_NOT_FOUND, CI_EXECUTOR_UNAVAILABLE)
+        setupUrl:
+          type: string
+          description: >
+            Present when setting up the GitHub App fixes the refusal: the path
+            of the setup page on this instance, `/github/app/setup` (promoting
+            a change answers it with GITHUB_NOT_AUTHORIZED,
+            GITHUB_APP_NOT_AUTHORIZED and GITHUB_APP_PERMISSION_DENIED).
 
     SsoConnectionEnvelope:
       type: object
