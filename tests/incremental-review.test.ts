@@ -4,16 +4,19 @@
  * its new commits rather than as the whole change.
  */
 import { describe, expect, it, vi } from "vitest";
-import type { EvalResult } from "../src/evaluation/types";
+import type { EvalPolicy, EvalResult } from "../src/evaluation/types";
 import {
   type PriorReview,
   incrementalReviewPolicy,
+  intentHash,
   latestReview,
   loadPriorReview,
   planIncrementalReview,
   priorReasonFence,
   reusedReview,
+  reviewIdentity,
   stampReviews,
+  withBase,
   withCarriedChecks,
 } from "../src/services/incremental-review";
 import { finalizeEvaluationRun } from "../src/storage/change-evaluation";
@@ -592,7 +595,7 @@ describe("priorReasonFence (SI-219)", () => {
 });
 
 describe("reusedReview (SI-218)", () => {
-  const identity = { policyHash: "h1", model: "m1", baseSha: "b1" };
+  const identity = { policyHash: "h1", model: "m1", baseSha: "b1", intentHash: "i1" };
   const prior = (reason: string) => ({
     toSha: "abc",
     passed: true,
@@ -603,13 +606,14 @@ describe("reusedReview (SI-218)", () => {
       policyHash: "h1",
       model: "m1",
       baseSha: "b1",
+      intentHash: "i1",
     },
   });
 
   it("notes the reuse once, however many times a review is reused", () => {
     const first = reusedReview(prior("Looks fine."), { tipSha: "abc", identity });
     expect(first?.reason).toBe(
-      "Looks fine. Reused from the last AI review: same commit, base, policy and model.",
+      "Looks fine. Reused from the last AI review: same commit, base, policy, model, title and description.",
     );
     const again = reusedReview(prior(first?.reason ?? ""), { tipSha: "abc", identity });
     expect(again?.reason).toBe(first?.reason);
@@ -631,5 +635,35 @@ describe("reusedReview (SI-218)", () => {
   it("reuses nothing recorded without its base", () => {
     const { baseSha: _baseSha, ...recorded } = prior("ok").recorded;
     expect(reusedReview({ ...prior("ok"), recorded }, { tipSha: "abc", identity })).toBeNull();
+  });
+
+  it("reuses nothing after the title or description changed, or recorded without them (SI-225)", () => {
+    expect(
+      reusedReview(prior("ok"), { tipSha: "abc", identity: { ...identity, intentHash: "i2" } }),
+    ).toBeNull();
+    const { intentHash: _intentHash, ...recorded } = prior("ok").recorded;
+    expect(reusedReview({ ...prior("ok"), recorded }, { tipSha: "abc", identity })).toBeNull();
+    const { intentHash: _current, ...withoutIntent } = identity;
+    expect(reusedReview(prior("ok"), { tipSha: "abc", identity: withoutIntent })).toBeNull();
+  });
+});
+
+describe("intentHash (SI-225)", () => {
+  it("hashes the title and description as the review reads them", async () => {
+    const a = await intentHash({ title: "Fix login", description: "Closes SI-1" });
+    expect(a).toMatch(/^[0-9a-f]{64}$/);
+    // Whitespace the prompt drops doesn't count; a changed word does.
+    expect(await intentHash({ title: "  Fix   login ", description: "Closes SI-1\n" })).toBe(a);
+    expect(await intentHash({ title: "Fix login", description: "Closes SI-2" })).not.toBe(a);
+    expect(await intentHash({ title: "Fix login" })).not.toBe(a);
+    // No title and no description hash the same however they're absent.
+    expect(await intentHash(undefined)).toBe(await intentHash({ title: " ", description: "" }));
+  });
+
+  it("goes on the identity with the base", async () => {
+    const policy = { evaluators: [{ type: "llm", model: "m" }] } as unknown as EvalPolicy;
+    const identity = await withBase(reviewIdentity(policy), "b1", { description: "why" });
+    expect(identity?.baseSha).toBe("b1");
+    expect(identity?.intentHash).toBe(await intentHash({ description: "why" }));
   });
 });

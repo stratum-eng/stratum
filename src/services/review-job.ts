@@ -69,8 +69,7 @@ import {
 } from "./change-flow";
 import { finishBlockingReview } from "./evaluation-run";
 import {
-  type PlannedIncrementalReview,
-  type PriorReview,
+  type PlannedReview,
   incrementalReviewPolicy,
   loadPriorReview,
   planIncrementalReview,
@@ -356,7 +355,7 @@ export async function completeReviewerJob(
      * read it, and the incremental review it ran, or null for a full one. Left
      * out, the last review is read again and the review counts as full.
      */
-    planned?: { prior: PriorReview | undefined; incremental: PlannedIncrementalReview | null };
+    planned?: PlannedReview;
     waitUntil?: (promise: Promise<unknown>) => void;
   },
 ): Promise<Result<{ applied: boolean }, AppError>> {
@@ -466,7 +465,15 @@ export async function completeReviewerJob(
     tipSha: job.evaluatedSha,
     prior,
     incremental: args.failure !== undefined ? null : (args.planned?.incremental ?? null),
-    identity: await withBase(reviewIdentity(job.policy), job.mergeBaseSha),
+    // The words the review read, when this job ran it here; a review that
+    // reports back from elsewhere is stamped with the change as it stands.
+    identity: await withBase(
+      reviewIdentity(job.policy),
+      job.mergeBaseSha,
+      args.planned?.intent
+        ? args.planned.intent.change
+        : changeIntent({ title: change.title, description: change.description }),
+    ),
   });
 
   const stored = await listEvalRuns(env.DB, log, change.id);
@@ -572,7 +579,7 @@ async function completeBlockingJob(
     failure?: string;
     claimedAt?: string;
     diff?: string | null;
-    planned?: { prior: PriorReview | undefined; incremental: PlannedIncrementalReview | null };
+    planned?: PlannedReview;
     waitUntil?: (promise: Promise<unknown>) => void;
   },
 ): Promise<Result<{ applied: boolean }, AppError>> {
@@ -689,7 +696,7 @@ export async function runReviewJob(
     failure?: string;
     claimedAt?: string;
     diff?: string | null;
-    planned?: { prior: PriorReview | undefined; incremental: PlannedIncrementalReview | null };
+    planned?: PlannedReview;
   }) => {
     const done = await completeReviewerJob(env, log, { jobId, ...fields, ...options });
     return done.success ? ok(undefined) : err(transient(done.error));
@@ -835,11 +842,11 @@ export async function runReviewJob(
               : {}),
           })
         : null;
-    const planned = { prior, incremental };
+    const intent = changeIntent({ title: change.title, description: change.description });
+    const planned: PlannedReview = { prior, incremental, intent: { change: intent } };
 
     const billingSubject = await resolveBillingSubject(env.DB, log, project);
     const billing = billingContextFor(billingSubject, project.id, job.actorUserId);
-    const intent = changeIntent({ title: change.title, description: change.description });
     const outcome = await reviewer.run({
       env,
       logger: log,
