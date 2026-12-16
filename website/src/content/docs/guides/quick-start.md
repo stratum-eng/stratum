@@ -246,7 +246,9 @@ says so.
 - When someone leaves the organization or is removed from it, the invites they
   sent for it that haven't been used are withdrawn at the same time, and each
   withdrawal is in the audit log. Deleting an account withdraws the invites it
-  sent. Invites already accepted stay as they are.
+  sent. Invites already accepted stay as they are. An invite stops working the
+  moment its sender is no longer in the organization, even one being accepted
+  at that moment, and nobody can send an invite for an organization they've left.
 - Each organization holds up to `ORG_INVITE_LIMIT` open invites (10 by
   default; 0 turns org invites off), email and GitHub invites together. A withdrawn or declined invite still
   counts for a day; an expired one doesn't.
