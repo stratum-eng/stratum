@@ -11,6 +11,7 @@ import { authMiddleware } from "./middleware/auth";
 import { configGuardMiddleware } from "./middleware/config-guard";
 import { csrfMiddleware } from "./middleware/csrf";
 import { htmlErrorPagesMiddleware } from "./middleware/html-errors";
+import { movedProjectMiddleware } from "./middleware/moved-project";
 import { orgIpAllowlistMiddleware } from "./middleware/org-ip-allowlist";
 import { orgSecondFactorMiddleware } from "./middleware/org-second-factor";
 import { rateLimitMiddleware } from "./middleware/rate-limit";
@@ -153,6 +154,9 @@ app.use("*", orgSecondFactorMiddleware);
 // resources — `/api/orgs/:slug/*` here, org projects through authz.
 app.use("*", orgIpAllowlistMiddleware);
 app.use("*", rateLimitMiddleware());
+// After auth: a 404 at the path a project moved away from forwards to its new
+// path, for callers who may read it (SI-254).
+app.use("*", movedProjectMiddleware);
 
 app.get("/health", (c) => c.json({ status: "ok", service: "stratum" }));
 
