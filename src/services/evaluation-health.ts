@@ -34,7 +34,7 @@ import {
 } from "../evaluation/advisory";
 import { AI_LIMIT_REACHED_PREFIX } from "../evaluation/ai-limit";
 import { LLMEvaluator } from "../evaluation/llm-evaluator";
-import { WorkersAiProvider, operatorGateway } from "../evaluation/llm-provider";
+import { WorkersAiProvider, gatewayZdrEnabled, operatorGateway } from "../evaluation/llm-provider";
 import { type ReviewCase, reviewCase } from "../evaluation/review-eval";
 import type { EvalPolicy } from "../evaluation/types";
 import { parseOutcome } from "../storage/eval-runs";
@@ -250,21 +250,21 @@ async function attemptCanaryCase(
  * odd answer teaches people to ignore it.
  */
 export async function runEvaluationCanary(
-  env: Pick<Env, "AI" | "REVIEW_AI_GATEWAY_ID" | "STRATUM_ENVIRONMENT">,
+  env: Pick<Env, "AI" | "AI_GATEWAY_ZDR" | "REVIEW_AI_GATEWAY_ID" | "STRATUM_ENVIRONMENT">,
   logger: Logger,
 ): Promise<{ skipped: true } | { skipped: false; findings: string[] }> {
   if (!env.AI) return { skipped: true };
   // Through the operator's gateway, like every review call, so its spend
   // limit and logs see the canary too.
   const evaluator = new LLMEvaluator(
-    new WorkersAiProvider(
-      env.AI,
-      operatorGateway(
+    new WorkersAiProvider(env.AI, {
+      ...operatorGateway(
         env.REVIEW_AI_GATEWAY_ID,
         { stratum_source: "canary" },
         env.STRATUM_ENVIRONMENT,
       ),
-    ),
+      zeroDataRetention: gatewayZdrEnabled(env.AI_GATEWAY_ZDR),
+    }),
   );
 
   const findings: string[] = [];

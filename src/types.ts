@@ -339,6 +339,14 @@ export interface Env {
    */
   REVIEW_AI_GATEWAY_ID?: string;
   /**
+   * `on` to send AI Gateway's Zero Data Retention header (`cf-aig-zdr: true`)
+   * on review calls to third-party models through a gateway, so the provider
+   * keeps neither the request nor the response (SI-210). Anything else, or
+   * unset, leaves it off. Turn it on only for a model the gateway serves
+   * under Zero Data Retention: for one it can't, reviews may fail.
+   */
+  AI_GATEWAY_ZDR?: string;
+  /**
    * Where the AI review runs (SI-33). Unset or "off", the default: inside the
    * evaluation, as it always has. "advisory": an advisory `llm` review of a
    * queued evaluation runs as its own job after the fast gates have decided,
