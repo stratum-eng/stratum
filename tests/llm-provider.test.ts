@@ -3,10 +3,12 @@ import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import {
   AnthropicProvider,
   GATEWAY_LOG_PAYLOAD_HEADER,
+  GATEWAY_ZDR_HEADER,
   type LlmProvider,
   LlmProviderResponseError,
   OpenAiCompatibleProvider,
   WorkersAiProvider,
+  gatewayZdrEnabled,
   operatorGateway,
 } from "../src/evaluation/llm-provider";
 import type { EvalPolicy } from "../src/evaluation/types";
@@ -454,6 +456,83 @@ describe("WorkersAiProvider", () => {
     expect(result.success).toBe(false);
     if (result.success) return;
     expect(result.error.message).toContain("boom");
+  });
+});
+
+describe("WorkersAiProvider — Zero Data Retention (SI-210)", () => {
+  const answer = () =>
+    vi.fn(async () => ({
+      output: [
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "{}" }] },
+      ],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    }));
+  const headersOf = (run: ReturnType<typeof answer>) =>
+    (
+      run.mock.calls.at(-1) as unknown as [
+        string,
+        unknown,
+        { extraHeaders?: Record<string, string> }?,
+      ]
+    )[2]?.extraHeaders;
+  const messages = [{ role: "user", content: "hi" }];
+
+  it("asks the gateway for Zero Data Retention on a third-party model when turned on", async () => {
+    const run = answer();
+    await new WorkersAiProvider({ run }, { zeroDataRetention: true }).run(
+      "openai/gpt-5.6-luna",
+      messages,
+    );
+    expect(headersOf(run)).toEqual({
+      [GATEWAY_LOG_PAYLOAD_HEADER]: "false",
+      [GATEWAY_ZDR_HEADER]: "true",
+    });
+    expect(GATEWAY_ZDR_HEADER).toBe("cf-aig-zdr");
+
+    // The operator's gateway too.
+    await new WorkersAiProvider(
+      { run },
+      { gateway: { id: "stratum-review" }, zeroDataRetention: true },
+    ).run("openai/gpt-5.6-luna", messages);
+    expect(headersOf(run)).toEqual({
+      "cf-aig-collect-log-payload": "false",
+      "cf-aig-zdr": "true",
+    });
+  });
+
+  it("sends no Zero Data Retention header when it is off or unset", async () => {
+    const run = answer();
+    await new WorkersAiProvider({ run }).run("openai/gpt-5.6-luna", messages);
+    expect(headersOf(run)).not.toHaveProperty(GATEWAY_ZDR_HEADER);
+    await new WorkersAiProvider({ run }, { zeroDataRetention: false }).run(
+      "openai/gpt-5.6-luna",
+      messages,
+    );
+    expect(headersOf(run)).not.toHaveProperty(GATEWAY_ZDR_HEADER);
+  });
+
+  it("never sends it for a Workers AI model, with or without a gateway", async () => {
+    const run = vi.fn(async () => ({ response: "{}" }));
+    await new WorkersAiProvider({ run }, { zeroDataRetention: true }).run(
+      "@cf/meta/llama-4-scout-17b-16e-instruct",
+      messages,
+    );
+    // No gateway and no headers at all.
+    expect(run.mock.calls.at(-1)).toHaveLength(2);
+    await new WorkersAiProvider(
+      { run },
+      { gateway: { id: "stratum-review" }, zeroDataRetention: true },
+    ).run("@hf/some/model", messages);
+    expect(headersOf(run as never)).toEqual({ [GATEWAY_LOG_PAYLOAD_HEADER]: "false" });
+  });
+});
+
+describe("gatewayZdrEnabled (SI-210)", () => {
+  it("turns on only for the exact value on", () => {
+    expect(gatewayZdrEnabled("on")).toBe(true);
+    for (const value of [undefined, "", "true", "ON", "On", " on", "1", "yes"]) {
+      expect(gatewayZdrEnabled(value)).toBe(false);
+    }
   });
 });
 

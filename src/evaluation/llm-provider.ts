@@ -233,6 +233,24 @@ export interface ProviderOptions {
    * that project, so they are the prefix that repeats. Absent, no header.
    */
   sessionAffinity?: string;
+  /**
+   * Workers AI only: ask AI Gateway to route a third-party model's call to the
+   * provider's Zero Data Retention endpoints (SI-210), with
+   * {@link GATEWAY_ZDR_HEADER}. Sent only for a third-party model through a
+   * gateway, never for a Workers AI (`@cf/`, `@hf/`) model. Off unless the
+   * operator sets `AI_GATEWAY_ZDR` to `on` ({@link gatewayZdrEnabled}).
+   */
+  zeroDataRetention?: boolean;
+}
+
+/**
+ * Whether the operator turned on AI Gateway's Zero Data Retention for review
+ * calls (SI-210): only the exact value `on`. Anything else, unset included,
+ * leaves it off, since a model the gateway can't serve under it could fail
+ * every review.
+ */
+export function gatewayZdrEnabled(value: string | undefined): boolean {
+  return value === "on";
 }
 
 /**
@@ -294,6 +312,13 @@ function isJsonModeRefusal(error: unknown): boolean {
  * its logs. `false` keeps the metadata log and drops the bodies.
  */
 export const GATEWAY_LOG_PAYLOAD_HEADER = "cf-aig-collect-log-payload";
+
+/**
+ * AI Gateway's per-request switch for Zero Data Retention on a Unified Billing
+ * call to a third-party model: `true` routes it to provider endpoints that
+ * keep neither the request nor the response (SI-210).
+ */
+export const GATEWAY_ZDR_HEADER = "cf-aig-zdr";
 
 /**
  * The Workers AI binding, and the default. Behaviour here is deliberately
@@ -358,6 +383,12 @@ export class WorkersAiProvider implements LlmProvider {
       // This keeps the log's metadata (model, tokens, cost, status) and drops
       // the bodies.
       ...(gateway ? { [GATEWAY_LOG_PAYLOAD_HEADER]: "false" } : {}),
+      // Zero Data Retention at the model's provider (SI-210): only for a
+      // third-party model through a gateway, and only when the operator
+      // turned it on. Workers AI models run on Cloudflare and take no header.
+      ...(this.options.zeroDataRetention === true && thirdParty && gateway
+        ? { [GATEWAY_ZDR_HEADER]: "true" }
+        : {}),
     };
     const runOptions = {
       ...(gateway ? { gateway } : {}),

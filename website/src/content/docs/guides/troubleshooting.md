@@ -433,7 +433,14 @@ To have Cloudflare see the same calls, name an AI Gateway in your account in
 you put on it cover exactly what the budgets count. The daily reviewer canary
 goes through it too, tagged `stratum_source: canary`. Every call also carries
 `stratum_env`, set from `STRATUM_ENVIRONMENT`, so deployments that share one
-gateway (production and staging, say) can be told apart. With the gateway, your
+gateway (production and staging, say) can be told apart. Set `AI_GATEWAY_ZDR`
+to `on` to have review calls to a third-party model (such as
+`openai/gpt-5.6-luna`) ask the gateway for Zero Data Retention
+(`cf-aig-zdr: true`), so the model's provider keeps neither the request nor the
+response. It is off unless the value is exactly `on`, it is never sent for a
+Workers AI (`@cf/`, `@hf/`) model, and it applies only to models Cloudflare's
+catalog serves under Zero Data Retention: for one it can't, reviews may fail.
+With the gateway, your
 account id in `CLOUDFLARE_ACCOUNT_ID`, `STRATUM_ENVIRONMENT` set, and a token
 with **Account Analytics Read** in the `REVIEW_RECONCILE_API_TOKEN` secret, a
 daily job at 06:00 UTC compares yesterday's recorded spend with the gateway's

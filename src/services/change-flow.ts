@@ -18,7 +18,7 @@ import { ADVISORY_WOULD_FAIL, advisoryResult } from "../evaluation/advisory";
 import { diffFilePaths } from "../evaluation/diff-lines";
 import { DEFAULT_TOTAL_BUDGET_MS, llmReviewDeadlineMs, llmTimeoutMs } from "../evaluation/limits";
 import { resolveLlmProvider } from "../evaluation/llm-byok";
-import { operatorGateway } from "../evaluation/llm-provider";
+import { gatewayZdrEnabled, operatorGateway } from "../evaluation/llm-provider";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
 import type { SandboxRepoAccess } from "../evaluation/sandbox-evaluator";
 import type {
@@ -336,6 +336,8 @@ export async function buildEvaluators(
               // faster, and billed at the cached rate on models that
               // have one (SI-38). Changes nothing the model sees.
               sessionAffinity: `stratum-review-${project.id}`,
+              // Off unless the operator set AI_GATEWAY_ZDR to "on" (SI-210).
+              zeroDataRetention: gatewayZdrEnabled(env.AI_GATEWAY_ZDR),
             }),
             {
               env,
