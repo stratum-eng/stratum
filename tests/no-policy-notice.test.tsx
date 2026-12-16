@@ -155,6 +155,9 @@ describe("the project page", () => {
     expect(policyFileMissing(["README.md"], false, false, true)).toBe(false);
     expect(policyFileMissing([], true, true, true)).toBe(false);
     expect(policyFileMissing([], false, true, true)).toBe(false);
+    // A listing whose status is unknown is treated as unavailable, not as complete.
+    expect(policyFileMissing(["README.md"], undefined, true, true)).toBe(false);
+    expect(policyFileMissing(["README.md"], true, true, true)).toBe(false);
   });
 });
 

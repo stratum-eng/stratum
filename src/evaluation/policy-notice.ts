@@ -35,7 +35,9 @@ export function policyFileMissing(
   onDefaultBranch: boolean,
   canWrite: boolean,
 ): boolean {
-  if (!canWrite || !onDefaultBranch || filesUnavailable === true || files.length === 0) {
+  // Only an explicit `false` means the listing succeeded: an unknown status
+  // counts as unavailable, so the notice never rests on a partial list.
+  if (!canWrite || !onDefaultBranch || filesUnavailable !== false || files.length === 0) {
     return false;
   }
   return !files.some((path) => (POLICY_FILE_PATHS as readonly string[]).includes(path));
