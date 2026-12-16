@@ -6,6 +6,10 @@
  * stratum-eng/workshop.
  */
 /// <reference types="vite/client" />
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import claudeReviewWorkflow from "../.github/workflows/claude-review.yml?raw";
@@ -201,24 +205,140 @@ describe("the dispatched Claude Code review", () => {
   });
 });
 
-describe("the dispatched review's daily cap (SI-136)", () => {
-  it("fails closed and counts runs still going", () => {
+describe("the Claude review's daily cap", () => {
+  type Run = {
+    id: number;
+    event: "pull_request" | "workflow_dispatch";
+    status: string;
+    reviewed?: boolean;
+  };
+
+  /**
+   * Runs a job's real "Daily review cap" script with a stand-in `gh` that
+   * answers from `runs`: the runs list for today, and for each finished run
+   * whether its "Claude Code review" step ran.
+   */
+  function runCap(
+    jobName: "review" | "review_dispatched",
+    runs: Run[],
+    opts: { failList?: boolean } = {},
+  ) {
     const workflow = parse(claudeReviewWorkflow);
-    const cap = workflow.jobs.review_dispatched.steps.find(
+    const step = workflow.jobs[jobName].steps.find(
       (s: { name?: string }) => s.name === "Daily review cap",
     );
-    expect(cap?.run).not.toContain("|| echo 0");
-    expect(cap?.run).toContain("status=$1");
-    for (const state of ["success", "in_progress", "queued", "requested", "waiting", "pending"]) {
-      expect(cap?.run).toContain(state);
+    const dir = mkdtempSync(join(tmpdir(), "review-cap-"));
+    try {
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(
+        join(dir, "runs.txt"),
+        runs.map((r) => `${r.id} ${r.event} ${r.status}`).join("\n") + (runs.length ? "\n" : ""),
+      );
+      for (const r of runs) writeFileSync(join(dir, `jobs-${r.id}`), r.reviewed ? "1" : "0");
+      writeFileSync(
+        join(bin, "gh"),
+        [
+          "#!/usr/bin/env bash",
+          'url="$2"',
+          'case "$url" in',
+          "  */workflows/claude-review.yml/runs*)",
+          '    [ -n "$FAIL_LIST" ] && exit 1',
+          '    case "$url" in *page=1) cat "$FAKE/runs.txt" ;; esac ;;',
+          "  */actions/runs/*/jobs*)",
+          "    id=${url#*/actions/runs/}; id=${id%%/*}",
+          '    cat "$FAKE/jobs-$id" ;;',
+          "  *) exit 1 ;;",
+          "esac",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const output = join(dir, "output");
+      writeFileSync(output, "");
+      let code = 0;
+      try {
+        execFileSync("bash", ["-e", "-c", String(step?.run)], {
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            FAKE: dir,
+            GITHUB_REPOSITORY: "stratum-eng/stratum",
+            GITHUB_RUN_ID: "999",
+            GITHUB_OUTPUT: output,
+            ...(opts.failList ? { FAIL_LIST: "1" } : {}),
+            ...step?.env,
+          },
+          stdio: "pipe",
+        });
+      } catch (error) {
+        code = (error as { status?: number }).status ?? 1;
+      }
+      const underCap = readFileSync(output, "utf8").match(/under_cap=(true|false)/)?.[1];
+      return { code, underCap };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
-    expect(cap?.run).toContain('runs "$state"');
-    // One dispatched review at a time, so two can't both read room under the cap.
+  }
+
+  const prRuns = (n: number, from = 1): Run[] =>
+    Array.from({ length: n }, (_, i) => ({
+      id: from + i,
+      event: "pull_request" as const,
+      status: "completed",
+      reviewed: true,
+    }));
+
+  it("leaves 5 of the 20 daily reviews for the workshop's dispatched reviews", () => {
+    expect(runCap("review", prRuns(14)).underCap).toBe("true");
+    expect(runCap("review", prRuns(15)).underCap).toBe("false");
+    // The same day, a dispatched review still has room.
+    expect(runCap("review_dispatched", prRuns(15)).underCap).toBe("true");
+    const dispatched: Run[] = Array.from({ length: 5 }, (_, i) => ({
+      id: 100 + i,
+      event: "workflow_dispatch",
+      status: "completed",
+      reviewed: true,
+    }));
+    expect(runCap("review_dispatched", [...prRuns(15), ...dispatched]).underCap).toBe("false");
+    expect(runCap("review_dispatched", [...prRuns(15), ...dispatched.slice(1)]).underCap).toBe(
+      "true",
+    );
+  });
+
+  it("doesn't count runs the cap stopped, and leaves this run out", () => {
+    const capped = prRuns(30).map((r) => ({ ...r, reviewed: false }));
+    expect(runCap("review", capped).underCap).toBe("true");
+    const withSelf = [
+      ...prRuns(14),
+      { id: 999, event: "pull_request" as const, status: "in_progress" },
+    ];
+    expect(runCap("review", withSelf).underCap).toBe("true");
+  });
+
+  it("counts runs still queued or in_progress", () => {
+    const going: Run[] = [
+      { id: 50, event: "pull_request", status: "queued" },
+      { id: 51, event: "pull_request", status: "in_progress" },
+    ];
+    expect(runCap("review", [...prRuns(13), ...going]).underCap).toBe("false");
+  });
+
+  it("fails closed when today's runs can't be read (SI-136)", () => {
+    const pr = runCap("review", [], { failList: true });
+    expect(pr.code).not.toBe(0);
+    // Not "under_cap=false": the report job would call that "daily cap reached"
+    // and leave it out of its failure streak.
+    expect(pr.underCap).toBeUndefined();
+    const dispatched = runCap("review_dispatched", [], { failList: true });
+    expect(dispatched.code).not.toBe(0);
+    expect(dispatched.underCap).toBe("false");
+  });
+
+  it("keeps one dispatched review at a time, so two can't both read room under the cap", () => {
+    const workflow = parse(claudeReviewWorkflow);
     expect(workflow.jobs.review_dispatched.concurrency).toEqual({
       group: "claude-review-dispatched",
       "cancel-in-progress": false,
     });
-    expect(cap?.run).toContain("exit 1");
   });
 });
 

@@ -2558,27 +2558,6 @@ describe("where the Stratum token may go (SI-136)", () => {
   });
 });
 
-describe("the dispatched review's daily cap (SI-136)", () => {
-  it("fails closed and counts runs still going", () => {
-    const workflow = parse(claudeReviewWorkflow);
-    const cap = workflow.jobs.review_dispatched.steps.find(
-      (s: { name?: string }) => s.name === "Daily review cap",
-    );
-    expect(cap?.run).not.toContain("|| echo 0");
-    expect(cap?.run).toContain("status=$1");
-    for (const state of ["success", "in_progress", "queued", "requested", "waiting", "pending"]) {
-      expect(cap?.run).toContain(state);
-    }
-    expect(cap?.run).toContain('runs "$state"');
-    // One dispatched review at a time, so two can't both read room under the cap.
-    expect(workflow.jobs.review_dispatched.concurrency).toEqual({
-      group: "claude-review-dispatched",
-      "cancel-in-progress": false,
-    });
-    expect(cap?.run).toContain("exit 1");
-  });
-});
-
 describe("the gate's token checks", () => {
   function gateArgs() {
     const outputs: Record<string, string> = {};
@@ -3388,7 +3367,6 @@ describe("the workflow", () => {
     }
     const cap = String(j.steps.find((step) => step.name === "Daily review cap")?.run ?? "");
     expect(cap).not.toContain("|| echo 0");
-    expect(cap).toContain("in_progress");
     expect(cap).toContain("exit 1");
     // A count it can't read must not look like the cap: the report job would
     // call that "daily cap reached" and leave it out of the failure streak.
