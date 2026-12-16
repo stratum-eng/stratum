@@ -157,6 +157,31 @@ function matchSecret(line: string): string | undefined {
 }
 
 /**
+ * Replace what this scanner's rules would flag in `text` with `placeholder`:
+ * every match of a named secret pattern, and any long token-ish value assigned
+ * to a credential-named key. For text a person will read that may quote a
+ * file, such as a parser's error (SI-277), not for gating: it redacts a
+ * credential-named value whatever its entropy, since hiding a harmless value
+ * there costs nothing.
+ */
+export function redactSecretLike(text: string, placeholder: string): string {
+  let redacted = text;
+  for (const { pattern } of SECRET_PATTERNS) {
+    const global = new RegExp(pattern.source, `${pattern.flags.replace("g", "")}g`);
+    redacted = redacted.replace(global, placeholder);
+  }
+  // `ASSIGNMENT_CANDIDATE` is global, and `replace` starts it from 0 and
+  // leaves it at 0. Its last group is the value, which ends the match.
+  return redacted.replace(
+    ASSIGNMENT_CANDIDATE,
+    (whole: string, identifier: string, candidate: string) =>
+      isCredentialName(identifier)
+        ? `${whole.slice(0, whole.length - candidate.length)}${placeholder}`
+        : whole,
+  );
+}
+
+/**
  * Scan raw file content — not a diff — for secrets.
  *
  * Callers that hold the literal bytes about to be committed should use this
