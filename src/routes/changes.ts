@@ -2284,6 +2284,10 @@ app.post("/changes/:id/reject", async (c) => {
   return okOrFormRedirect(c, id, { rejected: true, changeId: id });
 });
 
+/** What an agent asking to re-run evaluation is told (SI-287). */
+export const AGENT_CANNOT_EVALUATE_MESSAGE =
+  "This connection acts as an agent and can't re-run evaluation. Reconnect as Me, or a person re-runs it from the change page.";
+
 app.post("/changes/:id/evaluate", async (c) => {
   const logger = createLogger({
     requestId: crypto.randomUUID(),
@@ -2293,7 +2297,15 @@ app.post("/changes/:id/evaluate", async (c) => {
   });
 
   const userId = c.get("userId");
-  if (!userId) return unauthorized("Only authenticated users can run evaluations");
+  if (!userId) {
+    // An agent (its own token, or a connection bound to one) is signed in but
+    // may not start an evaluation, which can spend on an AI review. Say so in
+    // terms it can act on rather than a bare 401 (SI-287).
+    if (c.get("agentId") !== undefined) {
+      return c.json({ error: AGENT_CANNOT_EVALUATE_MESSAGE, code: "AGENT_CANNOT_EVALUATE" }, 403);
+    }
+    return unauthorized("Only authenticated users can run evaluations");
+  }
 
   const { id } = c.req.param();
   // `?rereview=true`: review again even when the last AI review read this same

@@ -182,9 +182,9 @@ The consent screen asks who the application should act as:
 
 A connection bound to an agent has exactly the authority an
 [agent token](#what-an-agent-token-can--and-cannot--do) has: it can read, fork,
-commit, open changes and file issues, but it can't merge, reject, review or
-triage issues. `stratum_list_projects` lists its owner's projects, never more
-than the owner could open. Choose **Me**
+commit, open changes and file issues, but it can't merge, reject, review,
+re-run evaluation or triage issues. `stratum_list_projects` lists its owner's
+projects, never more than the owner could open. Choose **Me**
 if you want the application to do those things for you. Your granted scope still
 applies: an `mcp:read` connection is read-only whichever identity it uses.
 
@@ -765,6 +765,11 @@ them alike. With an **agent token**, or an OAuth connection
   verdicts are refused from agent tokens **entirely** — `request_changes` as
   much as `approve`. An agent's feedback channel is
   [change comments](/guides/code-review/), through `stratum_comment_change`.
+  Re-running a change's gates answers 403 `AGENT_CANNOT_EVALUATE`. An agent
+  that has pushed a fix opens a new change on the same workspace with
+  `stratum_create_change`, which is evaluated as the workspace is then, and
+  leaves the earlier change for a person to reject; a person can also re-run
+  the earlier one with **Run evaluations again** on its page.
 
 So an agent-token deployment is a *proposer*: it forks, commits, opens the
 change and, in layer mode, promotes it to a pull request once it is accepted. A

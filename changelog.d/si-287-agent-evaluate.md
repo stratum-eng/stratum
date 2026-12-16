@@ -1,0 +1,5 @@
+### Changed
+- **An agent asking to re-run evaluation is told why it can't, and what to do instead.** `POST /api/changes/{id}/evaluate` (`stratum_evaluate_change`) now answers an agent token or a connection made as an agent with 403 `AGENT_CANNOT_EVALUATE` and "This connection acts as an agent and can't re-run evaluation. Reconnect as Me, or a person re-runs it from the change page.", where it used to answer 401 as if nobody were signed in. The `first-change` prompt tells an agent connection to open a new change on the same workspace instead, which is evaluated as the workspace is then. The consent page now lists what the connection will be able to do for the "Connect as" choice that is selected: an agent's list leaves out merging, review, re-running evaluation, issue triage, projects and organizations.
+
+### Fixed
+- **The consent page's agent name box and agent list get their intended width and spacing.** Their style rule quoted an attribute value, which the page's stylesheet escaping turned into `&quot;`, so browsers dropped the rule.

@@ -520,7 +520,7 @@ const CONSENT_CSS = `
   .consent-actas legend { font-size: 0.9rem; padding: 0 0.35rem; }
   .consent-actas-option { margin: 0.45rem 0; }
   .consent-actas label { display: block; font-size: 0.9rem; }
-  .consent-actas input[type="text"], .consent-actas select { margin-top: 0.3rem; width: 100%; max-width: 100%; box-sizing: border-box; padding: 0.35rem 0.5rem; }
+  .consent-actas input[type=text], .consent-actas select { margin-top: 0.3rem; width: 100%; max-width: 100%; box-sizing: border-box; padding: 0.35rem 0.5rem; }
   .consent-actas .consent-hint { display: block; font-size: 0.8rem; color: var(--text-secondary); margin-top: 0.2rem; }
   .consent-actions { display: flex; gap: 0.75rem; }
   .consent-actions button { flex: 1; padding: 0.6rem 1rem; border-radius: 6px; cursor: pointer; font-size: 0.92rem; border: 1px solid transparent; }
@@ -529,20 +529,76 @@ const CONSENT_CSS = `
   .consent-allow { background: var(--accent); border-color: var(--accent-border); color: var(--accent-text); font-weight: 600; }
   .consent-allow:hover { background: var(--accent-hover); color: var(--accent-text-hover); }
   .consent-deny { background: transparent; color: var(--text-primary); border-color: var(--border); }
+  /* Show the list for the checked "Connect as" choice (SI-287). Unquoted
+     attribute values: the stylesheet is escaped as text, so a quote would
+     reach the browser as &quot; and void the rule. */
+  .consent-card:has(input[name=act_as][value=user]:checked) .consent-scope-set[data-acting-as=agent],
+  .consent-card:has(input[name=act_as]:not([value=user]):checked) .consent-scope-set[data-acting-as=user] { display: none; }
 `;
 
 /** Plain-language rendering of a scope. Never show a raw scope token to a
  * person and expect an informed decision. */
-function describeScope(scope: string): string[] {
+function describeScope(scope: string, actingAs: "user" | "agent" = "user"): string[] {
   const lines = ["Read your projects, files, changes, evaluations, issues and organizations"];
-  if (scope.split(/\s+/).includes(SCOPE_WRITE)) {
-    lines.push("Create and import projects, and keep imported projects in sync");
+  if (!hasWriteScope(scope)) return lines;
+  if (actingAs === "agent") {
+    // What an agent identity can do with mcp:write (SI-287): the proposer's
+    // half of the flow, and nothing a person decides.
     lines.push("Create workspaces, commit files, and open changes for evaluation");
-    lines.push("Merge, reject, review, comment on and promote changes, and manage issues");
-    lines.push("Create organizations and manage their members and teams, where you are an admin");
-    lines.push("Remove you from an organization you belong to, even where you are not an admin");
+    lines.push("Comment on changes, and promote accepted changes to GitHub pull requests");
+    lines.push("File issues and comment on them");
+    return lines;
   }
+  lines.push("Create and import projects, and keep imported projects in sync");
+  lines.push("Create workspaces, commit files, and open changes for evaluation");
+  lines.push("Merge, reject, review, comment on and promote changes, and manage issues");
+  lines.push("Create organizations and manage their members and teams, where you are an admin");
+  lines.push("Remove you from an organization you belong to, even where you are not an admin");
   return lines;
+}
+
+function hasWriteScope(scope: string): boolean {
+  return scope.split(/\s+/).includes(SCOPE_WRITE);
+}
+
+/**
+ * What the connection will be able to do, for each "Connect as" choice
+ * (SI-287). With write access an agent can do less than you, so both lists are
+ * rendered and CSS shows the one matching the checked radio. The page has no
+ * script; a browser without `:has()` shows both, each saying whom it is for.
+ */
+function ConsentScopes(props: { scope: string }) {
+  const list = (actingAs: "user" | "agent") => (
+    <ul class="consent-scopes">
+      {describeScope(props.scope, actingAs).map((line) => (
+        <li key={line}>{line}</li>
+      ))}
+    </ul>
+  );
+  if (!hasWriteScope(props.scope)) {
+    return (
+      <>
+        <p class="consent-detail">It will be able to:</p>
+        {list("user")}
+      </>
+    );
+  }
+  return (
+    <>
+      <div class="consent-scope-set" data-acting-as="agent">
+        <p class="consent-detail">As an agent, it will be able to:</p>
+        {list("agent")}
+        <p class="consent-detail">
+          It can&rsquo;t merge, reject, review or re-run evaluation of changes, triage issues,
+          create projects or manage organizations. Choose Me for those.
+        </p>
+      </div>
+      <div class="consent-scope-set" data-acting-as="user">
+        <p class="consent-detail">As you, it will be able to:</p>
+        {list("user")}
+      </div>
+    </>
+  );
 }
 
 // ── Acting identity (#409, ADR 010) ────────────────────────────────────────
@@ -740,12 +796,7 @@ app.get("/oauth/authorize", async (c) => {
               <strong>{new URL(params.redirectUri).host}</strong> when done.
             </p>
 
-            <p class="consent-detail">It will be able to:</p>
-            <ul class="consent-scopes">
-              {describeScope(params.scope).map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
+            <ConsentScopes scope={params.scope} />
 
             <form method="post" action="/oauth/authorize">
               <input type="hidden" name="client_id" value={params.clientId} />

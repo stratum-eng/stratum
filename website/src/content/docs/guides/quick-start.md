@@ -169,7 +169,9 @@ On the pull request you'll see:
 
 Review and merge on GitHub as usual. To answer review comments, push the fix to
 the change's workspace, evaluate the change again, and promote it again. The new
-revision goes to the same pull request. Your agent doesn't need a GitHub
+revision goes to the same pull request. Re-running evaluation needs a
+connection made as **Me**: one made as an agent gets `AGENT_CANNOT_EVALUATE`,
+and then you run it again with **Run evaluations again** on the change's page. Your agent doesn't need a GitHub
 credential to see the review: `stratum_get_pr_feedback` reads the pull
 request's reviews and comments through Stratum, and marks the ones that came
 after the last promotion. More in
