@@ -12,6 +12,7 @@ export interface OrgMemberRow {
 
 export type OrgMembersNotice =
   | { kind: "changed"; username: string; role: "member" | "admin" }
+  | { kind: "added"; username: string; role: "member" | "admin" }
   | { kind: "error"; message: string };
 
 interface OrgMembersPageProps {
@@ -19,10 +20,15 @@ interface OrgMembersPageProps {
   org: { slug: string; name: string; ownerId: string };
   members: OrgMemberRow[];
   notice?: OrgMembersNotice;
+  /** What the admin typed, kept when an add is refused (SI-240). */
+  form?: { username: string; role: "member" | "admin" };
 }
 
 function noticeText(notice: OrgMembersNotice): string {
   if (notice.kind === "error") return notice.message;
+  if (notice.kind === "added") {
+    return `@${notice.username} joined as ${notice.role === "admin" ? "an admin" : "a member"}.`;
+  }
   return `@${notice.username} is now ${notice.role === "admin" ? "an admin" : "a member"}.`;
 }
 
@@ -32,7 +38,7 @@ function noticeText(notice: OrgMembersNotice): string {
  * made a member: someone else has to be made an admin first. Server-rendered
  * with no script: each row's role is its own small form.
  */
-export const OrgMembersPage: FC<OrgMembersPageProps> = ({ user, org, members, notice }) => {
+export const OrgMembersPage: FC<OrgMembersPageProps> = ({ user, org, members, notice, form }) => {
   const admins = members.filter((member) => member.role === "admin").length;
   return (
     <Layout title={`Members · ${org.name}`} user={user}>
@@ -51,6 +57,43 @@ export const OrgMembersPage: FC<OrgMembersPageProps> = ({ user, org, members, no
           <p class="settings-help settings-notice">{noticeText(notice)}</p>
         </div>
       )}
+
+      <div class="card" id="add-member">
+        <h2>Add a member</h2>
+        <p class="settings-help">
+          Add someone who already has a Stratum account by their username. They join at once. To
+          bring in someone without an account, <a href={`/orgs/${org.slug}/invites`}>invite them</a>{" "}
+          by email.
+        </p>
+        <form method="post" action={`/orgs/${org.slug}/members/add`} class="settings-form">
+          <label>
+            Username
+            <input
+              type="text"
+              name="username"
+              required
+              maxlength={100}
+              autocomplete="off"
+              placeholder="@sam"
+              value={form?.username ?? ""}
+            />
+          </label>
+          <label>
+            Role
+            <select name="role">
+              <option value="member" selected={form?.role !== "admin"}>
+                Member
+              </option>
+              <option value="admin" selected={form?.role === "admin"}>
+                Admin
+              </option>
+            </select>
+          </label>
+          <button type="submit" class="btn">
+            Add member
+          </button>
+        </form>
+      </div>
 
       <div class="card" id="members">
         <h2>Members</h2>

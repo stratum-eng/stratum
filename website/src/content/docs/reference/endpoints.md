@@ -2109,12 +2109,14 @@ when the org's second-factor policy or IP allowlist blocks them. The owner canno
 (`409 OWNER_CANNOT_LEAVE`). Removing anyone else requires an org admin.
 
 Members and teams are managed under `/api/orgs/{slug}/members` and
-`/api/orgs/{slug}/teams` — add and remove a member, change a member's role
+`/api/orgs/{slug}/teams` — add and remove a member (by user id, or by username
+with `{ "username": "sam" }` and `DELETE /api/orgs/{slug}/members/by-username/sam`;
+an unknown username is `404 USER_NOT_FOUND`), change a member's role
 (`PATCH /api/orgs/{slug}/members/{uid}` with `{ "role": "admin" }`), create,
 list and delete a team, and add and remove a team's members. An org always
 keeps at least one admin: making the last admin a member is refused with
 `409 LAST_ORG_ADMIN`, so make someone else an admin first. In the browser, org
-admins change roles on `/orgs/{slug}/members`, linked from **Settings** under
+admins add people by username and change roles on `/orgs/{slug}/members`, linked from **Settings** under
 Organizations. See the
 [OpenAPI specification](/reference/openapi/) for the exact routes and schemas.
 

@@ -66,6 +66,20 @@ function jsonResult(value: unknown): ToolResult {
 }
 
 /**
+ * An org member named by `username` or by `user_id`, exactly one (SI-240).
+ */
+function memberRef(a: { username?: string | undefined; user_id?: string | undefined }):
+  | { username: string }
+  | { userId: string } {
+  const hasName = a.username !== undefined && a.username.trim() !== "";
+  const hasId = a.user_id !== undefined && a.user_id.trim() !== "";
+  if (hasName === hasId) {
+    throw new InvalidArgumentError("give exactly one of username or user_id");
+  }
+  return hasName ? { username: a.username as string } : { userId: a.user_id as string };
+}
+
+/**
  * Wrap a typed handler with validation and error-to-result mapping.
  *
  * Failures come back as `isError` results rather than JSON-RPC errors, which is
@@ -1092,10 +1106,19 @@ export function buildTools(
     ),
     tool(
       "stratum_add_org_member",
-      "Add a user to an organization, or change an existing member's role (it can't demote the org's last admin). Org admins only. Needs the user's Stratum user id (usr_…), not a username or email. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Add a user to an organization, or change an existing member's role (it can't demote the org's last admin). Org admins only. Name the user by `username` (`sam` or `@sam`) or by `user_id` (usr_…), exactly one; an unknown username is refused with USER_NOT_FOUND. Not by email: to bring in someone by email, use stratum_invite_org_member. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {
         org: orgArg,
-        user_id: { type: "string", description: "Stratum user id, e.g. usr_abc123" },
+        username: {
+          type: "string",
+          description: "The user's Stratum username, e.g. sam or @sam",
+          optional: true,
+        },
+        user_id: {
+          type: "string",
+          description: "Stratum user id, e.g. usr_abc123",
+          optional: true,
+        },
         role: {
           type: "enum",
           values: ["member", "admin"],
@@ -1104,7 +1127,7 @@ export function buildTools(
           optional: true,
         },
       },
-      (a) => client.addOrgMember(a.org, a.user_id, a.role),
+      (a) => client.addOrgMember(a.org, memberRef(a), a.role),
     ),
     tool(
       "stratum_set_org_member_role",
@@ -1145,12 +1168,21 @@ export function buildTools(
     ),
     tool(
       "stratum_remove_org_member",
-      "Remove a user from an organization. Org admins only — except that any member may remove themselves (leave), which the org's owner cannot do. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
+      "Remove a user from an organization. Org admins only — except that any member may remove themselves (leave), which the org's owner cannot do. Name the user by `username` (`sam` or `@sam`) or by `user_id` (usr_…), exactly one. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       {
         org: orgArg,
-        user_id: { type: "string", description: "Stratum user id, e.g. usr_abc123" },
+        username: {
+          type: "string",
+          description: "The member's Stratum username, e.g. sam or @sam",
+          optional: true,
+        },
+        user_id: {
+          type: "string",
+          description: "Stratum user id, e.g. usr_abc123",
+          optional: true,
+        },
       },
-      (a) => client.removeOrgMember(a.org, a.user_id),
+      (a) => client.removeOrgMember(a.org, memberRef(a)),
     ),
     tool(
       "stratum_create_team",

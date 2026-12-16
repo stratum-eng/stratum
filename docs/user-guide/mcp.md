@@ -611,12 +611,12 @@ it into files, commits or messages.
 | `stratum_create_org` | Create an organization; you become its admin. The slug cannot match an existing username or org. |
 | `stratum_list_orgs` | The organizations you belong to. |
 | `stratum_get_org` | One organization's record. Members only. |
-| `stratum_add_org_member` | Add a user (by Stratum user id) or change their role (`member` or `admin`); it can't demote the org's last admin. Org admins only. |
+| `stratum_add_org_member` | Add a user by `username` (`sam` or `@sam`) or by Stratum user id, or change their role (`member` or `admin`); it can't demote the org's last admin. Org admins only. |
 | `stratum_set_org_member_role` | Change an existing member's role between `member` and `admin`. Org admins only; refused with `LAST_ORG_ADMIN` when it would leave the org with no admin. User credentials only. |
 | `stratum_invite_org_member` | Invite a teammate by email, with a role. The answer is the same whether or not the address has an account. The email is attempted after the answer: `emailed` is `queued` (attempted, not a confirmation that it arrived) or `not_configured`. An address with no account gets an invite that lets it sign up, even while sign-up is invite-only, and joins the org on sign-up; an existing account joins when its owner accepts. An invite admits only that address, into this org, for 14 days. Org admins only, and while sign-up is invite-only only an org whose owner signed up from an invite may send them, except an org the instance administrator owns or the instance administrator inviting as an org admin. Each org holds up to `ORG_INVITE_LIMIT` open invites (10 by default); a withdrawn or declined one counts for a day, an expired one doesn't. User credentials only. |
 | `stratum_list_my_org_invites` | The open org invites addressed to your account's email, with each org, role, inviting admin and expiry. User credentials only. |
 | `stratum_accept_org_invite` | Accept an org's invite to your account's email and join with the role it names (someone already in the org keeps their role). User credentials only. |
-| `stratum_remove_org_member` | Remove a member. Org admins only; any member may remove themselves. |
+| `stratum_remove_org_member` | Remove a member, by `username` or user id. Org admins only; any member may remove themselves. |
 | `stratum_create_team` | Create a team with `read`, `write` or `admin` permission across the org's projects. Org admins only. |
 | `stratum_list_teams` | An organization's teams. Members only. |
 | `stratum_add_team_member` | Add a user to a team. Org admins only. |
