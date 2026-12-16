@@ -43,6 +43,9 @@ teammates can see it. Teammates who join the organization can't see a project
 imported into your own namespace (`@you/...`) until you move it, from the
 project's **Settings** page
 ([Moving a personal import](/guides/importing/#moving-a-personal-import-into-an-organization)).
+Until you have a project, your dashboard lists these setup steps (create an
+organization, install the Stratum GitHub App, import a repository) with a link
+to each, and marks each one **Done** as you finish it.
 
 In the browser, open **Settings** and, under **Organizations**, fill in
 **Create an organization**: a slug (1 to 64 letters, numbers, hyphens or

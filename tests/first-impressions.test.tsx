@@ -132,6 +132,71 @@ describe("the empty dashboard (SI-18)", () => {
   });
 });
 
+describe("the empty dashboard's team setup steps (SI-270)", () => {
+  /** Each step's title, in order, with whether it says Done. */
+  function steps(html: string): Array<[string, boolean]> {
+    return [
+      ...html.matchAll(/<h3 class="setup-step-title">([^<]*)(<span[^>]*>Done<\/span>)?/g),
+    ].map((m) => [(m[1] ?? "").trim(), m[2] !== undefined]);
+  }
+
+  it("lists the three steps in order, each with its link", () => {
+    const html = render(<HomePage projects={[]} user={user} />);
+    expect(html).toMatch(/<h2 id="dashboard-setup-title"[^>]*>\s*Set up your team\s*<\/h2>/);
+    expect(steps(html)).toEqual([
+      ["Create an organization for your team", false],
+      ["Install the Stratum GitHub App", false],
+      ["Import a repository", false],
+    ]);
+    expect(html).toMatch(/href="\/settings#organizations">Create an organization</);
+    expect(html).toMatch(/href="\/github\/app\/setup">Set up the GitHub App</);
+    expect(html).toMatch(/href="\/new">Import a repository</);
+    expect(html).toContain('href="https://docs.usestratum.dev/guides/quick-start/"');
+  });
+
+  it("keeps Create a project as the one primary action", () => {
+    expect(primaries(render(<HomePage projects={[]} user={user} />))).toEqual(["Create a project"]);
+  });
+
+  it.each([
+    ["in an organization", { inOrg: true, hasInstallation: false, hasProject: false }, 0],
+    ["with a linked installation", { inOrg: false, hasInstallation: true, hasProject: false }, 1],
+    ["with a project", { inOrg: false, hasInstallation: false, hasProject: true }, 2],
+  ])("marks only the matching step done for a person %s", (_label, setup, doneIndex) => {
+    const html = render(<HomePage projects={[]} user={user} setup={setup} />);
+    expect(steps(html).map(([, done]) => done)).toEqual([0, 1, 2].map((i) => i === doneIndex));
+  });
+
+  it("marks every step done when all three are", () => {
+    const html = render(
+      <HomePage
+        projects={[]}
+        user={user}
+        setup={{ inOrg: true, hasInstallation: true, hasProject: true }}
+      />,
+    );
+    expect(steps(html).every(([, done]) => done)).toBe(true);
+  });
+
+  it("is not shown once there are projects, nor to a signed-out visitor", () => {
+    const listed = render(
+      <HomePage
+        projects={[
+          { name: "api", namespace: "@designer", slug: "api", remote: "", createdAt: "2026-12-01" },
+        ]}
+        user={user}
+      />,
+    );
+    expect(listed).not.toContain("Set up your team");
+    expect(render(<HomePage projects={[]} user={null} />)).not.toContain("Set up your team");
+  });
+
+  it("styles the steps with the shared setup list and tokens only", () => {
+    expect(CSS).toContain(".dashboard-setup { max-width: var(--prose-max); margin: 0 auto; }");
+    expect(CSS).toContain(".setup-steps {");
+  });
+});
+
 describe("the error page's action follows who is looking (SI-18)", () => {
   it("offers sign-in first to a signed-out visitor", () => {
     const html = render(<ErrorPage status={404} user={null} />);

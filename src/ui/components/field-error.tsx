@@ -1,4 +1,4 @@
-import type { FC } from "hono/jsx";
+import type { Child, FC } from "hono/jsx";
 
 /**
  * Inline form errors, in place of the browser's native validation bubbles.
@@ -44,16 +44,20 @@ export function fieldAttrs(
  * The error text under a control. Renders nothing without a message, unless
  * `reserve` is set: a page whose script validates before submit needs the
  * element present (and hidden) to write into.
+ *
+ * `rich`, when given, renders in place of `message`: the same words with a
+ * link in them, say. `message` still decides whether the error shows.
  */
-export const FieldError: FC<{ for: string; message?: string | undefined; reserve?: boolean }> = ({
-  for: controlId,
-  message,
-  reserve,
-}) => {
+export const FieldError: FC<{
+  for: string;
+  message?: string | undefined;
+  reserve?: boolean;
+  rich?: Child | undefined;
+}> = ({ for: controlId, message, reserve, rich }) => {
   if (message === undefined && !reserve) return null;
   return (
     <p class="field-error" id={fieldErrorId(controlId)} hidden={message === undefined}>
-      {message}
+      {message !== undefined && rich !== undefined ? rich : message}
     </p>
   );
 };

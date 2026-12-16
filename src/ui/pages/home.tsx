@@ -1,5 +1,6 @@
 import type { FC } from "hono/jsx";
 import type { UsageBannerNotice } from "../../billing/usage-banner";
+import { SetupStep } from "../components/setup-step";
 import { Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
 
@@ -26,7 +27,76 @@ interface HomeProps {
   orgInvites?: DashboardInvite[];
   /** What the last Join or Decline did. */
   inviteNotice?: InviteNotice | null;
+  /**
+   * How far the signed-in person is through team setup, for the empty
+   * dashboard's steps (SI-270). Absent, every step shows as not done.
+   */
+  setup?: DashboardSetup;
 }
+
+/**
+ * The signed-in person's own setup state. Each flag is false when its lookup
+ * failed, so a failed read shows a step as not done rather than break the page.
+ */
+export interface DashboardSetup {
+  /** They belong to at least one organization. */
+  inOrg: boolean;
+  /** A GitHub App installation is linked to them or to an org they administer. */
+  hasInstallation: boolean;
+  /** They have a project. */
+  hasProject: boolean;
+}
+
+const NO_SETUP: DashboardSetup = { inOrg: false, hasInstallation: false, hasProject: false };
+
+/** The quick start, which walks a team through the same steps. */
+export const QUICK_START_URL = "https://docs.usestratum.dev/guides/quick-start/";
+
+/**
+ * What a team lead does before importing, in order, so the project lands in
+ * the organization where teammates can see it. Every link is a fixed path.
+ */
+const TeamSetupSteps: FC<{ setup: DashboardSetup }> = ({ setup }) => (
+  <section class="dashboard-setup" aria-labelledby="dashboard-setup-title">
+    <h2 id="dashboard-setup-title" class="dashboard-setup-title">
+      Set up your team
+    </h2>
+    <p class="dashboard-setup-intro">
+      Do these in order so your teammates can see the projects you import.{" "}
+      <a href={QUICK_START_URL} target="_blank" rel="noopener noreferrer">
+        Read the quick start
+      </a>
+    </p>
+    <ol class="setup-steps">
+      <SetupStep n={1} level={3} title="Create an organization for your team" done={setup.inOrg}>
+        <p class="setup-step-text">
+          Members of an organization can see its projects. Teammates can't see a private project in
+          your own namespace.
+        </p>
+        <a href="/settings#organizations">Create an organization</a>
+      </SetupStep>
+      <SetupStep
+        n={2}
+        level={3}
+        title="Install the Stratum GitHub App"
+        done={setup.hasInstallation}
+      >
+        <p class="setup-step-text">
+          Install it on the GitHub account that owns your repository and link it to your
+          organization, so Stratum can import a private repository and open pull requests.
+        </p>
+        <a href="/github/app/setup">Set up the GitHub App</a>
+      </SetupStep>
+      <SetupStep n={3} level={3} title="Import a repository" done={setup.hasProject}>
+        <p class="setup-step-text">
+          On the New project page, choose your organization as the owner and paste the repository's
+          URL.
+        </p>
+        <a href="/new">Import a repository</a>
+      </SetupStep>
+    </ol>
+  </section>
+);
 
 /** One open org invite as the dashboard shows it. */
 export interface DashboardInvite {
@@ -152,6 +222,7 @@ export const HomePage: FC<HomeProps> = ({
   publicProject,
   orgInvites = [],
   inviteNotice = null,
+  setup = NO_SETUP,
 }) => {
   // An agent credential has no user but may still list projects; only a
   // visitor with nothing to show gets the welcome page.
@@ -169,12 +240,15 @@ export const HomePage: FC<HomeProps> = ({
       </div>
       {user && <OrgInviteNotices invites={orgInvites} notice={inviteNotice} />}
       {projects.length === 0 && user ? (
-        <div class="empty-state">
-          <p>No projects yet. Import a repository from GitHub or start a blank one.</p>
-          <a href="/new" class="btn btn-primary">
-            Create a project
-          </a>
-        </div>
+        <>
+          <div class="empty-state">
+            <p>No projects yet. Import a repository from GitHub or start a blank one.</p>
+            <a href="/new" class="btn btn-primary">
+              Create a project
+            </a>
+          </div>
+          <TeamSetupSteps setup={setup} />
+        </>
       ) : (
         <div class="card-grid">
           {projects.map((project) => (

@@ -26,7 +26,16 @@ type NewProjectField = "name" | "url";
 export interface NewProjectError {
   message: string;
   field?: NewProjectField;
+  /**
+   * A fixed site path that `message` names, rendered as a link to itself where
+   * the message shows on the page. Always a constant from this file, never
+   * anything from the request.
+   */
+  link?: string;
 }
+
+/** Where a private repository's GitHub App installation is linked. */
+const GITHUB_APP_SETUP_PATH = "/github/app/setup";
 
 const NAME_RULE = "Use lowercase letters, numbers, and hyphens only.";
 const INVALID_URL_MESSAGE = "Enter a GitHub repository URL, like https://github.com/owner/repo.";
@@ -50,6 +59,7 @@ const NEW_PROJECT_ERRORS: Record<string, NewProjectError> = {
   },
   [NEW_PROJECT_ERROR_PRIVATE_SOURCE]: {
     field: "url",
+    link: GITHUB_APP_SETUP_PATH,
     message:
       "This GitHub repository is private, or Stratum can't see it. Install the Stratum GitHub App on it, link the installation at /github/app/setup, then import again.",
   },
@@ -73,6 +83,22 @@ export function newProjectError(code: string | undefined): NewProjectError | und
     ? NEW_PROJECT_ERRORS[code]
     : undefined;
 }
+
+/**
+ * An error's words, with the fixed path it names (if any) as a link. JSX
+ * escapes both halves of the text, so nothing here is raw HTML.
+ */
+const ErrorText: FC<{ error: NewProjectError }> = ({ error }) => {
+  const at = error.link === undefined ? -1 : error.message.indexOf(error.link);
+  if (error.link === undefined || at === -1) return <>{error.message}</>;
+  return (
+    <>
+      {error.message.slice(0, at)}
+      <a href={error.link}>{error.link}</a>
+      {error.message.slice(at + error.link.length)}
+    </>
+  );
+};
 
 /**
  * What the user had submitted, to refill the form after a refusal. Only ever
@@ -304,10 +330,16 @@ export const NewProjectPage: FC<NewProjectProps> = ({
               data-missing="Enter the URL of the repository to import."
               data-invalid={INVALID_URL_MESSAGE}
             />
-            <FieldError for="np-url" message={urlError} reserve />
+            <FieldError
+              for="np-url"
+              message={urlError}
+              rich={error?.field === "url" ? <ErrorText error={error} /> : undefined}
+              reserve
+            />
             <p class="help-text" id="np-url-help">
-              Public repositories import directly. A private one needs the Stratum GitHub App
-              installed on it and linked to your account. The name fills in for you.
+              Public repositories import directly. A private one needs the{" "}
+              <a href={GITHUB_APP_SETUP_PATH}>Stratum GitHub App</a> installed on it and linked to
+              your account. The name fills in for you.
             </p>
           </div>
 
@@ -325,8 +357,8 @@ export const NewProjectPage: FC<NewProjectProps> = ({
                 ))}
               </select>
               <p class="help-text" id="np-owner-help">
-                Pick your organization so its members can see the project. A project in your own
-                namespace can't be moved to an organization yet.
+                Pick your organization so its members can see the project. A personal project can be
+                moved into an organization later from its settings page.
               </p>
             </div>
           )}
@@ -349,6 +381,13 @@ export const NewProjectPage: FC<NewProjectProps> = ({
             <p class="help-text" id="np-name-help">
               Lowercase letters, numbers, and hyphens only.
             </p>
+            {owners.length === 0 && (
+              <p class="help-text" id="np-owner-note">
+                The project will be in your own namespace, @{username}. To share it with your team,{" "}
+                <a href="/settings#organizations">create an organization</a> first. You can also
+                move it into an organization later from the project's settings.
+              </p>
+            )}
           </div>
 
           <div class="form-field">

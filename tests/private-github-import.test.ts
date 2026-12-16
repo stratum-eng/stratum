@@ -205,3 +205,37 @@ describe("importing a private GitHub repository (SI-226)", () => {
     );
   });
 });
+
+describe("the New project form's private-repository refusal (SI-270)", () => {
+  it("links the GitHub App setup page in the error, with the words escaped as text", async () => {
+    const response = await app.fetch(
+      new Request(`${ORIGIN}/api/projects/@ada/secret/import`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${TOKENS.ada}`,
+          Accept: "text/html",
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          mode: "import",
+          name: "secret",
+          url: "https://github.com/acme/secret",
+        }).toString(),
+      }),
+      env,
+    );
+    expect(response.status).toBe(403);
+    const html = await response.text();
+    const error = html.match(/<p class="field-error" id="np-url-error">([\s\S]*?)<\/p>/)?.[1];
+    expect(error).toBeDefined();
+    expect(error).toContain('<a href="/github/app/setup">/github/app/setup</a>');
+    // The rest of the sentence is the same message the API gives, as text.
+    expect(
+      error
+        ?.replace('<a href="/github/app/setup">/github/app/setup</a>', "/github/app/setup")
+        .replace(/&#39;/g, "'"),
+    ).toBe(PRIVATE_SOURCE_MESSAGE);
+    // Only that one fixed link: nothing from the request becomes markup.
+    expect(error?.match(/<a /g)).toHaveLength(1);
+  });
+});

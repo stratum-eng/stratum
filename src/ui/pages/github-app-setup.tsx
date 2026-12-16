@@ -1,4 +1,5 @@
 import type { FC } from "hono/jsx";
+import { SetupStep } from "../components/setup-step";
 import { Layout } from "../layout";
 
 export interface InstallationView {
@@ -119,27 +120,6 @@ const LinkForm: FC<{ installationId: number; linkTargets: LinkTarget[] }> = ({
     </form>
   );
 };
-
-/** One numbered step: a title, one sentence, and whatever the step needs to be done. */
-const SetupStep: FC<{ n: number; title: string; done?: boolean; children?: unknown }> = ({
-  n,
-  title,
-  done,
-  children,
-}) => (
-  <li class="setup-step">
-    <span class="setup-step-num" aria-hidden="true">
-      {n}
-    </span>
-    <div class="setup-step-body">
-      <h2 class="setup-step-title">
-        {title}
-        {done && <span class="badge badge-success">Done</span>}
-      </h2>
-      {children}
-    </div>
-  </li>
-);
 
 export const GitHubAppSetupPage: FC<Props> = ({
   user,

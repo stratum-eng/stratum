@@ -165,6 +165,16 @@ export function renderAllPages(): RenderedPage[] {
     ],
     ["home-empty", () => <HomePage projects={[]} user={user} />],
     [
+      "home-empty-setup-done",
+      () => (
+        <HomePage
+          projects={[]}
+          user={user}
+          setup={{ inOrg: true, hasInstallation: true, hasProject: false }}
+        />
+      ),
+    ],
+    [
       "repo",
       () => (
         <RepoPage
