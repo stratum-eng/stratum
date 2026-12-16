@@ -1122,6 +1122,12 @@ export function buildTools(
       (a) => client.inviteOrgMember(a.org, a.email, a.role),
     ),
     tool(
+      "stratum_list_my_org_invites",
+      "List the open organization invites addressed to your account's email: each one's id, org slug, role, the inviting admin's username and when it expires. Join one with stratum_accept_org_invite. User credentials only (agent tokens are refused); not available to a token bound to one project or org.",
+      {},
+      () => client.listMyOrgInvites(),
+    ),
+    tool(
       "stratum_accept_org_invite",
       "Accept an organization's invite to your account's email address and join it with the role the invite names (someone already in the org keeps their role). Answers not found when there is no open invite to your address from that org. User credentials only (agent tokens are refused). Needs a write grant (mcp:write).",
       { org: orgArg },

@@ -5,13 +5,20 @@
  *   GET  /orgs/:slug/invites?withdraw=:id     the same, with a confirm card for one open invite
  *   POST /orgs/:slug/invites                  invite someone by email
  *   POST /orgs/:slug/invites/:id/withdraw     withdraw an open invite
+ *   POST /orgs/:slug/invites/join             join on your own open invite (SI-246)
+ *   POST /orgs/:slug/invites/:id/decline      decline your own open invite (SI-246)
  *
- * Shown only to the org's admins, signed in with a browser session; everyone
- * else gets the ordinary 404, so the page doesn't advertise which orgs exist.
+ * The page is shown only to the org's admins, signed in with a browser session;
+ * everyone else gets the ordinary 404, so the page doesn't advertise which orgs exist.
  * Sending goes through the API's own path (`inviteToOrg`), so the cap, the
  * invite-only rule, the audit and the same answer for every address all hold
  * here too. Forms are guarded by the app-wide same-origin check
  * (csrfMiddleware).
+ *
+ * Join and Decline are the invitee's own buttons on the dashboard. They act
+ * only on an invite addressed to the signed-in account's email, so nobody can
+ * join or decline on another person's invite, and they answer the same way
+ * for an unknown org as for no invite.
  */
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -20,6 +27,7 @@ import {
   type OrgInvite,
   type OrgInviteRole,
   WITHDRAWN_COUNTS_MS,
+  declineOrgInvite,
   isOrgInviteId,
   listOrgInvites,
   orgInviteLimit,
@@ -34,7 +42,13 @@ import { notFoundResponse, serverErrorResponse } from "../ui/pages/error";
 import { type OrgInviteRow, type OrgInvitesNotice, OrgInvitesPage } from "../ui/pages/org-invites";
 import { type Logger, createLogger } from "../utils/logger";
 import { validateEmail } from "../utils/validation";
-import { NOT_ALLOWED_MESSAGE, inviteToOrg, limitMessage, mayInvite } from "./org-invites";
+import {
+  NOT_ALLOWED_MESSAGE,
+  acceptOrgInvite,
+  inviteToOrg,
+  limitMessage,
+  mayInvite,
+} from "./org-invites";
 
 type AppContext = Context<{ Bindings: Env }>;
 
@@ -244,6 +258,66 @@ app.post("/:slug/invites/:id/withdraw", async (c) => {
     detail: { via: "page" },
   });
   return c.redirect(`/orgs/${org.slug}/invites?withdrawn=1`, 303);
+});
+
+/** The signed-in account, from a browser session only, or null. */
+async function sessionUser(
+  c: AppContext,
+): Promise<{ id: string; email: string; logger: Logger } | null> {
+  const userId = c.get("userId");
+  if (userId === undefined || c.get("authVia") !== "session") return null;
+  const logger = createLogger({ userId, path: c.req.path, method: c.req.method });
+  const user = await getUser(c.env.DB, userId, logger);
+  if (!user.success) return null;
+  return { id: user.data.id, email: user.data.email, logger };
+}
+
+/** Back to the dashboard, saying the invite is no longer open. */
+const inviteGone = (c: AppContext) => c.redirect("/?invite=gone", 303);
+
+app.post("/:slug/invites/join", async (c) => {
+  const user = await sessionUser(c);
+  if (user === null) return notFoundResponse(c);
+  const slug = c.req.param("slug");
+  const org = await getOrgBySlug(c.env.DB, user.logger, slug);
+  if (!org.success) return inviteGone(c);
+  const joined = await acceptOrgInvite(c.env.DB, user.logger, {
+    org: org.data,
+    userId: user.id,
+    email: user.email,
+    via: "dashboard",
+  });
+  if (!joined.ok) return joined.reason === "none" ? inviteGone(c) : serverErrorResponse(c);
+  return c.redirect(`/?joined=${encodeURIComponent(org.data.slug)}`, 303);
+});
+
+app.post("/:slug/invites/:id/decline", async (c) => {
+  const user = await sessionUser(c);
+  if (user === null) return notFoundResponse(c);
+  const id = c.req.param("id");
+  if (!isOrgInviteId(id)) return inviteGone(c);
+  const org = await getOrgBySlug(c.env.DB, user.logger, c.req.param("slug"));
+  if (!org.success) return inviteGone(c);
+  let declined: boolean;
+  try {
+    declined = await declineOrgInvite(c.env.DB, id, { orgId: org.data.id, email: user.email });
+  } catch (error) {
+    user.logger.error(
+      "Could not decline an org invite",
+      error instanceof Error ? error : undefined,
+    );
+    return serverErrorResponse(c);
+  }
+  if (!declined) return inviteGone(c);
+  await recordAudit(c.env.DB, user.logger, {
+    action: "org_invite.declined",
+    actorType: "user",
+    actorId: user.id,
+    subject: id,
+    orgId: org.data.id,
+    detail: { via: "dashboard" },
+  });
+  return c.redirect("/?declined=1", 303);
 });
 
 export { app as orgInvitesPageRouter };

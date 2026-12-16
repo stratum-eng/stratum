@@ -4997,6 +4997,40 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/me/org-invites:
+    get:
+      operationId: listMyOrgInvites
+      tags: [orgs]
+      summary: Your own open org invites
+      description: >-
+        The open org invites addressed to the signed-in account's email, oldest
+        first: what you can join with `POST /api/orgs/{slug}/invites/accept`.
+        Matched on the account's own email, never on a value in the request.
+        User credentials only; an agent token gets 401.
+      responses:
+        "200":
+          description: Your open invites
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invites:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        org: { type: string, description: The org's slug }
+                        role: { type: string, enum: [member, admin] }
+                        invitedBy: { type: string, description: Username of the admin who sent it }
+                        createdAt: { type: string, format: date-time }
+                        expiresAt: { type: string, format: date-time }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/orgs/{slug}/invites/{id}:
     parameters:
       - $ref: "#/components/parameters/OrgSlug"

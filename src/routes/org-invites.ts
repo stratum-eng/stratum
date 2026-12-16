@@ -34,6 +34,7 @@ import {
   createOrgInvite,
   findOpenOrgInviteForOrg,
   isOrgInviteId,
+  listOpenOrgInvitesForEmail,
   listOrgInvites,
   orgInviteLimit,
   orgInviteState,
@@ -43,6 +44,7 @@ import {
 import {
   type Org,
   ensureOrgMember,
+  getOrg,
   getOrgBySlug,
   getOrgMemberRole,
   isOrgAdmin,
@@ -186,7 +188,11 @@ async function deliverInvite(
       await sendEmail(
         env,
         invite.email,
-        getOrgInviteForAccountEmail({ orgSlug: org.slug, invitedBy: inviter }),
+        getOrgInviteForAccountEmail({
+          orgSlug: org.slug,
+          invitedBy: inviter,
+          dashboardUrl: new URL("/", origin).toString(),
+        }),
         logger,
       );
       return;
@@ -206,6 +212,111 @@ async function deliverInvite(
       inviteId: invite.id,
     });
   }
+}
+
+export type AcceptOutcome =
+  | { ok: true; role: string; inviteId: string }
+  | { ok: false; reason: "none" | "failed" };
+
+/**
+ * Join an org on the open invite addressed to this account's email: the API's
+ * accept and the dashboard's Join button (SI-246) both come here. The invite
+ * is claimed for the account first, so two tries can't both join on it, and
+ * given back if the join fails. Audited as `org_invite.accepted`.
+ */
+export async function acceptOrgInvite(
+  db: D1Database,
+  logger: Logger,
+  input: { org: Org; userId: string; email: string; via: string },
+): Promise<AcceptOutcome> {
+  const { org, userId } = input;
+  let invite: OrgInvite | null;
+  try {
+    invite = await findOpenOrgInviteForOrg(db, org.id, input.email);
+    if (invite === null || !(await claimOrgInviteFor(db, invite.id, userId))) {
+      return { ok: false, reason: "none" };
+    }
+  } catch (error) {
+    logger.error("Could not read an org invite", error instanceof Error ? error : undefined);
+    return { ok: false, reason: "failed" };
+  }
+  const joined = await ensureOrgMember(db, logger, org.id, userId, invite.role);
+  if (!joined.success) {
+    // Not joined, so the invite stays open for another try.
+    try {
+      await releaseOrgInviteFor(db, invite.id, userId);
+    } catch (error) {
+      logger.error(
+        "Could not give back an org invite; it stays used",
+        error instanceof Error ? error : undefined,
+        { inviteId: invite.id },
+      );
+    }
+    return { ok: false, reason: "failed" };
+  }
+  // Audit never throws: the join and the invite already agree.
+  await recordAudit(db, logger, {
+    action: "org_invite.accepted",
+    actorType: "user",
+    actorId: userId,
+    subject: invite.id,
+    orgId: org.id,
+    detail: { userId, role: invite.role, via: input.via },
+  });
+  // Someone already in the org keeps the role they had.
+  const role = await getOrgMemberRole(db, logger, org.id, userId);
+  return {
+    ok: true,
+    role: role.success && role.data !== null ? role.data : invite.role,
+    inviteId: invite.id,
+  };
+}
+
+/** One of the signed-in person's own open invites, as the API and dashboard show it. */
+export interface MyOrgInvite {
+  id: string;
+  org: string;
+  role: OrgInviteRole;
+  invitedBy: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/**
+ * The open invites addressed to this account's own email, across orgs
+ * (SI-246). Takes the email from the account, never from the request, so it
+ * can't list someone else's.
+ */
+export async function myOrgInvites(
+  db: D1Database,
+  logger: Logger,
+  email: string,
+): Promise<MyOrgInvite[]> {
+  const invites = await listOpenOrgInvitesForEmail(db, email);
+  const names = new Map<string, string>();
+  const slugs = new Map<string, string | null>();
+  const out: MyOrgInvite[] = [];
+  for (const invite of invites) {
+    if (!slugs.has(invite.orgId)) {
+      const org = await getOrg(db, logger, invite.orgId);
+      slugs.set(invite.orgId, org.success ? org.data.slug : null);
+    }
+    const slug = slugs.get(invite.orgId);
+    if (!slug) continue;
+    if (!names.has(invite.invitedBy)) {
+      const user = await getUser(db, invite.invitedBy, logger);
+      names.set(invite.invitedBy, user.success ? user.data.username : "someone");
+    }
+    out.push({
+      id: invite.id,
+      org: slug,
+      role: invite.role,
+      invitedBy: names.get(invite.invitedBy) ?? "someone",
+      createdAt: invite.createdAt,
+      expiresAt: invite.expiresAt,
+    });
+  }
+  return out;
 }
 
 /** Run work after the response where the runtime allows it, else now. */
@@ -351,42 +462,16 @@ app.post("/:slug/invites/accept", async (c) => {
   const user = await getUser(c.env.DB, userId, logger);
   if (!user.success) return c.json({ error: "Unauthorized" }, 401);
 
-  let invite: OrgInvite | null;
-  try {
-    invite = await findOpenOrgInviteForOrg(c.env.DB, org.id, user.data.email);
-    if (invite === null || !(await claimOrgInviteFor(c.env.DB, invite.id, userId))) {
-      return noInvite();
-    }
-  } catch (error) {
-    logger.error("Could not read an org invite", error instanceof Error ? error : undefined);
-    return internalError("Could not accept the invite");
-  }
-  const joined = await ensureOrgMember(c.env.DB, logger, org.id, userId, invite.role);
-  if (!joined.success) {
-    // Not joined, so the invite stays open for another try.
-    try {
-      await releaseOrgInviteFor(c.env.DB, invite.id, userId);
-    } catch (error) {
-      logger.error(
-        "Could not give back an org invite; it stays used",
-        error instanceof Error ? error : undefined,
-        { inviteId: invite.id },
-      );
-    }
-    return internalError("Could not accept the invite");
-  }
-  // Audit never throws: the join and the invite already agree.
-  await recordAudit(c.env.DB, logger, {
-    action: "org_invite.accepted",
-    actorType: "user",
-    actorId: userId,
-    subject: invite.id,
-    orgId: org.id,
-    detail: { userId, role: invite.role, via: "accept" },
+  const joined = await acceptOrgInvite(c.env.DB, logger, {
+    org,
+    userId,
+    email: user.data.email,
+    via: "accept",
   });
-  // Someone already in the org keeps the role they had.
-  const role = await getOrgMemberRole(c.env.DB, logger, org.id, userId);
-  return ok({ joined: true, org: org.slug, role: role.success ? role.data : invite.role });
+  if (!joined.ok) {
+    return joined.reason === "none" ? noInvite() : internalError("Could not accept the invite");
+  }
+  return ok({ joined: true, org: org.slug, role: joined.role });
 });
 
 app.get("/:slug/invites", async (c) => {

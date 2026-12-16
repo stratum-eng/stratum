@@ -80,7 +80,7 @@ import { listIssueComments } from "../storage/issue-comments";
 import { getLabelsForIssues, listIssueLabels } from "../storage/issue-labels";
 import { getIssueByNumber, listIssues } from "../storage/issues";
 import { type OAuthGrantSummary, listGrantsForUser, revokeGrantForUser } from "../storage/oauth";
-import { isOrgAdmin, listOrgsForUser } from "../storage/orgs";
+import { getOrgBySlug, getOrgMemberRole, isOrgAdmin, listOrgsForUser } from "../storage/orgs";
 import { ownerHasClaims, usernameNamespaceTaken } from "../storage/project-namespace";
 import { listSecretNames } from "../storage/project-secrets";
 import { getProvenance } from "../storage/provenance";
@@ -135,7 +135,12 @@ import {
 } from "../ui/pages/deployments";
 import { ErrorPage, type ErrorPageStatus } from "../ui/pages/error";
 import { FileViewerPage } from "../ui/pages/file-viewer";
-import { HomePage, PUBLIC_PROJECT } from "../ui/pages/home";
+import {
+  type DashboardInvite,
+  HomePage,
+  type InviteNotice,
+  PUBLIC_PROJECT,
+} from "../ui/pages/home";
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../ui/pages/issues";
 import { NewProjectPage, newProjectError } from "../ui/pages/new-project";
 import { ProjectSettingsPage, type RepoSizeView } from "../ui/pages/project-settings";
@@ -189,6 +194,7 @@ import { getCurrentUser, renderWebhooksPage } from "./form-pages";
 import { issueImportNotice } from "./issue-import";
 import { DEFAULT_COMMENTS_PAGE, DEFAULT_ISSUES_PAGE } from "./issues";
 import { type PushMirrorView, mirrorNotice, toPushMirrorView } from "./mirror";
+import { myOrgInvites } from "./org-invites";
 import { type ResyncNotice, resyncNotice } from "./resync";
 import { SUBSCRIBABLE_EVENTS } from "./webhooks";
 
@@ -316,6 +322,50 @@ async function welcomeProject(
   }
 }
 
+/**
+ * The signed-in person's open org invites for the dashboard (SI-246), from a
+ * browser session only. A failed read shows none rather than fail the page.
+ */
+async function dashboardInvites(
+  c: Context<{ Bindings: Env }>,
+  email: string,
+  logger: ReturnType<typeof createLogger>,
+): Promise<DashboardInvite[]> {
+  if (c.get("authVia") !== "session" || c.get("agentOwnerId") !== undefined) return [];
+  try {
+    return (await myOrgInvites(c.env.DB, logger, email)).map((invite) => ({
+      id: invite.id,
+      org: invite.org,
+      role: invite.role,
+      invitedBy: invite.invitedBy,
+      expiresAt: invite.expiresAt,
+    }));
+  } catch (error) {
+    logger.warn("Could not load org invites for the dashboard", { error });
+    return [];
+  }
+}
+
+/**
+ * What the last Join or Decline did, from the redirect's query. "You joined"
+ * shows only when the account really is in that org, so a crafted link can't
+ * put words on someone's dashboard.
+ */
+async function dashboardInviteNotice(
+  c: Context<{ Bindings: Env }>,
+  userId: string,
+  logger: ReturnType<typeof createLogger>,
+): Promise<InviteNotice | null> {
+  if (c.req.query("declined") === "1") return { kind: "declined" };
+  if (c.req.query("invite") === "gone") return { kind: "gone" };
+  const joined = c.req.query("joined");
+  if (joined === undefined || joined.length > 100) return null;
+  const org = await getOrgBySlug(c.env.DB, logger, joined);
+  if (!org.success) return null;
+  const role = await getOrgMemberRole(c.env.DB, logger, org.data.id, userId);
+  return role.success && role.data !== null ? { kind: "joined", org: org.data.slug } : null;
+}
+
 // GET / — Dashboard (list projects); the welcome page when signed out
 app.get("/", async (c) => {
   const userId = c.get("userId");
@@ -369,12 +419,20 @@ app.get("/", async (c) => {
 
   logger.debug("Rendering home page", { projectCount: view.length });
   const publicProject = !user && view.length === 0 ? await welcomeProject(c.env, logger) : null;
+  const [orgInvites, inviteNotice] = user
+    ? await Promise.all([
+        dashboardInvites(c, user.email, logger),
+        dashboardInviteNotice(c, user.id, logger),
+      ])
+    : [[], null];
   return c.html(
     <HomePage
       projects={view}
       user={user}
       usageNotice={await usageBannerFor(c, logger)}
       publicProject={publicProject}
+      orgInvites={orgInvites}
+      inviteNotice={inviteNotice}
     />,
   );
 });

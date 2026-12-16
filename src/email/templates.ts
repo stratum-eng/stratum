@@ -706,6 +706,8 @@ export interface OrgInviteForAccountEmailData {
   orgSlug: string;
   /** The username of the admin who sent the invite. */
   invitedBy: string;
+  /** The instance's dashboard, where the invite waits with Join and Decline (SI-246). */
+  dashboardUrl: string;
 }
 
 /**
@@ -719,15 +721,18 @@ export function getOrgInviteForAccountEmail(data: OrgInviteForAccountEmailData):
   text: string;
   html: string;
 } {
-  const { orgSlug, invitedBy } = data;
+  const { orgSlug, invitedBy, dashboardUrl } = data;
   const subject = `@${invitedBy} invited you to ${orgSlug} on Stratum`;
   const lead = `@${invitedBy} invited your Stratum account to join the ${orgSlug} organization.`;
-  const accept = `To join, ask your agent to accept the invite to ${orgSlug} (the stratum_accept_org_invite MCP tool). The invite works for 14 days. If you don't know this organization, ignore this email.`;
+  const accept = `To join, sign in and choose Join on your dashboard: ${dashboardUrl}`;
+  const agent = `Or ask your agent to accept the invite to ${orgSlug} (the stratum_accept_org_invite MCP tool). The invite works for 14 days. If you don't know this organization, ignore this email or choose Decline.`;
   const text = `Hi there,
 
 ${lead}
 
 ${accept}
+
+${agent}
 
 --
 Stratum
@@ -742,8 +747,17 @@ Your code management platform`;
     <div class="text-secondary" style="${paragraph}">
       ${escapeHtml(lead)}
     </div>
-    <div class="text-secondary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 14px; line-height: 1.6; color: #a0a0a0;">
-      ${escapeHtml(accept)}
+    <table role="presentation" cellspacing="0" cellpadding="0" border="0">
+      <tr>
+        <td style="border-radius: 8px; background-color: #e5e5e5;">
+          <a href="${escapeHtml(dashboardUrl)}" class="button" style="display: inline-block; padding: 12px 28px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 16px; font-weight: 600; color: #0f0f0f; text-decoration: none; border-radius: 8px;">
+            Open your dashboard
+          </a>
+        </td>
+      </tr>
+    </table>
+    <div class="text-secondary" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 14px; line-height: 1.6; color: #a0a0a0; padding-top: 24px;">
+      ${escapeHtml(agent)}
     </div>`;
 
   return { subject, text, html: wrapEmail({ title: subject, body }) };

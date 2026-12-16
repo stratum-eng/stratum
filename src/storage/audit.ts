@@ -65,11 +65,13 @@ export type AuditAction =
   | "signup_invite.created"
   | "signup_invite.deleted"
   // An org admin's invite to a teammate (SI-239): sent, used (a new account
-  // joined, or an existing one was added) and withdrawn. Records the org, the
-  // role and the invite; never the address.
+  // joined, or an existing one was added), withdrawn by an admin, and declined
+  // by the invitee (SI-246). Records the org, the role and the invite; never
+  // the address.
   | "org_invite.sent"
   | "org_invite.accepted"
   | "org_invite.withdrawn"
+  | "org_invite.declined"
   | "webhook.project_id_backfilled"
   | "branch.created"
   | "branch.deleted"
