@@ -384,9 +384,34 @@ export async function applyFlagWrite(
         refusal: { status: 502, message: "The flag could not be saved. Try again." },
       };
     }
+    // Flagship took the value, so it is live; only the KV copy is missing.
+    // Record the flip (it happened) and tell the admin to save it again, so a
+    // later switch back to KV doesn't silently lose it.
+    await auditFlip(env, write, actor, before, "flagship", logger, { kvMirror: "failed" });
+    return {
+      ok: false,
+      refusal: {
+        status: 502,
+        message:
+          "Saved in Flagship, but the copy kept for switching back to KV could not be written. Save the same value again.",
+      },
+    };
   }
 
   const provider: FlagProviderKind = mode.kind === "flagship-api" ? "flagship" : "kv";
+  await auditFlip(env, write, actor, before, provider, logger);
+  return { ok: true, provider };
+}
+
+async function auditFlip(
+  env: Env,
+  write: FlagWrite,
+  actor: { id: string; via: "api" | "page" },
+  before: { value: FlagValue; source: FlagSource },
+  provider: FlagProviderKind,
+  logger: Logger,
+  extra: Record<string, string> = {},
+): Promise<void> {
   await recordAudit(env.DB, logger, {
     action: "flag.changed",
     actorType: "user",
@@ -405,9 +430,9 @@ export async function applyFlagWrite(
             : `project:${write.scope.project}`,
       provider,
       via: actor.via,
+      ...extra,
     },
   });
-  return { ok: true, provider };
 }
 
 function loggerFor(c: AppContext): Logger {

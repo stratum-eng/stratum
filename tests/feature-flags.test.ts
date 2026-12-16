@@ -748,6 +748,23 @@ describe("the flags API and page", () => {
       });
       const page = await (await request("GET", "/admin/flags", { cookie: cookies.admin })).text();
       expect(page).not.toContain(token);
+
+      // Flagship takes the value but the KV copy can't be written: the admin
+      // is told to save again, and the flip that did happen is audited.
+      const put = vi.spyOn(env.STATE, "put").mockRejectedValue(new Error("kv down"));
+      const mirrorFailed = await request("PUT", "/api/admin/flags/entitlements-enforce", {
+        cookie: cookies.admin,
+        json: { value: false },
+      });
+      put.mockRestore();
+      expect(mirrorFailed.status).toBe(502);
+      expect(await mirrorFailed.text()).toContain("Save the same value again");
+      expect(JSON.parse(audits().at(-1)?.detail ?? "{}")).toMatchObject({
+        flag: "entitlements-enforce",
+        provider: "flagship",
+        new: false,
+        kvMirror: "failed",
+      });
     } finally {
       vi.unstubAllGlobals();
     }

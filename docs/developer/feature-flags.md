@@ -2,9 +2,10 @@
 
 Runtime feature flags (SI-264) are on/off switches, or small typed choices, that change
 without a deploy and can apply to one org or one project. They sit behind the
-[OpenFeature](https://openfeature.dev) provider interface: production reads them from
-Cloudflare Flagship, and staging, self-hosted instances and any instance without a
-Flagship binding read them from Stratum's own KV store. Every flag falls back to its
+[OpenFeature](https://openfeature.dev) provider interface. An instance with
+`FLAG_PROVIDER = "flagship"` and a `FLAGS` binding reads them from Cloudflare Flagship;
+every other instance (today that is all of them, production included, until the
+production wiring lands) reads them from Stratum's own KV store. Every flag falls back to its
 env var last, so an instance that stores no flag value behaves exactly as it did when
 the flag was only a var.
 

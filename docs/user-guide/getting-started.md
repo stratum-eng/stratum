@@ -83,6 +83,20 @@ clear the box; a GitHub invite sends nothing, so tell that person yourself. The
 [deployment guide](../developer/deployment.md#invite-only-sign-up) has the
 same steps through the admin API.
 
+#### Feature flags
+
+A few on/off switches can change without a deploy: sign-up mode, the referral
+gate, browser analytics, queued AI reviews, plan enforcement, gated pushes, the
+per-repository merge object and paused CI checks. Signed in as `ADMIN_EMAIL`,
+open `/admin/flags` to see each one's current value and where it comes from
+(a stored value or the env var), and change it for the whole instance or for one
+org or project. The two that decide who can sign up ask you to type the flag's
+name to confirm. Every change is recorded in the audit log. The same is
+available to that account's browser session at `GET`/`PUT /api/admin/flags`; no
+API token or agent can call it. With nothing stored, each switch keeps the value
+of its env var, so an instance you don't touch behaves as before. The
+[feature flags page](../developer/feature-flags.md) covers the rest.
+
 Self-hosting an unmodified Stratum obliges you to nothing. If you modify it and
 other people use your instance over a network, AGPL §13 asks you to offer them
 that version's source — one constant, `STRATUM_SOURCE_URL` in `src/version.ts`,

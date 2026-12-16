@@ -359,9 +359,9 @@ name = "EMAIL"
 # silently start running third-party JS in your users' browsers. Unset = no
 # analytics script is served to anyone.
 # POSTHOG_PUBLIC_KEY = "phc_..."
-# Browser analytics in the app also needs this set to "on" (SI-188). The key can
-# arrive from a deploy-time --var; this flag can't, so turning analytics on is a
-# reviewed change to this file. Anything but "on" leaves it off.
+# Browser analytics in the app also needs this set to "on" (SI-188). Anything
+# but "on" leaves it off. Since SI-264 the instance admin can also turn it on at
+# /admin/flags (an audited flip); without such a flip this var decides.
 # Runtime flag `browser-analytics` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 BROWSER_ANALYTICS = "off"
 POSTHOG_HOST = "https://app.posthog.com"
@@ -885,9 +885,9 @@ GITHUB_APP_SLUG = "stratum-eng"
 # silently start running third-party JS in your users' browsers. Unset = no
 # analytics script is served to anyone.
 # POSTHOG_PUBLIC_KEY = "phc_..."
-# Browser analytics in the app also needs this set to "on" (SI-188). The key can
-# arrive from a deploy-time --var; this flag can't, so turning analytics on is a
-# reviewed change to this file. Anything but "on" leaves it off.
+# Browser analytics in the app also needs this set to "on" (SI-188). Anything
+# but "on" leaves it off. Since SI-264 the instance admin can also turn it on at
+# /admin/flags (an audited flip); without such a flip this var decides.
 # Runtime flag `browser-analytics` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 BROWSER_ANALYTICS = "off"
 POSTHOG_HOST = "https://app.posthog.com"
@@ -1254,9 +1254,9 @@ service = "stratum-ci-executor-staging"
 # silently start running third-party JS in your users' browsers. Unset = no
 # analytics script is served to anyone.
 # POSTHOG_PUBLIC_KEY = "phc_..."
-# Browser analytics in the app also needs this set to "on" (SI-188). The key can
-# arrive from a deploy-time --var; this flag can't, so turning analytics on is a
-# reviewed change to this file. Anything but "on" leaves it off.
+# Browser analytics in the app also needs this set to "on" (SI-188). Anything
+# but "on" leaves it off. Since SI-264 the instance admin can also turn it on at
+# /admin/flags (an audited flip); without such a flip this var decides.
 # Runtime flag `browser-analytics` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 BROWSER_ANALYTICS = "off"
 POSTHOG_HOST = "https://app.posthog.com"
