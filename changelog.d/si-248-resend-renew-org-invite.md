@@ -1,0 +1,2 @@
+### Added
+- **Resend or renew an org invite.** On the org invites page, or with `POST /api/orgs/{slug}/invites/{id}/resend` and `.../renew`, an org admin can send an open invite's email again (once per invite in 24 hours) or give an expired, unused invite a fresh 14 days and send its email. Neither changes the address or role, and no new invite is made, so a retry no longer uses up a slot the way withdrawing and inviting again did. A renewed invite counts toward the org's cap. Both are audited (`org_invite.resent`, `org_invite.renewed`) without the address.
