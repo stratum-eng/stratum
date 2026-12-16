@@ -388,6 +388,22 @@ describe("the empty dashboard's setup steps read the person's own state (SI-270)
     expect(done(await dashboard(TOKENS.loner))).toEqual([false, false, false, false]);
   });
 
+  it("doesn't count a connection bound to a deleted agent", async () => {
+    await env.DB.prepare(
+      `INSERT INTO oauth_clients (id, client_name, redirect_uris, scope, token_endpoint_auth_method, created_at)
+       VALUES ('cli_1', 'Editor', '["http://127.0.0.1/cb"]', 'mcp:read', 'none', '2026-12-01T00:00:00Z')`,
+    ).run();
+    await env.DB.prepare(
+      `INSERT INTO oauth_tokens (id, access_token_hash, client_id, user_id, scope, access_expires_at, created_at, agent_id)
+       VALUES ('tok_1', 'h1', 'cli_1', 'usr_loner', 'mcp:read', '2999-01-01T00:00:00Z', '2026-12-01T00:00:00Z', 'agt_gone')`,
+    ).run();
+    expect(done(await dashboard(TOKENS.loner))).toEqual([false, false, false, false]);
+    await env.DB.prepare(
+      "INSERT INTO agents (id, name, owner_id, token_hash, credential) VALUES ('agt_gone', 'bot', 'usr_loner', 'h4', 'oauth_grant')",
+    ).run();
+    expect(done(await dashboard(TOKENS.loner))).toEqual([false, false, false, true]);
+  });
+
   it("shows a step not done, not an error, when its lookup fails", async () => {
     await env.DB.prepare("DROP TABLE github_app_installations").run();
     expect(done(await dashboard(TOKENS.writer))).toEqual([true, false, false, false]);

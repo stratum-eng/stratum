@@ -26,7 +26,7 @@ ul.settings-help { padding-left: 1.25rem; }
 }
 
 /* Where to point a coding agent (SI-286): the MCP address and the command, above the connections list. */
-.connect-agent { scroll-margin-top: 1rem; margin-bottom: var(--space-4); padding-bottom: var(--space-4); border-bottom: 1px solid var(--border); }
+.connect-agent { scroll-margin-top: var(--space-4); margin-bottom: var(--space-4); padding-bottom: var(--space-4); border-bottom: 1px solid var(--border); }
 .connect-agent-title { font-size: var(--text-sm); font-weight: 600; color: var(--text-body); margin-bottom: var(--space-2); }
 
 

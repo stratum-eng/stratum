@@ -405,7 +405,13 @@ async function dashboardSetup(
     // SI-286: an MCP connection, or an agent with a token of its own (an
     // agent made on the consent screen has none, and comes with a grant).
     Promise.all([
-      listGrantsForUser(db, logger, user.id).then((g) => g.success && g.data.length > 0),
+      // A grant bound to a deleted agent no longer authenticates, so it
+      // doesn't count; "Me" grants and named-agent grants do.
+      listGrantsForUser(db, logger, user.id).then(
+        (g) =>
+          g.success &&
+          g.data.some((grant) => grant.agent === undefined || grant.agent.name !== undefined),
+      ),
       listAgents(db, user.id, logger).then(
         (a) => a.success && a.data.some((agent) => agent.credential !== "oauth_grant"),
       ),
