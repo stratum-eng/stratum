@@ -8,7 +8,8 @@
  * that covers the repository.
  *
  * Every call mints its own token, narrowed to the one repository and to
- * `pull_requests: read`, and drops it when the call ends: it is never cached,
+ * `pull_requests: read` (plus `issues: read` when the installation has it, for
+ * the conversation comments), and drops it when the call ends: it is never cached,
  * returned or logged. The App is the only credential accepted (a narrowed
  * token never falls back to the instance PAT), and the repository has to be
  * the one the project is linked to.
@@ -90,6 +91,12 @@ export interface PullRequestFeedback {
   comments: PullRequestConversationComment[];
   /** Lists that had more than {@link MAX_PAGES} pages, cut to their oldest items. */
   truncated?: ("reviews" | "reviewComments" | "comments")[];
+  /**
+   * Set when GitHub would not let the App read the conversation comments (an
+   * installation without the Issues permission, on some repositories): the
+   * reviews and review comments are still returned, and `comments` is empty.
+   */
+  commentsUnavailable?: string;
 }
 
 /** The message for a project GitHub will not let Stratum read for. */
@@ -131,10 +138,10 @@ function sameName(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
+type ListRead = Result<{ items: unknown[]; truncated: boolean }, AppError>;
+
 /** Every page of one list, up to {@link MAX_PAGES}. */
-async function readAll(
-  fetchPage: (page: number) => Promise<GitHubPageResult>,
-): Promise<Result<{ items: unknown[]; truncated: boolean }, AppError>> {
+async function readAll(fetchPage: (page: number) => Promise<GitHubPageResult>): Promise<ListRead> {
   const items: unknown[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
     const result = await fetchPage(page);
@@ -146,7 +153,7 @@ async function readAll(
             : "GitHub could not be read for this pull request's feedback. Try again shortly.",
           result.rateLimited ? "GITHUB_RATE_LIMITED" : "GITHUB_ERROR",
           result.rateLimited ? 503 : 502,
-          { githubStatus: result.status },
+          { githubStatus: result.status, rateLimited: result.rateLimited },
         ),
       );
     }
@@ -229,7 +236,12 @@ export async function readPullRequestFeedback(
       repo,
       principal: projectPrincipal(project),
       project,
-      repoScope: { permissions: { pull_requests: "read" } },
+      // Conversation comments come from the Issues API, which takes either
+      // permission; `issues` is asked for only when the installation has it.
+      repoScope: {
+        permissions: { pull_requests: "read" },
+        optionalPermissions: { issues: "read" },
+      },
     },
     logger,
   );
@@ -280,13 +292,24 @@ export async function readPullRequestFeedback(
   ]);
   if (!reviews.success) return reviews;
   if (!reviewComments.success) return reviewComments;
-  if (!comments.success) return comments;
+  // The reviews are what an agent most needs: a refusal on the conversation
+  // comments alone (403 or 404 from GitHub) leaves them out and says so.
+  let commentsUnavailable: string | undefined;
+  let commentItems: unknown[] = [];
+  if (comments.success) {
+    commentItems = comments.data.items;
+  } else if (commentsRefused(comments.error)) {
+    commentsUnavailable =
+      "GitHub would not let Stratum's App read this pull request's conversation comments. Granting the App the Issues (read) permission on the repository lets it.";
+  } else {
+    return comments;
+  }
 
   const promotedAt = change.promotedAt;
   const truncated: NonNullable<PullRequestFeedback["truncated"]> = [];
   if (reviews.data.truncated) truncated.push("reviews");
   if (reviewComments.data.truncated) truncated.push("reviewComments");
-  if (comments.data.truncated) truncated.push("comments");
+  if (comments.success && comments.data.truncated) truncated.push("comments");
 
   return ok({
     changeId: change.id,
@@ -333,7 +356,7 @@ export async function readPullRequestFeedback(
         },
       ];
     }),
-    comments: comments.data.items.flatMap((item): PullRequestConversationComment[] => {
+    comments: commentItems.flatMap((item): PullRequestConversationComment[] => {
       const id = isObject(item) ? int(item.id) : null;
       if (!isObject(item) || id === null) return [];
       const createdAt = str(item.created_at);
@@ -349,5 +372,12 @@ export async function readPullRequestFeedback(
       ];
     }),
     ...(truncated.length > 0 ? { truncated } : {}),
+    ...(commentsUnavailable !== undefined ? { commentsUnavailable } : {}),
   });
+}
+
+/** Whether a list read failed because GitHub refused it, not because it was down or busy. */
+function commentsRefused(error: AppError): boolean {
+  const status = error.context?.githubStatus;
+  return error.context?.rateLimited !== true && (status === 403 || status === 404);
 }

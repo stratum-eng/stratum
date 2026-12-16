@@ -256,6 +256,12 @@ beforeEach(async () => {
       githubCalls.push({ path: url.pathname, authorization: headers.get("authorization") });
       const page = Number(url.searchParams.get("page") ?? "1");
       const answer = github[url.pathname];
+      if (answer === "forbidden") {
+        return Response.json(
+          { message: "Resource not accessible by integration" },
+          { status: 403 },
+        );
+      }
       if (answer === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
@@ -359,7 +365,10 @@ describe("GET /api/changes/:id/pr-feedback", () => {
       owner: "acme",
       repo: "app",
       principal: { type: "user", id: "usr_owner" },
-      repoScope: { permissions: { pull_requests: "read" } },
+      repoScope: {
+        permissions: { pull_requests: "read" },
+        optionalPermissions: { issues: "read" },
+      },
     });
     expect(target?.project?.id).toBe(PROJECT.id);
 
@@ -422,6 +431,25 @@ describe("GET /api/changes/:id/pr-feedback", () => {
     expect(JSON.stringify(res.body)).not.toContain("acme");
     expect((await api("/api/changes/chg_missing/pr-feedback")).status).toBe(404);
     expect(resolveGitHubToken).not.toHaveBeenCalled();
+  });
+
+  it("still returns the reviews when GitHub refuses the conversation comments", async () => {
+    github["/repos/acme/app/issues/7/comments"] = "forbidden";
+    const res = await api<Feedback & { commentsUnavailable?: string }>(
+      `/api/changes/${promoted}/pr-feedback`,
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.reviews.map((r) => r.id)).toEqual([11, 12]);
+    expect(res.body.reviewComments.map((c) => c.id)).toEqual([21, 22]);
+    expect(res.body.comments).toEqual([]);
+    expect(res.body.commentsUnavailable).toMatch(/Issues \(read\) permission/);
+  });
+
+  it("fails the read when GitHub refuses the reviews", async () => {
+    github["/repos/acme/app/pulls/7/reviews"] = "forbidden";
+    const res = await api<{ code: string }>(`/api/changes/${promoted}/pr-feedback`);
+    expect(res.status).toBe(502);
+    expect(res.body.code).toBe("GITHUB_ERROR");
   });
 
   it("reports a merged pull request as merged", async () => {
