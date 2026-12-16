@@ -180,6 +180,7 @@ const DOCS = "https://docs.usestratum.dev";
 /** The page's sections, in order, for the jump links under the heading. */
 const SECTIONS: ReadonlyArray<readonly [id: string, label: string]> = [
   ["account", "Account"],
+  ["organizations", "Organizations"],
   ["privacy", "Privacy"],
   ["tokens", "API tokens"],
   ["connections", "Connected apps"],
@@ -422,6 +423,158 @@ const AccountCard: FC<{
   </div>
 );
 
+/** What the create-organization form refused (SI-269): a field, or the whole request. */
+export interface CreateOrgFormError {
+  field?: "name" | "slug";
+  message: string;
+}
+
+/** What was typed into the create-organization form, kept when it is refused. */
+export interface CreateOrgFormValues {
+  name: string;
+  slug: string;
+}
+
+const CREATE_ORG_IDS = { name: "create-org-name", slug: "create-org-slug" } as const;
+
+/**
+ * Create an organization (SI-269). Posts a form body to `POST /api/orgs`, the
+ * same creation as the API; that route re-renders this form, with the reason
+ * under the field and what was typed kept, when it refuses. `novalidate`
+ * because the server says why in words, not the browser's bubble.
+ */
+const CreateOrgForm: FC<{
+  values?: CreateOrgFormValues | undefined;
+  error?: CreateOrgFormError | undefined;
+}> = ({ values, error }) => {
+  const slugError = error?.field === "slug" ? error.message : undefined;
+  const nameError = error?.field === "name" ? error.message : undefined;
+  return (
+    <form method="post" action="/api/orgs" class="settings-form" novalidate>
+      <label>
+        Slug
+        <input
+          {...fieldAttrs(CREATE_ORG_IDS.slug, slugError, "create-org-slug-help")}
+          type="text"
+          name="slug"
+          value={values?.slug ?? ""}
+          required
+          maxlength={64}
+          autocomplete="off"
+          spellcheck={false}
+        />
+      </label>
+      <FieldError for={CREATE_ORG_IDS.slug} message={slugError} />
+      <p class="settings-help" id="create-org-slug-help">
+        The organization's namespace, as in <code>@slug/project</code>. 1 to 64 letters, numbers,
+        hyphens or underscores. It can't be changed later.
+      </p>
+      <label>
+        Display name
+        <input
+          {...fieldAttrs(CREATE_ORG_IDS.name, nameError)}
+          type="text"
+          name="name"
+          value={values?.name ?? ""}
+          required
+          autocomplete="organization"
+        />
+      </label>
+      <FieldError for={CREATE_ORG_IDS.name} message={nameError} />
+      <button type="submit" class="btn btn-primary">
+        Create organization
+      </button>
+    </form>
+  );
+};
+
+/**
+ * The Organizations card: the orgs this account administers, with links to
+ * their members, invites and usage, and the form to create one. Always shown,
+ * so someone with no organization yet can start one here.
+ */
+const OrganizationsCard: FC<{ adminOrgs: { slug: string; name: string }[] }> = ({ adminOrgs }) => (
+  <div class="card" id="organizations">
+    <h2>Organizations</h2>
+    {adminOrgs.length === 0 ? (
+      <p class="settings-help">
+        You don't administer an organization yet. Create one below, then invite your team from its
+        members page.
+      </p>
+    ) : (
+      <>
+        <p class="settings-help">
+          Change members' roles, invite teammates and see what AI reviews cost this month in an
+          organization you administer.
+        </p>
+        <div class="table-scroll">
+          <table class="table">
+            <tbody>
+              {adminOrgs.map((org) => (
+                <tr key={org.slug}>
+                  <td class="cell-primary">{org.name}</td>
+                  <td class="cell-actions">
+                    <a class="btn btn-small" href={`/orgs/${org.slug}/members`}>
+                      Members
+                    </a>{" "}
+                    <a class="btn btn-small" href={`/orgs/${org.slug}/invites`}>
+                      Invites
+                    </a>{" "}
+                    <a class="btn btn-small" href={`/orgs/${org.slug}/usage`}>
+                      Usage
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </>
+    )}
+    <h3>Create an organization</h3>
+    <CreateOrgForm />
+  </div>
+);
+
+interface CreateOrgPageProps {
+  user: { id: string; email: string; username: string; displayName?: string | undefined };
+  values: CreateOrgFormValues;
+  error: CreateOrgFormError;
+}
+
+/**
+ * The create-organization form on its own, as `POST /api/orgs` answers a
+ * refused form post (SI-269): the reason, linked down to the field it is
+ * about, and the form as it was left.
+ */
+const CreateOrgPage: FC<CreateOrgPageProps> = ({ user, values, error }) => (
+  <Layout title="Create an organization" user={user} active="settings">
+    <div class="page-header">
+      <h1>Create an organization</h1>
+      <a class="btn" href="/settings#organizations">
+        Back to settings
+      </a>
+    </div>
+    <div class="card card-error" role="alert">
+      <p class="settings-help settings-notice">
+        {error.field !== undefined ? (
+          <a href={`#${CREATE_ORG_IDS[error.field]}`}>{error.message}</a>
+        ) : (
+          error.message
+        )}
+      </p>
+    </div>
+    <div class="card" id="organizations">
+      <CreateOrgForm values={values} error={error} />
+    </div>
+  </Layout>
+);
+
+/** `CreateOrgPage` as markup, for the route in `src/routes/orgs.ts`, which is not JSX. */
+export function createOrgPage(props: CreateOrgPageProps) {
+  return <CreateOrgPage {...props} />;
+}
+
 /**
  * Connecting a GitHub account so promoted pull requests are opened as the
  * person. The consent is this card's text: what Stratum keeps, what it will do
@@ -581,37 +734,7 @@ export const SettingsPage: FC<SettingsPageProps> = ({
         formValues={formValues}
       />
 
-      {adminOrgs !== undefined && adminOrgs.length > 0 && (
-        <div class="card" id="organizations">
-          <h2>Organizations</h2>
-          <p class="settings-help">
-            Change members' roles, invite teammates and see what AI reviews cost this month in an
-            organization you administer.
-          </p>
-          <div class="table-scroll">
-            <table class="table">
-              <tbody>
-                {adminOrgs.map((org) => (
-                  <tr key={org.slug}>
-                    <td class="cell-primary">{org.name}</td>
-                    <td class="cell-actions">
-                      <a class="btn btn-small" href={`/orgs/${org.slug}/members`}>
-                        Members
-                      </a>{" "}
-                      <a class="btn btn-small" href={`/orgs/${org.slug}/invites`}>
-                        Invites
-                      </a>{" "}
-                      <a class="btn btn-small" href={`/orgs/${org.slug}/usage`}>
-                        Usage
-                      </a>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+      <OrganizationsCard adminOrgs={adminOrgs ?? []} />
 
       {invites !== undefined && (
         <InviteCodesCard

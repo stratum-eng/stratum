@@ -39,7 +39,16 @@ teammates can see it. Teammates who join the organization can't see a project
 imported into your own namespace (`@you/...`) until you move it, from the
 project's **Settings** page
 ([Moving a personal import](importing.md#moving-a-personal-import-into-an-organization)).
-Ask your agent, connected as **Me** (see the [MCP guide](mcp.md)):
+
+In the browser, open **Settings** and, under **Organizations**, fill in
+**Create an organization**: a slug (1 to 64 letters, numbers, hyphens or
+underscores, used as the namespace `@slug/...`) and a display name. You become
+its admin and land on its members page, ready to invite your team. A slug that
+is taken, or is someone's username, is refused with the reason under the field.
+The form works only from a signed-in browser; an agent or API token uses the
+API or MCP instead.
+
+Or ask your agent, connected as **Me** (see the [MCP guide](mcp.md)):
 
 ```text
 Create an organization called Acme with the slug acme.
