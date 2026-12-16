@@ -510,10 +510,6 @@ jobs:
           node-version: "22"
           # No npm cache: an agent in this job could poison what later runs restore.
 
-      - name: Install
-        if: matrix.role != 'reviewer'
-        run: npm ci
-
       # The designer takes screenshots with the Google Chrome the runner image
       # ships (Playwright's `--channel chrome`), so nothing is downloaded:
       # Playwright's own browser builds come from a Cloud Storage bucket this
@@ -592,6 +588,15 @@ jobs:
             echo "::error::sudo still works after removing the runner's sudoers entry; refusing to start the agent."
             exit 1
           fi
+
+      # Dependencies go in only now, as the unprivileged runner user, after the
+      # relay and the sandbox are in place (SI-303). Lifecycle scripts are off;
+      # only the packages named here, pinned by the lockfile, run theirs.
+      - name: Install
+        if: matrix.role != 'reviewer'
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild @biomejs/biome esbuild workerd
 
       - name: ${{ matrix.role }}
         id: claude
