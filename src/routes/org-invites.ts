@@ -251,14 +251,14 @@ export async function acceptOrgInvite(
   const { org, userId } = input;
   let invite: OrgInvite | null;
   try {
-    invite = await findOpenOrgInviteForOrg(db, org.id, {
-      email: input.email,
-      githubId: input.githubId,
-    });
     // Given an id (the dashboard's Join), only that invite will do.
-    if (invite !== null && input.inviteId !== undefined && invite.id !== input.inviteId) {
-      invite = null;
-    }
+    invite = await findOpenOrgInviteForOrg(
+      db,
+      org.id,
+      { email: input.email, githubId: input.githubId },
+      new Date(),
+      input.inviteId,
+    );
     if (invite === null || !(await claimOrgInviteFor(db, invite.id, userId))) {
       return { ok: false, reason: "none" };
     }

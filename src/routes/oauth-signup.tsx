@@ -482,7 +482,13 @@ app.post("/", async (c) => {
     const delivery = recordSignupAdmission(
       c.env,
       admission,
-      { userId, email: record.email, inviteCode, source: `${record.provider}_oauth` },
+      {
+        userId,
+        email: record.email,
+        inviteCode,
+        source: `${record.provider}_oauth`,
+        githubId: record.github?.id,
+      },
       logger,
     );
     const waitUntil = getWaitUntil(c);

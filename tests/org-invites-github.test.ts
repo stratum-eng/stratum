@@ -5,7 +5,7 @@ import {
   claimSignupAdmission,
   recordSignupAdmission,
 } from "../src/beta/signup-access";
-import { myOrgInvites, orgInvitesRouter } from "../src/routes/org-invites";
+import { acceptOrgInvite, myOrgInvites, orgInvitesRouter } from "../src/routes/org-invites";
 import { isGithubLogin, resolveGithubLogin } from "../src/services/github-login";
 import { addOrgMember, createOrg, getOrgMemberRole } from "../src/storage/orgs";
 import { createSignupInvite, markSignupInviteAccepted } from "../src/storage/signup-invites";
@@ -121,7 +121,13 @@ async function githubSignUp(
   await recordSignupAdmission(
     env,
     admission,
-    { userId, email: identity.email, inviteCode: "", source: "github" },
+    {
+      userId,
+      email: identity.email,
+      inviteCode: "",
+      source: "github",
+      githubId: identity.githubId,
+    },
     logger,
   );
   return { admitted: true as const };
@@ -263,6 +269,58 @@ describe("org invites by GitHub username (SI-250)", () => {
     expect(accepted.status).toBe(200);
     const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_linked");
     expect(role.success && role.data).toBe("member");
+  });
+
+  it("joins through a GitHub invite when an instance invite admitted the sign-up", async () => {
+    stubGithub();
+    const { env, raw, call, orgId } = await setup();
+    await call("POST", "/api/orgs/acme/invites", { github: "octocat" });
+    // The instance invite to the address is found first and admits the sign-up.
+    await createSignupInvite(env.DB, { email: "cat@new.test" });
+    const result = await githubSignUp(
+      env,
+      raw,
+      { email: "cat@new.test", githubLogin: "octocat", githubId: "583231" },
+      "usr_cat",
+    );
+    expect(result.admitted).toBe(true);
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_cat");
+    expect(role.success && role.data).toBe("member");
+    const open = raw
+      .prepare("SELECT COUNT(*) AS n FROM org_invites WHERE accepted_at IS NULL")
+      .get() as { n: number };
+    expect(open.n).toBe(0);
+  });
+
+  it("accepts the invite the Join button names when an account holds two to one org", async () => {
+    stubGithub();
+    const { env, raw, call } = await setup();
+    const byEmail = await call("POST", "/api/orgs/acme/invites", {
+      email: "octo@elsewhere.test",
+    });
+    expect(byEmail.status).toBe(201);
+    const byGithub = await call("POST", "/api/orgs/acme/invites", {
+      github: "octocat",
+      role: "admin",
+    });
+    const { invite } = (await byGithub.json()) as { invite: { id: string } };
+    const org = raw.prepare("SELECT * FROM orgs WHERE slug = 'acme'").get() as Record<
+      string,
+      string
+    >;
+    const joined = await acceptOrgInvite(env.DB, logger, {
+      org: { id: org.id, slug: org.slug } as never,
+      userId: "usr_linked",
+      via: "dashboard",
+      inviteId: invite.id,
+      email: "octo@elsewhere.test",
+      githubId: "583231",
+    });
+    expect(joined.ok).toBe(true);
+    const accepted = raw
+      .prepare("SELECT id FROM org_invites WHERE accepted_at IS NOT NULL")
+      .all() as { id: string }[];
+    expect(accepted.map((row) => row.id)).toEqual([invite.id]);
   });
 
   it("has no email to resend for a GitHub invite", async () => {

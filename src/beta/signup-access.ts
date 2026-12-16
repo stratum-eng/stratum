@@ -216,30 +216,46 @@ export async function releaseSignupAdmission(
 export async function recordSignupAdmission(
   env: Env,
   admission: { inviteId?: string; usedCode: boolean },
-  account: { userId: string; email: string; inviteCode: string; source: string },
+  account: {
+    userId: string;
+    email: string;
+    inviteCode: string;
+    source: string;
+    /** GitHub's numeric id from the sign-in, so a GitHub org invite is taken up too. */
+    githubId?: string;
+  },
   logger: Logger,
 ): Promise<void> {
   if (admission.inviteId !== undefined && isOrgInviteId(admission.inviteId)) {
     await joinInvitingOrg(env, admission.inviteId, account.userId, logger);
   } else if (admission.inviteId !== undefined) {
     await markSignupInviteAccepted(env.DB, admission.inviteId, account.userId);
-    // An org may have invited the same address too: the account still joins.
-    await joinOpenOrgInvite(env, account.email, account.userId, logger);
+    // An org may have invited the same address or GitHub account too: the
+    // account still joins.
+    await joinOpenOrgInvite(
+      env,
+      { email: account.email, githubId: account.githubId },
+      account.userId,
+      logger,
+    );
   }
   if (admission.usedCode) {
     await admitAndDeliverCodes(env, account, logger);
   }
 }
 
-/** Take up an org's open invite to this email, if any, for a new account. Never throws. */
+/**
+ * Take up an org's open invite to this email, or to this GitHub account, if
+ * any, for a new account. Never throws.
+ */
 async function joinOpenOrgInvite(
   env: Env,
-  email: string,
+  identity: SignupIdentity,
   userId: string,
   logger: Logger,
 ): Promise<void> {
   try {
-    const invite = await findOpenOrgInvite(env.DB, email);
+    const invite = await findOrgInviteFor(env.DB, identity);
     if (invite === null || !(await claimOrgInvite(env.DB, invite.id))) return;
     await joinInvitingOrg(env, invite.id, userId, logger);
   } catch (error) {

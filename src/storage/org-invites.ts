@@ -171,16 +171,20 @@ export async function findOpenOrgInviteForOrg(
   orgId: string,
   invitee: InviteeIdentity,
   now: Date = new Date(),
+  inviteId?: string,
 ): Promise<OrgInvite | null> {
   const match = inviteeMatch(invitee);
+  // With an id, only that invite (the dashboard's Join), so a person holding
+  // both an email and a GitHub invite to one org can pick either.
+  const byId = inviteId === undefined ? "" : " AND id = ?";
   const row = await db
     .prepare(
       `SELECT ${COLUMNS} FROM org_invites
-        WHERE org_id = ? AND ${match.sql} AND accepted_at IS NULL AND withdrawn_at IS NULL
+        WHERE org_id = ? AND ${match.sql}${byId} AND accepted_at IS NULL AND withdrawn_at IS NULL
           AND expires_at > ?
         ORDER BY created_at LIMIT 1`,
     )
-    .bind(orgId, ...match.values, now.toISOString())
+    .bind(orgId, ...match.values, ...(inviteId === undefined ? [] : [inviteId]), now.toISOString())
     .first<OrgInviteRow>();
   return row ? fromRow(row) : null;
 }
