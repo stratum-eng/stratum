@@ -1,0 +1,2 @@
+### Changed
+- **Settings shows where to point your coding agent.** Connected applications now gives this instance's full MCP address (`https://<instance>/mcp`) and the Claude Code command to add it, each selected whole with one click, plus what the consent page's "Connect as" choice means. The empty dashboard's setup steps gain a fourth, **Connect your coding agent**, which links there and shows Done once you have an MCP connection or an agent token. Quick start step 4 explains choosing **Me** or **A new agent**.

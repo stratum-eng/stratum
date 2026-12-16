@@ -133,6 +133,11 @@ interface SettingsPageProps {
   tokenBindingLabels?: ReadonlyMap<string, string>;
   /** MCP clients the user has authorized over OAuth (#349). */
   oauthGrants: OAuthGrantSummary[];
+  /**
+   * This instance's full MCP address (SI-286), from `mcpEndpointUrl`. Absent
+   * when no address could be built; the card then names the bare path.
+   */
+  mcpUrl?: string;
   /** True when the listing could not be READ, as opposed to being empty.
    * "No applications connected" is a reassurance, and it must not be shown to
    * someone whose connection list we simply failed to load. */
@@ -164,6 +169,66 @@ export type GitHubConnectionView =
   | { state: "connected"; githubLogin: string; connectedAt: string }
   | { state: "not_connected"; canConnect: boolean }
   | { state: "unknown" };
+
+/**
+ * This instance's MCP address for the Settings page (SI-286): `APP_URL` when
+ * the operator set one, else the origin of the request that loaded the page.
+ * Only an http(s) origin is used, and only its origin, so a path or query on
+ * either can't reach the page. Null when neither gives one.
+ */
+export function mcpEndpointUrl(appUrl: string | undefined, requestUrl: string): string | null {
+  const configured = appUrl?.trim();
+  const source = configured !== undefined && configured.length > 0 ? configured : requestUrl;
+  try {
+    const url = new URL(source);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return `${url.origin}/mcp`;
+  } catch {
+    return null;
+  }
+}
+
+/** The Claude Code command that adds this instance's MCP server. */
+export function claudeCodeMcpCommand(mcpUrl: string): string {
+  return `claude mcp add --transport http stratum ${mcpUrl}`;
+}
+
+/**
+ * Where to point a coding agent (SI-286): the full MCP address and the Claude
+ * Code command, and what the consent page's "Connect as" choice means. Both
+ * are selected whole on a click (`.cli-command`), so the page still needs no
+ * script: the settings page renders none unless it is showing a new token.
+ */
+const ConnectAgentSection: FC<{ mcpUrl?: string }> = ({ mcpUrl }) => {
+  if (mcpUrl === undefined) {
+    return (
+      <p class="settings-help" id="connect-agent">
+        Point your coding agent&rsquo;s MCP client at <code>/mcp</code> on this instance and it will
+        ask for access.
+      </p>
+    );
+  }
+  return (
+    <div id="connect-agent" class="connect-agent">
+      <h3 class="connect-agent-title">Connect your coding agent</h3>
+      <p class="settings-help">MCP address:</p>
+      <pre class="cli-command" id="mcp-url">
+        {mcpUrl}
+      </pre>
+      <p class="settings-help">In Claude Code, run:</p>
+      <pre class="cli-command" id="mcp-command">
+        {claudeCodeMcpCommand(mcpUrl)}
+      </pre>
+      <p class="cli-command-hint">Click the address or the command to select all of it.</p>
+      <p class="settings-help">
+        Your agent opens a Stratum page that asks who it connects as. Choose <strong>Me</strong> to
+        let it do everything you can, or <strong>A new agent</strong> to give it its own identity:
+        it can open and promote changes and file issues, but it can&rsquo;t merge, reject, review or
+        triage issues.
+      </p>
+    </div>
+  );
+};
 
 const SCOPE_LABEL: Record<ApiTokenScope, string> = {
   read: "Read-only",
@@ -646,6 +711,7 @@ export const SettingsPage: FC<SettingsPageProps> = ({
   apiTokens,
   tokenBindingLabels,
   oauthGrants,
+  mcpUrl,
   oauthGrantsUnavailable,
   freshToken,
   notice,
@@ -901,11 +967,12 @@ export const SettingsPage: FC<SettingsPageProps> = ({
 
       <div class="card" id="connections">
         <h2>Connected applications</h2>
+        <ConnectAgentSection {...(mcpUrl !== undefined ? { mcpUrl } : {})} />
         <p class="settings-help">
-          Editors and agents you have authorized to reach Stratum over MCP at <code>/mcp</code>.
-          Each one acts as you or as the agent you chose when you connected it, within the access
-          you granted it. Disconnecting takes effect immediately, and an agent created for a
-          connection stops working with it.
+          Editors and agents you have authorized to reach Stratum over MCP. Each one acts as you or
+          as the agent you chose when you connected it, within the access you granted it.
+          Disconnecting takes effect immediately, and an agent created for a connection stops
+          working with it.
         </p>
         {oauthGrantsUnavailable ? (
           <p class="settings-help">
@@ -913,10 +980,7 @@ export const SettingsPage: FC<SettingsPageProps> = ({
             Nothing has been disconnected &mdash; try again shortly.
           </p>
         ) : oauthGrants.length === 0 ? (
-          <p class="settings-help">
-            No applications connected. Point your editor&rsquo;s MCP client at <code>/mcp</code> on
-            this instance and it will ask for access.
-          </p>
+          <p class="settings-help">No applications connected yet.</p>
         ) : (
           <div class="table-scroll">
             <table class="table table-stack">

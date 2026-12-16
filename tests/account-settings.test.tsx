@@ -13,6 +13,7 @@ import { renderToString } from "hono/jsx/dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types";
 import { InviteCodesCard } from "../src/ui/pages/invite-codes";
+import { mcpEndpointUrl } from "../src/ui/pages/settings";
 
 vi.mock("../src/storage/users", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/storage/users")>()),
@@ -271,6 +272,53 @@ describe("GET /settings: account", () => {
     expect(html).toContain("have not been lost");
     expect(html).not.toContain("You have no invite codes");
     expect(html).toContain("@alice");
+  });
+});
+
+describe("GET /settings: where to point a coding agent (SI-286)", () => {
+  it("shows the full MCP address and the Claude Code command, from the request's origin", async () => {
+    const html = await (
+      await makeApp().fetch(new Request("https://stratum.test/settings"), makeEnv())
+    ).text();
+    expect(html).toContain('id="connect-agent"');
+    expect(html).toMatch(
+      /<pre class="cli-command" id="mcp-url">\s*https:\/\/stratum\.test\/mcp\s*<\/pre>/,
+    );
+    expect(html).toMatch(
+      /<pre class="cli-command" id="mcp-command">\s*claude mcp add --transport http stratum https:\/\/stratum\.test\/mcp\s*<\/pre>/,
+    );
+    // Selected on a click, so the page still carries no script.
+    expect(html).not.toMatch(/<script/i);
+    expect(html).toContain("<strong>Me</strong>");
+    expect(html).toContain("<strong>A new agent</strong>");
+  });
+
+  it("uses the configured APP_URL over the request's host", async () => {
+    const html = await (
+      await makeApp().fetch(
+        new Request("https://other.example/settings"),
+        makeEnv({ APP_URL: "https://app.example.dev/" }),
+      )
+    ).text();
+    expect(html).toMatch(/id="mcp-url">\s*https:\/\/app\.example\.dev\/mcp\s*</);
+    expect(html).not.toContain("other.example/mcp");
+  });
+});
+
+describe("mcpEndpointUrl (SI-286)", () => {
+  it("keeps only the origin, of APP_URL first, then the request", () => {
+    expect(mcpEndpointUrl("https://app.example.dev/x?y=1", "https://req.test/settings")).toBe(
+      "https://app.example.dev/mcp",
+    );
+    expect(mcpEndpointUrl("  ", "https://req.test/settings?tab=1#a")).toBe("https://req.test/mcp");
+    expect(mcpEndpointUrl(undefined, "http://localhost:8787/settings")).toBe(
+      "http://localhost:8787/mcp",
+    );
+  });
+
+  it("gives nothing for a non-http origin or an unparseable one", () => {
+    expect(mcpEndpointUrl("javascript:alert(1)", "https://req.test/")).toBeNull();
+    expect(mcpEndpointUrl("not a url", "https://req.test/")).toBeNull();
   });
 });
 
