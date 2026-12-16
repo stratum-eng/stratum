@@ -501,6 +501,12 @@ review:
   inlineMinorFindings: true
   # Optional. The most one AI review of a change may spend, in dollars.
   budgetUsd: 0.10
+  # Optional. true checks each finding against the code it cites in a second
+  # call, and drops the ones that do not hold. Off by default.
+  verify: true
+  # Optional, with verify. The model that second call uses. Defaults to the
+  # review's own model.
+  verifyModel: openai/gpt-5.6-luna
 ```
 
 `inlineComments` is not guidance: the reviewer never sees it. It decides only
@@ -522,6 +528,23 @@ on its own, so a re-run starts from zero. It applies on top of the instance's
 daily and monthly budgets, never instead of them, and has no effect on review
 through a project's own provider key. A value that is not a number above zero
 is ignored, and the review's findings say so.
+
+`verify` is not guidance either. With `verify: true`, once every part of the
+review has answered, a second call is shown each finding with the lines of the
+file it cites (at the reviewed commit) and the change's diff for that file, and
+confirms or drops it. A dropped finding is not posted and does not fail the
+change; it is kept with the verifier's reason in the stored review. A finding
+the verifier can't check stands as reported, and the review's text says how
+many were not verified and why: its call was refused by a budget, ran out of
+time, or answered something that couldn't be read. Nothing that goes wrong in
+the verify call can drop a finding. The call adds model tokens to every review
+that has findings, and they count toward the same token allowance and budgets
+as the review's, `budgetUsd` included. It uses the review's own provider, so
+with a project's own key `verifyModel` must be a model that provider serves. It
+runs inside the review's deadline, so it suits a review run as a job
+(`ASYNC_REVIEW`), whose budget leaves room for the extra call. A value other
+than `true` or `false`, or a `verifyModel` that is not a model name, is ignored
+and the review's findings say so.
 
 Globs are repository paths: `**` crosses directories, `*` and `?` stay within
 one, and a glob with no `/` (`*.sql`) matches the file name at any depth.
