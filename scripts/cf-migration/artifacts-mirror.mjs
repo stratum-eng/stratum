@@ -41,7 +41,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cfClient, checkedAccountId, requireEnv } from "./cf-api.mjs";
+import { cfClient, checkedAccountId, makePacer, requireEnv } from "./cf-api.mjs";
 
 const ARTIFACTS_HOST_SUFFIX = ".artifacts.cloudflare.net";
 /** Repo and namespace names as Artifacts accepts them; also keeps them safe in a path. */
@@ -255,8 +255,11 @@ export async function main(argv = process.argv.slice(2), env = process.env, deps
   const opts = parseArgs(argv);
   const cfg = readConfig(env);
   const childEnv = scrubbedEnv(env);
-  const source = cfClient({ ...cfg.source, label: "source", ...deps });
-  const target = cfClient({ ...cfg.target, label: "target", ...deps });
+  // One pacer for both: the API's rate limit is per user, and both tokens may be one user's.
+  const pacer = makePacer(deps.minIntervalMs);
+  const fetchImpl = deps.fetchImpl;
+  const source = cfClient({ ...cfg.source, label: "source", pacer, fetchImpl });
+  const target = cfClient({ ...cfg.target, label: "target", pacer, fetchImpl });
 
   let repos = await listRepos(source, cfg.sourceNamespace);
   if (opts.repo) repos = repos.filter((r) => r.name === opts.repo);

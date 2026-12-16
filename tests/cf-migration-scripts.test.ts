@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error - plain .mjs scripts run with node; no types.
 import * as mirror from "../scripts/cf-migration/artifacts-mirror.mjs";
 // @ts-expect-error - plain .mjs scripts run with node; no types.
+import * as api from "../scripts/cf-migration/cf-api.mjs";
+// @ts-expect-error - plain .mjs scripts run with node; no types.
 import * as kv from "../scripts/cf-migration/kv-copy.mjs";
 
 const OLD = "a".repeat(32);
@@ -21,6 +23,33 @@ const TARGET_TOKEN = "target-token-value-456";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
+
+describe("cf-api pacing", () => {
+  it("spaces requests from every client that shares a pacer", async () => {
+    const times: number[] = [];
+    const fetchImpl = vi.fn(async () => {
+      times.push(Date.now());
+      return Response.json({ success: true, result: [] });
+    });
+    const pacer = api.makePacer(40);
+    const a = api.cfClient({ accountId: OLD, token: "t1", label: "a", pacer, fetchImpl });
+    const b = api.cfClient({ accountId: NEW, token: "t2", label: "b", pacer, fetchImpl });
+    await Promise.all([
+      a.request("GET", "/x"),
+      b.request("GET", "/x"),
+      a.request("GET", "/x"),
+      b.request("GET", "/x"),
+    ]);
+    times.sort((x, y) => x - y);
+    for (let i = 1; i < times.length; i++) {
+      expect((times[i] as number) - (times[i - 1] as number)).toBeGreaterThanOrEqual(35);
+    }
+  });
+
+  it("refuses a client without a shared pacer", () => {
+    expect(() => api.cfClient({ accountId: OLD, token: "t", label: "a" })).toThrow(/pacer/);
+  });
+});
 
 describe("kv-copy pure helpers", () => {
   it("takes the prefix before the first colon", () => {

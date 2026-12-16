@@ -36,7 +36,7 @@
  * Output is key prefixes and counts. Values and tokens are never printed.
  */
 import { pathToFileURL } from "node:url";
-import { cfClient, checkedAccountId, requireEnv } from "./cf-api.mjs";
+import { cfClient, checkedAccountId, makePacer, requireEnv } from "./cf-api.mjs";
 
 /** Short-lived caches the Worker rebuilds on demand; copying them is wasted work. */
 export const SKIP_PREFIXES = Object.freeze([
@@ -378,8 +378,11 @@ export async function main(argv = process.argv.slice(2), env = process.env, deps
   }
   const cfg = readConfig(env);
   console.log(`Artifacts host rewrite: ${cfg.oldHost} -> ${cfg.newHost}`);
-  const sourceClient = cfClient({ ...cfg.source, label: "source", ...deps });
-  const targetClient = cfClient({ ...cfg.target, label: "target", ...deps });
+  // One pacer for both: the API's rate limit is per user, and both tokens may be one user's.
+  const pacer = makePacer(deps.minIntervalMs);
+  const fetchImpl = deps.fetchImpl;
+  const sourceClient = cfClient({ ...cfg.source, label: "source", pacer, fetchImpl });
+  const targetClient = cfClient({ ...cfg.target, label: "target", pacer, fetchImpl });
   if (flags.has("--verify")) {
     return verify(cfg, sourceClient, targetClient, flags.has("--show-keys"));
   }

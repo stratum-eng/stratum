@@ -43,24 +43,39 @@ export function checkedAccountId(value, name) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * A client bound to one account and one token.
- *
- * Paces requests to stay under the REST API's shared limit (1,200 requests per
- * five minutes per user), and retries 429 and 5xx answers with backoff.
- *
- * @param {{ accountId: string, token: string, label: string, minIntervalMs?: number,
- *   fetchImpl?: typeof fetch }} opts
- */
-export function cfClient({ accountId, token, label, minIntervalMs = 260, fetchImpl = fetch }) {
-  let nextSlot = 0;
+/** One request every 260 ms is about 1,150 per five minutes, under the REST API's 1,200. */
+export const DEFAULT_MIN_INTERVAL_MS = 260;
 
-  async function paced() {
+/**
+ * A request pacer. The REST API limit (1,200 requests per five minutes) is per
+ * user, not per token or account, so every client a script makes must share
+ * one pacer: the source and target tokens may well belong to the same person.
+ *
+ * @param {number} [minIntervalMs]
+ * @returns {() => Promise<void>} Resolves when the next request may go.
+ */
+export function makePacer(minIntervalMs = DEFAULT_MIN_INTERVAL_MS) {
+  let nextSlot = 0;
+  return async function paced() {
     const now = Date.now();
     const wait = Math.max(0, nextSlot - now);
     nextSlot = Math.max(now, nextSlot) + minIntervalMs;
     if (wait > 0) await sleep(wait);
-  }
+  };
+}
+
+/**
+ * A client bound to one account and one token.
+ *
+ * Waits on `pacer` before every request (pass the same pacer to every client of
+ * a run), and retries 429 and 5xx answers with backoff.
+ *
+ * @param {{ accountId: string, token: string, label: string,
+ *   pacer: () => Promise<void>, fetchImpl?: typeof fetch }} opts
+ */
+export function cfClient({ accountId, token, label, pacer, fetchImpl = fetch }) {
+  if (typeof pacer !== "function") throw new Error("cfClient needs a shared pacer");
+  const paced = pacer;
 
   /**
    * @param {string} method
