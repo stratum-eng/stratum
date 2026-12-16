@@ -253,9 +253,13 @@ export class StratumClient {
   }
 
   /** Invite a teammate by email (SI-239). */
-  async inviteOrgMember(org: string, email: string, role?: "member" | "admin") {
+  async inviteOrgMember(
+    org: string,
+    invitee: { email: string } | { github: string },
+    role?: "member" | "admin",
+  ) {
     return this.request<unknown>("POST", `${orgPath(org)}/invites`, {
-      email,
+      ...invitee,
       ...(role !== undefined ? { role } : {}),
     });
   }
