@@ -187,6 +187,106 @@ describe("POST /api/changes/:id/review-findings/:key/feedback", () => {
   });
 });
 
+describe("storing a vote", () => {
+  // SI-265: the note limit holds for any caller, and any voter id is listed back.
+  it("keeps a note given to the storage directly to one line of 200 characters", async () => {
+    const kv = makeFakeKV();
+    const note = Array.from({ length: 10 }, (_, i) => `line ${i} ${"y".repeat(42)}`)
+      .join("\n")
+      .padEnd(500, "z");
+    expect(note.length).toBe(500);
+    expect(note).toContain("\n");
+    await recordFindingFeedback(kv, {
+      changeId: "chg_1",
+      findingKey: "erun_1.1",
+      voter: { type: "user", id: "usr_1" },
+      verdict: "wrong",
+      note,
+      model: null,
+      verify: false,
+    });
+    const stored = [...kv.store.values()];
+    const saved = JSON.parse(stored[0] as string) as { note: string };
+    expect(saved.note).not.toMatch(/[\r\n]/);
+    expect(saved.note).toHaveLength(200);
+    expect(saved.note.endsWith("…")).toBe(true);
+  });
+
+  it("stores no note when the note is only whitespace", async () => {
+    const kv = makeFakeKV();
+    await recordFindingFeedback(kv, {
+      changeId: "chg_1",
+      findingKey: "erun_1.1",
+      voter: { type: "user", id: "usr_1" },
+      verdict: "wrong",
+      note: " \n\t ",
+      model: null,
+      verify: false,
+    });
+    const stored = [...kv.store.values()];
+    expect(JSON.parse(stored[0] as string)).not.toHaveProperty("note");
+  });
+
+  it("lists a vote whose voter id holds a colon", async () => {
+    const kv = makeFakeKV();
+    const id = `agt:${crypto.randomUUID()}:x`;
+    await recordFindingFeedback(kv, {
+      changeId: "chg_1",
+      findingKey: "erun_1.1",
+      voter: { type: "agent", id },
+      verdict: "useful",
+      model: null,
+      verify: false,
+    });
+    await recordFindingFeedback(kv, {
+      changeId: "chg_1",
+      findingKey: "erun_1.1",
+      voter: { type: "user", id: "usr_1" },
+      verdict: "wrong",
+      model: null,
+      verify: false,
+    });
+    const votes = await listChangeFeedback(kv, "chg_1");
+    expect(votes).toHaveLength(2);
+    expect(votes).toContainEqual(
+      expect.objectContaining({
+        findingKey: "erun_1.1",
+        voter: { type: "agent", id },
+        verdict: "useful",
+      }),
+    );
+    expect(votes).toContainEqual(
+      expect.objectContaining({ findingKey: "erun_1.1", voter: { type: "user", id: "usr_1" } }),
+    );
+  });
+
+  it("refuses a vote with an empty finding key or voter id, storing nothing", async () => {
+    const kv = makeFakeKV();
+    const base = {
+      changeId: "chg_1",
+      verdict: "wrong" as const,
+      model: null,
+      verify: false,
+    };
+    expect(
+      await recordFindingFeedback(kv, {
+        ...base,
+        findingKey: "",
+        voter: { type: "user", id: "usr_1" },
+      }),
+    ).toBeNull();
+    expect(
+      await recordFindingFeedback(kv, {
+        ...base,
+        findingKey: "erun_1.1",
+        voter: { type: "agent", id: "" },
+      }),
+    ).toBeNull();
+    expect(kv.store.size).toBe(0);
+    expect(await listChangeFeedback(kv, "chg_1")).toEqual([]);
+  });
+});
+
 describe("the finding key", () => {
   it("is the same on two renders of the same review", () => {
     const render = () =>

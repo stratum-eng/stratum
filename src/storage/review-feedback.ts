@@ -91,8 +91,37 @@ function changePrefix(changeId: string): string {
   return `${FEEDBACK_PREFIX}${changeId}:`;
 }
 
+/**
+ * `<prefix><change id>:<finding key>:<voter type>:<voter id>`. The finding key
+ * and voter type never hold a `:`, so the voter id is everything after the
+ * second separator and may contain any number of colons ({@link parseVoteKey}).
+ */
 function voteKey(changeId: string, key: string, voter: FeedbackVoter): string {
   return `${changePrefix(changeId)}${key}:${voter.type}:${voter.id}`;
+}
+
+/**
+ * Whether a vote by this finding key and voter id can be stored and listed
+ * back: both non-empty, and the finding key free of `:`. {@link
+ * recordFindingFeedback} and {@link parseVoteKey} both go by it, so no vote is
+ * stored that the list would skip.
+ */
+function isVoteKeyable(findingKey: string, voterId: string): boolean {
+  return findingKey.length > 0 && !findingKey.includes(":") && voterId.length > 0;
+}
+
+/** Read the part of a vote's key after its change's prefix; null when it is not a vote. */
+function parseVoteKey(rest: string): { findingKey: string; voter: FeedbackVoter } | null {
+  const first = rest.indexOf(":");
+  if (first < 0) return null;
+  const second = rest.indexOf(":", first + 1);
+  if (second < 0) return null;
+  const finding = rest.slice(0, first);
+  const type = rest.slice(first + 1, second);
+  const id = rest.slice(second + 1);
+  if (type !== "user" && type !== "agent") return null;
+  if (!isVoteKeyable(finding, id)) return null;
+  return { findingKey: finding, voter: { type, id } };
 }
 
 /** The note as stored: one line, trimmed and cut to the limit; empty is none. */
@@ -104,7 +133,12 @@ export function normalizeFeedbackNote(note: string): string | undefined {
     : flat;
 }
 
-/** Record a vote, replacing the voter's earlier vote on the same finding. */
+/**
+ * Record a vote, replacing the voter's earlier vote on the same finding. The
+ * note is stored as {@link normalizeFeedbackNote} gives it, whoever calls.
+ * Null, with nothing stored, when the finding key or voter id is empty (or the
+ * key holds a `:`), since such a vote could never be listed back.
+ */
 export async function recordFindingFeedback(
   kv: KVNamespace,
   vote: {
@@ -117,8 +151,10 @@ export async function recordFindingFeedback(
     verify: boolean;
     now?: Date;
   },
-): Promise<FindingVote> {
+): Promise<FindingVote | null> {
+  if (!isVoteKeyable(vote.findingKey, vote.voter.id)) return null;
   const at = (vote.now ?? new Date()).toISOString();
+  const note = vote.note !== undefined ? normalizeFeedbackNote(vote.note) : undefined;
   const metadata: FeedbackMetadata = {
     v: vote.verdict,
     m: vote.model,
@@ -129,7 +165,7 @@ export async function recordFindingFeedback(
     voteKey(vote.changeId, vote.findingKey, vote.voter),
     JSON.stringify({
       verdict: vote.verdict,
-      ...(vote.note !== undefined ? { note: vote.note } : {}),
+      ...(note !== undefined ? { note } : {}),
       at,
     }),
     { metadata, expirationTtl: FEEDBACK_TTL_SECONDS },
@@ -170,11 +206,9 @@ export async function listChangeFeedback(
   return keys.flatMap((key) => {
     const meta = readMetadata(key.metadata);
     if (meta === null) return [];
-    const parts = key.name.slice(prefix.length).split(":");
-    if (parts.length !== 3) return [];
-    const [finding, type, id] = parts as [string, string, string];
-    if (type !== "user" && type !== "agent") return [];
-    return [{ findingKey: finding, voter: { type, id }, verdict: meta.v, at: meta.at }];
+    const parsed = parseVoteKey(key.name.slice(prefix.length));
+    if (parsed === null) return [];
+    return [{ ...parsed, verdict: meta.v, at: meta.at }];
   });
 }
 
