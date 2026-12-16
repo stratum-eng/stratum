@@ -183,7 +183,8 @@ The consent screen asks who the application should act as:
 A connection bound to an agent has exactly the authority an
 [agent token](#what-an-agent-token-can--and-cannot--do) has: it can read, fork,
 commit, open changes and file issues, but it can't merge, reject, review or
-triage issues, and `stratum_list_projects` returns an empty list. Choose **Me**
+triage issues. `stratum_list_projects` lists its owner's projects, never more
+than the owner could open. Choose **Me**
 if you want the application to do those things for you. Your granted scope still
 applies: an `mcp:read` connection is read-only whichever identity it uses.
 
@@ -197,7 +198,8 @@ own token. Disconnecting ends only the access that came through the connection.
 
 `stratum_whoami` tells the application which it is: `"actingAs": "user"` with
 your account, or `"actingAs": "agent"` with the agent's id and name and the
-owner it acts for.
+owner it acts for. Both list `orgs`, the organizations you (or the agent's
+owner) belong to, each with its `slug` and your `role`.
 
 Connections made before this choice existed keep acting as you until you
 disconnect them or they reach the 180-day limit. Reconnecting shows the new
@@ -249,9 +251,9 @@ exactly what it enforces over REST.
 
 | Tool | What it does |
 |---|---|
-| `stratum_whoami` | Identify who the connection acts as (calls `GET /api/users/me`). `actingAs: "user"` returns your account; `actingAs: "agent"` returns the agent the connection is bound to and the owner it acts for. A bare agent token gets a 401. `server` says what the instance is running: its release (`version`), the `commit` it was built from (null if unknown), and the Worker Version (`versionId`, `deployedAt`). `toolList` is the tool list the server serves now: its `version`, how many `tools`, and their `names`. The tool's description names the version of your tool list; a different `toolList.version` means your list is out of date and you should reconnect. |
+| `stratum_whoami` | Identify who the connection acts as (calls `GET /api/users/me`). `actingAs: "user"` returns your account; `actingAs: "agent"` returns the agent the connection is bound to and the owner it acts for. A bare agent token gets a 401. `orgs` lists the organizations the user (or the agent's owner) belongs to as `{ slug, role }`; a connection bound to one organization lists only that one, and one bound to a project lists none. `server` says what the instance is running: its release (`version`), the `commit` it was built from (null if unknown), and the Worker Version (`versionId`, `deployedAt`). `toolList` is the tool list the server serves now: its `version`, how many `tools`, and their `names`. The tool's description names the version of your tool list; a different `toolList.version` means your list is out of date and you should reconnect. |
 | `stratum_get_usage` | This account's metered usage against its plan limits for the current period — per-meter consumption, the limit on each, the rate ceilings, and when the period resets. An agent token reports its **owner's** allowance, because that is the account its evaluations are charged to. `organizations` lists what was recorded this period against each organization the account belongs to, for information. |
-| `stratum_list_projects` | List projects in the caller's **own namespace** — org-namespace projects are not included, and an agent (an agent token or a connection bound to an agent) gets an empty list. |
+| `stratum_list_projects` | List the projects you can work on: your own namespace's and those of every organization you belong to and can read. An organization whose IP allowlist or second-factor rule refuses the connection is left out. Each item carries its `namespace`. An agent (an agent token or a connection bound to an agent) gets its owner's list, never more than the owner could open. A token bound to one project or organization lists only that. Optional `namespace` (like `@acme`) lists one namespace. |
 | `stratum_get_project` | Project metadata — id, namespace, visibility, git remote. |
 | `stratum_list_files` | File paths at the HEAD of the default branch. |
 | `stratum_get_file` | One file's content at HEAD. |
@@ -749,8 +751,9 @@ them alike. With an **agent token**, or an OAuth connection
   can do everything up to and including proposing a gated change, discussing it,
   opening and discussing issues about its work, and, once the gates have accepted the change,
   promoting it to a GitHub pull request. Address projects by `namespace/slug`
-  directly: `stratum_list_projects` returns an **empty list** on an agent
-  token or a bound connection rather than the owner's projects. A bare agent
+  directly, or find them with `stratum_list_projects`, which lists the owner's
+  projects that the owner can open (only the bound project or organization for a
+  token bound to one). A bare agent
   token gets a 401 from `stratum_whoami`; a bound connection gets its identity.
 - **Always refused:** `stratum_merge_change`, `stratum_reject_change`,
   `stratum_review_change`, `stratum_update_issue`, `stratum_evaluate_change`,

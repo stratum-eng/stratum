@@ -886,6 +886,14 @@ describe("Namespace Routes", () => {
     // returning an HTML error page instead of JSON.
     it("GET /api/projects reaches the API router and returns JSON", async () => {
       await createTestProject(env, "@testuser", "my-project", "user_test", "private");
+      // The list reads the caller's org memberships (SI-285): none here.
+      const noRows = {
+        bind: () => noRows,
+        all: async () => ({ results: [] }),
+        first: async () => null,
+        run: async () => ({ success: true }),
+      };
+      env.DB = { prepare: () => noRows } as unknown as D1Database;
 
       const res = await app.fetch(request("GET", "/api/projects", undefined, AUTH_HEADERS), env);
 

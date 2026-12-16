@@ -201,7 +201,7 @@ function repoNameFromUrl(url: string): string {
 }
 
 const WHOAMI_DESCRIPTION =
-  'Identify who this connection acts as. `actingAs: "user"` means work is recorded as the signed-in user, with no agent provenance. `actingAs: "agent"` means the user bound this connection to an agent when they authorized it: work is recorded as that agent (returned with its id and name) acting for its owner. With a bare agent token this returns a 401; agents holding their own token already know who they are. `server` says what the server is running: `version` (the release), `commit` (the commit it was built from, null if unknown), `versionId` and `deployedAt` (the Worker Version and when it was uploaded). To check whether a commit is live, compare it with `server.commit`. `toolList` is the tool list the server serves now: its `version` (a fingerprint of the names, descriptions and arguments of all the tools), how many `tools`, and their `names`.';
+  'Identify who this connection acts as. `actingAs: "user"` means work is recorded as the signed-in user, with no agent provenance. `actingAs: "agent"` means the user bound this connection to an agent when they authorized it: work is recorded as that agent (returned with its id and name) acting for its owner. With a bare agent token this returns a 401; agents holding their own token already know who they are. `orgs` lists the organizations the user (or the agent\'s owner) belongs to, as `{ slug, role }`, so you can find a team\'s projects with `stratum_list_projects`; a connection bound to one organization lists only that one, and one bound to a project lists none. `server` says what the server is running: `version` (the release), `commit` (the commit it was built from, null if unknown), `versionId` and `deployedAt` (the Worker Version and when it was uploaded). To check whether a commit is live, compare it with `server.commit`. `toolList` is the tool list the server serves now: its `version` (a fingerprint of the names, descriptions and arguments of all the tools), how many `tools`, and their `names`.';
 
 /**
  * What `stratum_whoami`'s description says about the tool list it belongs to.
@@ -298,9 +298,15 @@ export function buildTools(
     // ── Projects ──────────────────────────────────────────────────────────
     tool(
       "stratum_list_projects",
-      "List Stratum projects in the caller's own namespace. Org-namespace projects are not included, and an agent (an agent token, or a connection bound to an agent) gets an empty list — address a known project by namespace/slug instead.",
-      {},
-      () => client.listProjects(),
+      "List the Stratum projects you can work on: your own namespace's and those of every organization you belong to and can read (an organization whose IP allowlist or second-factor rule refuses this connection is left out). Each item carries its `namespace` and `path`, so use `namespace/slug` to address one. An agent sees its owner's list, never more. A token bound to one project or organization lists only that. Pass `namespace` (like `@acme`) to list one namespace; `stratum_whoami` lists your organizations.",
+      {
+        namespace: {
+          type: "string",
+          description: "Only this namespace's projects, like @acme or @your-username",
+          optional: true,
+        },
+      },
+      (a) => client.listProjects(a.namespace),
     ),
     tool(
       "stratum_get_project",

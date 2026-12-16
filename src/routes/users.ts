@@ -22,6 +22,7 @@ import {
 } from "../storage/api-tokens";
 import { recordAudit } from "../storage/audit";
 import { createDeletionJob } from "../storage/deletion-jobs";
+import { listOrgMembershipsForUser } from "../storage/orgs";
 import { usernameNamespaceTaken } from "../storage/project-namespace";
 import {
   disableLegacyToken,
@@ -32,7 +33,7 @@ import {
 } from "../storage/users";
 import type { ApiTokenScope, Env } from "../types";
 import { credentialBindingFrom } from "../utils/authz";
-import { createLogger } from "../utils/logger";
+import { type Logger, createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { badRequest, internalError, notFound, ok } from "../utils/response";
 import { validateUsername } from "../utils/username-validation";
@@ -50,6 +51,34 @@ const MAX_ACCOUNT_DELETE_BODY_BYTES = 1024 * 1024;
 // authenticated caller — see `POST /me/rotate-token` below and `POST /api/agents`.
 // An unauthenticated `email → token` endpoint previously lived here; it let
 // anyone mint a working token, bypass the closed beta, and squat emails.
+
+/**
+ * `{ orgs: [{ slug, role }] }` for `whoami` (SI-285): the organizations the
+ * user (or an agent's owner) belongs to, so an agent can find its team's
+ * projects. A token bound to one org lists only that org, and one bound to a
+ * project lists none, so a binding never learns about the rest of the
+ * account. Left out when the read fails, rather than answering "none".
+ */
+async function orgsField(
+  c: Context<{ Bindings: Env }>,
+  userId: string,
+  logger: Logger,
+): Promise<{ orgs?: Array<{ slug: string; role: string }> }> {
+  let memberships: Awaited<ReturnType<typeof listOrgMembershipsForUser>>;
+  try {
+    memberships = await listOrgMembershipsForUser(c.env.DB, userId);
+  } catch (error) {
+    logger.warn("Could not list the caller's organizations for whoami", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return {};
+  }
+  const binding = credentialBindingFrom(c);
+  const visible = memberships.filter((m) =>
+    binding.kind === "unbound" ? true : binding.kind === "org" ? m.orgId === binding.orgId : false,
+  );
+  return { orgs: visible.map(({ slug, role }) => ({ slug, role })) };
+}
 
 app.get("/me", async (c) => {
   const logger = createLogger({
@@ -80,6 +109,7 @@ app.get("/me", async (c) => {
       actingAs: "agent",
       agent: { id: agent.data.id, name: agent.data.name },
       owner: { id: owner.data.id, username: owner.data.username },
+      ...(await orgsField(c, owner.data.id, logger)),
     });
   }
 
@@ -108,6 +138,7 @@ app.get("/me", async (c) => {
     username: user.username,
     createdAt: user.createdAt,
     actingAs: "user",
+    ...(await orgsField(c, user.id, logger)),
   });
 });
 
