@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { numberDiffLines } from "../src/evaluation/diff-lines";
 import { llmTimeoutMs } from "../src/evaluation/limits";
 import type { LlmEvaluatorConfig } from "../src/evaluation/types";
@@ -240,7 +240,9 @@ describe("the models in use", () => {
     recordRun(raw, "evl_6", "gpt-4o", new Date(NOW.getTime() - DAY));
     recordRun(raw, "evl_7", "gpt-4o", new Date(NOW.getTime() - DAY));
     recordRun(raw, "evl_8", "gpt-4o", new Date(NOW.getTime() - DAY));
-    expect(await canaryExtraModels(env, logger, NOW)).toEqual([LUNA, OTHER_WORKERS_MODEL]);
+    expect(await canaryExtraModels(env, logger, NOW)).toEqual({
+      models: [LUNA, OTHER_WORKERS_MODEL],
+    });
   });
 
   it("puts the listed models first and stops at five models with the canary's own", async () => {
@@ -250,7 +252,7 @@ describe("the models in use", () => {
     for (let i = 0; i < 8; i++) {
       recordRun(raw, `evl_${i}`, `@cf/acme/model-${i}`, new Date(NOW.getTime() - DAY));
     }
-    const extras = await canaryExtraModels(env, logger, NOW);
+    const { models: extras } = await canaryExtraModels(env, logger, NOW);
     expect(extras).toHaveLength(MAX_CANARY_MODELS - 1);
     expect(extras[0]).toBe(OTHER_WORKERS_MODEL);
   });
@@ -262,7 +264,7 @@ describe("the models in use", () => {
       recordRun(raw, `evl_bare_${i}b`, `byok-model-${i}`, new Date(NOW.getTime() - DAY));
     }
     recordRun(raw, "evl_luna", LUNA, new Date(NOW.getTime() - DAY));
-    expect(await canaryExtraModels(env, logger, NOW)).toEqual([LUNA]);
+    expect(await canaryExtraModels(env, logger, NOW)).toEqual({ models: [LUNA] });
   });
 
   it("is nothing when the runs cannot be read", async () => {
@@ -275,8 +277,52 @@ describe("the models in use", () => {
         logger,
         NOW,
       ),
-    ).toEqual([]);
+    ).toEqual({ models: [], unknown: true });
     expect(logger.error).toHaveBeenCalled();
+  });
+
+  it("takes only Workers AI names when projects may bring their own provider key", async () => {
+    const { env, raw } = makeEnv({
+      CANARY_EXTRA_MODELS: "in-use",
+      LLM_PROVIDERS: "acme=https://llm.acme.test/v1",
+    } as Partial<Env>);
+    // A provider-key run can record a catalog-looking name: it can't be told apart.
+    recordRun(raw, "evl_1", "acme/reviewer", new Date(NOW.getTime() - DAY));
+    recordRun(raw, "evl_2", "acme/reviewer", new Date(NOW.getTime() - DAY));
+    recordRun(raw, "evl_3", OTHER_WORKERS_MODEL, new Date(NOW.getTime() - DAY));
+    expect(await canaryExtraModels(env, logger, NOW)).toEqual({ models: [OTHER_WORKERS_MODEL] });
+  });
+});
+
+describe("an added model's own deadline", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("lets the binding wait as long as the job budget, not the 30-second default", async () => {
+    vi.useFakeTimers();
+    const slow = {
+      run: vi.fn(async (model: string, options: unknown) => {
+        const unsound = JSON.stringify(options).includes(
+          JSON.stringify(numberDiffLines(CANARY_UNSOUND_DIFF)).slice(1, -1),
+        );
+        const text = verdict(!unsound);
+        if (model === LUNA) await new Promise((resolve) => setTimeout(resolve, 60_000));
+        return model.startsWith("@") ? { response: text } : { output_text: text };
+      }),
+    } as unknown as AiBinding;
+    const pending = runEvaluationCanary(
+      {
+        AI: slow,
+        CANARY_EXTRA_MODELS: LUNA,
+        ASYNC_REVIEW: "all",
+        ASYNC_REVIEW_TIMEOUT_MS: "120000",
+      },
+      logger,
+      NOW,
+    );
+    await vi.advanceTimersByTimeAsync(130_000);
+    expect(await pending).toEqual({ skipped: false, findings: [] });
   });
 });
 
@@ -300,6 +346,38 @@ describe("the alert for an added model", () => {
     const healthy = await runEvaluationHealthCheck({ ...env, AI: makeAi() }, logger, NOW);
     expect(healthy).toMatchObject({ findings: [], alert: { status: "closed", number: 1 } });
     expect(await openAlerts(env)).toHaveLength(0);
+  });
+
+  it("leaves an open alert as it is when the models in use cannot be read", async () => {
+    const { env } = makeEnv({ CANARY_EXTRA_MODELS: LUNA, AI: makeAi([LUNA]) } as Partial<Env>);
+    expect((await runEvaluationHealthCheck(env, logger, NOW)).alert).toEqual({
+      status: "opened",
+      number: 1,
+    });
+    // The next day the list can't be read: the model that failed went unchecked.
+    const db = env.DB;
+    const flaky = new Proxy(db, {
+      get(target, key, receiver) {
+        if (key === "prepare") {
+          return (sql: string) => {
+            if (sql.includes("llm_model AS model")) throw new Error("D1 is down");
+            return target.prepare(sql);
+          };
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const next = await runEvaluationHealthCheck(
+      { ...env, DB: flaky, CANARY_EXTRA_MODELS: "in-use", AI: makeAi() },
+      logger,
+      NOW,
+    );
+    expect(next.findings).toEqual([]);
+    expect(next.alert).toEqual({
+      status: "unchanged",
+      why: "the review models in use could not be read",
+    });
+    expect(await openAlerts(env)).toHaveLength(1);
   });
 
   it("says nothing about added models when only the canary's own model fails", async () => {
