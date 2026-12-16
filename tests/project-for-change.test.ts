@@ -49,6 +49,18 @@ describe("the project id index (SI-254)", () => {
     expect(all.success && all.data.map((entry) => entry.id)).toEqual(["p-api"]);
   });
 
+  it("falls back to the scan when the index can't be read", async () => {
+    const kv = makeFakeKV();
+    await setProject(kv, project("p-api", "@ada", "api"), logger);
+    const realGet = kv.get.bind(kv);
+    vi.spyOn(kv, "get").mockImplementation((async (key: string) => {
+      if (key === projectIdIndexKey("p-api")) throw new Error("KV unavailable");
+      return realGet(key);
+    }) as typeof kv.get);
+    const found = await getProjectById(kv, "p-api", logger);
+    expect(found.success && found.data.id).toBe("p-api");
+  });
+
   it("is filled in by the scan for a project written before the index", async () => {
     const kv = makeFakeKV();
     const api = project("p-old", "@ada", "api");

@@ -201,7 +201,9 @@ export async function getProjectById(
   logger: Logger,
 ): Promise<Result<ProjectEntry, AppError>> {
   logger.debug("Resolving project by id", { projectId });
-  const indexed = readIdIndex(await kv.get(projectIdIndexKey(projectId)));
+  // A failed index read is a miss: the scan below still answers, as it did
+  // before the index existed.
+  const indexed = readIdIndex(await kv.get(projectIdIndexKey(projectId)).catch(() => null));
   if (indexed) {
     const byPath = await getProjectByPath(kv, indexed.namespace, indexed.slug, logger);
     if (byPath.success && byPath.data.id === projectId) return byPath;
