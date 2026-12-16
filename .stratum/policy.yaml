@@ -73,6 +73,16 @@ review:
 requireAll: true
 minScore: 0.6
 
+# A change whose gates all passed on the revision being pushed opens its pull
+# request ready for review, an agent's promotion included (SI-22), so the
+# builders' PRs no longer wait on someone pressing Mark ready. A ready pull
+# request runs pr-preview.yml's deploy, which builds the change's own code with
+# the Cloudflare API token, and Stratum opens it as the promoting person, so
+# its "made ready by a person" guard passes. Merging still needs the required
+# checks. A change that did not pass, or `draft: true`, still opens a draft.
+promotion:
+  openAs: ready_when_gates_pass
+
 merge:
   # Approvals are a human gate; agents (including the ones building this repo)
   # can never approve their own work.
