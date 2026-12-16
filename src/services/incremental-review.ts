@@ -22,7 +22,12 @@ import { diffFilePaths } from "../evaluation/diff-lines";
  * incremental review exactly as to a full one: it is the same provider call,
  * only smaller.
  */
-import { LLMEvaluator, MAX_PRIOR_FINDINGS, llmThreshold } from "../evaluation/llm-evaluator";
+import {
+  LLMEvaluator,
+  MAX_PRIOR_FINDINGS,
+  intentBlock,
+  llmThreshold,
+} from "../evaluation/llm-evaluator";
 import {
   type ReviewCheck,
   type ReviewCheckResult,
@@ -31,7 +36,12 @@ import {
   parseCheckIssue,
 } from "../evaluation/review-checks";
 import { compilePathGlob } from "../evaluation/review-guidance";
-import type { EvalPolicy, EvalResult, IncrementalReviewInput } from "../evaluation/types";
+import type {
+  ChangeIntent,
+  EvalPolicy,
+  EvalResult,
+  IncrementalReviewInput,
+} from "../evaluation/types";
 import { listEvalRuns } from "../storage/eval-runs";
 import type { EvalRun } from "../storage/eval-runs";
 import { buildReviewDelta } from "../storage/review-delta";
@@ -62,7 +72,13 @@ export interface PriorReview {
    * under the same policy and model, records this instead of reviewing again
    * ({@link reusedReview}).
    */
-  recorded?: { result: EvalResult; policyHash?: string; model?: string; baseSha?: string };
+  recorded?: {
+    result: EvalResult;
+    policyHash?: string;
+    model?: string;
+    baseSha?: string;
+    intentHash?: string;
+  };
 }
 
 /** What an AI review ran under (SI-218), recorded on its coverage. */
@@ -77,6 +93,27 @@ export interface ReviewIdentity {
    * another base is never reused.
    */
   baseSha?: string;
+  /**
+   * SHA-256 of the change's title and description as the review read them
+   * ({@link intentHash}, SI-225). An edited description can answer a finding,
+   * so a review that read other words is never reused.
+   */
+  intentHash?: string;
+}
+
+/** SHA-256 of a string, hex. */
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * A hash of the change's title and description exactly as the review prompt
+ * carries them (`intentBlock`, so truncation and whitespace count the same
+ * way), or of nothing when the change has neither.
+ */
+export function intentHash(change: ChangeIntent | undefined): Promise<string> {
+  return sha256Hex(intentBlock(change) ?? "");
 }
 
 /** JSON with object keys sorted, so the same policy always hashes the same. */
@@ -106,21 +143,23 @@ export async function reviewIdentity(policy: EvalPolicy): Promise<ReviewIdentity
   });
   const first = llm[0];
   if (first === undefined) return undefined;
-  const bytes = new TextEncoder().encode(stableJson({ llm, review: policy.review ?? null }));
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const policyHash = [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  const policyHash = await sha256Hex(stableJson({ llm, review: policy.review ?? null }));
   return { policyHash, model: first.model ?? LLMEvaluator.DEFAULT_MODEL };
 }
 
-/** {@link reviewIdentity} with the commit the review's diff is built against. */
+/**
+ * {@link reviewIdentity} with the commit the review's diff is built against
+ * and the title and description it read ({@link intentHash}).
+ */
 export async function withBase(
   identity: Promise<ReviewIdentity | undefined>,
   baseSha: string,
+  change: ChangeIntent | undefined,
 ): Promise<ReviewIdentity | undefined> {
   const resolved = await identity;
-  return resolved === undefined ? undefined : { ...resolved, baseSha };
+  return resolved === undefined
+    ? undefined
+    : { ...resolved, baseSha, intentHash: await intentHash(change) };
 }
 
 /** A stored row as the result it was written from. */
@@ -155,6 +194,12 @@ export function reusedReview(
   if (recorded.model !== args.identity.model) return null;
   // The diff the review read depends on the base as much as the tip.
   if (recorded.baseSha === undefined || recorded.baseSha !== args.identity.baseSha) return null;
+  // So do the title and description, which the review reads as the author's
+  // intent: an edit can answer a finding (SI-225). A review recorded before
+  // the hash existed is never reused.
+  if (recorded.intentHash === undefined || recorded.intentHash !== args.identity.intentHash) {
+    return null;
+  }
   // A reused review can itself be reused: say so once, however many times.
   const reason = recorded.result.reason.endsWith(REUSED_NOTE)
     ? recorded.result.reason
@@ -163,7 +208,8 @@ export function reusedReview(
 }
 
 /** Ends the reason of a review recorded again rather than run (SI-218). */
-const REUSED_NOTE = "Reused from the last AI review: same commit, base, policy and model.";
+const REUSED_NOTE =
+  "Reused from the last AI review: same commit, base, policy, model, title and description.";
 
 const SHORT_SHA = 7;
 export const shortSha = (sha: string): string => sha.slice(0, SHORT_SHA);
@@ -206,6 +252,7 @@ export function latestReview(runs: readonly EvalRun[]): PriorReview | null {
             ...(run.review?.policyHash !== undefined ? { policyHash: run.review.policyHash } : {}),
             ...(run.review?.model !== undefined ? { model: run.review.model } : {}),
             ...(run.review?.baseSha !== undefined ? { baseSha: run.review.baseSha } : {}),
+            ...(run.review?.intentHash !== undefined ? { intentHash: run.review.intentHash } : {}),
           },
         }
       : {}),
@@ -248,6 +295,19 @@ function findingPaths(findings: readonly string[]): string[] {
 export interface IncrementalChecks {
   carried: ReviewCheckResult[];
   asked: { check: ReviewCheck; earlier: ReviewCheckResult }[];
+}
+
+/**
+ * How a reviewer job planned its review (SI-219), handed to the step that
+ * records it: the last review it read, the incremental review it ran (null for
+ * a full one) and the title and description it gave the model (SI-225). Left
+ * out, the recording step reads each again.
+ */
+export interface PlannedReview {
+  prior: PriorReview | undefined;
+  incremental: PlannedIncrementalReview | null;
+  /** What the review read as the author's intent; absent, read again. */
+  intent?: { change: ChangeIntent | undefined };
 }
 
 /** An incremental review to run, and what its reason will say about it. */
@@ -496,6 +556,7 @@ export function stampReviews<T extends { evaluatorType: string; result: EvalResu
             policyHash: identity.policyHash,
             model: identity.model,
             ...(identity.baseSha !== undefined ? { baseSha: identity.baseSha } : {}),
+            ...(identity.intentHash !== undefined ? { intentHash: identity.intentHash } : {}),
           }
         : {}),
     };

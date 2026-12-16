@@ -116,6 +116,12 @@ export interface ReviewCoverage {
   policyHash?: string;
   model?: string;
   baseSha?: string;
+  /**
+   * SHA-256 of the change's title and description as the review read them
+   * (SI-225). A re-run after either is edited reviews again. Absent on rows
+   * written before SI-225, which are never reused.
+   */
+  intentHash?: string;
 }
 
 /**

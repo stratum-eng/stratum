@@ -873,7 +873,8 @@ export async function evaluateWorkspace(
   // here, inline, as it always has.
   const reviewIndex = built.findIndex(({ type }) => type === "llm");
   // A re-run at the commit the last finished review read, against the same
-  // base and under the same policy and model (a CI flake, a retry), records
+  // base, under the same policy and model and with the same title and
+  // description (a CI flake, a retry), records
   // that review again instead of paying for a new one that could only differ
   // by chance (SI-218). A moved base changes the diff, so it reviews again.
   // Hashed only when the last review could match, so a pass with nothing to
@@ -883,13 +884,16 @@ export async function evaluateWorkspace(
     args.rereview !== true &&
     args.priorReview?.toSha === evaluatedSha &&
     args.priorReview.recorded?.policyHash !== undefined &&
+    args.priorReview.recorded.intentHash !== undefined &&
     args.priorReview.recorded.baseSha === mergeBaseOid;
-  let identity = couldReuse ? await withBase(reviewIdentity(policy), mergeBaseOid) : undefined;
+  let identity = couldReuse
+    ? await withBase(reviewIdentity(policy), mergeBaseOid, intent)
+    : undefined;
   const reused = couldReuse
     ? reusedReview(args.priorReview, { tipSha: evaluatedSha, identity })
     : null;
   if (reused !== null) {
-    logger.info("Reusing the last AI review: same commit, base, policy and model", {
+    logger.info("Reusing the last AI review: same commit, base, policy, model and intent", {
       evaluatedSha,
     });
   }
@@ -964,7 +968,7 @@ export async function evaluateWorkspace(
     ran.splice(Math.min(reviewIndex, ran.length), 0, { evaluatorType: "llm", result: reused });
   }
   const evaluated = combineVerdict(ran, policy, logger);
-  identity ??= await withBase(reviewIdentity(policy), mergeBaseOid);
+  identity ??= await withBase(reviewIdentity(policy), mergeBaseOid, intent);
   const stamped = stampReviews(evaluated.evalRuns, {
     tipSha: evaluatedSha,
     prior: priorReview,
