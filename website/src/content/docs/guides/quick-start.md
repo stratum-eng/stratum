@@ -27,8 +27,10 @@ Sign-up on the hosted instance is invite-only for now. Open
 `https://app.usestratum.dev/auth/signup` and sign up with what your invite names:
 
 - **Invited by email:** use the email form, **Continue with GitHub** or
-  **Continue with Google**. The address has to match: for GitHub or Google, it
-  is the verified email that account reports.
+  **Continue with Google**. The address has to match: for Google, it is the
+  verified email that account reports; for GitHub, it can be any of the first
+  20 emails GitHub has verified on the account, and the new account gets the
+  invited address.
 - **Invited by GitHub account:** use **Continue with GitHub** with that account.
 
 Pick a username when asked. It becomes your namespace (`@you/...`). Each invite
@@ -100,7 +102,20 @@ evaluators:
 The secret scan always runs, with or without a policy. Without one, the
 default size limits are the only other evaluator (checks from
 `.stratum/ci.yaml` still run): the project page says **No policy file** and
-offers this starter to copy, and every verdict says which evaluators ran. A file
+offers this starter to copy, and every verdict says which evaluators ran. For a
+project imported from GitHub, the notice adds that in layer mode the file goes
+on the GitHub repository's default branch and syncs into Stratum.
+
+To see which gates a change will meet before you open one, open the project's
+**Settings**: the **Gates on this project** card lists them in order, from the
+same policy the evaluator loads. It starts with the secret scan, then each
+evaluator in the policy, each marked **Blocking** or **Advisory**, with the AI
+review's model (or the default model, by name) and its named review checks. A
+secret the policy uses is shown by its name, never its value. With no policy
+file the card lists the defaults that run and offers the starter policy; with a
+file that doesn't parse it shows the error the evaluator reports, word for word.
+The card is read-only, and like the rest of project settings it is shown only
+to people who can write to the project. A file
 that doesn't parse blocks every merge until it is fixed, so check it before you
 commit it: `stratum policy check <namespace>/<project>` reads
 `.stratum/policy.yaml` and prints each problem with its line, and the MCP tool
@@ -217,6 +232,13 @@ one.
   `DELETE /api/orgs/{slug}/invites/{id}`. On the invites page, **Resend** sends
   an open email invite's email again (once a day), and **Renew** reopens an
   expired one for another 14 days.
+- An expired invite can't be accepted. For 30 days after it expires, the
+  invited person's dashboard shows it as expired, with who to ask for a new
+  one, and no **Join** button.
+- When someone leaves the organization or is removed from it, the invites they
+  sent for it that haven't been used are withdrawn at the same time, and each
+  withdrawal is in the audit log. Deleting an account withdraws the invites it
+  sent. Invites already accepted stay as they are.
 - Each organization holds up to `ORG_INVITE_LIMIT` open invites (10 by
   default; 0 turns org invites off), email and GitHub invites together. A withdrawn or declined invite still
   counts for a day; an expired one doesn't.

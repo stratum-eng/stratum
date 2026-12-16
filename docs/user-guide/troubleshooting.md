@@ -12,17 +12,22 @@ Each heading quotes what Stratum says.
 
 Sign-up found no invite for the identity it checked, and the page says which
 one. With **Continue with GitHub** it reads "We checked *address* (from GitHub)
-and the GitHub account *@login*. Neither is on the invite list.", where the
-address is the verified email GitHub gives Stratum. With **Continue with
-Google**, or the email form, it names the one address it checked: "It isn't on
-the invite list." Stratum shows only the identity you just used, and never says
+and the GitHub account *@login*. Neither is on the invite list. You can also
+sign up with the email link sent to the invited address.", where the address is
+the primary verified email GitHub gives Stratum. With **Continue with Google**,
+or the email form, it names the one address it checked: "It isn't on the
+invite list." Stratum shows only the identity you just used, and never says
 whether any other address is invited.
 
 An invite admits one exact email address, or one GitHub login through
-**Continue with GitHub**. Sign up again with the identity your invite names, or
-ask the person who invited you to invite the address or login the page shows.
-For GitHub, the address that counts is the verified email GitHub reports, which
-may not be the one you expected.
+**Continue with GitHub**. For GitHub, the email addresses GitHub has verified
+on your account count, not only the primary one: Stratum checks the primary
+and then up to 19 others in the order GitHub lists them, an invite to any of
+those admits the sign-up, and the new account gets the invited address. An address
+GitHub lists as unverified never counts, so verify it on GitHub first, or sign
+up with the email form using the invited address. Otherwise sign up again with
+the identity your invite names, or ask the person who invited you to invite the
+address or login the page shows.
 
 ### "Connect GitHub so Stratum can open pull requests."
 
@@ -51,7 +56,9 @@ until it is fixed; the reason in brackets says what is wrong. Check a policy
 before committing it: `stratum policy check <namespace>/<project>`, the MCP tool
 `stratum_check_policy`, or `POST /api/projects/{namespace}/{slug}/policy/check`
 each list the problems they find with line and column. Some only show up once
-the ones before them are fixed, so check again after each fix. See
+the ones before them are fixed, so check again after each fix. The **Gates on
+this project** card in the project's **Settings** shows the same message, and
+the gates changes still meet until the file is fixed. See
 [Add a policy](quick-start.md#3-add-a-policy).
 
 ### "...so its only evaluators were the secret scan and the default size limits."
@@ -60,7 +67,8 @@ The default branch has neither `.stratum/policy.yaml` nor `stratum.config.json`,
 so a change gets only the secret scan and the default size limits, and no AI
 review. Every verdict says so, and the project page shows **No policy file**
 with a starter to copy. Commit `.stratum/policy.yaml` on the default branch; the
-next evaluation reads it.
+next evaluation reads it. For a project imported from GitHub in layer mode, that
+is the GitHub repository's default branch: the file syncs into Stratum from there.
 
 ## Authentication and tokens
 

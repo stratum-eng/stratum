@@ -39,6 +39,7 @@ import { TagsPage } from "../../src/ui/pages/tags";
 import { UsagePage } from "../../src/ui/pages/usage";
 import { WebhooksPage } from "../../src/ui/pages/webhooks";
 import { WorkspacesPage } from "../../src/ui/pages/workspaces";
+import { projectGatesView } from "../../src/ui/project-gates";
 
 export interface RenderedPage {
   name: string;
@@ -637,6 +638,61 @@ export function renderAllPages(): RenderedPage[] {
           issueImport={{ githubRepo: "acme/api", latestRun: null }}
           mirror={{ current: null, defaultBranch: "main" }}
           resync={{ source: { kind: "source", repo: "acme/api" }, defaultBranch: "main" }}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "project-settings-gates",
+      () => (
+        <ProjectSettingsPage
+          project={{ ...project, createdAt: "2026-11-01T00:00:00.000Z" }}
+          isOwner={true}
+          gates={projectGatesView({
+            evaluators: [
+              { type: "diff", maxFiles: 40 },
+              { type: "llm", advisory: true },
+              {
+                type: "checks",
+                url: "https://ci.example.com/dispatch",
+                secretRef: "CI_CALLBACK_KEY",
+                checks: ["build", "e2e"],
+              },
+            ],
+            merge: { requiredChecks: ["build"] },
+            review: {
+              checks: [
+                { name: "no-console", mode: "error", instructions: "No console.log calls." },
+              ],
+            },
+          })}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "project-settings-gates-no-policy",
+      () => (
+        <ProjectSettingsPage
+          project={{ ...project, createdAt: "2026-11-01T00:00:00.000Z" }}
+          isOwner={true}
+          gates={projectGatesView({ evaluators: [{ type: "diff" }], absent: true })}
+          importedFromGitHub={true}
+          user={user}
+        />
+      ),
+    ],
+    [
+      "project-settings-gates-broken-policy",
+      () => (
+        <ProjectSettingsPage
+          project={{ ...project, createdAt: "2026-11-01T00:00:00.000Z" }}
+          isOwner={true}
+          gates={projectGatesView({
+            evaluators: [{ type: "diff" }],
+            configError:
+              "Policy file .stratum/policy.yaml is present but invalid (missing or non-array 'evaluators'); merges are blocked until it is fixed.",
+          })}
           user={user}
         />
       ),

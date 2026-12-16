@@ -334,7 +334,9 @@ export function makeJobsD1(
       return { rows, changes: 0 };
     }
 
-    if (norm.startsWith("INSERT INTO audit_log")) {
+    // A plain audit row; one written per invite by `INSERT … SELECT … FROM
+    // org_invites` (SI-274) names no invite in its bindings, so it falls through.
+    if (norm.startsWith("INSERT INTO audit_log") && !norm.includes(" FROM org_invites ")) {
       audits.push({
         action: bindings[1] as string,
         subject: bindings[4] as string | null,
@@ -364,8 +366,18 @@ export function makeJobsD1(
     };
   }
 
+  // A batch runs its statements in order, each recorded like any other. There
+  // is no rollback, unlike D1's batch: when one throws, the statements before
+  // it stay recorded, so a test can't read a failed batch as having changed
+  // nothing.
+  const batch = async (statements: Array<ReturnType<typeof makeStmt>>) => {
+    const results = [];
+    for (const stmt of statements) results.push(await stmt.all());
+    return results;
+  };
+
   return {
-    db: { prepare: (sql: string) => makeStmt(sql, []) } as unknown as D1Database,
+    db: { prepare: (sql: string) => makeStmt(sql, []), batch } as unknown as D1Database,
     jobs,
     audits,
     executed,

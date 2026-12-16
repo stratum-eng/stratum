@@ -169,6 +169,7 @@ import { SyncPage } from "../ui/pages/sync";
 import { TagsPage } from "../ui/pages/tags";
 import { UsagePage } from "../ui/pages/usage";
 import { WorkspacesPage } from "../ui/pages/workspaces";
+import { type ProjectGatesView, projectGatesView } from "../ui/project-gates";
 import {
   MAX_RAW_FILE_BYTES,
   etagMatches,
@@ -199,13 +200,13 @@ import {
 } from "../utils/reader-views";
 import { type Result, ok } from "../utils/result";
 import { isValidNamespace, isValidSlug } from "../utils/validation";
-import { importNotice } from "./changes";
+import { importNotice, loadMergePolicyCached } from "./changes";
 import { canManageSecrets, secretErrorMessage } from "./deployments";
 import { getCurrentUser, renderNewProjectPage, renderWebhooksPage } from "./form-pages";
 import { issueImportNotice } from "./issue-import";
 import { DEFAULT_COMMENTS_PAGE, DEFAULT_ISSUES_PAGE } from "./issues";
 import { type PushMirrorView, mirrorNotice, toPushMirrorView } from "./mirror";
-import { myOrgInvites } from "./org-invites";
+import { type MyOrgInvite, myOrgInvites, myRecentlyExpiredOrgInvites } from "./org-invites";
 import { type ResyncNotice, resyncNotice } from "./resync";
 import { SUBSCRIBABLE_EVENTS } from "./webhooks";
 
@@ -335,7 +336,9 @@ async function welcomeProject(
 
 /**
  * The signed-in person's open org invites for the dashboard (SI-246), from a
- * browser session only. A failed read shows none rather than fail the page.
+ * browser session only, then the ones that expired in the last 30 days, to
+ * show without a Join button (SI-274). A failed read shows none rather than
+ * fail the page; a failed expired read alone still shows the open ones.
  */
 async function dashboardInvites(
   c: Context<{ Bindings: Env }>,
@@ -347,15 +350,25 @@ async function dashboardInvites(
     // The account's linked GitHub account, for invites to it (SI-250).
     const account = await getUser(c.env.DB, user.id, logger);
     const githubId = account.success ? account.data.githubId : undefined;
-    return (await myOrgInvites(c.env.DB, logger, { email: user.email, githubId })).map(
-      (invite) => ({
-        id: invite.id,
-        org: invite.org,
-        role: invite.role,
-        invitedBy: invite.invitedBy,
-        expiresAt: invite.expiresAt,
+    const invitee = { email: user.email, githubId };
+    // The expired list is display-only, so a failure there logs and shows
+    // none rather than throw away the open invites read beside it.
+    const [open, expired] = await Promise.all([
+      myOrgInvites(c.env.DB, logger, invitee),
+      myRecentlyExpiredOrgInvites(c.env.DB, logger, invitee).catch((error: unknown) => {
+        logger.warn("Could not load recently expired org invites for the dashboard", { error });
+        return [];
       }),
-    );
+    ]);
+    const view = (invite: MyOrgInvite, isExpired: boolean): DashboardInvite => ({
+      id: invite.id,
+      org: invite.org,
+      role: invite.role,
+      invitedBy: invite.invitedBy,
+      expiresAt: invite.expiresAt,
+      expired: isExpired,
+    });
+    return [...open.map((i) => view(i, false)), ...expired.map((i) => view(i, true))];
   } catch (error) {
     logger.warn("Could not load org invites for the dashboard", { error });
     return [];
@@ -1763,6 +1776,7 @@ app.get("/p/:name", async (c) => {
       nonce={c.get("cspNonce") ?? ""}
       githubAppMissing={githubAppMissing}
       policyAbsent={policyFileMissing(files, filesUnavailable, true, canWrite)}
+      importedFromGitHub={githubRepoKey(project) !== null}
     />,
   );
 });
@@ -3587,6 +3601,20 @@ app.get("/:namespace/:slug/settings", async (c) => {
   }
   const moveError = moveErrorMessage(c.req.query("move_error"));
 
+  // The gates a change meets (SI-277), from the evaluator's own cached policy
+  // load, so this page costs no read the merge path's cache would not. Every
+  // viewer of this page can write to the project; the view holds names and
+  // sentences only, never a secret's value.
+  let gates: ProjectGatesView;
+  try {
+    gates = projectGatesView(await loadMergePolicyCached(c.env, project, logger));
+  } catch (error) {
+    logger.warn("Failed to load the project policy for settings", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    gates = { state: "unavailable" };
+  }
+
   return c.html(
     <ProjectSettingsPage
       project={{
@@ -3612,6 +3640,8 @@ app.get("/:namespace/:slug/settings", async (c) => {
       {...(mirrorUnavailable ? { mirrorUnavailable: true } : {})}
       {...(resync !== undefined ? { resync } : {})}
       {...(workspaceCleanup !== undefined ? { workspaceCleanup } : {})}
+      gates={gates}
+      importedFromGitHub={issueImportRepo !== null}
       user={userResult}
     />,
   );
@@ -4018,6 +4048,7 @@ app.get("/:namespace/:slug", async (c) => {
       behindAt={behindAt}
       githubAppMissing={githubAppMissing}
       policyAbsent={policyFileMissing(files, filesUnavailable, isDefaultBranch, canWrite)}
+      importedFromGitHub={githubRepoKey(project) !== null}
     />,
   );
 });

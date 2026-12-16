@@ -68,6 +68,27 @@ export function isOrgInviteId(id: string): boolean {
   return ORG_INVITE_ID.test(id);
 }
 
+/**
+ * Holds while an invite's sender still belongs to the org it is for (SI-274),
+ * in any role. Every read and write that lets an invite admit someone carries
+ * it, so an invite from someone who has left admits no one even when the
+ * withdrawal that should have closed it failed or has yet to run (an account
+ * deletion's withdrawal is retried by its re-drive), and giving back a claim
+ * can't reopen one. The display lists carry it too, so the dashboard never
+ * offers a Join that would be refused.
+ *
+ * The rule applies to every invite, with no exception for other senders,
+ * because there are none: `invited_by` is NOT NULL since migration 111, and
+ * {@link createOrgInvite} is its only writer, reached only through
+ * `inviteToOrg` by a caller who is an admin of that org (an `org_members`
+ * row) on the API, the org's invites page and MCP. No instance-administrator,
+ * API-key, SCIM, system or org-creation path sends org invites. A sender
+ * demoted to member is still in the org, so their invites still admit.
+ */
+const SENDER_STILL_IN_ORG = `EXISTS (SELECT 1 FROM org_members
+            WHERE org_members.org_id = org_invites.org_id
+              AND org_members.user_id = org_invites.invited_by)`;
+
 function fromRow(row: OrgInviteRow): OrgInvite {
   return {
     id: row.id,
@@ -113,7 +134,7 @@ export async function findOpenOrgInvite(
     .prepare(
       `SELECT ${COLUMNS} FROM org_invites
         WHERE email = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
-          AND org_id IN (SELECT id FROM orgs)
+          AND org_id IN (SELECT id FROM orgs) AND ${SENDER_STILL_IN_ORG}
         ORDER BY created_at LIMIT 1`,
     )
     .bind(normalizeInviteValue(email), now.toISOString())
@@ -135,7 +156,7 @@ export async function findOpenOrgInviteForGithub(
     .prepare(
       `SELECT ${COLUMNS} FROM org_invites
         WHERE github_id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
-          AND org_id IN (SELECT id FROM orgs)
+          AND org_id IN (SELECT id FROM orgs) AND ${SENDER_STILL_IN_ORG}
         ORDER BY created_at LIMIT 1`,
     )
     .bind(githubId, now.toISOString())
@@ -181,7 +202,7 @@ export async function findOpenOrgInviteForOrg(
     .prepare(
       `SELECT ${COLUMNS} FROM org_invites
         WHERE org_id = ? AND ${match.sql}${byId} AND accepted_at IS NULL AND withdrawn_at IS NULL
-          AND expires_at > ?
+          AND expires_at > ? AND ${SENDER_STILL_IN_ORG}
         ORDER BY created_at LIMIT 1`,
     )
     .bind(orgId, ...match.values, ...(inviteId === undefined ? [] : [inviteId]), now.toISOString())
@@ -204,10 +225,46 @@ export async function listOpenOrgInvitesForEmail(
     .prepare(
       `SELECT ${COLUMNS} FROM org_invites
         WHERE ${match.sql} AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
-          AND org_id IN (SELECT id FROM orgs)
+          AND org_id IN (SELECT id FROM orgs) AND ${SENDER_STILL_IN_ORG}
         ORDER BY created_at LIMIT 50`,
     )
     .bind(...match.values, now.toISOString())
+    .all<OrgInviteRow>();
+  return (result.results ?? []).map(fromRow);
+}
+
+/** How long the dashboard still shows an invite that expired unused (SI-274). */
+export const RECENTLY_EXPIRED_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * The invites addressed to this invitee that expired unused in the last 30
+ * days, newest expiry first (SI-274): shown on the dashboard so a late
+ * invitee knows to ask again. For display only, never for acceptance, which
+ * goes through the open-invite reads above. Leaves out withdrawn and declined
+ * ones, one closed because the address was invited again, since its newer
+ * invite is listed instead, and one whose sender has left the org, who can't
+ * send it again. The invitee comes from the account, never
+ * from the request.
+ */
+export async function listRecentlyExpiredOrgInvitesForEmail(
+  db: D1Database,
+  invitee: InviteeIdentity,
+  now: Date = new Date(),
+): Promise<OrgInvite[]> {
+  const match = inviteeMatch(invitee);
+  const result = await db
+    .prepare(
+      `SELECT ${COLUMNS} FROM org_invites
+        WHERE ${match.sql} AND accepted_at IS NULL AND withdrawn_at IS NULL
+          AND expires_at <= ? AND expires_at > ?
+          AND org_id IN (SELECT id FROM orgs) AND ${SENDER_STILL_IN_ORG}
+        ORDER BY expires_at DESC LIMIT 50`,
+    )
+    .bind(
+      ...match.values,
+      now.toISOString(),
+      new Date(now.getTime() - RECENTLY_EXPIRED_MS).toISOString(),
+    )
     .all<OrgInviteRow>();
   return (result.results ?? []).map(fromRow);
 }
@@ -425,11 +482,155 @@ export async function withdrawOrgInvite(
   return (result.meta?.changes ?? 0) > 0;
 }
 
+/** An invite withdrawn because the person who sent it left (SI-274). */
+export interface WithdrawnSentInvite {
+  id: string;
+  orgId: string;
+}
+
+/**
+ * Who withdrew the invites and why, for the `org_invite.withdrawn` row each
+ * one gets (SI-274). `detail` holds flat string fields only, written with
+ * SQLite's `json_object` in the order given, so a row reads the same as one
+ * `recordAudit` writes from the same object.
+ */
+export interface SentInviteWithdrawalAudit {
+  actorType: "user" | "system";
+  actorId?: string;
+  detail: Record<string, string>;
+}
+
+/**
+ * The invites one person sent that are still unused: unaccepted and
+ * unwithdrawn, open or expired. With `orgId`, only that org's. The audit
+ * insert and the withdrawing update share it, so they always name the same
+ * invites.
+ */
+function sentByPredicate(
+  invitedBy: string,
+  orgId: string | undefined,
+): { sql: string; values: string[] } {
+  const scoped = orgId !== undefined;
+  return {
+    sql: `invited_by = ?${scoped ? " AND org_id = ?" : ""}
+          AND accepted_at IS NULL AND withdrawn_at IS NULL`,
+    values: scoped ? [invitedBy, orgId] : [invitedBy],
+  };
+}
+
+/**
+ * One `org_invite.withdrawn` audit row for every invite that
+ * {@link withdrawInvitesSentByStatement} would withdraw, written as a single
+ * `INSERT … SELECT` over the same predicate (SI-274). It must run BEFORE the
+ * update in the same batch: the batch commits the rows and the withdrawals
+ * together or neither, and a re-drive that finds the invites already
+ * withdrawn has nothing left to audit.
+ *
+ * The id is made in SQL in `newId("aud")`'s shape: `aud_` and 32 lowercase
+ * hex digits. They are 128 random bits rather than a UUID v4's 122 (no
+ * version or variant nibble); nothing reads an audit id's digits, only
+ * compares and orders them. The org comes from each invite row, the project
+ * is none, the same scope `recordAudit` gives an explicit `orgId`.
+ */
+function auditWithdrawnInvitesSentByStatement(
+  db: D1Database,
+  invitedBy: string,
+  opts: { orgId?: string },
+  audit: SentInviteWithdrawalAudit,
+  now: Date = new Date(),
+): D1PreparedStatement {
+  const where = sentByPredicate(invitedBy, opts.orgId);
+  const detail = Object.entries(audit.detail);
+  return db
+    .prepare(
+      `INSERT INTO audit_log (id, action, actor_type, actor_id, subject, detail, created_at, org_id, project_id)
+       SELECT 'aud_' || lower(hex(randomblob(16))), 'org_invite.withdrawn', ?, ?, id,
+              json_object(${detail.map(() => "?, ?").join(", ")}), ?, org_id, NULL
+         FROM org_invites
+        WHERE ${where.sql}`,
+    )
+    .bind(
+      audit.actorType,
+      audit.actorId ?? null,
+      ...detail.flat(),
+      now.toISOString(),
+      ...where.values,
+    );
+}
+
+/**
+ * The write that withdraws every unused invite one person sent (SI-274):
+ * unaccepted and unwithdrawn, open or expired, so none can be accepted or
+ * renewed once they are out of the org. With `orgId`, only that org's.
+ * Returns the ids and orgs it withdrew. Only ever run through
+ * {@link withdrawInvitesSentByStatements}, which audits each one in the same
+ * batch.
+ */
+function withdrawInvitesSentByStatement(
+  db: D1Database,
+  invitedBy: string,
+  opts: { orgId?: string } = {},
+  now: Date = new Date(),
+): D1PreparedStatement {
+  const where = sentByPredicate(invitedBy, opts.orgId);
+  return db
+    .prepare(
+      `UPDATE org_invites SET withdrawn_at = ?
+        WHERE ${where.sql}
+        RETURNING id, org_id`,
+    )
+    .bind(now.toISOString(), ...where.values);
+}
+
+/**
+ * The audit insert, then the withdrawal, for one batch (SI-274): every invite
+ * withdrawn gets exactly one audit row, atomically. The withdrawal's result is
+ * the batch's second, and {@link withdrawnSentInvites} reads it.
+ */
+export function withdrawInvitesSentByStatements(
+  db: D1Database,
+  invitedBy: string,
+  opts: { orgId?: string },
+  audit: SentInviteWithdrawalAudit,
+  now: Date = new Date(),
+): [audit: D1PreparedStatement, withdraw: D1PreparedStatement] {
+  return [
+    auditWithdrawnInvitesSentByStatement(db, invitedBy, opts, audit, now),
+    withdrawInvitesSentByStatement(db, invitedBy, opts, now),
+  ];
+}
+
+/** The rows {@link withdrawInvitesSentByStatement} returned. */
+export function withdrawnSentInvites(rows: unknown[] | undefined): WithdrawnSentInvite[] {
+  return ((rows ?? []) as Array<{ id: string; org_id: string }>).map((row) => ({
+    id: row.id,
+    orgId: row.org_id,
+  }));
+}
+
+/**
+ * Withdraw every unused invite one person sent, across orgs, each audited in
+ * the same batch: for an account being deleted, which leaves every org at
+ * once (SI-274). Throws on a failed write, having changed nothing.
+ */
+export async function withdrawInvitesSentBy(
+  db: D1Database,
+  invitedBy: string,
+  audit: SentInviteWithdrawalAudit,
+  now: Date = new Date(),
+): Promise<WithdrawnSentInvite[]> {
+  const [, withdrawn] = await db.batch(
+    withdrawInvitesSentByStatements(db, invitedBy, {}, audit, now),
+  );
+  return withdrawnSentInvites(withdrawn?.results);
+}
+
 /**
  * Take an open invite for one account, just before that account is created
  * (or added): of two sign-ups racing on one invite only one wins, and an
- * invite withdrawn or expired since it was read admits no one. Throws on a
- * failed write, so a caller refuses rather than admit an uncharged account.
+ * invite withdrawn or expired since it was read, or whose sender has left the
+ * org, admits no one. Throws on a failed write, so a caller refuses rather
+ * than admit an uncharged account.
  */
 export async function claimOrgInvite(
   db: D1Database,
@@ -441,7 +642,7 @@ export async function claimOrgInvite(
     .prepare(
       `UPDATE org_invites SET accepted_at = ?
         WHERE id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
-          AND org_id IN (SELECT id FROM orgs)`,
+          AND org_id IN (SELECT id FROM orgs) AND ${SENDER_STILL_IN_ORG}`,
     )
     .bind(at, id, at)
     .run();
@@ -451,7 +652,8 @@ export async function claimOrgInvite(
 /**
  * Take an open invite for an account that already exists, recording the
  * account in the same write, so an accepted invite never lacks the account
- * it went to. Throws on a failed write.
+ * it went to. Refused, like a withdrawn one, once the sender has left the
+ * org. Throws on a failed write.
  */
 export async function claimOrgInviteFor(
   db: D1Database,
@@ -464,7 +666,7 @@ export async function claimOrgInviteFor(
     .prepare(
       `UPDATE org_invites SET accepted_at = ?, accepted_user_id = ?
         WHERE id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
-          AND org_id IN (SELECT id FROM orgs)`,
+          AND org_id IN (SELECT id FROM orgs) AND ${SENDER_STILL_IN_ORG}`,
     )
     .bind(at, userId, id, at)
     .run();
@@ -473,7 +675,9 @@ export async function claimOrgInviteFor(
 
 /**
  * Give back a claim `claimOrgInviteFor` made, when the account could not be
- * added to the org. Retries once; throws if both attempts fail.
+ * added to the org. Retries once; throws if both attempts fail. A claim given
+ * back after the sender left (the withdrawal skips a claimed invite) leaves
+ * the invite unused but still refused by every read and claim above.
  */
 export async function releaseOrgInviteFor(
   db: D1Database,
@@ -515,7 +719,11 @@ export async function releaseOrgInvite(db: D1Database, id: string): Promise<void
   }
 }
 
-/** Record which account a claimed invite admitted. Answers whether this call recorded it. */
+/**
+ * Record which account a claimed invite admitted. Answers whether this call
+ * recorded it: not when the sender left the org after the claim, so the
+ * account isn't added on it (the invite then stays claimed and admits no one).
+ */
 export async function markOrgInviteAccepted(
   db: D1Database,
   id: string,
@@ -524,7 +732,8 @@ export async function markOrgInviteAccepted(
 ): Promise<boolean> {
   const result = await db
     .prepare(
-      "UPDATE org_invites SET accepted_at = COALESCE(accepted_at, ?), accepted_user_id = ? WHERE id = ? AND accepted_user_id IS NULL",
+      `UPDATE org_invites SET accepted_at = COALESCE(accepted_at, ?), accepted_user_id = ?
+        WHERE id = ? AND accepted_user_id IS NULL AND ${SENDER_STILL_IN_ORG}`,
     )
     .bind(now.toISOString(), userId, id)
     .run();

@@ -259,7 +259,7 @@ export class StratumClient {
     });
   }
 
-  /** Invite a teammate by email (SI-239). */
+  /** Invite a teammate by email or GitHub account (SI-239, SI-250). */
   async inviteOrgMember(
     org: string,
     invitee: { email: string } | { github: string },

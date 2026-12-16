@@ -4,9 +4,12 @@ import {
   anonymizeUserContributions,
   deleteAccountCascade,
 } from "../src/storage/deletion";
+import { createOrgInvite, getOrgInvite } from "../src/storage/org-invites";
+import { addOrgMember, createOrg } from "../src/storage/orgs";
 import type { Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { type ExecutedStatement, makeDoNamespaceStub, makeKvStub } from "./helpers/deletion-stubs";
+import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const mockLogger: Logger = {
   trace: vi.fn(),
@@ -44,7 +47,17 @@ function makeAccountD1(
       },
     };
   }
-  return { db: { prepare: (sql: string) => makeStmt(sql, []) } as unknown as D1Database, executed };
+  // A batch runs its statements in order, recorded like any other, and fails
+  // whole when one of them throws.
+  const batch = async (statements: Array<ReturnType<typeof makeStmt>>) => {
+    const results = [];
+    for (const stmt of statements) results.push(await stmt.all());
+    return results;
+  };
+  return {
+    db: { prepare: (sql: string) => makeStmt(sql, []), batch } as unknown as D1Database,
+    executed,
+  };
 }
 
 function project(overrides: Partial<ProjectEntry>): ProjectEntry {
@@ -211,6 +224,56 @@ describe("deleteAccountCascade", () => {
     expect(sqlIndex(executed, "UPDATE external_pull_requests SET commit_authors")).toBeLessThan(
       sqlIndex(executed, "DELETE FROM users WHERE id = ?"),
     );
+  });
+
+  it("withdraws the invites the account sent, audited in the same batch, before its memberships go (SI-274)", async () => {
+    const kv = makeKvStub(50);
+    const { db, executed } = makeAccountD1();
+    const result = await deleteAccountCascade(makeEnv(db, kv.kv), "usr_1", mockLogger);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.residuals).not.toContain("account:org-invites");
+
+    const audit = executed.find(
+      (s) => s.sql.includes("INSERT INTO audit_log") && s.sql.includes("FROM org_invites"),
+    );
+    const withdraw = executed.find((s) => s.sql.includes("UPDATE org_invites SET withdrawn_at"));
+    expect(withdraw?.sql).toContain("WHERE invited_by = ?");
+    expect(withdraw?.sql).toContain("accepted_at IS NULL AND withdrawn_at IS NULL");
+    expect(withdraw?.bindings[1]).toBe("usr_1");
+    // The audit rows are selected by the very predicate the update uses, and
+    // written first, while those invites are still unwithdrawn.
+    const predicate = (sql: string | undefined) =>
+      sql?.slice(sql.indexOf("invited_by = ?")).split("RETURNING")[0]?.trim();
+    expect(predicate(audit?.sql)).toBe(predicate(withdraw?.sql));
+    expect(audit?.sql).toContain("'org_invite.withdrawn'");
+    expect(audit?.bindings).toEqual([
+      "system",
+      null,
+      "via",
+      "account.deleted",
+      withdraw?.bindings[0],
+      "usr_1",
+    ]);
+    expect(audit && executed.indexOf(audit)).toBeLessThan(
+      withdraw ? executed.indexOf(withdraw) : -1,
+    );
+    expect(sqlIndex(executed, "UPDATE org_invites SET withdrawn_at")).toBeLessThan(
+      sqlIndex(executed, "DELETE FROM org_members WHERE user_id = ?"),
+    );
+  });
+
+  it("keeps the user row for a re-drive when the invites can't be withdrawn (SI-274)", async () => {
+    const kv = makeKvStub(50);
+    const { db, executed } = makeAccountD1((sql) => {
+      if (sql.includes("UPDATE org_invites SET withdrawn_at")) throw new Error("D1 is down");
+      return [];
+    });
+    const result = await deleteAccountCascade(makeEnv(db, kv.kv), "usr_1", mockLogger);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.residuals).toContain("account:org-invites");
+    expect(executed.some((s) => s.sql.includes("DELETE FROM users WHERE id = ?"))).toBe(false);
   });
 
   it("RETAINS the user row when a project sub-cascade leaves residuals", async () => {
@@ -483,5 +546,121 @@ describe("deleteAccountCascade and the UsageMeter Durable Object", () => {
     const result = await deleteAccountCascade(makeEnv(db, kv.kv), "usr_1", mockLogger);
 
     expect(result.success && result.data.residuals).toEqual([]);
+  });
+});
+
+describe("deleteAccountCascade withdraws the account's org invites against real SQLite (SI-274)", () => {
+  type Raw = ReturnType<typeof makeSqliteD1>["raw"];
+  const GONE = "usr_gone";
+
+  function seedUser(raw: Raw, id: string): void {
+    raw
+      .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
+      .run(id, `${id}@example.com`, id.replace(/_/g, "-"), `hash_${id}`);
+  }
+
+  async function seeded() {
+    const { db, raw } = makeSqliteD1();
+    seedUser(raw, GONE);
+    seedUser(raw, "usr_owner");
+    const orgIds: string[] = [];
+    for (const slug of ["acme", "globex"]) {
+      const org = await createOrg(db, mockLogger, "usr_owner", slug, slug);
+      if (!org.success) throw org.error;
+      await addOrgMember(db, mockLogger, org.data.id, GONE, "admin");
+      orgIds.push(org.data.id);
+    }
+    const [acme = "", globex = ""] = orgIds;
+    const invite = (orgId: string, invitedBy: string, email: string) =>
+      createOrgInvite(db, { orgId, email, role: "member", invitedBy, limit: 10 });
+    const sent = [
+      await invite(acme, GONE, "a@acme.test"),
+      await invite(globex, GONE, "b@globex.test"),
+    ];
+    const accepted = await invite(acme, GONE, "c@acme.test");
+    raw
+      .prepare("UPDATE org_invites SET accepted_at = ?, accepted_user_id = ? WHERE id = ?")
+      .run(new Date().toISOString(), "usr_owner", accepted.id);
+    const bystander = await invite(acme, "usr_owner", "d@acme.test");
+    return { db, raw, sent, untouched: [accepted, bystander], orgIds };
+  }
+
+  function withdrawalAudits(raw: Raw) {
+    return raw
+      .prepare(
+        `SELECT id, actor_type, actor_id, subject, org_id, project_id, detail, created_at
+           FROM audit_log WHERE action = 'org_invite.withdrawn' ORDER BY subject`,
+      )
+      .all() as Array<Record<string, string | null>>;
+  }
+
+  /** Every write to `audit_log` fails, as a full or broken audit table would. */
+  function failingAudit(db: D1Database): D1Database {
+    return new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) =>
+          target.prepare(
+            sql.replace(/^\s*INSERT INTO audit_log\b/, "INSERT INTO no_such_audit_log"),
+          );
+      },
+    });
+  }
+
+  it("withdraws every unused invite it sent, each with one audit row", async () => {
+    const { db, raw, sent, untouched } = await seeded();
+    const result = await deleteAccountCascade(makeEnv(db, makeKvStub(50).kv), GONE, mockLogger);
+    expect(result.success).toBe(true);
+    if (result.success) expect(result.data.residuals).not.toContain("account:org-invites");
+
+    for (const invite of sent) {
+      expect((await getOrgInvite(db, invite.id))?.withdrawnAt).not.toBeNull();
+    }
+    for (const invite of untouched) {
+      expect((await getOrgInvite(db, invite.id))?.withdrawnAt).toBeNull();
+    }
+    const audits = withdrawalAudits(raw);
+    expect(audits.map((a) => [a.subject, a.org_id])).toEqual(
+      sent
+        .map((invite) => [invite.id, invite.orgId])
+        .sort(([a], [b]) => ((a ?? "") < (b ?? "") ? -1 : 1)),
+    );
+    for (const audit of audits) {
+      expect(audit.id).toMatch(/^aud_[0-9a-f]{32}$/);
+      expect(audit.actor_type).toBe("system");
+      expect(audit.actor_id).toBeNull();
+      expect(audit.project_id).toBeNull();
+      expect(JSON.parse(audit.detail ?? "")).toEqual({ via: "account.deleted" });
+      expect(audit.created_at).toBe((await getOrgInvite(db, audit.subject ?? ""))?.withdrawnAt);
+    }
+  });
+
+  it("withdraws nothing when the audit rows can't be written, and the re-drive does both", async () => {
+    const { db, raw, sent } = await seeded();
+    const first = await deleteAccountCascade(
+      makeEnv(failingAudit(db), makeKvStub(50).kv),
+      GONE,
+      mockLogger,
+    );
+    expect(first.success).toBe(true);
+    if (first.success) expect(first.data.residuals).toContain("account:org-invites");
+    for (const invite of sent) {
+      expect((await getOrgInvite(db, invite.id))?.withdrawnAt).toBeNull();
+    }
+    expect(withdrawalAudits(raw)).toEqual([]);
+    expect(raw.prepare("SELECT id FROM users WHERE id = ?").get(GONE)).toBeDefined();
+
+    // The re-drive finds them still open, so it withdraws and audits each once.
+    const again = await deleteAccountCascade(makeEnv(db, makeKvStub(50).kv), GONE, mockLogger);
+    expect(again.success).toBe(true);
+    if (again.success) expect(again.data.residuals).not.toContain("account:org-invites");
+    for (const invite of sent) {
+      expect((await getOrgInvite(db, invite.id))?.withdrawnAt).not.toBeNull();
+    }
+    expect(
+      withdrawalAudits(raw)
+        .map((a) => a.subject)
+        .sort(),
+    ).toEqual(sent.map((invite) => invite.id).sort());
   });
 });

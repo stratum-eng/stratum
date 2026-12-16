@@ -7,6 +7,7 @@ import { renderToString } from "hono/jsx/dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPolicy } from "../src/evaluation/policy-loader";
 import {
+  LAYER_MODE_POLICY_LINE,
   NO_POLICY_LINE,
   POLICY_DOCS_URL,
   policyFileMissing,
@@ -169,6 +170,22 @@ describe("the project page", () => {
     expect(html).toContain("type: llm");
     expect(html).toContain(POLICY_DOCS_URL);
     expect(renderToString(<RepoPage {...props} />)).not.toContain("No policy file");
+  });
+
+  it("says where the file goes in layer mode, for a project imported from GitHub only (SI-277)", () => {
+    const line = LAYER_MODE_POLICY_LINE.replaceAll("'", "&#39;");
+    expect(LAYER_MODE_POLICY_LINE).toContain("GitHub repository's default branch");
+    expect(LAYER_MODE_POLICY_LINE).toContain("syncs into Stratum");
+    const imported = renderToString(<RepoPage {...props} policyAbsent importedFromGitHub />);
+    expect(imported).toContain("No policy file");
+    expect(imported).toContain(line);
+    // A project made on Stratum, or imported from elsewhere, has no layer mode.
+    expect(renderToString(<RepoPage {...props} policyAbsent />)).not.toContain(line);
+    expect(
+      renderToString(<RepoPage {...props} policyAbsent importedFromGitHub={false} />),
+    ).not.toContain(line);
+    // The line belongs to the notice: no notice, no line.
+    expect(renderToString(<RepoPage {...props} importedFromGitHub />)).not.toContain(line);
   });
 
   it("stays quiet while the view is behind the branch, which may have a policy since", () => {

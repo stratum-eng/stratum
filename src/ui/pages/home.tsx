@@ -23,7 +23,10 @@ interface HomeProps {
    * instance has none, and a link to a 404 is worse than no link.
    */
   publicProject?: { namespace: string; slug: string } | null;
-  /** Open org invites to the signed-in person's email, to join or decline (SI-246). */
+  /**
+   * Open org invites to the signed-in person, to join or decline (SI-246),
+   * and ones that expired in the last 30 days, shown without a Join (SI-274).
+   */
   orgInvites?: DashboardInvite[];
   /** What the last Join or Decline did. */
   inviteNotice?: InviteNotice | null;
@@ -98,13 +101,15 @@ const TeamSetupSteps: FC<{ setup: DashboardSetup }> = ({ setup }) => (
   </section>
 );
 
-/** One open org invite as the dashboard shows it. */
+/** One org invite as the dashboard shows it. */
 export interface DashboardInvite {
   id: string;
   org: string;
   role: string;
   invitedBy: string;
   expiresAt: string;
+  /** Expired unused: shown so the person knows to ask again, with no Join (SI-274). */
+  expired?: boolean;
 }
 
 export type InviteNotice =
@@ -126,7 +131,8 @@ function inviteNoticeText(notice: InviteNotice): string {
 /**
  * The person's open org invites, each with Join and Decline. The forms post
  * to the org's invite routes, which act only on an invite addressed to the
- * signed-in account's own email.
+ * signed-in account's own email. An invite that expired is listed after them
+ * with no buttons, since it can't be accepted: only who to ask for a new one.
  */
 const OrgInviteNotices: FC<{ invites: DashboardInvite[]; notice: InviteNotice | null }> = ({
   invites,
@@ -146,29 +152,40 @@ const OrgInviteNotices: FC<{ invites: DashboardInvite[]; notice: InviteNotice | 
         <h2 id="dashboard-invites-title" class="visually-hidden">
           Organization invites
         </h2>
-        {invites.map((invite) => (
-          <div class="card dashboard-invite" key={invite.id}>
-            <p>
-              @{invite.invitedBy} invited you to join <strong>{invite.org}</strong> as{" "}
-              {invite.role === "admin" ? "an admin" : "a member"}.
-            </p>
-            <p class="settings-help">
-              The invite expires <Timestamp iso={invite.expiresAt} />.
-            </p>
-            <div class="settings-actions">
-              <form method="post" action={`/orgs/${invite.org}/invites/${invite.id}/join`}>
-                <button type="submit" class="btn btn-primary">
-                  Join {invite.org}
-                </button>
-              </form>
-              <form method="post" action={`/orgs/${invite.org}/invites/${invite.id}/decline`}>
-                <button type="submit" class="btn">
-                  Decline
-                </button>
-              </form>
+        {invites.map((invite) =>
+          invite.expired ? (
+            <div class="card dashboard-invite" key={invite.id}>
+              <p>
+                Your invite to join <strong>{invite.org}</strong> as{" "}
+                {invite.role === "admin" ? "an admin" : "a member"} expired{" "}
+                <Timestamp iso={invite.expiresAt} />.
+              </p>
+              <p class="settings-help">Expired: ask @{invite.invitedBy} to send it again.</p>
             </div>
-          </div>
-        ))}
+          ) : (
+            <div class="card dashboard-invite" key={invite.id}>
+              <p>
+                @{invite.invitedBy} invited you to join <strong>{invite.org}</strong> as{" "}
+                {invite.role === "admin" ? "an admin" : "a member"}.
+              </p>
+              <p class="settings-help">
+                The invite expires <Timestamp iso={invite.expiresAt} />.
+              </p>
+              <div class="settings-actions">
+                <form method="post" action={`/orgs/${invite.org}/invites/${invite.id}/join`}>
+                  <button type="submit" class="btn btn-primary">
+                    Join {invite.org}
+                  </button>
+                </form>
+                <form method="post" action={`/orgs/${invite.org}/invites/${invite.id}/decline`}>
+                  <button type="submit" class="btn">
+                    Decline
+                  </button>
+                </form>
+              </div>
+            </div>
+          ),
+        )}
       </section>
     )}
   </>

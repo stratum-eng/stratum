@@ -7,13 +7,17 @@ import {
   releaseSignupAdmission,
 } from "../src/beta/signup-access";
 import { orgInvitesRouter } from "../src/routes/org-invites";
+import { orgsRouter } from "../src/routes/orgs";
 import { signupInvitesRouter } from "../src/routes/signup-invites";
+import { queryAuditLog } from "../src/storage/audit";
 import {
   ORG_INVITE_TTL_MS,
   claimOrgInvite,
   createOrgInvite,
   findOpenOrgInvite,
+  getOrgInvite,
   orgInviteLimit,
+  orgInviteState,
   releaseOrgInvite,
 } from "../src/storage/org-invites";
 import { addOrgMember, createOrg, getOrgMemberRole } from "../src/storage/orgs";
@@ -88,6 +92,7 @@ async function setup(overrides: Partial<Env> = {}, opts: { ownerInvited?: boolea
     if (agentOwner) c.set("agentOwnerId", agentOwner);
     await next();
   });
+  app.route("/api/orgs", orgsRouter);
   app.route("/api/orgs", orgInvitesRouter);
   app.route("/api/admin/signup-invites", signupInvitesRouter);
   const call = (
@@ -605,6 +610,400 @@ describe("an org invite at the gate", () => {
     expect(await findOpenOrgInvite(env.DB, "gone@acme.test")).toBeNull();
     expect(read).not.toBeNull();
     expect(await claimOrgInvite(env.DB, read?.id ?? "")).toBe(false);
+  });
+});
+
+describe("removing a member withdraws the invites they sent (SI-274)", () => {
+  async function inviteFrom(
+    env: Env,
+    orgId: string,
+    invitedBy: string,
+    email: string,
+    at: Date = new Date(),
+  ) {
+    return createOrgInvite(env.DB, { orgId, email, role: "admin", invitedBy, limit: 10 }, at);
+  }
+
+  function withdrawalAudits(raw: ReturnType<typeof makeSqliteD1>["raw"]) {
+    return raw
+      .prepare(
+        `SELECT id, actor_type, actor_id, subject, org_id, project_id, detail, created_at
+           FROM audit_log WHERE action = 'org_invite.withdrawn' ORDER BY subject`,
+      )
+      .all() as Array<{
+      id: string;
+      actor_type: string;
+      actor_id: string;
+      subject: string;
+      org_id: string;
+      project_id: string | null;
+      detail: string;
+      created_at: string;
+    }>;
+  }
+
+  /** Every write to `audit_log` fails, as a full or broken audit table would. */
+  function failAuditInserts(env: Env): () => void {
+    const real = env.DB;
+    env.DB = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) =>
+          target.prepare(
+            sql.replace(/^\s*INSERT INTO audit_log\b/, "INSERT INTO no_such_audit_log"),
+          );
+      },
+    });
+    return () => {
+      env.DB = real;
+    };
+  }
+
+  it("withdraws their unused invites for that org only, and audits each", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const other = await createOrg(env.DB, logger, "usr_member", "Globex", "globex");
+    if (!other.success) throw other.error;
+    await addOrgMember(env.DB, logger, other.data.id, "usr_member", "admin");
+
+    const open = await inviteFrom(env, orgId, "usr_member", "one@acme.test");
+    const expired = await inviteFrom(
+      env,
+      orgId,
+      "usr_member",
+      "two@acme.test",
+      new Date(Date.now() - ORG_INVITE_TTL_MS - 1000),
+    );
+    const accepted = await inviteFrom(env, orgId, "usr_member", "eve@elsewhere.test");
+    raw
+      .prepare("UPDATE org_invites SET accepted_at = ?, accepted_user_id = ? WHERE id = ?")
+      .run(new Date().toISOString(), "usr_existing", accepted.id);
+    const elsewhere = await inviteFrom(env, other.data.id, "usr_member", "three@globex.test");
+    const byAnotherAdmin = await inviteFrom(env, orgId, "usr_admin", "four@acme.test");
+    // Withdrawn before the removal: already audited then, so no second row.
+    const earlier = await inviteFrom(env, orgId, "usr_member", "five@acme.test");
+    raw
+      .prepare("UPDATE org_invites SET withdrawn_at = ? WHERE id = ?")
+      .run(new Date(Date.now() - 60_000).toISOString(), earlier.id);
+
+    const res = await call("DELETE", "/api/orgs/acme/members/usr_member");
+    expect(res.status).toBe(200);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_member").then((r) => r.success && r.data),
+    ).toBeNull();
+
+    for (const id of [open.id, expired.id]) {
+      expect((await getOrgInvite(env.DB, id))?.withdrawnAt).not.toBeNull();
+    }
+    const stored = await getOrgInvite(env.DB, open.id);
+    expect(stored && orgInviteState(stored)).toBe("withdrawn");
+    for (const id of [accepted.id, elsewhere.id, byAnotherAdmin.id]) {
+      expect((await getOrgInvite(env.DB, id))?.withdrawnAt).toBeNull();
+    }
+    expect((await getOrgInvite(env.DB, accepted.id))?.acceptedUserId).toBe("usr_existing");
+
+    // Exactly one row per invite the removal withdrew, written with it.
+    const audits = withdrawalAudits(raw);
+    expect(audits.map((a) => a.subject).sort()).toEqual([open.id, expired.id].sort());
+    for (const audit of audits) {
+      expect(audit.id).toMatch(/^aud_[0-9a-f]{32}$/);
+      expect(audit.actor_type).toBe("user");
+      expect(audit.actor_id).toBe("usr_admin");
+      expect(audit.org_id).toBe(orgId);
+      expect(audit.project_id).toBeNull();
+      expect(audit.detail).toBe(JSON.stringify({ via: "member_removed", invitedBy: "usr_member" }));
+      expect(audit.created_at).toBe((await getOrgInvite(env.DB, audit.subject))?.withdrawnAt);
+    }
+    expect(new Set(audits.map((a) => a.id)).size).toBe(audits.length);
+    // They read back through the org's audit trail like any other row.
+    const page = await queryAuditLog(env.DB, logger, { orgId, action: "org_invite.withdrawn" });
+    if (!page.success) throw page.error;
+    expect(page.data.entries.map((e) => e.subject).sort()).toEqual([open.id, expired.id].sort());
+    for (const entry of page.data.entries) {
+      expect(entry).toMatchObject({
+        actorType: "user",
+        actorId: "usr_admin",
+        orgId,
+        detail: { via: "member_removed", invitedBy: "usr_member" },
+      });
+    }
+  });
+
+  it("withdraws them when the member leaves, too", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const open = await inviteFrom(env, orgId, "usr_member", "one@acme.test");
+    const res = await call("DELETE", "/api/orgs/acme/members/usr_member", undefined, {
+      "X-Test-User": "usr_member",
+    });
+    expect(res.status).toBe(200);
+    expect((await getOrgInvite(env.DB, open.id))?.withdrawnAt).not.toBeNull();
+    expect(withdrawalAudits(raw).map((a) => [a.subject, a.actor_id])).toEqual([
+      [open.id, "usr_member"],
+    ]);
+  });
+
+  it("changes no invite when the removal is refused", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const open = await inviteFrom(env, orgId, "usr_admin", "one@acme.test");
+    const res = await call("DELETE", "/api/orgs/acme/members/usr_admin", undefined, {
+      "X-Test-User": "usr_member",
+    });
+    expect(res.status).toBe(403);
+    expect((await getOrgInvite(env.DB, open.id))?.withdrawnAt).toBeNull();
+    expect(withdrawalAudits(raw)).toEqual([]);
+  });
+
+  it("leaves the member in place and every invite open when the batch fails", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const open = await inviteFrom(env, orgId, "usr_member", "one@acme.test");
+    const real = env.DB;
+    env.DB = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) => {
+          // Fails inside the batch, after the audit rows and the invites'
+          // write ran in it.
+          return target.prepare(
+            sql.startsWith("DELETE FROM org_members")
+              ? "DELETE FROM no_such_table WHERE org_id = ? AND user_id = ?"
+              : sql,
+          );
+        };
+      },
+    });
+    const res = await call("DELETE", "/api/orgs/acme/members/usr_member");
+    env.DB = real;
+    expect(res.status).toBe(500);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_member").then((r) => r.success && r.data),
+    ).toBe("member");
+    expect((await getOrgInvite(env.DB, open.id))?.withdrawnAt).toBeNull();
+    expect(withdrawalAudits(raw)).toEqual([]);
+  });
+
+  it("commits nothing when the audit rows can't be written: no removal, no withdrawal", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const open = await inviteFrom(env, orgId, "usr_member", "one@acme.test");
+    const restore = failAuditInserts(env);
+    const res = await call("DELETE", "/api/orgs/acme/members/usr_member");
+    restore();
+    expect(res.status).toBe(500);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_member").then((r) => r.success && r.data),
+    ).toBe("member");
+    expect((await getOrgInvite(env.DB, open.id))?.withdrawnAt).toBeNull();
+    expect(withdrawalAudits(raw)).toEqual([]);
+
+    // Asked again once auditing works, it withdraws and audits the invite.
+    expect((await call("DELETE", "/api/orgs/acme/members/usr_member")).status).toBe(200);
+    expect((await getOrgInvite(env.DB, open.id))?.withdrawnAt).not.toBeNull();
+    expect(withdrawalAudits(raw).map((a) => a.subject)).toEqual([open.id]);
+  });
+
+  it("leaves no way to accept a withdrawn invite: not the API, not sign-up", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const forAccount = await inviteFrom(env, orgId, "usr_member", "eve@elsewhere.test");
+    const forNewcomer = await inviteFrom(env, orgId, "usr_member", "new@acme.test");
+    expect((await call("DELETE", "/api/orgs/acme/members/usr_member")).status).toBe(200);
+
+    const accept = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_existing" },
+    );
+    expect(accept.status).toBe(404);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_existing").then(
+        (r) => r.success && r.data,
+      ),
+    ).toBeNull();
+    expect(await signUp(env, raw, "new@acme.test", "usr_new")).toMatchObject({
+      admitted: false,
+      reason: "not_invited",
+    });
+    for (const id of [forAccount.id, forNewcomer.id]) {
+      expect((await getOrgInvite(env.DB, id))?.acceptedAt).toBeNull();
+    }
+  });
+});
+
+describe("an invite whose sender is no longer in the org (SI-274)", () => {
+  /** An admin's invite, then the admin's membership gone with the invite left open. */
+  async function orphaned(email: string, overrides: Partial<Env> = {}) {
+    const ctx = await setup(overrides);
+    const invite = await createOrgInvite(ctx.env.DB, {
+      orgId: ctx.orgId,
+      email,
+      role: "admin",
+      invitedBy: "usr_member",
+      limit: 10,
+    });
+    // As when an account deletion's withdrawal failed and its re-drive hasn't
+    // run: the membership is gone, the invite never withdrawn.
+    ctx.raw
+      .prepare("DELETE FROM org_members WHERE org_id = ? AND user_id = ?")
+      .run(ctx.orgId, "usr_member");
+    expect((await getOrgInvite(ctx.env.DB, invite.id))?.withdrawnAt).toBeNull();
+    return { ...ctx, invite };
+  }
+
+  it("can't be accepted by an existing account over the API", async () => {
+    const { env, call, orgId, invite } = await orphaned("eve@elsewhere.test");
+    const accept = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_existing" },
+    );
+    expect(accept.status).toBe(404);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_existing").then(
+        (r) => r.success && r.data,
+      ),
+    ).toBeNull();
+    expect((await getOrgInvite(env.DB, invite.id))?.acceptedAt).toBeNull();
+  });
+
+  it("admits no one at the invite-only gate, and isn't found or claimed", async () => {
+    const { env, raw, invite } = await orphaned("new@acme.test");
+    expect(await findOpenOrgInvite(env.DB, "new@acme.test")).toBeNull();
+    expect(await claimOrgInvite(env.DB, invite.id)).toBe(false);
+    expect(await signUp(env, raw, "new@acme.test", "usr_new")).toMatchObject({
+      admitted: false,
+      reason: "not_invited",
+    });
+  });
+
+  it("doesn't bring a new account into the org when sign-up is open", async () => {
+    const { env, raw, orgId } = await orphaned("new@acme.test", {
+      SIGNUP_MODE: undefined,
+    } as Partial<Env>);
+    expect(await signUp(env, raw, "new@acme.test", "usr_new")).toEqual({ admitted: true });
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_new").then((r) => r.success && r.data),
+    ).toBeNull();
+  });
+
+  it("still admits when the sender was only demoted to member", async () => {
+    const { env, raw, orgId } = await setup();
+    await createOrgInvite(env.DB, {
+      orgId,
+      email: "new@acme.test",
+      role: "member",
+      invitedBy: "usr_admin",
+      limit: 10,
+    });
+    raw
+      .prepare("UPDATE org_members SET role = 'member' WHERE org_id = ? AND user_id = ?")
+      .run(orgId, "usr_admin");
+    expect(await signUp(env, raw, "new@acme.test", "usr_new")).toEqual({ admitted: true });
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_new").then((r) => r.success && r.data),
+    ).toBe("member");
+  });
+
+  it("stays refused when a join fails after the sender was removed and the claim is given back", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const invite = await createOrgInvite(env.DB, {
+      orgId,
+      email: "eve@elsewhere.test",
+      role: "admin",
+      invitedBy: "usr_member",
+      limit: 10,
+    });
+    raw
+      .prepare(
+        "CREATE TRIGGER no_join BEFORE INSERT ON org_members WHEN NEW.user_id = 'usr_existing' BEGIN SELECT RAISE(ABORT, 'boom'); END",
+      )
+      .run();
+    // Right after the accept claims the invite, the sender is removed: the
+    // removal's withdrawal skips the claimed invite. Then the join fails and
+    // the claim is given back.
+    const real = env.DB;
+    let removal: Response | undefined;
+    env.DB = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) => {
+          const stmt = target.prepare(sql);
+          if (!sql.includes("SET accepted_at = ?, accepted_user_id = ?")) return stmt;
+          return {
+            bind: (...values: unknown[]) => {
+              const bound = stmt.bind(...values);
+              return {
+                run: async () => {
+                  const result = await bound.run();
+                  env.DB = real;
+                  removal = await call("DELETE", "/api/orgs/acme/members/usr_member");
+                  return result;
+                },
+              };
+            },
+          };
+        };
+      },
+    });
+    const failed = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_existing" },
+    );
+    env.DB = real;
+    expect(removal?.status).toBe(200);
+    expect(failed.status).toBe(500);
+    // Given back, and never withdrawn, since the removal found it claimed.
+    const stored = await getOrgInvite(env.DB, invite.id);
+    expect(stored?.acceptedAt).toBeNull();
+    expect(stored?.acceptedUserId).toBeNull();
+    expect(stored?.withdrawnAt).toBeNull();
+
+    // Still nothing accepts it.
+    raw.prepare("DROP TRIGGER no_join").run();
+    expect(await findOpenOrgInvite(env.DB, "eve@elsewhere.test")).toBeNull();
+    expect(await claimOrgInvite(env.DB, invite.id)).toBe(false);
+    const again = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_existing" },
+    );
+    expect(again.status).toBe(404);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_existing").then(
+        (r) => r.success && r.data,
+      ),
+    ).toBeNull();
+  });
+
+  it("doesn't join a new account whose sign-up claimed it before the sender was removed", async () => {
+    const { env, raw, call, orgId } = await setup();
+    await createOrgInvite(env.DB, {
+      orgId,
+      email: "new@acme.test",
+      role: "admin",
+      invitedBy: "usr_member",
+      limit: 10,
+    });
+    const admission = await checkSignupAdmission(env, { email: "new@acme.test" }, "", logger);
+    expect(admission.allowed).toBe(true);
+    if (!admission.allowed) return;
+    expect(await claimSignupAdmission(env, admission, logger)).toEqual({ claimed: true });
+    // Removed between the claim and the account's creation: the withdrawal
+    // skips the claimed invite.
+    expect((await call("DELETE", "/api/orgs/acme/members/usr_member")).status).toBe(200);
+    raw
+      .prepare("INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)")
+      .run("usr_new", "new@acme.test", "new", "hash-usr_new");
+    await recordSignupAdmission(
+      env,
+      admission,
+      { userId: "usr_new", email: "new@acme.test", inviteCode: "", source: "email" },
+      logger,
+    );
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_new").then((r) => r.success && r.data),
+    ).toBeNull();
   });
 });
 

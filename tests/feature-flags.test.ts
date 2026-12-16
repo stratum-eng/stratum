@@ -17,10 +17,21 @@ import {
   resetFlagWarningsForTests,
 } from "../src/flags";
 import worker from "../src/index";
+import { applyFlagWrite, parseFlagWrite } from "../src/routes/flags";
 import { ciChecksPaused } from "../src/services/ci-executor";
 import { asyncReviewMode } from "../src/services/evaluation-run";
 import { createAgent } from "../src/storage/agents";
-import { FLAG_CACHE_TTL_MS, flagKey, writeFlagDocument } from "../src/storage/flag-store";
+import {
+  FLAG_CACHE_TTL_MS,
+  flagKey,
+  flagScopeKey,
+  isFlagOrg,
+  isFlagProject,
+  listFlagOverrides,
+  readFlagDocument,
+  writeFlagDocument,
+  writeFlagScope,
+} from "../src/storage/flag-store";
 import { createSession } from "../src/storage/sessions";
 import type { Env } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
@@ -55,6 +66,77 @@ function fakeFlagship(answer: (key: string, fallback: unknown) => Details | Prom
 
 function kvEnv(vars: Partial<Record<string, string>> = {}): FlagEnv & { STATE: KVNamespace } {
   return { STATE: makeFakeKV(), ...vars } as FlagEnv & { STATE: KVNamespace };
+}
+
+/**
+ * A stand-in for Flagship's REST API that keeps the flag it is given: GET
+ * answers it, PUT replaces it. `afterPut` runs right after a PUT lands, as
+ * another writer (the Flagship dashboard) would at that moment.
+ */
+function fakeFlagshipApi(initial: Record<string, unknown>, hooks: { afterPut?: () => void } = {}) {
+  const state = { flag: structuredClone(initial) };
+  const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {
+    if ((init.method ?? "GET") === "GET") {
+      return Response.json({ success: true, result: structuredClone(state.flag) });
+    }
+    state.flag = JSON.parse(String(init.body)) as Record<string, unknown>;
+    hooks.afterPut?.();
+    return Response.json({ success: true, result: state.flag });
+  });
+  return { state, fetchImpl };
+}
+
+/**
+ * Interleaves readers of `kv.get(key)`: each one has its answer in hand and
+ * then waits until `count` readers do, so all of them read before any of them
+ * writes. Gates `batches` rounds of `count` reads, then reads pass straight through.
+ */
+function gateReads(kv: KVNamespace, key: string, count: number, batches = 1): void {
+  const realGet = kv.get.bind(kv) as (k: string) => Promise<string | null>;
+  let waiting: Array<() => void> = [];
+  let gated = 0;
+  vi.spyOn(kv, "get").mockImplementation((async (k: string) => {
+    const value = await realGet(k);
+    if (k === key && gated < count * batches) {
+      gated += 1;
+      await new Promise<void>((release) => {
+        waiting.push(release);
+        if (waiting.length === count) {
+          const go = waiting;
+          waiting = [];
+          for (const release of go) release();
+        }
+      });
+    }
+    return value;
+  }) as unknown as KVNamespace["get"]);
+}
+
+/**
+ * Holds every `kv.get(key)` with its answer in hand until `release()`: a reader
+ * started before another writer finishes acts on what it read before that write.
+ */
+function holdReads(kv: KVNamespace, key: string): () => void {
+  const realGet = kv.get.bind(kv) as (k: string) => Promise<string | null>;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  vi.spyOn(kv, "get").mockImplementation((async (k: string) => {
+    const value = await realGet(k);
+    if (k === key) await released;
+    return value;
+  }) as unknown as KVNamespace["get"]);
+  return release;
+}
+
+/** A copy of a fake KV's keys in a new namespace: no isolate cache, no recent writes, no metadata. */
+async function copyStore(env: { STATE: KVNamespace }, vars: Partial<Record<string, string>>) {
+  const fresh = kvEnv(vars);
+  for (const [key, value] of (env.STATE as ReturnType<typeof makeFakeKV>).store) {
+    await fresh.STATE.put(key, value);
+  }
+  return fresh;
 }
 
 afterEach(() => {
@@ -171,6 +253,213 @@ describe("the KV provider", () => {
     await writeFlagDocument(env.STATE, "repo-do-enabled", { value: "yes" });
     expect(await evaluateFlag(env, "async-review")).toEqual({ value: "advisory", source: "var" });
     expect(await evaluateFlag(env, "repo-do-enabled")).toEqual({ value: true, source: "var" });
+  });
+
+  it("keeps both of two interleaved flips of different scopes of one flag", async () => {
+    const env = kvEnv({ GIT_PUSH_GATED_ENABLED: "false" });
+    // The instance flip reads the flag, then the org flip lands, then the
+    // instance flip writes: under the single document that write dropped the
+    // org's edit.
+    const release = holdReads(env.STATE, flagKey("git-push-gated-enabled"));
+    const instance = writeFlagScope(env.STATE, "git-push-gated-enabled", { kind: "default" }, true);
+    await writeFlagScope(env.STATE, "git-push-gated-enabled", { kind: "org", org: "acme" }, false);
+    release();
+    await instance;
+    const fresh = await copyStore(env, { GIT_PUSH_GATED_ENABLED: "false" });
+    expect(await evaluateFlag(fresh, "git-push-gated-enabled")).toEqual({
+      value: true,
+      source: "kv",
+    });
+    expect(await evaluateFlag(fresh, "git-push-gated-enabled", { org: "acme" })).toEqual({
+      value: false,
+      source: "kv",
+    });
+  });
+
+  it("reads a flag with at most three KV reads and never a list", async () => {
+    const env = kvEnv({ GIT_PUSH_GATED_ENABLED: "false" });
+    await writeFlagScope(
+      env.STATE,
+      "git-push-gated-enabled",
+      { kind: "project", project: "acme/app" },
+      true,
+    );
+    const fresh = kvEnv({ GIT_PUSH_GATED_ENABLED: "false" });
+    for (const [key, value] of (env.STATE as ReturnType<typeof makeFakeKV>).store) {
+      await fresh.STATE.put(key, value);
+    }
+    const get = vi.spyOn(fresh.STATE, "get");
+    const list = vi.spyOn(fresh.STATE, "list");
+    const scope = { org: "acme", project: "acme/app" };
+    expect(await flags.getBoolean(fresh, "git-push-gated-enabled", scope)).toBe(true);
+    expect(get.mock.calls.map(([key]) => key).sort()).toEqual([
+      "flag:git-push-gated-enabled",
+      "flag:git-push-gated-enabled:org:acme",
+      "flag:git-push-gated-enabled:project:acme/app",
+    ]);
+    // Cached per key: a second evaluation reads nothing.
+    expect(await flags.getBoolean(fresh, "git-push-gated-enabled", scope)).toBe(true);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("still reads a pre-SI-267 single document as it is", async () => {
+    const env = kvEnv({ GIT_PUSH_GATED_ENABLED: "false" });
+    await env.STATE.put(
+      flagKey("git-push-gated-enabled"),
+      JSON.stringify({ value: false, orgs: { acme: true }, projects: { "acme/legacy": false } }),
+    );
+    const read = (scope: { org?: string; project?: string }) =>
+      flags.getBoolean(env, "git-push-gated-enabled", scope);
+    expect(await read({ org: "acme" })).toBe(true);
+    expect(await read({ org: "acme", project: "acme/legacy" })).toBe(false);
+    expect(await read({ org: "beta" })).toBe(false);
+    expect(await read({})).toBe(false);
+  });
+
+  describe("on a flag with a pre-SI-267 document", () => {
+    const NAME = "git-push-gated-enabled";
+    const LEGACY = {
+      value: false,
+      orgs: { acme: true, beta: false },
+      projects: { "acme/legacy": false },
+    };
+    const store = (env: { STATE: KVNamespace }) =>
+      (env.STATE as ReturnType<typeof makeFakeKV>).store;
+    const at = (env: { STATE: KVNamespace }, key: string) =>
+      JSON.parse(store(env).get(key) ?? "null");
+    const legacyEnv = async () => {
+      const env = kvEnv({ GIT_PUSH_GATED_ENABLED: "false" });
+      await env.STATE.put(flagKey(NAME), JSON.stringify(LEGACY));
+      return env;
+    };
+
+    it("keeps concurrent first writes to different scopes, and copies no legacy value", async () => {
+      const env = await legacyEnv();
+      // The two writes that read the flag (an unset of a scope the legacy
+      // document names, and an instance flip) both read it before either
+      // writes; the org and project flips land in between.
+      gateReads(env.STATE, flagKey(NAME), 2);
+      await Promise.all([
+        writeFlagScope(env.STATE, NAME, { kind: "org", org: "acme" }, false),
+        writeFlagScope(env.STATE, NAME, { kind: "project", project: "acme/legacy" }, true),
+        writeFlagScope(env.STATE, NAME, { kind: "org", org: "beta" }, null),
+        writeFlagScope(env.STATE, NAME, { kind: "default" }, true),
+      ]);
+
+      // Each scope key holds what its own write put there and nothing else:
+      // no legacy value was copied into any key.
+      expect(
+        [...store(env).keys()].filter((key) => key.startsWith(`${flagKey(NAME)}:`)).sort(),
+      ).toEqual([
+        `${flagKey(NAME)}:org:acme`,
+        `${flagKey(NAME)}:org:beta`,
+        `${flagKey(NAME)}:project:acme/legacy`,
+      ]);
+      expect(at(env, `${flagKey(NAME)}:org:acme`)).toEqual({ value: false });
+      expect(at(env, `${flagKey(NAME)}:project:acme/legacy`)).toEqual({ value: true });
+      expect(at(env, `${flagKey(NAME)}:org:beta`)).toEqual({ unset: true });
+      expect(at(env, flagKey(NAME))).toEqual({ ...LEGACY, value: true });
+
+      const fresh = await copyStore(env, { GIT_PUSH_GATED_ENABLED: "false" });
+      const read = (scope: { org?: string; project?: string }) =>
+        flags.getBoolean(fresh, NAME, scope);
+      expect(await read({ org: "acme" })).toBe(false);
+      expect(await read({ org: "acme", project: "acme/legacy" })).toBe(true);
+      expect(await read({ org: "beta" })).toBe(true);
+      expect(await read({})).toBe(true);
+    });
+
+    it("keeps a scope the legacy document names unset after the cache expires", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-16T12:00:00Z"));
+      const env = await legacyEnv();
+      await writeFlagScope(env.STATE, NAME, { kind: "default" }, true);
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "acme" }, null);
+      expect(at(env, `${flagKey(NAME)}:org:acme`)).toEqual({ unset: true });
+      expect(await flags.getBoolean(env, NAME, { org: "acme" })).toBe(true);
+
+      vi.setSystemTime(Date.now() + FLAG_CACHE_TTL_MS + 1);
+      expect(await evaluateFlag(env, NAME, { org: "acme" })).toEqual({
+        value: true,
+        source: "kv",
+      });
+      // The legacy entry is still there, and still hidden.
+      expect(at(env, flagKey(NAME)).orgs).toEqual(LEGACY.orgs);
+
+      // Setting the scope again replaces the tombstone.
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "acme" }, false);
+      expect(await flags.getBoolean(env, NAME, { org: "acme" })).toBe(false);
+
+      // A scope the legacy document does not name is deleted, not tombstoned.
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "gamma" }, false);
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "gamma" }, null);
+      expect(store(env).has(`${flagKey(NAME)}:org:gamma`)).toBe(false);
+    });
+
+    it("carries the legacy overrides through instance flips, readable after each", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-16T12:00:00Z"));
+      const env = await legacyEnv();
+      const read = (scope: { org?: string; project?: string }) =>
+        flags.getBoolean(env, NAME, scope);
+
+      await writeFlagScope(env.STATE, NAME, { kind: "default" }, true);
+      expect(at(env, flagKey(NAME))).toEqual({ ...LEGACY, value: true });
+      vi.setSystemTime(Date.now() + FLAG_CACHE_TTL_MS + 1);
+      expect(await read({})).toBe(true);
+      expect(await read({ org: "acme" })).toBe(true);
+      expect(await read({ org: "beta" })).toBe(false);
+      expect(await read({ org: "acme", project: "acme/legacy" })).toBe(false);
+      expect(await read({ org: "delta" })).toBe(true);
+
+      // Unsetting the instance-wide value keeps the legacy overrides too.
+      await writeFlagScope(env.STATE, NAME, { kind: "default" }, null);
+      const { value: _value, ...overrides } = LEGACY;
+      expect(at(env, flagKey(NAME))).toEqual(overrides);
+      vi.setSystemTime(Date.now() + FLAG_CACHE_TTL_MS + 1);
+      expect(await evaluateFlag(env, NAME)).toEqual({ value: false, source: "var" });
+      expect(await read({ org: "acme" })).toBe(true);
+    });
+
+    it("hides tombstones from the admin listing", async () => {
+      const env = await legacyEnv();
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "gamma" }, true);
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "beta" }, null);
+      await writeFlagScope(env.STATE, NAME, { kind: "project", project: "acme/legacy" }, null);
+      const expected = { ok: true, orgs: { acme: true, gamma: true }, projects: {} };
+
+      // In the isolate that wrote them (recent writes laid over the list)...
+      const doc = await readFlagDocument(env.STATE, NAME, { fresh: true });
+      if (!doc.ok) throw new Error("unreadable");
+      expect(await listFlagOverrides(env.STATE, NAME, doc.doc)).toEqual(expected);
+
+      // ...and in another one, from KV alone.
+      const fresh = await copyStore(env, {});
+      const freshDoc = await readFlagDocument(fresh.STATE, NAME);
+      if (!freshDoc.ok) throw new Error("unreadable");
+      expect(await listFlagOverrides(fresh.STATE, NAME, freshDoc.doc)).toEqual(expected);
+    });
+  });
+
+  it("builds keys only from identifiers that cannot make two scopes share a key", () => {
+    for (const org of ["acme:project", "acme/app", "Acme", "-acme", "", "a".repeat(65)]) {
+      expect(isFlagOrg(org), org).toBe(false);
+      expect(() => flagScopeKey("beta-gate", { kind: "org", org })).toThrow();
+    }
+    for (const project of ["acme/app:x", "acme/app/x", "acme:x/app", "acme", "/app", "acme/"]) {
+      expect(isFlagProject(project), project).toBe(false);
+      expect(() => flagScopeKey("beta-gate", { kind: "project", project })).toThrow();
+    }
+    expect(flagScopeKey("beta-gate", { kind: "org", org: "acme" })).toBe("flag:beta-gate:org:acme");
+    expect(flagScopeKey("beta-gate", { kind: "project", project: "acme/app_1" })).toBe(
+      "flag:beta-gate:project:acme/app_1",
+    );
+    // The scope names come from the same validators, so a flip can never name such a key.
+    expect(parseFlagWrite("repo-do-enabled", { value: true, org: "acme:project" }).ok).toBe(false);
+    expect(parseFlagWrite("repo-do-enabled", { value: true, project: "acme/app:x" }).ok).toBe(
+      false,
+    );
   });
 });
 
@@ -342,24 +631,22 @@ describe("the Flagship REST seam", () => {
         ...(init.body ? { body: JSON.parse(String(init.body)) } : {}),
         auth: headers.get("Authorization") ?? "",
       });
-      if (init.method === "GET") {
-        return Response.json({
-          success: true,
-          result: {
-            key: "beta-gate",
-            enabled: false,
-            default_variation: "off",
-            variations: { off: false, on: true },
-            rules: [{ id: "r1" }],
-          },
-        });
-      }
-      return Response.json({ success: true, result: {} });
+      return api.fetchImpl(url, init);
+    });
+    const api = fakeFlagshipApi({
+      key: "beta-gate",
+      enabled: false,
+      default_variation: "off",
+      variations: { off: false, on: true },
+      rules: [{ id: "r1" }],
     });
     expect(await setFlagshipFlagValue(config, "beta-gate", true, fetchImpl)).toEqual({ ok: true });
+    const flagUrl = `https://api.cloudflare.com/client/v4/accounts/${config.accountId}/flagship/apps/app-1/flags/beta-gate`;
+    // Read, write, then read back to check nothing else changed it meanwhile.
     expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
-      `GET https://api.cloudflare.com/client/v4/accounts/${config.accountId}/flagship/apps/app-1/flags/beta-gate`,
-      `PUT https://api.cloudflare.com/client/v4/accounts/${config.accountId}/flagship/apps/app-1/flags/beta-gate`,
+      `GET ${flagUrl}`,
+      `PUT ${flagUrl}`,
+      `GET ${flagUrl}`,
     ]);
     expect(calls[1]?.body).toMatchObject({
       key: "beta-gate",
@@ -369,6 +656,85 @@ describe("the Flagship REST seam", () => {
       rules: [{ id: "r1" }],
     });
     expect(calls[0]?.auth).toBe(`Bearer ${config.token}`);
+  });
+
+  it("warns when the rules change in Flagship while a flip is saved, and keeps that edit", async () => {
+    // The dashboard adds a targeting rule just as this write lands: the rule
+    // is kept, this write's default is served, and the administrator is told
+    // the rules changed while the flip was saved.
+    const dashboardRule = { id: "r2", serve: "on", conditions: { clauses: [] } };
+    const api = fakeFlagshipApi(
+      {
+        key: "beta-gate",
+        enabled: true,
+        default_variation: "off",
+        variations: { off: false, on: true },
+        rules: [{ id: "r1" }],
+      },
+      {
+        afterPut: () => {
+          const rules = api.state.flag.rules as unknown[];
+          api.state.flag = { ...api.state.flag, rules: [...rules, dashboardRule] };
+        },
+      },
+    );
+    const result = await setFlagshipFlagValue(config, "beta-gate", true, api.fetchImpl);
+    expect(result).toMatchObject({ ok: true, warning: { kind: "rules-changed" } });
+    expect(result.ok && result.warning?.message).toContain("Check them in the Flagship dashboard");
+    expect(api.state.flag).toMatchObject({
+      default_variation: "on",
+      rules: [{ id: "r1" }, dashboardRule],
+    });
+  });
+
+  it("warns when a dashboard save made from an older copy replaces the flipped default", async () => {
+    const api = fakeFlagshipApi(
+      {
+        key: "async-review",
+        enabled: true,
+        default_variation: "off",
+        variations: { off: "off", all: "all" },
+        rules: [],
+      },
+      {
+        afterPut: () => {
+          // A dashboard tab opened before the flip saves a rule over it, with
+          // the default it had read: the flip is no longer live.
+          api.state.flag = {
+            ...api.state.flag,
+            default_variation: "off",
+            rules: [{ id: "late" }],
+          };
+        },
+      },
+    );
+    const result = await setFlagshipFlagValue(config, "async-review", "all", api.fetchImpl);
+    expect(result).toMatchObject({ ok: true, warning: { kind: "value-replaced" } });
+    // The dashboard's rule is not lost.
+    expect(api.state.flag.rules).toEqual([{ id: "late" }]);
+  });
+
+  it("says so when the flag cannot be read back, without failing the write", async () => {
+    let gets = 0;
+    const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {
+      if ((init.method ?? "GET") !== "GET") return Response.json({ success: true, result: {} });
+      gets += 1;
+      if (gets > 1) return new Response("", { status: 503 });
+      return Response.json({
+        success: true,
+        result: {
+          key: "beta-gate",
+          enabled: true,
+          default_variation: "off",
+          variations: { off: false, on: true },
+          rules: [],
+        },
+      });
+    });
+    expect(await setFlagshipFlagValue(config, "beta-gate", true, fetchImpl)).toMatchObject({
+      ok: true,
+      warning: { kind: "unverified" },
+    });
   });
 
   it("creates the flag when Flagship has none, and never echoes the token", async () => {
@@ -568,9 +934,12 @@ describe("the flags API and page", () => {
       json: { value: true, org: "@Acme" },
     });
     expect(res.status).toBe(200);
-    expect(JSON.parse(kv.store.get(flagKey("git-push-gated-enabled")) ?? "{}")).toEqual({
-      orgs: { acme: true },
-    });
+    expect(
+      JSON.parse(
+        kv.store.get(flagScopeKey("git-push-gated-enabled", { kind: "org", org: "acme" })) ?? "{}",
+      ),
+    ).toEqual({ value: true });
+    expect(kv.store.has(flagKey("git-push-gated-enabled"))).toBe(false);
     const [row] = audits();
     expect(row?.actor_id).toBe("usr_admin");
     expect(row?.subject).toBe("git-push-gated-enabled");
@@ -584,6 +953,61 @@ describe("the flags API and page", () => {
       via: "api",
     });
     expect(await flags.getBoolean(env, "git-push-gated-enabled", { org: "acme" })).toBe(true);
+  });
+
+  it("keeps both of two simultaneous admin flips of one flag, auditing each", async () => {
+    // Both flips read the flag's value before either writes (an org flip
+    // reads nothing more; the instance flip reads the flag once more, fresh).
+    gateReads(kv, flagKey("entitlements-enforce"), 2);
+    const flip = (input: { value: boolean; org?: string }) => {
+      const parsed = parseFlagWrite("entitlements-enforce", input);
+      if (!parsed.ok) throw new Error(parsed.refusal.message);
+      return applyFlagWrite(env, parsed.write, { id: "usr_admin", via: "api" }, logger);
+    };
+    const results = await Promise.all([flip({ value: true }), flip({ value: false, org: "acme" })]);
+    expect(results.map((result) => result.ok)).toEqual([true, true]);
+    expect(JSON.parse(kv.store.get(flagKey("entitlements-enforce")) ?? "{}")).toEqual({
+      value: true,
+    });
+    expect(JSON.parse(kv.store.get("flag:entitlements-enforce:org:acme") ?? "{}")).toEqual({
+      value: false,
+    });
+    expect(
+      audits()
+        .map((row) => JSON.parse(row.detail).scope)
+        .sort(),
+    ).toEqual(["default", "org:acme"]);
+
+    const list = await request("GET", "/api/admin/flags/entitlements-enforce", {
+      cookie: cookies.admin,
+    });
+    expect(((await list.json()) as { flag: unknown }).flag).toMatchObject({
+      kvValue: true,
+      overrides: [{ scope: "org", target: "acme", value: false }],
+    });
+  });
+
+  it("lists overrides from a pre-SI-267 document alongside per-scope keys", async () => {
+    await kv.put(
+      flagKey("async-review"),
+      JSON.stringify({ value: "advisory", orgs: { acme: "all" }, projects: { "zeta/app": "off" } }),
+    );
+    const res = await request("PUT", "/api/admin/flags/async-review", {
+      cookie: cookies.admin,
+      json: { value: "off", org: "beta" },
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { flag: unknown }).flag).toMatchObject({
+      kvValue: "advisory",
+      overrides: [
+        { scope: "org", target: "acme", value: "all" },
+        { scope: "org", target: "beta", value: "off" },
+        { scope: "project", target: "zeta/app", value: "off" },
+      ],
+    });
+    expect(await flags.getString(env, "async-review", { org: "acme" })).toBe("all");
+    expect(await flags.getString(env, "async-review", { org: "beta" })).toBe("off");
+    expect(await flags.getString(env, "async-review")).toBe("advisory");
   });
 
   it("refuses values of the wrong type, unknown flags and bad scopes", async () => {
@@ -710,22 +1134,17 @@ describe("the flags API and page", () => {
     env.CLOUDFLARE_ACCOUNT_ID = "b".repeat(32);
     env.FLAGSHIP_APP_ID = "stratum-prod";
     const realFetch = globalThis.fetch;
+    const api = fakeFlagshipApi({
+      key: "entitlements-enforce",
+      enabled: true,
+      default_variation: "off",
+      variations: { off: false, on: true },
+      rules: [],
+    });
     const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (!url.startsWith("https://api.cloudflare.com/")) return realFetch(input, init);
-      if ((init?.method ?? "GET") === "GET") {
-        return Response.json({
-          success: true,
-          result: {
-            key: "entitlements-enforce",
-            enabled: true,
-            default_variation: "off",
-            variations: { off: false, on: true },
-            rules: [],
-          },
-        });
-      }
-      return Response.json({ success: true, result: {} });
+      return api.fetchImpl(url, init ?? {});
     });
     vi.stubGlobal("fetch", fetchSpy);
     try {
@@ -740,6 +1159,7 @@ describe("the flags API and page", () => {
         json: { value: true },
       });
       expect(res.status).toBe(200);
+      expect(((await res.json()) as { warning?: string }).warning).toBeUndefined();
       const writes = fetchSpy.mock.calls.filter(([, init]) => init?.method === "PUT");
       expect(writes).toHaveLength(1);
       expect(String(writes[0]?.[0])).toBe(
@@ -772,6 +1192,71 @@ describe("the flags API and page", () => {
         new: false,
         kvMirror: "failed",
       });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("under Flagship, tells the admin when the flag's rules changed while a flip was saved", async () => {
+    const { binding } = fakeFlagship((_key, fallback) => ({ value: fallback, reason: "DEFAULT" }));
+    env.FLAG_PROVIDER = "flagship";
+    env.FLAGS = binding;
+    env.FLAGSHIP_API_TOKEN = fakeCredential("cf-", "w".repeat(40));
+    env.CLOUDFLARE_ACCOUNT_ID = "c".repeat(32);
+    env.FLAGSHIP_APP_ID = "stratum-prod";
+    const api = fakeFlagshipApi(
+      {
+        key: "repo-do-enabled",
+        enabled: true,
+        default_variation: "off",
+        variations: { off: false, on: true },
+        rules: [],
+      },
+      {
+        afterPut: () => {
+          const rules = api.state.flag.rules as unknown[];
+          api.state.flag = {
+            ...api.state.flag,
+            rules: [...rules, { id: `added-in-dashboard-${rules.length + 1}` }],
+          };
+        },
+      },
+    );
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (!url.startsWith("https://api.cloudflare.com/")) return realFetch(input, init);
+        return api.fetchImpl(url, init ?? {});
+      }),
+    );
+    try {
+      const page = await request("POST", "/admin/flags/repo-do-enabled", {
+        cookie: cookies.admin,
+        form: { value: "on", scope: "default" },
+      });
+      expect(page.status).toBe(200);
+      const html = await page.text();
+      expect(html).toContain("Changed repo-do-enabled for everyone.");
+      expect(html).toContain("targeting rules there changed while it was being saved");
+      expect(api.state.flag.rules).toEqual([{ id: "added-in-dashboard-1" }]);
+      expect(JSON.parse(audits()[0]?.detail ?? "{}")).toMatchObject({
+        flag: "repo-do-enabled",
+        provider: "flagship",
+        new: true,
+        flagshipCheck: "rules-changed",
+      });
+
+      api.state.flag = { ...api.state.flag, default_variation: "off" };
+      const viaApi = await request("PUT", "/api/admin/flags/repo-do-enabled", {
+        cookie: cookies.admin,
+        json: { value: true },
+      });
+      expect(viaApi.status).toBe(200);
+      expect(((await viaApi.json()) as { warning?: string }).warning).toContain(
+        "targeting rules there changed",
+      );
+      expect(audits()).toHaveLength(2);
     } finally {
       vi.unstubAllGlobals();
     }

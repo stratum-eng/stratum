@@ -16,6 +16,7 @@ import { deleteGaugeCharges } from "./gauge-index";
 import { artifactsRepoNameFromRemote, deleteStagedTrees } from "./git-ops";
 import { deleteIdentitiesForUser } from "./identities";
 import { deleteOAuthDataForUser } from "./oauth";
+import { withdrawInvitesSentBy } from "./org-invites";
 import { repoViewCachePrefixes } from "./repo-view-cache";
 import { deleteAllUserSessions } from "./sessions";
 import { reenableUsersForConnectionRemoval } from "./sso";
@@ -1360,6 +1361,27 @@ export async function deleteAccountCascade(
     await deleteOAuthDataForUser(db, userId);
     const sessions = await deleteAllUserSessions(db, userId, logger);
     if (!sessions.success) residuals.push(`account:sessions:${sessions.error.code}`);
+    // The invites this person sent and that are still unused (SI-274): they
+    // leave every org here, so none of their invites may still admit anyone.
+    // Withdrawn before the memberships go, each with its audit row in the same
+    // batch, so a withdrawal is never left unaudited. A failure changes
+    // nothing and is a residual, so the re-drive withdraws and audits them.
+    // Until then the memberships below are gone, and every acceptance path
+    // refuses an invite whose sender is no longer in its org, so none of
+    // them admits anyone in the meantime.
+    try {
+      await withdrawInvitesSentBy(db, userId, {
+        actorType: "system",
+        detail: { via: "account.deleted" },
+      });
+    } catch (error) {
+      logger.error(
+        "Could not withdraw a deleted account's org invites",
+        error instanceof Error ? error : undefined,
+        { userId },
+      );
+      residuals.push("account:org-invites");
+    }
     await db.prepare("DELETE FROM org_members WHERE user_id = ?").bind(userId).run();
     await db.prepare("DELETE FROM team_members WHERE user_id = ?").bind(userId).run();
     const identities = await deleteIdentitiesForUser(db, logger, userId);

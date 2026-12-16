@@ -1,5 +1,10 @@
 import type { FC } from "hono/jsx";
 import { formatReviewDollars } from "../../billing/review-cost-report";
+import {
+  LAYER_MODE_POLICY_LINE,
+  POLICY_DOCS_URL,
+  STARTER_POLICY,
+} from "../../evaluation/policy-notice";
 import type { PushMirrorView } from "../../routes/mirror";
 import type { ResyncNotice } from "../../routes/resync";
 import type { CiMinutesView } from "../../services/ci-executor";
@@ -14,6 +19,7 @@ import { FieldError, fieldAttrs } from "../components/field-error";
 import { ProjectHeader } from "../components/project-header";
 import { AbsoluteTime, Timestamp } from "../components/timestamp";
 import { Layout } from "../layout";
+import type { GateView, ProjectGatesView } from "../project-gates";
 
 /**
  * The repository's size against its storage limit (SI-68), as the nightly
@@ -72,6 +78,16 @@ interface ProjectSettingsProps {
    * only, as the change page's cost figures are; absent, the row is left out.
    */
   reviewCost?: ReviewCostView;
+  /**
+   * The gates a change meets (SI-277), from the policy the evaluator loads.
+   * Absent on pages rendered without it: the card is left out.
+   */
+  gates?: ProjectGatesView;
+  /**
+   * The project is imported from GitHub, so a policy file may belong on
+   * GitHub's default branch (layer mode) rather than Stratum's.
+   */
+  importedFromGitHub?: boolean;
   /**
    * Names and metadata only. There is no read path for a secret value anywhere
    * in the codebase, so the page could not render one even if it wanted to —
@@ -385,6 +401,97 @@ const ReviewCostValue: FC<{ cost: ReviewCostView }> = ({ cost }) => {
   );
 };
 
+/** "Blocking" or "Advisory", as a badge after a gate or check's name. */
+const GateBadge: FC<{ blocking: boolean }> = ({ blocking }) =>
+  blocking ? <span class="badge">Blocking</span> : <span class="badge badge-info">Advisory</span>;
+
+const GateList: FC<{ gates: GateView[] }> = ({ gates }) => (
+  <ol class="settings-help settings-points">
+    {gates.map((gate, index) => (
+      // Two gates can share a name (two webhooks); their place in the order can't.
+      <li key={`${index}-${gate.name}`}>
+        <strong>{gate.name}</strong> <GateBadge blocking={gate.blocking} />
+        {gate.details.length > 0 && <> {gate.details.join(" ")}</>}
+        {gate.checks && gate.checks.length > 0 && (
+          <ul class="settings-points">
+            {gate.checks.map((check) => (
+              <li key={check.name}>
+                <code>{check.name}</code> <GateBadge blocking={check.blocking} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </li>
+    ))}
+  </ol>
+);
+
+/**
+ * The "Gates on this project" card (SI-277): read-only, from the same policy
+ * load the evaluator uses. Every string in it, the evaluator's parse error
+ * included, is rendered as text, so file content in an error can't become markup.
+ */
+const GatesCard: FC<{ gates: ProjectGatesView; importedFromGitHub: boolean }> = ({
+  gates,
+  importedFromGitHub,
+}) => {
+  if (gates.state === "unavailable") {
+    return (
+      <div class="card" id="gates">
+        <h3 class="settings-card-title">Gates on this project</h3>
+        <p class="settings-help">
+          The project's policy could not be read just now, so its gates are not shown. Reload the
+          page to try again.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div class={gates.error !== undefined ? "card card-error" : "card"} id="gates">
+      <h3 class="settings-card-title">Gates on this project</h3>
+      {gates.error !== undefined ? (
+        <>
+          <p class="settings-help settings-notice" role="alert">
+            The policy failed to load. The evaluator reports:
+          </p>
+          <pre class="gates-code">
+            <code>{gates.error}</code>
+          </pre>
+          <p class="settings-help">Until it is fixed, changes are evaluated with these gates:</p>
+        </>
+      ) : gates.absent ? (
+        <p class="settings-help">
+          There is no policy file on the default branch, so changes get only the defaults:
+        </p>
+      ) : (
+        <p class="settings-help">Every change meets these gates, in this order:</p>
+      )}
+      <GateList gates={gates.gates} />
+      {gates.anyOnePasses && (
+        <p class="settings-help">
+          The policy sets <code>requireAll: false</code>, so a change passes when any one gate
+          passes.
+        </p>
+      )}
+      {gates.absent && gates.error === undefined && (
+        <>
+          <p class="settings-help">
+            The starter policy adds an advisory AI review. Commit it as{" "}
+            <code>.stratum/policy.yaml</code> on the default branch.
+            {importedFromGitHub && ` ${LAYER_MODE_POLICY_LINE}`}{" "}
+            <a href={POLICY_DOCS_URL} target="_blank" rel="noopener noreferrer">
+              How policies work
+            </a>
+          </p>
+          <pre class="gates-code">
+            <code>{STARTER_POLICY}</code>
+          </pre>
+        </>
+      )}
+    </div>
+  );
+};
+
 /**
  * What the settings page says when a move was refused (SI-254), by the
  * refusal's code. The code arrives in the URL, so only these sentences can be
@@ -434,6 +541,8 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   mirrorUnavailable,
   resync,
   workspaceCleanup,
+  gates,
+  importedFromGitHub = false,
   user,
 }) => {
   const nameError = secretErrorField === "name" ? secretError : undefined;
@@ -487,6 +596,8 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
           )}
         </dl>
       </div>
+
+      {gates && <GatesCard gates={gates} importedFromGitHub={importedFromGitHub} />}
 
       {project.sourceUrl && (
         <div class="card">
