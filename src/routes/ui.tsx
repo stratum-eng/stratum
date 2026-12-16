@@ -27,6 +27,7 @@ import {
   parseBindingRequest,
   resolveBindingRequest,
 } from "../services/token-binding";
+import { deletesFinishedWorkspaces } from "../services/workspace-cleanup";
 import { NO_ACTOR_NAMES, resolveActorNames } from "../storage/actor-names";
 import { createAgent, deleteAgent, getAgent, listAgents } from "../storage/agents";
 import {
@@ -3423,6 +3424,16 @@ app.get("/:namespace/:slug/settings", async (c) => {
     }
   }
 
+  // The "Delete finished workspaces" card (SI-242): admins only, like its route.
+  let workspaceCleanup: { enabled: boolean; notice?: "on" | "off" } | undefined;
+  if (await isProjectAdmin(c.env.DB, project, credentialBindingFrom(c), userId)) {
+    const saved = c.req.query("workspaces");
+    workspaceCleanup = {
+      enabled: deletesFinishedWorkspaces(project),
+      ...(saved === "on" || saved === "off" ? { notice: saved } : {}),
+    };
+  }
+
   // Repository size against the storage limit (SI-68), as the nightly backup
   // last measured it. A failed read is its own state, not "not measured yet".
   let repoSize: RepoSizeView;
@@ -3471,6 +3482,7 @@ app.get("/:namespace/:slug/settings", async (c) => {
       {...(mirror !== undefined ? { mirror } : {})}
       {...(mirrorUnavailable ? { mirrorUnavailable: true } : {})}
       {...(resync !== undefined ? { resync } : {})}
+      {...(workspaceCleanup !== undefined ? { workspaceCleanup } : {})}
       user={userResult}
     />,
   );

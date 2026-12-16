@@ -855,6 +855,11 @@ export interface ProjectEntry {
   lastSyncError?: string;
   autoSyncEnabled?: boolean;
   syncFrequency?: number; // Minutes between auto-syncs
+  /**
+   * Delete a workspace a week after its change merged (SI-242). On unless a
+   * project admin turned it off; absent means on.
+   */
+  deleteFinishedWorkspaces?: boolean;
   visibility?: "private" | "public";
   /**
    * The billing subject (user or pooled org id) whose private-project gauge

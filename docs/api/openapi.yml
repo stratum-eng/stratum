@@ -1183,6 +1183,47 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/projects/{namespace}/{slug}/workspace-cleanup:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+    post:
+      operationId: setWorkspaceCleanup
+      tags: [projects]
+      summary: Turn "Delete finished workspaces" on or off (project admins)
+      description: >-
+        On by default. While on, the nightly sweep deletes a workspace a week
+        after its change merged, when no other change from it is open and
+        nothing was pushed to it after the change's last evaluated commit.
+        Every workspace is still deleted after 30 days with no open change.
+        User credentials only. Audited as `project.workspace_cleanup_changed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: The setting now
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleteFinishedWorkspaces: { type: boolean }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/projects/{namespace}/{slug}/resync:
     parameters:
       - $ref: "#/components/parameters/Namespace"

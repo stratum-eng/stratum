@@ -221,6 +221,14 @@ its git remote, once no change from it is still in progress: every change from
 it must be merged, rejected or reverted. A workspace with an open, evaluating,
 accepted or promoted change is kept however old it is.
 
+Sooner than that, a workspace is deleted overnight a week after its change
+merged, as long as no other change from it is open and nothing was pushed to it
+after the change's last evaluated commit. A project admin can turn this off
+under **Workspaces** on the project's settings page (or with
+`POST /api/projects/{namespace}/{slug}/workspace-cleanup` and
+`{ "enabled": false }`); the 30-day rule still applies. A rejected change's
+workspace waits for the 30 days.
+
 `stratum commit` bridges a **local git checkout** to a workspace: it reads the
 changes currently *staged* in your local repository (the index version, not the
 working tree) and commits them to the workspace in one commit. Added and
