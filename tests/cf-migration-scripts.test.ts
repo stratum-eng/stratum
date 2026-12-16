@@ -46,6 +46,29 @@ describe("cf-api pacing", () => {
     }
   });
 
+  it("keeps the interval after a timer fires late", async () => {
+    // The first request holds the event loop past the second one's turn, as a
+    // busy machine would. The third must still wait a full interval after the
+    // second actually went, not go at a time reserved in advance.
+    const times: number[] = [];
+    const fetchImpl = vi.fn(async () => {
+      times.push(Date.now());
+      if (times.length === 1) {
+        const until = Date.now() + 70;
+        while (Date.now() < until) {
+          // hold the event loop
+        }
+      }
+      return Response.json({ success: true, result: [] });
+    });
+    const pacer = api.makePacer(40);
+    const a = api.cfClient({ accountId: OLD, token: "t1", label: "a", pacer, fetchImpl });
+    await Promise.all([a.request("GET", "/x"), a.request("GET", "/x"), a.request("GET", "/x")]);
+    times.sort((x, y) => x - y);
+    expect(times).toHaveLength(3);
+    expect((times[2] as number) - (times[1] as number)).toBeGreaterThanOrEqual(35);
+  });
+
   it("refuses a client without a shared pacer", () => {
     expect(() => api.cfClient({ accountId: OLD, token: "t", label: "a" })).toThrow(/pacer/);
   });

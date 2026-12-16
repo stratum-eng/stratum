@@ -55,12 +55,19 @@ export const DEFAULT_MIN_INTERVAL_MS = 260;
  * @returns {() => Promise<void>} Resolves when the next request may go.
  */
 export function makePacer(minIntervalMs = DEFAULT_MIN_INTERVAL_MS) {
-  let nextSlot = 0;
-  return async function paced() {
-    const now = Date.now();
-    const wait = Math.max(0, nextSlot - now);
-    nextSlot = Math.max(now, nextSlot) + minIntervalMs;
-    if (wait > 0) await sleep(wait);
+  // Callers queue on one chain and each is released at least minIntervalMs
+  // after the previous release actually happened. Reserving slots in advance
+  // instead would let a timer that fires late bunch the next requests together.
+  let lastRelease = Number.NEGATIVE_INFINITY;
+  let chain = Promise.resolve();
+  return function paced() {
+    const turn = chain.then(async () => {
+      const wait = lastRelease + minIntervalMs - Date.now();
+      if (wait > 0) await sleep(wait);
+      lastRelease = Date.now();
+    });
+    chain = turn.catch(() => {});
+    return turn;
   };
 }
 
