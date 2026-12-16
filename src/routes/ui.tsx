@@ -143,7 +143,7 @@ import {
   PUBLIC_PROJECT,
 } from "../ui/pages/home";
 import { IssueDetailPage, IssuesPage, NewIssuePage } from "../ui/pages/issues";
-import { NewProjectPage, newProjectError } from "../ui/pages/new-project";
+import { newProjectError } from "../ui/pages/new-project";
 import { ProjectSettingsPage, type RepoSizeView } from "../ui/pages/project-settings";
 import { RepoPage } from "../ui/pages/repo";
 import {
@@ -191,7 +191,7 @@ import { type Result, ok } from "../utils/result";
 import { isValidNamespace, isValidSlug } from "../utils/validation";
 import { importNotice } from "./changes";
 import { canManageSecrets, secretErrorMessage } from "./deployments";
-import { getCurrentUser, renderWebhooksPage } from "./form-pages";
+import { getCurrentUser, renderNewProjectPage, renderWebhooksPage } from "./form-pages";
 import { issueImportNotice } from "./issue-import";
 import { DEFAULT_COMMENTS_PAGE, DEFAULT_ISSUES_PAGE } from "./issues";
 import { type PushMirrorView, mirrorNotice, toPushMirrorView } from "./mirror";
@@ -456,7 +456,7 @@ app.get("/new", async (c) => {
   // `?error=` selects fixed copy by code (the plan-limit redirect uses it);
   // nothing else in the query reaches the form. See routes/form-pages.tsx.
   const error = newProjectError(c.req.query("error"));
-  return c.html(<NewProjectPage user={user} nonce={c.get("cspNonce") ?? ""} error={error} />);
+  return renderNewProjectPage(c, logger, { error });
 });
 
 async function loadAgentSummaries(
@@ -1684,6 +1684,7 @@ app.get("/p/:name", async (c) => {
         namespace: project.namespace,
         slug: project.slug,
         ...(project.visibility !== undefined ? { visibility: project.visibility } : {}),
+        ownerType: project.ownerType,
         remote: project.remote,
         createdAt: project.createdAt,
         sourceUrl: getProjectSourceUrl(project),
@@ -3856,6 +3857,7 @@ app.get("/:namespace/:slug", async (c) => {
         namespace: project.namespace,
         slug: project.slug,
         ...(project.visibility !== undefined ? { visibility: project.visibility } : {}),
+        ownerType: project.ownerType,
         remote: project.remote,
         createdAt: project.createdAt,
         sourceUrl: getProjectSourceUrl(project),
