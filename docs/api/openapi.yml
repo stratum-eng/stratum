@@ -1382,6 +1382,67 @@ paths:
                 $ref: "#/components/schemas/Error"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: >-
+            Lifting only: someone froze merges again after this request read
+            the freeze (code MERGE_FREEZE_CHANGED). The newer freeze stands;
+            read it again and lift it if you still mean to.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      operationId: setMergeFreezeByPost
+      tags: [projects]
+      summary: Freeze or lift merges (the same as PUT)
+      description: >-
+        The same as `PUT`, with the same body, rules and answers, for clients
+        that send `POST`. The project settings page's form posts here
+        (`application/x-www-form-urlencoded` with `frozen` and `reason`) and
+        is answered with a `302` redirect back to the settings page.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [frozen]
+              properties:
+                frozen: { type: boolean }
+                reason: { type: string, maxLength: 200 }
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                frozen: { type: string, enum: ["true", "false"] }
+                reason: { type: string, maxLength: 200 }
+      responses:
+        "200":
+          description: The freeze now (JSON requests)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MergeFreeze"
+        "302":
+          description: Form posts are redirected back to the project's settings page
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Not a project admin, or an OAuth grant (code ADMIN_REQUIRES_DIRECT_CREDENTIAL)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Lifting only, as for PUT (code MERGE_FREEZE_CHANGED)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /api/projects/{namespace}/{slug}/resync:
     parameters:

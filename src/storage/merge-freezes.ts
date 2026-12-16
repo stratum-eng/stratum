@@ -153,25 +153,36 @@ export async function unfreezeMerges(
     userId: string;
     current: MergeFreeze | null;
   },
-): Promise<Result<void, AppError>> {
-  if (args.current === null) return ok(undefined);
+): Promise<Result<"lifted" | "changed", AppError>> {
+  if (args.current === null) return ok("lifted");
   try {
-    await db.batch([
-      auditInsertStatement(db, {
-        action: "project.merge_unfrozen",
-        actorType: "user",
-        actorId: args.userId,
-        subject: args.project.id,
-        project: args.project,
-        detail: {
-          reason: args.current.reason,
-          frozenBy: args.current.frozenBy,
-          frozenAt: args.current.frozenAt,
+    // Delete only the freeze that was read, and audit only if that delete
+    // removed it: a freeze set again between the read and this write stays,
+    // and nothing claims it was lifted.
+    const [deleted] = await db.batch([
+      db
+        .prepare(
+          "DELETE FROM project_merge_freezes WHERE project_id = ? AND frozen_by = ? AND frozen_at = ?",
+        )
+        .bind(args.project.id, args.current.frozenBy, args.current.frozenAt),
+      auditInsertStatement(
+        db,
+        {
+          action: "project.merge_unfrozen",
+          actorType: "user",
+          actorId: args.userId,
+          subject: args.project.id,
+          project: args.project,
+          detail: {
+            reason: args.current.reason,
+            frozenBy: args.current.frozenBy,
+            frozenAt: args.current.frozenAt,
+          },
         },
-      }),
-      db.prepare("DELETE FROM project_merge_freezes WHERE project_id = ?").bind(args.project.id),
+        { previousStatementChangedRows: true },
+      ),
     ]);
-    return ok(undefined);
+    return ok((deleted?.meta?.changes ?? 0) > 0 ? "lifted" : "changed");
   } catch (error) {
     return err(storageError("Failed to lift the merge freeze", error, logger));
   }

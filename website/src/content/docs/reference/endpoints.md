@@ -418,8 +418,10 @@ longer exists.
 `reason` is optional, at most 200 characters, and only accepted with
 `"frozen": true`. Control characters in it are replaced with spaces. Freezing a
 project that is already frozen replaces the reason, who froze it and when.
-Lifting a freeze that is not on does nothing. The answer is the freeze as it is
-now, in the shape above. `POST` to the same path does the same thing; the
+Lifting a freeze that is not on does nothing. A lift lifts only the freeze it
+read: if someone freezes merges again between that read and the write, the
+newer freeze stands and the lift answers `409 MERGE_FREEZE_CHANGED`. The answer
+is the freeze as it is now, in the shape above. `POST` to the same path does the same thing; the
 settings page posts a form with `frozen` set to `true` or `false` and is
 answered with a redirect.
 

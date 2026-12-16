@@ -64,6 +64,8 @@ export const MERGE_FREEZE_NOTICES = {
   lifted: "The freeze is lifted. Changes can merge again.",
   "too-long": `The reason can be at most ${MERGE_FREEZE_REASON_MAX} characters. Nothing was changed.`,
   failed: "The freeze could not be changed just now. Nothing was changed; try again.",
+  changed:
+    "Someone froze merges again while you were lifting the freeze. The newer freeze stands; lift it again if you mean to.",
 } as const;
 
 export type MergeFreezeNoticeCode = keyof typeof MERGE_FREEZE_NOTICES;
@@ -197,6 +199,19 @@ app.on(["PUT", "POST"], "/:namespace/:slug/merge-freeze", async (c) => {
   });
   if (!lifted.success)
     return json ? internalError("Failed to lift the merge freeze") : back("failed");
+  if (lifted.data === "changed") {
+    // Someone froze merges again after this request read the freeze: that
+    // newer freeze stands. Say so rather than report a lift that didn't happen.
+    if (!json) return back("changed");
+    return c.json(
+      {
+        error:
+          "The freeze changed while it was being lifted. Read it again, then lift it if you still mean to.",
+        code: "MERGE_FREEZE_CHANGED",
+      },
+      409,
+    );
+  }
   if (current.data !== null) logger.info("Merge freeze lifted", { projectId: project.id });
   if (!json) return back("lifted");
   const view: MergeFreezeView = await toMergeFreezeView(c.env.DB, logger, null);

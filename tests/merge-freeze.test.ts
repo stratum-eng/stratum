@@ -14,8 +14,11 @@ import { createAgent } from "../src/storage/agents";
 import { BACKUP_TABLES } from "../src/storage/d1-backup";
 import {
   MERGE_FREEZE_REASON_MAX,
+  freezeMerges,
   frozenMergeOutcome,
+  getMergeFreeze,
   normalizeFreezeReason,
+  unfreezeMerges,
 } from "../src/storage/merge-freezes";
 import { issueTokens, registerClient } from "../src/storage/oauth";
 import { addOrgMember, createOrg } from "../src/storage/orgs";
@@ -255,6 +258,45 @@ beforeEach(async () => {
 });
 
 describe("freezing and lifting", () => {
+  it("leaves a freeze set after the lift read it, and doesn't audit a lift that didn't happen", async () => {
+    const first = await freezeMerges(env.DB, logger, {
+      project,
+      reason: "First",
+      userId: "usr_admin",
+      wasFrozen: false,
+    });
+    if (!first.success) throw first.error;
+    // A second freeze lands between the lift's read and its write.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const second = await freezeMerges(env.DB, logger, {
+      project,
+      reason: "Second",
+      userId: "usr_admin",
+      wasFrozen: true,
+    });
+    if (!second.success) throw second.error;
+
+    const stale = await unfreezeMerges(env.DB, logger, {
+      project,
+      userId: "usr_admin",
+      current: first.data,
+    });
+    expect(stale.success && stale.data).toBe("changed");
+    const still = await getMergeFreeze(env.DB, logger, project.id);
+    expect(still.success && still.data?.reason).toBe("Second");
+    expect(audits("project.merge_unfrozen")).toEqual([]);
+
+    const fresh = await unfreezeMerges(env.DB, logger, {
+      project,
+      userId: "usr_admin",
+      current: second.data,
+    });
+    expect(fresh.success && fresh.data).toBe("lifted");
+    const open = await getMergeFreeze(env.DB, logger, project.id);
+    expect(open.success && open.data).toBeNull();
+    expect(audits("project.merge_unfrozen")).toHaveLength(1);
+  });
+
   it("lets a project admin freeze and lift merges, and audits both flips", async () => {
     const open = await api<FreezeBody>("GET", FREEZE_PATH, bearer(ADMIN_TOKEN));
     expect(open.status).toBe(200);

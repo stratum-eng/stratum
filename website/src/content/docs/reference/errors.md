@@ -123,6 +123,10 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   lifted. The body carries `reason`, `frozenBy` and `frozenAt`
 - `MERGE_FREEZE_UNVERIFIABLE` — `503`; whether merges are frozen on the project
   could not be read, so nothing was merged. Retry
+- `MERGE_FREEZE_CHANGED` — `409`; a request to lift a
+  [merge freeze](/reference/endpoints/#merge-freeze) found that someone froze
+  merges again after it read the freeze. The newer freeze stands: read it
+  again, and lift it if you still mean to
 - `EXTERNAL_NOT_IMPORTED` — `409`; the change is `external`: it stands for a
   pull request on the project's GitHub mirror that nobody has imported. It
   cannot be merged or evaluated, with or without `force`. Import it with

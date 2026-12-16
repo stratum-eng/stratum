@@ -291,13 +291,20 @@ function rowToEntry(row: AuditRow): AuditEntry {
 export function auditInsertStatement(
   db: D1Database,
   opts: RecordAuditOptions,
+  when: { previousStatementChangedRows?: boolean } = {},
 ): D1PreparedStatement {
   const scope = resolveAuditScope(opts);
+  // In a batch, `previousStatementChangedRows` writes the entry only if the
+  // statement just before it changed a row (SQLite's changes()), so a
+  // conditional write and its audit entry land together or not at all.
+  const values = when.previousStatementChangedRows
+    ? "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0"
+    : "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
   // org_id/project_id are appended LAST so the first seven bindings keep the
   // positions existing readers (and test stubs) rely on.
   return db
     .prepare(
-      "INSERT INTO audit_log (id, action, actor_type, actor_id, subject, detail, created_at, org_id, project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      `INSERT INTO audit_log (id, action, actor_type, actor_id, subject, detail, created_at, org_id, project_id) ${values}`,
     )
     .bind(
       newId("aud"),
