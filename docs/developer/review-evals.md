@@ -73,6 +73,14 @@ rather than passing recall. Both verdicts are also in the results file under `la
 against the bars; the results file is still written first. Moving a bar is a one-line change to
 `launch-bar.json`.
 
+**Launch-bar history (SI-232).** Under the launch-bar lines, every run prints its row for
+[launch-bar-runs.md](launch-bar-runs.md): the date, commit, reviewer, budget, repeats, bar recall
+placed (with the range across rounds), the median and mean dollars per review ("no price" when the
+model has none) and each bar's pass, fail or unknown. Paste it in, or add `--record` and the run
+appends it to that file itself, creating the file with its header if it's missing and leaving
+earlier rows as they are. That file is where the trend toward the bars across models, prompts and
+budgets is read.
+
 **Candidates (SI-33).** Any other model is measured as a candidate for an asynchronous reviewer, with
 that reviewer's budget unless a flag says otherwise: the reviewer job's time (above; 120 seconds a
 call under `--budget inline`, the longest a policy allows), 100,000 diff characters and 16,000 output tokens, since a reasoning model spends its thinking from the

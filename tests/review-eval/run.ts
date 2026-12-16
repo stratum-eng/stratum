@@ -10,7 +10,7 @@
  *     [--judge-model M | --judge location] [--case NAME]... [--repeat N]
  *     [--budget job|inline] [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
  *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain]
- *     [--context-chars N] [--explore] [--launch-bar] [--out FILE]
+ *     [--context-chars N] [--explore] [--launch-bar [--record]] [--out FILE]
  *   npm run eval:review -- --rescore FILE [--out FILE]
  *
  * With the gate's own model and no other flag, the gate's defaults apply, so a
@@ -37,6 +37,9 @@
  * (SI-217, thresholds in launch-bar.json): recall placed on the bar set and
  * the median cost per review. `--launch-bar` makes the run exit 1 when either
  * fails or can't be told (no price, no bar cases), for scripted comparisons.
+ * Every run then prints its row for the launch-bar history (SI-232),
+ * docs/developer/launch-bar-runs.md, ready to paste; `--record` appends it to
+ * that file.
  *
  * Every setting runs three times by default (`--repeat`), because one run
  * swings too much to decide anything, and the summary gives the mean of the
@@ -129,6 +132,12 @@ import {
 } from "./agents";
 import { type BudgetMode, budgetMode, describeBudget, reviewBudget } from "./budget";
 import { BAR_PRS, barSetTotals, launchBarLines, launchBarVerdict } from "./launch-bar";
+import {
+  type LaunchBarRun,
+  barRecallByRound,
+  launchBarRow,
+  recordLaunchBarRow,
+} from "./launch-bar-record";
 
 /** Every case file, read by Vite at load time (not node:fs: see tests/node-fs.d.ts). */
 const CASE_FILES = import.meta.glob<string>("./cases/*.json", {
@@ -159,6 +168,8 @@ type Args = {
   budget?: BudgetMode;
   /** Exit 1 unless both launch bars pass (SI-217). */
   launchBar?: boolean;
+  /** Append the run's row to the launch-bar history (SI-232). */
+  record?: boolean;
   out?: string;
   rescore?: string;
 };
@@ -209,6 +220,7 @@ function parseArgs(argv: string[]): Args {
     else if (flag === "--timeout-ms") args.timeoutMs = Number(value());
     else if (flag === "--budget") args.budget = budgetMode(value());
     else if (flag === "--launch-bar") args.launchBar = true;
+    else if (flag === "--record") args.record = true;
     else if (flag === "--concurrency") args.concurrency = Number(value());
     else if (flag === "--explain") args.explain = true;
     else if (flag === "--no-explain") args.explain = false;
@@ -734,6 +746,17 @@ async function main(): Promise<void> {
     `bar set          ${barSet.barFound.toFixed(1)} of ${barSet.barExpected} placed on the #495-#502 cases (${barSet.barAnywhere.toFixed(1)} anywhere)`,
   );
   for (const line of launchBarLines(launchBar)) console.log(line);
+  historyRow(args, {
+    ranAt: new Date(),
+    commit: gitCommit(),
+    reviewer: `${args.provider} ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}`,
+    budget: describeBudget(budget),
+    repeats: repeat,
+    recallByRound: barRecallByRound(barSet.barCases, scores),
+    medianDollars: summary.dollarsPerReviewMedian,
+    meanDollars: summary.dollarsPerReview,
+    verdict: launchBar,
+  });
 
   const out =
     args.out ??
@@ -941,6 +964,17 @@ async function runAgentic(args: Args): Promise<void> {
     medianDollars: sorted.length ? median(sorted) : undefined,
   });
   for (const line of launchBarLines(launchBar)) console.log(line);
+  historyRow(args, {
+    ranAt: new Date(),
+    commit: gitCommit(),
+    reviewer: `agent ${label}${args.barOnly ? " (bar cases only)" : ""}`,
+    budget: "agent's own",
+    repeats: repeat,
+    recallByRound: barRecallByRound(barCases, scores),
+    medianDollars: sorted.length ? median(sorted) : undefined,
+    meanDollars,
+    verdict: launchBar,
+  });
   writeResults(
     args.out ??
       new URL(
@@ -970,6 +1004,34 @@ async function runAgentic(args: Args): Promise<void> {
     },
   );
   if (args.launchBar && !launchBar.met) process.exitCode = 1;
+}
+
+/** The commit the eval runs from, short, or undefined outside a git checkout. */
+function gitCommit(): string | undefined {
+  try {
+    return execFileSync("git", ["rev-parse", "--short=12", "HEAD"], { encoding: "utf8" }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Prints the run's launch-bar history row (SI-232), and with `--record`
+ * appends it to docs/developer/launch-bar-runs.md.
+ */
+function historyRow(args: Args, run: LaunchBarRun): void {
+  const row = launchBarRow(run);
+  console.log("launch-bar row (docs/developer/launch-bar-runs.md):");
+  console.log(row);
+  if (args.record) {
+    recordLaunchBarRow(
+      decodeURIComponent(
+        new URL("../../docs/developer/launch-bar-runs.md", import.meta.url).pathname,
+      ),
+      row,
+    );
+    console.log("recorded in docs/developer/launch-bar-runs.md");
+  }
 }
 
 main().catch((error: unknown) => {
