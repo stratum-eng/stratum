@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // this type-checks under the Workers tsconfig without node:fs.
 import securityWorkflow from "../.github/workflows/security.yml?raw";
 import ownCi from "../.stratum/ci.yaml?raw";
+import ownPolicy from "../.stratum/policy.yaml?raw";
 import packageJson from "../package.json?raw";
 import auditCheckScript from "../scripts/security-audit-check.ts?raw";
 import {
@@ -328,6 +329,24 @@ describe("loadPolicy with a CI file", () => {
       .mocked(readFileFromRepo)
       .mock.calls.find((call) => call[2] === CI_CONFIG_PATH);
     expect(ciRead?.[4]).toBe("trunk");
+  });
+
+  it("loads Stratum's own policy and CI file together, requiring the GitHub Actions jobs (SI-301)", async () => {
+    const policy = await load({ ".stratum/policy.yaml": ownPolicy, ".stratum/ci.yaml": ownCi });
+    expect(policy.configError).toBeUndefined();
+    expect(policy.merge?.requiredChecks).toEqual([
+      "Lint",
+      "Type Check",
+      "Unit Tests",
+      "Integration Tests",
+    ]);
+    const github = policy.evaluators.find((entry) => entry.type === "github_checks");
+    expect(github).toBeDefined();
+    // Only jobs of these workflows count, and both run on pull_request.
+    expect((github as { workflows?: string[] }).workflows).toEqual([
+      ".github/workflows/pr-checks.yml",
+      ".github/workflows/security.yml",
+    ]);
   });
 
   it("works with no policy file at all: CI on the default policy", async () => {

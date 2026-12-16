@@ -23,6 +23,13 @@ concurrency:
   group: pr-checks-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
+# Read-only by default (SI-301). Stratum reads these jobs as required checks
+# in forge mode, and a job whose token could write checks could edit its own
+# check run. Only `pr-status` asks for more, and it runs no code from the
+# change.
+permissions:
+  contents: read
+
 jobs:
   packages:
     name: CLI & Agent Packages (Node ${{ matrix.node }})

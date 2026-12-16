@@ -23,6 +23,27 @@ evaluators:
     advisory: true
     threshold: 0.6
     maxDiffChars: 48000
+  # Lint, type check and tests run on free GitHub Actions (SI-301). In forge
+  # mode Stratum pushes each evaluated change to the mirror as
+  # stratum/checks/<change id>, opens a draft pull request so these workflows
+  # run, and reads the jobs back as the change's checks. Only jobs of the files
+  # listed under `workflows` count. Does nothing in layer mode, where GitHub's
+  # own branch protection gates on the same jobs.
+  - type: github_checks
+    checks:
+      - "Lint"
+      - "Type Check"
+      - "Unit Tests"
+      - "Integration Tests"
+      # Shown on the change, not required yet: the security checks moved to
+      # .stratum/ci.yaml (SI-291) and come back here while CI is paused. Make
+      # "Dependency audit" required once it has run green on these pull requests.
+      - "Dependency audit"
+      - "Secret scan"
+    workflows:
+      - ".github/workflows/pr-checks.yml"
+      - ".github/workflows/security.yml"
+    deadlineMs: 3600000
 
 review:
   # Named review checks (SI-61): answered pass or fail on every review, shown as
@@ -75,11 +96,11 @@ minScore: 0.6
 
 # A change whose gates all passed on the revision being pushed opens its pull
 # request ready for review, an agent's promotion included (SI-22), so the
-# builders' PRs no longer wait on someone pressing Mark ready. A ready pull
-# request runs pr-preview.yml's deploy, which builds the change's own code with
-# the Cloudflare API token, and Stratum opens it as the promoting person, so
-# its "made ready by a person" guard passes. Merging still needs the required
-# checks. A change that did not pass, or `draft: true`, still opens a draft.
+# builders' PRs no longer wait on someone pressing Mark ready. Previews are off
+# (SI-170), so a ready pull request deploys nothing, and no pull_request
+# workflow gives a deploy token to the change's code. Merging still needs the
+# required checks. A change that did not pass, or `draft: true`, still opens a
+# draft.
 promotion:
   openAs: ready_when_gates_pass
 
@@ -94,3 +115,7 @@ merge:
   allowForce: false
   # A change evaluated against a stale base must re-evaluate before merging.
   requireFreshBase: true
+  # The GitHub Actions jobs above (SI-301). Every name must be declared by the
+  # github_checks entry; the list is read from this file on main, never from
+  # the change.
+  requiredChecks: ["Lint", "Type Check", "Unit Tests", "Integration Tests"]
