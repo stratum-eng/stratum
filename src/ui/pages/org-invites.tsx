@@ -6,7 +6,10 @@ import { Layout } from "../layout";
 /** One of the org's invites as the page lists it (SI-244). */
 export interface OrgInviteRow {
   id: string;
-  email: string;
+  /** Who it's for: the email, or `@login` for a GitHub invite (SI-250). */
+  invitee: string;
+  /** A GitHub invite: nothing was emailed, so there is nothing to resend. */
+  github: boolean;
   role: OrgInviteRole;
   state: OrgInviteState;
   /** Who sent it: `@username`, or "Unknown" for a removed account. */
@@ -20,9 +23,11 @@ export interface OrgInviteRow {
 
 export type OrgInvitesNotice =
   | { kind: "invited"; email: string; emailed: "queued" | "not_configured" }
+  | { kind: "invited_github"; login: string; signupUrl: string }
   | { kind: "withdrawn" }
   | { kind: "resent" }
   | { kind: "renewed" }
+  | { kind: "renewed_github" }
   | { kind: "error"; message: string };
 
 interface OrgInvitesPageProps {
@@ -37,7 +42,7 @@ interface OrgInvitesPageProps {
   canInvite: boolean;
   notice?: OrgInvitesNotice;
   /** What the form held when it was refused, so it is not typed again. */
-  form?: { email: string; role: OrgInviteRole };
+  form?: { invitee: string; role: OrgInviteRole };
   /** An open invite to confirm withdrawing. */
   confirm?: OrgInviteRow;
 }
@@ -60,7 +65,7 @@ const InviteTable: FC<{ slug: string; invites: OrgInviteRow[] }> = ({ slug, invi
     <table class="table table-stack">
       <thead>
         <tr>
-          <th scope="col">Email</th>
+          <th scope="col">Invitee</th>
           <th scope="col">Role</th>
           <th scope="col">State</th>
           <th scope="col">Sent by</th>
@@ -73,7 +78,10 @@ const InviteTable: FC<{ slug: string; invites: OrgInviteRow[] }> = ({ slug, invi
       <tbody>
         {invites.map((invite) => (
           <tr key={invite.id}>
-            <td class="cell-primary">{invite.email}</td>
+            <td class="cell-primary">
+              {invite.invitee}
+              {invite.github && <span class="text-muted"> on GitHub</span>}
+            </td>
             <td data-label="Role">{invite.role}</td>
             <td data-label="State">
               {STATE_LABELS[invite.state]}
@@ -86,11 +94,13 @@ const InviteTable: FC<{ slug: string; invites: OrgInviteRow[] }> = ({ slug, invi
             <td class="cell-actions">
               {invite.state === "open" ? (
                 <div class="settings-actions">
-                  <form method="post" action={`/orgs/${slug}/invites/${invite.id}/resend`}>
-                    <button type="submit" class="btn btn-small">
-                      Resend
-                    </button>
-                  </form>
+                  {!invite.github && (
+                    <form method="post" action={`/orgs/${slug}/invites/${invite.id}/resend`}>
+                      <button type="submit" class="btn btn-small">
+                        Resend
+                      </button>
+                    </form>
+                  )}
                   <a
                     class="btn btn-small btn-danger"
                     href={`/orgs/${slug}/invites?withdraw=${invite.id}#withdraw`}
@@ -143,22 +153,32 @@ export const OrgInvitesPage: FC<OrgInvitesPageProps> = ({
         role={notice.kind === "error" ? "alert" : "status"}
       >
         <p class="settings-help settings-notice">
-          {notice.kind === "invited"
-            ? invitedText(notice.email, notice.emailed)
-            : notice.kind === "withdrawn"
-              ? "Invite withdrawn."
-              : notice.kind === "resent"
-                ? "Invite email sent again."
-                : notice.kind === "renewed"
-                  ? "Invite renewed for 14 days, and its email sent again."
-                  : notice.message}
+          {notice.kind === "invited" ? (
+            invitedText(notice.email, notice.emailed)
+          ) : notice.kind === "invited_github" ? (
+            <>
+              Invited @{notice.login} on GitHub. No email goes out for a GitHub invite, so send them
+              the sign-up link, <span class="mono">{notice.signupUrl}</span>, and ask them to
+              continue with GitHub.
+            </>
+          ) : notice.kind === "withdrawn" ? (
+            "Invite withdrawn."
+          ) : notice.kind === "resent" ? (
+            "Invite email sent again."
+          ) : notice.kind === "renewed" ? (
+            "Invite renewed for 14 days, and its email sent again."
+          ) : notice.kind === "renewed_github" ? (
+            "Invite renewed for 14 days. No email goes out for a GitHub invite."
+          ) : (
+            notice.message
+          )}
         </p>
       </div>
     )}
 
     {confirm !== undefined && (
       <div class="card danger-zone" id="withdraw">
-        <h2>Withdraw the invite for {confirm.email}?</h2>
+        <h2>Withdraw the invite for {confirm.invitee}?</h2>
         <p>
           It will no longer let them join. It still counts toward the org's open invites for a day.
         </p>
@@ -180,21 +200,23 @@ export const OrgInvitesPage: FC<OrgInvitesPageProps> = ({
       {canInvite ? (
         <>
           <p class="settings-help">
-            Someone without an account can sign up with the invited email and joins {org.name}.
-            Someone with an account joins once they accept. An invite works for 14 days. {counted}{" "}
-            of {limit} open invites used.
+            Invite by email, or by GitHub username for someone who signs in with GitHub. Someone
+            without an account signs up with the invited email or GitHub account and joins{" "}
+            {org.name}. Someone with an account joins once they accept. An invite works for 14 days.{" "}
+            {counted} of {limit} open invites used.
           </p>
           {/* `novalidate`: the server checks the value and re-renders with the reason. */}
           <form method="post" action={`/orgs/${org.slug}/invites`} class="settings-form" novalidate>
             <label>
-              Email
+              Email or GitHub username
               <input
-                type="email"
+                type="text"
                 name="email"
                 required
                 maxlength={254}
                 autocomplete="off"
-                value={form?.email ?? ""}
+                spellcheck={false}
+                value={form?.invitee ?? ""}
               />
             </label>
             <label>
