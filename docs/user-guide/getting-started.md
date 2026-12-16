@@ -79,7 +79,9 @@ sign in as its `ADMIN_EMAIL` account and open `/admin/invites`. Add each person
 by email address or GitHub login, with a note if you like; the list shows
 which invites have been used, and an unused one can be withdrawn. An email
 invite also emails the person the sign-up link and the quick start, unless you
-clear the box; a GitHub invite sends nothing, so tell that person yourself. The
+clear the box; a GitHub invite sends nothing, so tell that person yourself. If
+the email failed or got lost, **Resend** on an unused email invite sends it
+again, once every 10 minutes at most. The
 [deployment guide](../developer/deployment.md#invite-only-sign-up) has the
 same steps through the admin API.
 

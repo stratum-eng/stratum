@@ -125,6 +125,15 @@ export async function createSignupInvite(
   return invite;
 }
 
+/** One invite by its id, or null when there is none (never added, or withdrawn). */
+export async function getSignupInvite(db: D1Database, id: string): Promise<SignupInvite | null> {
+  const row = await db
+    .prepare(`SELECT ${COLUMNS} FROM signup_invites WHERE id = ?`)
+    .bind(id)
+    .first<SignupInviteRow>();
+  return row ? fromRow(row) : null;
+}
+
 /** Every invite, newest first. */
 export async function listSignupInvites(db: D1Database): Promise<SignupInvite[]> {
   const { results } = await db

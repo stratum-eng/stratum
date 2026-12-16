@@ -5,8 +5,9 @@ import { ok } from "../utils/result";
 import { classifyDiffLines, diffNewFilePaths } from "./diff-lines";
 import type { EvalPolicy, EvalResult, Evaluator } from "./types";
 
-const DEFAULT_MAX_LINES = 500;
-const DEFAULT_MAX_FILES = 20;
+/** Size limits a `diff` entry gets when it sets none; the settings page names them (SI-277). */
+export const DEFAULT_MAX_LINES = 500;
+export const DEFAULT_MAX_FILES = 20;
 const DEFAULT_FORBIDDEN_PATTERNS = ["*.lock", "node_modules/", ".env"];
 
 function matchesGlob(pattern: string, path: string): boolean {

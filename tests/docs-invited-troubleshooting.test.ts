@@ -18,6 +18,10 @@ const INVITED_TEAM_MESSAGES: ReadonlyArray<readonly [message: string, file: stri
   ["Invite-only for now", "src/routes/oauth-signup.tsx"],
   ["Neither is on the invite list.", "src/routes/signup.tsx"],
   ["It isn't on the invite list.", "src/routes/signup.tsx"],
+  [
+    "You can also sign up with the email link sent to the invited address.",
+    "src/routes/oauth-signup.tsx",
+  ],
   // The project page when no GitHub App installation covers the repository.
   ["Connect GitHub so Stratum can open pull requests.", "src/ui/pages/repo.tsx"],
   // Importing a private repository.
