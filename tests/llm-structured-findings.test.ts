@@ -14,6 +14,7 @@ import {
 import type { EvalPolicy } from "../src/evaluation/types";
 import type { AiBinding } from "../src/types";
 import type { Logger } from "../src/utils/logger";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 
 // SI-30: the llm gate answers with structured findings, fails a change on
 // them, asks for a real output budget and sees the change's stated intent.
@@ -26,7 +27,7 @@ const logger: Logger = {
   child: vi.fn(() => logger),
 } as unknown as Logger;
 
-const policy: EvalPolicy = { evaluators: [{ type: "llm" }] };
+const policy: EvalPolicy = { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }] };
 
 function finding(overrides: Partial<ReviewFinding> = {}): ReviewFinding {
   return {
@@ -253,7 +254,16 @@ describe("llm output budget and reasoning effort from policy", () => {
     const ai = aiAnswering({ score: 1, summary: "ok", findings: [] });
     await new LLMEvaluator(new WorkersAiProvider(ai)).evaluate(
       "diff",
-      { evaluators: [{ type: "llm", maxOutputTokens: 99_999, reasoningEffort: "low" }] },
+      {
+        evaluators: [
+          {
+            type: "llm",
+            model: WORKERS_AI_TEST_MODEL,
+            maxOutputTokens: 99_999,
+            reasoningEffort: "low",
+          },
+        ],
+      },
       logger,
     );
     const [, request] = ai.run.mock.calls[0] as [string, Record<string, unknown>];

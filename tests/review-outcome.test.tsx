@@ -18,6 +18,7 @@ import { CANARY_SOUND_DIFF } from "../src/services/evaluation-health";
 import type { AiBinding } from "../src/types";
 import { ChangeDetailPage, reviewBadge } from "../src/ui/pages/change-detail";
 import type { Logger } from "../src/utils/logger";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 
 const logger = {
   trace: vi.fn(),
@@ -206,7 +207,7 @@ describe("the wording reviewOutcome reads comes from the real evaluator (SI-103)
       const hanging = { run: () => new Promise(() => {}) } as unknown as AiBinding;
       const pending = new LLMEvaluator(new WorkersAiProvider(hanging)).evaluate(
         CANARY_SOUND_DIFF,
-        { evaluators: [{ type: "llm" }] },
+        { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }] },
         logger,
       );
       await vi.advanceTimersByTimeAsync(120_000);
@@ -225,7 +226,7 @@ describe("the wording reviewOutcome reads comes from the real evaluator (SI-103)
     const failing = { run: vi.fn().mockRejectedValue(new Error("boom")) } as unknown as AiBinding;
     const errored = await new LLMEvaluator(new WorkersAiProvider(failing)).evaluate(
       CANARY_SOUND_DIFF,
-      { evaluators: [{ type: "llm" }] },
+      { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }] },
       logger,
     );
     // `runEvaluation` records a failed evaluator's error message as the run's reason.

@@ -928,8 +928,8 @@ export function sanitizeLlmConfig(
     config.model = model;
   }
 
-  // A BYOK entry must name its model. The default (`@cf/meta/llama-4-scout-17b-16e-instruct`)
-  // is a Workers AI model id, and posting it to Anthropic or an OpenAI-compatible
+  // A BYOK entry must name its model. The default (`openai/gpt-5.6-luna`) is an
+  // id in the AI binding's catalog, and posting it to Anthropic or an OpenAI-compatible
   // endpoint fails every single call — a gate that never runs, discovered one
   // merge at a time. Requiring the field is clearer than inventing a default per
   // provider kind, which would silently pick a model (and a price) for the
@@ -939,7 +939,7 @@ export function sanitizeLlmConfig(
       provider: config.provider,
     });
     return reject(
-      `llm evaluator names provider "${config.provider}" but no "model"; a provider entry must name the model to run, since the default is a Workers AI model id`,
+      `llm evaluator names provider "${config.provider}" but no "model"; a provider entry must name the model to run, since the default is a model the instance's AI binding serves`,
     );
   }
 

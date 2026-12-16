@@ -77,6 +77,7 @@ import { loadPolicy } from "../src/evaluation";
 import { AI_LIMIT_REACHED_REASON } from "../src/evaluation/ai-limit";
 import {
   DEFAULT_LLM_TIMEOUT_MS,
+  DEFAULT_MODEL_LLM_TIMEOUT_MS,
   MAX_ASYNC_REVIEW_TIMEOUT_MS,
   llmReviewDeadlineMs,
   llmTimeoutMs,
@@ -94,6 +95,7 @@ import {
 import { listEvalRuns } from "../src/storage/eval-runs";
 import { getDiffBetweenRepos } from "../src/storage/git-ops";
 import { getProject, getWorkspace } from "../src/storage/state";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 
 // A placeholder, as every token in these tests is.
 const AUTH = { Authorization: "Bearer stratum_user_testtoken00000000000000000" };
@@ -127,12 +129,16 @@ const logger: Logger = {
 };
 
 const ADVISORY_POLICY: EvalPolicy = {
-  evaluators: [{ type: "llm", advisory: true }],
+  evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, advisory: true }],
   merge: { requiredEvaluators: ["llm"] },
 };
 
 /** The inline budget for ADVISORY_POLICY: three waves of the default call timeout, plus grace. */
-const INLINE_BUDGET_MS = evaluatorDeadlineMs({ type: "llm", advisory: true });
+const INLINE_BUDGET_MS = evaluatorDeadlineMs({
+  type: "llm",
+  model: WORKERS_AI_TEST_MODEL,
+  advisory: true,
+});
 
 function makeApp() {
   const app = new Hono<{ Bindings: Env }>();
@@ -467,13 +473,17 @@ describe("reviewer job queue and budget (SI-33 part 5)", () => {
     });
 
     it("leaves every llm timing as the policy sets it without a job budget", () => {
-      expect(llmTimeoutMs({})).toBe(DEFAULT_LLM_TIMEOUT_MS);
+      expect(llmTimeoutMs({})).toBe(DEFAULT_MODEL_LLM_TIMEOUT_MS);
+      expect(llmTimeoutMs({ model: WORKERS_AI_TEST_MODEL })).toBe(DEFAULT_LLM_TIMEOUT_MS);
       expect(llmTimeoutMs({ timeoutMs: 90_000 })).toBe(90_000);
-      expect(llmReviewDeadlineMs({})).toBe(3 * DEFAULT_LLM_TIMEOUT_MS);
+      expect(llmReviewDeadlineMs({})).toBe(3 * DEFAULT_MODEL_LLM_TIMEOUT_MS);
+      expect(llmReviewDeadlineMs({ model: WORKERS_AI_TEST_MODEL })).toBe(
+        3 * DEFAULT_LLM_TIMEOUT_MS,
+      );
       // An unusable job budget is no budget.
       for (const jobBudgetMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-        expect(llmTimeoutMs({ jobBudgetMs })).toBe(DEFAULT_LLM_TIMEOUT_MS);
-        expect(llmReviewDeadlineMs({ jobBudgetMs })).toBe(3 * DEFAULT_LLM_TIMEOUT_MS);
+        expect(llmTimeoutMs({ jobBudgetMs })).toBe(DEFAULT_MODEL_LLM_TIMEOUT_MS);
+        expect(llmReviewDeadlineMs({ jobBudgetMs })).toBe(3 * DEFAULT_MODEL_LLM_TIMEOUT_MS);
       }
     });
 
@@ -485,7 +495,9 @@ describe("reviewer job queue and budget (SI-33 part 5)", () => {
       expect(llmTimeoutMs({ jobBudgetMs: 590_000, timeoutMs: 60_000 })).toBe(60_000);
       // Clamped again at the point of use.
       expect(llmReviewDeadlineMs({ jobBudgetMs: 5_000_000 })).toBe(900_000);
-      expect(evaluatorDeadlineMs({ type: "llm", jobBudgetMs: 590_000 })).toBe(600_000);
+      expect(
+        evaluatorDeadlineMs({ type: "llm", model: WORKERS_AI_TEST_MODEL, jobBudgetMs: 590_000 }),
+      ).toBe(600_000);
     });
 
     it("sets the deadline of a job made by a queued evaluation", async () => {
@@ -572,7 +584,9 @@ describe("reviewer job queue and budget (SI-33 part 5)", () => {
     it("still bounds each call by the policy's own timeout under a longer job budget", async () => {
       vi.mocked(loadPolicy).mockResolvedValue({
         ...ADVISORY_POLICY,
-        evaluators: [{ type: "llm", advisory: true, timeoutMs: 1_000 }],
+        evaluators: [
+          { type: "llm", model: WORKERS_AI_TEST_MODEL, advisory: true, timeoutMs: 1_000 },
+        ],
       });
       env.ASYNC_REVIEW_TIMEOUT_MS = "600000";
       const { id } = await evaluated();

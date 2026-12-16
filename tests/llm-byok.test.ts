@@ -780,7 +780,9 @@ describe("buildEvaluators — BYOK never falls back to the operator's Workers AI
     } as unknown as AiBinding;
     const { db } = makeSqliteD1();
 
-    const { costs } = await evaluateWith(envWith(db, ai), { evaluators: [{ type: "llm" }] });
+    const { costs } = await evaluateWith(envWith(db, ai), {
+      evaluators: [{ type: "llm", model: "@cf/meta/llama-4-scout-17b-16e-instruct" }],
+    });
 
     expect(ai.run).toHaveBeenCalled();
     expect(costs?.[0]).not.toHaveProperty("source");

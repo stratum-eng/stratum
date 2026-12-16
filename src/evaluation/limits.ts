@@ -66,6 +66,14 @@ export const MAX_COMMAND_LENGTH = 500;
 export const DEFAULT_LLM_TIMEOUT_MS = 30_000;
 
 /**
+ * How long the `llm` evaluator waits when a policy sets neither `timeoutMs`
+ * nor `model` (SI-256). The default model is a reasoning model and needs
+ * longer than the 30 seconds a fast Workers AI model answers in; a policy that
+ * names its model keeps {@link DEFAULT_LLM_TIMEOUT_MS} unless it sets its own.
+ */
+export const DEFAULT_MODEL_LLM_TIMEOUT_MS = 90_000;
+
+/**
  * Bounds for a policy-supplied `llm.timeoutMs`. The same window the other
  * per-evaluator timeouts are clamped to: a policy file is repository content,
  * and an unbounded number there is an unbounded hold on a queue consumer.
@@ -81,7 +89,7 @@ export const MAX_LLM_TIMEOUT_MS = MAX_PHASE_TIMEOUT_MS;
  * consumer.
  */
 export function llmTimeoutMs(
-  config: { timeoutMs?: number; jobBudgetMs?: number } | undefined,
+  config: { timeoutMs?: number; jobBudgetMs?: number; model?: string } | undefined,
 ): number {
   const raw = config?.timeoutMs;
   if (typeof raw === "number" && Number.isFinite(raw)) {
@@ -95,7 +103,10 @@ export function llmTimeoutMs(
   }
   // A reviewer job with its own budget (SI-33) and no policy timeout: one call
   // may use the whole review, each part still bounded by what is left of it.
-  return llmJobBudgetMs(config) ?? DEFAULT_LLM_TIMEOUT_MS;
+  return (
+    llmJobBudgetMs(config) ??
+    (config?.model === undefined ? DEFAULT_MODEL_LLM_TIMEOUT_MS : DEFAULT_LLM_TIMEOUT_MS)
+  );
 }
 
 /**
@@ -238,6 +249,7 @@ export function llmReviewDeadlineMs(
         maxReviewChars?: number;
         explore?: boolean;
         jobBudgetMs?: number;
+        model?: string;
       }
     | undefined,
 ): number {

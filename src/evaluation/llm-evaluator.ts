@@ -78,17 +78,17 @@ import type {
   LlmEvaluatorConfig,
 } from "./types";
 
-// Workers AI retires models: the previous default,
-// `@cf/meta/llama-3.1-8b-instruct`, stopped answering on 2026-05-30 and took
-// every policy that relied on the default with it. When this one is announced
-// for deprecation (https://developers.cloudflare.com/changelog/product/workers-ai/),
-// replace it before the date, not after.
+// The model a policy's `llm` entry gets when it names none (SI-256): GPT-5.6
+// Luna, which Workers AI serves through AI Gateway and bills to the account's
+// credits. On the review eval suite it placed about 15.7 of 65 expected
+// findings at about $0.011 a review; the previous default, Llama 4 Scout,
+// placed none (`docs/developer/review-evals.md`). A project that names a
+// `model` keeps it.
 //
-// Chosen by running this evaluator's own prompt against the live catalog: it
-// returns a verdict in 2 to 7 seconds. The models Cloudflare's deprecation
-// notice recommends (Gemma 4, Qwen 3.8, GLM 4.7 Flash) reason before they
-// answer and did not finish inside the 30-second default on a 13 KB diff.
-const DEFAULT_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
+// It needs AI Gateway and credits on the account. An instance without them
+// can name a Workers AI model, such as `@cf/meta/llama-4-scout-17b-16e-instruct`,
+// in its policy.
+const DEFAULT_MODEL = "openai/gpt-5.6-luna";
 const DEFAULT_THRESHOLD = 0.7;
 
 /** The score an `llm` review must reach under `policy` to pass. */

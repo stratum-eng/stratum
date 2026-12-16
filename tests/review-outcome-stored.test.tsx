@@ -20,6 +20,7 @@ import { listEvalRuns, parseOutcome, recordEvalRuns } from "../src/storage/eval-
 import type { AiBinding } from "../src/types";
 import { ChangeDetailPage } from "../src/ui/pages/change-detail";
 import type { Logger } from "../src/utils/logger";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
 const logger = {
@@ -108,7 +109,7 @@ describe("the evaluator and runEvaluation mark a review with no verdict", () => 
       const hanging = { run: () => new Promise(() => {}) } as unknown as AiBinding;
       const pending = new LLMEvaluator(new WorkersAiProvider(hanging)).evaluate(
         CANARY_SOUND_DIFF,
-        { evaluators: [{ type: "llm" }] },
+        { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }] },
         logger,
       );
       await vi.advanceTimersByTimeAsync(120_000);
@@ -130,7 +131,7 @@ describe("the evaluator and runEvaluation mark a review with no verdict", () => 
     const { evalRuns } = await runEvaluation(
       [{ type: "llm", evaluator: errors }],
       "diff",
-      { evaluators: [{ type: "llm", advisory: true }] },
+      { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, advisory: true }] },
       logger,
     );
     const llm = evalRuns[0]?.result;

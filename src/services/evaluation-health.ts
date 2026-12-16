@@ -146,7 +146,15 @@ export function unfinishedReviewCause(reason: string): UnfinishedReviewCause {
   return "other";
 }
 
-const CANARY_POLICY: EvalPolicy = { evaluators: [{ type: "llm" }] };
+/**
+ * The model the canary reviews with: Llama 4 Scout on the Workers AI binding,
+ * named here rather than taken from the evaluator's default. The default moved
+ * to GPT-5.6 Luna (SI-256), and a daily check of Luna is a new running cost
+ * that waits on its own decision (SI-255).
+ */
+export const CANARY_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
+
+const CANARY_POLICY: EvalPolicy = { evaluators: [{ type: "llm", model: CANARY_MODEL }] };
 
 /** A small, sound change. The reviewer should pass it. */
 export const CANARY_SOUND_DIFF = `diff --git a/src/utils/clamp.ts b/src/utils/clamp.ts
@@ -448,7 +456,7 @@ function alertBody(
         ]
       : []),
     "Where to look:",
-    `- The default \`llm\` model is \`${model}\`. Workers AI retires models; check its deprecation notices at https://developers.cloudflare.com/changelog/product/workers-ai/`,
+    `- The canary reviews with \`${model}\`. Workers AI retires models; check its deprecation notices at https://developers.cloudflare.com/changelog/product/workers-ai/`,
     "- The `stratum-evaluations` queue consumer in the Worker's logs, for runs ending in `exceededMemory` or `exceededCpu`.",
     ...(found.advisory
       ? [
@@ -487,7 +495,7 @@ export async function runEvaluationHealthCheck(
     findings.length > 0
       ? await raiseOpsAlert(env, logger, {
           title: EVALUATION_HEALTH_ALERT_TITLE,
-          body: alertBody(findings, LLMEvaluator.DEFAULT_MODEL, {
+          body: alertBody(findings, CANARY_MODEL, {
             blocking: blocking.length > 0,
             advisory: advisory.findings.length > 0,
           }),
