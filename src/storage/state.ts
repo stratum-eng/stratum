@@ -70,6 +70,50 @@ function projectKey(namespace: string, slug: string): string {
   return `${PROJECT_PREFIX}${namespace}:${slug}`;
 }
 
+/**
+ * Index from a project's id to where its record is stored, so an id lookup reads
+ * two keys instead of listing every project (SI-254). `project-id:` doesn't start
+ * with `project:`, so listing projects never sees these keys.
+ */
+export const PROJECT_ID_INDEX_PREFIX = "project-id:";
+
+export function projectIdIndexKey(projectId: string): string {
+  return `${PROJECT_ID_INDEX_PREFIX}${projectId}`;
+}
+
+interface ProjectIdIndexEntry {
+  namespace: string;
+  slug: string;
+}
+
+function readIdIndex(raw: string | null): ProjectIdIndexEntry | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<ProjectIdIndexEntry> | null;
+    if (typeof value?.namespace === "string" && typeof value.slug === "string") {
+      return { namespace: value.namespace, slug: value.slug };
+    }
+  } catch {
+    // A corrupt entry reads as a miss: the scan below finds the project and rewrites it.
+  }
+  return null;
+}
+
+async function writeIdIndex(kv: KVNamespace, entry: ProjectEntry, logger: Logger): Promise<void> {
+  try {
+    await kv.put(
+      projectIdIndexKey(entry.id),
+      JSON.stringify({ namespace: entry.namespace, slug: entry.slug }),
+    );
+  } catch (error) {
+    // The index only saves a scan; a lookup that misses it scans and writes it again.
+    logger.warn("Failed to write the project id index", {
+      id: entry.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 // Legacy key format for backward compatibility during migration
 function legacyProjectKey(name: string): string {
   return `${PROJECT_PREFIX}${name}`;
@@ -145,10 +189,11 @@ export async function getProject(
 }
 
 /**
- * Resolve a project by its stable id. Scans all projects (KV is keyed by
- * namespace:slug, not id) and matches on id. The write paths that need this
- * (workspace commit/delete) already clone+push, so this extra list is
- * negligible next to the git round-trips. Returns NOT_FOUND when absent.
+ * Resolve a project by its stable id. Reads the `project-id:` index first and
+ * trusts it only when the record it points at still carries this id (a deleted
+ * project's path may hold a newer project). On a miss it scans every project,
+ * as it did before the index, and writes the index for next time, so projects
+ * written before the index need no backfill. Returns NOT_FOUND when absent.
  */
 export async function getProjectById(
   kv: KVNamespace,
@@ -156,11 +201,22 @@ export async function getProjectById(
   logger: Logger,
 ): Promise<Result<ProjectEntry, AppError>> {
   logger.debug("Resolving project by id", { projectId });
+  // A failed index read is a miss: the scan below still answers, as it did
+  // before the index existed.
+  const indexed = readIdIndex(await kv.get(projectIdIndexKey(projectId)).catch(() => null));
+  if (indexed) {
+    const byPath = await getProjectByPath(kv, indexed.namespace, indexed.slug, logger);
+    if (byPath.success && byPath.data.id === projectId) return byPath;
+  }
+
   const allResult = await listProjects(kv, logger);
   if (!allResult.success) return allResult;
 
   const match = allResult.data.find((project) => project.id === projectId);
-  if (match) return ok(match);
+  if (match) {
+    await writeIdIndex(kv, match, logger);
+    return ok(match);
+  }
 
   return err(
     new AppError(`Project '${projectId}' not found`, "NOT_FOUND", 404, {
@@ -186,6 +242,7 @@ export async function setProject(
     // Use new namespace:slug key format
     const key = projectKey(entry.namespace, entry.slug);
     await kv.put(key, JSON.stringify(entry));
+    await writeIdIndex(kv, entry, logger);
     return ok(undefined);
   } catch (error) {
     logger.error("Failed to set project", error instanceof Error ? error : undefined, {

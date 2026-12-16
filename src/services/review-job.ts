@@ -37,6 +37,7 @@ import {
   serializeReview,
 } from "../storage/eval-runs";
 import { nativeReviewFiles } from "../storage/native-reads";
+import { projectForChange } from "../storage/project-for-change";
 import {
   OPEN_REVIEWER_JOB_STATUSES,
   REVIEWER_JOB_SUPERSEDED_REASON,
@@ -49,7 +50,7 @@ import {
   releaseReviewerJob,
   rescheduleReviewerJob,
 } from "../storage/reviewer-jobs";
-import { getProject, getWorkspace } from "../storage/state";
+import { getWorkspace } from "../storage/state";
 import type { Change, Env, ProjectEntry, RunReviewMessage } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
@@ -381,7 +382,7 @@ export async function completeReviewerJob(
     return finished.success ? ok({ applied: false }) : finished;
   }
   const change = changeRead.data;
-  const projectRead = await getProject(env.STATE, change.project, log);
+  const projectRead = await projectForChange(env.STATE, change, log);
   // A project that is gone has no one to bill or report to. Any other failure
   // to read it is transient: completing now would skip the review's cost and
   // its report for good, so the job is left open to be retried.
@@ -776,7 +777,7 @@ export async function runReviewJob(
       return complete({ claimedAt, failure: REVIEW_JOB_DETAIL.closed });
     }
 
-    const projectRead = await getProject(env.STATE, change.project, log);
+    const projectRead = await projectForChange(env.STATE, change, log);
     if (!projectRead.success) {
       return err(
         projectRead.error.code === "NOT_FOUND"

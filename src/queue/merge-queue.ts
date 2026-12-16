@@ -3,8 +3,9 @@ import { getChange, markChangeMerged, mergeTransitionOpts } from "../storage/cha
 import { isTargetDeleting } from "../storage/deletion";
 import { freshRepoToken, mergeWorkspaceIntoProject } from "../storage/git-ops";
 import { commitPhasesFromSpans, recordCommitMetrics } from "../storage/metrics";
+import { projectForChange } from "../storage/project-for-change";
 import { recordProvenance } from "../storage/provenance";
-import { getProject, getWorkspace } from "../storage/state";
+import { getWorkspace } from "../storage/state";
 import type { Env } from "../types";
 import { projectDefaultBranch } from "../types";
 import { type Logger, createLogger } from "../utils/logger";
@@ -54,7 +55,7 @@ export class MergeQueue extends DurableObject<Env> {
     }
 
     try {
-      const projectResult = await getProject(this.env.STATE, change.project, log);
+      const projectResult = await projectForChange(this.env.STATE, change, log);
       if (!projectResult.success) {
         return { success: false, error: projectResult.error.message };
       }

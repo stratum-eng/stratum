@@ -87,6 +87,7 @@ import { projectPrincipal } from "../storage/github-installations";
 import { pushMissingToGitHub } from "../storage/github-push";
 import { rootEntryDiffersNative } from "../storage/native-repo-checks";
 import { prReviewState, readPrReviews } from "../storage/pr-review-state";
+import { projectForChange } from "../storage/project-for-change";
 import { recordProvenance } from "../storage/provenance";
 import { pushMirrorMode } from "../storage/push-mirrors";
 import { getProject, getWorkspace } from "../storage/state";
@@ -895,7 +896,7 @@ app.get("/changes/:id", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") {
       return notFound("Project", change.project);
@@ -975,7 +976,7 @@ app.post("/changes/:id/merge", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") {
       return notFound("Project", change.project);
@@ -2056,7 +2057,7 @@ app.post("/changes/:id/import", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") return notFound("Project", change.project);
     logger.error("Failed to get project", projectResult.error);
@@ -2169,7 +2170,7 @@ app.patch("/changes/:id", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") return notFound("Project", change.project);
     logger.error("Failed to get project", projectResult.error);
@@ -2225,7 +2226,7 @@ app.post("/changes/:id/reject", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") {
       return notFound("Project", change.project);
@@ -2291,7 +2292,7 @@ app.post("/changes/:id/evaluate", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") {
       return notFound("Project", change.project);
@@ -2761,7 +2762,7 @@ app.post("/changes/:id/github-pr/ready", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") return notFound("Project", change.project);
     logger.error("Failed to get project", projectResult.error);
@@ -3266,7 +3267,7 @@ async function promoteToGitHub(
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") {
       return notFound("Project", change.project);

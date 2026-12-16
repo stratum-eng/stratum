@@ -11,7 +11,7 @@
 import { Hono } from "hono";
 import { readPullRequestFeedback } from "../github/pr-feedback";
 import { getChange } from "../storage/changes";
-import { getProject } from "../storage/state";
+import { projectForChange } from "../storage/project-for-change";
 import type { Env } from "../types";
 import { canReadProject, credentialBindingFrom } from "../utils/authz";
 import { createLogger } from "../utils/logger";
@@ -35,7 +35,7 @@ prFeedback.get("/changes/:id/pr-feedback", async (c) => {
   }
   const change = changeResult.data;
 
-  const projectResult = await getProject(c.env.STATE, change.project, logger);
+  const projectResult = await projectForChange(c.env.STATE, change, logger);
   if (!projectResult.success) {
     if (projectResult.error.code === "NOT_FOUND") return notFound("Change", id);
     return internalError(projectResult.error.message);

@@ -56,7 +56,8 @@ import { getExternalPullRequestByChange } from "../storage/external-pull-request
 import { freshRepoToken } from "../storage/git-ops";
 import { projectPrincipal } from "../storage/github-installations";
 import { getDiffBetweenReposPreferNative } from "../storage/native-diff";
-import { getProject, getWorkspace } from "../storage/state";
+import { projectForChange } from "../storage/project-for-change";
+import { getWorkspace } from "../storage/state";
 import {
   type AgentReviewQueueMessage,
   type Change,
@@ -402,7 +403,7 @@ export async function runAgentReview(
     return skip("this revision already has an agent review");
   }
 
-  const projectResult = await getProject(env.STATE, change.project, logger);
+  const projectResult = await projectForChange(env.STATE, change, logger);
   if (!projectResult.success) {
     return projectResult.error.code === "NOT_FOUND"
       ? skip("the project no longer exists")
@@ -906,7 +907,7 @@ export async function applyAgentReviewReport(
   const changeResult = await getChange(env.DB, logger, row.change_id).catch(() => null);
   const change = changeResult?.success ? changeResult.data : null;
   const projectResult =
-    change !== null ? await getProject(env.STATE, change.project, logger).catch(() => null) : null;
+    change !== null ? await projectForChange(env.STATE, change, logger).catch(() => null) : null;
   const project = projectResult?.success ? projectResult.data : null;
   const subject = {
     projectId: row.project_id,

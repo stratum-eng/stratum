@@ -35,13 +35,14 @@ import {
   getExternalPullRequestByChange,
   supersedeImportedChange,
 } from "../storage/external-pull-requests";
+import { projectForChange } from "../storage/project-for-change";
 import {
   type ReviewerJob,
   findOpenReviewerJob,
   finishReviewerJobStatement,
   insertReviewerJobStatement,
 } from "../storage/reviewer-jobs";
-import { getProject, getWorkspace } from "../storage/state";
+import { getWorkspace } from "../storage/state";
 import type { Change, Env, EvaluateChangeMessage, ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
@@ -212,7 +213,7 @@ export async function runEvaluationJob(
     }
   }
 
-  const projectResult = await getProject(env.STATE, change.project, log);
+  const projectResult = await projectForChange(env.STATE, change, log);
   if (!projectResult.success) {
     return err(
       projectResult.error.code === "NOT_FOUND"
