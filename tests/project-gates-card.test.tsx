@@ -20,7 +20,11 @@ import { freshRepoToken, readFileFromRepo } from "../src/storage/git-ops";
 import { createSession } from "../src/storage/sessions";
 import type { Env } from "../src/types";
 import { ProjectSettingsPage } from "../src/ui/pages/project-settings";
-import { type ProjectGatesView, projectGatesView } from "../src/ui/project-gates";
+import {
+  type ProjectGatesView,
+  policyErrorForDisplay,
+  projectGatesView,
+} from "../src/ui/project-gates";
 import { hashToken } from "../src/utils/crypto";
 import { AppError } from "../src/utils/errors";
 import type { Logger } from "../src/utils/logger";
@@ -177,14 +181,14 @@ describe("a project with no policy file", () => {
     baseFiles({});
     const view = projectGatesView(await loadPolicy(REMOTE, "tok", logger, "main"));
     const html = card(render(view, true));
-    expect(html).toContain(LAYER_MODE_POLICY_LINE.replace("'", "&#39;"));
+    expect(html).toContain(LAYER_MODE_POLICY_LINE.replaceAll("'", "&#39;"));
   });
 });
 
 describe("a project whose policy file is broken", () => {
   it("shows that it failed, with the evaluator's own error, as text", async () => {
-    // An unterminated quote, on a line carrying markup: the parser's message
-    // quotes the line, so file content reaches the page through the error.
+    // An unterminated quote, on a line carrying markup. The parser's message
+    // quotes the line; the card leaves that quote out, and escapes the rest.
     baseFiles({
       ".stratum/policy.yaml":
         'evaluators:\n  - type: diff\n    note: "<img src=x onerror=alert(1)>\n',
@@ -196,14 +200,17 @@ describe("a project whose policy file is broken", () => {
 
     const view = projectGatesView(policy);
     if (view.state !== "read") throw new Error("not read");
-    expect(view.error).toBe(error);
+    // The evaluator's own words, less the source lines its parser quoted.
+    expect(view.error).toBe(policyErrorForDisplay(error));
+    expect(view.error).toMatch(/at line \d+, column \d+\); merges are blocked/);
+    expect(view.error).not.toContain("onerror");
 
     const page = render(view);
     expect(page).toContain('<div class="card card-error" id="gates">');
     const html = card(page);
     expect(html).toContain("The policy failed to load");
     // Escaped exactly as JSX escapes text: the evaluator's words, never markup.
-    const escaped = error
+    const escaped = (view.error ?? "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
@@ -214,6 +221,46 @@ describe("a project whose policy file is broken", () => {
     // What still runs: the defaults, with merges blocked.
     expect(html).toContain("Until it is fixed, changes are evaluated with these gates");
     expect(html).not.toContain("The starter policy adds");
+  });
+
+  it("shows a parse error without a secret the broken line holds", async () => {
+    const secret = `whsec_${crypto.randomUUID().replaceAll("-", "")}`;
+    baseFiles({
+      ".stratum/policy.yaml": `evaluators:\n  - type: webhook\n    url: https://hooks.example.com/verdict\n    secret: "${secret}\n`,
+    });
+    const policy = await loadPolicy(REMOTE, "tok", logger, "main");
+    // The evaluator's error quotes the line, secret and all.
+    expect(policy.configError).toContain(secret);
+
+    const view = projectGatesView(policy);
+    if (view.state !== "read") throw new Error("not read");
+    expect(view.error).toContain("Policy file .stratum/policy.yaml is present but invalid");
+    expect(view.error).toMatch(/Missing closing "quote at line \d+, column \d+\)/);
+    expect(view.error).not.toContain(secret);
+    expect(view.error).not.toContain("whsec_");
+    const html = card(render(view));
+    expect(html).toContain("The policy failed to load");
+    expect(html).toContain("Missing closing");
+    expect(html).not.toContain(secret);
+  });
+
+  it("leaves no secret in a JSON parse error's quoted source, or one the scanner knows", () => {
+    const secret = `whsec_${crypto.randomUUID().replaceAll("-", "")}`;
+    const json = parsePolicyContent(`{"evaluators": [], "secret": ${secret}}`, "json", logger);
+    if (json.status !== "malformed") throw new Error("expected malformed");
+    expect(json.reason).toContain("whsec_");
+    const shown = policyErrorForDisplay(
+      `Policy file .stratum/policy.json is present but invalid (${json.reason}); merges are blocked until it is fixed.`,
+    );
+    expect(shown).toContain("Unexpected token");
+    expect(shown).toContain("is not valid JSON");
+    expect(shown).not.toContain("whsec_");
+
+    const token = `ghp_${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}abcd`;
+    const keyed = policyErrorForDisplay(`bad value apiKey: ${secret} and ${token}`);
+    expect(keyed).not.toContain(secret);
+    expect(keyed).not.toContain(token);
+    expect(keyed).toContain("[redacted]");
   });
 
   it("says so, and nothing more, when the policy could not be read", () => {

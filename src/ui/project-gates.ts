@@ -9,9 +9,11 @@
  * tokens in them, and nothing below copies either. A secret is shown by the
  * name it is stored under, never by value.
  */
+import { REDACTION_PLACEHOLDER } from "../deploy/redact";
 import { DEFAULT_MAX_FILES, DEFAULT_MAX_LINES } from "../evaluation/diff-evaluator";
 import { LLMEvaluator } from "../evaluation/llm-evaluator";
 import { providerSecretName } from "../evaluation/llm-providers";
+import { redactSecretLike } from "../evaluation/secret-scanner";
 import type { EvalPolicy, EvaluatorConfig } from "../evaluation/types";
 import { evaluatorLabel } from "./format";
 
@@ -63,6 +65,29 @@ function hostOf(url: string): string | null {
   }
 }
 
+/**
+ * The YAML parser's code frame: after "at line N, column M:" it quotes the
+ * offending source line or two, then a line of `^` under the column.
+ */
+const YAML_CODE_FRAME = /( at line \d+, column \d+):\n\n[\s\S]*\n *\^+\n(?=\)|$)/;
+
+/** The source V8's JSON parser quotes after "Unexpected token 'x', ". */
+const JSON_SNIPPET = /(Unexpected token '[^\n]{1,2}?'), [\s\S]*( is not valid JSON)/;
+
+/**
+ * The policy's load error as the card shows it: the evaluator's own words,
+ * less what they quote from the file. A parse error quotes the offending
+ * source (the YAML code frame, or the snippet in a JSON "Unexpected token"),
+ * and that line can hold a secret someone wrote into the policy file, which
+ * would then sit on a page every project member can open. So the quoted
+ * source goes, the line and column stay, and whatever the secret scanner
+ * would flag in what is left is redacted too.
+ */
+export function policyErrorForDisplay(error: string): string {
+  const unquoted = error.replace(YAML_CODE_FRAME, "$1").replace(JSON_SNIPPET, "$1, the file$2");
+  return redactSecretLike(unquoted, REDACTION_PLACEHOLDER);
+}
+
 /** The gates a change meets under `policy`, in the order the evaluator runs them. */
 export function projectGatesView(policy: EvalPolicy): ProjectGatesView {
   const requiredChecks = new Set(policy.merge?.requiredChecks ?? []);
@@ -91,7 +116,9 @@ export function projectGatesView(policy: EvalPolicy): ProjectGatesView {
   return {
     state: "read",
     absent: policy.absent === true,
-    ...(policy.configError !== undefined ? { error: policy.configError } : {}),
+    ...(policy.configError !== undefined
+      ? { error: policyErrorForDisplay(policy.configError) }
+      : {}),
     gates,
     anyOnePasses: policy.requireAll === false,
   };

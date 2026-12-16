@@ -173,7 +173,7 @@ describe("the project page", () => {
   });
 
   it("says where the file goes in layer mode, for a project imported from GitHub only (SI-277)", () => {
-    const line = LAYER_MODE_POLICY_LINE.replace("'", "&#39;");
+    const line = LAYER_MODE_POLICY_LINE.replaceAll("'", "&#39;");
     expect(LAYER_MODE_POLICY_LINE).toContain("GitHub repository's default branch");
     expect(LAYER_MODE_POLICY_LINE).toContain("syncs into Stratum");
     const imported = renderToString(<RepoPage {...props} policyAbsent importedFromGitHub />);
