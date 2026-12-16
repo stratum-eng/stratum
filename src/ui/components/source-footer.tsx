@@ -1,5 +1,8 @@
+import { tryGetContext } from "hono/context-storage";
 import type { FC } from "hono/jsx";
+import type { Env } from "../../types";
 import { STRATUM_SOURCE_URL, STRATUM_VERSION } from "../../version";
+import { LEGAL_PATHS, legalPagesEnabled } from "../legal";
 
 export { STRATUM_SOURCE_URL };
 
@@ -32,19 +35,35 @@ export { STRATUM_SOURCE_URL };
 export const LICENSE_NAME = "AGPL-3.0-or-later";
 export const LICENSE_URL = "https://www.gnu.org/licenses/agpl-3.0.html";
 
-export const SourceFooter: FC = () => (
-  <footer class="site-footer">
-    <span>stratum v{STRATUM_VERSION}</span>
-    <span class="site-footer-sep">·</span>
-    <a href={LICENSE_URL} target="_blank" rel="license noopener noreferrer">
-      {LICENSE_NAME}
-    </a>
-    <span class="site-footer-sep">·</span>
-    <a href={STRATUM_SOURCE_URL} target="_blank" rel="noopener noreferrer">
-      source
-    </a>
-  </footer>
-);
+/**
+ * `legal` decides whether the Terms and Privacy links show (SI-261). Left out,
+ * it is read from the request's env, so the shared chrome needs no new prop
+ * threaded through every page; outside a request it is off.
+ */
+export const SourceFooter: FC<{ legal?: boolean }> = ({ legal }) => {
+  const showLegal = legal ?? legalPagesEnabled(tryGetContext<{ Bindings: Env }>()?.env);
+  return (
+    <footer class="site-footer">
+      <span>stratum v{STRATUM_VERSION}</span>
+      <span class="site-footer-sep">·</span>
+      <a href={LICENSE_URL} target="_blank" rel="license noopener noreferrer">
+        {LICENSE_NAME}
+      </a>
+      <span class="site-footer-sep">·</span>
+      <a href={STRATUM_SOURCE_URL} target="_blank" rel="noopener noreferrer">
+        source
+      </a>
+      {showLegal && (
+        <>
+          <span class="site-footer-sep">·</span>
+          <a href={LEGAL_PATHS.terms}>Terms</a>
+          <span class="site-footer-sep">·</span>
+          <a href={LEGAL_PATHS.privacy}>Privacy</a>
+        </>
+      )}
+    </footer>
+  );
+};
 
 /** The offer as raw HTML, styled by `.site-footer` in the shared stylesheet. */
 export const SOURCE_FOOTER_HTML = `<footer class="site-footer"><span>stratum v${STRATUM_VERSION}</span><span class="site-footer-sep">·</span><a href="${LICENSE_URL}" target="_blank" rel="license noopener noreferrer">${LICENSE_NAME}</a><span class="site-footer-sep">·</span><a href="${STRATUM_SOURCE_URL}" target="_blank" rel="noopener noreferrer">source</a></footer>`;

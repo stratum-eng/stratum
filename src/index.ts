@@ -51,6 +51,7 @@ import { githubAppRouter } from "./routes/github-app";
 import { healthRouter } from "./routes/health";
 import { issueImportRouter } from "./routes/issue-import";
 import { issuesRouter } from "./routes/issues";
+import { legalRouter } from "./routes/legal";
 import { loginRouter } from "./routes/login";
 import { mcpRouter } from "./routes/mcp";
 import { mcpOAuthRouter } from "./routes/mcp-oauth";
@@ -399,6 +400,9 @@ app.route("/orgs", orgInvitesPageRouter);
 
 // Passkey settings page (#256), ahead of uiRouter and its catch-alls.
 app.route("/settings/security", securitySettingsRouter);
+
+// Terms and Privacy (SI-261): 404 until LEGAL_PAGES_ENABLED is "true".
+app.route("/", legalRouter);
 
 // Mount the UI router last: its /:namespace/:slug catch-all would otherwise
 // shadow two-segment API paths like GET /api/projects.

@@ -1,0 +1,33 @@
+---
+/**
+ * Starlight's footer, plus links to the app's Terms and Privacy pages
+ * (SI-261) once they are published. The links show only when the docs build
+ * runs with LEGAL_PAGES_ENABLED="true", the same switch the app reads, so the
+ * docs never link to a page the app answers with 404.
+ */
+import Default from "@astrojs/starlight/components/Footer.astro";
+
+const APP_ORIGIN = "https://app.usestratum.dev";
+const showLegal = process.env.LEGAL_PAGES_ENABLED === "true";
+---
+
+<Default />
+{
+	showLegal && (
+		<p class="legal-links">
+			<a href={`${APP_ORIGIN}/terms`}>Terms</a>
+			<span aria-hidden="true">·</span>
+			<a href={`${APP_ORIGIN}/privacy`}>Privacy</a>
+		</p>
+	)
+}
+
+<style>
+	.legal-links {
+		display: flex;
+		gap: 0.5rem;
+		margin-top: 1rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-3);
+	}
+</style>
