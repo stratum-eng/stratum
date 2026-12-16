@@ -1,0 +1,145 @@
+/**
+ * The launch-bar history (SI-232): one row per recorded run in
+ * docs/developer/launch-bar-runs.md, so how the reviewer trends against the
+ * launch bars across models, prompts and budgets is in one place.
+ *
+ * Every run prints its row under the launch-bar lines, ready to paste.
+ * `--record` also appends it to the file, creating the file with its header
+ * the first time. Earlier rows are never rewritten.
+ */
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { BAR_PRS, LAUNCH_BAR, type LaunchBarThresholds, type LaunchBarVerdict } from "./launch-bar";
+
+/** Where the history lives, from the repository root. */
+export const LAUNCH_BAR_RUNS_PATH = "docs/developer/launch-bar-runs.md";
+
+export const LAUNCH_BAR_COLUMNS = [
+  "Date",
+  "Commit",
+  "Reviewer",
+  "Budget",
+  "Repeats",
+  "Bar recall placed",
+  "Median $/review",
+  "Mean $/review",
+  "Recall bar",
+  "Cost bar",
+] as const;
+
+/** The file's opening: what the bars are, where they live, and the table's header. */
+export function launchBarRunsHeader(thresholds: LaunchBarThresholds = LAUNCH_BAR): string {
+  const needed = Math.round(thresholds.minBarRecallPlaced * 100);
+  const cases = [...BAR_PRS].sort((a, b) => a - b);
+  return [
+    "# Launch-bar runs",
+    "",
+    "One row per review eval run recorded with `npm run eval:review -- --launch-bar --record`",
+    "(see [Review evals](review-evals.md)). Newest at the bottom; earlier rows are never rewritten.",
+    "",
+    "The launch bars, from `tests/review-eval/launch-bar.json`:",
+    "",
+    `- **Recall:** at least ${needed}% of the bar set's expected findings placed at the right spot, the mean`,
+    `  of the rounds. The bar set is the #${cases[0]} to #${cases.at(-1)} cases.`,
+    `- **Cost:** a median under $${thresholds.maxMedianDollarsPerReview.toFixed(2)} per review.`,
+    "",
+    "A bar reads `unknown` when the run can't say: no price for the model, or bar cases left out.",
+    "",
+    `| ${LAUNCH_BAR_COLUMNS.join(" | ")} |`,
+    `|${LAUNCH_BAR_COLUMNS.map(() => "---").join("|")}|`,
+    "",
+  ].join("\n");
+}
+
+export type LaunchBarRun = {
+  /** When the run finished. */
+  ranAt: Date;
+  /** The commit the eval ran from, short, or undefined when git can't say. */
+  commit: string | undefined;
+  /** The model and its effort, or the agent. */
+  reviewer: string;
+  /** `job` or `inline`, with its time; or what an agent ran under. */
+  budget: string;
+  repeats: number;
+  /** Bar-set recall placed in each round, 0 to 1; empty when the run had no bar cases. */
+  recallByRound: readonly number[];
+  medianDollars: number | undefined;
+  meanDollars: number | undefined;
+  verdict: LaunchBarVerdict;
+};
+
+/**
+ * Bar-set recall placed in each round: found over expected on the bar cases,
+ * per round. A round with nothing expected on the bar set is left out.
+ */
+export function barRecallByRound(
+  barCases: ReadonlySet<string>,
+  scores: readonly { name: string; round?: number; expected: number; found: number }[],
+): number[] {
+  const rounds = new Map<number, { found: number; expected: number }>();
+  for (const score of scores) {
+    if (!barCases.has(score.name)) continue;
+    const round = score.round ?? 0;
+    const total = rounds.get(round) ?? { found: 0, expected: 0 };
+    total.found += score.found;
+    total.expected += score.expected;
+    rounds.set(round, total);
+  }
+  return [...rounds.entries()]
+    .sort(([a], [b]) => a - b)
+    .filter(([, total]) => total.expected > 0)
+    .map(([, total]) => total.found / total.expected);
+}
+
+/** A table cell: one line, and no `|` to break the row. */
+function cell(text: string): string {
+  return text.replace(/\s+/g, " ").replace(/\|/g, "/").trim();
+}
+
+function recallCell(run: LaunchBarRun): string {
+  const { recall } = run.verdict;
+  if (recall.value === undefined) return "no bar cases";
+  const mean = recall.value.toFixed(2);
+  const placed = `${recall.found.toFixed(1)} of ${recall.expected}`;
+  const left = recall.missing > 0 ? `, ${recall.missing} bar cases left out` : "";
+  if (run.recallByRound.length > 1) {
+    const lo = Math.min(...run.recallByRound).toFixed(2);
+    const hi = Math.max(...run.recallByRound).toFixed(2);
+    return `${mean} (${placed}; rounds ${lo} to ${hi}${left})`;
+  }
+  return `${mean} (${placed}${left})`;
+}
+
+function dollarsCell(value: number | undefined): string {
+  return value === undefined || !Number.isFinite(value) ? "no price" : `$${value.toFixed(4)}`;
+}
+
+/** The run's row, as it goes in the table. */
+export function launchBarRow(run: LaunchBarRun): string {
+  const cells = [
+    run.ranAt.toISOString().slice(0, 10),
+    run.commit ?? "unknown",
+    run.reviewer,
+    run.budget,
+    String(run.repeats),
+    recallCell(run),
+    dollarsCell(run.medianDollars),
+    dollarsCell(run.meanDollars),
+    run.verdict.recall.outcome,
+    run.verdict.cost.outcome,
+  ].map(cell);
+  return `| ${cells.join(" | ")} |`;
+}
+
+/**
+ * Appends the row to the history at `path`, creating the file with its header
+ * when it doesn't exist. What's already in the file is kept byte for byte.
+ */
+export function recordLaunchBarRow(
+  path: string,
+  row: string,
+  thresholds: LaunchBarThresholds = LAUNCH_BAR,
+): void {
+  const before = existsSync(path) ? readFileSync(path, "utf8") : launchBarRunsHeader(thresholds);
+  const separator = before === "" || before.endsWith("\n") ? "" : "\n";
+  writeFileSync(path, `${before}${separator}${row}\n`);
+}
