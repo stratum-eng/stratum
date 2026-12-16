@@ -19,9 +19,10 @@ jobs:
   migrate:
     name: Apply D1 Migrations
     runs-on: ubuntu-latest
-    # The environment being migrated, so this job reads the same protection
-    # rules and Cloudflare credentials as ci.yml's deploy to it, not the
-    # repository-level secrets other workflows share.
+    # The environment being migrated, so this job gets that environment's
+    # protection rules and Cloudflare secrets, as ci.yml's deploy to it does.
+    # Where the environment has no secret of a given name, GitHub falls back
+    # to the repository-level one.
     environment: ${{ github.event.inputs.environment }}
     concurrency:
       group: migrate-${{ github.event.inputs.environment }}
