@@ -141,17 +141,29 @@ export function recordLaunchBarRow(
 ): void {
   // Read, then append: no separate existence check that the file could change
   // after. A history that appears between the read and the create is not
-  // overwritten: `wx` refuses to create over it.
-  let before: string;
-  try {
-    before = readFileSync(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  // overwritten: `wx` refuses to create over it, and the row is appended to
+  // the file the other run created instead.
+  const before = readIfExists(path);
+  if (before === undefined) {
     const header = launchBarRunsHeader(thresholds);
-    writeFileSync(path, `${header}${separatorAfter(header)}${row}\n`, { flag: "wx" });
-    return;
+    try {
+      writeFileSync(path, `${header}${separatorAfter(header)}${row}\n`, { flag: "wx" });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
   }
-  appendFileSync(path, `${separatorAfter(before)}${row}\n`);
+  appendFileSync(path, `${separatorAfter(before ?? readFileSync(path, "utf8"))}${row}\n`);
+}
+
+/** The file's text, or undefined when there is no such file. */
+function readIfExists(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
 }
 
 /** A newline to put after `text` before a new line, unless it already ends one. */
