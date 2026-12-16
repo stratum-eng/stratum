@@ -160,6 +160,19 @@ export const CHECK_NAME_RULE =
   "must be 1-64 characters of letters, digits, '.', '_', '-' or '/', starting with a letter or digit";
 
 /**
+ * A `github_checks` name (SI-301): a GitHub Actions job name as GitHub shows it,
+ * such as `Unit Tests` or `Packages (Node 20)`. Wider than
+ * {@link CHECK_NAME_PATTERN} because job names are written for people; still a
+ * single line of printable characters, so it renders and binds as plain text.
+ */
+export const GITHUB_CHECK_NAME_PATTERN =
+  /^[A-Za-z0-9](?:[A-Za-z0-9 ._/()&:+,#-]{0,98}[A-Za-z0-9._/()&:+,#-])?$/;
+
+/** What a rejected `github_checks` name is told. */
+export const GITHUB_CHECK_NAME_RULE =
+  "must be 1-100 characters of letters, digits, spaces and . _ / ( ) & : + , # -, starting with a letter or digit and not ending in a space";
+
+/**
  * The deadline a `checks` entry asks for, clamped again at the point of use
  * for the reason `llmTimeoutMs` gives.
  */

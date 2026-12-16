@@ -147,6 +147,10 @@ export const BACKUP_TABLES: readonly string[] = [
   // project still; a restore, which is itself the kind of work a freeze is set
   // for, must not quietly reopen merges. No foreign keys, so order is free.
   "project_merge_freezes",
+  // GitHub checks branches (migration 115, SI-301). Which commit was pushed for
+  // each change, and which pull request to close once it merges. No foreign
+  // keys, so order is free.
+  "github_check_branches",
 ];
 
 /**

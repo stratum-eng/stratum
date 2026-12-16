@@ -1112,6 +1112,15 @@ A [first-party CI](/guides/ci/) step is re-run as a whole job: every
 step in it gets a new run, and the response carries the one for the check named
 in the URL.
 
+A [check from GitHub Actions](/guides/checks/#checks-from-github-actions-forge-mode)
+is re-run by sending the evaluated revision to GitHub again: every check of the
+`github_checks` entry gets a new run, filled from GitHub's newest results. For
+a change that edits `.github/`, only a person signed in to Stratum (not a
+scoped API token or an OAuth connection) sends it; otherwise the new runs are
+`errored` with a summary that says so, and the answer is `502
+CHECK_DISPATCH_FAILED`. Such a check has no callback: `POST /api/checks/{id}`
+answers `401` for it whatever signs the report.
+
 #### Read a CI step's log
 `GET /api/changes/{id}/checks/{checkId}/log`
 

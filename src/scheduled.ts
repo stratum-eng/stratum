@@ -1,6 +1,7 @@
 import { runBackup } from "./backup/run-backup";
 import { reportReviewCost } from "./billing/review-cost-report";
 import { reconcileReviewSpend } from "./billing/review-reconcile";
+import { sweepGitHubChecks } from "./github/actions-checks";
 import { sweepPushMirrors } from "./github/mirror";
 import { sweepDeletionJobs } from "./queue/deletion-runner";
 import { sweepStaleEvents } from "./queue/event-consumer";
@@ -234,7 +235,14 @@ const JOB_RUNNERS: JobRunners = {
     const agentReviews = await sweepExpiredAgentReviews(env, logger);
     return { ...stuck, reviews, agentReviews };
   },
-  "check-deadline-sweep": (env, logger) => sweepOverdueChecks(env, logger),
+  // GitHub Actions results whose webhook was lost, and the branches of merged
+  // or rejected changes (SI-301), first: a result that arrived is recorded
+  // before its check is expired.
+  "check-deadline-sweep": async (env, logger) => {
+    const github = await sweepGitHubChecks(env, logger);
+    const expired = await sweepOverdueChecks(env, logger);
+    return { github, ...expired };
+  },
   "mirror-sweep": (env, logger) => sweepPushMirrors(env, logger),
   "deploy-report-sweep": (env, logger) => sweepOverdueDeployments(env, logger),
   "evaluation-health": (env, logger) => runEvaluationHealthCheck(env, logger),

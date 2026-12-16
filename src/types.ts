@@ -1244,6 +1244,10 @@ export interface Change {
    * (.stratum/policy.yaml / stratum.config.json). Such a change requires a human
    * approval and cannot be force-merged, so protection can't be silently relaxed. */
   touchesProtectedConfig?: boolean;
+  /** True when the evaluated diff edits `.github/` (SI-301). In forge mode such a
+   * change ran its own workflows on its checks pull request, so it needs a
+   * human approval to merge. Absent on rows evaluated before migration 115. */
+  touchesGitHubConfig?: boolean;
   /** The last evaluation found no policy file on the base branch, so only the
    * default gates (the secret scan and the size limits) ran (SI-228). */
   policyAbsent?: boolean;

@@ -1,0 +1,5 @@
+### Added
+- **Forge mode can gate merges on GitHub Actions.** A new `github_checks` policy entry names GitHub Actions jobs and the workflow files they may come from. For a project with an enabled push mirror, Stratum pushes each evaluated change to the mirror as `stratum/checks/<change id>`, opens a draft pull request so `pull_request` workflows run, and fills one check run per job from GitHub's results, read through the GitHub App. `merge.requiredChecks` may name these jobs. The pull request is closed and the branch deleted once the change merges or is rejected. In layer mode the entry does nothing. See the check runs guide.
+
+### Security
+- **Only real GitHub Actions jobs count.** A result fills a check only for the exact commit Stratum pushed, from a GitHub Actions job (not a commit status, another App's check run, or a check run a workflow created through the API) of a `pull_request` run of a workflow file the base branch's policy names. In forge mode a change that edits `.github/` is not sent to GitHub on evaluation (a person signed in to Stratum sends it), needs a human approval to merge, and cannot be force-merged.

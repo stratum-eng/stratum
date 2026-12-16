@@ -34,6 +34,9 @@ Every box must be ticked before the freeze in step 1.
 Also ready before the day, found while writing this runbook:
 
 - [ ] Stratum's GitHub App has **Contents: read and write** and **Workflows: read and write** on `stratum-eng/stratum`. Without Workflows, the mirror cannot push a merge that changes `.github/workflows/`.
+- [ ] Stratum's GitHub App also has **Pull requests: read and write**, **Checks: read** and **Actions: read**, and receives the **Check run** and **Workflow run** events. Merges gate on GitHub Actions jobs read back through the App (SI-301): see [Checks from GitHub Actions](../user-guide/checks.md#checks-from-github-actions-forge-mode).
+- [ ] The SI-301 configuration change has merged on GitHub (Jordan's promote: it edits `.stratum/` and `.github/`). It adds a `github_checks` entry and `merge.requiredChecks` for `Lint`, `Type Check`, `Unit Tests` and `Integration Tests` to `.stratum/policy.yaml`, drops the `steps:` list from `.stratum/ci.yaml` while `CI_CHECKS_PAUSED_PROJECTS` pauses it (a listed step, optional or not, blocks every merge while no run of it can exist), and makes `pr-checks.yml`'s token read-only. It is inert in layer mode, where GitHub's ruleset gates on the same jobs.
+- [ ] No `pull_request` workflow hands a deploy secret to code from the change. Every one of them runs on the draft pull requests Stratum opens. On Dec 16 these used repository secrets on `pull_request`: `pr-preview.yml` (being turned off; drafts get no preview, and its cleanup job runs no checked-out code), `docs.yml` (deploys only on push), `review-eval.yml` (skips drafts) and `claude-review.yml` (skips drafts and bot senders). Check again on the day.
 - [ ] The production CI executor has a deploy target for the project's id, for both the `staging` and `production` environments, and both `DEPLOY_CRED_*` secrets are set. Today `ci-executor/wrangler.toml` has no `DEPLOY_TARGETS` in either environment. See [Deployments: Setting it up](../user-guide/deployments.md#setting-it-up).
 - [ ] The [dry run on staging](#dry-run-on-staging) has passed, with a row in the cutover log.
 
@@ -244,8 +247,10 @@ merge. It came over in step 2, so check it now. The `merge:` block should read:
 | `requiredEvaluators` | `["secret_scan"]` | The secret scan must have passed. |
 | `allowForce` | `false` | No force merge. |
 | `requireFreshBase` | `true` | A change evaluated on an old base re-evaluates first (`409 STALE_BASE`). |
+| `requiredChecks` | `["Lint", "Type Check", "Unit Tests", "Integration Tests"]` | The GitHub Actions jobs of `pr-checks.yml`, run on a draft pull request from `stratum/checks/<change id>` and read back through the App (SI-301). |
 
-Every step in `.stratum/ci.yaml` is also a required check without being listed.
+Every step in `.stratum/ci.yaml` is also a required check without being listed,
+so the file has no `steps:` while first-party CI is paused for the project.
 The keys are described in [The merge protections](../user-guide/getting-started.md#the-merge-protections).
 
 ```bash
@@ -517,7 +522,13 @@ today in the [cutover log](#cutover-log).
    ```
 
    **Merge** is then the page's main button.
-3. `stratum change merge <id>` before any approval is refused with "Requires 1
+3. Its GitHub checks run (SI-301): a draft pull request from
+   `stratum/checks/<change id>` opens on `$REPO`, and the change page shows
+   `Lint`, `Type Check`, `Unit Tests` and `Integration Tests` going from queued
+   to passed as the jobs finish. Until they pass, a merge is refused naming the
+   check. The same from the API:
+   `curl -s "$STRATUM_URL/api/changes/<id>/checks" -K "$STRATUM_AUTH" | jq '.checks[] | {name, status}'`.
+   `stratum change merge <id>` before any approval is refused with "Requires 1
    approval, has 0".
 4. The second maintainer approves it (`stratum change review <id> --verdict approve`), and it merges (`stratum change merge <id>`).
 5. Announce that merging is open, in Stratum only.
@@ -534,6 +545,9 @@ curl -s "$STRATUM_URL/api/projects/$PROJECT/deployments?limit=5" \
   -K "$STRATUM_AUTH" | jq '.deployments[] | {name, status}'
 # GitHub Actions did not deploy it.
 gh run list -R "$REPO" --workflow ci.yml --limit 3
+# Within five minutes of the merge, the checks pull request is closed and its
+# branch deleted.
+gh pr list -R "$REPO" --state open --search "head:stratum/checks/" --json number,headRefName
 ```
 
 The mirror is `ok` with `lastPushedSha` equal to GitHub's `main`, staging is
@@ -598,6 +612,13 @@ wrong before the cutover.
 | --- | --- | --- | --- | --- |
 
 ## Gaps found while writing this
+
+0. **Checks after the switch: done (SI-301).** With the project's CI executor
+   paused, nothing produced the check runs the merge gate required, so every
+   merge would have been blocked. Merges now gate on `pr-checks.yml`'s jobs on
+   GitHub Actions through the `github_checks` policy entry. A change that edits
+   `.github/` is sent to GitHub only by a person (re-run one of its checks from
+   the change page) and needs an approval to merge.
 
 1. **No release pipeline on Stratum (SI-166).** Release Autopilot promotes a
    change to cut a release, which forge mode refuses with

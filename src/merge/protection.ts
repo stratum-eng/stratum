@@ -1,9 +1,10 @@
 import { CI_CONFIG_PATH, type CiConfig, requiredCiStepNames } from "../evaluation/ci-config";
-import { diffTouchesProtectedConfig } from "../evaluation/policy-loader";
-import type { EvalPolicy } from "../evaluation/types";
+import { diffTouchesGitHubConfig, diffTouchesProtectedConfig } from "../evaluation/policy-loader";
+import type { EvalPolicy, GitHubChecksEvaluatorConfig } from "../evaluation/types";
 import { countApprovals } from "../storage/change-reviews";
 import { type CheckRun, latestChecksForRevision, projectHasCiRuns } from "../storage/checks";
 import { listEvalRuns } from "../storage/eval-runs";
+import { pushMirrorMode } from "../storage/push-mirrors";
 import type { Change } from "../types";
 import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
@@ -42,6 +43,11 @@ export async function checkMergeProtection(
   }
 
   const merge = policy.merge;
+  // In forge mode a change that edits `.github/` ran its own workflows on its
+  // GitHub checks pull request, so it needs a human approval like one that
+  // edits `.stratum/` (SI-301). Asked before the early return below, which
+  // would otherwise let it through on a policy with no merge block.
+  const githubConfig = await forgeGitHubConfigNeedsApproval(db, logger, change);
   // A change that edits the merge-protection config is gated even when the policy
   // has no merge block at all (SA-3), so we can't early-return on a missing merge.
   // Nor on a project whose only gate is its `.stratum/ci.yaml` (#415): every
@@ -49,6 +55,7 @@ export async function checkMergeProtection(
   if (
     !merge &&
     !change.touchesProtectedConfig &&
+    !githubConfig &&
     policy.ci === undefined &&
     policy.ciUnverified !== true
   ) {
@@ -133,6 +140,12 @@ export async function checkMergeProtection(
     // and "failed" under one is not this gate's failure either.
     const stale = staleCiSteps(latest, policy.ci);
     if (stale.length > 0) reasons.push(ciMismatchReason(stale));
+    // The same question for checks read from GitHub Actions (SI-301): a run
+    // that did not come from GitHub, or from a workflow the base no longer
+    // names, is not this gate's pass or failure.
+    const notFromGitHub = githubChecksNotFromGitHub(latest, policy, requiredChecks);
+    for (const name of notFromGitHub) reasons.push(githubCheckReason(name));
+    stale.push(...notFromGitHub);
     // The base branch could not be read at all, so its step list is unknown.
     // For a project that runs first-party CI, "unknown" must not mean "no
     // steps required": a failed step would stop gating for as long as the read
@@ -149,6 +162,7 @@ export async function checkMergeProtection(
         latest,
         requiredChecks.filter((name) => !stale.includes(name)),
         new Date(),
+        new Set(githubChecksEntryOf(policy)?.checks ?? []),
       ),
     );
   }
@@ -160,6 +174,7 @@ export async function checkMergeProtection(
   const requiredApprovals = Math.max(
     merge?.requiredApprovals ?? 0,
     change.touchesProtectedConfig ? 1 : 0,
+    githubConfig ? 1 : 0,
   );
   if (requiredApprovals > 0) {
     // The change author's own approval must not count toward requiredApprovals —
@@ -179,6 +194,63 @@ export async function checkMergeProtection(
     logger.info("Merge blocked by branch protection", { changeId: change.id, reasons });
   }
   return ok({ allowed: reasons.length === 0, reasons });
+}
+
+/**
+ * Whether a change needs a human approval because it edits `.github/` in a
+ * forge-mode project (SI-301). A mirror that cannot be read counts as forge
+ * mode, which only asks for an approval. A change last evaluated before the
+ * flag existed (migration 115) has none and is not asked: evaluating it again
+ * sets it.
+ */
+export async function forgeGitHubConfigNeedsApproval(
+  db: D1Database,
+  logger: Logger,
+  change: Pick<Change, "touchesGitHubConfig" | "projectId">,
+): Promise<boolean> {
+  if (change.touchesGitHubConfig !== true || change.projectId === undefined) return false;
+  return (await pushMirrorMode(db, logger, change.projectId)) !== "layer";
+}
+
+/** The base policy's `github_checks` entry, if any. */
+function githubChecksEntryOf(
+  policy: Pick<EvalPolicy, "evaluators">,
+): GitHubChecksEvaluatorConfig | undefined {
+  return policy.evaluators.find(
+    (entry): entry is GitHubChecksEvaluatorConfig => entry.type === "github_checks",
+  );
+}
+
+/**
+ * Required checks the base policy reads from GitHub Actions whose newest run
+ * on the evaluated revision is not one (SI-301): never dispatched as a GitHub
+ * check (a name that used to belong to a project runner, a project in layer
+ * mode), or passed on a workflow file the base's entry no longer names.
+ */
+export function githubChecksNotFromGitHub(
+  latest: Array<Pick<CheckRun, "name" | "status" | "source" | "githubWorkflowPath">>,
+  policy: Pick<EvalPolicy, "evaluators">,
+  required: string[],
+): string[] {
+  const entry = githubChecksEntryOf(policy);
+  if (entry === undefined) return [];
+  const byName = new Map(latest.map((check) => [check.name, check]));
+  return entry.checks.filter((name) => {
+    if (!required.includes(name)) return false;
+    const check = byName.get(name);
+    if (check === undefined) return false;
+    if (check.source !== "github_actions") return true;
+    return (
+      check.status === "passed" &&
+      (check.githubWorkflowPath === undefined ||
+        !entry.workflows.includes(check.githubWorkflowPath))
+    );
+  });
+}
+
+/** Why a required GitHub check whose run is not a GitHub one blocks. */
+function githubCheckReason(name: string): string {
+  return `Required check '${name}' has no result from an allowed GitHub Actions workflow for the evaluated revision; re-evaluate the change`;
 }
 
 /**
@@ -278,6 +350,8 @@ export function requiredCheckReasons(
   latest: Array<Pick<CheckRun, "name" | "status" | "deadlineAt">>,
   requiredChecks: string[] | undefined,
   now: Date,
+  /** Names read from GitHub Actions (SI-301), whose missing run says so. */
+  fromGitHub: ReadonlySet<string> = new Set(),
 ): string[] {
   if (!requiredChecks || requiredChecks.length === 0) return [];
 
@@ -287,7 +361,11 @@ export function requiredCheckReasons(
   for (const required of requiredChecks) {
     const check = byName.get(required);
     if (!check) {
-      reasons.push(`Required check '${required}' has not been reported for the evaluated revision`);
+      reasons.push(
+        fromGitHub.has(required)
+          ? `Required check '${required}' has not been reported for the evaluated revision. It runs on GitHub Actions, which Stratum reads only for a project that mirrors to GitHub; re-evaluate the change if this one does`
+          : `Required check '${required}' has not been reported for the evaluated revision`,
+      );
       continue;
     }
     switch (check.status) {
@@ -360,9 +438,15 @@ export async function checkResolutionMergeProtection(
 
   const merge = policy.merge;
   const touchesProtectedConfig = diffTouchesProtectedConfig(args.diff);
+  // Unknown project: counted as forge mode, which only asks for an approval.
+  const githubConfig =
+    diffTouchesGitHubConfig(args.diff) &&
+    (args.projectId === undefined ||
+      (await pushMirrorMode(db, logger, args.projectId)) !== "layer");
   if (
     !merge &&
     !touchesProtectedConfig &&
+    !githubConfig &&
     policy.ci === undefined &&
     policy.ciUnverified !== true
   ) {
@@ -398,7 +482,11 @@ export async function checkResolutionMergeProtection(
     );
   }
 
-  const requiredApprovals = Math.max(merge?.requiredApprovals ?? 0, touchesProtectedConfig ? 1 : 0);
+  const requiredApprovals = Math.max(
+    merge?.requiredApprovals ?? 0,
+    touchesProtectedConfig ? 1 : 0,
+    githubConfig ? 1 : 0,
+  );
   if (requiredApprovals > 0) {
     if (!args.originatingChange) {
       reasons.push(

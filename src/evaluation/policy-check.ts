@@ -19,7 +19,14 @@ import { evaluatorEntryRejections, parsePolicyContent } from "./policy-loader";
 export const POLICY_CHECK_MAX_BYTES = 64 * 1024;
 
 /** The evaluator types Stratum can build (`buildEvaluators`). */
-export const KNOWN_EVALUATOR_TYPES = ["diff", "llm", "checks", "webhook", "sandbox"] as const;
+export const KNOWN_EVALUATOR_TYPES = [
+  "diff",
+  "llm",
+  "checks",
+  "github_checks",
+  "webhook",
+  "sandbox",
+] as const;
 
 export interface PolicyCheckError {
   /** 1-based, as editors count. */

@@ -73,6 +73,7 @@ import {
   freshRepoToken,
   pushBranchToRemote,
 } from "../storage/git-ops";
+import { GITHUB_CHECKS_BRANCH_PREFIX } from "../storage/github-check-branches";
 import {
   type PushMirror,
   getEnabledPushMirrorByRepo,
@@ -348,6 +349,21 @@ export async function handleMirrorPullRequest(
   if (!found.success) throw found.error;
   const mirror = found.data;
   if (mirror === null) return "not-a-mirror";
+
+  // Stratum's own pull requests for a change's GitHub checks (SI-301): a
+  // branch of the mirror itself, which only a writer of the repository can
+  // push. Never a proposal to bring in.
+  const head = (
+    data as { pull_request?: { head?: { ref?: unknown; repo?: { full_name?: unknown } | null } } }
+  )?.pull_request?.head;
+  if (
+    typeof head?.ref === "string" &&
+    head.ref.startsWith(GITHUB_CHECKS_BRANCH_PREFIX) &&
+    typeof head.repo?.full_name === "string" &&
+    head.repo.full_name.toLowerCase() === `${repo.owner}/${repo.repo}`.toLowerCase()
+  ) {
+    return "handled";
+  }
 
   if (!mirror.acceptPullRequests) {
     logger.debug("Mirror does not accept pull requests; event ignored", {

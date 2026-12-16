@@ -14,6 +14,7 @@
  */
 import { type Context, Hono } from "hono";
 import { syncChangeChecksToGitHub } from "../github/check-status";
+import { cannotMintLegacyCredential } from "../middleware/auth";
 import {
   CHECK_SIGNATURE_HEADER,
   type CheckReportConflict,
@@ -152,6 +153,9 @@ changeChecks.post("/changes/:id/checks/:checkId/rerun", async (c) => {
     checkId,
     workspaceRemote: workspaceResult.data.remote,
     requestOrigin: new URL(c.req.url).origin,
+    // The same rule promotion uses for a change that edits `.github/`: a
+    // scoped API token or an OAuth grant is what an agent is handed (SI-301).
+    byPerson: !cannotMintLegacyCredential(c),
   });
   if (!rerun.success) {
     const { message, code, statusCode } = rerun.error;

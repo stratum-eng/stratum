@@ -270,6 +270,10 @@ export async function finalizeEvaluationRun(
       "touches_protected_config",
       opts.touchesProtectedConfig !== undefined ? (opts.touchesProtectedConfig ? 1 : 0) : undefined,
     );
+    set(
+      "touches_github_config",
+      opts.touchesGitHubConfig !== undefined ? (opts.touchesGitHubConfig ? 1 : 0) : undefined,
+    );
     set("policy_absent", opts.policyAbsent !== undefined ? (opts.policyAbsent ? 1 : 0) : undefined);
     const updateIndex = statements.length;
     statements.push(

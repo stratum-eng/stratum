@@ -12,6 +12,7 @@
  */
 import { diffTouchesProtectedConfig } from "../evaluation";
 import { diffFilePaths } from "../evaluation/diff-lines";
+import { diffTouchesGitHubConfig } from "../evaluation/policy-loader";
 import type { EvalPolicy, EvalResult } from "../evaluation/types";
 import { type FlagEnv, type FlagScope, flags, projectFlagScope } from "../flags";
 import { reportStandingVerdict } from "../github/report-standing";
@@ -328,6 +329,7 @@ export async function runEvaluationJob(
     forkPointSha: mergeBaseOid,
     ...(workspaceHeadSha ? { workspaceHeadSha } : {}),
     touchesProtectedConfig: diffTouchesProtectedConfig(diff),
+    touchesGitHubConfig: diffTouchesGitHubConfig(diff),
     policyAbsent: policy.absent === true,
   };
 

@@ -464,6 +464,8 @@ export class GitHubClient {
       /** A 404 is an answer ("there is no such thing"), not a failure: it is
        * neither logged as an error nor counted against the repository. */
       notFoundIsAnswer?: boolean;
+      /** A 204 carries no body: answer `null` instead of failing to parse it. */
+      noContent?: boolean;
     } = {},
   ): Promise<
     | { success: true; data: T; status: number }
@@ -590,6 +592,9 @@ export class GitHubClient {
       }
 
       this.recordCircuit(endpoint, true);
+      if (response.status === 204 && requestOpts.noContent === true) {
+        return { success: true, data: null as T, status: 204 };
+      }
       // A 2xx response with a body that isn't valid JSON is a malformed
       // response, not a network failure — GitHub was reached and answered.
       // Parsed separately from the fetch itself so the outer catch (network
@@ -1372,6 +1377,82 @@ export class GitHubClient {
       };
     }
     return { success: true, items: result.data };
+  }
+
+  /**
+   * One page of the check runs on a commit, every attempt included
+   * (`filter=all`), as GitHub returns them (SI-301). Unnarrowed: the caller
+   * checks each field it uses.
+   */
+  async listCommitCheckRuns(
+    owner: string,
+    repo: string,
+    sha: string,
+    page: number,
+  ): Promise<{ success: true; data: unknown } | { success: false; error: string; status: number }> {
+    const result = await this.request<unknown>(
+      `/repos/${owner}/${repo}/commits/${sha}/check-runs?filter=all&per_page=100&page=${page}`,
+      {},
+      { timeoutMs: DEFAULT_TIMEOUT_MS },
+    );
+    if (!result.success) return { success: false, error: result.error, status: result.status };
+    return { success: true, data: result.data };
+  }
+
+  /**
+   * A GitHub Actions job by id, or `null` when GitHub has no such job (SI-301).
+   * A check run that an Actions job produced has the job's id; one a workflow
+   * created through the API has no job, and answers 404 here.
+   */
+  async getActionsJob(
+    owner: string,
+    repo: string,
+    jobId: number,
+  ): Promise<{ success: true; data: unknown } | { success: false; error: string; status: number }> {
+    const result = await this.request<unknown>(
+      `/repos/${owner}/${repo}/actions/jobs/${jobId}`,
+      {},
+      { timeoutMs: DEFAULT_TIMEOUT_MS, notFoundIsAnswer: true },
+    );
+    if (!result.success) {
+      if (result.status === 404) return { success: true, data: null };
+      return { success: false, error: result.error, status: result.status };
+    }
+    return { success: true, data: result.data };
+  }
+
+  /** A workflow run by id, unnarrowed (SI-301). */
+  async getWorkflowRun(
+    owner: string,
+    repo: string,
+    runId: number,
+  ): Promise<{ success: true; data: unknown } | { success: false; error: string; status: number }> {
+    const result = await this.request<unknown>(
+      `/repos/${owner}/${repo}/actions/runs/${runId}`,
+      {},
+      { timeoutMs: DEFAULT_TIMEOUT_MS },
+    );
+    if (!result.success) return { success: false, error: result.error, status: result.status };
+    return { success: true, data: result.data };
+  }
+
+  /**
+   * Delete a branch (SI-301). A branch that is already gone is success. Only
+   * for a branch Stratum owns: the caller names it from its own record.
+   */
+  async deleteBranch(
+    owner: string,
+    repo: string,
+    branch: string,
+  ): Promise<{ success: true } | { success: false; error: string; status: number }> {
+    const result = await this.request<unknown>(
+      `/repos/${owner}/${repo}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`,
+      { method: "DELETE" },
+      { timeoutMs: DEFAULT_TIMEOUT_MS, notFoundIsAnswer: true, noContent: true },
+    );
+    // 422 is GitHub's "Reference does not exist" for a ref deleted already.
+    if (result.success || result.status === 404 || result.status === 422) return { success: true };
+    return { success: false, error: result.error, status: result.status };
   }
 
   async getRepo(

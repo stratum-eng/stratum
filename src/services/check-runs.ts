@@ -38,7 +38,12 @@ import {
 } from "../evaluation/limits";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
 import { hmacSha256Hex, resolveSigningKey } from "../evaluation/signing-secret";
-import type { ChecksEvaluatorConfig, EvalPolicy } from "../evaluation/types";
+import type {
+  ChecksEvaluatorConfig,
+  EvalPolicy,
+  GitHubChecksEvaluatorConfig,
+} from "../evaluation/types";
+import { dispatchGitHubChecks } from "../github/actions-checks";
 import { syncChangeChecksToGitHub } from "../github/check-status";
 import { getChange } from "../storage/changes";
 import {
@@ -216,6 +221,12 @@ export interface CheckDispatchTarget {
    * meanwhile dispatches nothing. Unset where no run identity exists.
    */
   forRun?: string;
+  /**
+   * The request comes from a person signed in to Stratum (a browser session).
+   * Only then are GitHub checks sent for a change that edits `.github/`
+   * (SI-301).
+   */
+  byPerson?: boolean;
 }
 
 /** The change's own text for a dispatch target, leaving out what it does not have. */
@@ -669,6 +680,13 @@ async function dispatchCiJob(
   });
 }
 
+/** The policy's `github_checks` entry, if it has one (the loader allows at most one). */
+function githubChecksEntry(policy: EvalPolicy): GitHubChecksEvaluatorConfig | undefined {
+  return policy.evaluators.find(
+    (entry): entry is GitHubChecksEvaluatorConfig => entry.type === "github_checks",
+  );
+}
+
 /** The policy's `checks` evaluator entries, in file order. */
 function checksEntries(policy: EvalPolicy): ChecksEvaluatorConfig[] {
   return policy.evaluators.filter(
@@ -705,7 +723,8 @@ export async function dispatchChecks(
     });
   }
   const ci = paused ? undefined : target.policy.ci;
-  if (entries.length === 0 && ci === undefined) return [];
+  const github = githubChecksEntry(target.policy);
+  if (entries.length === 0 && ci === undefined && github === undefined) return [];
 
   const dispatched: CheckRun[] = [];
   try {
@@ -731,6 +750,20 @@ export async function dispatchChecks(
         entries.length === 0 ? "all" : "same-names",
       );
       if (result.success) dispatched.push(...result.data.runs);
+    }
+    if (github !== undefined) {
+      // Checks run on GitHub Actions for a forge-mode project (SI-301). Last,
+      // and never clearing what the entries above just created.
+      const result = await dispatchGitHubChecks(
+        env,
+        logger,
+        target,
+        github,
+        github.checks,
+        entries.length === 0 && ci === undefined ? "all" : "same-names",
+        { byPerson: target.byPerson === true },
+      );
+      dispatched.push(...result.runs);
     }
   } catch (error) {
     logger.error(
@@ -766,6 +799,8 @@ export async function rerunCheck(
     checkId: string;
     workspaceRemote: string;
     requestOrigin?: string;
+    /** A person signed in to Stratum asked (SI-301). See {@link CheckDispatchTarget.byPerson}. */
+    byPerson?: boolean;
   },
 ): Promise<Result<{ check: CheckRun; dispatchFailure: string | null }, AppError>> {
   const { change, project, checkId, workspaceRemote } = args;
@@ -829,7 +864,9 @@ export async function rerunCheck(
   const entry = checksEntries(policy).find((candidate) => candidate.checks.includes(check.name));
   const ci =
     policy.ci !== undefined && ciStepNames(policy.ci).includes(check.name) ? policy.ci : undefined;
-  if (!entry && ci === undefined) {
+  const githubEntry = githubChecksEntry(policy);
+  const github = githubEntry?.checks.includes(check.name) === true ? githubEntry : undefined;
+  if (!entry && ci === undefined && github === undefined) {
     return err(
       new AppError(
         `The project's policy no longer declares a check named '${check.name}'`,
@@ -889,11 +926,19 @@ export async function rerunCheck(
     headTreeSha: diffResult.data.workspaceTreeOid,
     ...(args.requestOrigin !== undefined ? { requestOrigin: args.requestOrigin } : {}),
   };
+  // A GitHub check sends the revision again, for all of the entry's checks:
+  // they come from one pull request, and the push is what starts its jobs.
   const result = entry
     ? await dispatchEntry(env, logger, target, entry, [check.name], "same-names")
     : ci !== undefined
       ? await dispatchCiJob(env, logger, target, ci, "same-names")
-      : err(new Error("Check is not declared"));
+      : github !== undefined
+        ? ok(
+            await dispatchGitHubChecks(env, logger, target, github, github.checks, "same-names", {
+              byPerson: args.byPerson === true,
+            }),
+          )
+        : err(new Error("Check is not declared"));
   if (!result.success) return err(new AppError(result.error.message, "DATABASE_ERROR", 500));
   const rerun = result.data.runs.find((run) => run.name === check.name);
   if (!rerun) return err(new AppError("Check run was not created", "INTERNAL_ERROR", 500));
@@ -1039,6 +1084,10 @@ export async function reportCheck(
   if (!found.success) return { kind: "error", message: "Could not read the check run" };
   if (found.data === null) return { kind: "unauthenticated" };
   const { check, superseded } = found.data;
+  // A check filled from GitHub (SI-301) has no callback at all. Decided from
+  // the row, before any key is resolved: whatever signs the report, even a
+  // project secret named like the row's label, cannot report it.
+  if (check.source === "github_actions") return { kind: "unauthenticated" };
 
   // A first-party run is verified against the instance's executor secret and
   // nothing else. The branch is on the row's own marker, set at creation from

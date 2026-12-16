@@ -201,6 +201,15 @@ function gateFor(
         checks: entry.checks.map((name) => ({ name, blocking: requiredChecks.has(name) })),
       };
     }
+    case "github_checks":
+      return {
+        name: evaluatorLabel("github_checks"),
+        blocking: entry.checks.some((name) => requiredChecks.has(name)),
+        details: [
+          `Read from GitHub Actions jobs in ${entry.workflows.join(", ")}, for a project that mirrors to GitHub. A required check must pass before the change merges.`,
+        ],
+        checks: entry.checks.map((name) => ({ name, blocking: requiredChecks.has(name) })),
+      };
     case "sandbox":
       return {
         name: evaluatorLabel("sandbox"),

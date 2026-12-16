@@ -112,6 +112,9 @@ const PROJECT_ID_ONLY_TABLES = [
   // A merge freeze (migration 114, SI-293). Left behind, it would freeze a
   // project created later under the same id.
   "project_merge_freezes",
+  // GitHub checks branches (migration 115, SI-301). Left behind, the sweep
+  // would keep trying to close pull requests for a project that is gone.
+  "github_check_branches",
 ] as const;
 
 /** Tables keyed by the globally-unique (namespace, slug) tuple. */

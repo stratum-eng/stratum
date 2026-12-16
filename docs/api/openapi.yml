@@ -7359,7 +7359,11 @@ paths:
       summary: GitHub webhook receiver
       description: |
         Inbound receiver for GitHub `push`, `pull_request`,
-        `pull_request_review`, and `ping` events. Authenticated by HMAC
+        `pull_request_review`, and `ping` events, and for `check_run` and
+        `workflow_run`, which make Stratum read a forge-mode
+        change's GitHub Actions results back through the App (SI-301); the
+        event must come through the App's installation on the mirror, and
+        nothing in its payload is taken as a result. Authenticated by HMAC
         signature (`X-Hub-Signature-256`) against the configured webhook
         secret, not by bearer token. Requires `X-GitHub-Event` and
         `X-GitHub-Delivery` headers; duplicate delivery ids are skipped.

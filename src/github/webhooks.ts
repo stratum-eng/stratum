@@ -27,6 +27,7 @@ import { getSyncStatus, isSyncInProgress, setSyncInProgress } from "../storage/s
 import { type Env, projectDefaultBranch } from "../types";
 import { type Logger, createLogger } from "../utils/logger";
 import { DEFAULT_CLONE_DEPTH } from "../utils/validation";
+import { handleGitHubChecksEvent } from "./actions-checks";
 import { invalidateInstallationCache } from "./app-auth";
 import { handleMirrorPullRequest } from "./mirror-pulls";
 import { applyPullRequestClosed, changeProjectScope } from "./pr-reconcile";
@@ -876,6 +877,13 @@ app.post("/", async (c) => {
           },
           logger,
         );
+        break;
+
+      // GitHub Actions results for a forge-mode change's checks (SI-301). A
+      // trigger only: what counts is read back from GitHub's API.
+      case "check_run":
+      case "workflow_run":
+        await handleGitHubChecksEvent(c.env, eventType, data, logger);
         break;
 
       case "pull_request_review":

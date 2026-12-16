@@ -69,6 +69,7 @@ const EVALUATOR_LABELS: Record<string, string> = {
   llm: "LLM review",
   webhook: "Webhook",
   checks: "CI checks",
+  github_checks: "GitHub Actions checks",
 };
 
 /**
