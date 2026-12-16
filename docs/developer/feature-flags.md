@@ -11,7 +11,7 @@ the flag was only a var.
 
 The code is `src/flags.ts` (the registry and the one helper call sites use),
 `src/flag-providers/` (the KV provider and the Flagship REST seam) and
-`src/storage/flag-store.ts` (the KV documents).
+`src/storage/flag-store.ts` (the KV keys).
 
 ## Flag or var?
 
@@ -42,7 +42,7 @@ A flag's var is parsed exactly as the code parsed it before it was a flag, so
 
 ## Reading a flag
 
-Call sites use the helper and nothing else, never a provider, the KV document or the
+Call sites use the helper and nothing else, never a provider, the KV keys or the
 `FLAGS` binding:
 
 ```ts
@@ -63,9 +63,9 @@ neither. The evaluation context is `targetingKey` = the org slug, plus `org` and
    The default passed to the binding is always the flag's var value. A result with any
    `errorCode`, or with reason `DISABLED`, is no value: a disabled Flagship flag serves
    its own default variation, not ours.
-2. **KV**: the flag's document under `flag:<name>` in the `STATE` namespace, with a
-   per-project override winning over a per-org override, which wins over the
-   instance-wide value. Reads are cached per isolate for 30 seconds.
+2. **KV**: the flag's keys in the `STATE` namespace (see [KV key layout](#kv-key-layout)),
+   with a per-project override winning over a per-org override, which wins over the
+   instance-wide value. Reads are cached per isolate for 30 seconds, per key.
 3. **The env var.**
 
 `FLAG_PROVIDER = "flagship"` without a `FLAGS` binding logs one warning per isolate
@@ -98,12 +98,59 @@ Where a flip goes:
   `FLAGSHIP_APP_ID` vars): Stratum sets the flag's default variation through the
   Flagship REST API (`PUT /accounts/{account_id}/flagship/apps/{app_id}/flags/{key}`,
   creating the flag or the variation when missing, enabling it and keeping its rules),
-  then mirrors the value to KV. Per-org and per-project overrides under Flagship are
-  edited in Flagship's dashboard.
+  reads the flag back to check it (see below), then mirrors the value to KV. Per-org
+  and per-project overrides under Flagship are edited in Flagship's dashboard.
 - **Flagship without the token**: the page is read-only and says flags change in the
   Flagship dashboard. Use an app-scoped token with Flagship App Write.
 
 A flip takes up to about 30 seconds to reach every request, under either provider.
+
+### Two flips at the same moment (SI-267)
+
+- **KV**: each scope is its own key, so a flip writes only its own scope's key. Two
+  flips of one flag at different scopes (say instance-wide and one org) both survive.
+  Two flips of the *same* scope are last-writer-wins, as KV is.
+- **Flagship**: its API has no PATCH and no precondition (no version, ETag or
+  `If-Match`; a flag carries only `updated_at` and `updated_by`), and a PUT replaces the
+  whole flag, so a flip sends back the rules it read. After the PUT Stratum reads the
+  flag again. If its rules are no longer the ones the flip read and sent, or it no
+  longer serves the flipped value by default (a dashboard tab saved an older copy over
+  it), or it cannot be read back, the flip still counts but the administrator gets a
+  plain warning to check the flag in the Flagship dashboard: on the page, and as
+  `warning` in the API's response. The audit row carries `flagshipCheck`
+  (`rules-changed`, `value-replaced` or `unverified`). A dashboard edit that reaches
+  Flagship inside the one round trip between the flip's read and its PUT is replaced by
+  the PUT and cannot be detected afterwards; Flagship's change history
+  (`wrangler flagship flags changelog`) shows it.
+
+## KV key layout
+
+In the `STATE` namespace, one key per scope of a flag, each holding
+`{ "value": <boolean or string> }` (override keys also carry the value as KV metadata,
+so listing them needs no read per key):
+
+| Key | Scope |
+|-----|-------|
+| `flag:<name>` | everyone (the instance-wide value) |
+| `flag:<name>:org:<org>` | one org; `<org>` is the slug, lower case, no `@` |
+| `flag:<name>:project:<org>/<slug>` | one project |
+
+`<name>` comes only from the registry. `<org>` and `<slug>` come only from validated
+identifiers (`isFlagOrg`, `isFlagProject` in `src/storage/flag-store.ts`: lower case
+letters, digits, `-`, and `_` in a project slug), which can hold neither `:` nor `/`, so
+two scopes can never share a key.
+
+An evaluation reads `flag:<name>`, plus the org key and the project key when the call
+site passes them: at most three reads, each cached, and never a KV list. The admin page
+lists a flag's overrides by the `flag:<name>:` prefix.
+
+**Before SI-267** a flag was one document under `flag:<name>`:
+`{ "value": v, "orgs": { "<org>": v }, "projects": { "<org>/<slug>": v } }`. Such a
+document is still read: an override in it applies when its scope has no key of its own.
+The first flip of the flag after SI-267 migrates it, copying each of its overrides to
+its own key (unless that key already exists). The overrides are dropped from
+`flag:<name>` the next time that key is rewritten: by an instance-wide flip, or by
+unsetting an org or project the old document named. Nothing set before SI-267 is lost.
 
 ## Production on Flagship
 

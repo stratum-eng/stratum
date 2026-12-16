@@ -19,10 +19,19 @@
  * the flags are read-only here and change in Flagship's dashboard, as do
  * per-org and per-project overrides under Flagship. Every flip is audited as
  * `flag.changed`.
+ *
+ * Two flips at the same moment (SI-267): in KV each scope is its own key, so a
+ * flip writes only its own scope and never undoes another's. Under Flagship a
+ * flip reads the flag back after writing it and warns the administrator when
+ * its rules or default changed underneath (`src/flag-providers/flagship-api.ts`).
  */
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { type FlagshipWriteResult, setFlagshipFlagValue } from "../flag-providers/flagship-api";
+import {
+  type FlagshipWriteResult,
+  type FlagshipWriteWarning,
+  setFlagshipFlagValue,
+} from "../flag-providers/flagship-api";
 import { flagshipConfigUsable } from "../flag-providers/flagship-api";
 import {
   FLAG_NAMES,
@@ -40,7 +49,12 @@ import {
   varValue,
 } from "../flags";
 import { recordAudit } from "../storage/audit";
-import { type FlagDocument, readFlagDocument, writeFlagDocument } from "../storage/flag-store";
+import {
+  type StoredFlagValue,
+  listFlagOverrides,
+  readFlagDocument,
+  writeFlagScope,
+} from "../storage/flag-store";
 import { getUser } from "../storage/users";
 import type { Env } from "../types";
 import { resolveAdminAuth } from "../utils/admin";
@@ -120,15 +134,17 @@ export interface FlagRow {
   kvUnreadable?: boolean;
 }
 
-function overridesOf(doc: FlagDocument | null): FlagOverride[] {
-  if (doc === null) return [];
+function overridesOf(
+  orgs: Record<string, StoredFlagValue>,
+  projects: Record<string, StoredFlagValue>,
+): FlagOverride[] {
   return [
-    ...Object.entries(doc.orgs ?? {}).map(([target, value]) => ({
+    ...Object.entries(orgs).map(([target, value]) => ({
       scope: "org" as const,
       target,
       value,
     })),
-    ...Object.entries(doc.projects ?? {}).map(([target, value]) => ({
+    ...Object.entries(projects).map(([target, value]) => ({
       scope: "project" as const,
       target,
       value,
@@ -143,6 +159,12 @@ export async function describeFlag(env: Env, name: FlagName): Promise<FlagRow> {
     ? await readFlagDocument(env.STATE, name)
     : { ok: true as const, doc: null };
   const doc = read.ok ? read.doc : null;
+  const listed =
+    env.STATE && read.ok
+      ? await listFlagOverrides(env.STATE, name, doc)
+      : read.ok
+        ? { ok: true as const, orgs: {}, projects: {} }
+        : { ok: false as const };
   return {
     name,
     type: def.type,
@@ -154,8 +176,8 @@ export async function describeFlag(env: Env, name: FlagName): Promise<FlagRow> {
     source: effective.source,
     varValue: varValue(env, name),
     ...(doc?.value !== undefined ? { kvValue: doc.value } : {}),
-    overrides: overridesOf(doc),
-    ...(read.ok ? {} : { kvUnreadable: true }),
+    overrides: listed.ok ? overridesOf(listed.orgs, listed.projects) : [],
+    ...(read.ok && listed.ok ? {} : { kvUnreadable: true }),
   };
 }
 
@@ -253,40 +275,11 @@ function scopeOf(write: FlagWrite): FlagScope {
       : {};
 }
 
-/** A copy of a map with one key set, or removed when `value` is null. */
-function withEntry(
-  map: Record<string, FlagValue> | undefined,
-  key: string,
-  value: FlagValue | null,
-): Record<string, FlagValue> {
-  const next = Object.fromEntries(Object.entries(map ?? {}).filter(([k]) => k !== key));
-  if (value !== null) next[key] = value;
-  return next;
-}
-
-function applyToDocument(doc: FlagDocument | null, write: FlagWrite): FlagDocument {
-  const value =
-    write.scope.kind === "default" ? (write.value ?? undefined) : (doc?.value ?? undefined);
-  const orgs =
-    write.scope.kind === "org"
-      ? withEntry(doc?.orgs, write.scope.org, write.value)
-      : (doc?.orgs ?? {});
-  const projects =
-    write.scope.kind === "project"
-      ? withEntry(doc?.projects, write.scope.project, write.value)
-      : (doc?.projects ?? {});
-  return {
-    ...(value !== undefined ? { value } : {}),
-    ...(Object.keys(orgs).length > 0 ? { orgs } : {}),
-    ...(Object.keys(projects).length > 0 ? { projects } : {}),
-  };
-}
-
 async function writeKv(env: Env, write: FlagWrite): Promise<void> {
-  // Read past the cache: the write must start from what KV holds now.
-  const read = await readFlagDocument(env.STATE, write.name, { fresh: true });
-  if (!read.ok) throw new Error(`Could not read flag ${write.name} before writing it`);
-  await writeFlagDocument(env.STATE, write.name, applyToDocument(read.doc, write));
+  // Only this flip's own scope key is written (after migrating a legacy
+  // document, if the flag still has one), so a flip of another scope of the
+  // same flag at the same moment survives.
+  await writeFlagScope(env.STATE, write.name, write.scope, write.value);
 }
 
 /**
@@ -299,7 +292,10 @@ export async function applyFlagWrite(
   actor: { id: string; via: "api" | "page" },
   logger: Logger,
   deps: FlagWriteDeps = {},
-): Promise<{ ok: true; provider: FlagProviderKind } | { ok: false; refusal: FlagWriteRefusal }> {
+): Promise<
+  | { ok: true; provider: FlagProviderKind; warning?: string }
+  | { ok: false; refusal: FlagWriteRefusal }
+> {
   const mode = flagWriteMode(env);
   if (mode.kind === "read-only") {
     return {
@@ -346,6 +342,7 @@ export async function applyFlagWrite(
 
   const before = await evaluateFlag(env, write.name, scopeOf(write));
 
+  let flagshipWarning: FlagshipWriteWarning | undefined;
   if (mode.kind === "flagship-api" && write.value !== null) {
     const setValue = deps.setFlagshipValue ?? setFlagshipFlagValue;
     let result: FlagshipWriteResult;
@@ -366,7 +363,16 @@ export async function applyFlagWrite(
       logger.warn("Flagship refused a flag change", { flag: write.name, reason: result.message });
       return { ok: false, refusal: { status: 502, message: result.message } };
     }
+    flagshipWarning = result.warning;
+    if (flagshipWarning !== undefined) {
+      logger.warn("Flagship flag changed while a flip was saved", {
+        flag: write.name,
+        check: flagshipWarning.kind,
+      });
+    }
   }
+  const check: Record<string, string> =
+    flagshipWarning !== undefined ? { flagshipCheck: flagshipWarning.kind } : {};
 
   try {
     await writeKv(env, write);
@@ -387,7 +393,10 @@ export async function applyFlagWrite(
     // Flagship took the value, so it is live; only the KV copy is missing.
     // Record the flip (it happened) and tell the admin to save it again, so a
     // later switch back to KV doesn't silently lose it.
-    await auditFlip(env, write, actor, before, "flagship", logger, { kvMirror: "failed" });
+    await auditFlip(env, write, actor, before, "flagship", logger, {
+      ...check,
+      kvMirror: "failed",
+    });
     return {
       ok: false,
       refusal: {
@@ -399,8 +408,10 @@ export async function applyFlagWrite(
   }
 
   const provider: FlagProviderKind = mode.kind === "flagship-api" ? "flagship" : "kv";
-  await auditFlip(env, write, actor, before, provider, logger);
-  return { ok: true, provider };
+  await auditFlip(env, write, actor, before, provider, logger, check);
+  return flagshipWarning !== undefined
+    ? { ok: true, provider, warning: flagshipWarning.message }
+    : { ok: true, provider };
 }
 
 async function auditFlip(
@@ -512,6 +523,7 @@ app.put("/:name", bodyLimit({ maxSize: 8 * 1024 }), async (c) => {
   const mode = flagWriteMode(c.env);
   return ok({
     provider: applied.provider,
+    ...(applied.warning !== undefined ? { warning: applied.warning } : {}),
     flag: serialize(await describeFlag(c.env, name), mode),
   });
 });

@@ -93,7 +93,11 @@ open `/admin/flags` to see each one's current value and where it comes from
 org or project. The two that decide who can sign up ask you to type the flag's
 name to confirm. Every change is recorded in the audit log. The same is
 available to that account's browser session at `GET`/`PUT /api/admin/flags`; no
-API token or agent can call it. With nothing stored, each switch keeps the value
+API token or agent can call it. Changing a switch for one org and for everyone at
+the same moment keeps both changes. When flags are read from Cloudflare Flagship,
+the page (and a `warning` in the API's answer) tells you if the flag's rules or
+default were changed in Flagship while your change was saved, so you can check it
+there. With nothing stored, each switch keeps the value
 of its env var, so an instance you don't touch behaves as before. The
 [feature flags page](../developer/feature-flags.md) covers the rest.
 

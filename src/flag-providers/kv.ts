@@ -1,6 +1,8 @@
 /**
  * The KV flag provider (SI-264): an OpenFeature provider over this instance's
- * own flag documents in `STATE` (`src/storage/flag-store.ts`). It is what
+ * own flag keys in `STATE` (`src/storage/flag-store.ts`): one evaluation reads
+ * the flag's instance key and, when the context has them, its org and project
+ * keys. It is what
  * staging, self-hosters and any instance without a Flagship binding read, and
  * the fallback under Flagship.
  *
@@ -18,7 +20,7 @@ import {
   type ResolutionDetails,
   StandardResolutionReasons,
 } from "@openfeature/server-sdk";
-import { type FlagDocument, type StoredFlagValue, readFlagDocument } from "../storage/flag-store";
+import { type FlagValuesRead, type StoredFlagValue, readFlagValues } from "../storage/flag-store";
 
 type ValueType = "boolean" | "string";
 
@@ -32,16 +34,20 @@ function own(map: Record<string, StoredFlagValue> | undefined, key: string | und
   return map[key];
 }
 
-/** The stored value for this context, and whether an override chose it. */
+/**
+ * The stored value for this context, and whether an override chose it. A
+ * scope's own key wins over the same scope in a legacy document; a project
+ * beats an org, which beats the instance-wide value.
+ */
 function pick(
-  doc: FlagDocument,
+  read: Extract<FlagValuesRead, { ok: true }>,
   context: EvaluationContext,
 ): { value: StoredFlagValue; targeted: boolean } | undefined {
-  const project = own(doc.projects, attribute(context, "project"));
+  const project = read.project ?? own(read.doc?.projects, attribute(context, "project"));
   if (project !== undefined) return { value: project, targeted: true };
-  const org = own(doc.orgs, attribute(context, "org"));
+  const org = read.org ?? own(read.doc?.orgs, attribute(context, "org"));
   if (org !== undefined) return { value: org, targeted: true };
-  if (doc.value !== undefined) return { value: doc.value, targeted: false };
+  if (read.doc?.value !== undefined) return { value: read.doc.value, targeted: false };
   return undefined;
 }
 
@@ -100,7 +106,10 @@ export class KvFlagProvider implements Provider {
     if (this.kv === undefined || this.kv === null) {
       return { value: defaultValue, reason: StandardResolutionReasons.DEFAULT };
     }
-    const read = await readFlagDocument(this.kv, flagKey);
+    const read = await readFlagValues(this.kv, flagKey, {
+      org: attribute(context, "org"),
+      project: attribute(context, "project"),
+    });
     if (!read.ok) {
       return {
         value: defaultValue,
@@ -108,7 +117,7 @@ export class KvFlagProvider implements Provider {
         errorCode: read.error === "malformed" ? ErrorCode.PARSE_ERROR : ErrorCode.GENERAL,
       };
     }
-    const chosen = read.doc === null ? undefined : pick(read.doc, context);
+    const chosen = pick(read, context);
     if (chosen === undefined) {
       return { value: defaultValue, reason: StandardResolutionReasons.DEFAULT };
     }
