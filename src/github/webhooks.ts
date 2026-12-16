@@ -580,28 +580,21 @@ export async function handlePullRequestReview(
       ? { reviewId: payload.review.id }
       : {};
   if (reviewState === "dismissed" || payload.action === "dismissed") {
-    await keepForList(
-      dismissPrReview(env.STATE, existing.id, { submittedAt, ...reviewId }, logger),
-    );
+    await keepForList(dismissPrReview(env.STATE, existing.id, { submittedAt, ...reviewId }));
     logger.debug("GitHub review dismissed", { changeId: existing.id });
     return;
   }
   if (reviewState === "approved" || reviewState === "changes_requested") {
     await keepForList(
-      recordPrReview(
-        env.STATE,
-        existing.id,
-        {
-          state: reviewState,
-          reviewer,
-          submittedAt,
-          ...(typeof payload.review.commit_id === "string"
-            ? { commitSha: payload.review.commit_id }
-            : {}),
-          ...reviewId,
-        },
-        logger,
-      ),
+      recordPrReview(env.STATE, existing.id, {
+        state: reviewState,
+        reviewer,
+        submittedAt,
+        ...(typeof payload.review.commit_id === "string"
+          ? { commitSha: payload.review.commit_id }
+          : {}),
+        ...reviewId,
+      }),
     );
   }
 

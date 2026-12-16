@@ -206,12 +206,12 @@ describe("the review webhook records the newest review (SI-243)", () => {
   it("keeps a newer review when an older delivery arrives late", async () => {
     await handlePullRequestReview(
       env,
-      reviewEvent("chg_waiting", 12, "changes_requested", "2026-12-16T06:00:00Z"),
+      reviewEvent("chg_waiting", 12, "changes_requested", "2026-12-16T06:00:00Z", "submitted", 2),
       logger,
     );
     await handlePullRequestReview(
       env,
-      reviewEvent("chg_waiting", 12, "approved", "2026-12-16T05:00:00Z"),
+      reviewEvent("chg_waiting", 12, "approved", "2026-12-16T05:00:00Z", "submitted", 1),
       logger,
     );
     const stored = await readPrReviews(env.STATE, ["chg_waiting"], logger);
@@ -250,6 +250,30 @@ describe("the review webhook records the newest review (SI-243)", () => {
     );
     const stored = await readPrReviews(env.STATE, ["chg_approved"], logger);
     expect(stored.get("chg_approved")?.state).toBe("approved");
+  });
+
+  it("keeps the newest review when deliveries land at the same time", async () => {
+    await Promise.all([
+      handlePullRequestReview(
+        env,
+        reviewEvent("chg_waiting", 12, "approved", "2026-12-16T06:00:00Z", "submitted", 31),
+        logger,
+      ),
+      handlePullRequestReview(
+        env,
+        reviewEvent(
+          "chg_waiting",
+          12,
+          "changes_requested",
+          "2026-12-16T05:00:00Z",
+          "submitted",
+          30,
+        ),
+        logger,
+      ),
+    ]);
+    const stored = await readPrReviews(env.STATE, ["chg_waiting"], logger);
+    expect(stored.get("chg_waiting")?.state).toBe("approved");
   });
 
   it("tells reviews from the same second apart by their id", async () => {
@@ -326,9 +350,9 @@ describe("prReviewState", () => {
   });
 
   it("ignores a stored value it didn't write", async () => {
-    await env.STATE.put("pr-review:chg_waiting", JSON.stringify({ state: "merged" }));
+    await env.STATE.put("pr-review:chg_waiting:r9", "", { metadata: { state: "merged" } });
     expect((await readPrReviews(env.STATE, ["chg_waiting"], logger)).size).toBe(0);
-    await recordPrReview(env.STATE, "chg_waiting", review("approved"), logger);
+    await recordPrReview(env.STATE, "chg_waiting", review("approved"));
     expect(
       (await readPrReviews(env.STATE, ["chg_waiting"], logger)).get("chg_waiting")?.state,
     ).toBe("approved");
