@@ -11,6 +11,7 @@ import type {
   ChangeListState,
   ChangeReviewSummary,
 } from "../storage/change-list";
+import { type PrReviewState, prReviewState } from "../storage/pr-review-state";
 import {
   CHANGE_GROUP_ORDER,
   type ChangeGroup,
@@ -33,17 +34,33 @@ export interface ChangeListFilters {
   state: ChangeListState;
   author?: ChangeAuthorFilter;
   q?: string;
+  /** Only pull requests whose latest GitHub review asks for changes (SI-243). */
+  review?: "changes_requested";
   page: number;
 }
+
+/** How the list names each pull request review state, and its badge (SI-243). */
+export const PR_REVIEW_LABELS: Record<PrReviewState, { label: string; tone: ChangeTone }> = {
+  draft: { label: "Draft", tone: "neutral" },
+  awaiting_review: { label: "Awaiting review", tone: "info" },
+  approved: { label: "Approved", tone: "success" },
+  changes_requested: { label: "Changes requested", tone: "attention" },
+  merged: { label: "Merged", tone: "merged" },
+  closed: { label: "Closed", tone: "neutral" },
+};
 
 const STATES: readonly ChangeListState[] = ["open", "merged", "closed", "all"];
 const HANDLE = /^@?([A-Za-z0-9][A-Za-z0-9_.-]{0,62})$/;
 
-/** Reads `?state=`, `?author=`, `?q=` and `?page=`; anything unrecognised falls back to the default. */
+/**
+ * Reads `?state=`, `?author=`, `?q=`, `?review=` and `?page=`; anything
+ * unrecognised falls back to the default.
+ */
 export function parseChangeListFilters(params: {
   state?: string | undefined;
   author?: string | undefined;
   q?: string | undefined;
+  review?: string | undefined;
   page?: string | undefined;
 }): ChangeListFilters {
   const state = STATES.find((s) => s === params.state) ?? "open";
@@ -57,6 +74,7 @@ export function parseChangeListFilters(params: {
   }
   const q = params.q?.trim().slice(0, 200);
   if (q !== undefined && q !== "") filters.q = q;
+  if (params.review === "changes_requested") filters.review = "changes_requested";
   const page = Number.parseInt(params.page ?? "", 10);
   if (Number.isInteger(page) && page > 1 && page <= 1000) filters.page = page;
   return filters;
@@ -81,7 +99,10 @@ export function authorLabel(author: ChangeAuthorFilter | undefined): string {
 export function changeListHref(
   base: string,
   filters: ChangeListFilters,
-  change: Partial<ChangeListFilters> & { author?: ChangeAuthorFilter | undefined } = {},
+  change: Partial<ChangeListFilters> & {
+    author?: ChangeAuthorFilter | undefined;
+    review?: ChangeListFilters["review"] | undefined;
+  } = {},
 ): string {
   const next = { ...filters, ...change };
   const params = new URLSearchParams();
@@ -89,6 +110,7 @@ export function changeListHref(
   const author = authorParam(next.author);
   if (author !== undefined) params.set("author", author);
   if (next.q !== undefined && next.q !== "") params.set("q", next.q);
+  if (next.review !== undefined) params.set("review", next.review);
   if (next.page > 1) params.set("page", String(next.page));
   const query = params.toString();
   return query === "" ? base : `${base}?${query}`;
@@ -104,7 +126,13 @@ export interface ChangeRowView {
   author?: { handle: string; agentName?: string };
   /** "3/3" style, with whether every gate passed; absent when no gate has run. */
   gates?: { passed: number; total: number; ok: boolean; running: boolean };
-  pr?: { number: number; url: string; draft: boolean };
+  pr?: {
+    number: number;
+    url: string;
+    draft: boolean;
+    /** The pull request's GitHub review state (SI-243). */
+    review: { state: PrReviewState; label: string; tone: ChangeTone };
+  };
   updatedAt: string;
   /** One line saying what needs attention, when something does. */
   blocker?: { text: string; level: "warn" | "info" };
@@ -216,10 +244,12 @@ export function toChangeRowView(
     };
   }
   if (row.githubPrNumber !== undefined && row.githubPrUrl !== undefined) {
+    const review = prReviewState(row, facts.prReviews?.get(row.id)) ?? "awaiting_review";
     view.pr = {
       number: row.githubPrNumber,
       url: row.githubPrUrl,
       draft: row.githubPrDraft === true,
+      review: { state: review, ...PR_REVIEW_LABELS[review] },
     };
   }
   const blocker = changeBlocker(row, gates, facts.reviews.get(row.id), opts.now, opts.layerMode);

@@ -12,6 +12,7 @@ import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import type { ChangeOverlap } from "./change-overlap";
+import type { StoredPrReview } from "./pr-review-state";
 
 export type ChangeListState = "open" | "merged" | "closed" | "all";
 
@@ -29,6 +30,8 @@ export interface ChangeListQuery {
   author?: ChangeAuthorFilter;
   /** Matched against the title and the workspace name. */
   q?: string;
+  /** Only changes promoted to a pull request (SI-243). */
+  withPullRequest?: boolean;
   limit: number;
   offset: number;
 }
@@ -78,6 +81,8 @@ export interface ChangeListFacts {
   reviews: Map<string, ChangeReviewSummary>;
   /** Other open changes that edit the same files (SI-59); read by the route. */
   overlaps?: Map<string, ChangeOverlap[]>;
+  /** The latest GitHub review on each pull request (SI-243); read by the route. */
+  prReviews?: Map<string, StoredPrReview>;
 }
 
 /*
@@ -137,6 +142,7 @@ function filterWhere(query: Omit<ChangeListQuery, "state" | "limit" | "offset">)
     parts.push("u.username = ?");
     binds.push(query.author.username);
   }
+  if (query.withPullRequest === true) parts.push("c.github_pr_number IS NOT NULL");
   const q = query.q?.trim();
   if (q !== undefined && q !== "") {
     parts.push("(c.title LIKE ? ESCAPE '\\' OR c.workspace LIKE ? ESCAPE '\\')");

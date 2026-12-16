@@ -20,6 +20,7 @@ import {
 } from "../storage/github-installations";
 import { deleteConnectionsForGitHubUser } from "../storage/github-user-connections";
 import { createImportJob, getLatestImportDepth } from "../storage/imports";
+import { dismissPrReview, recordPrReview } from "../storage/pr-review-state";
 import { layerModeAllowed, pushMirrorMode } from "../storage/push-mirrors";
 import { getWorkspace } from "../storage/state";
 import { getSyncStatus, isSyncInProgress, setSyncInProgress } from "../storage/sync";
@@ -477,7 +478,13 @@ export async function handlePullRequestReview(
       number: number;
       head: { ref: string; repo?: { full_name?: unknown } | null };
     };
-    review: { state: string; user: { login: string } };
+    review: {
+      state: string;
+      user: { login: string };
+      id?: unknown;
+      submitted_at?: unknown;
+      commit_id?: unknown;
+    };
     repository: { owner: { login: string }; name: string };
     installation?: { id?: unknown };
   },
@@ -492,7 +499,9 @@ export async function handlePullRequestReview(
 
   logger.info("Processing GitHub PR review", { owner, repo, prNumber, reviewState, reviewer });
 
-  if (reviewState === "dismissed" || reviewState === "commented") {
+  // A comment-only review neither approves nor asks for changes. A dismissed
+  // one goes on, only to clear what the changes list shows (SI-243).
+  if (reviewState === "commented") {
     logger.debug("No status change for review state", { reviewState });
     return;
   }
@@ -551,6 +560,43 @@ export async function handlePullRequestReview(
     return;
   }
   if (!eventIsForChangesPullRequest(existing, prNumber, logger, "review")) return;
+
+  // What the changes list shows for the pull request (SI-243): display only,
+  // never read by the merge gate or the status below. A failed write only
+  // leaves the list behind, so it is logged and the status still follows.
+  const keepForList = (write: Promise<unknown>) =>
+    write.catch((error: unknown) =>
+      logger.warn("Could not record the GitHub review for the changes list", {
+        changeId: existing.id,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  const submittedAt =
+    typeof payload.review.submitted_at === "string"
+      ? payload.review.submitted_at
+      : new Date().toISOString();
+  const reviewId =
+    typeof payload.review.id === "number" && Number.isSafeInteger(payload.review.id)
+      ? { reviewId: payload.review.id }
+      : {};
+  if (reviewState === "dismissed" || payload.action === "dismissed") {
+    await keepForList(dismissPrReview(env.STATE, existing.id, { submittedAt, ...reviewId }));
+    logger.debug("GitHub review dismissed", { changeId: existing.id });
+    return;
+  }
+  if (reviewState === "approved" || reviewState === "changes_requested") {
+    await keepForList(
+      recordPrReview(env.STATE, existing.id, {
+        state: reviewState,
+        reviewer,
+        submittedAt,
+        ...(typeof payload.review.commit_id === "string"
+          ? { commitSha: payload.review.commit_id }
+          : {}),
+        ...reviewId,
+      }),
+    );
+  }
 
   // A GitHub "approved" review must NOT move a Change into a mergeable state.
   // The reviewer is an arbitrary GitHub identity with no mapping to an authorized

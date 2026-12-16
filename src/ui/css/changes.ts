@@ -116,7 +116,7 @@ export const CHANGES_LIST_CSS = `/* ============================================
 .change-list { list-style: none; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .change-row {
   position: relative;
-  display: grid; grid-template-columns: 10rem minmax(0, 1fr) 8rem 7rem 5.5rem;
+  display: grid; grid-template-columns: 10rem minmax(0, 1fr) 8rem 9rem 5.5rem;
   gap: var(--space-4); align-items: start;
   padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--border);
@@ -161,6 +161,10 @@ export const CHANGES_LIST_CSS = `/* ============================================
 .change-row-none { color: var(--text-muted); }
 /* Above the row's link, so it opens GitHub rather than the change. */
 .change-pr { position: relative; z-index: 1; }
+/* The PR link with its GitHub review state under it (SI-243). */
+.change-pr-state { display: inline-flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); }
+.change-row-meta .change-pr-state { flex-direction: row; align-items: center; gap: var(--space-2); }
+.changes-review-filter-on { background: var(--bg-raised); color: var(--text-primary); font-weight: var(--weight-medium); }
 .change-row-phone { display: none; }
 .changes-pages { display: flex; justify-content: center; gap: var(--space-2); margin-top: var(--space-6); }
 
