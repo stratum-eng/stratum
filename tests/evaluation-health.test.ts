@@ -3,6 +3,7 @@ import { numberDiffLines } from "../src/evaluation/diff-lines";
 import { LLMEvaluator } from "../src/evaluation/llm-evaluator";
 import { WorkersAiProvider } from "../src/evaluation/llm-provider";
 import {
+  CANARY_MODEL,
   CANARY_SOUND_DIFF,
   CANARY_UNSOUND_DIFF,
   EVALUATION_HEALTH_ALERT_TITLE,
@@ -20,6 +21,7 @@ import { SYSTEM_AUTHOR_ID, createIssue, listIssues } from "../src/storage/issues
 import type { AiBinding, Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 import { makeSqliteD1, makeThrowingD1 } from "./helpers/sqlite-d1";
 
 const logger = {
@@ -348,13 +350,21 @@ describe("runEvaluationCanary", () => {
     const ai = makeAi();
     expect(await runEvaluationCanary({ AI: ai }, logger)).toEqual({ skipped: false, findings: [] });
     expect(ai.run).toHaveBeenCalledTimes(2);
-    expect(ai.run).toHaveBeenCalledWith(LLMEvaluator.DEFAULT_MODEL, expect.anything());
+    expect(ai.run).toHaveBeenCalledWith(CANARY_MODEL, expect.anything());
+  });
+
+  it("keeps reviewing with Scout now that the evaluator's default is another model (SI-256)", async () => {
+    expect(CANARY_MODEL).toBe("@cf/meta/llama-4-scout-17b-16e-instruct");
+    expect(LLMEvaluator.DEFAULT_MODEL).not.toBe(CANARY_MODEL);
+    const ai = makeAi();
+    await runEvaluationCanary({ AI: ai }, logger);
+    for (const call of vi.mocked(ai.run).mock.calls) expect(call[0]).toBe(CANARY_MODEL);
   });
 
   it("goes through the operator's AI Gateway when one is named", async () => {
     const ai = makeAi();
     await runEvaluationCanary({ AI: ai, REVIEW_AI_GATEWAY_ID: " stratum-code-review " }, logger);
-    expect(ai.run).toHaveBeenCalledWith(LLMEvaluator.DEFAULT_MODEL, expect.anything(), {
+    expect(ai.run).toHaveBeenCalledWith(CANARY_MODEL, expect.anything(), {
       gateway: { id: "stratum-code-review", metadata: { stratum_source: "canary" } },
       extraHeaders: { "cf-aig-collect-log-payload": "false" },
     });
@@ -402,7 +412,7 @@ describe("the reasons the counts match", () => {
     const failing = { run: vi.fn().mockRejectedValue(new Error("boom")) } as unknown as AiBinding;
     const errored = await new LLMEvaluator(new WorkersAiProvider(failing)).evaluate(
       CANARY_SOUND_DIFF,
-      { evaluators: [{ type: "llm" }] },
+      { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }] },
       logger,
     );
     // `runEvaluation` records a failed evaluator's error message as the run's reason.
@@ -414,7 +424,7 @@ describe("the reasons the counts match", () => {
       const hanging = { run: () => new Promise(() => {}) } as unknown as AiBinding;
       const pending = new LLMEvaluator(new WorkersAiProvider(hanging)).evaluate(
         CANARY_SOUND_DIFF,
-        { evaluators: [{ type: "llm" }] },
+        { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }] },
         logger,
       );
       await vi.advanceTimersByTimeAsync(120_000);
@@ -535,7 +545,7 @@ describe("countEvaluationFailures", () => {
 });
 
 describe("runEvaluationHealthCheck", () => {
-  it("opens an issue naming the findings and the default model, then closes it on recovery", async () => {
+  it("opens an issue naming the findings and the canary's model, then closes it on recovery", async () => {
     const broken = makeAi(() => new Error("5028: model was deprecated"));
     const { env } = makeEnv({ AI: broken } as Partial<Env>);
 
@@ -545,7 +555,7 @@ describe("runEvaluationHealthCheck", () => {
     const [issue] = await openAlerts(env);
     expect(issue?.title).toBe(EVALUATION_HEALTH_ALERT_TITLE);
     expect(issue?.body).toContain("gave no verdict on a sound change");
-    expect(issue?.body).toContain(LLMEvaluator.DEFAULT_MODEL);
+    expect(issue?.body).toContain(CANARY_MODEL);
 
     // Still failing the next day: no second issue.
     expect((await runEvaluationHealthCheck(env, logger, NOW)).alert).toEqual({

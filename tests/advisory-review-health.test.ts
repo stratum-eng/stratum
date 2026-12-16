@@ -25,6 +25,7 @@ import { listIssues } from "../src/storage/issues";
 import type { AiBinding, Env, ProjectEntry } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { makeFakeKV } from "./helpers/fake-kv";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 import { makeSqliteD1, makeThrowingD1 } from "./helpers/sqlite-d1";
 
 const logger = {
@@ -148,7 +149,7 @@ describe("unfinishedReviewCause", () => {
       const hanging = { run: () => new Promise(() => {}) } as unknown as AiBinding;
       const pending = new LLMEvaluator(new WorkersAiProvider(hanging)).evaluate(
         CANARY_SOUND_DIFF,
-        { evaluators: [{ type: "llm" }] },
+        { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }] },
         logger,
       );
       await vi.advanceTimersByTimeAsync(120_000);
@@ -166,7 +167,7 @@ describe("unfinishedReviewCause", () => {
     } as unknown as AiBinding;
     const errored = await new LLMEvaluator(new WorkersAiProvider(broken)).evaluate(
       CANARY_SOUND_DIFF,
-      { evaluators: [{ type: "llm" }] },
+      { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL }] },
       logger,
     );
     const reason = errored.success ? (errored.data.reason ?? "") : errored.error.message;

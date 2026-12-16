@@ -90,6 +90,7 @@ let github: FakeGitRemote;
 let githubApi: Array<{ method: string; path: string; body: unknown; auth: string | null }>;
 /** Prompts the model was sent. */
 let prompts: string[];
+let models: string[];
 let privatePem = "";
 let appPublicKey: CryptoKey;
 
@@ -531,6 +532,7 @@ beforeEach(async () => {
   queued = new Map();
   githubApi = [];
   prompts = [];
+  models = [];
 
   github = new FakeGitRemote();
   await github.init();
@@ -568,21 +570,31 @@ beforeEach(async () => {
     GITHUB_APP_ID: "12345",
     GITHUB_APP_PRIVATE_KEY: privatePem,
     GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET,
-    // Workers AI, which the starter policy's `llm` entry uses: it names no
-    // provider. The answer is a clean review.
+    // The AI binding, which the starter policy's `llm` entry uses: it names
+    // no provider and no model, so it reviews with the default (SI-256),
+    // GPT-5.6 Luna through AI Gateway, which takes OpenAI's Responses request.
+    // The answer is a clean review.
     AI: {
-      run: vi.fn(async (_model: string, input: { messages: Array<{ content: string }> }) => {
-        prompts.push(input.messages.map((m) => m.content).join("\n---\n"));
-        return {
-          response: JSON.stringify({
-            score: 0.9,
-            passed: true,
-            reason: "Small, focused change; the new parameter has a sensible default.",
-            issues: [],
-          }),
-          usage: { prompt_tokens: 300, completion_tokens: 30 },
-        };
-      }),
+      run: vi.fn(
+        async (
+          model: string,
+          input: { instructions?: string; input: Array<{ content: string }> },
+        ) => {
+          models.push(model);
+          prompts.push(
+            [input.instructions ?? "", ...input.input.map((m) => m.content)].join("\n---\n"),
+          );
+          return {
+            output_text: JSON.stringify({
+              score: 0.9,
+              passed: true,
+              reason: "Small, focused change; the new parameter has a sensible default.",
+              issues: [],
+            }),
+            usage: { input_tokens: 300, output_tokens: 30 },
+          };
+        },
+      ),
     },
   } as unknown as Env;
 
@@ -813,6 +825,7 @@ describe("an invited team, from invite to a verdict on a GitHub pull request (SI
     expect(byType.get("llm")?.reason).toContain("Advisory");
     // The model was asked once, about this change's diff.
     expect(prompts).toHaveLength(1);
+    expect(models).toEqual(["openai/gpt-5.6-luna"]);
     expect(prompts[0]).toContain('name = "world"');
 
     // 6. Promote: a pull request on GitHub, with the verdict on it
