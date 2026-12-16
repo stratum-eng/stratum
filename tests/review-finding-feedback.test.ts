@@ -152,7 +152,38 @@ describe("POST /api/changes/:id/review-findings/:key/feedback", () => {
     expect((await mark("not-a-key", { verdict: "useful" })).status).toBe(404);
     expect((await mark(key, { verdict: "maybe" })).status).toBe(400);
     expect((await mark(key, { verdict: "useful", note: "why" })).status).toBe(400);
+    // One finding, one key: a leading zero would be a second vote on it.
+    expect((await mark("erun_1.01", { verdict: "useful" })).status).toBe(404);
     expect(await listChangeFeedback(env.STATE, "chg_1")).toEqual([]);
+  });
+
+  it("takes no mark on another evaluator's lines", async () => {
+    vi.mocked(listEvalRuns).mockResolvedValue({
+      success: true,
+      data: [{ ...run, evaluatorType: "diff" }],
+    });
+    expect((await mark(key, { verdict: "useful" })).status).toBe(404);
+  });
+
+  it("answers 400, not an error, for a JSON body that is null", async () => {
+    expect((await mark(key, null)).status).toBe(400);
+  });
+
+  it("accepts the page's form post, under the size cap", async () => {
+    const post = (body: string) =>
+      app({ userId: "usr_1" }).request(
+        `/api/changes/chg_1/review-findings/${key}/feedback`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body,
+        },
+        env,
+      );
+    const res = await post("verdict=useful");
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe(`/changes/chg_1#finding-${key}`);
+    expect((await post(`verdict=wrong&note=${"x".repeat(20_000)}`)).status).toBe(413);
   });
 });
 

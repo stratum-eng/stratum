@@ -43,8 +43,11 @@ const MAX_LIST_PAGES = 50;
  */
 const FINDING_LINE = /^\[(?:blocker|major|minor|nit)\] \S/;
 
-/** Run ids are UUIDs or prefixed hex ids; the index is a small whole number. */
-const FINDING_KEY = /^([A-Za-z0-9_-]{1,64})\.(\d{1,4})$/;
+/**
+ * Run ids are UUIDs or prefixed hex ids; the index is a small whole number
+ * with no leading zero, so one finding has exactly one key (and one vote).
+ */
+const FINDING_KEY = /^([A-Za-z0-9_-]{1,64})\.(0|[1-9]\d{0,3})$/;
 
 export function isFindingLine(issue: string): boolean {
   return FINDING_LINE.test(issue);

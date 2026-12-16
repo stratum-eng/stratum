@@ -35,7 +35,7 @@ import {
 } from "../utils/authz";
 import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
-import { readJsonWithLimit } from "../utils/request-body";
+import { readFormWithLimit, readJsonWithLimit } from "../utils/request-body";
 import {
   badRequest,
   created,
@@ -640,14 +640,20 @@ app.post("/changes/:id/review-findings/:findingKey/feedback", async (c) => {
   const contentType = c.req.header("content-type") ?? "";
   const isJson = contentType.includes("application/json");
   if (isJson) {
-    const parsed = await readJsonWithLimit<typeof body>(c, MAX_FEEDBACK_BODY_BYTES, logger).catch(
+    const parsed = await readJsonWithLimit<unknown>(c, MAX_FEEDBACK_BODY_BYTES, logger).catch(
       () => ({}),
     );
     if (parsed instanceof Response) return parsed;
-    body = parsed;
+    // `null`, an array or a bare value is not a request: read it as no fields.
+    body =
+      parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as typeof body)
+        : {};
   } else {
-    const form = await c.req.parseBody();
-    body = { verdict: form.verdict, note: form.note };
+    // The page's forms, under the same size cap as JSON.
+    const form = await readFormWithLimit(c, MAX_FEEDBACK_BODY_BYTES, logger);
+    if (form instanceof Response) return form;
+    body = { verdict: form.get("verdict") ?? undefined, note: form.get("note") ?? undefined };
   }
 
   if (body.verdict !== "useful" && body.verdict !== "wrong") {
@@ -664,7 +670,11 @@ app.post("/changes/:id/review-findings/:findingKey/feedback", async (c) => {
 
   const runsResult = await listEvalRuns(c.env.DB, logger, change.id);
   if (!runsResult.success) return internalError(runsResult.error.message);
-  const run = runsResult.data.find((candidate) => candidate.id === parsedKey.runId);
+  // Only an AI review's findings take a mark: other evaluators' lines would
+  // skew the precision the marks measure.
+  const run = runsResult.data.find(
+    (candidate) => candidate.id === parsedKey.runId && candidate.evaluatorType === "llm",
+  );
   const issue = run?.issues?.[parsedKey.index];
   if (run === undefined || issue === undefined || !isFindingLine(issue)) {
     return notFound("Review finding", key);
