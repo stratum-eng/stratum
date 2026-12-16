@@ -309,7 +309,9 @@ instead, exactly as it would have if you had never connected, when:
 - you are not connected;
 - your authorization has lapsed or been revoked (connect again);
 - another promotion of yours is renewing your authorization at that same
-  moment, which lasts a few seconds;
+  moment, which lasts a few seconds. A promotion that gets there after the
+  renewal is stored uses the renewed authorization instead, and two at once
+  never cost you the connection;
 - your stored authorization cannot be read or renewed just then;
 - GitHub will not let you open a pull request on that repository.
 

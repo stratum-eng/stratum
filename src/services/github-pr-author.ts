@@ -157,10 +157,24 @@ export async function resolvePrAuthor(
   if (refreshExpiresAt !== undefined && refreshExpiresAt <= nowSeconds) return lapsed();
 
   // A refresh token works once. Of two promotions that both got here, only the
-  // one holding the lease may spend it.
-  const claimed = await claimRefresh(env.DB, actingUserId, nowSeconds, logger);
+  // one holding the lease may spend it, and only while the row still holds the
+  // pair it read.
+  const claimed = await claimRefresh(env.DB, actingUserId, nowSeconds, accessExpiresAt, logger);
   if (!claimed.success) return { kind: "app", reason: "unavailable" };
-  if (!claimed.data) return { kind: "app", reason: "refresh_in_progress" };
+  if (!claimed.data) {
+    // Another promotion holds the lease, or has already stored a new pair since
+    // this one read the row. In the second case the new token is usable now.
+    const current = await readConnection(env.DB, config.secret, actingUserId, logger);
+    const fresh = current.success ? current.data : null;
+    if (
+      fresh &&
+      (fresh.accessExpiresAt === undefined ||
+        fresh.accessExpiresAt - nowSeconds > EXPIRY_MARGIN_SECONDS)
+    ) {
+      return asUser(fresh.accessToken);
+    }
+    return { kind: "app", reason: "refresh_in_progress" };
+  }
 
   const refreshed = await refreshGitHubAppUserTokens(config.oauth, refreshToken, logger);
   if (!refreshed.success) {
