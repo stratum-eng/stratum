@@ -7,6 +7,11 @@ jobs:
   deploy:
     name: Deploy Production
     runs-on: ubuntu-latest
+    # The `production` environment, so this manual redeploy gets the same
+    # protection rules and Cloudflare secrets as ci.yml's production deploy.
+    # Where the environment has no secret of a given name, GitHub falls back
+    # to the repository-level one.
+    environment: production
     # Shared with ci.yml's production deploy. Never cancel a deploy in progress:
     # one killed between its migrations and `wrangler deploy` leaves production
     # running code older than its schema (Stratum issue #3).
