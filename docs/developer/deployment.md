@@ -651,10 +651,12 @@ rather than in `wrangler.toml`.
 
 `/terms` and `/privacy` render `docs/legal/terms.md` and `docs/legal/privacy.md`
 (their `title` and `last_updated` front matter, then Markdown) with the app's
-renderer and sanitizer. They answer 404, and nothing links to them, until
+renderer and sanitizer. After editing either file, run `npm run sync:legal`,
+which copies them into `src/ui/legal-text.ts` for the Worker build; a test
+fails while the two differ. They answer 404, and nothing links to them, until
 `LEGAL_PAGES_ENABLED = "true"` is set in `[vars]`. Once set, the app footer and
 the sign-up forms link to both. The files ship as placeholders: publish the
-text by replacing them, then set the var. The docs site footer links to both
+text by replacing them (and syncing), then set the var. The docs site footer links to both
 when its build runs with `LEGAL_PAGES_ENABLED=true` in the environment.
 
 ### Viewing Secrets

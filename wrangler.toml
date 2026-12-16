@@ -69,13 +69,6 @@ type = "Data"
 globs = ["**/*.woff2"]
 fallthrough = false
 
-# The Terms and Privacy text (SI-261), bundled as strings so /terms and
-# /privacy render docs/legal/*.md with no code change when the text changes.
-[[rules]]
-type = "Text"
-globs = ["**/docs/legal/*.md"]
-fallthrough = false
-
 # Observability - Workers Logs and Traces
 # Stamp the commit being deployed into the bundle, so `GET /api/health` and
 # `stratum_whoami` can say what is live (SI-81). The script reads

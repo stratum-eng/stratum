@@ -1,11 +1,10 @@
-import privacyMarkdown from "../../docs/legal/privacy.md";
-import termsMarkdown from "../../docs/legal/terms.md";
+import { PRIVACY_MARKDOWN, TERMS_MARKDOWN } from "./legal-text";
 
 /**
  * The Terms of Service and Privacy Policy pages (SI-261). Their text lives in
- * `docs/legal/terms.md` and `docs/legal/privacy.md`, bundled into the Worker as
- * text by the `[[rules]]` entry in wrangler.toml, so publishing or changing the
- * text is a content change with no code change.
+ * `docs/legal/terms.md` and `docs/legal/privacy.md`, copied into
+ * `./legal-text.ts` by `npm run sync:legal` (a test fails if the two differ),
+ * so publishing or changing the text needs no code change.
  *
  * The pages, and every link to them, are off until `LEGAL_PAGES_ENABLED` is
  * exactly `"true"`: while it is unset the routes answer 404 and nothing links
@@ -29,8 +28,8 @@ export const LEGAL_PATHS: Record<LegalPageKey, string> = {
 };
 
 const SOURCES: Record<LegalPageKey, { markdown: string; fallbackTitle: string }> = {
-  terms: { markdown: termsMarkdown, fallbackTitle: "Terms of Service" },
-  privacy: { markdown: privacyMarkdown, fallbackTitle: "Privacy Policy" },
+  terms: { markdown: TERMS_MARKDOWN, fallbackTitle: "Terms of Service" },
+  privacy: { markdown: PRIVACY_MARKDOWN, fallbackTitle: "Privacy Policy" },
 };
 
 /** Whether the legal pages and their links are switched on. */

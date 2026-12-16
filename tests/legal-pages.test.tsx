@@ -7,9 +7,10 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// The real privacy text, but a Terms file with markup the sanitizer must strip.
-vi.mock("../docs/legal/terms.md", () => ({
-  default: [
+// The real privacy text, but Terms with markup the sanitizer must strip.
+vi.mock("../src/ui/legal-text", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/ui/legal-text")>()),
+  TERMS_MARKDOWN: [
     "---",
     'title: "Terms of Service"',
     "last_updated: 2026-12-01",
@@ -137,6 +138,17 @@ describe("with LEGAL_PAGES_ENABLED set", () => {
     const complete = await completeSignupPage();
     expect(complete).toContain("By signing up you agree to the");
     expect(complete).toContain(PRIVACY_LINK);
+  });
+});
+
+describe("src/ui/legal-text.ts", () => {
+  it("matches docs/legal/*.md (run `npm run sync:legal` after editing them)", async () => {
+    const actual =
+      await vi.importActual<typeof import("../src/ui/legal-text")>("../src/ui/legal-text");
+    const file = (name: string) =>
+      readFileSync(new URL(`../docs/legal/${name}.md`, import.meta.url), "utf8");
+    expect(actual.TERMS_MARKDOWN).toBe(file("terms"));
+    expect(actual.PRIVACY_MARKDOWN).toBe(file("privacy"));
   });
 });
 
