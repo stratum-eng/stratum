@@ -15,6 +15,7 @@ import { buildTools } from "../src/mcp/tools";
  * happened", which a mis-wired path would also satisfy.
  */
 import { issueTokens, registerClient } from "../src/storage/oauth";
+import { ORG_INVITE_TTL_MS, createOrgInvite, getOrgInvite } from "../src/storage/org-invites";
 import { getProjectByPath, setProject } from "../src/storage/state";
 import type { Env, ProjectEntry } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
@@ -278,6 +279,37 @@ describe("organization tools (#413)", () => {
       ),
       "Forbidden",
     );
+  });
+});
+
+describe("org invites over MCP (SI-274)", () => {
+  function inviteOtto(orgId: string, invitedBy: string, at: Date = new Date()) {
+    return createOrgInvite(
+      db,
+      { orgId, email: "otto@test", role: "admin", invitedBy, limit: 10 },
+      at,
+    );
+  }
+
+  it("withdraws a removed member's invites, which then can't be accepted", async () => {
+    const sent = await inviteOtto("org_acme", "usr_wren");
+    ok(await call("stratum_remove_org_member", { org: "acme", user_id: "usr_wren" }, TOKENS.alice));
+    expect((await getOrgInvite(db, sent.id))?.withdrawnAt).not.toBeNull();
+
+    refused(await call("stratum_accept_org_invite", { org: "acme" }, TOKENS.otto), "not found");
+    refused(await call("stratum_get_org", { org: "acme" }, TOKENS.otto), "not found");
+  });
+
+  it("refuses an expired invite", async () => {
+    await inviteOtto("org_acme", "usr_alice", new Date(Date.now() - ORG_INVITE_TTL_MS - 1000));
+    refused(await call("stratum_accept_org_invite", { org: "acme" }, TOKENS.otto), "not found");
+    refused(await call("stratum_get_org", { org: "acme" }, TOKENS.otto), "not found");
+  });
+
+  it("still accepts an open invite, so the refusals above are the invite's state", async () => {
+    await inviteOtto("org_acme", "usr_alice");
+    ok(await call("stratum_accept_org_invite", { org: "acme" }, TOKENS.otto));
+    ok(await call("stratum_get_org", { org: "acme" }, TOKENS.otto));
   });
 });
 

@@ -205,7 +205,7 @@ import { getCurrentUser, renderNewProjectPage, renderWebhooksPage } from "./form
 import { issueImportNotice } from "./issue-import";
 import { DEFAULT_COMMENTS_PAGE, DEFAULT_ISSUES_PAGE } from "./issues";
 import { type PushMirrorView, mirrorNotice, toPushMirrorView } from "./mirror";
-import { myOrgInvites } from "./org-invites";
+import { type MyOrgInvite, myOrgInvites, myRecentlyExpiredOrgInvites } from "./org-invites";
 import { type ResyncNotice, resyncNotice } from "./resync";
 import { SUBSCRIBABLE_EVENTS } from "./webhooks";
 
@@ -335,7 +335,9 @@ async function welcomeProject(
 
 /**
  * The signed-in person's open org invites for the dashboard (SI-246), from a
- * browser session only. A failed read shows none rather than fail the page.
+ * browser session only, then the ones that expired in the last 30 days, to
+ * show without a Join button (SI-274). A failed read shows none rather than
+ * fail the page.
  */
 async function dashboardInvites(
   c: Context<{ Bindings: Env }>,
@@ -347,15 +349,20 @@ async function dashboardInvites(
     // The account's linked GitHub account, for invites to it (SI-250).
     const account = await getUser(c.env.DB, user.id, logger);
     const githubId = account.success ? account.data.githubId : undefined;
-    return (await myOrgInvites(c.env.DB, logger, { email: user.email, githubId })).map(
-      (invite) => ({
-        id: invite.id,
-        org: invite.org,
-        role: invite.role,
-        invitedBy: invite.invitedBy,
-        expiresAt: invite.expiresAt,
-      }),
-    );
+    const invitee = { email: user.email, githubId };
+    const [open, expired] = await Promise.all([
+      myOrgInvites(c.env.DB, logger, invitee),
+      myRecentlyExpiredOrgInvites(c.env.DB, logger, invitee),
+    ]);
+    const view = (invite: MyOrgInvite, isExpired: boolean): DashboardInvite => ({
+      id: invite.id,
+      org: invite.org,
+      role: invite.role,
+      invitedBy: invite.invitedBy,
+      expiresAt: invite.expiresAt,
+      expired: isExpired,
+    });
+    return [...open.map((i) => view(i, false)), ...expired.map((i) => view(i, true))];
   } catch (error) {
     logger.warn("Could not load org invites for the dashboard", { error });
     return [];

@@ -213,6 +213,50 @@ describe("deleteAccountCascade", () => {
     );
   });
 
+  it("withdraws the invites the account sent, audits each, before its memberships go (SI-274)", async () => {
+    const kv = makeKvStub(50);
+    const { db, executed } = makeAccountD1((sql) =>
+      sql.includes("UPDATE org_invites SET withdrawn_at")
+        ? [
+            { id: "oinv_a", org_id: "org_1" },
+            { id: "oinv_b", org_id: "org_2" },
+          ]
+        : [],
+    );
+    const result = await deleteAccountCascade(makeEnv(db, kv.kv), "usr_1", mockLogger);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.residuals).not.toContain("account:org-invites");
+
+    const withdraw = executed.find((s) => s.sql.includes("UPDATE org_invites SET withdrawn_at"));
+    expect(withdraw?.sql).toContain("WHERE invited_by = ?");
+    expect(withdraw?.sql).toContain("accepted_at IS NULL AND withdrawn_at IS NULL");
+    expect(withdraw?.bindings[1]).toBe("usr_1");
+    expect(sqlIndex(executed, "UPDATE org_invites SET withdrawn_at")).toBeLessThan(
+      sqlIndex(executed, "DELETE FROM org_members WHERE user_id = ?"),
+    );
+    const audits = executed.filter(
+      (s) => s.sql.startsWith("INSERT INTO audit_log") && s.bindings[1] === "org_invite.withdrawn",
+    );
+    expect(audits.map((s) => [s.bindings[4], s.bindings[7]])).toEqual([
+      ["oinv_a", "org_1"],
+      ["oinv_b", "org_2"],
+    ]);
+  });
+
+  it("keeps the user row for a re-drive when the invites can't be withdrawn (SI-274)", async () => {
+    const kv = makeKvStub(50);
+    const { db, executed } = makeAccountD1((sql) => {
+      if (sql.includes("UPDATE org_invites SET withdrawn_at")) throw new Error("D1 is down");
+      return [];
+    });
+    const result = await deleteAccountCascade(makeEnv(db, kv.kv), "usr_1", mockLogger);
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.residuals).toContain("account:org-invites");
+    expect(executed.some((s) => s.sql.includes("DELETE FROM users WHERE id = ?"))).toBe(false);
+  });
+
   it("RETAINS the user row when a project sub-cascade leaves residuals", async () => {
     // A stranded PII row + a deleted user is the worst outcome; erasure must not
     // delete the user until residuals are clear (a re-drive finishes it).

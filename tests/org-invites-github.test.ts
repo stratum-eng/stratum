@@ -5,7 +5,12 @@ import {
   claimSignupAdmission,
   recordSignupAdmission,
 } from "../src/beta/signup-access";
-import { acceptOrgInvite, myOrgInvites, orgInvitesRouter } from "../src/routes/org-invites";
+import {
+  acceptOrgInvite,
+  myOrgInvites,
+  myRecentlyExpiredOrgInvites,
+  orgInvitesRouter,
+} from "../src/routes/org-invites";
 import { isGithubLogin, resolveGithubLogin } from "../src/services/github-login";
 import { addOrgMember, createOrg, getOrgMemberRole } from "../src/storage/orgs";
 import { createSignupInvite, markSignupInviteAccepted } from "../src/storage/signup-invites";
@@ -269,6 +274,32 @@ describe("org invites by GitHub username (SI-250)", () => {
     expect(accepted.status).toBe(200);
     const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_linked");
     expect(role.success && role.data).toBe("member");
+  });
+
+  it("shows an expired GitHub invite only to the account linked to it (SI-274)", async () => {
+    stubGithub();
+    const { env, call, raw } = await setup();
+    await call("POST", "/api/orgs/acme/invites", { github: "octocat" });
+    raw
+      .prepare("UPDATE org_invites SET expires_at = ?")
+      .run(new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString());
+    const linked = { email: "octo@elsewhere.test", githubId: "583231" };
+    expect(await myOrgInvites(env.DB, logger, linked)).toEqual([]);
+    const expired = await myRecentlyExpiredOrgInvites(env.DB, logger, linked);
+    expect(expired.map((invite) => [invite.org, invite.invitedBy])).toEqual([["acme", "ari"]]);
+    // The same email without the link, or another GitHub account, sees nothing.
+    expect(
+      await myRecentlyExpiredOrgInvites(env.DB, logger, { email: "octo@elsewhere.test" }),
+    ).toEqual([]);
+    expect(
+      await myRecentlyExpiredOrgInvites(env.DB, logger, {
+        email: "octo@elsewhere.test",
+        githubId: "1",
+      }),
+    ).toEqual([]);
+    // And it can't be accepted.
+    const accepted = await call("POST", "/api/orgs/acme/invites/accept", undefined, "usr_linked");
+    expect(accepted.status).toBe(404);
   });
 
   it("joins through a GitHub invite when an instance invite admitted the sign-up", async () => {

@@ -559,7 +559,9 @@ app.delete("/:slug/members/by-username/:username", async (c) => {
 
 /**
  * Remove `target` from the org: the caller themselves (leaving), or anyone
- * when the caller is an org admin. Audited when it removed someone.
+ * when the caller is an org admin. Audited when it removed someone. The
+ * invites `target` sent for this org and that are still unused are withdrawn
+ * with the removal, each audited (SI-274).
  */
 async function removeMember(
   c: Context<{ Bindings: Env }>,
@@ -615,8 +617,24 @@ async function removeMember(
       detail: { userId: uid, previousRole: priorRole.success ? priorRole.data : "unknown" },
     });
   }
+  // The invites they sent for this org, withdrawn in the same write as the
+  // removal (SI-274): one audit row each, like an admin's own withdrawal.
+  for (const invite of removeResult.data.withdrawnInvites) {
+    await recordAudit(c.env.DB, logger, {
+      action: "org_invite.withdrawn",
+      actorType: "user",
+      actorId: userId,
+      subject: invite.id,
+      orgId: org.id,
+      detail: { via: "member_removed", invitedBy: uid },
+    });
+  }
 
-  logger.info("Org member removed", { orgId: org.id, userId: uid });
+  logger.info("Org member removed", {
+    orgId: org.id,
+    userId: uid,
+    withdrawnInvites: removeResult.data.withdrawnInvites.length,
+  });
   return ok({ removed: true, orgId: org.id, userId: uid });
 }
 

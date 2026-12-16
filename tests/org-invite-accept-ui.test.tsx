@@ -127,8 +127,9 @@ describe("the dashboard's org invite notice", () => {
     expect(page).toContain(`action="/orgs/acme/invites/${sent.id}/decline"`);
   });
 
-  it("doesn't show an invite to another email, or one expired, used or withdrawn", async () => {
+  it("doesn't offer an invite to another email, or one expired, used or withdrawn", async () => {
     await invite("otto@elsewhere.test");
+    // Expired: listed as expired (SI-274), but never as one to join.
     await invite("eve@elsewhere.test", { at: new Date(Date.now() - ORG_INVITE_TTL_MS - 1000) });
     const withdrawn = await invite("eve@elsewhere.test", { org: otherOrgId });
     await withdrawOrgInvite(env.DB, withdrawn.id);
@@ -143,6 +144,75 @@ describe("the dashboard's org invite notice", () => {
     expect(join.status).toBe(303);
     const after = await (await request("GET", "/", { cookie: cookies.eve })).text();
     expect(after).not.toContain("invited you to join");
+  });
+});
+
+describe("the dashboard's expired invites (SI-274)", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const expiredDaysAgo = (days: number) => new Date(Date.now() - ORG_INVITE_TTL_MS - days * DAY);
+
+  it("shows an invite expired 3 days ago as expired, with no Join or Decline", async () => {
+    const expired = await invite("eve@elsewhere.test", { at: expiredDaysAgo(3) });
+    const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(page).toContain("Your invite to join <strong>acme</strong> as a member expired");
+    expect(page).toContain("Expired: ask @ari to send it again.");
+    expect(page).not.toContain(`/invites/${expired.id}/join`);
+    expect(page).not.toContain(`/invites/${expired.id}/decline`);
+    expect(page).not.toContain("Join acme");
+  });
+
+  it("lists it after the open invites, each with its own buttons", async () => {
+    await invite("eve@elsewhere.test", { at: expiredDaysAgo(3) });
+    const open = await invite("eve@elsewhere.test", { org: otherOrgId });
+    const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(page).toContain(`action="/orgs/globex/invites/${open.id}/join"`);
+    expect(page.indexOf("invited you to join <strong>globex</strong>")).toBeLessThan(
+      page.indexOf("Expired: ask @ari"),
+    );
+  });
+
+  it("doesn't show one expired 40 days ago, a withdrawn one, or another person's", async () => {
+    await invite("eve@elsewhere.test", { at: expiredDaysAgo(40) });
+    const withdrawn = await invite("eve@elsewhere.test", {
+      org: otherOrgId,
+      at: expiredDaysAgo(3),
+    });
+    await withdrawOrgInvite(env.DB, withdrawn.id);
+    await invite("otto@elsewhere.test", { at: expiredDaysAgo(3) });
+    const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(page).not.toContain("Expired: ask");
+    expect(page).not.toContain("Your invite to join");
+  });
+
+  it("doesn't show one withdrawn before it expired", async () => {
+    const withdrawn = await invite("eve@elsewhere.test", {
+      at: new Date(Date.now() - ORG_INVITE_TTL_MS + DAY),
+    });
+    await withdrawOrgInvite(env.DB, withdrawn.id);
+    raw
+      .prepare("UPDATE org_invites SET expires_at = ? WHERE id = ?")
+      .run(new Date(Date.now() - 3 * DAY).toISOString(), withdrawn.id);
+    const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(page).not.toContain("Expired: ask");
+  });
+
+  it("can't be joined by posting to its Join route anyway", async () => {
+    const expired = await invite("eve@elsewhere.test", { at: expiredDaysAgo(3) });
+    const res = await request("POST", `/orgs/acme/invites/${expired.id}/join`, {
+      cookie: cookies.eve,
+    });
+    expect(res.headers.get("Location")).toBe("/?invite=gone");
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_eve");
+    expect(role.success && role.data).toBeNull();
+  });
+
+  it("isn't listed by the API, which lists only invites that can be accepted", async () => {
+    await invite("eve@elsewhere.test", { at: expiredDaysAgo(3) });
+    const res = await request("GET", "/api/me/org-invites", {
+      cookie: cookies.eve,
+      accept: "application/json",
+    });
+    expect(((await res.json()) as { invites: unknown[] }).invites).toEqual([]);
   });
 });
 

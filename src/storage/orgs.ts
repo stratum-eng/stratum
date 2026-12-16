@@ -2,6 +2,11 @@ import { AppError, NotFoundError } from "../utils/errors";
 import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
+import {
+  type WithdrawnSentInvite,
+  withdrawInvitesSentByStatement,
+  withdrawnSentInvites,
+} from "./org-invites";
 
 export interface Org {
   id: string;
@@ -401,22 +406,35 @@ export async function listOrgMembers(
   }));
 }
 
+/**
+ * Remove a member from an org, and withdraw the invites they sent for it that
+ * are still unused (SI-274), in one batch: both happen or neither, so an
+ * invite never outlives its sender's place in the org. Answers the invites
+ * withdrawn, for the caller to audit. Invites they sent to other orgs, and
+ * ones already accepted, are left alone.
+ */
 export async function removeOrgMember(
   db: D1Database,
   logger: Logger,
   orgId: string,
   userId: string,
-): Promise<Result<void, Error>> {
+  now: Date = new Date(),
+): Promise<Result<{ withdrawnInvites: WithdrawnSentInvite[] }, Error>> {
   logger.info("Removing org member", { orgId, userId });
 
   try {
-    await db
-      .prepare("DELETE FROM org_members WHERE org_id = ? AND user_id = ?")
-      .bind(orgId, userId)
-      .run();
+    const [withdrawn] = await db.batch([
+      withdrawInvitesSentByStatement(db, userId, { orgId }, now),
+      db.prepare("DELETE FROM org_members WHERE org_id = ? AND user_id = ?").bind(orgId, userId),
+    ]);
+    const withdrawnInvites = withdrawnSentInvites(withdrawn?.results);
 
-    logger.info("Org member removed successfully", { orgId, userId });
-    return ok(undefined);
+    logger.info("Org member removed successfully", {
+      orgId,
+      userId,
+      withdrawnInvites: withdrawnInvites.length,
+    });
+    return ok({ withdrawnInvites });
   } catch (error) {
     logger.error("Failed to remove org member", error instanceof Error ? error : undefined, {
       orgId,

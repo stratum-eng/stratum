@@ -212,6 +212,41 @@ export async function listOpenOrgInvitesForEmail(
   return (result.results ?? []).map(fromRow);
 }
 
+/** How long the dashboard still shows an invite that expired unused (SI-274). */
+export const RECENTLY_EXPIRED_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * The invites addressed to this invitee that expired unused in the last 30
+ * days, newest expiry first (SI-274): shown on the dashboard so a late
+ * invitee knows to ask again. For display only, never for acceptance, which
+ * goes through the open-invite reads above. Leaves out withdrawn and declined
+ * ones, and one closed because the address was invited again, since its
+ * newer invite is listed instead. The invitee comes from the account, never
+ * from the request.
+ */
+export async function listRecentlyExpiredOrgInvitesForEmail(
+  db: D1Database,
+  invitee: InviteeIdentity,
+  now: Date = new Date(),
+): Promise<OrgInvite[]> {
+  const match = inviteeMatch(invitee);
+  const result = await db
+    .prepare(
+      `SELECT ${COLUMNS} FROM org_invites
+        WHERE ${match.sql} AND accepted_at IS NULL AND withdrawn_at IS NULL
+          AND expires_at <= ? AND expires_at > ?
+          AND org_id IN (SELECT id FROM orgs)
+        ORDER BY expires_at DESC LIMIT 50`,
+    )
+    .bind(
+      ...match.values,
+      now.toISOString(),
+      new Date(now.getTime() - RECENTLY_EXPIRED_MS).toISOString(),
+    )
+    .all<OrgInviteRow>();
+  return (result.results ?? []).map(fromRow);
+}
+
 /**
  * The invitee turning an open invite down (SI-246): closed like a withdrawal,
  * but only by the address or GitHub account it names, in the org it is for. False when it was
@@ -423,6 +458,58 @@ export async function withdrawOrgInvite(
     .bind(now.toISOString(), id, ...(scoped ? [opts.orgId] : []))
     .run();
   return (result.meta?.changes ?? 0) > 0;
+}
+
+/** An invite withdrawn because the person who sent it left (SI-274). */
+export interface WithdrawnSentInvite {
+  id: string;
+  orgId: string;
+}
+
+/**
+ * The write that withdraws every unused invite one person sent (SI-274):
+ * unaccepted and unwithdrawn, open or expired, so none can be accepted or
+ * renewed once they are out of the org. With `orgId`, only that org's.
+ * Returns the ids and orgs it withdrew, for the caller to audit. A statement
+ * rather than a call, so a member's removal can run it in the same batch.
+ */
+export function withdrawInvitesSentByStatement(
+  db: D1Database,
+  invitedBy: string,
+  opts: { orgId?: string } = {},
+  now: Date = new Date(),
+): D1PreparedStatement {
+  const scoped = opts.orgId !== undefined;
+  return db
+    .prepare(
+      `UPDATE org_invites SET withdrawn_at = ?
+        WHERE invited_by = ?${scoped ? " AND org_id = ?" : ""}
+          AND accepted_at IS NULL AND withdrawn_at IS NULL
+        RETURNING id, org_id`,
+    )
+    .bind(now.toISOString(), invitedBy, ...(scoped ? [opts.orgId] : []));
+}
+
+/** The rows {@link withdrawInvitesSentByStatement} returned. */
+export function withdrawnSentInvites(rows: unknown[] | undefined): WithdrawnSentInvite[] {
+  return ((rows ?? []) as Array<{ id: string; org_id: string }>).map((row) => ({
+    id: row.id,
+    orgId: row.org_id,
+  }));
+}
+
+/**
+ * Withdraw every unused invite one person sent, across orgs: for an account
+ * being deleted, which leaves every org at once (SI-274). Throws on a failed
+ * write.
+ */
+export async function withdrawInvitesSentBy(
+  db: D1Database,
+  invitedBy: string,
+  now: Date = new Date(),
+): Promise<WithdrawnSentInvite[]> {
+  const result = await withdrawInvitesSentByStatement(db, invitedBy, {}, now).all();
+  return withdrawnSentInvites(result.results);
 }
 
 /**

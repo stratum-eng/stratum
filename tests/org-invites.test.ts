@@ -7,13 +7,16 @@ import {
   releaseSignupAdmission,
 } from "../src/beta/signup-access";
 import { orgInvitesRouter } from "../src/routes/org-invites";
+import { orgsRouter } from "../src/routes/orgs";
 import { signupInvitesRouter } from "../src/routes/signup-invites";
 import {
   ORG_INVITE_TTL_MS,
   claimOrgInvite,
   createOrgInvite,
   findOpenOrgInvite,
+  getOrgInvite,
   orgInviteLimit,
+  orgInviteState,
   releaseOrgInvite,
 } from "../src/storage/org-invites";
 import { addOrgMember, createOrg, getOrgMemberRole } from "../src/storage/orgs";
@@ -88,6 +91,7 @@ async function setup(overrides: Partial<Env> = {}, opts: { ownerInvited?: boolea
     if (agentOwner) c.set("agentOwnerId", agentOwner);
     await next();
   });
+  app.route("/api/orgs", orgsRouter);
   app.route("/api/orgs", orgInvitesRouter);
   app.route("/api/admin/signup-invites", signupInvitesRouter);
   const call = (
@@ -605,6 +609,149 @@ describe("an org invite at the gate", () => {
     expect(await findOpenOrgInvite(env.DB, "gone@acme.test")).toBeNull();
     expect(read).not.toBeNull();
     expect(await claimOrgInvite(env.DB, read?.id ?? "")).toBe(false);
+  });
+});
+
+describe("removing a member withdraws the invites they sent (SI-274)", () => {
+  async function inviteFrom(
+    env: Env,
+    orgId: string,
+    invitedBy: string,
+    email: string,
+    at: Date = new Date(),
+  ) {
+    return createOrgInvite(env.DB, { orgId, email, role: "admin", invitedBy, limit: 10 }, at);
+  }
+
+  function withdrawalAudits(raw: ReturnType<typeof makeSqliteD1>["raw"]) {
+    return raw
+      .prepare(
+        "SELECT actor_id, subject, org_id, detail FROM audit_log WHERE action = 'org_invite.withdrawn' ORDER BY subject",
+      )
+      .all() as Array<{ actor_id: string; subject: string; org_id: string; detail: string }>;
+  }
+
+  it("withdraws their unused invites for that org only, and audits each", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const other = await createOrg(env.DB, logger, "usr_member", "Globex", "globex");
+    if (!other.success) throw other.error;
+    await addOrgMember(env.DB, logger, other.data.id, "usr_member", "admin");
+
+    const open = await inviteFrom(env, orgId, "usr_member", "one@acme.test");
+    const expired = await inviteFrom(
+      env,
+      orgId,
+      "usr_member",
+      "two@acme.test",
+      new Date(Date.now() - ORG_INVITE_TTL_MS - 1000),
+    );
+    const accepted = await inviteFrom(env, orgId, "usr_member", "eve@elsewhere.test");
+    raw
+      .prepare("UPDATE org_invites SET accepted_at = ?, accepted_user_id = ? WHERE id = ?")
+      .run(new Date().toISOString(), "usr_existing", accepted.id);
+    const elsewhere = await inviteFrom(env, other.data.id, "usr_member", "three@globex.test");
+    const byAnotherAdmin = await inviteFrom(env, orgId, "usr_admin", "four@acme.test");
+
+    const res = await call("DELETE", "/api/orgs/acme/members/usr_member");
+    expect(res.status).toBe(200);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_member").then((r) => r.success && r.data),
+    ).toBeNull();
+
+    for (const id of [open.id, expired.id]) {
+      expect((await getOrgInvite(env.DB, id))?.withdrawnAt).not.toBeNull();
+    }
+    const stored = await getOrgInvite(env.DB, open.id);
+    expect(stored && orgInviteState(stored)).toBe("withdrawn");
+    for (const id of [accepted.id, elsewhere.id, byAnotherAdmin.id]) {
+      expect((await getOrgInvite(env.DB, id))?.withdrawnAt).toBeNull();
+    }
+    expect((await getOrgInvite(env.DB, accepted.id))?.acceptedUserId).toBe("usr_existing");
+
+    const audits = withdrawalAudits(raw);
+    expect(audits.map((a) => a.subject).sort()).toEqual([open.id, expired.id].sort());
+    for (const audit of audits) {
+      expect(audit.actor_id).toBe("usr_admin");
+      expect(audit.org_id).toBe(orgId);
+      expect(JSON.parse(audit.detail)).toEqual({ via: "member_removed", invitedBy: "usr_member" });
+    }
+  });
+
+  it("withdraws them when the member leaves, too", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const open = await inviteFrom(env, orgId, "usr_member", "one@acme.test");
+    const res = await call("DELETE", "/api/orgs/acme/members/usr_member", undefined, {
+      "X-Test-User": "usr_member",
+    });
+    expect(res.status).toBe(200);
+    expect((await getOrgInvite(env.DB, open.id))?.withdrawnAt).not.toBeNull();
+    expect(withdrawalAudits(raw).map((a) => [a.subject, a.actor_id])).toEqual([
+      [open.id, "usr_member"],
+    ]);
+  });
+
+  it("changes no invite when the removal is refused", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const open = await inviteFrom(env, orgId, "usr_admin", "one@acme.test");
+    const res = await call("DELETE", "/api/orgs/acme/members/usr_admin", undefined, {
+      "X-Test-User": "usr_member",
+    });
+    expect(res.status).toBe(403);
+    expect((await getOrgInvite(env.DB, open.id))?.withdrawnAt).toBeNull();
+    expect(withdrawalAudits(raw)).toEqual([]);
+  });
+
+  it("leaves the member in place and every invite open when the batch fails", async () => {
+    const { env, call, orgId } = await setup();
+    const open = await inviteFrom(env, orgId, "usr_member", "one@acme.test");
+    const real = env.DB;
+    env.DB = new Proxy(real, {
+      get(target, prop, receiver) {
+        if (prop !== "prepare") return Reflect.get(target, prop, receiver);
+        return (sql: string) => {
+          // Fails inside the batch, after the invites' write ran in it.
+          return target.prepare(
+            sql.startsWith("DELETE FROM org_members")
+              ? "DELETE FROM no_such_table WHERE org_id = ? AND user_id = ?"
+              : sql,
+          );
+        };
+      },
+    });
+    const res = await call("DELETE", "/api/orgs/acme/members/usr_member");
+    env.DB = real;
+    expect(res.status).toBe(500);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_member").then((r) => r.success && r.data),
+    ).toBe("member");
+    expect((await getOrgInvite(env.DB, open.id))?.withdrawnAt).toBeNull();
+  });
+
+  it("leaves no way to accept a withdrawn invite: not the API, not sign-up", async () => {
+    const { env, raw, call, orgId } = await setup();
+    const forAccount = await inviteFrom(env, orgId, "usr_member", "eve@elsewhere.test");
+    const forNewcomer = await inviteFrom(env, orgId, "usr_member", "new@acme.test");
+    expect((await call("DELETE", "/api/orgs/acme/members/usr_member")).status).toBe(200);
+
+    const accept = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_existing" },
+    );
+    expect(accept.status).toBe(404);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_existing").then(
+        (r) => r.success && r.data,
+      ),
+    ).toBeNull();
+    expect(await signUp(env, raw, "new@acme.test", "usr_new")).toMatchObject({
+      admitted: false,
+      reason: "not_invited",
+    });
+    for (const id of [forAccount.id, forNewcomer.id]) {
+      expect((await getOrgInvite(env.DB, id))?.acceptedAt).toBeNull();
+    }
   });
 });
 
