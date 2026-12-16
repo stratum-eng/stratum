@@ -62,6 +62,12 @@ export interface EvalRun {
   reason: string;
 }
 
+export interface PolicyCheckResult {
+  valid: boolean;
+  errors: Array<{ line: number; column: number; message: string }>;
+  evaluators: string[];
+}
+
 export interface Issue {
   id: string;
   project: string;
@@ -443,6 +449,15 @@ export class StratumClient {
       "POST",
       `/api/projects/${encodeURIComponent(ref.namespace)}/${encodeURIComponent(ref.slug)}/issues`,
       { title, ...(body ? { body } : {}), ...(linkedChangeId ? { linkedChangeId } : {}) },
+    );
+  }
+
+  /** Check policy text with the merge gates' rules, before committing it (SI-229). */
+  async checkPolicy(ref: ProjectRef, content: string) {
+    return this.request<PolicyCheckResult>(
+      "POST",
+      `/api/projects/${encodeURIComponent(ref.namespace)}/${encodeURIComponent(ref.slug)}/policy/check`,
+      { content },
     );
   }
 

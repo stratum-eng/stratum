@@ -1099,6 +1099,35 @@ function sanitizeBlock(value: unknown): LlmBlockSeverity[] | undefined {
 }
 
 /**
+ * Why one `evaluators` entry would be dropped, in the words the merge gate
+ * uses, or none when it is usable (SI-229). For checking a policy before it is
+ * committed: the same rule `parsePolicyContent` applies, one entry at a time
+ * so each reason can be tied to the entry's line. Nothing is logged.
+ */
+export function evaluatorEntryRejections(
+  raw: unknown,
+  index: number,
+  providers: LlmProviderCatalog = NO_PROVIDERS,
+): string[] {
+  const rejections: string[] = [];
+  const kept = sanitizeEvaluator(raw, silentLogger, providers, rejections, index);
+  if (kept === null && rejections.length === 0) {
+    rejections.push(`evaluators[${index}] is not usable`);
+  }
+  return rejections;
+}
+
+const silentLogger: Logger = {
+  trace: () => {},
+  debug: () => {},
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+  fatal: () => {},
+  child: () => silentLogger,
+} as unknown as Logger;
+
+/**
  * Validate one entry of the user-supplied `evaluators` array.
  *
  * Returns null for anything that is not an object with a string `type`. The

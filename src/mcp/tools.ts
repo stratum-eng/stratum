@@ -960,6 +960,15 @@ export function buildTools(
         }),
     ),
     tool(
+      "stratum_check_policy",
+      "Check a policy file before committing it, with the same rules the merge gates use: a `.stratum/policy.yaml` that doesn't parse, or names an evaluator Stratum can't build, blocks every merge until it is fixed. Send the file's text as `content`. The answer is `valid`, `errors` (each with `line`, `column` and `message`) and the `evaluators` it would run. Nothing is read from the project or written. At most 64 KB. Agent tokens may use it. Needs read access to the project and a write grant (mcp:write): the check is sent as a POST, which a read-only grant is refused.",
+      {
+        project: projectArg,
+        content: { type: "string", description: "The policy file's full text (YAML)" },
+      },
+      (a) => client.checkPolicy(parseProjectRef(a.project), a.content),
+    ),
+    tool(
       "stratum_get_issue",
       "Get one issue by its number: title, body, status, assignee, linked change and labels. Read it before editing the body with stratum_update_issue, which replaces the whole body. Needs read access to the project.",
       { project: projectArg, number: issueNumberArg },
