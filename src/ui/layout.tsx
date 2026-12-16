@@ -1,7 +1,10 @@
+import { tryGetContext } from "hono/context-storage";
 import type { FC } from "hono/jsx";
 import { type UsageBannerNotice, usedPercent } from "../billing/usage-banner";
 import { meterTitle } from "../billing/usage-report";
+import type { Env } from "../types";
 import { SourceFooter } from "./components/source-footer";
+import { LEGAL_PATHS, TERMS_ACCEPT_PATH, termsAcceptanceDue } from "./legal";
 import { StylesheetLinks } from "./stylesheet";
 
 /**
@@ -66,6 +69,44 @@ const UsageBanner: FC<{ notice: UsageBannerNotice }> = ({ notice }) => (
     <a href="/settings/usage">View usage</a>
   </output>
 );
+
+/**
+ * "Please read the Terms", shown to a signed-in person whose account has not
+ * accepted the current version (SI-262): accounts made before the terms were
+ * recorded, by a door that shows no terms, or before the terms were last
+ * updated. It blocks nothing; OK posts to {@link TERMS_ACCEPT_PATH}, which
+ * records the version and sends the browser back here, and the notice is gone
+ * from then on.
+ *
+ * Read from the request rather than threaded as a prop, like the footer's
+ * legal links: the version the account accepted rides on the `users` row the
+ * auth middleware already loads, so this costs no query. It shows only when
+ * the page is rendered for the session's own user, never for a token caller.
+ */
+const TermsNotice: FC<{ userId: string }> = ({ userId }) => {
+  const c = tryGetContext<{ Bindings: Env }>();
+  if (!c) return null;
+  if (c.get("authVia") !== "session" || c.get("userId") !== userId) return null;
+  if (!termsAcceptanceDue(c.env, c.get("termsVersion"))) return null;
+  // Back to this page after OK, when it is one a GET can return to.
+  const url = new URL(c.req.url);
+  const returnTo = c.req.method === "GET" ? `${url.pathname}${url.search}` : "/";
+  return (
+    <section class="terms-notice" aria-label="Terms of Service">
+      <p>
+        {c.get("termsVersion") ? "Our Terms of Service have changed. " : ""}
+        Please read the <a href={LEGAL_PATHS.terms}>Terms of Service</a>. Choosing OK records that
+        you accept them.
+      </p>
+      <form method="post" action={TERMS_ACCEPT_PATH} class="terms-notice-form">
+        <input type="hidden" name="return_to" value={returnTo} />
+        <button type="submit" class="btn btn-primary btn-sm" data-ph="terms-notice-ok">
+          OK
+        </button>
+      </form>
+    </section>
+  );
+};
 
 /** The page chrome shared by every server-rendered page: header nav, main column, footer, and the CSP-nonced scripts. */
 export const Layout: FC<LayoutProps> = ({
@@ -182,6 +223,7 @@ export const Layout: FC<LayoutProps> = ({
           </div>
         </nav>
         <main class="main">
+          {user && <TermsNotice userId={user.id} />}
           {usageNotice && <UsageBanner notice={usageNotice} />}
           {children}
         </main>

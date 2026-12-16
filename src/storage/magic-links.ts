@@ -22,6 +22,13 @@ export interface MagicLinkPayload {
    * that has no form of its own. Absent means no consent was given.
    */
   telemetryConsent?: boolean;
+  /**
+   * The Terms of Service version the signup form named (SI-262): the terms
+   * file's `last_updated` date, set by the server from the bundled file while
+   * the legal pages are on. Recorded on the account at verify. Absent means
+   * the form showed no terms.
+   */
+  termsVersion?: string;
   /** The `agent_signups` row this link approves; set only for `agent-signup`. */
   agentSignupId?: string;
   /**
