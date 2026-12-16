@@ -85,8 +85,11 @@ function seedMonth(raw: Raw): void {
   seedRun(raw, "chg_b", { usdMicros: null, tokens: 12_000, model: "some-unpriced-model" });
   // A skip that needed no model call: $0 and no tokens. Not a review.
   seedRun(raw, "chg_b", { usdMicros: 0, tokens: null });
-  // A review still in progress: nothing recorded yet.
+  // Reviews still in progress: nothing recorded yet, or tokens with no coverage.
   seedRun(raw, "chg_b", { usdMicros: null, tokens: null, review: null });
+  seedRun(raw, "chg_b", { usdMicros: null, tokens: 7_000, review: null });
+  // A refusal before any model call: $0, no tokens, no coverage. Not a review.
+  seedRun(raw, "chg_b", { usdMicros: 0, tokens: null, review: null });
   // Not AI review, last month, and another project's change.
   seedRun(raw, "chg_a", { type: "secret_scan", usdMicros: 5_000_000, tokens: 1 });
   seedRun(raw, "chg_a", { usdMicros: 900_000, tokens: 1, ranAt: "2026-11-30T23:59:59.000Z" });
@@ -112,6 +115,29 @@ describe("reading a project's AI review cost", () => {
     expect(result.data.totalUsd).toBeCloseTo(0.16, 10);
     expect(result.data.medianUsd).toBeCloseTo(0.04, 10);
     expect(result.data.notPriced).toBe(1);
+  });
+
+  it("takes the mean of the middle two for an even count, and counts every row", async () => {
+    const { db, raw } = makeSqliteD1();
+    seedChange(raw, "chg_a", PROJECT_ID);
+    // 60,001 priced reviews: more than any one read used to return.
+    const insert = raw.prepare(
+      `INSERT INTO eval_runs (id, change_id, evaluator_type, score, passed, reason, ran_at,
+         usd_micros, llm_tokens, llm_model, review)
+       VALUES (?, 'chg_a', 'llm', 1, 1, 'ok', '2026-12-05T00:00:00.000Z', ?, 100, 'm', '{}')`,
+    );
+    raw.exec("BEGIN");
+    for (let i = 0; i < 60_001; i += 1) insert.run(`evl_bulk_${i}`, 1_000 + i);
+    raw.exec("COMMIT");
+    const odd = await getProjectReviewCosts(db, logger, PROJECT_ID, "2026-12-01", "2027-01-01");
+    expect(odd.success && odd.data.reviews).toBe(60_001);
+    expect(odd.success && odd.data.medianUsd).toBeCloseTo(0.031, 10);
+
+    insert.run("evl_bulk_extra", 1_000_000);
+    const even = await getProjectReviewCosts(db, logger, PROJECT_ID, "2026-12-01", "2027-01-01");
+    expect(even.success && even.data.reviews).toBe(60_002);
+    // Middle two: 31,000 and 31,001 micros.
+    expect(even.success && even.data.medianUsd).toBeCloseTo(0.0310005, 10);
   });
 
   it("has no median when nothing priced ran", async () => {

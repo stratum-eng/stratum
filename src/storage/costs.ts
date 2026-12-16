@@ -1,4 +1,3 @@
-import { type ReviewCostRow, summarizeReviewCosts } from "../billing/review-cost-report";
 import { noticeUsageThresholds } from "../billing/usage-notifications";
 import type { Env } from "../types";
 import { AppError } from "../utils/errors";
@@ -454,12 +453,13 @@ export async function getChangeCostSummary(
  * One project's AI reviews for a period (SI-220), for its settings page.
  *
  * `reviews`, `totalUsd` and `medianUsd` cover the reviews that called a model
- * and carry a dollar figure, read and summarized exactly as the weekly cost
- * report does (`src/billing/review-cost-report.ts`), so the two cannot
- * disagree about what a review cost. `notPriced` counts reviews that called a
- * model but recorded no dollars (run on the project's own key, or a model
- * with no price): they are left out of the total and the median rather than
- * counted as free.
+ * and carry a dollar figure, by the weekly cost report's rule
+ * (`src/billing/review-cost-report.ts`): a run that charged $0 and recorded no
+ * tokens called no model (a skip, or a refusal before any call) and is not a
+ * review. `notPriced` counts reviews that finished, called a model and
+ * recorded no dollars (the project's own key, or a model with no price): they
+ * are left out of the total and the median rather than counted as free. A run
+ * still in progress has recorded no review coverage yet and is in neither.
  */
 export interface ProjectReviewCosts {
   reviews: number;
@@ -469,15 +469,19 @@ export interface ProjectReviewCosts {
   notPriced: number;
 }
 
-/** Rows read for one project's month. Far above a month's reviews; a bound, not a sample. */
-const MAX_PROJECT_REVIEW_ROWS = 50_000;
+const MICROS_PER_USD = 1_000_000;
 
-/** A review run as read: no dollars recorded is `null`, which the weekly report never reads. */
-type ProjectReviewRow = Omit<ReviewCostRow, "usd_micros"> & { usd_micros: number | null };
+/** The `llm` runs on one project's changes in the period, as `r`. */
+const PROJECT_REVIEW_RUNS = `FROM eval_runs r JOIN changes c ON c.id = r.change_id
+  WHERE c.project_id = ? AND r.evaluator_type = 'llm' AND r.ran_at >= ? AND r.ran_at < ?`;
+
+/** A review that called a model and recorded what it cost. */
+const PRICED = "r.usd_micros >= 0 AND NOT (r.usd_micros = 0 AND r.llm_tokens IS NULL)";
 
 /**
  * AI review runs on `projectId`'s changes between `start` (inclusive) and
- * `end` (exclusive), as `YYYY-MM-DD` days. Read-only.
+ * `end` (exclusive), as `YYYY-MM-DD` days. Read-only, and aggregated in SQL so
+ * no month is too large to count in full: the median reads at most two rows.
  */
 export async function getProjectReviewCosts(
   db: D1Database,
@@ -487,26 +491,38 @@ export async function getProjectReviewCosts(
   end: string,
 ): Promise<Result<ProjectReviewCosts, AppError>> {
   try {
-    const result = await db
+    const totals = await db
       .prepare(
-        `SELECT r.usd_micros AS usd_micros, r.llm_tokens AS llm_tokens, r.llm_model AS llm_model,
-           r.review IS NOT NULL AS has_review
-         FROM eval_runs r JOIN changes c ON c.id = r.change_id
-         WHERE c.project_id = ? AND r.evaluator_type = 'llm' AND r.ran_at >= ? AND r.ran_at < ?
-           AND (r.usd_micros IS NOT NULL OR r.llm_tokens IS NOT NULL)
-         LIMIT ?`,
+        `SELECT
+           COALESCE(SUM(CASE WHEN ${PRICED} THEN 1 ELSE 0 END), 0) AS reviews,
+           COALESCE(SUM(CASE WHEN ${PRICED} THEN r.usd_micros ELSE 0 END), 0) AS total_micros,
+           COALESCE(SUM(CASE WHEN r.usd_micros IS NULL AND r.llm_tokens IS NOT NULL
+             AND r.review IS NOT NULL THEN 1 ELSE 0 END), 0) AS not_priced
+         ${PROJECT_REVIEW_RUNS}`,
       )
-      .bind(projectId, start, end, MAX_PROJECT_REVIEW_ROWS)
-      .all<ProjectReviewRow>();
-    const rows = result.results ?? [];
-    const priced = rows.filter((row): row is ReviewCostRow => row.usd_micros !== null);
-    const notPriced = rows.filter((row) => row.usd_micros === null).length;
-    const { overall } = summarizeReviewCosts(priced);
+      .bind(projectId, start, end)
+      .first<{ reviews: number; total_micros: number; not_priced: number }>();
+    const reviews = totals?.reviews ?? 0;
+    let medianUsd: number | null = null;
+    if (reviews > 0) {
+      // The middle one, or the mean of the middle two, as the weekly report takes it.
+      const middle = await db
+        .prepare(
+          `SELECT r.usd_micros AS usd_micros ${PROJECT_REVIEW_RUNS} AND ${PRICED}
+           ORDER BY r.usd_micros LIMIT ? OFFSET ?`,
+        )
+        .bind(projectId, start, end, reviews % 2 === 1 ? 1 : 2, Math.floor((reviews - 1) / 2))
+        .all<{ usd_micros: number }>();
+      const values = (middle.results ?? []).map((row) => row.usd_micros);
+      if (values.length > 0) {
+        medianUsd = values.reduce((sum, v) => sum + v, 0) / values.length / MICROS_PER_USD;
+      }
+    }
     return ok({
-      reviews: overall?.reviews ?? 0,
-      totalUsd: overall?.totalUsd ?? 0,
-      medianUsd: overall ? overall.medianUsd : null,
-      notPriced,
+      reviews,
+      totalUsd: (totals?.total_micros ?? 0) / MICROS_PER_USD,
+      medianUsd,
+      notPriced: totals?.not_priced ?? 0,
     });
   } catch (error) {
     const appError =
