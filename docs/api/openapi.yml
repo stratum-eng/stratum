@@ -4266,6 +4266,66 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/changes/{id}/review-findings/{findingKey}/feedback:
+    parameters:
+      - $ref: "#/components/parameters/ChangeId"
+      - name: findingKey
+        in: path
+        required: true
+        description: >
+          `<eval run id>.<index>`: the id of an AI review run in the change's
+          `evalRuns` and the finding's place in that run's `issues`, counting
+          from 0. Only a line that starts with a severity such as `[major]` is
+          a finding.
+        schema: { type: string }
+    post:
+      operationId: markReviewFinding
+      tags: [reviews]
+      summary: Mark an AI review finding useful or wrong (SI-263)
+      description: |
+        Records whether one AI review finding was right, so review precision
+        can be measured on real changes. One mark per person or agent per
+        finding; marking again replaces it. Needs write access to the project;
+        agent tokens may mark. The weekly AI review cost report counts the
+        marks per model, with the verifier pass on or off. Marks are kept for
+        180 days.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verdict]
+              properties:
+                verdict: { type: string, enum: [useful, wrong] }
+                note: { type: string, description: "With `wrong` only: one line on why; the first 200 characters are kept" }
+      responses:
+        "200":
+          description: Marked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  feedback:
+                    type: object
+                    properties:
+                      findingKey: { type: string }
+                      verdict: { type: string, enum: [useful, wrong] }
+                      at: { type: string, format: date-time }
+                      finding: { type: string, description: The finding's text }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The caller can read the change but not write to the project
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/changes/{id}/reviews:
     parameters:
       - $ref: "#/components/parameters/ChangeId"

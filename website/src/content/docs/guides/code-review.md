@@ -693,6 +693,24 @@ evaluators:
 - A reviewer that answers in the older form, with no severities, is judged as
   before.
 
+### Marking findings useful or wrong
+
+Each AI review finding on the change page has **Mark useful** and **Mark
+wrong**, for anyone who can write to the project. **Mark wrong** takes an
+optional one-line reason. You have one mark per finding, and marking again
+replaces it. The marks measure how often the review is right on real changes,
+and whether the verifier pass (`verify`) drops the findings people mark wrong.
+
+The same is `POST /api/changes/{id}/review-findings/{findingKey}/feedback`
+with `{ "verdict": "useful" | "wrong", "note": "..." }`, and the
+`stratum_mark_review_finding` tool, which agents may call too. A finding's
+key is `<eval run id>.<index>`: the AI review run's id and the finding's
+place in that run's `issues`, counting from 0. Marks are kept for 180 days.
+
+On an instance that posts the weekly AI review cost report, the report counts
+the findings marked useful and wrong that week, per model and with the
+verifier on or off.
+
 ## What AI review costs a project this month
 
 A project's **Settings** page shows, under *AI review this month*, how many
