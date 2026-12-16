@@ -86,6 +86,16 @@ export const MAX_REVIEW_ATTEMPTS = 2;
 export const REVIEW_RETRY_AFTER_MS = 3 * 60 * 60 * 1000;
 /** Failed reviews on one commit after which the merge pass stops retrying for good. */
 export const MAX_REVIEW_FAILURES = 6;
+/**
+ * claude-review.yml's steps that show a dispatched run stopped at the daily
+ * review cap: the cap step ran and the review step was skipped. Such a run
+ * reviewed nothing and says nothing about the commit, so it isn't a failure: the
+ * merge pass waits for the cap to reset at 00:00 UTC and starts the review again
+ * (Dec 15, 2026: PR #810 sat green for a day because two capped runs set off the
+ * 3-hour wait, which ran past the workshop's last hour).
+ */
+export const REVIEW_CAP_STEP = "Daily review cap";
+export const REVIEW_STEP = "Claude Code review";
 /** The most assignments a plan is read for; anything past this is dropped unread. */
 export const MAX_PLAN_LENGTH = 10;
 /** Marks the plan step's line for a task it starts; `startedToday` counts these. */
@@ -496,11 +506,16 @@ export function mergeDecision({
     return { action: "blocked", reasons: [`${unresolvedThreads} unresolved review thread(s)`] };
   }
 
-  const reviewRuns = claudeReviewRuns ?? [];
-  if (reviewRuns.some((run) => run.status !== "completed")) {
+  const allRuns = claudeReviewRuns ?? [];
+  if (allRuns.some((run) => run.status !== "completed")) {
     return { action: "wait", reasons: ["the Claude Code review is still running"] };
   }
-  if (!reviewRuns.some((run) => run.conclusion === "success")) {
+  if (!allRuns.some((run) => run.conclusion === "success")) {
+    // A run stopped at the daily cap reviewed nothing, so it never counts as a
+    // failure. One from today means the cap is still spent, so wait for 00:00
+    // UTC; one from an earlier day doesn't count at all. A run with no time
+    // reads as long ago.
+    const reviewRuns = allRuns.filter((run) => run.capped !== true);
     const failed = reviewRuns.length;
     if (failed >= MAX_REVIEW_FAILURES) {
       return {
@@ -510,15 +525,25 @@ export function mergeDecision({
         ],
       };
     }
+    const today = now.toISOString().slice(0, 10);
+    const cappedToday = allRuns.some(
+      (run) =>
+        run.capped === true &&
+        runTime(run) > 0 &&
+        new Date(runTime(run)).toISOString().slice(0, 10) === today,
+    );
+    if (cappedToday) {
+      return {
+        action: "wait",
+        reasons: [
+          "the daily Claude Code review cap was reached today; the review starts again after 00:00 UTC, when the cap resets",
+        ],
+      };
+    }
     if (failed >= MAX_REVIEW_ATTEMPTS) {
       // A run with no time (GitHub always gives one) reads as long ago, so it
       // can't hold the pull request forever; MAX_REVIEW_FAILURES still ends it.
-      const lastFailed = Math.max(
-        ...reviewRuns.map((run) => {
-          const at = Date.parse(run.updated_at ?? run.created_at ?? "");
-          return Number.isNaN(at) ? 0 : at;
-        }),
-      );
+      const lastFailed = Math.max(...reviewRuns.map((run) => runTime(run)));
       if (now.getTime() - lastFailed < REVIEW_RETRY_AFTER_MS) {
         return {
           action: "wait",
@@ -548,6 +573,24 @@ export function mergeDecision({
     return { action: "wait", reasons: [`GitHub reports the merge state as ${pr.mergeable_state}`] };
   }
   return { action: "merge", reasons: ["every check green, reviews finished, nothing unresolved"] };
+}
+
+/** When a workflow run last changed, in ms, or 0 when GitHub gave no usable time. */
+function runTime(run) {
+  const at = Date.parse(run.updated_at ?? run.created_at ?? "");
+  return Number.isNaN(at) ? 0 : at;
+}
+
+/**
+ * Whether a dispatched review run stopped at the daily cap: its cap step ran and
+ * its review step was skipped. Anything else (a step that failed, a run that
+ * never reached the cap, jobs GitHub didn't list) reads as an ordinary failure.
+ */
+export function stoppedAtCap(jobs) {
+  const steps = (jobs ?? []).flatMap((job) => job.steps ?? []);
+  const cap = steps.find((step) => step.name === REVIEW_CAP_STEP);
+  const review = steps.find((step) => step.name === REVIEW_STEP);
+  return cap?.conclusion === "success" && review?.conclusion === "skipped";
 }
 
 /** The dispatched Claude Code review's run name, so a later pass can find it. */
@@ -1715,9 +1758,28 @@ export async function mergePass({ github, context, core }) {
         event: "workflow_dispatch",
         per_page: 50,
       });
-      const claudeReviewRuns = reviewRunsData.workflow_runs.filter(
-        (run) =>
-          run.event === "workflow_dispatch" && run.display_title === reviewRunName(pr.number, sha),
+      const claudeReviewRuns = await Promise.all(
+        reviewRunsData.workflow_runs
+          .filter(
+            (run) =>
+              run.event === "workflow_dispatch" &&
+              run.display_title === reviewRunName(pr.number, sha),
+          )
+          .map(async (run) => {
+            if (run.status !== "completed" || run.conclusion === "success") return run;
+            // A failed run: did it stop at the daily cap? If GitHub won't say, it
+            // counts as a failure, which only slows the retry.
+            try {
+              const { data } = await github.rest.actions.listJobsForWorkflowRun({
+                owner,
+                repo,
+                run_id: run.id,
+              });
+              return { ...run, capped: stoppedAtCap(data.jobs) };
+            } catch {
+              return run;
+            }
+          }),
       );
       const decision = mergeDecision({
         pr,
