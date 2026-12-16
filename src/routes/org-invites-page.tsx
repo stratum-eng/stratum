@@ -12,9 +12,10 @@
  *   GET  /orgs/:slug/members                  the org's members and their roles (SI-247)
  *   POST /orgs/:slug/members/:uid/role        change a member's role (SI-247)
  *   POST /orgs/:slug/members/add              add an existing account by username (SI-240)
+ *   GET  /orgs/:slug/usage                    this month's AI review count and cost (SI-258)
  *
- * The invites and members pages are shown only to the org's admins, signed in
- * with a browser session; everyone else gets the ordinary 404, so the pages
+ * The invites, members and usage pages are shown only to the org's admins,
+ * signed in with a browser session; everyone else gets the ordinary 404, so the pages
  * don't advertise which orgs exist.
  * Sending goes through the API's own path (`inviteToOrg`), so the cap, the
  * invite-only rule, the audit and the same answer for every address all hold
@@ -40,6 +41,7 @@ import {
   orgInviteState,
   withdrawOrgInvite,
 } from "../storage/org-invites";
+import { readOrgUsage } from "../storage/org-usage";
 import {
   type Org,
   addOrgMemberIfAbsent,
@@ -54,6 +56,7 @@ import type { Env } from "../types";
 import { notFoundResponse, serverErrorResponse } from "../ui/pages/error";
 import { type OrgInviteRow, type OrgInvitesNotice, OrgInvitesPage } from "../ui/pages/org-invites";
 import { type OrgMembersNotice, OrgMembersPage } from "../ui/pages/org-members";
+import { OrgUsagePage } from "../ui/pages/org-usage";
 import { NotFoundError } from "../utils/errors";
 import { type Logger, createLogger } from "../utils/logger";
 import { validateEmail } from "../utils/validation";
@@ -463,6 +466,21 @@ async function renderMembers(
     opts.status ?? 200,
   );
 }
+
+app.get("/:slug/usage", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { user, org, logger } = access;
+  // A failed read is its own state on the page, never zero reviews.
+  const usage = await readOrgUsage(c.env, logger, org, new Date());
+  return c.html(
+    <OrgUsagePage
+      user={user}
+      org={{ slug: org.slug, name: org.name }}
+      usage={usage.success ? usage.data : null}
+    />,
+  );
+});
 
 app.get("/:slug/members", async (c) => {
   const access = await orgAdminSession(c);

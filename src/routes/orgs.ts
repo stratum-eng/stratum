@@ -1,5 +1,6 @@
 import { type Context, Hono } from "hono";
 import { recordAudit } from "../storage/audit";
+import { readOrgUsage } from "../storage/org-usage";
 import {
   type Org,
   addOrgMember,
@@ -584,6 +585,41 @@ app.get("/:slug/teams", async (c) => {
 
   logger.debug("Teams listed", { orgId: org.id, count: result.data.length });
   return ok({ teams: result.data });
+});
+
+/**
+ * This month's AI review count and cost for the org and each of its projects
+ * (SI-258), as the org usage page shows them. Org admins only: anyone else,
+ * a member included, gets the same 404 as a missing org.
+ */
+app.get("/:slug/usage", async (c) => {
+  const { slug } = c.req.param();
+  const logger = createLogger({ path: c.req.path, slug });
+  const orgResult = await getOrgBySlug(c.env.DB, logger, slug);
+  if (!orgResult.success) return notFound("Org", slug);
+  const org = orgResult.data;
+  const callerId = c.get("userId") ?? c.get("agentOwnerId");
+  const admin = callerId
+    ? await isOrgAdmin(c.env.DB, logger, org.id, callerId)
+    : { success: true as const, data: false };
+  if (!admin.success || !admin.data) return notFound("Org", slug);
+
+  const usage = await readOrgUsage(c.env, logger, org, new Date());
+  if (!usage.success) return c.json({ error: "Failed to read the org's usage" }, 500);
+  return ok({
+    month: usage.data.month,
+    org: usage.data.org,
+    projects: usage.data.projects.map(
+      ({ path, name, reviews, totalUsd, medianUsd, notPriced }) => ({
+        project: path,
+        name,
+        reviews,
+        totalUsd,
+        medianUsd,
+        notPriced,
+      }),
+    ),
+  });
 });
 
 app.delete("/:slug/teams/:id", async (c) => {
