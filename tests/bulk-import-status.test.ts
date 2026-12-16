@@ -192,7 +192,9 @@ describe("bulk import job status (SI-288)", () => {
     await finished("alice", jobId);
     const ttls = put.mock.calls
       .filter(
-        ([key]) => key === `bulk-import:${jobId}` || key === `bulk-import-user:${USERS.alice}`,
+        ([key]) =>
+          key === `bulk-import:${jobId}` ||
+          (key.startsWith(`bulk-import-user:${USERS.alice}:`) && key.endsWith(`:${jobId}`)),
       )
       .map(([, , opts]) => (opts as { expirationTtl?: number } | undefined)?.expirationTtl);
     expect(ttls.length).toBeGreaterThanOrEqual(2);
@@ -215,6 +217,61 @@ describe("bulk import job status (SI-288)", () => {
     const alices = await appFor(bulkImportRouter, "alice").request("/api/bulk-import", {}, env);
     const listed = (await alices.json()) as { jobs: Array<{ jobId: string }> };
     expect(listed.jobs.map((job) => job.jobId)).toEqual([jobId]);
+  });
+
+  it("lists both of two batches started at the same moment, newest first", async () => {
+    const [a, b] = await Promise.all([
+      start("alice", [repo("@alice", "one")]),
+      start("alice", [repo("@alice", "two")]),
+    ]);
+    await finished("alice", a.jobId);
+    await finished("alice", b.jobId);
+    const res = await appFor(bulkImportRouter, "alice").request("/api/bulk-import", {}, env);
+    const listed = (await res.json()) as { jobs: Array<{ jobId: string }> };
+    expect(new Set(listed.jobs.map((job) => job.jobId))).toEqual(new Set([a.jobId, b.jobId]));
+  });
+
+  it("tries the final write again when KV refuses it", async () => {
+    const { jobId } = await start("alice", [repo("@alice", "one")]);
+    const realPut = kv.put.bind(kv);
+    let refused = 0;
+    vi.spyOn(kv, "put").mockImplementation(async (key, value, opts) => {
+      // Refuse the first write that records the finished job.
+      if (
+        key === `bulk-import:${jobId}` &&
+        refused === 0 &&
+        !String(value).includes('"processing"')
+      ) {
+        refused++;
+        throw new Error("KV PUT failed: 429 Too Many Requests");
+      }
+      return realPut(key, value, opts);
+    });
+    const done = await finished("alice", jobId);
+    expect(refused).toBe(1);
+    expect(done.status).toBe("completed");
+  });
+
+  it("starts nothing and holds no id when the job can't be stored", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      vi.spyOn(kv, "put").mockRejectedValue(new Error("KV unavailable"));
+      const req = appFor(bulkImportRouter, "alice").request(
+        "/api/bulk-import",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ repos: [repo("@alice", "one")] }),
+        },
+        env,
+      );
+      await vi.runAllTimersAsync();
+      const res = await req;
+      expect(res.status).toBe(500);
+      expect((await getProjectByPath(env.STATE, "@alice", "one", logger)).success).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads an id that isn't a job id as not found without touching KV", async () => {

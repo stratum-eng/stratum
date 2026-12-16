@@ -31,7 +31,15 @@ import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
-import { badRequest, created, forbidden, notFound, ok, unauthorized } from "../utils/response";
+import {
+  badRequest,
+  created,
+  forbidden,
+  internalError,
+  notFound,
+  ok,
+  unauthorized,
+} from "../utils/response";
 import { isValidNamespace, isValidSlug, validateCloneDepth } from "../utils/validation";
 import { resolveImportTargetOwner } from "./projects";
 
@@ -42,8 +50,11 @@ const MAX_BULK_IMPORT_BODY_BYTES = 1024 * 1024;
 
 /**
  * Bulk import jobs live in KV (SI-288), so their status reads the same from
- * every isolate: `bulk-import:<id>` holds the job, and `bulk-import-user:<userId>`
- * the owner's job ids, newest first. Both expire a week after their last write.
+ * every isolate: `bulk-import:<id>` holds the job, and the owner has one key per
+ * job under `bulk-import-user:<userId>:`, named so KV's sorted list gives the
+ * newest first. A key per job means two batches started at once can't drop
+ * each other from the list, as a shared list rewritten by each could. All
+ * expire a week after their last write.
  */
 const JOB_TTL_SECONDS = 7 * 24 * 60 * 60;
 const MAX_LISTED_JOBS = 50;
@@ -52,7 +63,12 @@ const MIN_PROGRESS_WRITE_MS = 1000;
 const JOB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const jobKey = (jobId: string) => `bulk-import:${jobId}`;
-const userIndexKey = (userId: string) => `bulk-import-user:${userId}`;
+const userIndexPrefix = (userId: string) => `bulk-import-user:${userId}:`;
+/** Newest first in KV's ascending key order: the time counts down. */
+const userIndexKey = (userId: string, jobId: string, createdAtMs: number) =>
+  `${userIndexPrefix(userId)}${String(Number.MAX_SAFE_INTEGER - createdAtMs).padStart(16, "0")}:${jobId}`;
+/** Tries for a write that has to land: the first job write and the final one. */
+const REQUIRED_WRITE_ATTEMPTS = 3;
 
 /**
  * The running batch's own copy of each job. Only the request that started a
@@ -60,26 +76,59 @@ const userIndexKey = (userId: string) => `bulk-import-user:${userId}`;
  * written from them whole, never read back and patched.
  */
 const runningJobs = new Map<string, BulkImportJob>();
+/** When each running job's last write started, and the write still in flight. */
 const lastJobWrite = new Map<string, number>();
+const jobWriteInFlight = new Map<string, Promise<boolean>>();
 
-/** Write a job to KV. Failures are logged: the import itself goes on. */
-async function saveJob(env: Env, job: BulkImportJob, logger: Logger): Promise<void> {
-  try {
-    await env.STATE.put(jobKey(job.id), JSON.stringify(job), { expirationTtl: JOB_TTL_SECONDS });
-    lastJobWrite.set(job.id, Date.now());
-  } catch (error) {
-    logger.warn("Could not save bulk import job status", {
-      jobId: job.id,
-      error: error instanceof Error ? error.message : String(error),
+/**
+ * Write a job to KV, once. The slot is taken before the write is awaited, so
+ * repos finishing together see it and skip, rather than all writing the key in
+ * the same second. Answers whether the write landed; a failure is logged.
+ */
+function saveJob(env: Env, job: BulkImportJob, logger: Logger): Promise<boolean> {
+  lastJobWrite.set(job.id, Date.now());
+  const write = env.STATE.put(jobKey(job.id), JSON.stringify(job), {
+    expirationTtl: JOB_TTL_SECONDS,
+  })
+    .then(() => true)
+    .catch((error: unknown) => {
+      logger.warn("Could not save bulk import job status", {
+        jobId: job.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    })
+    .finally(() => {
+      if (jobWriteInFlight.get(job.id) === write) jobWriteInFlight.delete(job.id);
     });
-  }
+  jobWriteInFlight.set(job.id, write);
+  return write;
 }
 
 /** Save progress after a repo finishes, at most once a second per job. */
 async function saveProgress(env: Env, job: BulkImportJob, logger: Logger): Promise<void> {
-  const last = lastJobWrite.get(job.id) ?? 0;
-  if (Date.now() - last < MIN_PROGRESS_WRITE_MS) return;
+  if (jobWriteInFlight.has(job.id)) return;
+  if (Date.now() - (lastJobWrite.get(job.id) ?? 0) < MIN_PROGRESS_WRITE_MS) return;
   await saveJob(env, job, logger);
+}
+
+/**
+ * A write that has to land: after any write in flight, a second after the last
+ * one started (KV's limit for one key), and tried again a second apart if KV
+ * refuses it. Logged as an error if every try fails.
+ */
+async function saveJobRequired(env: Env, job: BulkImportJob, logger: Logger): Promise<boolean> {
+  for (let attempt = 1; attempt <= REQUIRED_WRITE_ATTEMPTS; attempt++) {
+    await jobWriteInFlight.get(job.id);
+    const wait = MIN_PROGRESS_WRITE_MS - (Date.now() - (lastJobWrite.get(job.id) ?? 0));
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    if (await saveJob(env, job, logger)) return true;
+  }
+  logger.error("Bulk import job status was not saved", undefined, {
+    jobId: job.id,
+    status: job.status,
+  });
+  return false;
 }
 
 /** Read a job from KV; null when it is absent, expired or unreadable. */
@@ -97,16 +146,16 @@ export async function loadBulkImportJob(
   }
 }
 
-/** The owner's job ids, newest first. */
+/** The owner's job ids, newest first, at most MAX_LISTED_JOBS. */
 async function loadUserJobIds(env: Pick<Env, "STATE">, userId: string): Promise<string[]> {
-  const raw = await env.STATE.get(userIndexKey(userId));
-  if (raw === null) return [];
-  try {
-    const ids = JSON.parse(raw) as unknown;
-    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
-  } catch {
-    return [];
-  }
+  const prefix = userIndexPrefix(userId);
+  const listed = await env.STATE.list({ prefix, limit: MAX_LISTED_JOBS });
+  return listed.keys
+    .map((key) => key.name)
+    .sort()
+    .slice(0, MAX_LISTED_JOBS)
+    .map((name) => name.slice(name.lastIndexOf(":") + 1))
+    .filter((id) => JOB_ID.test(id));
 }
 
 /**
@@ -573,13 +622,18 @@ app.post("/", async (c) => {
   };
 
   runningJobs.set(jobId, job);
-  await saveJob(c.env, job, logger);
-  // Index it under the caller, newest first. Read-modify-write: two batches a
-  // caller starts in the same instant can drop one from the list, never show
-  // one to anyone else.
+  // The job has to be readable before its id is handed out, so nothing starts
+  // if it can't be stored: the holds go back and the caller can try again.
+  if (!(await saveJobRequired(c.env, job, logger))) {
+    runningJobs.delete(jobId);
+    lastJobWrite.delete(jobId);
+    for (const held of gauges.values()) await held.release?.();
+    return internalError("Could not start the bulk import. Try again.");
+  }
+  // Index it under the caller: a key of its own, so a batch started in the
+  // same instant can't drop it. A failure only leaves it out of the list.
   try {
-    const ids = [jobId, ...(await loadUserJobIds(c.env, userId)).filter((id) => id !== jobId)];
-    await c.env.STATE.put(userIndexKey(userId), JSON.stringify(ids.slice(0, MAX_LISTED_JOBS)), {
+    await c.env.STATE.put(userIndexKey(userId, jobId, Date.parse(job.createdAt)), "", {
       expirationTtl: JOB_TTL_SECONDS,
     });
   } catch (error) {
@@ -646,11 +700,9 @@ app.post("/", async (c) => {
       job.completedAt = new Date().toISOString();
     })
     .then(async () => {
-      // The final write always lands, a second after the last progress write
-      // at the soonest, so KV's one-write-a-second limit can't drop it.
-      const wait = MIN_PROGRESS_WRITE_MS - (Date.now() - (lastJobWrite.get(jobId) ?? 0));
-      if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-      await saveJob(c.env, job, logger);
+      // The final write waits out any write in flight and KV's one write a
+      // second, and is tried again if KV refuses it.
+      await saveJobRequired(c.env, job, logger);
       runningJobs.delete(jobId);
       lastJobWrite.delete(jobId);
     });
