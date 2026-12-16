@@ -215,7 +215,7 @@ describe("POST /api/changes/:id/github-pr refused for a GitHub App setup (SI-271
     expect(body.setupUrl).toBe("/github/app/setup");
     expect(body.error).toContain("Stratum can't open a pull request on acme-gh/widgets-repo yet.");
     expect(body.error).toContain(
-      "the Contents (read and write) and Pull requests (read and write) permissions",
+      "needs the Contents (read and write) and Pull requests (read and write) permissions on that repository, and at least one isn't granted",
     );
     expect(body.error).toContain("@acme");
     expect(body.error).not.toContain("987654");

@@ -108,8 +108,13 @@ export function githubSetupRefusal(
   const lead = `Stratum can't open a pull request on ${repoName} yet.`;
   let message: string;
   if (error.code === "GITHUB_APP_PERMISSION_DENIED") {
-    const missing = permissionWords(error.context) ?? "a permission it needs";
-    message = `${lead} The Stratum GitHub App is missing ${missing} on that repository. Grant it in the App's settings, accept the new permissions on the installation, and check that the installation is linked to ${owner}.`;
+    // GitHub says only that the token asked for these and at least one was not
+    // granted, so name what was asked for rather than calling all of it missing.
+    const asked = permissionWords(error.context);
+    const gap = asked
+      ? `needs ${asked} on that repository, and at least one isn't granted`
+      : "is missing a permission it needs on that repository";
+    message = `${lead} The Stratum GitHub App ${gap}. Grant it in the App's settings, accept the new permissions on the installation, and check that the installation is linked to ${owner}.`;
   } else {
     message = `${lead} Install the Stratum GitHub App on that repository and link it to ${owner}.`;
   }

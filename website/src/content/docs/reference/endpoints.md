@@ -1233,7 +1233,7 @@ setup page's path as `setupUrl`. The `code` is the same as before:
 |---|---|
 | `GITHUB_NOT_AUTHORIZED` | No App installation could be used (it is not installed on the repository, for example), and no operator binding names the project's owner |
 | `GITHUB_APP_NOT_AUTHORIZED` | The App is installed, but the installation is not linked to the project's owner |
-| `GITHUB_APP_PERMISSION_DENIED` | The App lacks a permission it needs on the repository; the message names it when it is known |
+| `GITHUB_APP_PERMISSION_DENIED` | The App lacks a permission it needs on the repository; when known, the message names the permissions asked for, at least one of which isn't granted |
 
 ```json
 {
