@@ -144,6 +144,9 @@ export type AuditAction =
   | "issues.github_import_started"
   // A project admin turned "Delete finished workspaces" on or off (SI-242).
   | "project.workspace_cleanup_changed"
+  // A personal project moved into an organization (SI-254). Records the old
+  // and new paths and the org; who may see the project changes with it.
+  | "project.moved"
   // Push mirror (#417). Configuring one decides where a project's history is
   // published, and resuming one is the only thing that clears a divergence, so
   // both name who did it. `mirror.diverged` is written by the system when a

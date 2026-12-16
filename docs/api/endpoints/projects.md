@@ -55,6 +55,44 @@ Returns `202 Accepted` with `{ "status": "deleting", "jobId": "del_…" }` — t
 cascade runs asynchronously and is idempotent/resumable. A mismatched `confirm`
 returns `400`; a non-owner returns `404`.
 
+## Move a project into an organization
+`POST /api/projects/{namespace}/{slug}/move`
+
+Moves a project from your personal namespace into an organization, so
+`@ada/api` becomes `@acme/api`. The project keeps its id, repository,
+branches, workspaces, changes, issues, settings and secrets. From then on the
+organization owns it: every member can see it at the level their team grants,
+and every token bound to the organization covers it. A project can't be moved
+back out of an organization this way.
+
+**Owner only**, and you must be an **admin of the organization** (its
+second-factor and IP rules apply). Agent tokens and tokens limited to one
+project can't move a project. The body names the organization and confirms the
+project's current path:
+
+```json
+{ "org": "acme", "confirm": "@ada/api" }
+```
+
+Returns `200` with `{ "project": {…}, "from": "@ada/api", "to": "@acme/api" }`.
+
+| Status | `code` | When |
+|---|---|---|
+| `400` | — | `org` is missing, or `confirm` isn't the exact path |
+| `403` | `NOT_ORG_ADMIN` | You aren't an admin of the organization |
+| `403` | `TOKEN_CANNOT_MOVE` | The token is limited to one project or organization |
+| `403` | `PRIVATE_LIMIT` | A private project would put the organization over its private-project limit |
+| `404` | — / `ORG_NOT_FOUND` | You don't own the project, or the organization doesn't exist |
+| `409` | `ALREADY_IN_ORG` | The project already belongs to an organization |
+| `409` | `TARGET_TAKEN` | The organization already has a project at that name, or one that moved away from it |
+| `409` | `CHANGE_EVALUATING` | A change is still being evaluated |
+| `409` | `IMPORT_RUNNING` | An import or sync is still running |
+| `409` | `GITHUB_NOT_LINKED` | The project is linked to a GitHub repository whose Stratum GitHub App installation isn't linked to the organization; link it in the organization's settings first |
+
+Workspace remotes keep working, since they don't contain the project's path.
+Links and API calls that use the old path don't follow the project yet; use the
+new path after the move.
+
 ## List Branches
 
 `GET /api/projects/{namespace}/{slug}/branches`
