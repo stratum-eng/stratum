@@ -323,6 +323,8 @@ export type RoleChangeOutcome = "changed" | "unchanged" | "not_member" | "last_a
  * Change an existing member's role (SI-247), never leaving the org without an
  * admin: a demotion of an admin happens only while another admin remains, in
  * the same write, so two admins demoting each other at once can't both win.
+ * The write also requires a different role, so of two identical changes at once
+ * only one reports (and audits) a change.
  */
 export async function setOrgMemberRole(
   db: D1Database,
@@ -339,11 +341,11 @@ export async function setOrgMemberRole(
   const result = await db
     .prepare(
       `UPDATE org_members SET role = ?
-        WHERE org_id = ? AND user_id = ?
+        WHERE org_id = ? AND user_id = ? AND role <> ?
           AND (? = 'admin' OR role <> 'admin'
                OR (SELECT COUNT(*) FROM org_members WHERE org_id = ? AND role = 'admin') > 1)`,
     )
-    .bind(role, orgId, userId, role, orgId)
+    .bind(role, orgId, userId, role, role, orgId)
     .run();
   if ((result.meta?.changes ?? 0) > 0) return "changed";
   // Nothing changed: the member left, or this was the org's last admin.
