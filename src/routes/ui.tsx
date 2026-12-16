@@ -13,6 +13,7 @@ import { resolveGitHubRepo } from "../github/sync";
 import { cannotMintLegacyCredential } from "../middleware/auth";
 import { setHtmlSecurityHeaders } from "../middleware/security-headers";
 import { NO_ANALYTICS_HEADER } from "../middleware/web-analytics";
+import { awaitingForViewer, awaitingIn, listDashboardCandidates } from "../services/awaiting-you";
 import { type ChangeDiffView, loadChangeDiff } from "../services/change-diff";
 import { CI_DEADLINE_ALLOWANCE_MS, ciMinutesView } from "../services/ci-executor";
 import { userConnectionConfig } from "../services/github-pr-author";
@@ -105,7 +106,6 @@ import {
   getProject,
   getProjectByPath,
   getWorkspace,
-  listProjects,
   listProjectsByNamespace,
   listWorkspaces,
 } from "../storage/state";
@@ -130,6 +130,7 @@ import {
 import { parseUnifiedDiff } from "../ui/components/diff-view";
 import { getFileContent, isValidFilePath } from "../ui/file-content";
 import { ActivityPage } from "../ui/pages/activity";
+import { AwaitingPage } from "../ui/pages/awaiting";
 import { BranchesPage } from "../ui/pages/branches";
 import { ChangeDetailPage, type ChangeDetailPromotionWaiting } from "../ui/pages/change-detail";
 import { ChangesPage } from "../ui/pages/changes";
@@ -200,7 +201,6 @@ import {
   externalPullRequestForViewer,
   importProgressForViewer,
 } from "../utils/reader-views";
-import { type Result, ok } from "../utils/result";
 import { isValidNamespace, isValidSlug } from "../utils/validation";
 import { importNotice, loadMergePolicyCached } from "./changes";
 import { canManageSecrets, secretErrorMessage } from "./deployments";
@@ -268,50 +268,6 @@ async function resolveIssueAuthors(
     ),
   );
   return Object.fromEntries(entries);
-}
-
-/**
- * The projects the dashboard could show this caller, before the membership
- * filter decides which it does.
- *
- * A signed-in user's projects live under their own namespace (creation puts a
- * personal project at `@<username>`, and a rename moves them) or under an org
- * they are a member of (`@<org slug>`; org access requires membership). So
- * listing those namespaces finds every project the membership filter could
- * keep, without reading every project in the instance — which grows with the
- * instance, not with the caller. The filter still runs over the result, so a
- * narrower list can only hide a project, never expose one.
- *
- * Signed out, nothing can match, so nothing is read. Anything else (an agent,
- * or an org lookup that failed) falls back to the full listing.
- */
-async function listDashboardCandidates(
-  env: Env,
-  user: { id: string; username: string } | null,
-  userId: string | undefined,
-  agentOwnerId: string | undefined,
-  logger: Logger,
-): Promise<Result<ProjectEntry[], AppError>> {
-  if (!userId && !agentOwnerId) return ok([]);
-  if (!userId || !user || user.id !== userId) return listProjects(env.STATE, logger);
-
-  const orgs = await listOrgsForUser(env.DB, logger, userId);
-  if (!orgs.success) {
-    logger.warn("Falling back to the full project list for the dashboard", {
-      error: orgs.error.message,
-    });
-    return listProjects(env.STATE, logger);
-  }
-  const namespaces = [getUserNamespace(user.username), ...orgs.data.map((org) => `@${org.slug}`)];
-  const listed = await Promise.all(
-    [...new Set(namespaces)].map((ns) => listProjectsByNamespace(env.STATE, ns, logger)),
-  );
-  const projects: ProjectEntry[] = [];
-  for (const result of listed) {
-    if (!result.success) return result;
-    projects.push(...result.data);
-  }
-  return ok(projects);
 }
 
 /**
@@ -498,12 +454,13 @@ app.get("/", async (c) => {
 
   logger.debug("Rendering home page", { projectCount: view.length });
   const publicProject = !user && view.length === 0 ? await welcomeProject(c.env, logger) : null;
-  const [orgInvites, inviteNotice] = user
+  const [orgInvites, inviteNotice, awaitingCount] = user
     ? await Promise.all([
         dashboardInvites(c, user, logger),
         dashboardInviteNotice(c, user.id, logger),
+        dashboardAwaitingCount(c, memberProjects, logger),
       ])
-    : [[], null];
+    : [[], null, undefined];
   // The setup steps show only on an empty dashboard, so only it pays for their reads.
   const setup =
     user && view.length === 0
@@ -518,6 +475,56 @@ app.get("/", async (c) => {
       orgInvites={orgInvites}
       inviteNotice={inviteNotice}
       setup={setup}
+      awaitingCount={awaitingCount}
+    />,
+  );
+});
+
+/**
+ * How many changes wait on the signed-in person (SI-299), for the dashboard's
+ * notice and its menu link. From the projects the dashboard already listed,
+ * so it costs the org lookups of the write check and one changes query; a
+ * failed read shows no count rather than fail the page.
+ */
+async function dashboardAwaitingCount(
+  c: Context<{ Bindings: Env }>,
+  memberProjects: ProjectEntry[],
+  logger: ReturnType<typeof createLogger>,
+): Promise<number | undefined> {
+  const result = await awaitingIn(c.env, logger, awaitingViewer(c), memberProjects);
+  return result.success ? result.data.changes.length : undefined;
+}
+
+/** The caller, as the "Awaiting you" list decides who sees what. */
+function awaitingViewer(c: Context<{ Bindings: Env }>) {
+  return {
+    userId: c.get("userId"),
+    agentId: c.get("agentId"),
+    agentOwnerId: c.get("agentOwnerId"),
+    binding: credentialBindingFrom(c),
+  };
+}
+
+// GET /awaiting — every change across the person's projects that only a
+// person can promote (SI-299). A person only: an agent has no user here and
+// is sent to sign in, like every other signed-in page.
+app.get("/awaiting", async (c) => {
+  const logger = createLogger({ path: c.req.path, userId: c.get("userId") });
+  const user = await getCurrentUser(c, logger);
+  if (!user) return c.redirect("/auth/login");
+  const result = await awaitingForViewer(c.env, logger, awaitingViewer(c), user);
+  if (!result.success) {
+    return c.html(
+      errorPage(500, "Could not load the changes waiting on you. Try again.", user),
+      500,
+    );
+  }
+  return c.html(
+    <AwaitingPage
+      user={user}
+      changes={result.data.changes}
+      hasMore={result.data.hasMore}
+      usageNotice={await usageBannerFor(c, logger)}
     />,
   );
 });

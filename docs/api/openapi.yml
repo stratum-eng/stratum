@@ -5505,6 +5505,60 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/me/awaiting:
+    get:
+      operationId: listMyAwaitingChanges
+      tags: [changes]
+      summary: Changes waiting on you to promote them
+      description: >-
+        Every accepted change, across the projects you can write to (yours and
+        your orgs'), that only a person can promote: it edits GitHub workflows
+        or the merge-protection config, so an agent's promotion is refused
+        (`PROMOTION_NEEDS_PERSON`). Longest waiting first, at most 200
+        (`hasMore` says there were more). Only projects that promote to GitHub
+        count; changes waiting on your approval under `merge.requiredApprovals`
+        are not listed. An org's second-factor and IP-allowlist policies apply,
+        as they do to promoting. The same rows as the `/awaiting` page. User
+        credentials only: an agent token, or an OAuth grant bound to an agent,
+        gets 401.
+      responses:
+        "200":
+          description: The changes waiting on you
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  changes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        title:
+                          type: string
+                          description: The change's title, else its workspace name, else its id
+                        project: { type: string, description: "`@namespace/slug`" }
+                        reason: { type: string, enum: [github_workflows, protected_config] }
+                        reasonText:
+                          type: string
+                          description: >-
+                            Why it needs a person, in words ("Edits GitHub workflows",
+                            "Edits merge protection config")
+                        waitingSince:
+                          type: string
+                          format: date-time
+                          description: >-
+                            When an agent was first refused promoting this revision,
+                            else when it was last evaluated
+                        url: { type: string, description: The change page, where Promote is }
+                  count: { type: integer, description: How many are listed }
+                  hasMore: { type: boolean }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/orgs/{slug}/invites/{id}/resend:
     parameters:
       - $ref: "#/components/parameters/OrgSlug"

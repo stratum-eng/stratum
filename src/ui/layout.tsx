@@ -12,7 +12,7 @@ import { StylesheetLinks } from "./stylesheet";
  * links, so a page cannot claim an "active" link that does not exist, and
  * adding a link means adding it here where the compiler lists every caller.
  */
-export type NavItem = "new" | "settings";
+export type NavItem = "new" | "settings" | "awaiting";
 
 interface LayoutProps {
   title: string;
@@ -36,6 +36,13 @@ interface LayoutProps {
    * that do not thread it simply do not warn.
    */
   usageNotice?: UsageBannerNotice | null | undefined;
+  /**
+   * How many changes wait on this person (SI-299), for the account menu's
+   * "Awaiting you" link. A prop for the same reason as `usageNotice`: only the
+   * pages that already read it (the dashboard and the list itself) pass it, so
+   * no other page pays for the read. Absent, the link shows with no count.
+   */
+  awaitingCount?: number | undefined;
   children?: unknown;
 }
 
@@ -115,6 +122,7 @@ export const Layout: FC<LayoutProps> = ({
   refreshSeconds,
   active,
   usageNotice,
+  awaitingCount,
   children,
 }) => {
   const current = (item: NavItem) => (active === item ? "page" : undefined);
@@ -186,7 +194,11 @@ export const Layout: FC<LayoutProps> = ({
                 */}
                 <details class="nav-user-menu">
                   <summary
-                    class={active === "settings" ? "nav-user nav-user-current" : "nav-user"}
+                    class={
+                      active === "settings" || active === "awaiting"
+                        ? "nav-user nav-user-current"
+                        : "nav-user"
+                    }
                     data-ph="nav-user-menu"
                   >
                     <span class="nav-user-name" title={`@${user.username}`}>
@@ -196,6 +208,22 @@ export const Layout: FC<LayoutProps> = ({
                   </summary>
                   <div class="nav-user-panel">
                     <p class="nav-user-handle">Signed in as @{user.username}</p>
+                    <a
+                      href="/awaiting"
+                      class="nav-auth-link"
+                      data-ph="nav-awaiting"
+                      aria-current={current("awaiting")}
+                    >
+                      Awaiting you
+                      {awaitingCount !== undefined && awaitingCount > 0 && (
+                        <span class="badge badge-warning badge-count">
+                          {awaitingCount}
+                          <span class="visually-hidden">
+                            {awaitingCount === 1 ? " change" : " changes"}
+                          </span>
+                        </span>
+                      )}
+                    </a>
                     <a href="/settings#account" class="nav-auth-link" data-ph="nav-profile">
                       Profile
                     </a>

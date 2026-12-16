@@ -330,7 +330,7 @@ different files. Put a rule in its area's module; add a new module (and a part i
 | `repo.ts` | File tree, file viewer, repo page, READMEs, Markdown alerts, callouts, sync line, commits |
 | `changes.ts` | The change page and the changes list |
 | `diff.ts` | Syntax highlighting and the diff viewer |
-| `issues.ts`, `deployments.ts`, `activity.ts`, `webhooks.ts`, `sync.ts`, `usage.ts` | Their pages |
+| `issues.ts`, `deployments.ts`, `activity.ts`, `webhooks.ts`, `sync.ts`, `usage.ts`, `awaiting.ts` | Their pages (`awaiting.ts` also holds the dashboard's "waiting on you" notice and the account menu's count) |
 | `settings.ts`, `new-project.ts`, `import.ts`, `github-app.ts`, `auth.ts`, `error-page.ts` | Their pages |
 | `form-errors.ts` | Inline form errors; last, so the invalid border wins |
 
@@ -391,6 +391,11 @@ its spaces on a phone rather than hiding its end behind a scroll.
 **Navigation.** The phone menu toggle is an icon button (three-line glyph)
 with `aria-label="Menu"`, 44×44px, no text label, no border. Nav links use
 sentence case.
+The account menu's "Awaiting you" link carries a count of the changes waiting
+on the person as a `badge-warning` `badge-count`, with the noun for screen
+readers in a visually hidden span, only on pages that already read that count
+(the dashboard and the list itself); elsewhere the link has no count. A zero
+count shows no badge.
 
 **Callouts.** A result or caution about the thing right next to it (the
 import size check on the new-project form) is a `.callout`: a 3px left rule

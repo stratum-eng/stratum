@@ -57,6 +57,7 @@ import { legalRouter } from "./routes/legal";
 import { loginRouter } from "./routes/login";
 import { mcpRouter } from "./routes/mcp";
 import { mcpOAuthRouter } from "./routes/mcp-oauth";
+import { meAwaitingRouter } from "./routes/me-awaiting";
 import { meOrgInvitesRouter } from "./routes/me-org-invites";
 import { mergeFreezeRouter } from "./routes/merge-freeze";
 import { metricsRouter } from "./routes/metrics";
@@ -370,6 +371,8 @@ app.route("/api/orgs", orgsRouter);
 app.route("/api/orgs", orgInvitesRouter);
 // The signed-in person's own org invites, to join or decline (SI-246).
 app.route("/api/me/org-invites", meOrgInvitesRouter);
+// What waits on the signed-in person to promote, across their projects (SI-299).
+app.route("/api/me/awaiting", meAwaitingRouter);
 // Org SSO admin API (/api/orgs/:slug/sso) — same authMiddleware chain as /api/orgs.
 app.route("/api/orgs", orgSsoRouter);
 // Org security policy (/api/orgs/:slug/security) — require a second factor (#256).
