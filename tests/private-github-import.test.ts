@@ -230,7 +230,11 @@ describe("the New project form's private-repository refusal (SI-270)", () => {
     expect(error).toBeDefined();
     expect(error).toContain('<a href="/github/app/setup">/github/app/setup</a>');
     // The rest of the sentence is the same message the API gives, as text.
-    expect(error?.replace(/<[^>]+>/g, "").replace(/&#39;/g, "'")).toBe(PRIVATE_SOURCE_MESSAGE);
+    expect(
+      error
+        ?.replace('<a href="/github/app/setup">/github/app/setup</a>', "/github/app/setup")
+        .replace(/&#39;/g, "'"),
+    ).toBe(PRIVATE_SOURCE_MESSAGE);
     // Only that one fixed link: nothing from the request becomes markup.
     expect(error?.match(/<a /g)).toHaveLength(1);
   });
