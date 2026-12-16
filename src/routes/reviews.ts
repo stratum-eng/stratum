@@ -17,7 +17,15 @@ import {
 } from "../storage/change-reviews";
 import { getChange } from "../storage/changes";
 import { isTargetDeleting } from "../storage/deletion";
+import { listEvalRuns } from "../storage/eval-runs";
 import { projectForChange } from "../storage/project-for-change";
+import {
+  type FindingVerdict,
+  isFindingLine,
+  normalizeFeedbackNote,
+  parseFindingKey,
+  recordFindingFeedback,
+} from "../storage/review-feedback";
 import type { Change, Env, ProjectEntry } from "../types";
 import {
   canReadProject,
@@ -28,7 +36,15 @@ import {
 import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
-import { badRequest, created, internalError, notFound, ok, unauthorized } from "../utils/response";
+import {
+  badRequest,
+  created,
+  forbidden,
+  internalError,
+  notFound,
+  ok,
+  unauthorized,
+} from "../utils/response";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -37,6 +53,8 @@ const MAX_COMMENT_LENGTH = 20_000;
 // MAX_COMMENT_LENGTH (which truncates post-parse) but far under the isolate budget.
 const MAX_COMMENT_BODY_BYTES = 1024 * 1024;
 const MAX_REVIEW_BODY_BYTES = 1024 * 1024;
+/** A verdict and a one-line note. */
+const MAX_FEEDBACK_BODY_BYTES = 16 * 1024;
 
 /** Statuses on which a human verdict can still move the change. */
 const REVIEWABLE_STATUSES: Change["status"][] = [
@@ -582,6 +600,96 @@ app.get("/changes/:id/reviews", async (c) => {
     return internalError(reviewsResult.error.message);
   }
   return ok({ reviews: reviewsResult.data });
+});
+
+// POST /api/changes/:id/review-findings/:findingKey/feedback — Mark one AI
+// review finding Useful or Wrong (SI-263). One vote per person or agent per
+// finding; a second vote replaces the first. Needs write access: the votes
+// measure review precision, and only people who could act on a finding judge
+// it. The key is `<eval run id>.<index in that run's issues>`.
+app.post("/changes/:id/review-findings/:findingKey/feedback", async (c) => {
+  const logger = createLogger({
+    requestId: crypto.randomUUID(),
+    userId: c.get("userId"),
+    path: c.req.path,
+    method: c.req.method,
+  });
+
+  const userId = c.get("userId");
+  const agentId = c.get("agentId");
+  const agentOwnerId = c.get("agentOwnerId");
+  if (!userId && !agentId) return unauthorized("Authentication required");
+
+  const loaded = await loadChangeAndProject(c, logger);
+  if ("response" in loaded) return loaded.response;
+  const { change, project } = loaded;
+
+  const binding = credentialBindingFrom(c);
+  if (!(await canReadProject(c.env.DB, project, binding, userId, agentOwnerId))) {
+    return notFound("Change", change.id);
+  }
+  if (!(await canWriteProject(c.env.DB, project, binding, userId, agentOwnerId))) {
+    return forbidden("Marking a review finding needs write access to the project");
+  }
+
+  const key = c.req.param("findingKey");
+  const parsedKey = parseFindingKey(key);
+  if (parsedKey === null) return notFound("Review finding", key);
+
+  let body: { verdict?: unknown; note?: unknown };
+  const contentType = c.req.header("content-type") ?? "";
+  const isJson = contentType.includes("application/json");
+  if (isJson) {
+    const parsed = await readJsonWithLimit<typeof body>(c, MAX_FEEDBACK_BODY_BYTES, logger).catch(
+      () => ({}),
+    );
+    if (parsed instanceof Response) return parsed;
+    body = parsed;
+  } else {
+    const form = await c.req.parseBody();
+    body = { verdict: form.verdict, note: form.note };
+  }
+
+  if (body.verdict !== "useful" && body.verdict !== "wrong") {
+    return badRequest("verdict must be 'useful' or 'wrong'");
+  }
+  const verdict: FindingVerdict = body.verdict;
+  if (body.note !== undefined && body.note !== null && typeof body.note !== "string") {
+    return badRequest("note must be a string");
+  }
+  const note = typeof body.note === "string" ? normalizeFeedbackNote(body.note) : undefined;
+  if (note !== undefined && verdict !== "wrong") {
+    return badRequest("a note goes with a 'wrong' verdict only");
+  }
+
+  const runsResult = await listEvalRuns(c.env.DB, logger, change.id);
+  if (!runsResult.success) return internalError(runsResult.error.message);
+  const run = runsResult.data.find((candidate) => candidate.id === parsedKey.runId);
+  const issue = run?.issues?.[parsedKey.index];
+  if (run === undefined || issue === undefined || !isFindingLine(issue)) {
+    return notFound("Review finding", key);
+  }
+
+  const vote = await recordFindingFeedback(c.env.STATE, {
+    changeId: change.id,
+    findingKey: key,
+    voter: agentId ? { type: "agent", id: agentId } : { type: "user", id: userId ?? "unknown" },
+    verdict,
+    ...(note !== undefined ? { note } : {}),
+    model: run.llmModel ?? run.review?.model ?? null,
+    verify: run.review?.verified === true,
+  });
+  logger.info("Review finding marked", {
+    event: "review_finding_feedback",
+    changeId: change.id,
+    findingKey: key,
+    verdict,
+  });
+
+  if (!isJson) {
+    return c.redirect(`/changes/${change.id}#finding-${key}`, 302);
+  }
+  return ok({ feedback: { ...vote, finding: issue } });
 });
 
 export { app as reviewsRouter };

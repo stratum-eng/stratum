@@ -557,6 +557,18 @@ export class StratumClient {
     );
   }
 
+  async markReviewFinding(
+    id: string,
+    findingKey: string,
+    feedback: { verdict: "useful" | "wrong"; note?: string },
+  ) {
+    return this.request<unknown>(
+      "POST",
+      `/api/changes/${encodeURIComponent(id)}/review-findings/${encodeURIComponent(findingKey)}/feedback`,
+      feedback,
+    );
+  }
+
   async listChangeComments(id: string) {
     return this.request<{ comments: unknown[] }>(
       "GET",
