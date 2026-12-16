@@ -1,4 +1,5 @@
 import type { FC } from "hono/jsx";
+import { formatReviewDollars } from "../../billing/review-cost-report";
 import type { PushMirrorView } from "../../routes/mirror";
 import type { ResyncNotice } from "../../routes/resync";
 import type { CiMinutesView } from "../../services/ci-executor";
@@ -24,6 +25,22 @@ export type RepoSizeView =
   | { state: "unmeasured" }
   | { state: "unavailable" };
 
+/**
+ * This month's AI reviews of the project's changes (SI-220): how many ran,
+ * what they cost in total and the median per review. `notPriced` reviews
+ * called a model but recorded no dollars and are in neither figure.
+ * `unavailable` is a failed read, which must not look like "no reviews".
+ */
+export type ReviewCostView =
+  | {
+      state: "read";
+      reviews: number;
+      totalUsd: number;
+      medianUsd: number | null;
+      notPriced: number;
+    }
+  | { state: "unavailable" };
+
 interface ProjectSettingsProps {
   project: {
     name: string;
@@ -43,6 +60,11 @@ interface ProjectSettingsProps {
    * does not run for the project on this instance: the row is left out.
    */
   ciMinutes?: CiMinutesView;
+  /**
+   * This month's AI review count and cost (SI-220). The page is for writers
+   * only, as the change page's cost figures are; absent, the row is left out.
+   */
+  reviewCost?: ReviewCostView;
   /**
    * Names and metadata only. There is no read path for a secret value anywhere
    * in the codebase, so the page could not render one even if it wanted to —
@@ -315,11 +337,48 @@ const CiMinutesValue: FC<{ minutes: CiMinutesView }> = ({ minutes }) => {
   );
 };
 
+const reviewsText = (count: number) => `${count} ${count === 1 ? "review" : "reviews"}`;
+
+/**
+ * The AI review row of the General card (SI-220): the calendar month so far,
+ * in UTC, as the launch bar of a median under $0.06 per review is measured.
+ */
+const ReviewCostValue: FC<{ cost: ReviewCostView }> = ({ cost }) => {
+  if (cost.state === "unavailable") {
+    return (
+      <p class="settings-help">
+        This month's AI review cost could not be read just now. Reload the page to try again.
+      </p>
+    );
+  }
+  const notPriced =
+    cost.notPriced > 0
+      ? `${reviewsText(cost.notPriced)} not priced, run on the project's own key or on a model with no price. ${cost.notPriced === 1 ? "It is" : "They are"} left out of the total and the median.`
+      : null;
+  if (cost.reviews === 0) {
+    return <p class="settings-help">{notPriced ?? "No AI reviews this month."}</p>;
+  }
+  return (
+    <>
+      <span class="storage-figure">
+        <span>
+          {reviewsText(cost.reviews)}, {formatReviewDollars(cost.totalUsd)} in total
+        </span>
+      </span>
+      <p class="settings-help">
+        Median {formatReviewDollars(cost.medianUsd ?? 0)} per review, this calendar month (UTC).
+        {notPriced !== null && ` ${notPriced}`}
+      </p>
+    </>
+  );
+};
+
 export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   project,
   isOwner,
   repoSize,
   ciMinutes,
+  reviewCost,
   secrets,
   secretsUnavailable,
   canManageSecrets,
@@ -369,6 +428,14 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
               <dt>CI minutes this month</dt>
               <dd>
                 <CiMinutesValue minutes={ciMinutes} />
+              </dd>
+            </>
+          )}
+          {reviewCost && (
+            <>
+              <dt>AI review this month</dt>
+              <dd>
+                <ReviewCostValue cost={reviewCost} />
               </dd>
             </>
           )}
