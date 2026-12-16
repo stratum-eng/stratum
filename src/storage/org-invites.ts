@@ -269,7 +269,55 @@ export async function claimOrgInvite(
   return (result.meta?.changes ?? 0) === 1;
 }
 
-/** Give a claim back when its account could not be created. Never throws. */
+/**
+ * Take an open invite for an account that already exists, recording the
+ * account in the same write, so an accepted invite never lacks the account
+ * it went to. Throws on a failed write.
+ */
+export async function claimOrgInviteFor(
+  db: D1Database,
+  id: string,
+  userId: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const at = now.toISOString();
+  const result = await db
+    .prepare(
+      `UPDATE org_invites SET accepted_at = ?, accepted_user_id = ?
+        WHERE id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?`,
+    )
+    .bind(at, userId, id, at)
+    .run();
+  return (result.meta?.changes ?? 0) === 1;
+}
+
+/**
+ * Give back a claim `claimOrgInviteFor` made, when the account could not be
+ * added to the org. Retries once; throws if both attempts fail.
+ */
+export async function releaseOrgInviteFor(
+  db: D1Database,
+  id: string,
+  userId: string,
+): Promise<void> {
+  const release = () =>
+    db
+      .prepare(
+        "UPDATE org_invites SET accepted_at = NULL, accepted_user_id = NULL WHERE id = ? AND accepted_user_id = ?",
+      )
+      .bind(id, userId)
+      .run();
+  try {
+    await release();
+  } catch {
+    await release();
+  }
+}
+
+/**
+ * Give a claim back when its account could not be created. Retries once;
+ * throws if both attempts fail, for the caller to report.
+ */
 export async function releaseOrgInvite(db: D1Database, id: string): Promise<void> {
   const release = () =>
     db

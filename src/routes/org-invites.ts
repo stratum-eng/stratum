@@ -30,15 +30,14 @@ import {
   type OrgInvite,
   OrgInviteLimitError,
   type OrgInviteRole,
-  claimOrgInvite,
+  claimOrgInviteFor,
   createOrgInvite,
   findOpenOrgInviteForOrg,
   isOrgInviteId,
   listOrgInvites,
-  markOrgInviteAccepted,
   orgInviteLimit,
   orgInviteState,
-  releaseOrgInvite,
+  releaseOrgInviteFor,
   withdrawOrgInvite,
 } from "../storage/org-invites";
 import {
@@ -319,15 +318,18 @@ app.post("/:slug/invites/accept", async (c) => {
   let invite: OrgInvite | null;
   try {
     invite = await findOpenOrgInviteForOrg(c.env.DB, org.id, user.data.email);
-    if (invite === null || !(await claimOrgInvite(c.env.DB, invite.id))) return noInvite();
+    if (invite === null || !(await claimOrgInviteFor(c.env.DB, invite.id, userId))) {
+      return noInvite();
+    }
   } catch (error) {
     logger.error("Could not read an org invite", error instanceof Error ? error : undefined);
     return internalError("Could not accept the invite");
   }
   const joined = await ensureOrgMember(c.env.DB, logger, org.id, userId, invite.role);
   if (!joined.success) {
+    // Not joined, so the invite stays open for another try.
     try {
-      await releaseOrgInvite(c.env.DB, invite.id);
+      await releaseOrgInviteFor(c.env.DB, invite.id, userId);
     } catch (error) {
       logger.error(
         "Could not give back an org invite; it stays used",
@@ -337,7 +339,7 @@ app.post("/:slug/invites/accept", async (c) => {
     }
     return internalError("Could not accept the invite");
   }
-  await markOrgInviteAccepted(c.env.DB, invite.id, userId);
+  // Audit never throws: the join and the invite already agree.
   await recordAudit(c.env.DB, logger, {
     action: "org_invite.accepted",
     actorType: "user",

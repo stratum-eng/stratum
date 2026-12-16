@@ -340,6 +340,37 @@ describe("POST /api/orgs/:slug/invites", () => {
     expect(JSON.stringify(audit)).not.toContain("eve@");
   });
 
+  it("keeps the invite open when the join fails, so accepting again works", async () => {
+    const { env, raw, call, orgId } = await setup();
+    await call("POST", "/api/orgs/acme/invites", { email: "eve@elsewhere.test" });
+    raw
+      .prepare(
+        "CREATE TRIGGER no_join BEFORE INSERT ON org_members WHEN NEW.user_id = 'usr_existing' BEGIN SELECT RAISE(ABORT, 'boom'); END",
+      )
+      .run();
+    const failed = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_existing" },
+    );
+    expect(failed.status).toBe(500);
+    const open = await findOpenOrgInvite(env.DB, "eve@elsewhere.test");
+    expect(open?.acceptedAt).toBeNull();
+    expect(open?.acceptedUserId).toBeNull();
+
+    raw.prepare("DROP TRIGGER no_join").run();
+    const accepted = await call(
+      "POST",
+      "/api/orgs/acme/invites/accept",
+      {},
+      { "X-Test-User": "usr_existing" },
+    );
+    expect(accepted.status).toBe(200);
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_existing");
+    expect(role.success && role.data).toBe("member");
+  });
+
   it("sends nothing to someone already in the org, and their role stays", async () => {
     const { env, sent, call, orgId } = await setup();
     expect(
