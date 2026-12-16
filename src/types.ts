@@ -376,9 +376,10 @@ export interface Env {
    * separated by commas or spaces: the models projects really review with, so
    * an outage of one of them shows up before users meet it. `in-use` adds the
    * models `llm` reviews ran with over the last 7 days. At most five models in
-   * all, the canary's own included. Each runs on the path a real review takes:
-   * as a reviewer job with the job budget (capped at 4 minutes) when
-   * `ASYNC_REVIEW` and `ASYNC_REVIEW_TIMEOUT_MS` are set, inline otherwise.
+   * all, the canary's own included. Each gets the time a real review of it
+   * gets: the reviewer-job budget (capped at 4 minutes) when `ASYNC_REVIEW`
+   * and `ASYNC_REVIEW_TIMEOUT_MS` are set, the inline timeout otherwise. The
+   * cron calls the model itself; the job queue is not exercised.
    * Each added model is two reviews a day, or four when one is retried, billed
    * like any review of that model. Unset, the default, the canary reviews with
    * its own model alone.

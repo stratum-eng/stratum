@@ -15,7 +15,7 @@
  *   model too slow for the timeout, and a model that has stopped telling the
  *   two apart — before a user meets any of them. The operator can add the
  *   models projects really review with (`CANARY_EXTRA_MODELS`, SI-255); each
- *   runs the same two cases on its real path and budget.
+ *   runs the same two cases with the time a real review of it gets.
  * - **Failure counts over the last day**, from real runs. Catches what the
  *   canary cannot see, such as runs that never report back.
  * - **Queue wait** (SI-122): the last day's p50 and p95 wait between a run
@@ -223,9 +223,10 @@ export function parseCanaryExtraModels(
  * The models `llm` reviews ran with over the last {@link IN_USE_WINDOW_DAYS}
  * days, most used first, from `eval_runs.llm_model`. Only names the instance's
  * AI binding serves (`@cf/...`, or a catalog name such as `openai/...`, both
- * with a `/`): a project on its own provider key (BYOK) records its provider's
- * bare model name, which the canary cannot call. Empty when the runs could not
- * be read: the canary then checks what it was told to and no more.
+ * with a `/`, filtered in the query so the limit counts only those): a project
+ * on its own provider key (BYOK) records its provider's bare model name, which
+ * the canary cannot call. Empty when the runs could not be read: the canary
+ * then checks what it was told to and no more.
  */
 export async function reviewModelsInUse(
   env: Partial<Pick<Env, "DB">>,
@@ -238,7 +239,7 @@ export async function reviewModelsInUse(
     const rows = await env.DB.prepare(
       `SELECT llm_model AS model, COUNT(*) AS runs
          FROM eval_runs
-        WHERE evaluator_type = 'llm' AND ran_at >= ? AND llm_model IS NOT NULL
+        WHERE evaluator_type = 'llm' AND ran_at >= ? AND llm_model LIKE '%/%'
         GROUP BY llm_model
         ORDER BY runs DESC, llm_model
         LIMIT ${MAX_CANARY_MODELS * 4}`,
@@ -247,7 +248,7 @@ export async function reviewModelsInUse(
       .all<{ model: string; runs: number }>();
     return (rows.results ?? [])
       .map((row) => String(row.model ?? "").trim())
-      .filter((model) => model.includes("/") && CANARY_MODEL_PATTERN.test(model));
+      .filter((model) => CANARY_MODEL_PATTERN.test(model));
   } catch (error) {
     logger.error(
       "Evaluation health: could not read the review models in use",
@@ -279,11 +280,13 @@ export async function canaryExtraModels(
 }
 
 /**
- * How an added model is reviewed: as a reviewer job, with the job budget,
- * when `ASYNC_REVIEW` runs reviews that way and `ASYNC_REVIEW_TIMEOUT_MS`
- * gives jobs a budget of their own; otherwise inline, with the inline
- * timeout a policy that names the model gets. The budget is capped at
- * {@link MAX_CANARY_ATTEMPT_MS} so the canary fits in its cron.
+ * The time an added model gets: the reviewer-job budget when `ASYNC_REVIEW`
+ * runs reviews as jobs and `ASYNC_REVIEW_TIMEOUT_MS` gives jobs a budget of
+ * their own; otherwise the inline timeout a policy that names the model gets.
+ * The budget is capped at {@link MAX_CANARY_ATTEMPT_MS} so the canary fits in
+ * its cron. Either way the canary calls the model from the cron itself: it
+ * checks the model and the time it is given, not the review job queue, whose
+ * health the queue-wait check and the advisory counts cover.
  */
 export function canaryPath(
   model: string,
@@ -292,13 +295,13 @@ export function canaryPath(
   const budget = asyncReviewMode(env) === "off" ? undefined : asyncReviewTimeoutMs(env);
   if (budget === undefined) {
     const entry: LlmEvaluatorConfig = { type: "llm", model };
-    return { policy: { evaluators: [entry] }, label: "inline review" };
+    return { policy: { evaluators: [entry] }, label: "inline timeout" };
   }
   const jobBudgetMs = Math.min(budget, MAX_CANARY_ATTEMPT_MS);
   const entry: LlmEvaluatorConfig = { type: "llm", model, jobBudgetMs };
   return {
     policy: { evaluators: [entry] },
-    label: `reviewer job, ${Math.round(jobBudgetMs / 1000)}s budget`,
+    label: `job budget, ${Math.round(jobBudgetMs / 1000)}s`,
   };
 }
 
@@ -433,8 +436,8 @@ export async function runEvaluationCanary(
   }
 
   // The models projects really review with, when the operator asks (SI-255).
-  // Side by side, each on its own path, so the canary fits in its cron; each
-  // finding names its model and path.
+  // Side by side, so the canary fits in its cron; each finding names its
+  // model and the time it was given.
   const extras = await canaryExtraModels(env, logger, now);
   if (extras.length === 0) return { skipped: false, findings };
   const perModel = await Promise.all(

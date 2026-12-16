@@ -157,7 +157,7 @@ describe("the canary with no added models (the default)", () => {
 });
 
 describe("the canary with an added model (SI-255)", () => {
-  it("reviews with the canary's model and the added one, on the inline path", async () => {
+  it("reviews with the canary's model and the added one", async () => {
     const ai = makeAi();
     const result = await runEvaluationCanary({ AI: ai, CANARY_EXTRA_MODELS: LUNA }, logger, NOW);
     expect(result).toEqual({ skipped: false, findings: [] });
@@ -166,13 +166,13 @@ describe("the canary with an added model (SI-255)", () => {
     expect(called.filter((m) => m === LUNA)).toHaveLength(2);
   });
 
-  it("names the failing model and its path, and leaves the canary's own cases alone", async () => {
+  it("names the failing model and its time, and leaves the canary's own cases alone", async () => {
     const ai = makeAi([LUNA]);
     const result = await runEvaluationCanary({ AI: ai, CANARY_EXTRA_MODELS: LUNA }, logger, NOW);
     if (result.skipped) throw new Error("not skipped");
     expect(result.findings).toHaveLength(2);
     for (const finding of result.findings) {
-      expect(finding.startsWith(`\`${LUNA}\` (inline review): `)).toBe(true);
+      expect(finding.startsWith(`\`${LUNA}\` (inline timeout): `)).toBe(true);
     }
     expect(result.findings[0]).toContain("5028");
     expect(result.failingModels).toEqual([LUNA]);
@@ -181,33 +181,33 @@ describe("the canary with an added model (SI-255)", () => {
   });
 });
 
-describe("the path an added model runs on", () => {
+describe("the time an added model gets", () => {
   const budgetOf = (path: ReturnType<typeof canaryPath>) =>
     llmTimeoutMs(path.policy.evaluators[0] as LlmEvaluatorConfig);
 
-  it("is inline, with the timeout a policy naming the model gets, when reviews run inline", () => {
+  it("is the inline timeout a policy naming the model gets when reviews run inline", () => {
     for (const env of [{}, { ASYNC_REVIEW_TIMEOUT_MS: "600000" }, { ASYNC_REVIEW: "off" }]) {
       const path = canaryPath(LUNA, env);
-      expect(path.label).toBe("inline review");
+      expect(path.label).toBe("inline timeout");
       expect(path.policy.evaluators).toEqual([{ type: "llm", model: LUNA }]);
       expect(budgetOf(path)).toBe(llmTimeoutMs({ model: LUNA }));
     }
   });
 
-  it("is a reviewer job with the job budget when reviews run as jobs", () => {
+  it("gets the job budget when reviews run as jobs", () => {
     const path = canaryPath(LUNA, { ASYNC_REVIEW: "all", ASYNC_REVIEW_TIMEOUT_MS: "180000" });
-    expect(path.label).toBe("reviewer job, 180s budget");
+    expect(path.label).toBe("job budget, 180s");
     expect(budgetOf(path)).toBe(180_000);
   });
 
   it("caps the job budget so the canary fits in its cron", () => {
     const path = canaryPath(LUNA, { ASYNC_REVIEW: "advisory", ASYNC_REVIEW_TIMEOUT_MS: "600000" });
     expect(budgetOf(path)).toBe(MAX_CANARY_ATTEMPT_MS);
-    expect(path.label).toBe(`reviewer job, ${MAX_CANARY_ATTEMPT_MS / 1000}s budget`);
+    expect(path.label).toBe(`job budget, ${MAX_CANARY_ATTEMPT_MS / 1000}s`);
   });
 
-  it("is inline when reviews run as jobs with no budget of their own", () => {
-    expect(canaryPath(LUNA, { ASYNC_REVIEW: "all" }).label).toBe("inline review");
+  it("is the inline timeout when jobs have no budget of their own", () => {
+    expect(canaryPath(LUNA, { ASYNC_REVIEW: "all" }).label).toBe("inline timeout");
   });
 
   it("is the one the canary uses", async () => {
@@ -223,7 +223,7 @@ describe("the path an added model runs on", () => {
       NOW,
     );
     if (result.skipped) throw new Error("not skipped");
-    expect(result.findings[0]).toContain(`\`${LUNA}\` (reviewer job, 120s budget): `);
+    expect(result.findings[0]).toContain(`\`${LUNA}\` (job budget, 120s): `);
   });
 });
 
@@ -255,6 +255,16 @@ describe("the models in use", () => {
     expect(extras[0]).toBe(OTHER_WORKERS_MODEL);
   });
 
+  it("finds a served model however many bare provider names rank above it", async () => {
+    const { env, raw } = makeEnv({ CANARY_EXTRA_MODELS: "in-use" } as Partial<Env>);
+    for (let i = 0; i < 25; i++) {
+      recordRun(raw, `evl_bare_${i}a`, `byok-model-${i}`, new Date(NOW.getTime() - DAY));
+      recordRun(raw, `evl_bare_${i}b`, `byok-model-${i}`, new Date(NOW.getTime() - DAY));
+    }
+    recordRun(raw, "evl_luna", LUNA, new Date(NOW.getTime() - DAY));
+    expect(await canaryExtraModels(env, logger, NOW)).toEqual([LUNA]);
+  });
+
   it("is nothing when the runs cannot be read", async () => {
     const prepare = vi.fn(() => {
       throw new Error("D1 is down");
@@ -284,7 +294,7 @@ describe("the alert for an added model", () => {
     expect(failing.alert).toEqual({ status: "opened", number: 1 });
     const [issue] = await openAlerts(env);
     expect(issue?.title).toBe(EVALUATION_HEALTH_ALERT_TITLE);
-    expect(issue?.body).toContain(`\`${LUNA}\` (inline review): The reviewer gave no verdict`);
+    expect(issue?.body).toContain(`\`${LUNA}\` (inline timeout): The reviewer gave no verdict`);
     expect(issue?.body).toContain("comes from `CANARY_EXTRA_MODELS`");
 
     const healthy = await runEvaluationHealthCheck({ ...env, AI: makeAi() }, logger, NOW);
