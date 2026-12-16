@@ -47,8 +47,12 @@ printed token as the repository Actions secret `CLAUDE_CODE_OAUTH_TOKEN`. The Cl
 must be installed on the repository (the action exchanges the job's `id-token` for an app token
 to post comments; the workflow's own token is read-only).
 
-**Bounds.** At most 20 successful runs a day (a best-effort check-then-act cap against the
-Actions API; past it the review is skipped and the job stays green), a 20-minute job timeout,
+**Bounds.** At most 20 reviews a day, counted from the Actions API: a run counts when its
+review step ran or it hasn't finished, and a run the cap stopped doesn't count. Reviews on pull
+request events stop at 15, so at least 5 a day are left for the workshop's dispatched reviews,
+which may use up to the full 20. Past the cap the review is skipped and the job stays green (the
+pull request check is best-effort and runs if the count can't be read; the dispatched check
+refuses). There's also a 20-minute job timeout,
 and the review step is `continue-on-error`: an expired token or a hit usage limit leaves the PR
 green.
 
