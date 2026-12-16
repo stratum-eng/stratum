@@ -316,6 +316,71 @@ export async function getOrgMemberRole(
   }
 }
 
+/** What `setOrgMemberRole` did. */
+export type RoleChangeOutcome = "changed" | "unchanged" | "not_member" | "last_admin";
+
+/**
+ * Change an existing member's role (SI-247), never leaving the org without an
+ * admin: a demotion of an admin happens only while another admin remains, in
+ * the same write, so two admins demoting each other at once can't both win.
+ * The write also requires a different role, so of two identical changes at once
+ * only one reports (and audits) a change.
+ */
+export async function setOrgMemberRole(
+  db: D1Database,
+  orgId: string,
+  userId: string,
+  role: "member" | "admin",
+): Promise<RoleChangeOutcome> {
+  const prior = await db
+    .prepare("SELECT role FROM org_members WHERE org_id = ? AND user_id = ?")
+    .bind(orgId, userId)
+    .first<{ role: string }>();
+  if (prior === null) return "not_member";
+  if (prior.role === role) return "unchanged";
+  const result = await db
+    .prepare(
+      `UPDATE org_members SET role = ?
+        WHERE org_id = ? AND user_id = ? AND role <> ?
+          AND (? = 'admin' OR role <> 'admin'
+               OR (SELECT COUNT(*) FROM org_members WHERE org_id = ? AND role = 'admin') > 1)`,
+    )
+    .bind(role, orgId, userId, role, role, orgId)
+    .run();
+  if ((result.meta?.changes ?? 0) > 0) return "changed";
+  // Nothing changed: the member left, or this was the org's last admin.
+  const now = await db
+    .prepare("SELECT role FROM org_members WHERE org_id = ? AND user_id = ?")
+    .bind(orgId, userId)
+    .first<{ role: string }>();
+  if (now === null) return "not_member";
+  return now.role === role ? "unchanged" : "last_admin";
+}
+
+/** An org's members with their usernames, admins first, then by name (SI-247). */
+export async function listOrgMembers(
+  db: D1Database,
+  orgId: string,
+): Promise<Array<OrgMember & { username: string }>> {
+  const result = await db
+    .prepare(
+      `SELECT m.org_id, m.user_id, m.role, m.joined_at, u.username
+         FROM org_members m JOIN users u ON u.id = m.user_id
+        WHERE m.org_id = ?
+        ORDER BY CASE m.role WHEN 'admin' THEN 0 ELSE 1 END, u.username
+        LIMIT 500`,
+    )
+    .bind(orgId)
+    .all<OrgMemberRow & { username: string }>();
+  return (result.results ?? []).map((row) => ({
+    orgId: row.org_id,
+    userId: row.user_id,
+    role: row.role === "admin" ? "admin" : "member",
+    joinedAt: row.joined_at,
+    username: row.username,
+  }));
+}
+
 export async function removeOrgMember(
   db: D1Database,
   logger: Logger,

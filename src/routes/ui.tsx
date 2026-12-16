@@ -347,9 +347,10 @@ async function dashboardInvites(
 }
 
 /**
- * What the last Join or Decline did, from the redirect's query. "You joined"
- * shows only when the account really is in that org, so a crafted link can't
- * put words on someone's dashboard.
+ * The notice the Join and Decline redirects ask for. "You joined" names an
+ * org, so it shows only when the account really is in that org. The declined
+ * and no-longer-open notices are fixed text with nothing from the link in
+ * them, so a crafted link can show one but can't put its own words there.
  */
 async function dashboardInviteNotice(
   c: Context<{ Bindings: Env }>,

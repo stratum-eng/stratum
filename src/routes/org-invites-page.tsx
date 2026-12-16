@@ -7,9 +7,12 @@
  *   POST /orgs/:slug/invites/:id/withdraw     withdraw an open invite
  *   POST /orgs/:slug/invites/:id/join         join on your own open invite (SI-246)
  *   POST /orgs/:slug/invites/:id/decline      decline your own open invite (SI-246)
+ *   GET  /orgs/:slug/members                  the org's members and their roles (SI-247)
+ *   POST /orgs/:slug/members/:uid/role        change a member's role (SI-247)
  *
- * The page is shown only to the org's admins, signed in with a browser session;
- * everyone else gets the ordinary 404, so the page doesn't advertise which orgs exist.
+ * The invites and members pages are shown only to the org's admins, signed in
+ * with a browser session; everyone else gets the ordinary 404, so the pages
+ * don't advertise which orgs exist.
  * Sending goes through the API's own path (`inviteToOrg`), so the cap, the
  * invite-only rule, the audit and the same answer for every address all hold
  * here too. Forms are guarded by the app-wide same-origin check
@@ -34,12 +37,19 @@ import {
   orgInviteState,
   withdrawOrgInvite,
 } from "../storage/org-invites";
-import { type Org, getOrgBySlug, isOrgAdmin } from "../storage/orgs";
+import {
+  type Org,
+  getOrgBySlug,
+  isOrgAdmin,
+  listOrgMembers,
+  setOrgMemberRole,
+} from "../storage/orgs";
 import { normalizeInviteValue } from "../storage/signup-invites";
 import { getUser } from "../storage/users";
 import type { Env } from "../types";
 import { notFoundResponse, serverErrorResponse } from "../ui/pages/error";
 import { type OrgInviteRow, type OrgInvitesNotice, OrgInvitesPage } from "../ui/pages/org-invites";
+import { type OrgMembersNotice, OrgMembersPage } from "../ui/pages/org-members";
 import { NotFoundError } from "../utils/errors";
 import { type Logger, createLogger } from "../utils/logger";
 import { validateEmail } from "../utils/validation";
@@ -50,6 +60,7 @@ import {
   limitMessage,
   mayInvite,
 } from "./org-invites";
+import { LAST_ADMIN_MESSAGE } from "./orgs";
 
 type AppContext = Context<{ Bindings: Env }>;
 
@@ -340,6 +351,112 @@ app.post("/:slug/invites/:id/decline", async (c) => {
     detail: { via: "dashboard" },
   });
   return c.redirect("/?declined=1", 303);
+});
+
+async function renderMembers(
+  c: AppContext,
+  access: NonNullable<Access>,
+  opts: { notice?: OrgMembersNotice; status?: 200 | 400 | 404 | 409 } = {},
+): Promise<Response> {
+  const { user, org, logger } = access;
+  let members: Awaited<ReturnType<typeof listOrgMembers>>;
+  try {
+    members = await listOrgMembers(c.env.DB, org.id);
+  } catch (error) {
+    logger.error("Could not load the org members page", error instanceof Error ? error : undefined);
+    return serverErrorResponse(c);
+  }
+  return c.html(
+    <OrgMembersPage
+      user={user}
+      org={{ slug: org.slug, name: org.name, ownerId: org.ownerId }}
+      members={members.map((member) => ({
+        userId: member.userId,
+        username: member.username,
+        role: member.role,
+        joinedAt: member.joinedAt,
+      }))}
+      {...(opts.notice !== undefined ? { notice: opts.notice } : {})}
+    />,
+    opts.status ?? 200,
+  );
+}
+
+app.get("/:slug/members", async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const changed = c.req.query("changed");
+  const role = c.req.query("role");
+  if (changed !== undefined && (role === "member" || role === "admin")) {
+    // Shown only for a real member with that role, so a crafted link can't
+    // put other words on the page.
+    const members = await listOrgMembers(c.env.DB, access.org.id).catch(() => []);
+    const match = members.find((member) => member.username === changed && member.role === role);
+    if (match) {
+      return renderMembers(c, access, {
+        notice: { kind: "changed", username: match.username, role },
+      });
+    }
+  }
+  return renderMembers(c, access);
+});
+
+app.post("/:slug/members/:uid/role", bodyLimit({ maxSize: 1024 }), async (c) => {
+  const access = await orgAdminSession(c);
+  if (access === null) return notFoundResponse(c);
+  const { org, user, logger } = access;
+  const uid = c.req.param("uid");
+  const body = await c.req.parseBody();
+  const role = body.role;
+  if (role !== "member" && role !== "admin") {
+    return renderMembers(c, access, {
+      notice: { kind: "error", message: "Choose Member or Admin." },
+      status: 400,
+    });
+  }
+  let outcome: Awaited<ReturnType<typeof setOrgMemberRole>>;
+  try {
+    outcome = await setOrgMemberRole(c.env.DB, org.id, uid, role);
+  } catch (error) {
+    logger.error(
+      "Could not change an org member's role",
+      error instanceof Error ? error : undefined,
+    );
+    return serverErrorResponse(c);
+  }
+  if (outcome === "not_member") {
+    return renderMembers(c, access, {
+      notice: { kind: "error", message: "That person is no longer in this organization." },
+      status: 404,
+    });
+  }
+  if (outcome === "last_admin") {
+    return renderMembers(c, access, {
+      notice: { kind: "error", message: LAST_ADMIN_MESSAGE },
+      status: 409,
+    });
+  }
+  if (outcome === "changed") {
+    await recordAudit(c.env.DB, logger, {
+      action: "org.member.role_changed",
+      actorType: "user",
+      actorId: user.id,
+      subject: org.id,
+      orgId: org.id,
+      detail: {
+        userId: uid,
+        role,
+        previousRole: role === "admin" ? "member" : "admin",
+        via: "page",
+      },
+    });
+  }
+  const target = await getUser(c.env.DB, uid, logger);
+  const name = target.success ? target.data.username : "";
+  return c.redirect(
+    `/orgs/${org.slug}/members?changed=${encodeURIComponent(name)}&role=${role}`,
+    303,
+  );
 });
 
 export { app as orgInvitesPageRouter };

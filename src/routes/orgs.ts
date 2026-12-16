@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { recordAudit } from "../storage/audit";
 import {
   addOrgMember,
@@ -9,6 +9,7 @@ import {
   isOrgMember,
   listOrgsForUser,
   removeOrgMember,
+  setOrgMemberRole,
 } from "../storage/orgs";
 import { usernameNamespaceTaken } from "../storage/project-namespace";
 import {
@@ -214,6 +215,12 @@ app.post("/:slug/members", async (c) => {
   // or a no-op depending on the prior row; the audit says which (#255).
   const priorRole = await getOrgMemberRole(c.env.DB, logger, org.id, body.userId);
 
+  // Demoting an existing admin goes through the same guard as PATCH, so this
+  // route can't leave the org with no admin either (SI-247).
+  if (priorRole.success && priorRole.data === "admin" && role === "member") {
+    return changeRole(c, logger, { orgId: org.id, actorId: userId, target: body.userId, role });
+  }
+
   const addResult = await addOrgMember(c.env.DB, logger, org.id, body.userId, role);
   if (!addResult.success) {
     logger.error("Failed to add org member", addResult.error, {
@@ -240,6 +247,87 @@ app.post("/:slug/members", async (c) => {
 
   logger.info("Org member added", { orgId: org.id, userId: body.userId, role });
   return ok({ added: true, orgId: org.id, userId: body.userId, role });
+});
+
+/** Said when a change would leave the org with no admin. */
+export const LAST_ADMIN_MESSAGE =
+  "An organization needs at least one admin. Make someone else an admin first.";
+
+/**
+ * Change a member's role through the last-admin guard, audit a real change,
+ * and answer: 200 with the role, 404 for someone not in the org, 409 for the
+ * org's last admin.
+ */
+async function changeRole(
+  c: Context<{ Bindings: Env }>,
+  logger: ReturnType<typeof createLogger>,
+  input: { orgId: string; actorId: string; target: string; role: "member" | "admin" },
+): Promise<Response> {
+  let outcome: Awaited<ReturnType<typeof setOrgMemberRole>>;
+  try {
+    outcome = await setOrgMemberRole(c.env.DB, input.orgId, input.target, input.role);
+  } catch (error) {
+    logger.error(
+      "Failed to change an org member's role",
+      error instanceof Error ? error : undefined,
+      {
+        orgId: input.orgId,
+        userId: input.target,
+      },
+    );
+    return c.json({ error: "Failed to change the member's role" }, 500);
+  }
+  if (outcome === "not_member") return notFound("Member", input.target);
+  if (outcome === "last_admin") {
+    return c.json({ error: LAST_ADMIN_MESSAGE, code: "LAST_ORG_ADMIN" }, 409);
+  }
+  if (outcome === "changed") {
+    await recordAudit(c.env.DB, logger, {
+      action: "org.member.role_changed",
+      actorType: "user",
+      actorId: input.actorId,
+      subject: input.orgId,
+      orgId: input.orgId,
+      detail: {
+        userId: input.target,
+        role: input.role,
+        previousRole: input.role === "admin" ? "member" : "admin",
+      },
+    });
+  }
+  return ok({
+    orgId: input.orgId,
+    userId: input.target,
+    role: input.role,
+    changed: outcome === "changed",
+  });
+}
+
+app.patch("/:slug/members/:uid", async (c) => {
+  const userId = c.get("userId");
+  // Who runs an org is the admin's own call, not an agent's.
+  if (!userId || c.get("agentOwnerId") !== undefined) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+  const { slug, uid } = c.req.param();
+  const logger = createLogger({ path: c.req.path, userId, slug, targetUserId: uid });
+
+  const orgResult = await getOrgBySlug(c.env.DB, logger, slug);
+  if (!orgResult.success) return notFound("Org", slug);
+  const org = orgResult.data;
+
+  const adminResult = await isOrgAdmin(c.env.DB, logger, org.id, userId);
+  if (!adminResult.success || !adminResult.data) {
+    logger.warn("User not authorized to change an org member's role", { orgId: org.id });
+    return c.json({ error: "Forbidden" }, 403);
+  }
+
+  const body = await readJsonWithLimit<{ role?: unknown }>(c, MAX_ORG_MEMBER_BODY_BYTES, logger);
+  if (body instanceof Response) return body;
+  if (body.role !== "member" && body.role !== "admin") {
+    return badRequest('role must be "member" or "admin"');
+  }
+  return changeRole(c, logger, { orgId: org.id, actorId: userId, target: uid, role: body.role });
 });
 
 app.delete("/:slug/members/:uid", async (c) => {

@@ -585,7 +585,7 @@ export const SettingsPage: FC<SettingsPageProps> = ({
         <div class="card" id="organizations">
           <h2>Organizations</h2>
           <p class="settings-help">
-            Invite teammates to an organization you administer, and see where each invite stands.
+            Change members' roles and invite teammates in an organization you administer.
           </p>
           <div class="table-scroll">
             <table class="table">
@@ -594,6 +594,9 @@ export const SettingsPage: FC<SettingsPageProps> = ({
                   <tr key={org.slug}>
                     <td class="cell-primary">{org.name}</td>
                     <td class="cell-actions">
+                      <a class="btn btn-small" href={`/orgs/${org.slug}/members`}>
+                        Members
+                      </a>{" "}
                       <a class="btn btn-small" href={`/orgs/${org.slug}/invites`}>
                         Invites
                       </a>
