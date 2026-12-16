@@ -438,7 +438,10 @@ decide the change as usual, and the review runs on its own afterwards:
 - While it runs, the change page and the pull request's evaluation comment show
   the review as "In progress" with no score. It counts as passing, as an
   advisory review always does, so the change is accepted or not on the other
-  gates alone.
+  gates alone. The API and `stratum_get_change` answer `reviewPending: true`
+  until it finishes, so an agent knows to wait for the findings before it acts
+  on them or promotes; promoting is still allowed, and its answer carries
+  `reviewPending` too.
 - When it finishes, its findings, the change's score and its reason are filled
   in and the pull request's comment, status and inline comments are updated.
   Whether the change passed never changes.

@@ -282,6 +282,14 @@ describe("async advisory AI review (SI-33 part 3)", () => {
     return rows.results;
   }
 
+  /** `GET /api/changes/:id`, as an agent reads it. */
+  async function changeResponse(id: string) {
+    const res = await makeApp().fetch(json("GET", `/api/changes/${id}`), env);
+    expect(res.status).toBe(200);
+    // biome-ignore lint/suspicious/noExplicitAny: the response's shape is what is under test
+    return (await res.json()) as any;
+  }
+
   async function change(id: string) {
     const read = await getChange(db, logger, id);
     if (!read.success) throw read.error;
@@ -355,6 +363,11 @@ describe("async advisory AI review (SI-33 part 3)", () => {
     expect(before.evalScore).toBe(1);
     const [placeholder] = await llmRows(id);
     expect(placeholder?.outcome).toEqual({ kind: "pending", advisory: true });
+    // Agents are told the review is still running (SI-282).
+    expect(await changeResponse(id)).toMatchObject({
+      change: { status: "accepted" },
+      reviewPending: true,
+    });
     expect(placeholder?.passed).toBe(true);
     expect(placeholder?.reason).toBe("Advisory, would have passed: AI review in progress.");
     const [job] = await jobs();
@@ -404,6 +417,12 @@ describe("async advisory AI review (SI-33 part 3)", () => {
     expect(after.status).toBe("accepted");
     expect(after.evalPassed).toBe(true);
     expect(after.evalScore).toBeCloseTo(0.7);
+    const answered = await changeResponse(id);
+    expect(answered.reviewPending).toBe(false);
+    expect(
+      answered.evalRuns.find((run: { evaluatorType: string }) => run.evaluatorType === "llm")
+        ?.issues,
+    ).toEqual(["x:1: off by one"]);
     expect(after.evalReason).toContain("Advisory, would have failed: Off-by-one in the loop.");
 
     // Its cost is recorded against the change.
@@ -426,6 +445,14 @@ describe("async advisory AI review (SI-33 part 3)", () => {
     // A redelivery changes nothing and calls no model.
     await deliverReview(review as RunReviewMessage);
     expect(aiRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("says no review is pending for a policy without an AI review (SI-282)", async () => {
+    vi.mocked(loadPolicy).mockResolvedValue({ evaluators: [] });
+    const { id } = await evaluated();
+    const answered = await changeResponse(id);
+    expect(answered.change.status).toBe("accepted");
+    expect(answered.reviewPending).toBe(false);
   });
 
   it("stamps the job's review with the title and description it read (SI-225)", async () => {
