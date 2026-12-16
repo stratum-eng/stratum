@@ -894,6 +894,9 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   "POST /api/projects/:namespace/:slug/issues",
   "POST /api/projects/:namespace/:slug/issues/:number/close",
   "POST /api/projects/:namespace/:slug/issues/:number/comments",
+  // Policy check (SI-229): reads nothing from the project; the binding still
+  // pins it to the bound project like every other project-addressed route.
+  "POST /api/projects/:namespace/:slug/policy/check",
   "POST /api/projects/:namespace/:slug/issues/import/github",
   "POST /api/projects/:namespace/:slug/secrets",
   "POST /api/projects/:namespace/:slug/secrets/:name/delete",

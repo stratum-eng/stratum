@@ -65,8 +65,11 @@ evaluators:
 The secret scan always runs, with or without a policy. Without one, the
 default size limits are the only other evaluator (checks from
 `.stratum/ci.yaml` still run): the project page says **No policy file** and
-offers this starter to copy, and every verdict says which evaluators ran. A file that doesn't parse
-blocks every merge until it is fixed, so check the YAML. The full list of
+offers this starter to copy, and every verdict says which evaluators ran. A file
+that doesn't parse blocks every merge until it is fixed, so check it before you
+commit it: `stratum policy check <namespace>/<project>` reads
+`.stratum/policy.yaml` and prints each problem with its line, and the MCP tool
+`stratum_check_policy` does the same for an agent. The full list of
 evaluators is in [Getting started](getting-started.md#3-write-your-evaluation-policy).
 
 ## 4. Get a verdict on a pull request

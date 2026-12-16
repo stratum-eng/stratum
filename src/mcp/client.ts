@@ -561,6 +561,15 @@ export class StratumClient {
     );
   }
 
+  /** Check policy text with the gates' rules, before committing it (SI-229). */
+  async checkPolicy(ref: ProjectRef, content: string) {
+    return this.request<{
+      valid: boolean;
+      errors: Array<{ line: number; column: number; message: string }>;
+      evaluators: string[];
+    }>("POST", `${projectPath(ref)}/policy/check`, { content });
+  }
+
   async getIssue(ref: ProjectRef, number: number) {
     return this.request<{ issue: { labels?: string[] } & Record<string, unknown> }>(
       "GET",

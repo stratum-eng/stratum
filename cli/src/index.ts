@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { Command } from "commander";
 import { parseProjectRef } from "./client.js";
 import { clearConfig, readConfig, writeConfig } from "./config.js";
 import { getStagedChanges, getStagedContent, landedMismatches } from "./git.js";
 import { assertSecureHost, browserLogin, normalizeHost, revokeToken } from "./oauth.js";
+import { DEFAULT_POLICY_FILE, formatPolicyCheck } from "./policy.js";
 import { print, withClient } from "./run.js";
 import { runSignup } from "./signup.js";
 
@@ -588,6 +590,26 @@ issue
       if (!Number.isInteger(number) || number <= 0) throw new Error("invalid issue number");
       await client.updateIssue(ref, number, { status: "closed" });
       print(`Closed issue #${number}`);
+    }),
+  );
+
+// ── policy ────────────────────────────────────────────────────────────────
+
+const policy = program.command("policy").description("Check policy files");
+
+policy
+  .command("check <project> [file]")
+  .description(
+    `Check a policy file with the merge gates' rules before committing it (default ${DEFAULT_POLICY_FILE})`,
+  )
+  .action(async (projectRef: string, file: string | undefined) =>
+    withClient(async (client) => {
+      const ref = parseProjectRef(projectRef);
+      const path = file ?? DEFAULT_POLICY_FILE;
+      const content = await readFile(path, "utf8");
+      const { lines, exitCode } = formatPolicyCheck(await client.checkPolicy(ref, content), path);
+      for (const line of lines) print(line);
+      if (exitCode !== 0) process.exitCode = exitCode;
     }),
   );
 

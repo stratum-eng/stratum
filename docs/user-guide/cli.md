@@ -350,6 +350,21 @@ counts toward required approvals. A refused merge
 prints the blocking reasons — the codes are in the
 [error reference](../api/errors.md).
 
+## Policy
+
+```bash
+stratum policy check acme/billing                       # reads .stratum/policy.yaml
+stratum policy check acme/billing path/to/policy.yaml
+```
+
+Checks a policy file with the same rules the merge gate uses, before you commit
+it. A file that doesn't parse, or names an evaluator Stratum can't build, blocks
+every merge until it is fixed. Each problem prints as `file:line:column message`
+and the command exits `1`; a clean file prints the evaluators it would run and
+exits `0`. The file is sent to the project you name, which needs read access,
+and nothing is stored. Files over 64 KB are refused. A read-only API token
+can't run it, because the check is a `POST`.
+
 ## Issues
 
 ```bash

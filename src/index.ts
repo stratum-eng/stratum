@@ -60,6 +60,7 @@ import { orgSecurityRouter } from "./routes/org-security";
 import { orgSsoRouter } from "./routes/org-sso";
 import { orgsRouter } from "./routes/orgs";
 import { passkeysRouter } from "./routes/passkeys";
+import { policyCheckRouter } from "./routes/policy-check";
 import { posthogProxyRouter } from "./routes/posthog-proxy";
 import { projectsRouter } from "./routes/projects";
 import { restoreRouter } from "./routes/restore";
@@ -307,6 +308,8 @@ app.route("/api/projects", webhooksRouter);
 // Before issuesRouter: its `/issues/:number` routes would otherwise see "import".
 app.route("/api/projects", issueImportRouter);
 app.route("/api/projects", issuesRouter);
+// Policy check (SI-229): reads nothing from the project, writes nothing.
+app.route("/api/projects", policyCheckRouter);
 // Ahead of projectsRouter: both claim /api/projects, and Hono matches in mount
 // order, so the narrower :namespace/:slug/{secrets,deployments} paths have to be
 // offered first or the broader project routes shadow them.

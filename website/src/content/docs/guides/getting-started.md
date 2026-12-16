@@ -225,6 +225,18 @@ A malformed policy file **fails closed**: the merge gate blocks rather than
 silently falling back to defaults, so a typo in a stricter policy can't quietly
 downgrade your governance.
 
+To catch that before it reaches the default branch, check the file first.
+`stratum policy check acme/billing` reads `.stratum/policy.yaml` (or the file
+you name) and runs the same rules the merge gate uses: YAML syntax, the shape of
+`evaluators`, each entry's type, and the per-entry checks that would make the
+gate drop an evaluator, such as an `llm` entry naming a provider the instance
+doesn't offer or a `webhook` entry with no `url`. Each problem comes back with
+its line and column, and the command exits non-zero, so it fits a pre-commit
+hook or a CI step. Agents use the MCP tool `stratum_check_policy`, and anything
+else can `POST /api/projects/{namespace}/{slug}/policy/check` with
+`{"content": "..."}`. Nothing is read from the project or written, and files
+over 64 KB are refused.
+
 The same fail-closed instinct is why the Sandboxes-dependent entries above are
 commented out. `merge.requiredEvaluators` is enforced against the *latest run*
 of each named evaluator, and an evaluator whose binding is missing runs and
