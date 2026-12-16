@@ -3263,6 +3263,16 @@ describe("the PR preview", () => {
 describe("the workflow", () => {
   const workflow = parse(workshopWorkflow) as Workflow;
 
+  it("gives the designer the runner's Chrome and downloads no browser", () => {
+    const steps = job(workflow, "work").steps;
+    const check = steps.find((step) => step.name === "Check the runner's Chrome");
+    expect(check?.if).toBe("matrix.role == 'designer'");
+    expect(check?.run).toBe("google-chrome --version");
+    // Playwright's browser builds sit behind a host the egress list keeps
+    // closed (SI-278), so no step may try to fetch one.
+    for (const step of steps) expect(String(step.run ?? "")).not.toMatch(/playwright\S* install/);
+  });
+
   it("limits outbound traffic and sandboxes commands in every agent job", () => {
     const review = parse(claudeReviewWorkflow) as Workflow;
     const agentJobs: [string, Job][] = [
@@ -3281,9 +3291,10 @@ describe("the workflow", () => {
       const first = j.steps[0];
       expect(first?.uses, name).toMatch(/^step-security\/harden-runner@[0-9a-f]{40}$/);
       expect(first?.with?.["egress-policy"], name).toBe("block");
-      // The same base list everywhere; the work job adds only Playwright's hosts.
+      // The same list everywhere: the designer uses the runner's Chrome, so no
+      // job adds a browser download host (SI-278).
       const extra = base(j).filter((host) => !foremanHosts.includes(host));
-      for (const host of extra) expect(host, name).toMatch(/playwright/);
+      expect(extra, name).toEqual([]);
       expect(
         foremanHosts.filter((host) => !base(j).includes(host)),
         name,

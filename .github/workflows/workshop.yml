@@ -498,9 +498,6 @@ jobs:
             azure.archive.ubuntu.com:443
             archive.ubuntu.com:443
             security.ubuntu.com:443
-            playwright.azureedge.net:443
-            playwright.download.prss.microsoft.com:443
-            cdn.playwright.dev:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -517,10 +514,13 @@ jobs:
         if: matrix.role != 'reviewer'
         run: npm ci
 
-      # Before sudo goes: the designer takes screenshots with a headless browser.
-      - name: Install a headless browser
+      # The designer takes screenshots with the Google Chrome the runner image
+      # ships (Playwright's `--channel chrome`), so nothing is downloaded:
+      # Playwright's own browser builds come from a Cloud Storage bucket this
+      # job's egress list keeps closed (SI-278).
+      - name: Check the runner's Chrome
         if: matrix.role == 'designer'
-        run: npx --yes playwright@1.66.0 install --with-deps chromium
+        run: google-chrome --version
 
       # The pull request's review feedback from members and review bots only
       # (scripts/workshop.mjs, trustedFeedback), before the agent starts.
