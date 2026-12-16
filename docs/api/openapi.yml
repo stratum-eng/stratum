@@ -7902,6 +7902,73 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/admin/signup-invites/{id}/resend:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: adminResendSignupInvite
+      tags: [admin]
+      summary: Email an unused sign-up invite again
+      description: >-
+        Sends the sign-up link and the quick start for invited teams again, to
+        the address the invite holds; no new invite is made. Only for an unused
+        email invite: a used invite, a GitHub invite and a withdrawn one (which
+        no longer exists) are refused. At most once per invite in 10 minutes.
+        Agent credentials are refused. Audited as `signup_invite.resent`, written
+        before the email goes, and `signup_invite.resend_outcome`, with what
+        became of it; neither holds the address. `emailed` in the answer says
+        what became of it, as when the invite was added.
+      security:
+        - bearerAuth: []
+        - adminApiKey: []
+      responses:
+        "200":
+          description: Resent, or tried to
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  resent: { type: boolean }
+                  emailed:
+                    type: string
+                    enum: [sent, not_configured, failed]
+                    description: >-
+                      `not_configured` when this instance has no email binding
+                      or sender address (this does not count toward the limit);
+                      `failed` when the send failed (this does).
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          description: Not an administrator, or an agent credential (code AGENT_NOT_ALLOWED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: >-
+            The invite was already used (code INVITE_USED), or is for a GitHub
+            login and has no email (code INVITE_HAS_NO_EMAIL)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: >-
+            The invite was emailed in the last 10 minutes (code
+            RESEND_TOO_SOON). `Retry-After` says how many seconds to wait.
+          headers:
+            Retry-After:
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/admin/backfill-project-id/plan:
     get:
       operationId: adminBackfillPlan
