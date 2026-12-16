@@ -19,9 +19,9 @@
  *
  * KV has no compare-and-set, so two deliveries for the same pull request
  * landing within the same moment can still race, and the slower write wins.
- * That can only show a stale badge until the next review on that pull request,
- * which is acceptable for a display-only label; GitHub sends one delivery per
- * review, so it needs two reviewers submitting at once.
+ * That can only show a stale badge until the next review on that pull request
+ * or the key's expiry, which is acceptable for a display-only label; GitHub
+ * sends one delivery per review, so it needs two reviews landing at once.
  */
 import type { Logger } from "../utils/logger";
 
@@ -144,9 +144,23 @@ export async function dismissPrReview(
   return true;
 }
 
-/** Whether the stored entry was submitted after the incoming one. */
-function isNewer(current: StoredEntry, incoming: { submittedAt: string }): boolean {
-  return Date.parse(current.submittedAt) > Date.parse(incoming.submittedAt);
+/**
+ * Whether the stored entry was submitted after the incoming one. Two reviews
+ * submitted in the same second are told apart by GitHub's review id, which
+ * only grows; the same review (equal ids) is never newer than itself.
+ */
+function isNewer(
+  current: StoredEntry,
+  incoming: { submittedAt: string; reviewId?: number | undefined },
+): boolean {
+  const currentAt = Date.parse(current.submittedAt);
+  const incomingAt = Date.parse(incoming.submittedAt);
+  if (currentAt !== incomingAt) return currentAt > incomingAt;
+  return (
+    current.reviewId !== undefined &&
+    incoming.reviewId !== undefined &&
+    current.reviewId > incoming.reviewId
+  );
 }
 
 /**

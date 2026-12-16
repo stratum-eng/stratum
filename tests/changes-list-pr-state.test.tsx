@@ -252,6 +252,27 @@ describe("the review webhook records the newest review (SI-243)", () => {
     expect(stored.get("chg_approved")?.state).toBe("approved");
   });
 
+  it("tells reviews from the same second apart by their id", async () => {
+    await handlePullRequestReview(
+      env,
+      reviewEvent("chg_approved", 13, "approved", "2026-12-16T05:00:00Z", "submitted", 21),
+      logger,
+    );
+    // An older review from the same second, delivered late, and its dismissal.
+    await handlePullRequestReview(
+      env,
+      reviewEvent("chg_approved", 13, "changes_requested", "2026-12-16T05:00:00Z", "submitted", 20),
+      logger,
+    );
+    await handlePullRequestReview(
+      env,
+      reviewEvent("chg_approved", 13, "dismissed", "2026-12-16T05:00:00Z", "dismissed", 20),
+      logger,
+    );
+    const stored = await readPrReviews(env.STATE, ["chg_approved"], logger);
+    expect(stored.get("chg_approved")?.state).toBe("approved");
+  });
+
   it("keeps a dismissed review dismissed when its delivery arrives late", async () => {
     await handlePullRequestReview(
       env,

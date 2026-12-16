@@ -262,7 +262,9 @@ state comes from GitHub's review webhook, so the list never asks GitHub while it
 loads. The newest approval or request for changes decides it; a comment-only
 review leaves it as it was. Dismissing the newest one takes it back to awaiting
 review. **Changes requested** next to the filters
-lists only the open pull requests whose newest review asks for changes.
+lists only the open pull requests whose newest review asks for changes. It looks
+through the 200 most recent open changes that have a pull request, so an older
+one past that point doesn't appear in it.
 
 The same two fields are on each change from `GET
 /api/projects/{namespace}/{slug}/changes` and `stratum_list_changes`:
