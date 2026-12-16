@@ -16,8 +16,8 @@ const ROOT = join(__dirname, "..");
 const INVITED_TEAM_MESSAGES: ReadonlyArray<readonly [message: string, file: string]> = [
   // Sign-up refused: the OAuth page and the email form.
   ["Invite-only for now", "src/routes/oauth-signup.tsx"],
-  ["hasn't been invited to Stratum.", "src/routes/oauth-signup.tsx"],
-  ["This address hasn't been invited. Sign-up is invite-only for now.", "src/routes/signup.tsx"],
+  ["Neither is on the invite list.", "src/routes/signup.tsx"],
+  ["It isn't on the invite list.", "src/routes/signup.tsx"],
   // The project page when no GitHub App installation covers the repository.
   ["Connect GitHub so Stratum can open pull requests.", "src/ui/pages/repo.tsx"],
   // Importing a private repository.

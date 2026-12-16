@@ -45,7 +45,13 @@ import { getWaitUntil } from "../utils/execution-ctx";
 import { type Logger, createLogger } from "../utils/logger";
 import { consumePostLoginRedirect } from "../utils/post-login-redirect";
 import { sanitizeUsername, validateUsername } from "../utils/username-validation";
-import { INVITE_ONLY_MESSAGES, InviteCodeField, SignupClosedNotice, UsernameField } from "./signup";
+import {
+  CheckedIdentityLine,
+  INVITE_ONLY_MESSAGES,
+  InviteCodeField,
+  SignupClosedNotice,
+  UsernameField,
+} from "./signup";
 
 export type OAuthProvider = "github" | "google";
 
@@ -79,7 +85,10 @@ const ERROR_MESSAGES: Record<string, string> = {
   ...INVITE_ONLY_MESSAGES,
 };
 
-const PROVIDER_LABEL: Record<OAuthProvider, string> = { github: "GitHub", google: "Google" };
+const PROVIDER_LABEL: Record<OAuthProvider, "GitHub" | "Google"> = {
+  github: "GitHub",
+  google: "Google",
+};
 
 function pendingKey(token: string): string {
   return `pending_signup:${token}`;
@@ -255,9 +264,13 @@ app.get("/", async (c) => {
         <AuthShell title="Invite-only for now">
           <h1 class="auth-shell-title">Invite-only for now</h1>
           <p class="auth-shell-lead">
-            {providerLabel}
-            {record.github ? ` account @${record.github.login}` : ""} with{" "}
-            <strong>{record.email}</strong> hasn't been invited to Stratum.
+            <CheckedIdentityLine
+              identity={{
+                email: record.email,
+                provider: providerLabel,
+                ...(record.github ? { githubLogin: record.github.login } : {}),
+              }}
+            />
           </p>
           {admission.reason === "invite_check_failed" ? (
             <p class="auth-shell-alert" role="alert">

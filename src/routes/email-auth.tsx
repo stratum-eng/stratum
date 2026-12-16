@@ -48,6 +48,7 @@ import {
 } from "../utils/post-login-redirect";
 import { validateUsername } from "../utils/username-validation";
 import { validateEmail } from "../utils/validation";
+import { renderSignupPage } from "./signup";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -306,6 +307,15 @@ app.post("/send-signup", async (c) => {
   const admission = await checkSignupAdmission(c.env, { email }, inviteCode, logger);
   if (!admission.allowed) {
     logger.warn("Sign-up refused by the invite check", { emailHash, reason: admission.reason });
+    // Say which address was checked (SI-253), in this response rather than a
+    // redirect, so the address stays out of the URL. It is the one they typed.
+    if (admission.reason === "not_invited") {
+      return renderSignupPage(
+        c,
+        { prefillEmail: email, prefillUsername: username, refused: { email } },
+        403,
+      );
+    }
     return emailAuthRedirect(c, "error", admission.reason, "/auth/signup");
   }
 

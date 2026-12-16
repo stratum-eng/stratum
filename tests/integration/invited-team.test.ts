@@ -606,9 +606,12 @@ describe("an invited team, from invite to a verdict on a GitHub pull request (SI
       email: UNINVITED,
       username: "stranger",
     });
-    expect(refused.headers.get("Location")).toBe("/auth/signup?error=not_invited");
-    const refusedPage = await (await stranger.follow(refused)).text();
-    expect(refusedPage).toContain("This address hasn&#39;t been invited.");
+    // The refusal is answered in place and names the address it checked
+    // (SI-253), so the address never travels in a URL.
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get("Location")).toBeNull();
+    const refusedPage = await refused.text();
+    expect(refusedPage).toContain(`We checked <strong>${UNINVITED}</strong>.`);
     expect(refusedPage).toContain(`href="${WAITLIST}"`);
     expect(refusedPage).toContain("join the waitlist");
     expect(mail.some((m) => m.to === UNINVITED)).toBe(false);
