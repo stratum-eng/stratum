@@ -1,5 +1,5 @@
 /**
- * The forty-four tools the MCP server exposes.
+ * The fifty-four tools the MCP server exposes.
  *
  * The full agent contribution loop: create or import a project, read it, fork a
  * workspace, commit, open an evaluation-gated change, re-evaluate it, discuss it
@@ -887,6 +887,32 @@ export function buildTools(
           ...(a.side !== undefined ? { side: a.side } : {}),
           ...(a.commit_sha !== undefined ? { commitSha: a.commit_sha } : {}),
           ...(a.parent_comment_id !== undefined ? { parentCommentId: a.parent_comment_id } : {}),
+        }),
+    ),
+    tool(
+      "stratum_mark_review_finding",
+      "Mark one AI review finding on a change as `useful` or `wrong`, so review precision can be measured on real changes. Mark only a finding you checked against the code. A finding is named `<eval run id>.<index>`: the id of an `llm` run in stratum_get_change's `evalRuns` and the position of the finding in that run's `issues` (counting from 0; only lines that start with a severity such as `[major]` are findings). A `wrong` mark may carry a one-line `note` saying why. One mark per caller per finding: marking again replaces it. Agent tokens may mark. Needs write access to the project and a write grant (mcp:write).",
+      {
+        change_id: changeIdArg,
+        finding_key: {
+          type: "string",
+          description: "The finding, as `<eval run id>.<index in that run's issues>`",
+        },
+        verdict: {
+          type: "enum",
+          values: ["useful", "wrong"],
+          description: "Whether the finding was right and worth acting on",
+        },
+        note: {
+          type: "string",
+          description: "With `wrong` only: one line on why (at most 200 characters kept)",
+          optional: true,
+        },
+      },
+      (a) =>
+        client.markReviewFinding(a.change_id, a.finding_key, {
+          verdict: a.verdict,
+          ...(a.note !== undefined ? { note: a.note } : {}),
         }),
     ),
     tool(

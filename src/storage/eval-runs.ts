@@ -192,6 +192,7 @@ export function parseReview(value: string | null | undefined): ReviewCoverage | 
       intentHash,
       dropped,
       unverified,
+      verified,
     } = parsed as Record<string, unknown>;
     if (scope !== "full" && scope !== "incremental") return undefined;
     const strings = (value: unknown): value is string[] =>
@@ -228,6 +229,7 @@ export function parseReview(value: string | null | undefined): ReviewCoverage | 
         review.unverified = { count, why };
       }
     }
+    if (verified === true) review.verified = true;
     return review;
   } catch {
     return undefined;

@@ -105,6 +105,18 @@ export const COMPONENTS_CSS = `/* Sentence case, xs/500 (DESIGN.md "Badges"). */
 .issue-list { margin-top: 0.35rem; padding-left: 1rem; color: var(--error-text-soft); }
 /* Issues on a run that passed are notes, not failures (SI-15). */
 .issue-list-note { color: var(--text-muted); }
+/* Mark useful / Mark wrong under an AI review finding (SI-263): quiet, in the body tone. */
+.finding-feedback {
+  display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2);
+  margin: var(--space-1) 0 var(--space-2); color: var(--text-body);
+}
+.finding-wrong > summary { list-style: none; }
+.finding-wrong > summary::-webkit-details-marker { display: none; }
+.finding-wrong-form {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2);
+}
+.finding-wrong-form label, .finding-feedback-state { font-size: var(--text-sm); color: var(--text-muted); }
+.finding-feedback-state { align-self: center; }
 /* Files a review that didn't finish left unreviewed (SI-114): a fact, not a finding. */
 .unreviewed-files { margin-top: 0.35rem; color: var(--text-muted); }
 .unreviewed-files p { margin: 0; }
