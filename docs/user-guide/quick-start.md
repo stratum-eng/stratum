@@ -195,7 +195,8 @@ one.
   (`stratum_accept_org_invite`). **Decline** turns it down.
   The answer you get is the same either way, so inviting never shows whether
   an address has an account.
-- An invite works for 14 days and only for the address it names. An org admin
+- An invite works for 14 days and only for the address or GitHub account it
+  names. An org admin
   lists them with `GET /api/orgs/{slug}/invites` and withdraws one with
   `DELETE /api/orgs/{slug}/invites/{id}`. On the invites page, **Resend** sends
   an open email invite's email again (once a day), and **Renew** reopens an

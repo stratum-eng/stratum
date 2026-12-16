@@ -5138,6 +5138,11 @@ paths:
           application/json:
             schema:
               type: object
+              oneOf:
+                - required: [email]
+                  not: { required: [github] }
+                - required: [github]
+                  not: { required: [email] }
               properties:
                 email: { type: string, format: email }
                 github: { type: string, description: A GitHub username, with or without a leading @ }
