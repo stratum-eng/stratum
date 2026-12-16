@@ -20,6 +20,9 @@ import { DEFAULT_TOTAL_BUDGET_MS, llmReviewDeadlineMs, llmTimeoutMs } from "../e
 import { resolveLlmProvider } from "../evaluation/llm-byok";
 import { gatewayZdrEnabled, operatorGateway } from "../evaluation/llm-provider";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
+// Direct, not through the barrel: suites that stub `../evaluation` whole keep
+// working without naming it.
+import { diffTouchesGitHubConfig } from "../evaluation/policy-loader";
 import type { SandboxRepoAccess } from "../evaluation/sandbox-evaluator";
 import type {
   BillingContext,
@@ -293,6 +296,10 @@ export async function buildEvaluators(
         // `requireAll: false` by itself. The dispatch happens once the verdict
         // for the revision is recorded (`dispatchChecks`), and the entry gates
         // a merge only through `merge.requiredChecks`.
+        return [];
+      case "github_checks":
+        // The same, for checks filled from GitHub Actions (SI-301): the push
+        // to the mirror happens in `dispatchChecks`, after the verdict.
         return [];
       case "llm": {
         // Every failure to resolve a project-supplied credential lands here,
@@ -1236,6 +1243,8 @@ export async function createChangeWithEvaluation(
     // Flag a change that edits the merge-protection config so the merge gate can
     // require a human approval and forbid force-merging it (SA-3).
     touchesProtectedConfig: diffTouchesProtectedConfig(diff),
+    // In forge mode a change that edits `.github/` needs an approval (SI-301).
+    touchesGitHubConfig: diffTouchesGitHubConfig(diff),
     // No policy file on the base: say so wherever the verdict shows (SI-228).
     policyAbsent: policy.absent === true,
   });

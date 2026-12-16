@@ -2,10 +2,12 @@ import { type Context, Hono } from "hono";
 import { diffTouchesProtectedConfig, loadPolicy } from "../evaluation";
 import { diffFilePaths } from "../evaluation/diff-lines";
 import { llmProviderCatalog } from "../evaluation/llm-providers";
+import { diffTouchesGitHubConfig } from "../evaluation/policy-loader";
 import type { EvalPolicy } from "../evaluation/types";
 import { flags, projectFlagScope } from "../flags";
 import { getAppBotLogin, resolveGitHubToken } from "../github/app-auth";
 import { githubSetupRefusal } from "../github/app-setup-refusal";
+import { PROMOTE_CLONE_DEPTH, pushChangeBranch } from "../github/change-branch";
 import { reportChecksToGitHub } from "../github/check-status";
 import { GitHubClient } from "../github/client";
 import { requestPushMirror } from "../github/mirror";
@@ -18,7 +20,7 @@ import {
   reportEvaluationToGitHub,
 } from "../github/sync";
 import { runPostMergeCheck } from "../merge/post-merge";
-import { checkMergeProtection } from "../merge/protection";
+import { checkMergeProtection, forgeGitHubConfigNeedsApproval } from "../merge/protection";
 import { cannotMintLegacyCredential } from "../middleware/auth";
 import { enqueueMergeDeploy } from "../queue/deploy-queue";
 import { emitEvent } from "../queue/events";
@@ -74,11 +76,9 @@ import {
   type StagedTreeItem,
   batchMergeStagedTrees,
   cloneRepo,
-  deepenClone,
   freshRepoToken,
   mergeWorkspaceIntoProject,
   parseStagedTree,
-  pushBranchToRemote,
   resolveLocalTip,
   rootEntryDiffers,
   stagedTreeKey,
@@ -86,7 +86,6 @@ import {
 } from "../storage/git-ops";
 import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
-import { pushMissingToGitHub } from "../storage/github-push";
 import { getMergeFreeze, mergeFrozenMessage, toMergeFreezeView } from "../storage/merge-freezes";
 import { rootEntryDiffersNative } from "../storage/native-repo-checks";
 import { prReviewState, readPrReviews } from "../storage/pr-review-state";
@@ -1115,6 +1114,13 @@ app.post("/changes/:id/merge", async (c) => {
       "This change modifies the merge-protection config and cannot be force-merged; it requires a human approval",
     );
   }
+  // The same for a change that edits `.github/` in forge mode (SI-301): its
+  // own workflows ran on its GitHub checks pull request.
+  if (force && (await forgeGitHubConfigNeedsApproval(c.env.DB, logger, change))) {
+    return badRequest(
+      "This change edits .github/ in a project that mirrors to GitHub and cannot be force-merged; it requires a human approval",
+    );
+  }
 
   // Refused even under force (#412). Force bypasses a verdict; it cannot bypass
   // the absence of one. A change still evaluating has no evaluated revision
@@ -1735,6 +1741,12 @@ app.post("/projects/:name/changes/merge-batch", async (c) => {
       // by `force`: it is about what would land, not about a gate.
       if (isBehindProject(change)) {
         return { id, skip: "workspace is behind the project; merge this change on its own" };
+      }
+      if (force && (await forgeGitHubConfigNeedsApproval(c.env.DB, logger, change))) {
+        return {
+          id,
+          skip: "edits .github/ in a project that mirrors to GitHub; needs an approval",
+        };
       }
       if (!force) {
         let mergePolicy: EvalPolicy;
@@ -2553,6 +2565,7 @@ app.post("/changes/:id/evaluate", async (c) => {
     // acquire a policy edit, pass the staleness check, and merge without the
     // approval the flag exists to force.
     touchesProtectedConfig: diffTouchesProtectedConfig(diff),
+    touchesGitHubConfig: diffTouchesGitHubConfig(diff),
     policyAbsent: evaluatedPolicy.absent === true,
     // May replace `evaluating` (a change queued on an instance whose queue has
     // since been unbound): `recordReevaluation` always allows that.
@@ -3212,100 +3225,6 @@ async function promotionNeedsPerson(
   return null;
 }
 
-/**
- * How much of the workspace's history Promote clones to start with. A change is
- * usually a few commits on top of a commit GitHub already has; the push deepens
- * the clone when it is not (SI-95).
- */
-const PROMOTE_CLONE_DEPTH = 10;
-/** Same budget the full clone always had (#332). */
-const PROMOTE_FULL_CLONE_TIMEOUT_MS = 120_000;
-
-/**
- * Push the promoted revision to `stratum/<change id>` on GitHub.
- *
- * First the way that sends GitHub only what it lacks, from the shallow clone
- * the promotion already holds. When that cannot settle what GitHub has, or
- * GitHub refuses what it sent, the way Promote always pushed: a full-history
- * clone and isomorphic-git's force-push. The full clone is a new read of the
- * workspace, so it is held to the same evaluated revision as the first one.
- */
-async function pushPromotedBranch(
-  logger: Logger,
-  args: {
-    clone: { fs: NodeFS; dir: string };
-    workspaceRemote: string;
-    workspaceToken: string;
-    defaultBranch: string;
-    github: { token: string; owner: string; repo: string };
-    branch: string;
-    /** The revision that was evaluated; the full clone must still be at it. */
-    expectedTip: string | undefined;
-  },
-): Promise<
-  | { pushed: true; path: "minimal" | "full"; stats: Record<string, number | boolean> }
-  | { pushed: false; error: Parameters<typeof appError>[0] }
-  | { pushed: false; staleTip: string }
-> {
-  const { clone, workspaceRemote, workspaceToken, defaultBranch, github, branch } = args;
-  const url = `https://github.com/${github.owner}/${github.repo}.git`;
-  const client = new GitHubClient(github.token, logger);
-  const minimal = await pushMissingToGitHub(
-    clone.fs,
-    clone.dir,
-    {
-      url,
-      remoteRef: `refs/heads/${branch}`,
-      localRef: defaultBranch,
-      token: github.token,
-      remoteHas: (sha) => client.hasCommit(github.owner, github.repo, sha),
-      deepen: deepenClone(clone.fs, workspaceToken, defaultBranch, logger),
-      startDepth: PROMOTE_CLONE_DEPTH,
-    },
-    logger,
-  );
-  if (minimal.success) return { pushed: true, path: "minimal", stats: { ...minimal.data } };
-  if (minimal.error.kind === "error") return { pushed: false, error: minimal.error.error };
-  logger.warn("Promote is pushing from full history", {
-    branch,
-    why: minimal.error.kind,
-    reason: minimal.error.reason,
-  });
-
-  const full = await cloneRepo(workspaceRemote, workspaceToken, logger, {
-    ref: defaultBranch,
-    fullHistory: true,
-    noCheckout: true,
-    timeoutMs: PROMOTE_FULL_CLONE_TIMEOUT_MS,
-  });
-  if (!full.success) return { pushed: false, error: full.error };
-  if (args.expectedTip !== undefined) {
-    const tip = await resolveLocalTip(full.data.fs, full.data.dir, defaultBranch);
-    if (!tip.success) return { pushed: false, error: tip.error };
-    if (tip.data !== args.expectedTip) {
-      return { pushed: false, staleTip: tip.data };
-    }
-  }
-  const pushed = await pushBranchToRemote(
-    full.data.fs,
-    full.data.dir,
-    {
-      url,
-      remoteRef: `refs/heads/${branch}`,
-      token: github.token,
-      // Must match the clone ref above: the clone is singleBranch, so on a
-      // non-main-default project it holds only `defaultBranch` and a push of
-      // `main` fails locally before the request is even made.
-      localRef: defaultBranch,
-      // The Stratum-owned ref: re-promotion must move it to the current tip.
-      force: true,
-    },
-    logger,
-  );
-  if (!pushed.success) return { pushed: false, error: pushed.error };
-  return { pushed: true, path: "full", stats: {} };
-}
-
 /** What one promotion timed, logged once when it ends (SI-95). */
 interface PromotionTiming {
   timer: PhaseTimer;
@@ -3745,7 +3664,7 @@ async function promoteToGitHub(
   }
 
   const pushStarted = Date.now();
-  const pushResult = await pushPromotedBranch(logger, {
+  const pushResult = await pushChangeBranch(logger, {
     clone: cloneResult.data,
     workspaceRemote,
     workspaceToken: repoTokenResult.data,

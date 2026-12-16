@@ -42,6 +42,16 @@ GitHub. A project not linked to GitHub at all also reads Ready to merge.
 People can still open pull requests on the mirror. To bring those into
 Stratum as changes, see [Pull requests on the mirror](/guides/mirror-pull-requests/).
 
+A project in forge mode can still gate merges on GitHub Actions: with a
+[`github_checks` entry](/guides/checks/#checks-from-github-actions-forge-mode) in its
+policy, Stratum pushes each evaluated change to the mirror as
+`stratum/checks/<change id>`, opens a draft pull request from it so the
+repository's `pull_request` workflows run, and reads the jobs' results back as
+the change's checks. It closes that pull request and deletes the branch once
+the change merges or is rejected. These are the only branches Stratum pushes
+besides the default branch, and their pull requests are never brought in as
+changes.
+
 Disable or remove the mirror to go back to layer mode. An imported project can
 mirror to the same repository it was imported from. That is the usual way to
 move a project from GitHub to Stratum and leave a copy behind.
@@ -60,6 +70,7 @@ token. You need all of these:
    |---|---|---|
    | **Contents** | Read and write | Pushing commits and tags. Required. |
    | **Workflows** | Read and write | GitHub refuses a push that adds or changes a file under `.github/workflows/` without it. Needed only if your project has such files. |
+   | **Pull requests**, **Checks**, **Actions** | Read and write, read, read | Only for [checks from GitHub Actions](/guides/checks/#checks-from-github-actions-forge-mode): opening the draft pull request and reading its jobs. The App must also receive the **Check run** and **Workflow run** events. |
    | **Metadata** | Read | Always granted with any App. |
 
    If you add a permission to an App that is already installed, someone must
@@ -104,7 +115,9 @@ A GitHub repository can be the mirror of one project only.
   check reverts is mirrored too: the revert is a new commit on top.
 - **Every tag the project has** that the mirror does not have yet.
 
-Other branches are not mirrored.
+Other branches are not mirrored. The one exception is the branch of a change's
+[GitHub checks](/guides/checks/#checks-from-github-actions-forge-mode), described
+above.
 
 A push normally reaches GitHub within a minute of the merge. A merge never
 waits for its mirror, and a mirror that cannot push never fails a merge. A

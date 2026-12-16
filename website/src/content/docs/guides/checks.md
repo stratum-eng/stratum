@@ -55,11 +55,12 @@ report, with no policy change.
 Rules the policy file must follow, or the **whole file is rejected and merges
 are blocked** until it is fixed:
 
-- A check name belongs to exactly one `checks` entry. Two entries may not
-  declare the same name.
+- A check name belongs to exactly one `checks` or `github_checks` entry. Two
+  entries may not declare the same name.
 - Every name in `merge.requiredChecks` must be declared somewhere: by a
-  `checks` entry, or as a step in [`.stratum/ci.yaml`](/guides/ci/). A required check
-  nothing dispatches could never pass.
+  `checks` entry, by a [`github_checks` entry](#checks-from-github-actions-forge-mode),
+  or as a step in [`.stratum/ci.yaml`](/guides/ci/). A required check nothing
+  dispatches could never pass.
 - `merge.requiredChecks` must be a list of valid names. A string or a mistyped
   entry is an error, not "require nothing".
 
@@ -449,6 +450,142 @@ survives, or its first report after a restart is ignored as stale.
 wrote: read [Running a Webhook Evaluator Executor Safely](/guides/webhook-executor/)
 before you write it.
 
+## Checks from GitHub Actions (forge mode)
+
+A project that [mirrors to GitHub](/guides/push-mirror/) merges in Stratum, but can
+keep its lint, type check and tests on GitHub Actions. A `github_checks` entry
+names the GitHub Actions jobs to wait for and the workflow files they may come
+from:
+
+```yaml
+evaluators:
+  - type: github_checks
+    checks: ["Lint", "Type Check", "Unit Tests", "Integration Tests"]
+    workflows: [".github/workflows/pr-checks.yml"]
+    deadlineMs: 3600000          # optional
+
+merge:
+  requiredChecks: ["Lint", "Type Check", "Unit Tests", "Integration Tests"]
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `checks` | yes | The job names, exactly as GitHub shows them on a pull request: 1 to 100 characters of letters, digits, spaces and `. _ / ( ) & : + , # -`, starting with a letter or digit and not ending in a space. For a matrix job that is the expanded name, such as `Packages (Node 20)`. Each name belongs to one source, as for `checks`. |
+| `workflows` | yes | The workflow files a result may come from, each a file directly in `.github/workflows/` ending in `.yml` or `.yaml`. At most 10. A job with the right name in any other workflow does not count. |
+| `deadlineMs` | no | How long a check may stay unfinished. Default 3 600 000 (one hour), clamped to 60 000 to 21 600 000. |
+
+A policy may have one `github_checks` entry. Like `checks`, it gives no verdict
+at evaluation and gates the merge only through `merge.requiredChecks`. Names in
+`merge.requiredChecks` follow the same wider name rule, so they may hold
+spaces.
+
+### What happens to a change
+
+1. When a revision is evaluated, Stratum creates one `queued` check run per
+   name, pushes the revision to the mirror as the branch
+   `stratum/checks/<change id>`, and opens a draft pull request from it against
+   the default branch (or keeps the one already open). The repository's
+   `pull_request` workflows run on it. The pull request is opened by Stratum's
+   GitHub App and is never merged on GitHub; the default branch stays one only
+   the App can push to.
+2. As jobs start and finish, GitHub's `check_run` and `workflow_run` webhooks
+   make Stratum read the commit's check runs through the App. The five-minute
+   sweep reads them too, in case a webhook is lost. Each check run follows the
+   newest GitHub job of its name.
+3. Once the change merges or is rejected, the sweep closes the pull request and
+   deletes the branch, within five minutes. A cleanup GitHub refuses is tried
+   again, up to five times, and then left with its error in the log. A branch
+   that is pushed again while its cleanup runs (the change is evaluated again)
+   is left open for that new push.
+
+A new revision starts again from step 1, on the same branch and pull request.
+
+### What counts as a result
+
+A webhook only tells Stratum to look. Every result is read from GitHub's API
+with the App's own token, and fills a check only when:
+
+- it is on exactly the commit Stratum pushed for the change, and that commit is
+  still the change's evaluated revision;
+- the check run's app is GitHub Actions. A commit status, or another App's check
+  run with the same name, never counts;
+- GitHub has an Actions job with the same id, name and commit. A check run that
+  a workflow created through the API with its own token has no job, so it never
+  counts;
+- the job's workflow run is a `pull_request` run of the change's branch, in the
+  mirror repository itself, from a file `workflows` names.
+
+Of the runs that pass these tests, the newest counts. To run a job again, re-run
+it on GitHub: the newer job replaces the older one as a new attempt of the
+check, with the entry's `deadlineMs`. A run that does not pass the tests is
+skipped; it never hides a newer or an older run that does. Stratum reads every
+GitHub Actions check run of the name on the commit, and tries them newest
+first until one passes the tests.
+
+Both are bounded. If the commit has more than 1,000 GitHub Actions check runs
+of one name, or more than 50 newer ones that fail the tests before one passes,
+the check is `errored` with a summary that begins "Too many check runs", rather
+than left waiting or passed. Find what is creating them on GitHub, then re-run
+the check in Stratum.
+
+| GitHub says | The check is |
+|---|---|
+| queued, in progress, waiting | `running` |
+| `success` (check run and job both) | `passed` |
+| `failure` or `timed_out` | `failed` |
+| anything else that finished: `cancelled`, `skipped`, `neutral`, `stale`, `action_required` | `errored`. A required check must succeed. |
+
+The deadline works as for other checks. A check that ended without a GitHub
+result (its deadline passed, or the revision was sent again) is not reopened by
+a late result; re-run it in Stratum.
+
+### A change that edits `.github/`
+
+A pull request from a branch of the repository runs that branch's own workflow
+files with the repository's secrets. So in forge mode:
+
+- **It is not sent to GitHub when it is evaluated.** Its GitHub checks are
+  `errored` with a summary that says so. A person signed in to Stratum sends it
+  by re-running one of its checks from the change page (a scoped API token or
+  an OAuth connection cannot, as for promotion in [the changes API](/reference/endpoints/)).
+- **It needs a human approval to merge**, from someone other than its author,
+  as a change to `.stratum/` does, and it cannot be force-merged. The checks it
+  must pass still come from the default branch's policy, never from its own
+  files.
+
+### Re-running
+
+Re-running a GitHub check in Stratum sends the evaluated revision again and
+reads GitHub's results again, for all of the entry's checks. When the branch
+already holds that commit, GitHub runs nothing new; re-run the job on GitHub to
+get a new result.
+
+### In layer mode
+
+A project without an enabled push mirror merges on GitHub, where GitHub's own
+branch protection gates on these jobs. Stratum creates no check runs for a
+`github_checks` entry there and pushes nothing. If `merge.requiredChecks` names
+them, a merge in Stratum is refused, by design: the change merges on GitHub,
+not in Stratum. The reason says so, for example "Required check 'Lint' runs on
+GitHub Actions, and this project merges on GitHub (layer mode): merge the
+change's pull request on GitHub, where branch protection gates on the same
+job". Promote the change and merge its pull request there.
+
+### Setting it up
+
+- Stratum's GitHub App needs **Checks: read**, **Actions: read**, **Pull
+  requests: read and write** and **Contents: read and write** on the
+  repository, and must be subscribed to the **Check run** and **Workflow run**
+  events. **Workflows: read and write** is needed only to send a change that
+  edits `.github/workflows/`.
+- Keep the workflows the policy names from granting `checks: write` to a job
+  that runs the change's code, and set the repository's default workflow token
+  to read-only. A job whose token can write checks could edit its own check
+  run's result; Stratum also reads the job's own conclusion and needs both to
+  say `success`, but cannot tell such an edit apart.
+- Check that no `pull_request` workflow exposes a deploy secret to the
+  change's code: every one of them runs on these pull requests.
+
 ## Self-hosting notes
 
 - **`APP_URL` must be set** on an instance that evaluates on the evaluation
@@ -478,6 +615,7 @@ before you write it.
 ## See also
 
 - [First-party CI](/guides/ci/) — the same check runs, executed by Stratum's own executor from `.stratum/ci.yaml`
+- [Mirroring a project to GitHub](/guides/push-mirror/) — forge mode, where `github_checks` applies
 - [CI Integration (Bring Your Own CI)](/guides/ci-integration/) — the synchronous webhook evaluator, and what runs code where
 - [Running a Webhook Evaluator Executor Safely](/guides/webhook-executor/)
 - [Changes API: check runs](/reference/endpoints/#check-runs)

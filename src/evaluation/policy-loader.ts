@@ -9,6 +9,8 @@ import { diffFilePaths } from "./diff-lines";
 import {
   CHECK_NAME_PATTERN,
   CHECK_NAME_RULE,
+  GITHUB_CHECK_NAME_PATTERN,
+  GITHUB_CHECK_NAME_RULE,
   MAX_CHECK_DEADLINE_MS,
   MAX_CHECK_NAMES,
   MAX_COMMAND_LENGTH,
@@ -33,6 +35,7 @@ import {
   type ChecksEvaluatorConfig,
   type EvalPolicy,
   type EvaluatorConfig,
+  type GitHubChecksEvaluatorConfig,
   LLM_BLOCK_SEVERITIES,
   LLM_REASONING_EFFORTS,
   type LlmBlockSeverity,
@@ -120,6 +123,19 @@ const NO_EXTERNAL_CHECKS: ReadonlySet<string> = new Set();
 export function diffTouchesProtectedConfig(diff: string): boolean {
   const protectedPaths: ReadonlySet<string> = new Set(PROTECTED_CONFIG_FILES);
   return diffFilePaths(diff).some((path) => protectedPaths.has(path));
+}
+
+/**
+ * Does a unified diff add, change or delete anything under `.github/` (SI-301)?
+ *
+ * A pull request from a branch of the repository runs that branch's own
+ * workflow files, with the repository's secrets. So in forge mode a change
+ * that edits them is not pushed to GitHub for its checks on an agent's say-so,
+ * and needs a human approval to merge. Read from the diff's real file headers,
+ * by the rule {@link diffTouchesProtectedConfig} uses.
+ */
+export function diffTouchesGitHubConfig(diff: string): boolean {
+  return diffFilePaths(diff).some((path) => path.startsWith(".github/"));
 }
 
 /** Outcome of parsing policy-file bytes: the file either yields a policy or it does not. */
@@ -395,7 +411,7 @@ function attachCiConfig(
   const clash = ciStepNames(ci).find((name) => declared.has(name));
   if (clash !== undefined) {
     return blocked(
-      `CI configuration ${CI_CONFIG_PATH} declares a step named '${clash}', which a 'checks' evaluator in the policy file also declares; a check name must belong to exactly one of them. Merges are blocked until one is renamed.`,
+      `CI configuration ${CI_CONFIG_PATH} declares a step named '${clash}', which a 'checks' or 'github_checks' evaluator in the policy file also declares; a check name must belong to exactly one of them. Merges are blocked until one is renamed.`,
     );
   }
   if (declared.size + ci.steps.length > MAX_CHECK_NAMES) {
@@ -576,7 +592,15 @@ export function parsePolicyContent(
     if (declaredChecks.duplicate !== undefined) {
       return {
         status: "malformed",
-        reason: `check '${declaredChecks.duplicate}' is declared by more than one 'checks' evaluator; a check name must belong to exactly one`,
+        reason: `check '${declaredChecks.duplicate}' is declared by more than one 'checks' or 'github_checks' evaluator; a check name must belong to exactly one`,
+      };
+    }
+    // One `github_checks` entry: all of a change's GitHub checks come from one
+    // pull request, so a second entry would only split one list in two.
+    if (evaluators.filter((entry) => entry.type === "github_checks").length > 1) {
+      return {
+        status: "malformed",
+        reason: "'evaluators' declares more than one 'github_checks' entry; list every job in one",
       };
     }
     if (declaredChecks.names.size > MAX_CHECK_NAMES) {
@@ -599,7 +623,7 @@ export function parsePolicyContent(
         status: "malformed",
         reason: `merge.requiredChecks names ${undeclared
           .map((name) => `'${name}'`)
-          .join(", ")}, which no 'checks' evaluator declares`,
+          .join(", ")}, which no 'checks' or 'github_checks' evaluator declares`,
       };
     }
     policy.evaluators = evaluators;
@@ -1223,6 +1247,13 @@ function sanitizeEvaluator(
     return checks;
   }
 
+  if (source.type === "github_checks") {
+    const entryRejections: string[] = [];
+    const checks = sanitizeGitHubChecksConfig(source, logger, entryRejections);
+    for (const reason of entryRejections) rejections.push(`${at}: ${reason}`);
+    return checks;
+  }
+
   // Evaluator types this function does not model are copied through so a new
   // type is not silently dropped before `buildEvaluators` can reject it. The
   // assertion is narrower than it looks — `type` is known to be a string, and
@@ -1323,7 +1354,85 @@ function sanitizeChecksConfig(
   return config;
 }
 
-/** Every check name a policy's `checks` entries declare, and the first repeated one. */
+/** Fields a `github_checks` evaluator entry may carry. */
+const GITHUB_CHECKS_CONFIG_KEYS = new Set(["type", "checks", "workflows", "deadlineMs"]);
+
+/**
+ * A workflow file a `github_checks` result may come from: a file directly in
+ * `.github/workflows/`, as GitHub reports a workflow run's `path`.
+ */
+const WORKFLOW_PATH_PATTERN = /^\.github\/workflows\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml$/;
+
+/** Most workflow files one entry may name. */
+const MAX_GITHUB_WORKFLOWS = 10;
+
+/**
+ * Keep only whitelisted, well-typed fields from a user-supplied
+ * `github_checks` entry (SI-301). Returning null fails the whole policy file
+ * closed, as for `checks`: the entry is a gate.
+ *
+ * `workflows` is required. Without it any workflow of the repository, a new
+ * one a change adds included, could report a job under a required name.
+ */
+function sanitizeGitHubChecksConfig(
+  source: Record<string, unknown>,
+  logger: Logger,
+  rejections: string[],
+): GitHubChecksEvaluatorConfig | null {
+  const reject = (reason: string): null => {
+    logger.warn("Dropping github_checks evaluator entry", { reason });
+    rejections.push(reason);
+    return null;
+  };
+  for (const key of Object.keys(source)) {
+    if (!GITHUB_CHECKS_CONFIG_KEYS.has(key)) {
+      logger.warn("Ignoring unrecognized github_checks evaluator field", { field: key });
+    }
+  }
+  if (!Array.isArray(source.checks) || source.checks.length === 0) {
+    return reject("github_checks evaluator requires 'checks', a non-empty list of job names");
+  }
+  const names: string[] = [];
+  for (const name of source.checks as unknown[]) {
+    if (typeof name !== "string" || !GITHUB_CHECK_NAME_PATTERN.test(name)) {
+      return reject(`job name ${JSON.stringify(forLog(name))} ${GITHUB_CHECK_NAME_RULE}`);
+    }
+    if (names.includes(name)) return reject(`check '${name}' is listed twice`);
+    names.push(name);
+  }
+  if (!Array.isArray(source.workflows) || source.workflows.length === 0) {
+    return reject(
+      "github_checks evaluator requires 'workflows', the workflow files (.github/workflows/<file>.yml) its checks may come from",
+    );
+  }
+  if (source.workflows.length > MAX_GITHUB_WORKFLOWS) {
+    return reject(`github_checks names more than ${MAX_GITHUB_WORKFLOWS} workflows`);
+  }
+  const workflows: string[] = [];
+  for (const path of source.workflows as unknown[]) {
+    if (typeof path !== "string" || !WORKFLOW_PATH_PATTERN.test(path)) {
+      return reject(
+        `workflow ${JSON.stringify(forLog(path))} must be a file directly in .github/workflows/, ending in .yml or .yaml`,
+      );
+    }
+    if (!workflows.includes(path)) workflows.push(path);
+  }
+  const config: GitHubChecksEvaluatorConfig = { type: "github_checks", checks: names, workflows };
+  const deadlineMs = clampDuration(
+    source.deadlineMs,
+    { min: MIN_CHECK_DEADLINE_MS, max: MAX_CHECK_DEADLINE_MS },
+    "github_checks.deadlineMs",
+    logger,
+  );
+  if (deadlineMs !== undefined) config.deadlineMs = deadlineMs;
+  return config;
+}
+
+/**
+ * Every check name a policy's `checks` and `github_checks` entries declare,
+ * and the first repeated one. A name belongs to one source: two would let
+ * either report it.
+ */
 function declaredCheckNames(evaluators: EvaluatorConfig[]): {
   names: Set<string>;
   duplicate?: string;
@@ -1331,7 +1440,7 @@ function declaredCheckNames(evaluators: EvaluatorConfig[]): {
   const names = new Set<string>();
   let duplicate: string | undefined;
   for (const entry of evaluators) {
-    if (entry.type !== "checks") continue;
+    if (entry.type !== "checks" && entry.type !== "github_checks") continue;
     for (const name of entry.checks) {
       if (names.has(name)) duplicate ??= name;
       names.add(name);
@@ -1371,11 +1480,14 @@ function sanitizeMergePolicy(raw: unknown): MergePolicy | null {
     if (
       !Array.isArray(required) ||
       !required.every(
-        (entry): entry is string => typeof entry === "string" && CHECK_NAME_PATTERN.test(entry),
+        // The wider of the two name rules: a GitHub job name may have spaces.
+        // A name no entry declares is refused below either way.
+        (entry): entry is string =>
+          typeof entry === "string" && GITHUB_CHECK_NAME_PATTERN.test(entry),
       )
     ) {
       throw new Error(
-        `merge.requiredChecks must be a list of check names, each of which ${CHECK_NAME_RULE}`,
+        `merge.requiredChecks must be a list of check names, each of which ${GITHUB_CHECK_NAME_RULE}`,
       );
     }
     if (required.length > 0) merge.requiredChecks = [...new Set(required)];

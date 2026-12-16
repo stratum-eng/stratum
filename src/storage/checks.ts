@@ -22,6 +22,9 @@ import { type Result, err, ok } from "../utils/result";
 
 export type CheckStatus = "queued" | "running" | "passed" | "failed" | "errored";
 
+/** Where a check's result comes from, when not from a signed callback. */
+export type CheckSource = "github_actions";
+
 /** States a check never leaves. */
 export const TERMINAL_CHECK_STATUSES: readonly CheckStatus[] = ["passed", "failed", "errored"];
 
@@ -63,6 +66,15 @@ export interface CheckRun {
    * executor's secret and `secretRef` is only a label.
    */
   ciConfigDigest?: string;
+  /**
+   * `github_actions` on a run filled from GitHub (SI-301, migration 115). Such
+   * a run has no callback: only Stratum's own read of GitHub moves it.
+   */
+  source?: CheckSource;
+  /** The GitHub check run (an Actions job) whose result this run holds. */
+  githubCheckRunId?: number;
+  /** The workflow file that job ran from. */
+  githubWorkflowPath?: string;
   lastSequence: number;
   createdAt: string;
   updatedAt: string;
@@ -123,6 +135,10 @@ interface CheckRow {
   summary: string | null;
   secret_ref: string;
   ci_config_digest: string | null;
+  /** Migration 115; optional so an older row or fixture still maps. */
+  source?: string | null;
+  github_check_run_id?: number | null;
+  github_workflow_path?: string | null;
   last_sequence: number;
   created_at: string;
   updated_at: string;
@@ -148,6 +164,9 @@ function rowToCheck(row: CheckRow): CheckRun {
     // `!= null` rather than `!== null`: a row read before migration 077 has no
     // such column at all, and must read as a project check.
     ...(row.ci_config_digest != null ? { ciConfigDigest: row.ci_config_digest } : {}),
+    ...(row.source === "github_actions" ? { source: "github_actions" as const } : {}),
+    ...(row.github_check_run_id != null ? { githubCheckRunId: row.github_check_run_id } : {}),
+    ...(row.github_workflow_path != null ? { githubWorkflowPath: row.github_workflow_path } : {}),
     lastSequence: row.last_sequence,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -213,6 +232,8 @@ export async function createCheckRuns(
      * lets them through. Leave unset when no cap applies.
      */
     awaitAdmission?: boolean;
+    /** Marks the runs as filled from GitHub (SI-301). See {@link CheckRun.source}. */
+    source?: CheckSource;
     deadlineAt: string;
     supersede: "all" | "same-names";
     /**
@@ -258,12 +279,12 @@ export async function createCheckRuns(
     // The attempt is an aggregate, which yields a row even when no earlier
     // attempt exists, so the run guard filters the aggregate's row, not the
     // rows it reads.
-    const nextAttempt = `SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(attempt), 0) + 1, 'queued', ?, ?, ?, ?, 0, ?, ?, ?
+    const nextAttempt = `SELECT ?, ?, ?, ?, ?, ?, COALESCE(MAX(attempt), 0) + 1, 'queued', ?, ?, ?, ?, ?, 0, ?, ?, ?
        FROM checks WHERE change_id = ? AND revision = ? AND name = ?`;
     const insert = db.prepare(
       `INSERT INTO checks (
          id, change_id, project_id, revision, base_sha, name, attempt, status,
-         secret_ref, ci_config_digest, ci_instance, ci_admission_pending, last_sequence,
+         secret_ref, ci_config_digest, ci_instance, ci_admission_pending, source, last_sequence,
          created_at, updated_at, deadline_at
        )
        ${onRun.sql === "" ? nextAttempt : `SELECT * FROM (${nextAttempt}) WHERE 1${onRun.sql}`}
@@ -283,6 +304,7 @@ export async function createCheckRuns(
           args.ciConfigDigest ?? null,
           args.ciInstance ?? null,
           args.awaitAdmission === true ? 1 : null,
+          args.source ?? null,
           now,
           now,
           deadlineAt,
@@ -836,6 +858,71 @@ export async function applyCheckReport(
     return ok({ applied: true, check: rowToCheck(row) });
   } catch (error) {
     logger.error("Failed to apply check report", toError(error), { checkId: args.id });
+    return err(toError(error));
+  }
+}
+
+/**
+ * Record what GitHub reports for a run filled from GitHub Actions (SI-301), if
+ * it may still land.
+ *
+ * One guarded UPDATE, the GitHub counterpart of {@link applyCheckReport}. It
+ * moves only a run that is marked `github_actions`, still pending, still the
+ * newest attempt of its name and inside its deadline, and only to a GitHub
+ * check run at least as new as the one it already holds: an older run's
+ * delivery, arriving late, changes nothing. `applied: false` means one of
+ * those did not hold.
+ */
+export async function applyGitHubCheckResult(
+  db: D1Database,
+  logger: Logger,
+  args: {
+    id: string;
+    status: ReportableCheckStatus;
+    githubCheckRunId: number;
+    workflowPath: string;
+    summary: string;
+    detailsUrl?: string;
+    now?: string;
+  },
+): Promise<Result<{ applied: true; check: CheckRun } | { applied: false }, Error>> {
+  const now = args.now ?? new Date().toISOString();
+  const terminal = args.status !== "running";
+  try {
+    const row = await db
+      .prepare(
+        `UPDATE checks SET
+           status = ?,
+           summary = ?,
+           details_url = COALESCE(?, details_url),
+           github_check_run_id = ?,
+           github_workflow_path = ?,
+           updated_at = ?,
+           started_at = COALESCE(started_at, ?),
+           completed_at = ?
+         WHERE id = ? AND source = 'github_actions' AND ${PENDING} AND deadline_at > ?
+           AND (github_check_run_id IS NULL OR github_check_run_id <= ?)
+           AND ${IS_LATEST_ATTEMPT}
+         RETURNING *`,
+      )
+      .bind(
+        args.status,
+        args.summary,
+        args.detailsUrl ?? null,
+        args.githubCheckRunId,
+        args.workflowPath,
+        now,
+        now,
+        terminal ? now : null,
+        args.id,
+        now,
+        args.githubCheckRunId,
+      )
+      .first<CheckRow>();
+    if (!row) return ok({ applied: false });
+    return ok({ applied: true, check: rowToCheck(row) });
+  } catch (error) {
+    logger.error("Failed to apply a GitHub check result", toError(error), { checkId: args.id });
     return err(toError(error));
   }
 }

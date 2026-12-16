@@ -36,6 +36,8 @@ interface ChangeRow {
   agent_prompt_hash: string | null;
   workspace_head_sha: string | null;
   touches_protected_config: number | null;
+  /** Migration 115; optional so an older row or fixture still maps. */
+  touches_github_config?: number | null;
   /** Absent on databases from before migration 110. */
   policy_absent?: number | null;
   created_by_user_id: string | null;
@@ -97,6 +99,8 @@ function rowToChange(row: ChangeRow): Change {
   if (row.workspace_head_sha !== null) change.workspaceHeadSha = row.workspace_head_sha;
   if (row.touches_protected_config !== null)
     change.touchesProtectedConfig = row.touches_protected_config === 1;
+  if (row.touches_github_config != null)
+    change.touchesGitHubConfig = row.touches_github_config === 1;
   if (row.policy_absent === 1) change.policyAbsent = true;
   if (row.created_by_user_id !== null) change.createdByUserId = row.created_by_user_id;
   if (row.merged_at !== null) change.mergedAt = row.merged_at;
@@ -614,6 +618,7 @@ export interface UpdateChangeStatusOpts {
   evaluatedTreeOid?: string;
   workspaceHeadSha?: string;
   touchesProtectedConfig?: boolean;
+  touchesGitHubConfig?: boolean;
   policyAbsent?: boolean;
   mergedAt?: string;
   githubOwner?: string;
@@ -823,6 +828,10 @@ function buildUpdateChangeStatusStatement(
   addOptional(
     "touches_protected_config",
     opts?.touchesProtectedConfig !== undefined ? (opts.touchesProtectedConfig ? 1 : 0) : undefined,
+  );
+  addOptional(
+    "touches_github_config",
+    opts?.touchesGitHubConfig !== undefined ? (opts.touchesGitHubConfig ? 1 : 0) : undefined,
   );
   addOptional(
     "policy_absent",

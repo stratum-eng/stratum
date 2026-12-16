@@ -132,7 +132,9 @@ evaluators:
 `);
     expect(parsed.status).toBe("malformed");
     if (parsed.status === "malformed") {
-      expect(parsed.reason).toContain("'lint' is declared by more than one 'checks' evaluator");
+      expect(parsed.reason).toContain(
+        "'lint' is declared by more than one 'checks' or 'github_checks' evaluator",
+      );
     }
   });
 
@@ -189,7 +191,9 @@ describe("merge.requiredChecks in a policy file", () => {
     const parsed = parse(VALID.replace("requiredChecks: [lint]", "requiredChecks: [lint, deploy]"));
     expect(parsed.status).toBe("malformed");
     if (parsed.status === "malformed") {
-      expect(parsed.reason).toContain("names 'deploy', which no 'checks' evaluator declares");
+      expect(parsed.reason).toContain(
+        "names 'deploy', which no 'checks' or 'github_checks' evaluator declares",
+      );
     }
   });
 

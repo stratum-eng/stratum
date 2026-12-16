@@ -377,9 +377,10 @@ export interface MergePolicy {
   requiredEvaluators?: string[];
   /**
    * Check-run names whose latest run for the evaluated revision must be
-   * `passed` (#414). Every name here is declared by a `checks` evaluator entry
-   * in the same file — the loader fails the file closed otherwise — so a
-   * required check is always one Stratum itself dispatches.
+   * `passed` (#414). Every name here is declared by a `checks` or
+   * `github_checks` evaluator entry in the same file, or is a CI step; the
+   * loader fails the file closed otherwise, so a required check is always one
+   * Stratum itself dispatches.
    */
   requiredChecks?: string[];
   /** The ?force=true override is rejected unless this is explicitly true. Default false. */
@@ -473,6 +474,32 @@ export interface ChecksEvaluatorConfig {
   deadlineMs?: number;
 }
 
+/**
+ * The `github_checks` evaluator's slice of `.stratum/policy.yaml` (SI-301).
+ *
+ * Like a `checks` entry it gives no verdict at evaluation and gates a merge
+ * only through `merge.requiredChecks`. Its checks are filled from GitHub
+ * Actions: for a project in forge mode (an enabled push mirror), Stratum pushes
+ * the evaluated revision to the mirror, opens a draft pull request from it, and
+ * reads back the jobs named here. In layer mode it does nothing: the change
+ * merges on GitHub, where GitHub's own branch protection gates on the same
+ * jobs.
+ *
+ * Produced only by `sanitizeGitHubChecksConfig` (`policy-loader.ts`).
+ */
+export interface GitHubChecksEvaluatorConfig {
+  type: "github_checks";
+  /** The GitHub Actions job names to wait for. Unique across the whole file. */
+  checks: string[];
+  /**
+   * The workflow files (`.github/workflows/<file>.yml`) a result may come
+   * from. A job of any other workflow, with the same name, does not count.
+   */
+  workflows: string[];
+  /** How long a check may stay unfinished before it is flipped to `errored`. */
+  deadlineMs?: number;
+}
+
 export type EvaluatorConfig =
   | {
       type: "diff";
@@ -483,6 +510,7 @@ export type EvaluatorConfig =
     }
   | WebhookEvaluatorConfig
   | ChecksEvaluatorConfig
+  | GitHubChecksEvaluatorConfig
   | SandboxEvaluatorConfig
   | LlmEvaluatorConfig;
 
