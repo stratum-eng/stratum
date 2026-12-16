@@ -995,7 +995,9 @@ budget.
 otherwise reviews only with Llama 4 Scout. List model names separated by
 commas or spaces, or add `in-use` for the models `llm` reviews ran with over
 the last 7 days on the instance's AI binding (a project's own provider key is
-left out); at most five models run in all, Scout included. Each gets the
+left out, and with `LLM_PROVIDERS` set only `@cf/` models are taken, since a
+provider-key run can record a catalog-looking name); at most five models run
+in all, Scout included. Each gets the
 time a real review of it gets (the reviewer-job budget when `ASYNC_REVIEW` and
 `ASYNC_REVIEW_TIMEOUT_MS` are set, capped at 4 minutes so the canary fits in
 its cron; the inline timeout otherwise), and a failure names the model and

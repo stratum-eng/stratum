@@ -297,12 +297,15 @@ Once a day an instance checks its own evaluation in three ways:
   check the models projects really review with, list them in
   `CANARY_EXTRA_MODELS` in the environment's `[vars]`, separated by commas, or
   add `in-use` for the models `llm` reviews ran with over the last 7 days on
-  the instance's own AI binding (at most five models in all, Scout included).
+  the instance's own AI binding (at most five models in all, Scout included;
+  with `LLM_PROVIDERS` set, only Workers AI `@cf/` models, since a project's
+  own provider key can record a name that looks like a catalog model).
   Each runs the same two diffs with the time a real review of it gets: the
   reviewer-job budget, capped at 4 minutes, when `ASYNC_REVIEW` and
   `ASYNC_REVIEW_TIMEOUT_MS` are set, and the inline timeout otherwise. The
   check calls the model itself, so it tests the model, not the review job
-  queue. A failure names the model and the time it had. Each added model is
+  queue. A failure names the model and the time it had. A day on which the
+  models in use can't be read leaves an open alert as it is. Each added model is
   two reviews a day, or up to four when one is retried, billed like any review
   of that model. It is unset by default.
 - **Counts over the last 24 hours**, from real evaluations. It reports when at
