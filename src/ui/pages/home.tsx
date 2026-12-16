@@ -48,9 +48,16 @@ export interface DashboardSetup {
   hasInstallation: boolean;
   /** They have a project. */
   hasProject: boolean;
+  /** They have an MCP connection or an agent token (SI-286). */
+  hasAgentConnection: boolean;
 }
 
-const NO_SETUP: DashboardSetup = { inOrg: false, hasInstallation: false, hasProject: false };
+const NO_SETUP: DashboardSetup = {
+  inOrg: false,
+  hasInstallation: false,
+  hasProject: false,
+  hasAgentConnection: false,
+};
 
 /** The quick start, which walks a team through the same steps. */
 export const QUICK_START_URL = "https://docs.usestratum.dev/guides/quick-start/";
@@ -96,6 +103,12 @@ const TeamSetupSteps: FC<{ setup: DashboardSetup }> = ({ setup }) => (
           URL.
         </p>
         <a href="/new">Import a repository</a>
+      </SetupStep>
+      <SetupStep n={4} level={3} title="Connect your coding agent" done={setup.hasAgentConnection}>
+        <p class="setup-step-text">
+          Settings shows the MCP address and the command to add it to Claude Code.
+        </p>
+        <a href="/settings#connect-agent">Connect your agent</a>
       </SetupStep>
     </ol>
   </section>

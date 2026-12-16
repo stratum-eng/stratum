@@ -140,17 +140,19 @@ describe("the empty dashboard's team setup steps (SI-270)", () => {
     ].map((m) => [(m[1] ?? "").trim(), m[2] !== undefined]);
   }
 
-  it("lists the three steps in order, each with its link", () => {
+  it("lists the four steps in order, each with its link", () => {
     const html = render(<HomePage projects={[]} user={user} />);
     expect(html).toMatch(/<h2 id="dashboard-setup-title"[^>]*>\s*Set up your team\s*<\/h2>/);
     expect(steps(html)).toEqual([
       ["Create an organization for your team", false],
       ["Install the Stratum GitHub App", false],
       ["Import a repository", false],
+      ["Connect your coding agent", false],
     ]);
     expect(html).toMatch(/href="\/settings#organizations">Create an organization</);
     expect(html).toMatch(/href="\/github\/app\/setup">Set up the GitHub App</);
     expect(html).toMatch(/href="\/new">Import a repository</);
+    expect(html).toMatch(/href="\/settings#connect-agent">Connect your agent</);
     expect(html).toContain('href="https://docs.usestratum.dev/guides/quick-start/"');
   });
 
@@ -158,21 +160,28 @@ describe("the empty dashboard's team setup steps (SI-270)", () => {
     expect(primaries(render(<HomePage projects={[]} user={user} />))).toEqual(["Create a project"]);
   });
 
+  const none = {
+    inOrg: false,
+    hasInstallation: false,
+    hasProject: false,
+    hasAgentConnection: false,
+  };
   it.each([
-    ["in an organization", { inOrg: true, hasInstallation: false, hasProject: false }, 0],
-    ["with a linked installation", { inOrg: false, hasInstallation: true, hasProject: false }, 1],
-    ["with a project", { inOrg: false, hasInstallation: false, hasProject: true }, 2],
+    ["in an organization", { ...none, inOrg: true }, 0],
+    ["with a linked installation", { ...none, hasInstallation: true }, 1],
+    ["with a project", { ...none, hasProject: true }, 2],
+    ["with an MCP connection or agent token (SI-286)", { ...none, hasAgentConnection: true }, 3],
   ])("marks only the matching step done for a person %s", (_label, setup, doneIndex) => {
     const html = render(<HomePage projects={[]} user={user} setup={setup} />);
-    expect(steps(html).map(([, done]) => done)).toEqual([0, 1, 2].map((i) => i === doneIndex));
+    expect(steps(html).map(([, done]) => done)).toEqual([0, 1, 2, 3].map((i) => i === doneIndex));
   });
 
-  it("marks every step done when all three are", () => {
+  it("marks every step done when all four are", () => {
     const html = render(
       <HomePage
         projects={[]}
         user={user}
-        setup={{ inOrg: true, hasInstallation: true, hasProject: true }}
+        setup={{ inOrg: true, hasInstallation: true, hasProject: true, hasAgentConnection: true }}
       />,
     );
     expect(steps(html).every(([, done]) => done)).toBe(true);

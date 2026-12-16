@@ -27,6 +27,9 @@ self-host, substitute your own Worker's origin.** Pointing a client at someone
 else's instance sends your tool calls there, along with any credential you
 configure by hand.
 
+**Settings → Connected applications** shows your instance's full MCP address
+and the Claude Code command for it; click either to select all of it.
+
 <!-- Do NOT reintroduce a `your-instance.workers.dev` placeholder into the
      sentence above. `SELF_HOST_PLACEHOLDER` in website/scripts/mirror-docs.mjs
      rewrites that string to the hosted origin for the published site, which
