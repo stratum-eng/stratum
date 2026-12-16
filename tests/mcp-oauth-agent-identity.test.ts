@@ -276,6 +276,35 @@ describe("the consent screen", () => {
     }
   });
 
+  it("lists what the connection can do for each choice, an agent's without merge or review (SI-287)", async () => {
+    const clientId = await register();
+    const html = await (
+      await fetchApp(authorizeUrl(clientId), { headers: { Cookie: aliceCookie } })
+    ).text();
+    const set = (who: string) => {
+      const start = html.indexOf(`data-acting-as="${who}"`);
+      expect(start).toBeGreaterThan(-1);
+      return html.slice(start, html.indexOf("</div>", start));
+    };
+    const asAgent = set("agent");
+    const asUser = set("user");
+    expect(asAgent).toContain("As an agent, it will be able to:");
+    expect(asAgent).toContain("promote accepted changes to GitHub pull requests");
+    expect(asAgent).not.toContain("Merge, reject, review");
+    expect(asAgent).not.toContain("Create and import projects");
+    expect(asAgent).toContain("It can’t merge, reject, review or re-run evaluation");
+    expect(asUser).toContain("As you, it will be able to:");
+    expect(asUser).toContain("Merge, reject, review, comment on and promote changes");
+    // The page's stylesheet is escaped as text, so a quoted attribute value
+    // would arrive as &quot; and void its rule.
+    const css = html.slice(html.indexOf("<style>"), html.indexOf("</style>"));
+    expect(css.replace(/\/\*[\s\S]*?\*\//g, "")).not.toContain("&quot;");
+    // The stylesheet shows only the list for the checked choice.
+    expect(html).toContain(
+      ".consent-card:has(input[name=act_as][value=user]:checked) .consent-scope-set[data-acting-as=agent]",
+    );
+  });
+
   it("refuses to bind an agent the user does not own, and issues no code", async () => {
     const bobs = await createAgent(db, "usr_2", "bobs-agent", logger);
     if (!bobs.success) throw new Error("setup");
@@ -391,6 +420,26 @@ describe("a grant bound to a new agent", () => {
     });
     expect(response.status).toBe(401);
     expect(raw.prepare("SELECT COUNT(*) AS n FROM change_reviews").get()).toEqual({ n: 0 });
+  });
+
+  it("cannot re-run evaluation, and is told why and what to do instead (SI-287)", async () => {
+    const clientId = await register();
+    const { tokens } = await connect(clientId, { act_as: "new", agent_name: "Claude Code" });
+    const response = await fetchApp("/api/changes/chg_any/evaluate", {
+      method: "POST",
+      headers: bearer(tokens.access_token),
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error:
+        "This connection acts as an agent and can't re-run evaluation. Reconnect as Me, or a person re-runs it from the change page.",
+      code: "AGENT_CANNOT_EVALUATE",
+    });
+    // The tool surfaces the same words to the agent.
+    const reply = await callTool(tokens.access_token, "stratum_evaluate_change", {
+      change_id: "chg_any",
+    });
+    expect(toolText(reply)).toContain("Reconnect as Me");
   });
 
   it("cannot mint an agent token", async () => {
@@ -509,6 +558,18 @@ describe("grants that act as the user", () => {
     const who = JSON.parse(toolText(await callTool(tokens.access_token, "stratum_whoami")));
     expect(who).toMatchObject({ actingAs: "user", id: "usr_1", email: "alice@test" });
     expect(agentRows()).toEqual([]);
+  });
+
+  it("can re-run evaluation: the agent refusal is not theirs (SI-287)", async () => {
+    const clientId = await register();
+    const { tokens } = await connect(clientId, { act_as: "user" });
+    const response = await fetchApp("/api/changes/chg_missing/evaluate", {
+      method: "POST",
+      headers: bearer(tokens.access_token),
+    });
+    // Past the identity check: the change simply doesn't exist.
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain("AGENT_CANNOT_EVALUATE");
   });
 
   it("is the reading of a consent form that predates the choice", async () => {

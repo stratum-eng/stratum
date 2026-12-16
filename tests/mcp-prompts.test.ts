@@ -111,6 +111,10 @@ describe("MCP prompts (SI-230)", () => {
     // Waits for the background AI review before reading findings or promoting (SI-282).
     expect(text).toContain("`reviewPending: true`");
     expect(text).toMatch(/accepted\` and \`reviewPending\` is false, call stratum_promote_change/);
+    // Re-running evaluation needs a "Me" connection; an agent opens a new change (SI-287).
+    expect(text).toContain('Re-running evaluation needs a connection that acts as me ("Me"');
+    expect(text).toContain("`AGENT_CANNOT_EVALUATE`");
+    expect(text).toContain("call stratum_create_change again with the same workspace instead");
   });
 
   it("names only tools the server offers", () => {
