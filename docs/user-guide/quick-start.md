@@ -24,8 +24,9 @@ Sign-up on the hosted instance is invite-only for now. Open
 
 - **Invited by email:** use the email form, **Continue with GitHub** or
   **Continue with Google**. The address has to match: for Google, it is the
-  verified email that account reports; for GitHub, it can be any email GitHub
-  has verified on the account, and the new account gets the invited address.
+  verified email that account reports; for GitHub, it can be any of the first
+  20 emails GitHub has verified on the account, and the new account gets the
+  invited address.
 - **Invited by GitHub account:** use **Continue with GitHub** with that account.
 
 Pick a username when asked. It becomes your namespace (`@you/...`). Each invite

@@ -24,9 +24,10 @@ invite list." Stratum shows only the identity you just used, and never says
 whether any other address is invited.
 
 An invite admits one exact email address, or one GitHub login through
-**Continue with GitHub**. For GitHub, every email address GitHub has verified
-on your account counts, not only the primary one: an invite to any of them
-admits the sign-up, and the new account gets the invited address. An address
+**Continue with GitHub**. For GitHub, the email addresses GitHub has verified
+on your account count, not only the primary one: Stratum checks the primary
+and then up to 19 others in the order GitHub lists them, an invite to any of
+those admits the sign-up, and the new account gets the invited address. An address
 GitHub lists as unverified never counts, so verify it on GitHub first, or sign
 up with the email form using the invited address. Otherwise sign up again with
 the identity your invite names, or ask the person who invited you to invite the
