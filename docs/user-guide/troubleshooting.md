@@ -12,17 +12,21 @@ Each heading quotes what Stratum says.
 
 Sign-up found no invite for the identity it checked, and the page says which
 one. With **Continue with GitHub** it reads "We checked *address* (from GitHub)
-and the GitHub account *@login*. Neither is on the invite list.", where the
-address is the verified email GitHub gives Stratum. With **Continue with
-Google**, or the email form, it names the one address it checked: "It isn't on
-the invite list." Stratum shows only the identity you just used, and never says
+and the GitHub account *@login*. Neither is on the invite list. You can also
+sign up with the email link sent to the invited address.", where the address is
+the primary verified email GitHub gives Stratum. With **Continue with Google**,
+or the email form, it names the one address it checked: "It isn't on the
+invite list." Stratum shows only the identity you just used, and never says
 whether any other address is invited.
 
 An invite admits one exact email address, or one GitHub login through
-**Continue with GitHub**. Sign up again with the identity your invite names, or
-ask the person who invited you to invite the address or login the page shows.
-For GitHub, the address that counts is the verified email GitHub reports, which
-may not be the one you expected.
+**Continue with GitHub**. For GitHub, every email address GitHub has verified
+on your account counts, not only the primary one: an invite to any of them
+admits the sign-up, and the new account gets the invited address. An address
+GitHub lists as unverified never counts, so verify it on GitHub first, or sign
+up with the email form using the invited address. Otherwise sign up again with
+the identity your invite names, or ask the person who invited you to invite the
+address or login the page shows.
 
 ### "Connect GitHub so Stratum can open pull requests."
 
