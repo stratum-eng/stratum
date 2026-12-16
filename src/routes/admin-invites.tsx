@@ -21,7 +21,7 @@ import {
   DuplicateInviteError,
   type SignupInvite,
   createSignupInvite,
-  deleteSignupInvite,
+  deleteUnusedSignupInvite,
   listSignupInvites,
 } from "../storage/signup-invites";
 import { getUser } from "../storage/users";
@@ -250,7 +250,17 @@ app.post("/:id/withdraw", async (c) => {
         status: 409,
       });
     }
-    if (!(await deleteSignupInvite(c.env.DB, id))) return notFoundResponse(c);
+    // Conditional on still being unused: a sign-up that took it since the
+    // read above keeps its record, and the page says it stays.
+    if (!(await deleteUnusedSignupInvite(c.env.DB, id))) {
+      return renderPage(c, logger, user, {
+        notice: {
+          kind: "error",
+          message: `The invite for ${inviteeOf(invite)} was used just now, so it stays.`,
+        },
+        status: 409,
+      });
+    }
   } catch (error) {
     logger.error("Could not withdraw a sign-up invite", error instanceof Error ? error : undefined);
     return serverErrorResponse(c);

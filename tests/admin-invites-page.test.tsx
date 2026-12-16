@@ -220,6 +220,24 @@ describe("the admin's invites page", () => {
     expect(page).not.toContain("gone@example.com");
   });
 
+  it("keeps an invite that is used between the check and the delete", async () => {
+    const invite = await createSignupInvite(env.DB, { email: "race@example.com" });
+    // The sign-up takes the invite after the page has read it as unused.
+    const prepare = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
+      if (sql.startsWith("DELETE FROM signup_invites")) {
+        raw
+          .prepare("UPDATE signup_invites SET accepted_at = ?, accepted_user_id = ? WHERE id = ?")
+          .run(new Date().toISOString(), "usr_member", invite.id);
+      }
+      return prepare(sql);
+    });
+    const res = await post(`/admin/invites/${invite.id}/withdraw`, cookies.admin);
+    expect(res.status).toBe(409);
+    expect(await res.text()).toContain("was used just now, so it stays.");
+    expect(await listSignupInvites(env.DB)).toHaveLength(1);
+  });
+
   it("keeps a used invite: no confirm card, and a withdraw post is refused", async () => {
     const invite = await createSignupInvite(env.DB, { email: "used@example.com" });
     await markSignupInviteAccepted(env.DB, invite.id, "usr_member");

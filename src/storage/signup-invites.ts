@@ -132,6 +132,19 @@ export async function deleteSignupInvite(db: D1Database, id: string): Promise<bo
 }
 
 /**
+ * Remove an invite only while it is unused (SI-221), in one conditional write,
+ * so a sign-up that takes the invite at the same moment keeps its record.
+ * Answers whether one was removed: false when it was used or is gone.
+ */
+export async function deleteUnusedSignupInvite(db: D1Database, id: string): Promise<boolean> {
+  const result = await db
+    .prepare("DELETE FROM signup_invites WHERE id = ? AND accepted_at IS NULL")
+    .bind(id)
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+/**
  * Take an invite for one account, just before that account is created. A
  * conditional write, so of two sign-ups racing on one invite only one wins.
  * Answers whether this caller got it. Throws on a failed write, so a caller

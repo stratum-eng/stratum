@@ -275,7 +275,7 @@ describe("/api/admin/signup-invites", () => {
 });
 
 describe("emailing a new invite (SI-222)", () => {
-  const KEY = "admin-key-for-tests";
+  const KEY = crypto.randomUUID();
 
   function setup(send: (message: unknown) => Promise<unknown> = async () => undefined) {
     const sent: Array<{ to: string; subject: string; text: string; html: string }> = [];
