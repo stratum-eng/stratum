@@ -65,6 +65,7 @@ import {
   secretPieces,
   shapeWrite,
   startedToday,
+  stoppedAtCap,
   stratumBase,
   stratumClient,
   stringsIn,
@@ -795,6 +796,91 @@ describe("merge decision", () => {
     );
     expect(exhausted.action).toBe("blocked");
     expect(exhausted.reasons[0]).toContain("a person looks at it");
+  });
+
+  it("waits for the cap to reset when a review stopped at today's daily cap", () => {
+    // Dec 15, 2026: PR #810's two dispatched reviews stopped at the cap at 22:31
+    // and 23:31 UTC; the 3-hour wait then ran past the workshop's last hour.
+    const now = new Date("2026-12-15T23:45:00Z");
+    const cappedAt = (iso: string) => ({
+      status: "completed",
+      conclusion: "failure",
+      capped: true,
+      updated_at: iso,
+    });
+    const today = mergeDecision(
+      baseInput({
+        claudeReviewRuns: [cappedAt("2026-12-15T22:31:40Z"), cappedAt("2026-12-15T23:31:40Z")],
+        now,
+      }),
+    );
+    expect(today.action).toBe("wait");
+    expect(today.reasons[0]).toContain("00:00 UTC");
+
+    // After midnight UTC the cap has reset: start the review at once, with no
+    // 3-hour wait, since a capped run isn't a failure.
+    const nextDay = mergeDecision(
+      baseInput({
+        claudeReviewRuns: [cappedAt("2026-12-15T22:31:40Z"), cappedAt("2026-12-15T23:31:40Z")],
+        now: new Date("2026-12-16T00:30:00Z"),
+      }),
+    );
+    expect(nextDay.action).toBe("review");
+    expect(nextDay.reasons[0]).toContain("has not run on this commit");
+
+    // Capped runs from earlier days never add up to leaving it for a person.
+    const manyDays = mergeDecision(
+      baseInput({
+        claudeReviewRuns: Array.from({ length: MAX_REVIEW_FAILURES }, () =>
+          cappedAt("2026-12-10T12:00:00Z"),
+        ),
+        now,
+      }),
+    );
+    expect(manyDays.action).toBe("review");
+
+    // A real failure still counts, and a capped run is never a pass.
+    const mixed = mergeDecision(
+      baseInput({
+        claudeReviewRuns: [
+          cappedAt("2026-12-14T23:00:00Z"),
+          { status: "completed", conclusion: "failure", updated_at: "2026-12-15T23:30:00Z" },
+          { status: "completed", conclusion: "failure", updated_at: "2026-12-15T23:40:00Z" },
+        ],
+        now,
+      }),
+    );
+    expect(mixed.action).toBe("wait");
+    expect(mixed.reasons[0]).toContain("failed 2 times");
+
+    // A capped run with no time reads as long ago.
+    expect(
+      mergeDecision(
+        baseInput({
+          claudeReviewRuns: [{ status: "completed", conclusion: "failure", capped: true }],
+          now,
+        }),
+      ).action,
+    ).toBe("review");
+  });
+
+  it("reads a run as stopped at the cap only when the cap step ran and the review step was skipped", () => {
+    const job = (cap: string, review: string) => [
+      {
+        steps: [
+          { name: "Check the pull request", conclusion: "success" },
+          { name: "Daily review cap", conclusion: cap },
+          { name: "Claude Code review", conclusion: review },
+        ],
+      },
+    ];
+    expect(stoppedAtCap(job("success", "skipped"))).toBe(true);
+    expect(stoppedAtCap(job("success", "failure"))).toBe(false);
+    expect(stoppedAtCap(job("failure", "skipped"))).toBe(false);
+    // The commit moved on, so the cap step never ran.
+    expect(stoppedAtCap(job("skipped", "skipped"))).toBe(false);
+    expect(stoppedAtCap([])).toBe(false);
+    expect(stoppedAtCap(undefined)).toBe(false);
   });
 
   it("waits for the Claude Code review on this commit, and starts it if it never ran", () => {
@@ -2678,6 +2764,15 @@ describe("the merge pass", () => {
       status: number;
       body: unknown;
     },
+    reviewRuns = [
+      {
+        event: "workflow_dispatch",
+        status: "completed",
+        conclusion: "success",
+        display_title: reviewRunName(608, SHA),
+      },
+    ] as unknown[],
+    reviewJobs = {} as Record<number, unknown[]>,
   }) {
     const calls: string[] = [];
     const patches: { issue: string; body: unknown }[] = [];
@@ -2759,19 +2854,17 @@ describe("the merge pass", () => {
             data: {
               workflow_runs:
                 workflow_id === "claude-review.yml"
-                  ? [
-                      {
-                        event: "workflow_dispatch",
-                        status: "completed",
-                        conclusion: "success",
-                        display_title: reviewRunName(608, SHA),
-                      },
-                    ]
+                  ? reviewRuns
                   : workflow_id === "ci.yml" && mainHasCiRun
                     ? [{ id: 1 }]
                     : [],
             },
           })),
+          listJobsForWorkflowRun: vi.fn(async ({ run_id }: { run_id: number }) => {
+            const jobs = reviewJobs[run_id];
+            if (!jobs) throw new Error("no such run");
+            return { data: { jobs } };
+          }),
           createWorkflowDispatch: vi.fn(async (args: unknown) => {
             dispatches.push(args);
             return { data: {} };
@@ -2803,6 +2896,40 @@ describe("the merge pass", () => {
     };
     return { run, calls, patches, comments, promoted, dispatches, merges, core };
   }
+
+  it("waits for the cap to reset when today's review stopped at the daily cap, and dispatches none", async () => {
+    const failed = (id: number) => ({
+      id,
+      event: "workflow_dispatch",
+      status: "completed",
+      conclusion: "failure",
+      display_title: reviewRunName(608, SHA),
+      updated_at: new Date().toISOString(),
+    });
+    const capSteps = [
+      {
+        steps: [
+          { name: "Daily review cap", conclusion: "success" },
+          { name: "Claude Code review", conclusion: "skipped" },
+        ],
+      },
+    ];
+    const f = fakes({
+      open: [openPr],
+      reviewRuns: [failed(41), failed(42)],
+      reviewJobs: { 41: capSteps, 42: capSteps },
+    });
+    await f.run();
+    expect(f.merges).toEqual([]);
+    expect(f.dispatches).toEqual([]);
+    expect(f.core.summary.addRaw.mock.calls[0][0]).toContain("00:00 UTC");
+
+    // Jobs GitHub won't list read as ordinary failures: the 3-hour wait applies.
+    const unknown = fakes({ open: [openPr], reviewRuns: [failed(43), failed(44)] });
+    await unknown.run();
+    expect(unknown.merges).toEqual([]);
+    expect(unknown.core.summary.addRaw.mock.calls[0][0]).toContain("failed 2 times");
+  });
 
   /** A claimed issue the workshop token's own user opened, as intake requires. */
   const ownClaimed = { ...claimedIssue, authorType: "user", authorId: "usr_owner" };

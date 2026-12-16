@@ -89,7 +89,10 @@ at a time: a run that is waiting is replaced by the next, never stacked.
    - a Claude Code review that failed on the head commit is started again. After
      two failures it waits three hours from the last one and tries again (a
      review fails every time while the Claude usage limit is reached), and after
-     six failures the pull request is left for a person;
+     six failures the pull request is left for a person. A run that stopped at
+     the review's daily cap reviewed nothing, so it isn't counted as a failure:
+     the pull request waits until the cap resets at 00:00 UTC, and the next
+     pass starts the review again;
    - anything else waits, or is left for a builder to fix (the foreman resumes
      it).
 
@@ -125,7 +128,7 @@ So:
   `claude-review.yml` with the pull request and its head commit, and doesn't
   merge until that run has succeeded. A dispatched review that posts nothing
   fails its run, over the review's daily cap included, so it is retried, never
-  taken as clean. The dispatched review posts its findings
+  taken as clean (after the cap resets, for a run stopped at the cap). The dispatched review posts its findings
   as github-actions[bot], not the Claude app, because the action only starts its
   inline-comment tool on a `pull_request` event;
 - the pull request preview doesn't run on these pull requests (its guard also
