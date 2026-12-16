@@ -97,8 +97,11 @@ describe("promotesToGitHub", () => {
 // refusals a GitHub App setup fixes now say what is missing in plain words,
 // with the setup page's address, and keep their codes.
 describe("POST /api/changes/:id/github-pr refused for a GitHub App setup (SI-271)", () => {
-  const USER_AUTH = { Authorization: "Bearer stratum_user_testtoken00000000000000000" };
-  const OTHER_AUTH = { Authorization: "Bearer stratum_user_othertoken000000000000000" };
+  // Made up per run: the auth lookup below is mocked, so no real token is needed.
+  const USER_TOKEN = `stratum_user_${crypto.randomUUID().replaceAll("-", "")}`;
+  const OTHER_TOKEN = `stratum_user_${crypto.randomUUID().replaceAll("-", "")}`;
+  const USER_AUTH = { Authorization: `Bearer ${USER_TOKEN}` };
+  const OTHER_AUTH = { Authorization: `Bearer ${OTHER_TOKEN}` };
 
   const linkedProject: ProjectEntry = {
     id: "proj_promote",
@@ -165,8 +168,8 @@ describe("POST /api/changes/:id/github-pr refused for a GitHub App setup (SI-271
     vi.mocked(resolveGitHubToken).mockReset();
     vi.mocked(pushMirrorMode).mockResolvedValue("layer");
     vi.mocked(getUserByToken).mockImplementation(async (_db, token) => {
-      if (token === "stratum_user_testtoken00000000000000000") return user("user_test", "test");
-      if (token === "stratum_user_othertoken000000000000000") return user("user_other", "other");
+      if (token === USER_TOKEN) return user("user_test", "test");
+      if (token === OTHER_TOKEN) return user("user_other", "other");
       return { success: false, error: new NotFoundError("User", token) };
     });
     vi.mocked(getUser).mockImplementation(async (_db, id) =>
