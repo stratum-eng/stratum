@@ -23,12 +23,15 @@
  * account joins that org when it is recorded. With sign-up open it admits
  * nothing new but still brings the account into the org. Its id starts
  * `oinv_`, an instance invite's `sinv_`, and the claim, release and record
- * steps below go to the matching table.
+ * steps below go to the matching table. An org invite to a GitHub account
+ * (SI-250) admits only a GitHub sign-up whose numeric GitHub id, as GitHub
+ * reported it, is the one on the invite: never by login, never by email.
  */
 import { recordAudit } from "../storage/audit";
 import {
   claimOrgInvite,
   findOpenOrgInvite,
+  findOpenOrgInviteForGithub,
   getOrgInvite,
   isOrgInviteId,
   markOrgInviteAccepted,
@@ -65,6 +68,25 @@ export type SignupRefusal =
   /** The invite list could not be read; refused rather than let anyone through. */
   | "invite_check_failed";
 
+/**
+ * Who is signing up. `email` and `githubLogin` must come from a verified
+ * source (the address a magic link was sent to, what the identity provider
+ * vouched for); `githubId` only from GitHub's own answer at sign-in.
+ */
+export interface SignupIdentity {
+  email: string;
+  githubLogin?: string | undefined;
+  githubId?: string | undefined;
+}
+
+/** An org's open invite to this identity: by its email, else by its GitHub account. */
+async function findOrgInviteFor(db: D1Database, identity: SignupIdentity) {
+  const byEmail = await findOpenOrgInvite(db, identity.email);
+  if (byEmail !== null) return byEmail;
+  if (identity.githubId === undefined || identity.githubId === "") return null;
+  return findOpenOrgInviteForGithub(db, identity.githubId);
+}
+
 export type SignupAdmission =
   | { allowed: true; inviteId?: string; usedCode: boolean }
   | { allowed: false; reason: SignupRefusal };
@@ -76,7 +98,7 @@ export type SignupAdmission =
  */
 export async function checkSignupAdmission(
   env: Env,
-  identity: { email: string; githubLogin?: string | undefined },
+  identity: SignupIdentity,
   inviteCode: string | undefined,
   logger: Logger,
 ): Promise<SignupAdmission> {
@@ -85,7 +107,7 @@ export async function checkSignupAdmission(
     try {
       inviteId =
         (await findSignupInvite(env.DB, identity))?.id ??
-        (await findOpenOrgInvite(env.DB, identity.email))?.id;
+        (await findOrgInviteFor(env.DB, identity))?.id;
     } catch (error) {
       logger.error(
         "Could not read the sign-up invite list",
@@ -105,7 +127,7 @@ export async function checkSignupAdmission(
     // failed read only means a code is needed, as for anyone else.
     let orgInviteId: string | undefined;
     try {
-      orgInviteId = (await findOpenOrgInvite(env.DB, identity.email))?.id;
+      orgInviteId = (await findOrgInviteFor(env.DB, identity))?.id;
     } catch (error) {
       logger.warn("Could not read org invites; a referral code is needed", {
         error: error instanceof Error ? error.message : String(error),
@@ -122,7 +144,7 @@ export async function checkSignupAdmission(
   // Open sign-up: nothing to admit, but an org's open invite still brings the
   // new account into that org. A failed read only costs the join.
   try {
-    const orgInvite = await findOpenOrgInvite(env.DB, identity.email);
+    const orgInvite = await findOrgInviteFor(env.DB, identity);
     if (orgInvite !== null) return { allowed: true, inviteId: orgInvite.id, usedCode: false };
   } catch (error) {
     logger.warn("Could not read org invites; signing up without one", {

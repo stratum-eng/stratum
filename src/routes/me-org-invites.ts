@@ -27,7 +27,12 @@ app.get("/", async (c) => {
   const user = await getUser(c.env.DB, userId, logger);
   if (!user.success) return c.json({ error: "Unauthorized" }, 401);
   try {
-    return ok({ invites: await myOrgInvites(c.env.DB, logger, user.data.email) });
+    return ok({
+      invites: await myOrgInvites(c.env.DB, logger, {
+        email: user.data.email,
+        githubId: user.data.githubId,
+      }),
+    });
   } catch (error) {
     logger.error(
       "Could not list the account's org invites",

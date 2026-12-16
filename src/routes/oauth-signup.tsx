@@ -255,7 +255,7 @@ app.get("/", async (c) => {
   if (inviteOnly && !betaGate) {
     const admission = await checkSignupAdmission(
       c.env,
-      { email: record.email, githubLogin: record.github?.login },
+      { email: record.email, githubLogin: record.github?.login, githubId: record.github?.id },
       undefined,
       logger,
     );
@@ -412,7 +412,7 @@ app.post("/", async (c) => {
   // GitHub itself.
   const admission = await checkSignupAdmission(
     c.env,
-    { email: record.email, githubLogin: record.github?.login },
+    { email: record.email, githubLogin: record.github?.login, githubId: record.github?.id },
     inviteCode,
     logger,
   );
