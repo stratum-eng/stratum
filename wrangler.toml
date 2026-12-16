@@ -69,6 +69,13 @@ type = "Data"
 globs = ["**/*.woff2"]
 fallthrough = false
 
+# The Terms and Privacy text (SI-261), bundled as strings so /terms and
+# /privacy render docs/legal/*.md with no code change when the text changes.
+[[rules]]
+type = "Text"
+globs = ["**/docs/legal/*.md"]
+fallthrough = false
+
 # Observability - Workers Logs and Traces
 # Stamp the commit being deployed into the bundle, so `GET /api/health` and
 # `stratum_whoami` can say what is live (SI-81). The script reads
@@ -364,6 +371,10 @@ name = "EMAIL"
 # reviewed change to this file. Anything but "on" leaves it off.
 BROWSER_ANALYTICS = "off"
 POSTHOG_HOST = "https://app.posthog.com"
+# Terms and Privacy pages (SI-261): /terms, /privacy and the links to them in
+# the footer and under sign-up show only when this is "true". Leave it unset
+# until docs/legal/*.md hold the published text.
+# LEGAL_PAGES_ENABLED = "true"
 # POSTHOG_PROJECT_ID = "12345"  # numeric; with the POSTHOG_PERSONAL_API_KEY secret, account deletion deletes the PostHog person
 # Labels this deployment on every analytics event, so staging traffic can be
 # told apart from production's in one PostHog project. Any string; events from

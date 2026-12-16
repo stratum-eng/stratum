@@ -23,7 +23,9 @@ import { getSession } from "../storage/sessions";
 import { createUser, getUserByEmail, getUserByUsername, linkGitHub } from "../storage/users";
 import type { Env } from "../types";
 import { AuthShell } from "../ui/components/auth-shell";
+import { LegalAgreement } from "../ui/components/legal-agreement";
 import { TelemetryConsentField } from "../ui/components/telemetry-consent";
+import { legalPagesEnabled } from "../ui/legal";
 /**
  * The "choose your username" step of a GitHub or Google signup.
  *
@@ -329,6 +331,8 @@ app.get("/", async (c) => {
           Create account
         </button>
       </form>
+
+      {legalPagesEnabled(c.env) && <LegalAgreement />}
 
       <p class="auth-shell-alt">
         Not you? <a href="/auth/login">Sign in with a different account</a>

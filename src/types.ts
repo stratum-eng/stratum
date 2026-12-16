@@ -252,6 +252,12 @@ export interface Env {
    * reviewed change. It does not affect the docs site.
    */
   BROWSER_ANALYTICS?: string;
+  /**
+   * The Terms of Service and Privacy Policy pages (`/terms`, `/privacy`) and
+   * every link to them show only when this is exactly `"true"` (SI-261).
+   * Unset, the routes answer 404, so placeholder text never reaches a reader.
+   */
+  LEGAL_PAGES_ENABLED?: string;
   POSTHOG_HOST?: string;
   /**
    * A PostHog personal API key with the `person:write` scope, used only to

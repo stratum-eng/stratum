@@ -15,6 +15,16 @@ export default defineConfig({
         return `export default Uint8Array.from(atob(${JSON.stringify(base64)}), (c) => c.charCodeAt(0)).buffer;`;
       },
     },
+    {
+      // wrangler bundles docs/legal/*.md as strings (the `[[rules]]` entry in
+      // wrangler.toml); load them the same way under test (SI-261).
+      name: "legal-markdown-as-text",
+      enforce: "pre",
+      load(id) {
+        if (!/[\\/]docs[\\/]legal[\\/][^\\/]+\.md$/.test(id)) return null;
+        return `export default ${JSON.stringify(readFileSync(id, "utf8"))};`;
+      },
+    },
   ],
   resolve: {
     alias: {
