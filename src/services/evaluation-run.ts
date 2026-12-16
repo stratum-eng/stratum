@@ -57,7 +57,9 @@ import {
   type PlannedIncrementalReview,
   type PriorReview,
   loadPriorReview,
+  reviewIdentity,
   stampReviews,
+  withBase,
 } from "./incremental-review";
 import {
   dispatchReviewJob,
@@ -138,7 +140,7 @@ export type EvaluationJobOutcome =
 export async function runEvaluationJob(
   env: Env,
   logger: Logger,
-  message: Pick<EvaluateChangeMessage, "changeId" | "runId">,
+  message: Pick<EvaluateChangeMessage, "changeId" | "runId" | "rereview">,
   options: EvaluationRunOptions = {},
 ): Promise<Result<EvaluationJobOutcome, EvaluationJobError>> {
   const { changeId, runId } = message;
@@ -261,6 +263,7 @@ export async function runEvaluationJob(
     ...(priorReview !== undefined ? { priorReview } : {}),
     stillCurrent,
     ...(reviewMode !== "off" ? { deferReview: reviewMode } : {}),
+    ...(message.rereview === true ? { rereview: true } : {}),
   });
   if (!evaluation.success) {
     if (evaluation.error.code === "EVALUATION_SUPERSEDED") {
@@ -528,6 +531,7 @@ export async function finishBlockingReview(
     // The prior the job planned with, even none (see completeReviewerJob).
     prior: args.planned ? args.planned.prior : await loadPriorReview(env.DB, log, change.id),
     incremental: stored === null ? null : (args.planned?.incremental ?? null),
+    identity: await withBase(reviewIdentity(job.policy), job.mergeBaseSha),
   });
   const evalRuns = stamped.runs;
   const evalResult =
@@ -884,7 +888,7 @@ export type DispatchOutcome =
 export async function dispatchEvaluationRun(
   env: Env,
   logger: Logger,
-  message: { changeId: string; runId: string },
+  message: { changeId: string; runId: string; rereview?: true },
   options: EvaluationRunOptions = {},
 ): Promise<DispatchOutcome> {
   if (env.EVALUATION_QUEUE) {

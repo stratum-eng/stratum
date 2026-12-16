@@ -67,7 +67,10 @@ import {
   type PriorReview,
   incrementalReviewPolicy,
   planIncrementalReview,
+  reusedReview,
+  reviewIdentity,
   stampReviews,
+  withBase,
   withCarriedChecks,
 } from "./incremental-review";
 
@@ -802,6 +805,11 @@ export async function evaluateWorkspace(
      * runs here.
      */
     deferReview?: "advisory" | "all";
+    /**
+     * Review again even when the last review read this same commit under the
+     * same policy and model (SI-218). Without it, that review is reused.
+     */
+    rereview?: boolean;
   },
 ): Promise<Result<WorkspaceEvaluation, AppError>> {
   const { project, workspaceRemote, actorUserId, waitUntil, stillCurrent } = args;
@@ -862,7 +870,29 @@ export async function evaluateWorkspace(
   // Deferred only when it would really run: a review that cannot run fails
   // here, inline, as it always has.
   const reviewIndex = built.findIndex(({ type }) => type === "llm");
+  // A re-run at the commit the last finished review read, against the same
+  // base and under the same policy and model (a CI flake, a retry), records
+  // that review again instead of paying for a new one that could only differ
+  // by chance (SI-218). A moved base changes the diff, so it reviews again.
+  // Hashed only when the last review could match, so a pass with nothing to
+  // reuse starts its evaluators without waiting on it.
+  const couldReuse =
+    reviewIndex >= 0 &&
+    args.rereview !== true &&
+    args.priorReview?.toSha === evaluatedSha &&
+    args.priorReview.recorded?.policyHash !== undefined &&
+    args.priorReview.recorded.baseSha === mergeBaseOid;
+  let identity = couldReuse ? await withBase(reviewIdentity(policy), mergeBaseOid) : undefined;
+  const reused = couldReuse
+    ? reusedReview(args.priorReview, { tipSha: evaluatedSha, identity })
+    : null;
+  if (reused !== null) {
+    logger.info("Reusing the last AI review: same commit, base, policy and model", {
+      evaluatedSha,
+    });
+  }
   const reviewRuns =
+    reused === null &&
     args.deferReview !== undefined &&
     built.some(
       ({ type, evaluator }) => type === "llm" && !(evaluator instanceof UnavailableEvaluator),
@@ -874,9 +904,11 @@ export async function evaluateWorkspace(
       : args.deferReview === "all"
         ? "blocking"
         : false;
-  const evaluators = reviewDeferred ? built.filter(({ type }) => type !== "llm") : built;
-  // A deferred review is read in full by its job, so no prior review is planned.
-  const priorReview = reviewDeferred ? undefined : args.priorReview;
+  const evaluators =
+    reviewDeferred || reused !== null ? built.filter(({ type }) => type !== "llm") : built;
+  // A deferred review is read in full by its job, so no prior review is
+  // planned; a reused one is not planned at all.
+  const priorReview = reviewDeferred || reused !== null ? undefined : args.priorReview;
   // Once per pass, and before the evaluation rather than after it: the same
   // subject gates the meters and is recorded in the ledger, so resolving it
   // twice would pay for two agent walks and could name two different payers.
@@ -925,11 +957,18 @@ export async function evaluateWorkspace(
   if (reviewDeferred === "advisory") {
     ran.push({ evaluatorType: "llm", result: pendingReviewPlaceholder() });
   }
+  // Back where the review would have run, so the gates keep their order.
+  if (reused !== null) {
+    ran.splice(Math.min(reviewIndex, ran.length), 0, { evaluatorType: "llm", result: reused });
+  }
   const evaluated = combineVerdict(ran, policy, logger);
+  identity ??= await withBase(reviewIdentity(policy), mergeBaseOid);
   const stamped = stampReviews(evaluated.evalRuns, {
     tipSha: evaluatedSha,
     prior: priorReview,
     incremental,
+    identity,
+    reused: reused !== null,
   });
   const evalRuns = stamped.runs;
   // The change's own verdict says it too, since that is the reason the change

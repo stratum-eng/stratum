@@ -464,8 +464,13 @@ export class StratumClient {
 
   /** Sent with an empty JSON body so the route answers in JSON, never with
    * the redirect it gives a browser form. */
-  async evaluateChange(id: string) {
-    return this.request<unknown>("POST", `/api/changes/${encodeURIComponent(id)}/evaluate`, {});
+  async evaluateChange(id: string, opts?: { rereview?: boolean }) {
+    const query = opts?.rereview ? "?rereview=true" : "";
+    return this.request<unknown>(
+      "POST",
+      `/api/changes/${encodeURIComponent(id)}/evaluate${query}`,
+      {},
+    );
   }
 
   async listChecks(id: string, opts?: { all?: boolean }) {

@@ -106,6 +106,16 @@ export interface ReviewCoverage {
    * before it existed, read as none.
    */
   blocking?: string[];
+  /**
+   * What the review ran under (SI-218): a hash of the policy's `llm` entries
+   * and `review` section, the model it called, and the commit its diff was
+   * built against. A later run of the same commit against the same base,
+   * under the same policy and model, reuses the review instead of paying for
+   * it again. Absent on rows written before SI-218, which are never reused.
+   */
+  policyHash?: string;
+  model?: string;
+  baseSha?: string;
 }
 
 /**
