@@ -19,6 +19,13 @@ version: 1
 timeoutMinutes: 60
 instance: standard-2
 
+# The secret-scan step downloads gitleaks from its GitHub release, which
+# redirects to GitHub's release-asset host. Nothing else needs these.
+network:
+  allow:
+    - github.com
+    - release-assets.githubusercontent.com
+
 steps:
   - name: install
     run: npm ci
@@ -82,6 +89,51 @@ steps:
       npm run typecheck
       npm test
       npm run lint
+
+  # Security checks (SI-291), the same two .github/workflows/security.yml runs
+  # until the cutover. Both run the BASE commit's copy of their rules, so a
+  # change can't loosen the check that gates it. What they scan is the change.
+
+  # Dependency audit: every package-lock.json against npm's advisory database,
+  # failing on high or critical advisories that .github/audit-allowlist.json
+  # does not accept (that file is protected configuration). Reads lockfiles
+  # only, so no package's install script runs for it.
+  - name: audit
+    run: |
+      mkdir -p /tmp/audit
+      for f in security-audit-check.ts security-audit.ts; do
+        git show "refs/stratum/base:scripts/$f" > "/tmp/audit/$f"
+      done
+      node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types \
+        /tmp/audit/security-audit-check.ts
+    timeoutMinutes: 10
+
+  # Secret scan: gitleaks over the commits the change adds, with the base's
+  # .gitleaks.toml. Its default rules cover far more kinds of credential than
+  # the secret_scan evaluator. Pinned to the version security.yml builds, and
+  # checked against the release's published sha256 before it runs. Optional
+  # until it has run green here; then it becomes required. --redact: a finding
+  # is reported by rule, file, line and commit, never by its value.
+  - name: secret-scan
+    optional: true
+    run: |
+      node --input-type=module -e '
+        import { createHash } from "node:crypto";
+        import { writeFileSync } from "node:fs";
+        const url = "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz";
+        const sha256 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb";
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`gitleaks download failed: ${res.status}`);
+        const body = Buffer.from(await res.arrayBuffer());
+        const got = createHash("sha256").update(body).digest("hex");
+        if (got !== sha256) throw new Error(`gitleaks sha256 mismatch: ${got}`);
+        writeFileSync("/tmp/gitleaks.tar.gz", body);
+      '
+      tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+      git show refs/stratum/base:.gitleaks.toml > /tmp/gitleaks.toml
+      /tmp/gitleaks git --no-banner --redact --config /tmp/gitleaks.toml \
+        --log-opts="refs/stratum/base..HEAD" .
+    timeoutMinutes: 10
 
   # Last, as in AGENTS.md: Biome reports style, and style on code that does
   # not compile is noise.

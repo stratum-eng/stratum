@@ -550,9 +550,11 @@ wrong before the cutover.
    release exists after the switch. Tags are part of it: a project's remote does
    not accept tag pushes, so release tags made on GitHub stay on the mirror
    only.
-2. **No security scanning as Stratum CI steps (SI-291).** `security.yml` and
-   `codeql.yml` run only on GitHub. After the switch they still run on each
-   mirror push, but they gate nothing.
+2. **Security scanning in Stratum CI (SI-291).** The dependency audit and the
+   gitleaks scan are steps in `.stratum/ci.yaml`; the secret scan stays
+   optional until it has run green. CodeQL stays on GitHub, where it runs on
+   each mirror push and gates nothing, as it gates nothing today. See
+   [Security checks in Stratum CI](stratum-ci-security.md).
 3. **No freeze switch in Stratum.** Nothing stops merges on one project while
    the cutover or a rollback runs. It is a rule people follow, as in the
    break-glass runbook. Needs an issue.
