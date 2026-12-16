@@ -95,11 +95,16 @@ async function emailSignup(email: string): Promise<Response> {
   );
 }
 
-const textOf = (html: string) =>
-  html
-    .replace(/<[^>]+>/g, "")
-    .replace(/&#39;/g, "'")
-    .replace(/\s+/g, " ");
+/** The page's text: tags dropped until none is left, then the one entity it uses. */
+function textOf(html: string): string {
+  let text = html;
+  let previous: string;
+  do {
+    previous = text;
+    text = text.replace(/<[^>]*>/g, "");
+  } while (text !== previous);
+  return text.replace(/&#39;/g, "'").replace(/\s+/g, " ");
+}
 
 describe("a refused sign-up says which identity was checked (SI-253)", () => {
   it("names the GitHub account and the verified email GitHub reported", async () => {
