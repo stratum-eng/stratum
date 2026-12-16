@@ -1,0 +1,273 @@
+/**
+ * Invitations an organization's admin sends to a teammate (SI-239). See
+ * migrations/111_org_invites.sql. The org routes create and withdraw them;
+ * the sign-up gate (`src/beta/signup-access.ts`) reads, claims and records
+ * them the way it does instance invites.
+ */
+import { normalizeInviteValue } from "./signup-invites";
+
+/** How long an org invite admits its email. */
+export const ORG_INVITE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** How long a withdrawn invite still counts toward its org's cap. */
+const WITHDRAWN_COUNTS_MS = 24 * 60 * 60 * 1000;
+
+/** Open invites an org may hold at once, unless `ORG_INVITE_LIMIT` says otherwise. */
+export const DEFAULT_ORG_INVITE_LIMIT = 10;
+
+export type OrgInviteRole = "member" | "admin";
+
+export interface OrgInvite {
+  id: string;
+  orgId: string;
+  email: string;
+  role: OrgInviteRole;
+  invitedBy: string;
+  createdAt: string;
+  expiresAt: string;
+  acceptedAt: string | null;
+  acceptedUserId: string | null;
+  withdrawnAt: string | null;
+}
+
+/** Where an invite stands, from its row and the time. */
+export type OrgInviteState = "open" | "expired" | "accepted" | "withdrawn";
+
+interface OrgInviteRow {
+  id: string;
+  org_id: string;
+  email: string;
+  role: string;
+  invited_by: string;
+  created_at: string;
+  expires_at: string;
+  accepted_at: string | null;
+  accepted_user_id: string | null;
+  withdrawn_at: string | null;
+}
+
+const COLUMNS =
+  "id, org_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_user_id, withdrawn_at";
+
+const ORG_INVITE_ID = /^oinv_[0-9a-f]{32}$/;
+
+/** An invite id as {@link createOrgInvite} makes them. */
+export function isOrgInviteId(id: string): boolean {
+  return ORG_INVITE_ID.test(id);
+}
+
+function fromRow(row: OrgInviteRow): OrgInvite {
+  return {
+    id: row.id,
+    orgId: row.org_id,
+    email: row.email,
+    role: row.role === "admin" ? "admin" : "member",
+    invitedBy: row.invited_by,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    acceptedAt: row.accepted_at,
+    acceptedUserId: row.accepted_user_id,
+    withdrawnAt: row.withdrawn_at,
+  };
+}
+
+export function orgInviteState(invite: OrgInvite, now: Date = new Date()): OrgInviteState {
+  if (invite.acceptedAt !== null) return "accepted";
+  if (invite.withdrawnAt !== null) return "withdrawn";
+  return Date.parse(invite.expiresAt) > now.getTime() ? "open" : "expired";
+}
+
+/** The cap on an org's open invites, from `ORG_INVITE_LIMIT` (a whole number, 0 to 100). */
+export function orgInviteLimit(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return DEFAULT_ORG_INVITE_LIMIT;
+  const value = Number(raw.trim());
+  return Number.isInteger(value) && value >= 0 && value <= 100 ? value : DEFAULT_ORG_INVITE_LIMIT;
+}
+
+/**
+ * The open invite that admits this email, if any: the oldest unused,
+ * unwithdrawn, unexpired one. The email must come from a verified source.
+ * Throws on a failed read, so the gate can refuse rather than guess.
+ */
+export async function findOpenOrgInvite(
+  db: D1Database,
+  email: string,
+  now: Date = new Date(),
+): Promise<OrgInvite | null> {
+  const row = await db
+    .prepare(
+      `SELECT ${COLUMNS} FROM org_invites
+        WHERE email = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
+          AND org_id IN (SELECT id FROM orgs)
+        ORDER BY created_at LIMIT 1`,
+    )
+    .bind(normalizeInviteValue(email), now.toISOString())
+    .first<OrgInviteRow>();
+  return row ? fromRow(row) : null;
+}
+
+export async function getOrgInvite(db: D1Database, id: string): Promise<OrgInvite | null> {
+  const row = await db
+    .prepare(`SELECT ${COLUMNS} FROM org_invites WHERE id = ?`)
+    .bind(id)
+    .first<OrgInviteRow>();
+  return row ? fromRow(row) : null;
+}
+
+/** An org's invites, newest first. */
+export async function listOrgInvites(db: D1Database, orgId: string): Promise<OrgInvite[]> {
+  const { results } = await db
+    .prepare(`SELECT ${COLUMNS} FROM org_invites WHERE org_id = ? ORDER BY created_at DESC`)
+    .bind(orgId)
+    .all<OrgInviteRow>();
+  return (results ?? []).map(fromRow);
+}
+
+/** Every org's invites, newest first, for the instance administrator. */
+export async function listAllOrgInvites(db: D1Database): Promise<OrgInvite[]> {
+  const { results } = await db
+    .prepare(`SELECT ${COLUMNS} FROM org_invites ORDER BY created_at DESC`)
+    .all<OrgInviteRow>();
+  return (results ?? []).map(fromRow);
+}
+
+export class OrgInviteLimitError extends Error {}
+export class DuplicateOrgInviteError extends Error {}
+
+/**
+ * Send an invite: one conditional write that stores it only while the org
+ * holds fewer than `limit` open invites, so two sends at once can't both slip
+ * under the cap. An invite withdrawn in the last day still counts, so
+ * withdrawing and sending again can't turn the cap into a stream of emails.
+ * An expired unused invite to the same email is withdrawn first. Throws
+ * OrgInviteLimitError at the cap and DuplicateOrgInviteError when the email
+ * already has an open invite from this org.
+ */
+export async function createOrgInvite(
+  db: D1Database,
+  input: { orgId: string; email: string; role: OrgInviteRole; invitedBy: string; limit: number },
+  now: Date = new Date(),
+): Promise<OrgInvite> {
+  const invite: OrgInvite = {
+    id: `oinv_${crypto.randomUUID().replaceAll("-", "")}`,
+    orgId: input.orgId,
+    email: normalizeInviteValue(input.email),
+    role: input.role,
+    invitedBy: input.invitedBy,
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + ORG_INVITE_TTL_MS).toISOString(),
+    acceptedAt: null,
+    acceptedUserId: null,
+    withdrawnAt: null,
+  };
+  await db
+    .prepare(
+      `UPDATE org_invites SET withdrawn_at = ?
+        WHERE org_id = ? AND email = ? AND accepted_at IS NULL AND withdrawn_at IS NULL
+          AND expires_at <= ?`,
+    )
+    .bind(invite.createdAt, invite.orgId, invite.email, invite.createdAt)
+    .run();
+  let changes: number;
+  try {
+    const result = await db
+      .prepare(
+        `INSERT INTO org_invites (id, org_id, email, role, invited_by, created_at, expires_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?
+          WHERE (SELECT COUNT(*) FROM org_invites
+                  WHERE org_id = ? AND accepted_at IS NULL
+                    AND ((withdrawn_at IS NULL AND expires_at > ?) OR withdrawn_at > ?)) < ?`,
+      )
+      .bind(
+        invite.id,
+        invite.orgId,
+        invite.email,
+        invite.role,
+        invite.invitedBy,
+        invite.createdAt,
+        invite.expiresAt,
+        invite.orgId,
+        invite.createdAt,
+        new Date(now.getTime() - WITHDRAWN_COUNTS_MS).toISOString(),
+        input.limit,
+      )
+      .run();
+    changes = result.meta?.changes ?? 0;
+  } catch (error) {
+    if (error instanceof Error && /UNIQUE/i.test(error.message)) {
+      throw new DuplicateOrgInviteError("Already invited");
+    }
+    throw error;
+  }
+  if (changes !== 1) throw new OrgInviteLimitError("Invite limit reached");
+  return invite;
+}
+
+/**
+ * Withdraw an unused invite, in one conditional write so a sign-up taking it
+ * at the same moment keeps its record. Answers whether it was withdrawn.
+ * `orgId`, when given, limits the write to that org's invites.
+ */
+export async function withdrawOrgInvite(
+  db: D1Database,
+  id: string,
+  opts: { orgId?: string } = {},
+  now: Date = new Date(),
+): Promise<boolean> {
+  const scoped = opts.orgId !== undefined;
+  const result = await db
+    .prepare(
+      `UPDATE org_invites SET withdrawn_at = ?
+        WHERE id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL${scoped ? " AND org_id = ?" : ""}`,
+    )
+    .bind(now.toISOString(), id, ...(scoped ? [opts.orgId] : []))
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+/**
+ * Take an open invite for one account, just before that account is created
+ * (or added): of two sign-ups racing on one invite only one wins, and an
+ * invite withdrawn or expired since it was read admits no one. Throws on a
+ * failed write, so a caller refuses rather than admit an uncharged account.
+ */
+export async function claimOrgInvite(
+  db: D1Database,
+  id: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const at = now.toISOString();
+  const result = await db
+    .prepare(
+      `UPDATE org_invites SET accepted_at = ?
+        WHERE id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?`,
+    )
+    .bind(at, id, at)
+    .run();
+  return (result.meta?.changes ?? 0) === 1;
+}
+
+/** Give a claim back when its account could not be created. Never throws. */
+export async function releaseOrgInvite(db: D1Database, id: string): Promise<void> {
+  await db
+    .prepare("UPDATE org_invites SET accepted_at = NULL WHERE id = ? AND accepted_user_id IS NULL")
+    .bind(id)
+    .run()
+    .catch(() => undefined);
+}
+
+/** Record which account a claimed invite admitted. Answers whether this call recorded it. */
+export async function markOrgInviteAccepted(
+  db: D1Database,
+  id: string,
+  userId: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const result = await db
+    .prepare(
+      "UPDATE org_invites SET accepted_at = COALESCE(accepted_at, ?), accepted_user_id = ? WHERE id = ? AND accepted_user_id IS NULL",
+    )
+    .bind(now.toISOString(), userId, id)
+    .run();
+  return (result.meta?.changes ?? 0) === 1;
+}

@@ -64,6 +64,12 @@ export type AuditAction =
   // which credential granted admin; never the address itself.
   | "signup_invite.created"
   | "signup_invite.deleted"
+  // An org admin's invite to a teammate (SI-239): sent, used (a new account
+  // joined, or an existing one was added) and withdrawn. Records the org, the
+  // role and the invite; never the address.
+  | "org_invite.sent"
+  | "org_invite.accepted"
+  | "org_invite.withdrawn"
   | "webhook.project_id_backfilled"
   | "branch.created"
   | "branch.deleted"

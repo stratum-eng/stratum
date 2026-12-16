@@ -139,6 +139,10 @@ export const BACKUP_TABLES: readonly string[] = [
   // admin's decisions; a restore that dropped them would lock out everyone
   // invited and not yet signed up. No foreign keys, so order is free.
   "signup_invites",
+  // Org admins' invites to teammates (migration 111, SI-239): as above, a
+  // restore that dropped them would shut out everyone invited and not yet
+  // signed up. No foreign keys, so order is free.
+  "org_invites",
 ];
 
 /**
