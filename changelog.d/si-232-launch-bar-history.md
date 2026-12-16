@@ -1,2 +1,0 @@
-### Added
-- **A history of launch-bar runs for the review eval.** `npm run eval:review` now prints one table row per run (date, commit, reviewer, budget, repeats, bar recall with the range across rounds, median and mean dollars per review, and each bar's verdict), and `--record` appends it to `docs/developer/launch-bar-runs.md`, so progress toward the launch bars across models, prompts and budgets is in one place.

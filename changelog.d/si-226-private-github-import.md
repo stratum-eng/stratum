@@ -1,2 +1,0 @@
-### Added
-- **Import and sync private GitHub repositories.** A private GitHub repository can now be imported when the Stratum GitHub App is installed on it and the installation is linked to the project's owner. Its pushes sync, and its issues import (with the App's Issues: read permission). Every operation uses a token limited to that one repository with read-only access, minted for the operation and never stored or logged. Without a linked installation, the import is refused with a message that names the fix. A private repository's project is always private.

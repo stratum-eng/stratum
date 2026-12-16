@@ -1,2 +1,0 @@
-### Added
-- **Add or remove an org member by username.** `POST /api/orgs/{slug}/members` takes `{ "username": "sam" }` (or `@sam`) as well as `userId`, exactly one; `DELETE /api/orgs/{slug}/members/by-username/{username}` removes by name; and `stratum_add_org_member` and `stratum_remove_org_member` take `username`. An unknown username answers `404 USER_NOT_FOUND` and says nothing about email. The org's members page has an **Add member** form for admins.

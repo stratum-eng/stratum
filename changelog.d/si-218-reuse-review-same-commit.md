@@ -1,2 +1,0 @@
-### Changed
-- **A re-run at the same commit reuses the AI review.** Re-evaluating a change whose workspace hasn't moved since its last finished AI review, against the same base and under the same policy and model, records that review again instead of paying for a new one. Its reason says so. Add `?rereview=true` (or `rereview: true` on `stratum_evaluate_change`) to review again anyway. A review that was cut short is never reused.
