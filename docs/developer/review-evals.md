@@ -122,8 +122,11 @@ optionally with another model, and `+repeat=N` for more rounds). It no longer ru
 three rounds on each push cost about $65 a month, and rounds of the default model come out the
 same. To re-measure a pull request after more pushes, dispatch the workflow on its branch. The numbers are in the job summary
 and the per-case JSON is the `review-eval-results` artifact. It is informational: it never blocks a
-merge. Like the preview deploy, it skips drafts and forks, because it runs the pull request's code
-with a Cloudflare token.
+merge. It skips drafts and forks, because it runs the pull request's code with a Cloudflare token.
+That token is its own: the repository secrets `REVIEW_EVAL_CLOUDFLARE_API_TOKEN` (Workers AI Read
+only) and `REVIEW_EVAL_CLOUDFLARE_ACCOUNT_ID`, which no other workflow reads, never the shared
+`CLOUDFLARE_API_TOKEN` that can deploy. Without both set, the job skips with a notice before it
+checks anything out.
 
 Results are written to `tests/review-eval/results/<date>-<model>.json` (or `--out`). Commit the
 ones a decision rests on and add a row to the table below.
