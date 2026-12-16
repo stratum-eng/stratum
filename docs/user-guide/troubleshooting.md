@@ -34,11 +34,12 @@ the repository, then link the installation, as in
 ### "This GitHub repository is private, or Stratum can't see it."
 
 Importing a repository Stratum can't read anonymously needs a GitHub App
-installation that covers it and is linked to the account importing it. The full
-message says what to do: "Install the Stratum GitHub App on it, link the
-installation at /github/app/setup, then import again." A private repository
-also becomes a private project: asking for a public one is refused with "This
-GitHub repository is private, so its project has to be private too."
+installation that covers it and is linked to the account or organization the
+project is imported into. The full message says what to do: "Install the
+Stratum GitHub App on it, link the installation at /github/app/setup, then
+import again." A private repository also becomes a private project: asking for
+a public one is refused with "This GitHub repository is private, so its project
+has to be private too."
 
 ### "Policy file .stratum/policy.yaml is present but invalid (...); merges are blocked until it is fixed."
 
@@ -47,16 +48,17 @@ Stratum can't build. The merge gate fails closed, so every merge is blocked
 until it is fixed; the reason in brackets says what is wrong. Check a policy
 before committing it: `stratum policy check <namespace>/<project>`, the MCP tool
 `stratum_check_policy`, or `POST /api/projects/{namespace}/{slug}/policy/check`
-each return every problem with its line and column. See
+each list the problems they find with line and column. Some only show up once
+the ones before them are fixed, so check again after each fix. See
 [Add a policy](quick-start.md#3-add-a-policy).
 
 ### "...so its only evaluators were the secret scan and the default size limits."
 
-There is no `.stratum/policy.yaml` on the default branch, so a change gets only
-the secret scan and the default size limits, and no AI review. Every verdict
-says so, and the project page shows **No policy file** with a starter to copy.
-Commit `.stratum/policy.yaml` on the default branch; the next evaluation reads
-it.
+The default branch has neither `.stratum/policy.yaml` nor `stratum.config.json`,
+so a change gets only the secret scan and the default size limits, and no AI
+review. Every verdict says so, and the project page shows **No policy file**
+with a starter to copy. Commit `.stratum/policy.yaml` on the default branch; the
+next evaluation reads it.
 
 ## Authentication and tokens
 
