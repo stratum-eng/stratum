@@ -38,6 +38,7 @@ ul.settings-help { padding-left: 1.25rem; }
   display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.85rem; color: var(--text-body);
 }
 .settings-form .settings-help { margin: -0.35rem 0 0; }
+.settings-form label.checkbox-label { flex-direction: row; align-items: center; gap: 0.5rem; }
 .settings-form .btn, .settings-inline-form .btn { align-self: flex-start; }
 .settings-inline-form { display: flex; align-items: center; gap: 0.75rem 1.25rem; flex-wrap: wrap; margin-top: 1rem; }
 .settings-inline-form .checkbox-label { min-height: var(--control-h); }

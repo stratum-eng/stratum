@@ -594,8 +594,20 @@ checked, on every path that creates one: email sign-up, agent sign-up, the
 GitHub and Google username step, organization SSO and SCIM. The check fails
 closed: if the invite list can't be read, the sign-up is refused.
 
-Invites live in D1 (`signup_invites`), so adding one needs no deploy. Use the
-admin API with the `ADMIN_API_KEY` secret, or while signed in as `ADMIN_EMAIL`:
+Invites live in D1 (`signup_invites`), so adding one needs no deploy.
+
+#### Inviting a team
+
+Signed in as the `ADMIN_EMAIL` account, open `/admin/invites`. It lists every
+invite, newest first, with its note, who added it, when, and whether it has
+been used. Type an email address or a GitHub login (with or without its `@`)
+and an optional note, then choose **Invite**. An unused invite has a
+**Withdraw** button that asks you to confirm; a used one stays, and the
+account it created is unaffected either way. The page is a 404 for everyone
+else, signed in or not, and the admin API key does not open it.
+
+The same list, add and withdraw are in the admin API, with the `ADMIN_API_KEY`
+secret or while signed in as `ADMIN_EMAIL`:
 
 ```bash
 # Invite an address, or a GitHub login
@@ -619,11 +631,18 @@ one account. Someone without an invite sees that sign-up is invite-only, with a
 link to `SIGNUP_WAITLIST_URL` when it is set. With `BETA_GATE` on as well, a
 valid referral code also admits. Remove `SIGNUP_MODE` to reopen sign-up.
 
-Adding an invite sends no email. Tell the person yourself, naming the address or
-GitHub account the invite is for, and send them the
+Adding an email invite, on the page or through the API, emails the person the
+sign-up link (`APP_URL` and `/auth/signup`) and the
 [quick start for invited teams](../user-guide/quick-start.md)
-(`https://docs.usestratum.dev/guides/quick-start/`) and the install link for the
-instance's GitHub App, which step 2 of that page asks for.
+(`https://docs.usestratum.dev/guides/quick-start/`), from `EMAIL_FROM_ADDRESS`
+through the `EMAIL` binding. Clear **Email them the sign-up link** on the page,
+or send `"notify": false` to the API, to skip it; adding the same address
+again sends nothing. The email holds no token or code, and leaves out your
+note. If the email can't be sent, or the instance has no email set up, the
+invite still stands and the page (or the API's `emailed` field) says so. A
+GitHub invite sends no email: tell that person yourself. Either way, send them
+the install link for the instance's GitHub App, which step 2 of the quick start
+asks for.
 
 For local `wrangler dev`, put the four secrets in a gitignored `.dev.vars`
 rather than in `wrangler.toml`.

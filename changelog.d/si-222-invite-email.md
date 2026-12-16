@@ -1,0 +1,2 @@
+### Added
+- **Invited people get an email.** Adding an email address to the sign-up invite list, on `/admin/invites` or through `POST /api/admin/signup-invites`, emails them the sign-up link and the quick start for invited teams. Clear the box on the page, or send `"notify": false`, to skip it. Adding the same address again sends nothing, a GitHub-login invite sends nothing, and a failed send leaves the invite in place and says so.

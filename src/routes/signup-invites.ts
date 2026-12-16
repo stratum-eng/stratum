@@ -2,7 +2,7 @@
  * Invitations to sign up while sign-up is invite-only (SI-172).
  *
  *   GET    /api/admin/signup-invites        list every invite
- *   POST   /api/admin/signup-invites        { email } or { github }, optional { note }
+ *   POST   /api/admin/signup-invites        { email } or { github }, optional { note, notify }
  *   DELETE /api/admin/signup-invites/:id    withdraw an invite
  *
  * Administrators only: the ADMIN_API_KEY header or the ADMIN_EMAIL account,
@@ -12,9 +12,11 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { inviteOnlySignup } from "../beta/signup-access";
+import { getSignupInviteEmail } from "../email/templates";
 import { recordAudit } from "../storage/audit";
 import {
   DuplicateInviteError,
+  type SignupInvite,
   createSignupInvite,
   deleteSignupInvite,
   listSignupInvites,
@@ -31,6 +33,96 @@ const app = new Hono<{ Bindings: Env }>();
 const GITHUB_LOGIN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
 const INVITE_ID = /^sinv_[0-9a-f]{32}$/;
 const MAX_NOTE = 200;
+
+/** An invite as asked for: exactly one of an email or a GitHub login, and an optional note. */
+export interface InviteInput {
+  email?: string;
+  github?: string;
+  note?: string;
+}
+
+/**
+ * Check an invite request the way the API does, for the API and the admin
+ * page (SI-221) alike. Trims each value and drops a GitHub login's leading `@`.
+ */
+export function parseInviteInput(
+  input: InviteInput,
+  logger: Logger,
+): { ok: true; value: InviteInput } | { ok: false; message: string } {
+  const email = input.email?.trim();
+  const github = input.github?.trim().replace(/^@/, "");
+  const note = input.note?.trim();
+  if ((email === undefined || email === "") === (github === undefined || github === "")) {
+    return { ok: false, message: "Give exactly one of email or github" };
+  }
+  if (email !== undefined && email !== "" && !validateEmail(email, logger).success) {
+    return { ok: false, message: "Not a valid email address" };
+  }
+  if (github !== undefined && github !== "" && !GITHUB_LOGIN.test(github)) {
+    return { ok: false, message: "Not a valid GitHub login" };
+  }
+  if (note !== undefined && note.length > MAX_NOTE) {
+    return { ok: false, message: `note is at most ${MAX_NOTE} characters` };
+  }
+  return {
+    ok: true,
+    value: {
+      ...(email ? { email } : {}),
+      ...(github ? { github } : {}),
+      ...(note ? { note } : {}),
+    },
+  };
+}
+
+/** An invite id as `createSignupInvite` makes them. */
+export function isInviteId(id: string): boolean {
+  return INVITE_ID.test(id);
+}
+
+/**
+ * What became of the email to a new invite (SI-222): `sent`; `skipped` when
+ * the invite is for a GitHub login or the admin asked for no email;
+ * `not_configured` when this instance has no `EMAIL` binding or
+ * `EMAIL_FROM_ADDRESS`; `failed` when the send threw. The invite stands in
+ * every case.
+ */
+export type InviteEmailOutcome = "sent" | "skipped" | "not_configured" | "failed";
+
+/**
+ * Email the person a new invite admits, with where to sign up and the quick
+ * start for invited teams. Only for an email invite, and only for one just
+ * created, so adding an address again sends nothing. Never throws.
+ */
+export async function emailSignupInvite(
+  env: Pick<Env, "EMAIL" | "EMAIL_FROM_ADDRESS" | "APP_URL">,
+  invite: SignupInvite,
+  requestUrl: string,
+  logger: Logger,
+): Promise<InviteEmailOutcome> {
+  if (invite.email === null) return "skipped";
+  const from = env.EMAIL_FROM_ADDRESS;
+  if (!env.EMAIL || !from) return "not_configured";
+  try {
+    const origin = env.APP_URL?.trim() ? env.APP_URL.trim() : requestUrl;
+    const content = getSignupInviteEmail({
+      email: invite.email,
+      signupUrl: new URL("/auth/signup", origin).toString(),
+    });
+    await env.EMAIL.send({
+      to: invite.email,
+      from: { email: from, name: "Stratum" },
+      subject: content.subject,
+      text: content.text,
+      html: content.html,
+    });
+    return "sent";
+  } catch (error) {
+    logger.error("Could not email a sign-up invite", error instanceof Error ? error : undefined, {
+      inviteId: invite.id,
+    });
+    return "failed";
+  }
+}
 
 type AdminContext = {
   env: Env;
@@ -87,23 +179,20 @@ app.post("/", bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
     return badRequest("Send a JSON body with email or github");
   }
   const input = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
-  const email = typeof input.email === "string" ? input.email.trim() : undefined;
-  const github =
-    typeof input.github === "string" ? input.github.trim().replace(/^@/, "") : undefined;
-  const note = typeof input.note === "string" ? input.note.trim() : undefined;
-
-  if ((email === undefined || email === "") === (github === undefined || github === "")) {
-    return badRequest("Give exactly one of email or github");
+  const parsed = parseInviteInput(
+    {
+      ...(typeof input.email === "string" ? { email: input.email } : {}),
+      ...(typeof input.github === "string" ? { github: input.github } : {}),
+      ...(typeof input.note === "string" ? { note: input.note } : {}),
+    },
+    logger,
+  );
+  if (!parsed.ok) return badRequest(parsed.message);
+  const { email, github, note } = parsed.value;
+  if (input.notify !== undefined && typeof input.notify !== "boolean") {
+    return badRequest("notify must be true or false");
   }
-  if (email !== undefined && email !== "" && !validateEmail(email, logger).success) {
-    return badRequest("Not a valid email address");
-  }
-  if (github !== undefined && github !== "" && !GITHUB_LOGIN.test(github)) {
-    return badRequest("Not a valid GitHub login");
-  }
-  if (note !== undefined && note.length > MAX_NOTE) {
-    return badRequest(`note is at most ${MAX_NOTE} characters`);
-  }
+  const notify = input.notify !== false;
 
   try {
     const invite = await createSignupInvite(c.env.DB, {
@@ -121,7 +210,8 @@ app.post("/", bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
       subject: invite.id,
       detail: { kind: invite.email ? "email" : "github", via: auth.via },
     });
-    return ok({ invite }, 201);
+    const emailed = notify ? await emailSignupInvite(c.env, invite, c.req.url, logger) : "skipped";
+    return ok({ invite, emailed }, 201);
   } catch (error) {
     if (error instanceof DuplicateInviteError) {
       return c.json({ error: "Already invited", code: "ALREADY_INVITED" }, 409);
@@ -135,7 +225,7 @@ app.delete("/:id", async (c) => {
   const auth = await requireAdmin(c);
   if (!auth.ok) return forbidden("Administrator access required");
   const id = c.req.param("id");
-  if (!INVITE_ID.test(id)) return badRequest("Invalid invite id");
+  if (!isInviteId(id)) return badRequest("Invalid invite id");
   try {
     if (!(await deleteSignupInvite(c.env.DB, id))) return notFound("Invite", id);
   } catch (error) {

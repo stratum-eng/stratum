@@ -273,3 +273,96 @@ describe("/api/admin/signup-invites", () => {
     expect(((await dup.json()) as { code: string }).code).toBe("ALREADY_INVITED");
   });
 });
+
+describe("emailing a new invite (SI-222)", () => {
+  const KEY = crypto.randomUUID();
+
+  function setup(send: (message: unknown) => Promise<unknown> = async () => undefined) {
+    const sent: Array<{ to: string; subject: string; text: string; html: string }> = [];
+    const EMAIL = {
+      send: vi.fn(async (message: { to: string; subject: string; text: string; html: string }) => {
+        sent.push(message);
+        return send(message);
+      }),
+    };
+    const { env } = makeEnv({
+      ADMIN_API_KEY: KEY,
+      SIGNUP_MODE: "invite-only",
+      EMAIL,
+      EMAIL_FROM_ADDRESS: "noreply@stratum.test",
+      APP_URL: "https://app.stratum.test",
+    } as unknown as Partial<Env>);
+    const app = new Hono<{ Bindings: Env }>();
+    app.route("/api/admin/signup-invites", signupInvitesRouter);
+    const add = (body: unknown) =>
+      app.fetch(
+        new Request("https://stratum.test/api/admin/signup-invites", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Admin-API-Key": KEY },
+          body: JSON.stringify(body),
+        }),
+        env,
+      );
+    return { env, sent, add };
+  }
+
+  it("sends one email with the sign-up link and the quick start", async () => {
+    const { sent, add } = setup();
+    const res = await add({ email: "Ada@Example.com", note: "<b>design partner</b>" });
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { emailed: string }).emailed).toBe("sent");
+    expect(sent).toHaveLength(1);
+    const [mail] = sent;
+    expect(mail?.to).toBe("ada@example.com");
+    expect(mail?.subject).toBe("You're invited to Stratum");
+    for (const body of [mail?.text, mail?.html]) {
+      expect(body).toContain("https://app.stratum.test/auth/signup");
+      expect(body).toContain("https://docs.usestratum.dev/guides/quick-start/");
+    }
+    // The admin's note is for the admin: it is not sent.
+    expect(`${mail?.text}${mail?.html}`).not.toContain("design partner");
+  });
+
+  it("sends nothing for a GitHub login, or with notify: false", async () => {
+    const { sent, add } = setup();
+    const github = await add({ github: "grace-h" });
+    expect(((await github.json()) as { emailed: string }).emailed).toBe("skipped");
+    const quiet = await add({ email: "quiet@example.com", notify: false });
+    expect(quiet.status).toBe(201);
+    expect(((await quiet.json()) as { emailed: string }).emailed).toBe("skipped");
+    expect(sent).toHaveLength(0);
+    expect((await add({ email: "x@example.com", notify: "no" })).status).toBe(400);
+  });
+
+  it("keeps the invite and says so when the email can't be sent", async () => {
+    const { env, add } = setup(async () => {
+      throw new Error("mail down");
+    });
+    const res = await add({ email: "ada@example.com" });
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { emailed: string }).emailed).toBe("failed");
+    expect(await findSignupInvite(env.DB, { email: "ada@example.com" })).not.toBeNull();
+  });
+
+  it("says when this instance has no email set up", async () => {
+    const { env } = makeEnv({ ADMIN_API_KEY: KEY });
+    const app = new Hono<{ Bindings: Env }>();
+    app.route("/api/admin/signup-invites", signupInvitesRouter);
+    const res = await app.fetch(
+      new Request("https://stratum.test/api/admin/signup-invites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-API-Key": KEY },
+        body: JSON.stringify({ email: "ada@example.com" }),
+      }),
+      env,
+    );
+    expect(((await res.json()) as { emailed: string }).emailed).toBe("not_configured");
+  });
+
+  it("does not email again when the address is added a second time", async () => {
+    const { sent, add } = setup();
+    expect((await add({ email: "ada@example.com" })).status).toBe(201);
+    expect((await add({ email: "ADA@example.com" })).status).toBe(409);
+    expect(sent).toHaveLength(1);
+  });
+});

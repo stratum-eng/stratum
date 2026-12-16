@@ -24,6 +24,7 @@ import type { EventQueueMessage } from "./queue/events";
 import { handleImportQueue } from "./queue/import-queue";
 import { handleMirrorQueue } from "./queue/mirror-queue";
 import { handleReviewQueue } from "./queue/review-queue";
+import { adminInvitesRouter } from "./routes/admin-invites";
 import { agentReviewCallbackRouter } from "./routes/agent-reviews";
 import { agentSignupRouter } from "./routes/agent-signup";
 import { agentsRouter } from "./routes/agents";
@@ -367,6 +368,10 @@ app.route("/", cspReportRouter);
 // Git smart-HTTP proxy (clone/fetch). Mount before the UI catch-all so its
 // /@ns/slug/{info/refs,git-upload-pack,git-receive-pack} paths resolve here.
 app.route("/", gitHttpRouter);
+
+// The sign-up invites page for the instance admin (SI-221), ahead of uiRouter
+// and its /:namespace/:slug catch-all.
+app.route("/admin/invites", adminInvitesRouter);
 
 // Passkey settings page (#256), ahead of uiRouter and its catch-alls.
 app.route("/settings/security", securitySettingsRouter);
