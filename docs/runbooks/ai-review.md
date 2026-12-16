@@ -47,16 +47,27 @@ printed token as the repository Actions secret `CLAUDE_CODE_OAUTH_TOKEN`. The Cl
 must be installed on the repository (the action exchanges the job's `id-token` for an app token
 to post comments; the workflow's own token is read-only).
 
-**Bounds.** At most about 20 reviews a day, counted from the Actions API: a run counts when its
-review step ran or it hasn't finished, and a run the cap stopped doesn't count. Reviews on pull
-request events stop at 15, so at least 5 a day are left for the workshop's dispatched reviews,
-which may use up to the full 20. Past the cap the review is skipped and the job stays green; a
-count the Actions API won't give fails the job without reviewing, which the report job notes on
-the PR (SI-136). It is a check-then-act read, so two pull request runs starting in the same moment
-can still both pass it; the overshoot is a run or two of subscription use, which isn't worth
-queuing every PR's review behind one another. A 20-minute job timeout,
-and the review step is `continue-on-error`: an expired token or a hit usage limit leaves the PR
-green.
+**Bounds.** At most about 20 reviews a day (UTC), counted from the Actions API per attempt, by run
+id and attempt number, so a run's earlier attempts still count after a re-run: an attempt counts
+when its review step started that day, or while it is still going once the cap let it through. An
+attempt the cap stopped doesn't count, and neither does one still waiting its turn at the cap.
+Reviews on pull request events stop at 15, so at least 5 a day are left for the workshop's
+dispatched reviews (barring the re-run case below), which may use up to the full 20. Past the cap
+the review is skipped and the job stays green; a count the Actions API won't give fails the job
+without reviewing, which the report job notes on the PR (SI-136).
+
+The pull request check runs in a short job of its own, `review_cap`, one at a time across all pull
+requests (SI-268): a concurrency group with `queue: max`, so two runs starting together can't both
+take the last of the 15, and checks that arrive together wait in order instead of GitHub cancelling
+all but the newest (it keeps only one waiting run per group without `queue: max`, and cancels past
+100 waiting). Only the check waits; the reviews themselves still run side by side. Dispatched
+reviews queue the same way in their own group, so the two never hold each other up. Two counts
+still don't wait their turn, each a run over at most: a re-run of the `review` job alone (from the
+PR's checks), which counts again inside that job because GitHub doesn't re-run `review_cap` with
+it, so two such re-runs at the same moment can both pass; and a pull request check and a dispatched
+one at the same moment, which can take the day a run past 20 but can't take pull requests past 15.
+The review job has a 20-minute timeout, and the review step is `continue-on-error`: an expired
+token or a hit usage limit leaves the PR green.
 
 **When a review doesn't run (SI-104).** A separate `report` job runs after every review job that
 started (including one that hit its timeout) and works out what happened from the job's result

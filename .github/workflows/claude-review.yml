@@ -81,10 +81,13 @@ jobs:
     timeout-minutes: 20
     # One dispatched review at a time across all pull requests, so the cap below
     # counts and decides with no other dispatched review between its read and
-    # its review. The workshop starts one or two a run, so the wait is short.
+    # its review. queue: max keeps every waiting run in line (up to 100, in
+    # order); without it GitHub keeps one waiting run per group and cancels the
+    # one before it. The workshop starts one or two a run, so the wait is short.
     concurrency:
       group: claude-review-dispatched
       cancel-in-progress: false
+      queue: max
     env:
       # Claude Code scrubs secrets from the environment of every command it runs.
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
@@ -180,11 +183,12 @@ jobs:
             echo "review=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # Fails closed: a count it can't read stops the review. Runs still going or
-      # queued count too, so dispatches made together can't each see room under
-      # the cap. Dispatched reviews may use the whole daily cap; reviews on
-      # pull_request events stop short of it (see the `review` job), so at least
-      # WORKSHOP_RESERVED of the day's reviews are always left for the workshop.
+      # Fails closed: a count it can't read stops the review. Runs still going
+      # count once the cap let them through, so a dispatched review waiting its
+      # turn doesn't take room from the one before it. Dispatched reviews may
+      # use the whole daily cap; reviews on pull_request events stop short of it
+      # (see review_cap), so at least WORKSHOP_RESERVED of the day's reviews are
+      # left for the workshop.
       - name: Daily review cap
         id: cap
         if: steps.pr.outputs.review == 'true'
@@ -192,31 +196,48 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DAILY_REVIEW_CAP: "20"
         run: |
-          # Reviews today, by how the run started. A run counts only when its
-          # "Claude Code review" step ran (a run the cap stopped reviewed nothing
-          # and doesn't use the cap up), or when it hasn't finished yet. This run
-          # is left out. Sets pr_reviews and dispatched_reviews; fails with 2.
+          # Reviews today, by how the run started, counted per attempt (run id and
+          # run_attempt), so a run's earlier attempts still count once it is
+          # re-run. An attempt counts when its "Claude Code review" step started
+          # today, or when it is still going and the cap let it through (its
+          # "Under the daily cap" step ran). An attempt the cap stopped reviewed
+          # nothing, and one still waiting its turn at the cap hasn't been let
+          # through, so neither counts. This attempt is left out. Sets pr_reviews
+          # and dispatched_reviews; fails with 2.
           count_reviews() {
             today=$(date -u +%Y-%m-%d)
+            yesterday=$(date -u -d yesterday +%Y-%m-%d 2>/dev/null || date -u -v-1d +%Y-%m-%d) || return 2
             pr_reviews=0
             dispatched_reviews=0
             page=1
             while :; do
-              runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/claude-review.yml/runs?created=%3E%3D${today}&per_page=100&page=${page}" --jq '[.workflow_runs[] | "\(.id) \(.event) \(.status)"] | .[]') || return 2
+              # Runs from yesterday on, so one started before midnight UTC that
+              # reviews after it still counts today.
+              runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/claude-review.yml/runs?created=%3E%3D${yesterday}&per_page=100&page=${page}" --jq '.workflow_runs[] | "\(.id) \(.run_attempt) \(.event) \(.status) \(.updated_at)"') || return 2
               listed=0
-              while read -r id event status; do
+              while read -r id attempt event status updated; do
                 [ -n "$id" ] || continue
                 listed=$((listed + 1))
-                [ "$id" = "$GITHUB_RUN_ID" ] && continue
-                if [ "$status" = completed ]; then
-                  ran=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" --jq '[.jobs[].steps[]? | select(.name == "Claude Code review" and .conclusion != null and .conclusion != "skipped")] | length') || return 2
-                  case "$ran" in ''|*[!0-9]*) return 2 ;; esac
-                  [ "$ran" -gt 0 ] || continue
-                fi
+                case "$id" in *[!0-9]*) return 2 ;; esac
+                case "$attempt" in ''|*[!0-9]*) return 2 ;; esac
+                case "$updated" in ????-??-??T*) ;; *) return 2 ;; esac
+                # A run that last changed before today reviewed nothing today.
+                [[ "${updated%%T*}" < "$today" ]] && continue
+                # filter=all: every attempt's jobs, not just the latest attempt's.
+                marks=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?filter=all&per_page=100" --paginate --jq '.jobs[] | .run_attempt as $a | .steps[]? | if .name == "Claude Code review" and (.status == "in_progress" or (.conclusion != null and .conclusion != "skipped")) then "reviewed \($a) \(.started_at // "")" elif .name == "Under the daily cap" and .conclusion == "success" then "passed \($a)" else empty end') || return 2
+                skip=""
+                [ "$id" = "$GITHUB_RUN_ID" ] && skip="$GITHUB_RUN_ATTEMPT"
+                going=1
+                [ "$status" = completed ] && going=0
+                n=$(awk -v today="$today" -v latest="$attempt" -v going="$going" -v skip="$skip" '
+                  $1 == "reviewed" && ($3 == "" || substr($3, 1, 10) == today) { hit[$2] = 1 }
+                  $1 == "passed" && going == 1 && $2 == latest { hit[$2] = 1 }
+                  END { n = 0; for (a in hit) if (a != skip) n++; print n }' <<< "$marks") || return 2
+                case "$n" in ''|*[!0-9]*) return 2 ;; esac
                 if [ "$event" = workflow_dispatch ]; then
-                  dispatched_reviews=$((dispatched_reviews + 1))
+                  dispatched_reviews=$((dispatched_reviews + n))
                 else
-                  pr_reviews=$((pr_reviews + 1))
+                  pr_reviews=$((pr_reviews + n))
                 fi
               done <<< "$runs"
               [ "$listed" -lt 100 ] && break
@@ -236,6 +257,12 @@ jobs:
           else
             echo "under_cap=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # Marks this attempt as let through, so a cap check that runs while it is
+      # still going counts it (count_reviews reads this step by name).
+      - name: Under the daily cap
+        if: steps.cap.outputs.under_cap == 'true'
+        run: echo "Under the daily Claude review cap; this run reviews."
 
       - name: Checkout
         if: steps.cap.outputs.under_cap == 'true'
@@ -408,13 +435,149 @@ jobs:
           fi
           exit 1
 
-  review:
+  # The pull request reviews' daily cap, in a job of its own so that it can wait
+  # its turn: one cap check at a time across all pull requests (SI-268), so two
+  # runs starting together can't both read room for the last review. Only this
+  # short job is queued, not the review, so reviews still run side by side. The
+  # group is not review_dispatched's, so it never holds up or cancels the
+  # workshop's reviews. queue: max keeps every waiting check in line (up to
+  # 100, in order); without it GitHub keeps one waiting run per group and
+  # cancels the one before it, dropping that pull request's review.
+  #
+  # Keeps the review from eating Jordan's own subscription window on a busy day.
+  # Fails closed (SI-136): a count it can't read fails this job, and the review
+  # job then fails without reviewing, which the report job notes on the PR and
+  # counts toward its streak alert. Pull request reviews stop WORKSHOP_RESERVED
+  # short of the daily cap, so the workshop's dispatched reviews always have
+  # room (they once found the cap spent by evening and left a green PR unmerged).
+  review_cap:
     # Canonical repo only; drafts and fork PRs skipped (fork runs get no secrets, and
     # the action refuses forks by default too). Bot senders are skipped, with one
     # exception: Stratum's "Mark ready" button marks the PR ready as
     # the Stratum app, so stratum-eng[bot]'s ready_for_review must start the review
     # (it is also named in allowed_bots below, or the action refuses the bot actor).
     if: >
+      github.repository == 'stratum-eng/stratum' &&
+      github.event_name == 'pull_request' &&
+      (github.event.sender.type != 'Bot' ||
+        (github.event.action == 'ready_for_review' &&
+         github.event.sender.login == 'stratum-eng[bot]')) &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: claude-review-pull-request-cap
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      actions: read # the cap step lists this workflow's runs and their jobs
+    outputs:
+      under_cap: ${{ steps.cap.outputs.under_cap }}
+      # So the review job can tell this attempt's answer from an earlier one's.
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Daily review cap
+        id: cap
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DAILY_REVIEW_CAP: "20"
+          WORKSHOP_RESERVED: "5"
+        # The review job runs this same script (the alias below) on a re-run.
+        run: &pull_request_cap |
+          # Inside review_cap, this counts. Inside the review job, review_cap has
+          # already decided for this attempt, one run at a time: take its answer.
+          # Re-running the review job alone (from the PR's checks) doesn't re-run
+          # review_cap, whose answer is then an earlier attempt's, so the job
+          # counts again here; that count doesn't wait its turn.
+          if [ -n "${CHECKED_RESULT:-}" ] && [ "${CHECKED_ATTEMPT:-}" = "$GITHUB_RUN_ATTEMPT" ]; then
+            if [ "$CHECKED_RESULT" = success ]; then
+              case "${CHECKED_UNDER_CAP:-}" in
+                true | false)
+                  echo "Daily review cap: review_cap decided under_cap=$CHECKED_UNDER_CAP for this attempt."
+                  echo "under_cap=$CHECKED_UNDER_CAP" >> "$GITHUB_OUTPUT"
+                  exit 0
+                  ;;
+              esac
+            fi
+            echo "::error::Couldn't count today's Claude reviews; not reviewing."
+            exit 1
+          fi
+          # Reviews today, by how the run started, counted per attempt (run id and
+          # run_attempt), so a run's earlier attempts still count once it is
+          # re-run. An attempt counts when its "Claude Code review" step started
+          # today, or when it is still going and the cap let it through (its
+          # "Under the daily cap" step ran). An attempt the cap stopped reviewed
+          # nothing, and one still waiting its turn at the cap hasn't been let
+          # through, so neither counts. This attempt is left out. Sets pr_reviews
+          # and dispatched_reviews; fails with 2.
+          count_reviews() {
+            today=$(date -u +%Y-%m-%d)
+            yesterday=$(date -u -d yesterday +%Y-%m-%d 2>/dev/null || date -u -v-1d +%Y-%m-%d) || return 2
+            pr_reviews=0
+            dispatched_reviews=0
+            page=1
+            while :; do
+              # Runs from yesterday on, so one started before midnight UTC that
+              # reviews after it still counts today.
+              runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/claude-review.yml/runs?created=%3E%3D${yesterday}&per_page=100&page=${page}" --jq '.workflow_runs[] | "\(.id) \(.run_attempt) \(.event) \(.status) \(.updated_at)"') || return 2
+              listed=0
+              while read -r id attempt event status updated; do
+                [ -n "$id" ] || continue
+                listed=$((listed + 1))
+                case "$id" in *[!0-9]*) return 2 ;; esac
+                case "$attempt" in ''|*[!0-9]*) return 2 ;; esac
+                case "$updated" in ????-??-??T*) ;; *) return 2 ;; esac
+                # A run that last changed before today reviewed nothing today.
+                [[ "${updated%%T*}" < "$today" ]] && continue
+                # filter=all: every attempt's jobs, not just the latest attempt's.
+                marks=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?filter=all&per_page=100" --paginate --jq '.jobs[] | .run_attempt as $a | .steps[]? | if .name == "Claude Code review" and (.status == "in_progress" or (.conclusion != null and .conclusion != "skipped")) then "reviewed \($a) \(.started_at // "")" elif .name == "Under the daily cap" and .conclusion == "success" then "passed \($a)" else empty end') || return 2
+                skip=""
+                [ "$id" = "$GITHUB_RUN_ID" ] && skip="$GITHUB_RUN_ATTEMPT"
+                going=1
+                [ "$status" = completed ] && going=0
+                n=$(awk -v today="$today" -v latest="$attempt" -v going="$going" -v skip="$skip" '
+                  $1 == "reviewed" && ($3 == "" || substr($3, 1, 10) == today) { hit[$2] = 1 }
+                  $1 == "passed" && going == 1 && $2 == latest { hit[$2] = 1 }
+                  END { n = 0; for (a in hit) if (a != skip) n++; print n }' <<< "$marks") || return 2
+                case "$n" in ''|*[!0-9]*) return 2 ;; esac
+                if [ "$event" = workflow_dispatch ]; then
+                  dispatched_reviews=$((dispatched_reviews + n))
+                else
+                  pr_reviews=$((pr_reviews + n))
+                fi
+              done <<< "$runs"
+              [ "$listed" -lt 100 ] && break
+              page=$((page + 1))
+            done
+          }
+          if ! count_reviews; then
+            echo "::error::Couldn't count today's Claude reviews; not reviewing."
+            exit 1
+          fi
+          count=$((pr_reviews + dispatched_reviews))
+          pr_cap=$((DAILY_REVIEW_CAP - WORKSHOP_RESERVED))
+          echo "Claude reviews today: $count ($pr_reviews on pull requests, cap $pr_cap; $dispatched_reviews dispatched; total cap $DAILY_REVIEW_CAP)"
+          if [ "$count" -ge "$DAILY_REVIEW_CAP" ] || [ "$pr_reviews" -ge "$pr_cap" ]; then
+            echo "::warning::Daily Claude review cap reached ($pr_reviews/$pr_cap on pull requests, $count/$DAILY_REVIEW_CAP in all); skipping review."
+            echo "under_cap=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "under_cap=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Marks this attempt as let through, so a cap check that runs while it is
+      # still going counts it (count_reviews reads this step by name).
+      - name: Under the daily cap
+        if: steps.cap.outputs.under_cap == 'true'
+        run: echo "Under the daily Claude review cap; this run reviews."
+
+  review:
+    needs: review_cap
+    # After review_cap, also when it failed (the cap step below then fails the
+    # job, so the report job says so), but not when it was skipped (drafts, forks,
+    # bot senders) or the run was cancelled.
+    if: >
+      needs.review_cap.result != 'skipped' && !cancelled() &&
       github.repository == 'stratum-eng/stratum' &&
       github.event_name == 'pull_request' &&
       (github.event.sender.type != 'Bot' ||
@@ -441,69 +604,26 @@ jobs:
       pull-requests: read
       issues: read
       id-token: write # the action exchanges this for a Claude GitHub App token to post comments
-      actions: read # the cap step lists this workflow's runs
+      actions: read # the cap step's count on a re-run lists this workflow's runs
     steps:
-      # Keeps the review from eating Jordan's own subscription window on a busy day.
-      # Past the cap the review is skipped and the job stays green. Fails closed
-      # (SI-136): a count it can't read fails the job without reviewing, which the
-      # report job notes on the PR and counts toward its streak alert. Runs still
-      # going (queued or in_progress) count too, as in review_dispatched. Unlike
-      # that job there's no concurrency group (it would cancel queued reviews), so
-      # two runs starting in the same moment can both pass: a run or two over.
-      # Pull request reviews stop WORKSHOP_RESERVED short of the daily cap, so the
-      # workshop's dispatched reviews always have room (they once found the cap
-      # spent by evening and left a green PR unmerged).
+      # review_cap's answer for this attempt, or a fresh count when this job is
+      # re-run alone (the script is review_cap's, through the alias).
       - name: Daily review cap
         id: cap
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DAILY_REVIEW_CAP: "20"
           WORKSHOP_RESERVED: "5"
-        run: |
-          # Reviews today, by how the run started. A run counts only when its
-          # "Claude Code review" step ran (a run the cap stopped reviewed nothing
-          # and doesn't use the cap up), or when it hasn't finished yet. This run
-          # is left out. Sets pr_reviews and dispatched_reviews; fails with 2.
-          count_reviews() {
-            today=$(date -u +%Y-%m-%d)
-            pr_reviews=0
-            dispatched_reviews=0
-            page=1
-            while :; do
-              runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/claude-review.yml/runs?created=%3E%3D${today}&per_page=100&page=${page}" --jq '[.workflow_runs[] | "\(.id) \(.event) \(.status)"] | .[]') || return 2
-              listed=0
-              while read -r id event status; do
-                [ -n "$id" ] || continue
-                listed=$((listed + 1))
-                [ "$id" = "$GITHUB_RUN_ID" ] && continue
-                if [ "$status" = completed ]; then
-                  ran=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" --jq '[.jobs[].steps[]? | select(.name == "Claude Code review" and .conclusion != null and .conclusion != "skipped")] | length') || return 2
-                  case "$ran" in ''|*[!0-9]*) return 2 ;; esac
-                  [ "$ran" -gt 0 ] || continue
-                fi
-                if [ "$event" = workflow_dispatch ]; then
-                  dispatched_reviews=$((dispatched_reviews + 1))
-                else
-                  pr_reviews=$((pr_reviews + 1))
-                fi
-              done <<< "$runs"
-              [ "$listed" -lt 100 ] && break
-              page=$((page + 1))
-            done
-          }
-          if ! count_reviews; then
-            echo "::error::Couldn't count today's Claude reviews; not reviewing."
-            exit 1
-          fi
-          count=$((pr_reviews + dispatched_reviews))
-          pr_cap=$((DAILY_REVIEW_CAP - WORKSHOP_RESERVED))
-          echo "Claude reviews today: $count ($pr_reviews on pull requests, cap $pr_cap; $dispatched_reviews dispatched; total cap $DAILY_REVIEW_CAP)"
-          if [ "$count" -ge "$DAILY_REVIEW_CAP" ] || [ "$pr_reviews" -ge "$pr_cap" ]; then
-            echo "::warning::Daily Claude review cap reached ($pr_reviews/$pr_cap on pull requests, $count/$DAILY_REVIEW_CAP in all); skipping review."
-            echo "under_cap=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "under_cap=true" >> "$GITHUB_OUTPUT"
-          fi
+          CHECKED_RESULT: ${{ needs.review_cap.result }}
+          CHECKED_ATTEMPT: ${{ needs.review_cap.outputs.attempt }}
+          CHECKED_UNDER_CAP: ${{ needs.review_cap.outputs.under_cap }}
+        run: *pull_request_cap
+
+      # Marks this attempt as let through, so a cap check that runs while it is
+      # still going counts it (count_reviews reads this step by name).
+      - name: Under the daily cap
+        if: steps.cap.outputs.under_cap == 'true'
+        run: echo "Under the daily Claude review cap; this run reviews."
 
       - name: Checkout
         if: steps.cap.outputs.under_cap == 'true'

@@ -206,48 +206,118 @@ describe("the dispatched Claude Code review", () => {
 });
 
 describe("the Claude review's daily cap", () => {
+  /** One attempt of a run: whether its review step ran, and whether the cap let it through. */
+  type Attempt = {
+    /** The "Claude Code review" step: done, still running, skipped by the cap, or not reached yet. */
+    review?: "done" | "running" | "skipped" | "pending";
+    /** Whether its "Under the daily cap" step ran. */
+    passed?: boolean;
+    /** When its review step started; today by default. */
+    startedAt?: string;
+  };
   type Run = {
     id: number;
     event: "pull_request" | "workflow_dispatch";
     status: string;
-    reviewed?: boolean;
+    /** Every attempt, oldest first; the last is the run's latest. */
+    attempts: Attempt[];
+    /** When the run last changed; now by default. */
+    updatedAt?: string;
   };
+
+  const now = () => new Date().toISOString();
+  const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+
+  /** The jobs API's answer for a run, every attempt's jobs (filter=all). */
+  function jobsOf(run: Run) {
+    const step = (name: string, state: string | undefined, startedAt?: string) => {
+      switch (state) {
+        case "done":
+          return {
+            name,
+            status: "completed",
+            conclusion: "success",
+            started_at: startedAt ?? now(),
+          };
+        case "running":
+          return { name, status: "in_progress", conclusion: null, started_at: startedAt ?? now() };
+        case "skipped":
+          return { name, status: "completed", conclusion: "skipped", started_at: null };
+        default:
+          return { name, status: "queued", conclusion: null, started_at: null };
+      }
+    };
+    return {
+      jobs: run.attempts.map((a, i) => ({
+        name: "review",
+        run_attempt: i + 1,
+        steps: [
+          step("Daily review cap", "done"),
+          step(
+            "Under the daily cap",
+            a.passed ? "done" : a.review === "skipped" ? "skipped" : undefined,
+          ),
+          step("Claude Code review", a.review, a.startedAt),
+        ],
+      })),
+    };
+  }
 
   /**
    * Runs a job's real "Daily review cap" script with a stand-in `gh` that
-   * answers from `runs`: the runs list for today, and for each finished run
-   * whether its "Claude Code review" step ran.
+   * answers from `runs` through the script's own jq filters: the runs list, and
+   * each run's jobs. The jobs answer is given only for a filter=all read, so a
+   * script that asks for the latest attempt's jobs alone fails closed.
    */
   function runCap(
-    jobName: "review" | "review_dispatched",
+    jobName: "review" | "review_cap" | "review_dispatched",
     runs: Run[],
-    opts: { failList?: boolean } = {},
+    opts: { failList?: boolean; attempt?: number; env?: Record<string, string> } = {},
   ) {
     const workflow = parse(claudeReviewWorkflow);
     const step = workflow.jobs[jobName].steps.find(
       (s: { name?: string }) => s.name === "Daily review cap",
+    );
+    // Expressions GitHub would fill in are left out; opts.env stands in for them.
+    const stepEnv = Object.fromEntries(
+      Object.entries((step?.env ?? {}) as Record<string, string>).filter(
+        ([, value]) => !String(value).includes("${{"),
+      ),
     );
     const dir = mkdtempSync(join(tmpdir(), "review-cap-"));
     try {
       const bin = join(dir, "bin");
       mkdirSync(bin);
       writeFileSync(
-        join(dir, "runs.txt"),
-        runs.map((r) => `${r.id} ${r.event} ${r.status}`).join("\n") + (runs.length ? "\n" : ""),
+        join(dir, "runs.json"),
+        JSON.stringify({
+          workflow_runs: runs.map((r) => ({
+            id: r.id,
+            run_attempt: r.attempts.length,
+            event: r.event,
+            status: r.status,
+            updated_at: r.updatedAt ?? now(),
+          })),
+        }),
       );
-      for (const r of runs) writeFileSync(join(dir, `jobs-${r.id}`), r.reviewed ? "1" : "0");
+      for (const r of runs)
+        writeFileSync(join(dir, `jobs-${r.id}.json`), JSON.stringify(jobsOf(r)));
       writeFileSync(
         join(bin, "gh"),
         [
           "#!/usr/bin/env bash",
           'url="$2"',
+          'echo "$url" >> "$FAKE/calls"',
+          'filter=""',
+          'while [ $# -gt 0 ]; do [ "$1" = --jq ] && filter="$2"; shift; done',
           'case "$url" in',
           "  */workflows/claude-review.yml/runs*)",
           '    [ -n "$FAIL_LIST" ] && exit 1',
-          '    case "$url" in *page=1) cat "$FAKE/runs.txt" ;; esac ;;',
+          '    case "$url" in *page=1) jq -r "$filter" "$FAKE/runs.json" ;; esac ;;',
           "  */actions/runs/*/jobs*)",
+          '    case "$url" in *filter=all*) ;; *) exit 1 ;; esac',
           "    id=${url#*/actions/runs/}; id=${id%%/*}",
-          '    cat "$FAKE/jobs-$id" ;;',
+          '    jq -r "$filter" "$FAKE/jobs-$id.json" ;;',
           "  *) exit 1 ;;",
           "esac",
         ].join("\n"),
@@ -255,6 +325,7 @@ describe("the Claude review's daily cap", () => {
       );
       const output = join(dir, "output");
       writeFileSync(output, "");
+      writeFileSync(join(dir, "calls"), "");
       let code = 0;
       try {
         execFileSync("bash", ["-e", "-c", String(step?.run)], {
@@ -263,9 +334,11 @@ describe("the Claude review's daily cap", () => {
             FAKE: dir,
             GITHUB_REPOSITORY: "stratum-eng/stratum",
             GITHUB_RUN_ID: "999",
+            GITHUB_RUN_ATTEMPT: String(opts.attempt ?? 1),
             GITHUB_OUTPUT: output,
             ...(opts.failList ? { FAIL_LIST: "1" } : {}),
-            ...step?.env,
+            ...stepEnv,
+            ...opts.env,
           },
           stdio: "pipe",
         });
@@ -273,72 +346,195 @@ describe("the Claude review's daily cap", () => {
         code = (error as { status?: number }).status ?? 1;
       }
       const underCap = readFileSync(output, "utf8").match(/under_cap=(true|false)/)?.[1];
-      return { code, underCap };
+      const calls = readFileSync(join(dir, "calls"), "utf8").split("\n").filter(Boolean);
+      return { code, underCap, calls };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
 
-  const prRuns = (n: number, from = 1): Run[] =>
+  const reviewed = (n: number, from = 1, event: Run["event"] = "pull_request"): Run[] =>
     Array.from({ length: n }, (_, i) => ({
       id: from + i,
-      event: "pull_request" as const,
+      event,
       status: "completed",
-      reviewed: true,
+      attempts: [{ review: "done", passed: true }],
     }));
 
   it("leaves 5 of the 20 daily reviews for the workshop's dispatched reviews", () => {
-    expect(runCap("review", prRuns(14)).underCap).toBe("true");
-    expect(runCap("review", prRuns(15)).underCap).toBe("false");
+    expect(runCap("review_cap", reviewed(14)).underCap).toBe("true");
+    expect(runCap("review_cap", reviewed(15)).underCap).toBe("false");
     // The same day, a dispatched review still has room.
-    expect(runCap("review_dispatched", prRuns(15)).underCap).toBe("true");
-    const dispatched: Run[] = Array.from({ length: 5 }, (_, i) => ({
-      id: 100 + i,
-      event: "workflow_dispatch",
-      status: "completed",
-      reviewed: true,
-    }));
-    expect(runCap("review_dispatched", [...prRuns(15), ...dispatched]).underCap).toBe("false");
-    expect(runCap("review_dispatched", [...prRuns(15), ...dispatched.slice(1)]).underCap).toBe(
+    expect(runCap("review_dispatched", reviewed(15)).underCap).toBe("true");
+    const dispatched = reviewed(5, 100, "workflow_dispatch");
+    expect(runCap("review_dispatched", [...reviewed(15), ...dispatched]).underCap).toBe("false");
+    expect(runCap("review_dispatched", [...reviewed(15), ...dispatched.slice(1)]).underCap).toBe(
       "true",
     );
   });
 
-  it("doesn't count runs the cap stopped, and leaves this run out", () => {
-    const capped = prRuns(30).map((r) => ({ ...r, reviewed: false }));
-    expect(runCap("review", capped).underCap).toBe("true");
-    const withSelf = [
-      ...prRuns(14),
-      { id: 999, event: "pull_request" as const, status: "in_progress" },
-    ];
-    expect(runCap("review", withSelf).underCap).toBe("true");
+  it("doesn't count runs the cap stopped, and leaves this attempt out", () => {
+    const capped: Run[] = reviewed(30).map((r) => ({ ...r, attempts: [{ review: "skipped" }] }));
+    expect(runCap("review_cap", capped).underCap).toBe("true");
+    const self: Run = {
+      id: 999,
+      event: "pull_request",
+      status: "in_progress",
+      attempts: [{ review: "pending", passed: true }],
+    };
+    expect(runCap("review_cap", [...reviewed(14), self]).underCap).toBe("true");
   });
 
-  it("counts runs still queued or in_progress", () => {
-    const going: Run[] = [
-      { id: 50, event: "pull_request", status: "queued" },
-      { id: 51, event: "pull_request", status: "in_progress" },
+  it("counts runs still going once the cap let them through, not those waiting their turn", () => {
+    const through: Run[] = [
+      { id: 50, event: "pull_request", status: "in_progress", attempts: [{ passed: true }] },
+      {
+        id: 51,
+        event: "pull_request",
+        status: "in_progress",
+        attempts: [{ review: "running", passed: true }],
+      },
     ];
-    expect(runCap("review", [...prRuns(13), ...going]).underCap).toBe("false");
+    expect(runCap("review_cap", [...reviewed(13), ...through]).underCap).toBe("false");
+    // Runs queued behind this one at the cap: each counts itself in turn.
+    const waiting: Run[] = [50, 51, 52].map((id) => ({
+      id,
+      event: "pull_request",
+      status: id === 52 ? "queued" : "in_progress",
+      attempts: [{}],
+    }));
+    expect(runCap("review_cap", [...reviewed(14), ...waiting]).underCap).toBe("true");
+    // A dispatched review waiting its turn doesn't take the room of the one ahead of it.
+    const queued: Run = { id: 60, event: "workflow_dispatch", status: "queued", attempts: [{}] };
+    expect(runCap("review_dispatched", [...reviewed(19), queued]).underCap).toBe("true");
+  });
+
+  it("counts every attempt by (run_id, run_attempt), this run's earlier ones too", () => {
+    // This run is a re-run (attempt 2) of a run whose first attempt reviewed.
+    const self: Run = {
+      id: 999,
+      event: "pull_request",
+      status: "in_progress",
+      attempts: [{ review: "done", passed: true }, {}],
+    };
+    expect(runCap("review", [...reviewed(14), self], { attempt: 2 }).underCap).toBe("false");
+    expect(runCap("review", [...reviewed(13), self], { attempt: 2 }).underCap).toBe("true");
+    // Another run that reviewed twice counts twice; an attempt the cap stopped, not at all.
+    const twice: Run = {
+      id: 70,
+      event: "pull_request",
+      status: "completed",
+      attempts: [{ review: "done", passed: true }, { review: "skipped" }, { review: "done" }],
+    };
+    expect(runCap("review_cap", [...reviewed(12), twice]).underCap).toBe("true");
+    expect(runCap("review_cap", [...reviewed(13), twice]).underCap).toBe("false");
+    // Every attempt's jobs are read (the stand-in answers only filter=all).
+    const { calls } = runCap("review_cap", [twice]);
+    expect(calls.filter((url) => url.includes("/jobs"))).toEqual([
+      "repos/stratum-eng/stratum/actions/runs/70/jobs?filter=all&per_page=100",
+    ]);
+  });
+
+  it("counts a review on the day it ran", () => {
+    // Started yesterday, re-run today: only today's attempt counts today.
+    const rerun: Run = {
+      id: 80,
+      event: "pull_request",
+      status: "completed",
+      attempts: [{ review: "done", startedAt: daysAgo(1) }, { review: "done" }],
+    };
+    expect(runCap("review_cap", [...reviewed(13), rerun]).underCap).toBe("true");
+    expect(runCap("review_cap", [...reviewed(14), rerun]).underCap).toBe("false");
+    // A run that last changed before today isn't read at all.
+    const old: Run = { ...rerun, id: 81, updatedAt: daysAgo(1) };
+    const { underCap, calls } = runCap("review_cap", [...reviewed(14), old]);
+    expect(underCap).toBe("true");
+    expect(calls.some((url) => url.includes("/runs/81/"))).toBe(false);
   });
 
   it("fails closed when today's runs can't be read (SI-136)", () => {
-    const pr = runCap("review", [], { failList: true });
-    expect(pr.code).not.toBe(0);
-    // Not "under_cap=false": the report job would call that "daily cap reached"
-    // and leave it out of its failure streak.
-    expect(pr.underCap).toBeUndefined();
+    for (const name of ["review_cap", "review"] as const) {
+      const pr = runCap(name, [], { failList: true });
+      expect(pr.code, name).not.toBe(0);
+      // Not "under_cap=false": the report job would call that "daily cap reached"
+      // and leave it out of its failure streak.
+      expect(pr.underCap, name).toBeUndefined();
+    }
     const dispatched = runCap("review_dispatched", [], { failList: true });
     expect(dispatched.code).not.toBe(0);
     expect(dispatched.underCap).toBe("false");
   });
 
-  it("keeps one dispatched review at a time, so two can't both read room under the cap", () => {
+  it("has the review job take review_cap's answer for its attempt, and count again on a re-run", () => {
+    const checked = (result: string, underCap: string, attempt = "1") => ({
+      CHECKED_RESULT: result,
+      CHECKED_ATTEMPT: attempt,
+      CHECKED_UNDER_CAP: underCap,
+    });
+    // Same attempt: no count of its own, so no wait-free second read.
+    const same = runCap("review", reviewed(30), { env: checked("success", "true") });
+    expect(same.underCap).toBe("true");
+    expect(same.calls).toEqual([]);
+    expect(runCap("review", [], { env: checked("success", "false") }).underCap).toBe("false");
+    // review_cap couldn't count: fail without reviewing, and without "under_cap".
+    const failed = runCap("review", [], { env: checked("failure", "") });
+    expect(failed.code).not.toBe(0);
+    expect(failed.underCap).toBeUndefined();
+    // The job re-run alone, so review_cap's answer is attempt 1's: count again.
+    const rerun = runCap("review", reviewed(15), { attempt: 2, env: checked("success", "true") });
+    expect(rerun.underCap).toBe("false");
+    expect(rerun.calls.length).toBeGreaterThan(0);
+  });
+
+  it("checks one pull request's cap at a time, queuing the rest, apart from the workshop's", () => {
     const workflow = parse(claudeReviewWorkflow);
-    expect(workflow.jobs.review_dispatched.concurrency).toEqual({
+    const { review_cap: cap, review, review_dispatched: dispatched } = workflow.jobs;
+    // Every waiting check stays in line: without queue: max, GitHub keeps one
+    // waiting run per group and cancels the one before it.
+    expect(cap.concurrency).toEqual({
+      group: "claude-review-pull-request-cap",
+      "cancel-in-progress": false,
+      queue: "max",
+    });
+    expect(dispatched.concurrency).toEqual({
       group: "claude-review-dispatched",
       "cancel-in-progress": false,
+      queue: "max",
     });
+    // Only the short cap check waits; reviews run side by side.
+    expect(review.concurrency).toBeUndefined();
+    expect(review.needs).toBe("review_cap");
+    expect(cap["timeout-minutes"]).toBeLessThanOrEqual(5);
+    // It reads runs and nothing else.
+    expect(cap.permissions).toEqual({ actions: "read" });
+    // A failed cap check still reaches the review job, which fails and is reported.
+    expect(review.if).toContain("needs.review_cap.result != 'skipped'");
+    expect(review.if).toContain("!cancelled()");
+    // review_cap runs for exactly the pull requests the review is for.
+    const conditions = (s: string) => s.slice(s.indexOf("github.repository"));
+    expect(conditions(review.if)).toBe(conditions(cap.if));
+    // One script for both, so a re-run of the review job alone is capped the same way.
+    const capStep = (j: { steps: Step[] }) => j.steps.find((s) => s.name === "Daily review cap");
+    expect(capStep(review)?.run).toBe(capStep(cap)?.run);
+    expect(capStep(review)?.env?.CHECKED_ATTEMPT).toBe("${{ needs.review_cap.outputs.attempt }}");
+    expect(cap.outputs.attempt).toBe("${{ github.run_attempt }}");
+  });
+
+  it("marks each attempt the cap let through with the step the count reads", () => {
+    const workflow = parse(claudeReviewWorkflow);
+    for (const name of ["review_cap", "review", "review_dispatched"]) {
+      const steps: Step[] = workflow.jobs[name].steps;
+      const names = steps.map((s) => s.name);
+      const mark = steps.find((s) => s.name === "Under the daily cap");
+      expect(mark?.if, name).toBe("steps.cap.outputs.under_cap == 'true'");
+      expect(names.indexOf("Under the daily cap"), name).toBe(
+        names.indexOf("Daily review cap") + 1,
+      );
+      const run = String(steps.find((s) => s.name === "Daily review cap")?.run);
+      expect(run, name).toContain('.name == "Under the daily cap"');
+      expect(run, name).toContain("jobs?filter=all");
+      expect(run, name).toContain(".run_attempt");
+    }
   });
 });
 

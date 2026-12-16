@@ -3376,13 +3376,18 @@ describe("the workflow", () => {
     ]) {
       expect(denied, rule).toContain(rule);
     }
-    const cap = String(j.steps.find((step) => step.name === "Daily review cap")?.run ?? "");
-    expect(cap).not.toContain("|| echo 0");
-    expect(cap).toContain("exit 1");
-    // A count it can't read must not look like the cap: the report job would
-    // call that "daily cap reached" and leave it out of the failure streak.
-    for (const line of cap.split("\n").filter((l) => l.includes("Couldn't"))) {
-      expect(line).not.toContain("under_cap");
+    // The count runs in review_cap, one pull request at a time (SI-268), and again
+    // in the review job when that job is re-run alone.
+    for (const name of ["review_cap", "review"]) {
+      const steps = job(review, name).steps;
+      const cap = String(steps.find((step) => step.name === "Daily review cap")?.run ?? "");
+      expect(cap, name).not.toContain("|| echo 0");
+      expect(cap, name).toContain("exit 1");
+      // A count it can't read must not look like the cap: the report job would
+      // call that "daily cap reached" and leave it out of the failure streak.
+      for (const line of cap.split("\n").filter((l) => l.includes("Couldn't"))) {
+        expect(line, name).not.toContain("under_cap");
+      }
     }
   });
 
