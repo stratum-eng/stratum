@@ -3400,7 +3400,7 @@ describe("the workflow", () => {
       s.with?.script?.includes("postDispatchedReview"),
     );
     // The posting code runs with a write token, so it comes from main, never the PR.
-    expect(post?.with?.script).toContain("/_main/scripts/workshop.mjs");
+    expect(post?.with?.script).toContain("/_main/scripts/dispatched-review.mjs");
   });
 
   it("keeps the write token out of the job that runs a model over the pull request", () => {
