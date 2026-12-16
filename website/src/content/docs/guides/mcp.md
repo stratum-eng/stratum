@@ -216,9 +216,10 @@ vetted by anyone. A name you do not recognise should be disconnected.
 The server offers one MCP prompt, `first-change`, which walks an agent through
 its first change on a project: who the connection acts as, the project, a
 workspace, a commit (checking what landed), the change and each gate's verdict,
-what to do with a failing gate or advisory findings, and promotion to a pull
-request. It also says what stays with a person: reviewing and merging on
-GitHub, and promoting a change that edits `.github/`.
+what to do with a failing gate or advisory findings, promotion to a pull
+request, and reading the review that comes back on it
+(`stratum_get_pr_feedback`). It also says what stays with a person: reviewing
+and merging on GitHub, and promoting a change that edits `.github/`.
 
 It takes one argument, `project`, a project reference such as `@acme/api` or
 `acme/api`. In Claude Code it is a slash command:
