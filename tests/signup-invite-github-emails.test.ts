@@ -286,6 +286,9 @@ describe("GitHub sign-up matches an invite on any verified email (SI-276)", () =
     raw
       .prepare("INSERT INTO orgs (id, name, slug, owner_id) VALUES (?, ?, ?, ?)")
       .run("org_acme", "Acme", "acme", "usr_owner");
+    raw
+      .prepare("INSERT INTO org_members (org_id, user_id, role) VALUES (?, ?, ?)")
+      .run("org_acme", "usr_owner", "admin");
     await createOrgInvite(env.DB, {
       orgId: "org_acme",
       role: "member",
