@@ -160,11 +160,12 @@ That calls `stratum_invite_org_member`. Over the API it is
   The answer you get is the same either way, so inviting never shows whether
   an address has an account.
 - An invite works for 14 days and only for the address it names. An org admin
-  sends and withdraws them (`GET` and `DELETE /api/orgs/{slug}/invites`).
+  lists them with `GET /api/orgs/{slug}/invites` and withdraws one with
+  `DELETE /api/orgs/{slug}/invites/{id}`.
 - Each organization holds up to 10 open invites. A withdrawn invite still
   counts for a day.
 - While sign-up is invite-only, only an organization whose owner signed up from
-  an invite can send them.
+  an invite, or that the instance administrator runs, can send them.
 
 ## 7. Getting help
 

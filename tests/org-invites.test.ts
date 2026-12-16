@@ -13,6 +13,7 @@ import {
   createOrgInvite,
   findOpenOrgInvite,
   orgInviteLimit,
+  releaseOrgInvite,
 } from "../src/storage/org-invites";
 import { addOrgMember, createOrg, getOrgMemberRole } from "../src/storage/orgs";
 import { createSignupInvite, markSignupInviteAccepted } from "../src/storage/signup-invites";
@@ -504,6 +505,35 @@ describe("an org invite at the gate", () => {
     });
     await releaseSignupAdmission(env, first);
     expect(await findOpenOrgInvite(env.DB, "race@acme.test")).not.toBeNull();
+  });
+
+  it("joins the org when the address also had an instance invite", async () => {
+    const { env, raw, call, orgId } = await setup();
+    await createSignupInvite(env.DB, { email: "both@acme.test" });
+    expect((await call("POST", "/api/orgs/acme/invites", { email: "both@acme.test" })).status).toBe(
+      201,
+    );
+    expect(await signUp(env, raw, "both@acme.test", "usr_both")).toEqual({ admitted: true });
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_both");
+    expect(role.success && role.data).toBe("member");
+    expect(await findOpenOrgInvite(env.DB, "both@acme.test")).toBeNull();
+  });
+
+  it("retries a failed give-back once, and reports a second failure", async () => {
+    let failures = 2;
+    const run = vi.fn(async () => {
+      if (failures-- > 0) throw new Error("d1 blip");
+      return { meta: { changes: 1 } };
+    });
+    const db = {
+      prepare: () => ({ bind: () => ({ run }) }),
+    } as unknown as D1Database;
+    await expect(releaseOrgInvite(db, "oinv_x")).rejects.toThrow("d1 blip");
+    expect(run).toHaveBeenCalledTimes(2);
+    failures = 1;
+    run.mockClear();
+    await expect(releaseOrgInvite(db, "oinv_x")).resolves.toBeUndefined();
+    expect(run).toHaveBeenCalledTimes(2);
   });
 
   it("admits no one for a deleted org", async () => {

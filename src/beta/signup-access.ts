@@ -42,7 +42,7 @@ import {
   releaseSignupInvite,
 } from "../storage/signup-invites";
 import type { Env } from "../types";
-import type { Logger } from "../utils/logger";
+import { type Logger, createLogger } from "../utils/logger";
 import { admitAndDeliverCodes, betaGateEnabled, validateInviteCode } from "./gate";
 
 /** Whether new accounts need an invite. */
@@ -175,8 +175,14 @@ export async function releaseSignupAdmission(
   try {
     if (isOrgInviteId(admission.inviteId)) await releaseOrgInvite(env.DB, admission.inviteId);
     else await releaseSignupInvite(env.DB, admission.inviteId);
-  } catch {
-    // Best effort: a claim left behind only means an admin re-invites.
+  } catch (error) {
+    // The invite stays claimed and admits no one: say so, so an admin can
+    // send a new one.
+    createLogger({}).error(
+      "Could not give back a sign-up invite; it stays used",
+      error instanceof Error ? error : undefined,
+      { inviteId: admission.inviteId },
+    );
   }
 }
 
@@ -195,9 +201,27 @@ export async function recordSignupAdmission(
     await joinInvitingOrg(env, admission.inviteId, account.userId, logger);
   } else if (admission.inviteId !== undefined) {
     await markSignupInviteAccepted(env.DB, admission.inviteId, account.userId);
+    // An org may have invited the same address too: the account still joins.
+    await joinOpenOrgInvite(env, account.email, account.userId, logger);
   }
   if (admission.usedCode) {
     await admitAndDeliverCodes(env, account, logger);
+  }
+}
+
+/** Take up an org's open invite to this email, if any, for a new account. Never throws. */
+async function joinOpenOrgInvite(
+  env: Env,
+  email: string,
+  userId: string,
+  logger: Logger,
+): Promise<void> {
+  try {
+    const invite = await findOpenOrgInvite(env.DB, email);
+    if (invite === null || !(await claimOrgInvite(env.DB, invite.id))) return;
+    await joinInvitingOrg(env, invite.id, userId, logger);
+  } catch (error) {
+    logger.error("Could not take up an org invite", error instanceof Error ? error : undefined);
   }
 }
 

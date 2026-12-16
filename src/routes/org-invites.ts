@@ -326,7 +326,15 @@ app.post("/:slug/invites/accept", async (c) => {
   }
   const joined = await ensureOrgMember(c.env.DB, logger, org.id, userId, invite.role);
   if (!joined.success) {
-    await releaseOrgInvite(c.env.DB, invite.id);
+    try {
+      await releaseOrgInvite(c.env.DB, invite.id);
+    } catch (error) {
+      logger.error(
+        "Could not give back an org invite; it stays used",
+        error instanceof Error ? error : undefined,
+        { inviteId: invite.id },
+      );
+    }
     return internalError("Could not accept the invite");
   }
   await markOrgInviteAccepted(c.env.DB, invite.id, userId);

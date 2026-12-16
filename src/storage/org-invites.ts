@@ -271,11 +271,20 @@ export async function claimOrgInvite(
 
 /** Give a claim back when its account could not be created. Never throws. */
 export async function releaseOrgInvite(db: D1Database, id: string): Promise<void> {
-  await db
-    .prepare("UPDATE org_invites SET accepted_at = NULL WHERE id = ? AND accepted_user_id IS NULL")
-    .bind(id)
-    .run()
-    .catch(() => undefined);
+  const release = () =>
+    db
+      .prepare(
+        "UPDATE org_invites SET accepted_at = NULL WHERE id = ? AND accepted_user_id IS NULL",
+      )
+      .bind(id)
+      .run();
+  // One retry for a passing D1 error; a second failure is the caller's to
+  // report, since the invite then stays claimed and admits no one.
+  try {
+    await release();
+  } catch {
+    await release();
+  }
 }
 
 /** Record which account a claimed invite admitted. Answers whether this call recorded it. */
