@@ -119,6 +119,12 @@ export interface ReviewCoverage {
    */
   unverified?: { count: number; why: string };
   /**
+   * The verify pass ran on this review (SI-131), whatever it dropped. Lets the
+   * Useful and Wrong marks on findings (SI-263) be counted with verify on and
+   * off. Absent when it didn't run.
+   */
+  verified?: true;
+  /**
    * What the review ran under (SI-218): a hash of the policy's `llm` entries
    * and `review` section, the model it called, and the commit its diff was
    * built against. A later run of the same commit against the same base,

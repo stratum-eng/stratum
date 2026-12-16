@@ -963,6 +963,7 @@ export class LLMEvaluator implements Evaluator {
                 ...(verification?.unverified !== undefined
                   ? { unverified: verification.unverified }
                   : {}),
+                ...(verification !== undefined ? { verified: true as const } : {}),
               },
             }),
       });
