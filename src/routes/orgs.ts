@@ -22,11 +22,12 @@ import {
   listTeams,
   removeTeamMember,
 } from "../storage/teams";
-import { getUserByUsername } from "../storage/users";
+import { getUser, getUserByUsername } from "../storage/users";
 import type { Env } from "../types";
+import { type CreateOrgFormError, createOrgPage } from "../ui/pages/settings";
 import { AppError } from "../utils/errors";
-import { createLogger } from "../utils/logger";
-import { readJsonWithLimit } from "../utils/request-body";
+import { type Logger, createLogger } from "../utils/logger";
+import { readFormWithLimit, readJsonWithLimit } from "../utils/request-body";
 import { badRequest, created, notFound, ok } from "../utils/response";
 import { isValidUsername } from "../utils/username-validation";
 import { isValidSlug } from "../utils/validation";
@@ -39,7 +40,183 @@ const MAX_ORG_MEMBER_BODY_BYTES = 1024 * 1024;
 const MAX_TEAM_BODY_BYTES = 1024 * 1024;
 const MAX_TEAM_MEMBER_BODY_BYTES = 1024 * 1024;
 
+/** The create-organization form (SI-269) posts a slug and a display name. */
+const MAX_ORG_FORM_BODY_BYTES = 8 * 1024;
+
+/** Why `createOrgForUser` did not create the organization. */
+export type CreateOrgRefusal =
+  | "name_required"
+  | "invalid_slug"
+  | "user_namespace"
+  | "slug_taken"
+  | "create_failed"
+  | "member_failed";
+
+export type CreateOrgOutcome = { ok: true; org: Org } | { ok: false; reason: CreateOrgRefusal };
+
+/**
+ * Create an organization owned by `userId`, who becomes its first admin, and
+ * audit it. The one path for `POST /api/orgs` and the Settings form (SI-269),
+ * so the slug rules, the namespace checks and the audit row cannot drift
+ * apart. Who may call it, and how the answer is said, is the caller's.
+ */
+export async function createOrgForUser(
+  env: Pick<Env, "DB" | "STATE">,
+  logger: Logger,
+  userId: string,
+  input: { name?: unknown; slug?: unknown },
+): Promise<CreateOrgOutcome> {
+  const { name, slug } = input;
+  if (typeof name !== "string" || !name.trim()) return { ok: false, reason: "name_required" };
+  if (!isValidSlug(slug)) return { ok: false, reason: "invalid_slug" };
+
+  // Org projects live under the @slug namespace; a slug that matches an
+  // existing username would collide with that user's namespace.
+  const existingUser = await getUserByUsername(env.DB, slug, logger);
+  if (existingUser.success) return { ok: false, reason: "user_namespace" };
+  // The same `@name` space can still hold another account's projects or a live
+  // claim after that account moved off the name; an org landing there would
+  // own a namespace full of someone else's work.
+  const namespaceTaken = await usernameNamespaceTaken(env, slug, logger);
+  if (!namespaceTaken.success) {
+    logger.error("Could not check the org slug's namespace", namespaceTaken.error);
+    return { ok: false, reason: "create_failed" };
+  }
+  if (namespaceTaken.data) return { ok: false, reason: "slug_taken" };
+
+  const orgResult = await createOrg(env.DB, logger, userId, name, slug);
+  if (!orgResult.success) {
+    // 409 from createOrg: a user took the name between the checks above and
+    // the INSERT. A UNIQUE failure: another org did.
+    const lost =
+      (orgResult.error instanceof AppError && orgResult.error.statusCode === 409) ||
+      /UNIQUE|constraint/i.test(orgResult.error.message);
+    if (lost) return { ok: false, reason: "slug_taken" };
+    logger.error("Failed to create org", orgResult.error, { name, slug });
+    return { ok: false, reason: "create_failed" };
+  }
+  const org = orgResult.data;
+
+  const memberResult = await addOrgMember(env.DB, logger, org.id, userId, "admin");
+  if (!memberResult.success) {
+    logger.error("Failed to add org member", memberResult.error, { orgId: org.id, userId });
+    return { ok: false, reason: "member_failed" };
+  }
+
+  await recordAudit(env.DB, logger, {
+    action: "org.created",
+    actorType: "user",
+    actorId: userId,
+    subject: org.id,
+    orgId: org.id,
+    detail: { slug: org.slug, name: org.name },
+  });
+
+  logger.info("Org created successfully", { orgId: org.id, slug: org.slug });
+  return { ok: true, org };
+}
+
+/** The API's answer for each refusal, unchanged from before SI-269. */
+const API_REFUSALS: Record<CreateOrgRefusal, { status: 400 | 500; error: string }> = {
+  name_required: { status: 400, error: "name is required" },
+  invalid_slug: { status: 400, error: "slug must be a 1-64 char alphanumeric slug" },
+  user_namespace: { status: 400, error: "slug is already taken by a user namespace" },
+  slug_taken: { status: 400, error: "slug is already taken" },
+  create_failed: { status: 500, error: "Failed to create organization" },
+  member_failed: { status: 500, error: "Failed to add organization member" },
+};
+
+/** The Settings form's answer for each refusal, in words for a person. */
+const FORM_REFUSALS: Record<CreateOrgRefusal, CreateOrgFormError> = {
+  name_required: { field: "name", message: "Enter a display name." },
+  invalid_slug: {
+    field: "slug",
+    message: "Use 1 to 64 letters, numbers, hyphens or underscores, with no spaces.",
+  },
+  user_namespace: {
+    field: "slug",
+    message: "That slug is someone's username, so it can't be an organization. Choose another.",
+  },
+  slug_taken: { field: "slug", message: "That slug is already taken. Choose another." },
+  create_failed: { message: "The organization could not be created. Try again." },
+  member_failed: {
+    message:
+      "The organization was created, but adding you as its admin failed. Ask your Stratum administrator to add you.",
+  },
+};
+
+/** A form post from a page, as opposed to the API's JSON body. */
+function isFormPost(c: Context<{ Bindings: Env }>): boolean {
+  const type = (c.req.header("Content-Type") ?? "").toLowerCase();
+  return (
+    type.startsWith("application/x-www-form-urlencoded") || type.startsWith("multipart/form-data")
+  );
+}
+
+/**
+ * The Settings page's "Create an organization" form (SI-269): the same
+ * creation as the API, for a person signed in with a browser session. An API
+ * token, agent token or OAuth grant is refused here; those callers send JSON.
+ * The global `csrfMiddleware` has already checked Origin on this session POST.
+ * Success goes to the new org's members page, where inviting people is the
+ * next step. A refusal re-renders the form with the reason under the field and
+ * what was typed kept.
+ */
+async function createOrgFromForm(c: Context<{ Bindings: Env }>): Promise<Response> {
+  const userId = c.get("userId");
+  const logger = createLogger({ path: c.req.path, method: c.req.method, userId });
+  // A token of any kind (API, agent, OAuth grant) is refused before anything
+  // else, with or without a user behind it: this form is a person's.
+  if (c.get("authVia") === "token") {
+    logger.warn("Org creation form rejected - not a session caller", {});
+    return c.json(
+      {
+        error:
+          "Creating an organization from this form needs a signed-in browser session. With a token, send JSON to POST /api/orgs.",
+      },
+      403,
+    );
+  }
+  if (!userId || c.get("authVia") !== "session") return c.json({ error: "Unauthorized" }, 401);
+
+  const form = await readFormWithLimit(c, MAX_ORG_FORM_BODY_BYTES, logger);
+  if (form instanceof Response) return form;
+  const values = {
+    name: (form.get("name") ?? "").trim(),
+    slug: (form.get("slug") ?? "").trim(),
+  };
+
+  const outcome = await createOrgForUser(c.env, logger, userId, values);
+  if (outcome.ok) {
+    // Built from the stored slug, which passed `isValidSlug` ([\w-] only), so
+    // it cannot point anywhere but this org's own page.
+    return c.redirect(`/orgs/${encodeURIComponent(outcome.org.slug)}/members`, 303);
+  }
+
+  const user = await getUser(c.env.DB, userId, logger);
+  if (!user.success) {
+    logger.error("Could not load the user to re-render the org form", user.error);
+    return c.json({ error: "Failed to create organization" }, 500);
+  }
+  const error = FORM_REFUSALS[outcome.reason];
+  return c.html(
+    createOrgPage({
+      user: {
+        id: user.data.id,
+        email: user.data.email,
+        username: user.data.username,
+        ...(user.data.displayName ? { displayName: user.data.displayName } : {}),
+      },
+      values,
+      error,
+    }),
+    API_REFUSALS[outcome.reason].status,
+  );
+}
+
 app.post("/", async (c) => {
+  if (isFormPost(c)) return createOrgFromForm(c);
+
   const userId = c.get("userId");
   if (!userId) return c.json({ error: "Unauthorized" }, 401);
 
@@ -54,61 +231,15 @@ app.post("/", async (c) => {
     logger,
   );
   if (body instanceof Response) return body;
-  if (typeof body.name !== "string" || !body.name.trim()) {
-    return badRequest("name is required");
-  }
-  if (!isValidSlug(body.slug)) {
-    return badRequest("slug must be a 1-64 char alphanumeric slug");
-  }
 
-  // Org projects live under the @slug namespace; a slug that matches an
-  // existing username would collide with that user's namespace.
-  const existingUser = await getUserByUsername(c.env.DB, body.slug, logger);
-  if (existingUser.success) {
-    return badRequest("slug is already taken by a user namespace");
+  const outcome = await createOrgForUser(c.env, logger, userId, body);
+  if (!outcome.ok) {
+    const refusal = API_REFUSALS[outcome.reason];
+    return refusal.status === 400
+      ? badRequest(refusal.error)
+      : c.json({ error: refusal.error }, 500);
   }
-  // The same `@name` space can still hold another account's projects or a live
-  // claim after that account moved off the name; an org landing there would
-  // own a namespace full of someone else's work.
-  const namespaceTaken = await usernameNamespaceTaken(c.env, body.slug, logger);
-  if (!namespaceTaken.success) {
-    logger.error("Could not check the org slug's namespace", namespaceTaken.error);
-    return c.json({ error: "Failed to create organization" }, 500);
-  }
-  if (namespaceTaken.data) {
-    return badRequest("slug is already taken");
-  }
-
-  const orgResult = await createOrg(c.env.DB, logger, userId, body.name, body.slug);
-  if (!orgResult.success) {
-    // 409 from createOrg: a user took the name between the checks above and
-    // the INSERT. A UNIQUE failure: another org did.
-    const lost =
-      (orgResult.error instanceof AppError && orgResult.error.statusCode === 409) ||
-      /UNIQUE|constraint/i.test(orgResult.error.message);
-    if (lost) return badRequest("slug is already taken");
-    logger.error("Failed to create org", orgResult.error, { name: body.name, slug: body.slug });
-    return c.json({ error: "Failed to create organization" }, 500);
-  }
-  const org = orgResult.data;
-
-  const memberResult = await addOrgMember(c.env.DB, logger, org.id, userId, "admin");
-  if (!memberResult.success) {
-    logger.error("Failed to add org member", memberResult.error, { orgId: org.id, userId });
-    return c.json({ error: "Failed to add organization member" }, 500);
-  }
-
-  await recordAudit(c.env.DB, logger, {
-    action: "org.created",
-    actorType: "user",
-    actorId: userId,
-    subject: org.id,
-    orgId: org.id,
-    detail: { slug: org.slug, name: org.name },
-  });
-
-  logger.info("Org created successfully", { orgId: org.id, slug: org.slug });
-  return created({ org });
+  return created({ org: outcome.org });
 });
 
 app.get("/", async (c) => {
