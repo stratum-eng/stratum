@@ -6,6 +6,7 @@
 import { Hono } from "hono";
 import { beforeAll, describe, expect, it } from "vitest";
 import app from "../src/index";
+import { StratumClient } from "../src/mcp/client";
 import { usersRouter } from "../src/routes/users";
 import { createAgent } from "../src/storage/agents";
 import { createApiToken } from "../src/storage/api-tokens";
@@ -256,5 +257,23 @@ describe("whoami's orgs (SI-285)", () => {
     } finally {
       env = saved;
     }
+  });
+});
+
+describe("the MCP client's namespace filter (SI-285)", () => {
+  async function urlFor(namespace?: string): Promise<string> {
+    let seen = "";
+    const client = new StratumClient("https://stratum.test", "Bearer t", async (req) => {
+      seen = req.url;
+      return new Response(JSON.stringify({ projects: [] }), { status: 200 });
+    });
+    await client.listProjects(namespace);
+    return seen;
+  }
+
+  it("sends the filter when one is given, even an empty one, and none when it isn't", async () => {
+    expect(await urlFor()).toBe("https://stratum.test/api/projects");
+    expect(await urlFor("@acme")).toBe("https://stratum.test/api/projects?namespace=%40acme");
+    expect(await urlFor("")).toBe("https://stratum.test/api/projects?namespace=");
   });
 });
