@@ -603,10 +603,12 @@ invite, newest first, with its note, who added it, when, and whether it has
 been used. Type an email address or a GitHub login (with or without its `@`)
 and an optional note, then choose **Invite**. An unused invite has a
 **Withdraw** button that asks you to confirm; a used one stays, and the
-account it created is unaffected either way. The page is a 404 for everyone
+account it created is unaffected either way. An unused email invite also has a
+**Resend** button, which emails the same address the sign-up link again, for
+when the first email failed or got lost. The page is a 404 for everyone
 else, signed in or not, and the admin API key does not open it.
 
-The same list, add and withdraw are in the admin API, with the `ADMIN_API_KEY`
+The same list, add, resend and withdraw are in the admin API, with the `ADMIN_API_KEY`
 secret or while signed in as `ADMIN_EMAIL`:
 
 ```bash
@@ -621,6 +623,10 @@ curl -X POST https://app.example.com/api/admin/signup-invites \
 # List invites, or withdraw one by id
 curl https://app.example.com/api/admin/signup-invites -H "X-Admin-API-Key: $ADMIN_API_KEY"
 curl -X DELETE https://app.example.com/api/admin/signup-invites/sinv_... \
+  -H "X-Admin-API-Key: $ADMIN_API_KEY"
+
+# Email an unused email invite again
+curl -X POST https://app.example.com/api/admin/signup-invites/sinv_.../resend \
   -H "X-Admin-API-Key: $ADMIN_API_KEY"
 ```
 
@@ -643,6 +649,14 @@ invite still stands and the page (or the API's `emailed` field) says so. A
 GitHub invite sends no email: tell that person yourself. Either way, send them
 the install link for the instance's GitHub App, which step 2 of the quick start
 asks for.
+
+To send an unused email invite's email again, choose **Resend** on the page or
+`POST` to the invite's `/resend` path. It goes to the address the invite holds,
+and says what became of it the same way. Each invite can be resent once every
+10 minutes; a second try within that time is refused, as is a used invite or a
+GitHub invite. A resend that fails still counts; one on an instance with no
+email set up does not. Agent credentials can't resend. Each resend is audited
+as `signup_invite.resent`. Invites don't expire.
 
 For local `wrangler dev`, put the four secrets in a gitignored `.dev.vars`
 rather than in `wrangler.toml`.

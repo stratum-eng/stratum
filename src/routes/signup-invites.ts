@@ -4,13 +4,15 @@
  *   GET    /api/admin/signup-invites        list every invite
  *   POST   /api/admin/signup-invites        { email } or { github }, optional { note, notify }
  *   DELETE /api/admin/signup-invites/:id    withdraw an invite, or an org's (`oinv_` id)
+ *   POST   /api/admin/signup-invites/:id/resend  email an unused email invite again (SI-275)
  *
  * The list also carries `orgInvites`: the invites org admins sent their
  * teammates (SI-239), which admit through the same gate.
  *
  * Administrators only: the ADMIN_API_KEY header or the ADMIN_EMAIL account,
  * as for the other `/api/admin` routes. Adding or withdrawing an invite takes
- * effect at once, with no deploy. Each change is audited.
+ * effect at once, with no deploy. Each change is audited. Resending also
+ * refuses agent credentials outright, whatever header rides along.
  */
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -29,6 +31,7 @@ import {
   type SignupInvite,
   createSignupInvite,
   deleteSignupInvite,
+  getSignupInvite,
   listSignupInvites,
 } from "../storage/signup-invites";
 import type { Env } from "../types";
@@ -132,6 +135,96 @@ export async function emailSignupInvite(
     });
     return "failed";
   }
+}
+
+/** How long after one resend of an invite the next is refused (SI-275). */
+export const RESEND_INTERVAL_SECONDS = 10 * 60;
+
+/** The `STATE` key that marks an invite as resent in the last ten minutes. */
+function resendKey(id: string): string {
+  return `signup-invite-resend:${id}`;
+}
+
+export type ResendSignupInviteResult =
+  | { ok: true; invite: SignupInvite; emailed: InviteEmailOutcome }
+  | { ok: false; reason: "not_found" | "used" | "no_email" | "failed" }
+  | { ok: false; reason: "too_soon"; retryAfterSeconds: number };
+
+/**
+ * Email an unused email invite again (SI-275), for the admin API and the
+ * `/admin/invites` page alike. The email goes only to the address the invite
+ * holds, through {@link emailSignupInvite}, and the outcome is audited as
+ * `signup_invite.resent` (the invite id and the outcome, never the address).
+ *
+ * At most one resend per invite in ten minutes, marked by a `STATE` key with
+ * a ten-minute TTL. The key is written before the send, so two clicks close
+ * together send one email. KV is eventually consistent and has no
+ * compare-and-set, so two requests landing at the same moment in different
+ * locations could both pass; for a control only the instance administrator
+ * holds, that is an acceptable bound. The key stays when the send fails, so
+ * a broken mail setup is not retried in a loop; the admin waits ten minutes
+ * or tells the person directly. An instance with no email set up takes no
+ * key, since nothing was sent. A failed read or write of the key refuses
+ * the resend rather than risk sending without a limit.
+ */
+export async function resendSignupInvite(
+  env: Env,
+  id: string,
+  requestUrl: string,
+  actor: { actorId?: string; via: string },
+  logger: Logger,
+  now: Date = new Date(),
+): Promise<ResendSignupInviteResult> {
+  let invite: SignupInvite | null;
+  try {
+    invite = await getSignupInvite(env.DB, id);
+  } catch (error) {
+    logger.error("Could not read a sign-up invite", error instanceof Error ? error : undefined);
+    return { ok: false, reason: "failed" };
+  }
+  // A withdrawn invite was deleted, so it reads as not found.
+  if (invite === null) return { ok: false, reason: "not_found" };
+  if (invite.acceptedAt !== null) return { ok: false, reason: "used" };
+  if (invite.email === null) return { ok: false, reason: "no_email" };
+
+  let emailed: InviteEmailOutcome;
+  if (!env.EMAIL || !env.EMAIL_FROM_ADDRESS) {
+    emailed = "not_configured";
+  } else {
+    const key = resendKey(invite.id);
+    try {
+      const last = await env.STATE.get(key);
+      if (last !== null) {
+        const since = Math.floor((now.getTime() - Date.parse(last)) / 1000);
+        const left = Number.isFinite(since)
+          ? RESEND_INTERVAL_SECONDS - since
+          : RESEND_INTERVAL_SECONDS;
+        return {
+          ok: false,
+          reason: "too_soon",
+          retryAfterSeconds: Math.min(RESEND_INTERVAL_SECONDS, Math.max(60, left)),
+        };
+      }
+      await env.STATE.put(key, now.toISOString(), { expirationTtl: RESEND_INTERVAL_SECONDS });
+    } catch (error) {
+      logger.error(
+        "Could not check the resend limit for a sign-up invite",
+        error instanceof Error ? error : undefined,
+        { inviteId: invite.id },
+      );
+      return { ok: false, reason: "failed" };
+    }
+    emailed = await emailSignupInvite(env, invite, requestUrl, logger);
+  }
+
+  await recordAudit(env.DB, logger, {
+    action: "signup_invite.resent",
+    actorType: actor.actorId !== undefined ? "user" : "system",
+    ...(actor.actorId !== undefined ? { actorId: actor.actorId } : {}),
+    subject: invite.id,
+    detail: { emailed, via: actor.via },
+  });
+  return { ok: true, invite, emailed };
 }
 
 type AdminContext = {
@@ -286,6 +379,54 @@ app.delete("/:id", async (c) => {
     detail: { via: auth.via },
   });
   return ok({ deleted: true });
+});
+
+app.post("/:id/resend", async (c) => {
+  // An agent acts for its owner but is not the instance administrator: refused
+  // before any admin check, even with the admin API key header attached.
+  if (c.get("agentId") !== undefined) {
+    return c.json(
+      { error: "Agent credentials cannot resend invites", code: "AGENT_NOT_ALLOWED" },
+      403,
+    );
+  }
+  const auth = await requireAdmin(c);
+  if (!auth.ok) return forbidden("Administrator access required");
+  const id = c.req.param("id");
+  if (!isInviteId(id)) return badRequest("Invalid invite id");
+  const sent = await resendSignupInvite(
+    c.env,
+    id,
+    c.req.url,
+    { ...(auth.actorId !== undefined ? { actorId: auth.actorId } : {}), via: auth.via },
+    auth.logger,
+  );
+  if (sent.ok) return ok({ resent: true, emailed: sent.emailed });
+  switch (sent.reason) {
+    case "not_found":
+      return notFound("Invite", id);
+    case "used":
+      return c.json({ error: "This invite was already used", code: "INVITE_USED" }, 409);
+    case "no_email":
+      return c.json(
+        {
+          error: "A GitHub invite has no email to resend; send the person the sign-up link",
+          code: "INVITE_HAS_NO_EMAIL",
+        },
+        409,
+      );
+    case "too_soon":
+      return c.json(
+        {
+          error: "This invite was emailed in the last 10 minutes",
+          code: "RESEND_TOO_SOON",
+        },
+        429,
+        { "Retry-After": String(sent.retryAfterSeconds) },
+      );
+    default:
+      return internalError("Could not resend the invite");
+  }
 });
 
 export { app as signupInvitesRouter };

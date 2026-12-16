@@ -320,3 +320,79 @@ describe("org invites on the page (SI-239)", () => {
     expect(actions).toContain("org_invite.withdrawn");
   });
 });
+
+describe("resending from the invites page (SI-275)", () => {
+  it("shows Resend only on unused email invites", async () => {
+    const open = await createSignupInvite(env.DB, { email: "open@example.com" });
+    const used = await createSignupInvite(env.DB, { email: "used@example.com" });
+    await markSignupInviteAccepted(env.DB, used.id, "usr_member");
+    const github = await createSignupInvite(env.DB, { githubLogin: "grace-h" });
+    const org = await createOrg(env.DB, logger, "usr_member", "Acme", "acme");
+    if (!org.success) throw org.error;
+    const orgInvite = await createOrgInvite(env.DB, {
+      orgId: org.data.id,
+      email: "teammate@acme.test",
+      role: "member",
+      invitedBy: "usr_member",
+      limit: 10,
+    });
+
+    const html = await (await get("/admin/invites", cookies.admin)).text();
+    expect(html.match(/>Resend</g)?.length).toBe(1);
+    expect(html).toContain(`action="/admin/invites/${open.id}/resend"`);
+    for (const id of [used.id, github.id, orgInvite.id]) {
+      expect(html).not.toContain(`/admin/invites/${id}/resend`);
+    }
+  });
+
+  it("resends, says so, and refuses a second resend within 10 minutes", async () => {
+    const send = vi.fn(async () => undefined);
+    Object.assign(env, { EMAIL: { send }, EMAIL_FROM_ADDRESS: "noreply@stratum.test" });
+    const invite = await createSignupInvite(env.DB, { email: "ada@example.com" });
+
+    const res = await post(`/admin/invites/${invite.id}/resend`, cookies.admin);
+    expect(res.status).toBe(303);
+    expect(res.headers.get("Location")).toBe(
+      "/admin/invites?resent=ada%40example.com&emailed=sent",
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    const page = await (await get(res.headers.get("Location") ?? "", cookies.admin)).text();
+    expect(page).toContain("Emailed ada@example.com the sign-up link again.");
+    const audit = raw
+      .prepare("SELECT action, actor_id, detail FROM audit_log WHERE subject = ?")
+      .all(invite.id) as { action: string; actor_id: string; detail: string }[];
+    expect(audit).toEqual([
+      {
+        action: "signup_invite.resent",
+        actor_id: "usr_admin",
+        detail: JSON.stringify({ emailed: "sent", via: "page" }),
+      },
+    ]);
+
+    const again = await post(`/admin/invites/${invite.id}/resend`, cookies.admin);
+    expect(again.status).toBe(429);
+    expect(await again.text()).toContain("That invite was emailed in the last 10 minutes.");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a used invite with a plain message", async () => {
+    const invite = await createSignupInvite(env.DB, { email: "used@example.com" });
+    await markSignupInviteAccepted(env.DB, invite.id, "usr_member");
+    const res = await post(`/admin/invites/${invite.id}/resend`, cookies.admin);
+    expect(res.status).toBe(409);
+    expect(await res.text()).toContain("That invite was already used");
+  });
+
+  it("is a 404 for a non-admin and refuses a post that is not same-origin", async () => {
+    const send = vi.fn(async () => undefined);
+    Object.assign(env, { EMAIL: { send }, EMAIL_FROM_ADDRESS: "noreply@stratum.test" });
+    const invite = await createSignupInvite(env.DB, { email: "ada@example.com" });
+    expect((await post(`/admin/invites/${invite.id}/resend`, cookies.member)).status).toBe(404);
+    expect((await post(`/admin/invites/${invite.id}/resend`, "")).status).toBe(404);
+    expect(
+      (await post(`/admin/invites/${invite.id}/resend`, cookies.admin, {}, { origin: false }))
+        .status,
+    ).toBe(403);
+    expect(send).not.toHaveBeenCalled();
+  });
+});

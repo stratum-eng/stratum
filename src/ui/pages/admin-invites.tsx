@@ -15,10 +15,13 @@ export interface AdminInviteRow {
   acceptedAt: string | null;
   /** For an org's invite (SI-239) that admits no one any more: "Withdrawn" or "Expired". */
   closed?: string;
+  /** An unused email invite, whose email can be sent again (SI-275). */
+  resendable?: boolean;
 }
 
 export type AdminInvitesNotice =
   | { kind: "added"; invitee: string; emailed: InviteEmailOutcome }
+  | { kind: "resent"; invitee: string; emailed: InviteEmailOutcome }
   | { kind: "withdrawn" }
   | { kind: "error"; message: string };
 
@@ -45,6 +48,20 @@ function addedText(invitee: string, emailed: InviteEmailOutcome): string {
       return `Invited ${invitee}. This instance can't send email, so tell them yourself.`;
     default:
       return `Invited ${invitee}.`;
+  }
+}
+
+/** What a resend came to (SI-275). */
+function resentText(invitee: string, emailed: InviteEmailOutcome): string {
+  switch (emailed) {
+    case "sent":
+      return `Emailed ${invitee} the sign-up link again.`;
+    case "failed":
+      return `The email to ${invitee} could not be sent. Tell them yourself.`;
+    case "not_configured":
+      return `This instance can't send email, so tell ${invitee} yourself.`;
+    default:
+      return `Nothing was sent to ${invitee}.`;
   }
 }
 
@@ -77,12 +94,21 @@ const InviteTable: FC<{ invites: AdminInviteRow[] }> = ({ invites }) => (
             </td>
             <td class="cell-actions">
               {invite.acceptedAt === null && !invite.closed ? (
-                <a
-                  class="btn btn-small btn-danger"
-                  href={`/admin/invites?withdraw=${invite.id}#withdraw`}
-                >
-                  Withdraw
-                </a>
+                <div class="settings-actions">
+                  {invite.resendable === true && (
+                    <form method="post" action={`/admin/invites/${invite.id}/resend`}>
+                      <button type="submit" class="btn btn-small">
+                        Resend
+                      </button>
+                    </form>
+                  )}
+                  <a
+                    class="btn btn-small btn-danger"
+                    href={`/admin/invites?withdraw=${invite.id}#withdraw`}
+                  >
+                    Withdraw
+                  </a>
+                </div>
               ) : (
                 "—"
               )}
@@ -96,9 +122,10 @@ const InviteTable: FC<{ invites: AdminInviteRow[] }> = ({ invites }) => (
 
 /**
  * `GET /admin/invites` — sign-up invites for the instance administrator
- * (SI-221). The same list, add and withdraw as `/api/admin/signup-invites`,
- * without writing an HTTP call by hand. Server-rendered with no script:
- * withdrawing goes through a confirm card that the list's link opens.
+ * (SI-221). The same list, add, resend and withdraw as
+ * `/api/admin/signup-invites`, without writing an HTTP call by hand.
+ * Server-rendered with no script: withdrawing goes through a confirm card that
+ * the list's link opens; resending is a one-button form on an unused email invite.
  */
 export const AdminInvitesPage: FC<AdminInvitesPageProps> = ({
   user,
@@ -121,9 +148,11 @@ export const AdminInvitesPage: FC<AdminInvitesPageProps> = ({
         <p class="settings-help settings-notice">
           {notice.kind === "added"
             ? addedText(notice.invitee, notice.emailed)
-            : notice.kind === "withdrawn"
-              ? "Invite withdrawn."
-              : notice.message}
+            : notice.kind === "resent"
+              ? resentText(notice.invitee, notice.emailed)
+              : notice.kind === "withdrawn"
+                ? "Invite withdrawn."
+                : notice.message}
         </p>
       </div>
     )}

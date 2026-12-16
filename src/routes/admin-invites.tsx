@@ -5,13 +5,14 @@
  *   GET  /admin/invites?withdraw=:id     the same, with a confirm card for one unused invite
  *   POST /admin/invites                  add an invite by email or GitHub login
  *   POST /admin/invites/:id/withdraw     withdraw an unused invite
+ *   POST /admin/invites/:id/resend       email an unused email invite again (SI-275)
  *
  * Shown only to the `ADMIN_EMAIL` account signed in with a browser session:
  * everyone else, signed in or not, gets the ordinary 404, so the page's
  * existence is not advertised. The admin API key does not open it; that key
  * is for `/api/admin/signup-invites`, which this page mirrors without a new
  * API. Forms are guarded by the app-wide same-origin check (csrfMiddleware).
- * Each add and withdrawal is audited as the API's are.
+ * Each add, withdrawal and resend is audited as the API's are.
  */
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -48,6 +49,7 @@ import {
   emailSignupInvite,
   isInviteId,
   parseInviteInput,
+  resendSignupInvite,
 } from "./signup-invites";
 
 type AppContext = Context<{ Bindings: Env }>;
@@ -105,6 +107,8 @@ async function toRows(
     invitedBy: invite.invitedBy !== null ? (names.get(invite.invitedBy) ?? "Unknown") : "Unknown",
     createdAt: invite.createdAt,
     acceptedAt: invite.acceptedAt,
+    // Only an unused email invite has an email to send again (SI-275).
+    ...(invite.email !== null && invite.acceptedAt === null ? { resendable: true } : {}),
   }));
 }
 
@@ -148,7 +152,7 @@ async function renderPage(
     notice?: AdminInvitesNotice;
     form?: { invitee: string; note: string; notify: boolean };
     withdraw?: string;
-    status?: 200 | 400 | 409;
+    status?: 200 | 400 | 404 | 409 | 429;
   } = {},
 ): Promise<Response> {
   let rows: AdminInviteRow[];
@@ -200,20 +204,20 @@ app.get("/", async (c) => {
   const user = await adminSession(c, logger);
   if (user === null) return notFoundResponse(c);
   const added = c.req.query("added");
+  const resent = c.req.query("resent");
   const withdraw = c.req.query("withdraw");
-  const emailed = c.req.query("emailed");
+  const emailedQuery = c.req.query("emailed");
+  const emailed: InviteEmailOutcome = EMAIL_OUTCOMES.has(emailedQuery as InviteEmailOutcome)
+    ? (emailedQuery as InviteEmailOutcome)
+    : "skipped";
   const notice: AdminInvitesNotice | undefined =
     added !== undefined && added !== ""
-      ? {
-          kind: "added",
-          invitee: added.slice(0, 254),
-          emailed: EMAIL_OUTCOMES.has(emailed as InviteEmailOutcome)
-            ? (emailed as InviteEmailOutcome)
-            : "skipped",
-        }
-      : c.req.query("withdrawn") === "1"
-        ? { kind: "withdrawn" }
-        : undefined;
+      ? { kind: "added", invitee: added.slice(0, 254), emailed }
+      : resent !== undefined && resent !== ""
+        ? { kind: "resent", invitee: resent.slice(0, 254), emailed }
+        : c.req.query("withdrawn") === "1"
+          ? { kind: "withdrawn" }
+          : undefined;
   return renderPage(c, logger, user, {
     ...(notice !== undefined ? { notice } : {}),
     ...(withdraw !== undefined && (isInviteId(withdraw) || isOrgInviteId(withdraw))
@@ -323,6 +327,45 @@ app.post("/:id/withdraw", async (c) => {
     detail: { via: "page" },
   });
   return c.redirect("/admin/invites?withdrawn=1", 303);
+});
+
+app.post("/:id/resend", async (c) => {
+  const logger = loggerFor(c);
+  const user = await adminSession(c, logger);
+  if (user === null) return notFoundResponse(c);
+  const id = c.req.param("id");
+  // An org's invite is resent from its org's own page, not here.
+  if (!isInviteId(id)) return notFoundResponse(c);
+
+  const sent = await resendSignupInvite(
+    c.env,
+    id,
+    c.req.url,
+    { actorId: user.id, via: "page" },
+    logger,
+  );
+  if (sent.ok) {
+    const query = new URLSearchParams({ resent: inviteeOf(sent.invite), emailed: sent.emailed });
+    return c.redirect(`/admin/invites?${query.toString()}`, 303);
+  }
+  if (sent.reason === "failed") return serverErrorResponse(c);
+  const refusals = {
+    not_found: { status: 404, message: "That invite was withdrawn or no longer exists." },
+    used: { status: 409, message: "That invite was already used, so there is nothing to resend." },
+    no_email: {
+      status: 409,
+      message: "A GitHub invite has no email to resend. Send them the sign-up link instead.",
+    },
+    too_soon: {
+      status: 429,
+      message: "That invite was emailed in the last 10 minutes. Try again later.",
+    },
+  } as const;
+  const refusal = refusals[sent.reason];
+  return renderPage(c, logger, user, {
+    notice: { kind: "error", message: refusal.message },
+    status: refusal.status,
+  });
 });
 
 /** The instance administrator withdrawing an org's invite (SI-239). */

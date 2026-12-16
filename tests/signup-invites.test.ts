@@ -368,3 +368,184 @@ describe("emailing a new invite (SI-222)", () => {
     expect(sent).toHaveLength(1);
   });
 });
+
+describe("resending an invite (SI-275)", () => {
+  const KEY = crypto.randomUUID();
+
+  function setup(
+    opts: {
+      send?: (message: unknown) => Promise<unknown>;
+      email?: boolean;
+      as?: { userId?: string; agentId?: string };
+    } = {},
+  ) {
+    const sent: Array<{ to: string; subject: string }> = [];
+    const EMAIL = {
+      send: vi.fn(async (message: { to: string; subject: string }) => {
+        sent.push(message);
+        return (opts.send ?? (async () => undefined))(message);
+      }),
+    };
+    const { env, raw } = makeEnv({
+      ADMIN_API_KEY: KEY,
+      ADMIN_EMAIL: "admin@stratum.test",
+      SIGNUP_MODE: "invite-only",
+      ...(opts.email !== false
+        ? { EMAIL, EMAIL_FROM_ADDRESS: "noreply@stratum.test", APP_URL: "https://app.stratum.test" }
+        : {}),
+    } as unknown as Partial<Env>);
+    const app = new Hono<{ Bindings: Env }>();
+    app.use("*", async (c, next) => {
+      if (opts.as?.userId !== undefined) c.set("userId", opts.as.userId);
+      if (opts.as?.agentId !== undefined) c.set("agentId", opts.as.agentId);
+      await next();
+    });
+    app.route("/api/admin/signup-invites", signupInvitesRouter);
+    const call = (method: string, path = "", body?: unknown, key: string | null = KEY) =>
+      app.fetch(
+        new Request(`https://stratum.test/api/admin/signup-invites${path}`, {
+          method,
+          headers: {
+            "Content-Type": "application/json",
+            ...(key !== null ? { "X-Admin-API-Key": key } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        }),
+        env,
+      );
+    const store = (env.STATE as unknown as { store: Map<string, string> }).store;
+    const audits = () =>
+      raw
+        .prepare("SELECT action, subject, detail FROM audit_log WHERE action = ?")
+        .all("signup_invite.resent") as { action: string; subject: string; detail: string }[];
+    return { env, raw, call, sent, store, audits };
+  }
+
+  async function addQuietly(
+    call: ReturnType<typeof setup>["call"],
+    body: Record<string, unknown>,
+  ): Promise<string> {
+    const res = await call("POST", "", { ...body, notify: false });
+    expect(res.status).toBe(201);
+    return ((await res.json()) as { invite: { id: string } }).invite.id;
+  }
+
+  it("emails an unused email invite once, to its own address, and records the outcome", async () => {
+    const { env, call, sent, store, audits } = setup();
+    const put = vi.spyOn(env.STATE, "put");
+    const id = await addQuietly(call, { email: "Ada@Example.com" });
+
+    const res = await call("POST", `/${id}/resend`, { email: "someone-else@example.com" });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(JSON.parse(body)).toEqual({ resent: true, emailed: "sent" });
+    expect(sent).toHaveLength(1);
+    // The stored address, never one the request names.
+    expect(sent[0]?.to).toBe("ada@example.com");
+    expect(store.has(`signup-invite-resend:${id}`)).toBe(true);
+    expect(put).toHaveBeenCalledWith(`signup-invite-resend:${id}`, expect.any(String), {
+      expirationTtl: 600,
+    });
+
+    const rows = audits();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.subject).toBe(id);
+    expect(JSON.parse(rows[0]?.detail ?? "{}")).toEqual({ emailed: "sent", via: "api-key" });
+    expect(JSON.stringify(rows)).not.toContain("ada@example.com");
+  });
+
+  it("refuses a second resend within 10 minutes, then allows one once the mark expires", async () => {
+    const { call, sent, store, audits } = setup();
+    const id = await addQuietly(call, { email: "ada@example.com" });
+    expect((await call("POST", `/${id}/resend`)).status).toBe(200);
+
+    const again = await call("POST", `/${id}/resend`);
+    expect(again.status).toBe(429);
+    expect(((await again.json()) as { code: string }).code).toBe("RESEND_TOO_SOON");
+    expect(Number(again.headers.get("Retry-After"))).toBeGreaterThan(0);
+    expect(sent).toHaveLength(1);
+    expect(audits()).toHaveLength(1);
+
+    // KV drops the key after its 10-minute TTL.
+    store.delete(`signup-invite-resend:${id}`);
+    expect((await call("POST", `/${id}/resend`)).status).toBe(200);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("records a failed send and still holds the limit", async () => {
+    const { call, audits } = setup({
+      send: async () => {
+        throw new Error("mail down");
+      },
+    });
+    const id = await addQuietly(call, { email: "ada@example.com" });
+    const res = await call("POST", `/${id}/resend`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { emailed: string }).emailed).toBe("failed");
+    expect(JSON.parse(audits()[0]?.detail ?? "{}")).toMatchObject({ emailed: "failed" });
+    expect((await call("POST", `/${id}/resend`)).status).toBe(429);
+  });
+
+  it("says when this instance has no email set up, without taking the limit", async () => {
+    const { call, store } = setup({ email: false });
+    const id = await addQuietly(call, { email: "ada@example.com" });
+    const res = await call("POST", `/${id}/resend`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { emailed: string }).emailed).toBe("not_configured");
+    expect(store.size).toBe(0);
+  });
+
+  it("refuses a used, withdrawn or GitHub invite, and sends nothing", async () => {
+    const { env, call, sent, audits } = setup();
+    const used = await addQuietly(call, { email: "used@example.com" });
+    await markSignupInviteAccepted(env.DB, used, "usr_someone");
+    const usedRes = await call("POST", `/${used}/resend`);
+    expect(usedRes.status).toBe(409);
+    expect(((await usedRes.json()) as { code: string }).code).toBe("INVITE_USED");
+
+    const withdrawn = await addQuietly(call, { email: "gone@example.com" });
+    expect((await call("DELETE", `/${withdrawn}`)).status).toBe(200);
+    expect((await call("POST", `/${withdrawn}/resend`)).status).toBe(404);
+
+    const github = await addQuietly(call, { github: "grace-h" });
+    const githubRes = await call("POST", `/${github}/resend`);
+    expect(githubRes.status).toBe(409);
+    expect(((await githubRes.json()) as { code: string }).code).toBe("INVITE_HAS_NO_EMAIL");
+
+    expect((await call("POST", "/not-an-id/resend")).status).toBe(400);
+    expect(sent).toHaveLength(0);
+    expect(audits()).toHaveLength(0);
+  });
+
+  it("refuses a caller without admin access, a non-admin account and an agent", async () => {
+    const admin = setup();
+    const id = await addQuietly(admin.call, { email: "ada@example.com" });
+    expect((await admin.call("POST", `/${id}/resend`, undefined, null)).status).toBe(403);
+    expect((await admin.call("POST", `/${id}/resend`, undefined, crypto.randomUUID())).status).toBe(
+      403,
+    );
+    expect(admin.sent).toHaveLength(0);
+
+    // A signed-in account that is not ADMIN_EMAIL.
+    const member = setup({ as: { userId: "usr_member" } });
+    await member.env.DB.prepare(
+      "INSERT INTO users (id, email, username, token_hash) VALUES (?, ?, ?, ?)",
+    )
+      .bind("usr_member", "member@stratum.test", "member", crypto.randomUUID())
+      .run();
+    const memberInvite = (await createSignupInvite(member.env.DB, { email: "ada@example.com" })).id;
+    expect((await member.call("POST", `/${memberInvite}/resend`, undefined, null)).status).toBe(
+      403,
+    );
+    expect(member.sent).toHaveLength(0);
+
+    // An agent is refused even when the admin key rides along.
+    const agent = setup({ as: { agentId: "agt_test" } });
+    const agentInvite = (await createSignupInvite(agent.env.DB, { email: "ada@example.com" })).id;
+    const res = await agent.call("POST", `/${agentInvite}/resend`);
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { code: string }).code).toBe("AGENT_NOT_ALLOWED");
+    expect(agent.sent).toHaveLength(0);
+    expect(agent.audits()).toHaveLength(0);
+  });
+});
