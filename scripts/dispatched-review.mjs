@@ -22,8 +22,19 @@ export const CREDENTIAL_PATTERN =
   /(sk-ant-[A-Za-z0-9_-]{8,}|stratum_(?:user|agent|scim)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z0-9._~+/=-]{20,})/g;
 
 // Characters that hide inside a token without showing: soft hyphens, zero-width
-// and direction marks.
-const HIDDEN_CHARACTERS = /[­᠎​-‏‪-‮⁠-⁤﻿]+/g;
+// and direction marks, as code points (single ones and inclusive ranges).
+const HIDDEN_CODE_POINTS = [
+  [0x00ad],
+  [0x180e],
+  [0x200b, 0x200f],
+  [0x202a, 0x202e],
+  [0x2060, 0x2064],
+  [0xfeff],
+];
+const HIDDEN_CHARACTERS = new RegExp(
+  `[${HIDDEN_CODE_POINTS.map((range) => range.map((point) => String.fromCodePoint(point)).join("-")).join("")}]+`,
+  "g",
+);
 // A token spelled out one character at a time: "s k - a n t ...".
 const SPACED_OUT = /(?:[A-Za-z0-9_-][ \t\r\n]+){7,}[A-Za-z0-9_-](?![A-Za-z0-9_-])/g;
 const BASE64_RUN = /[A-Za-z0-9+/_-]{16,}={0,2}/g;

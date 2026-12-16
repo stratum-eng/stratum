@@ -331,4 +331,11 @@ describe("the dispatched review's own guardrails", () => {
     expect(new RegExp(CREDENTIAL_PATTERN.source).test(token)).toBe(true);
     expect(redactForPosting(`leaked ${token} here`)).toBe("leaked [redacted] here");
   });
+
+  it("still sees a token with a hidden character inside it", () => {
+    for (const point of [0x00ad, 0x180e, 0x200b, 0x200f, 0x202a, 0x202e, 0x2060, 0x2064, 0xfeff]) {
+      const token = `ghp_${"a".repeat(18)}${String.fromCodePoint(point)}${"a".repeat(18)}`;
+      expect(redactForPosting(`leaked ${token}`), point.toString(16)).toMatch(/^\[withheld/);
+    }
+  });
 });
