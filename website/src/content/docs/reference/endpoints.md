@@ -113,8 +113,11 @@ Returns `200` with `{ "project": {…}, "from": "@ada/api", "to": "@acme/api" }`
 | `409` | `GITHUB_NOT_LINKED` | The project is linked to a GitHub repository whose Stratum GitHub App installation isn't linked to the organization; link it in the organization's settings first |
 
 Workspace remotes keep working, since they don't contain the project's path.
-Links and API calls that use the old path don't follow the project yet; use the
-new path after the move.
+Links, API calls and git remotes that use the old path are forwarded to the new
+one for anyone who can read the project: a `302` for a page or a `GET`, a `307`
+(method and body kept) for anything else. Anyone else still gets `404`, so a
+private project's new home isn't shown. Forwarding stops once someone creates a
+new project at the old path.
 
 ### List Branches
 
