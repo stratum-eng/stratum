@@ -5108,8 +5108,14 @@ paths:
     post:
       operationId: inviteOrgMember
       tags: [orgs]
-      summary: Invite a teammate by email (org admins)
+      summary: Invite a teammate by email or GitHub username (org admins)
       description: >
+        Give exactly one of `email` or `github`. A GitHub username is looked up
+        on GitHub when the invite is sent (`503 GITHUB_UNAVAILABLE` when GitHub
+        doesn't answer) and the invite keeps the account's numeric id: it
+        admits only a GitHub sign-up by that account, or an existing account
+        linked to it, even after a rename. No email is sent for a GitHub
+        invite (`emailed: none`).
         Every invite gets the same answer, whether or not the address has an
         account, and the email is attempted after the answer (`emailed`
         doesn't confirm delivery). An address with no account gets an invite
@@ -5132,9 +5138,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [email]
               properties:
                 email: { type: string, format: email }
+                github: { type: string, description: A GitHub username, with or without a leading @ }
                 role: { type: string, enum: [member, admin], default: member }
       responses:
         "201":
@@ -5148,8 +5154,8 @@ paths:
                   invite: { $ref: "#/components/schemas/OrgInvite" }
                   emailed:
                     type: string
-                    enum: [queued, not_configured]
-                    description: "`queued` means the email will be attempted after the answer, not that it was delivered; `not_configured` means this instance sends no email"
+                    enum: [queued, not_configured, none]
+                    description: "`queued` means the email will be attempted after the answer, not that it was delivered; `not_configured` means this instance sends no email; `none` is a GitHub invite, which sends none"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -5162,7 +5168,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The address already has an open invite (code ALREADY_INVITED)
+          description: The address or GitHub account already has an open invite (code ALREADY_INVITED)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -9985,7 +9991,8 @@ components:
       properties:
         id: { type: string, description: "oinv_ and 32 hex digits" }
         orgId: { type: string, description: Present in the instance administrator's list }
-        email: { type: string }
+        email: { type: string, nullable: true, description: Null on a GitHub invite }
+        github: { type: string, nullable: true, description: "The GitHub login a GitHub invite was sent to (SI-250); null on an email invite" }
         role: { type: string, enum: [member, admin] }
         state:
           type: string
