@@ -11,6 +11,7 @@ import { blocks } from "../src/evaluation/review-findings";
 import type { EvalPolicy, LlmEvaluatorConfig } from "../src/evaluation/types";
 import type { AiBinding } from "../src/types";
 import type { Logger } from "../src/utils/logger";
+import { WORKERS_AI_TEST_MODEL } from "./helpers/llm-models";
 
 const logger: Logger = {
   trace: vi.fn(),
@@ -48,7 +49,7 @@ function answer(score: number, findings: ReturnType<typeof finding>[]): AiBindin
 }
 
 function policy(llm: Partial<LlmEvaluatorConfig> = {}): EvalPolicy {
-  return { evaluators: [{ type: "llm", ...llm }] };
+  return { evaluators: [{ type: "llm", model: WORKERS_AI_TEST_MODEL, ...llm }] };
 }
 
 async function review(ai: AiBinding, llm: Partial<LlmEvaluatorConfig> = {}) {
@@ -78,7 +79,8 @@ describe("blocks", () => {
 describe("llm.block in the policy", () => {
   const providers = new Map() as unknown as Parameters<typeof sanitizeLlmConfig>[2];
   const read = (block: unknown) =>
-    sanitizeLlmConfig({ type: "llm", block }, logger, providers)?.block;
+    sanitizeLlmConfig({ type: "llm", model: WORKERS_AI_TEST_MODEL, block }, logger, providers)
+      ?.block;
 
   it("keeps a list of blocker, or blocker and major, in that order", () => {
     expect(read(["blocker"])).toEqual(["blocker"]);
