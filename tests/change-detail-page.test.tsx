@@ -1000,6 +1000,192 @@ describe("the in-place script", () => {
   });
 });
 
+// SI-271: a promotion refused because the GitHub App isn't installed or linked
+// says so in plain words and carries `setupUrl`. Pressing Promote on the change
+// page shows that message with a link to the setup page. The script is run
+// against a small stand-in for the page, since the test environment has no DOM.
+describe("ChangeDetailPage when Promote needs the GitHub App set up (SI-271)", () => {
+  interface FakeNode {
+    tagName: string;
+    textContent: string;
+    href?: string;
+    className?: string;
+    parentNode: FakeNode | null;
+    children: FakeNode[];
+    attrs: Record<string, string>;
+    setAttribute(name: string, value: string): void;
+    getAttribute(name: string): string | null;
+    hasAttribute(name: string): boolean;
+    removeAttribute(name: string): void;
+    appendChild(child: FakeNode): FakeNode;
+    insertBefore(child: FakeNode, ref: FakeNode | null): FakeNode;
+    querySelector(selector: string): FakeNode | null;
+    querySelectorAll(selector: string): FakeNode[];
+    closest(selector: string): FakeNode | null;
+    readonly firstChild: FakeNode | null;
+    readonly nextSibling: FakeNode | null;
+  }
+
+  function node(tagName: string): FakeNode {
+    const el: FakeNode = {
+      tagName: tagName.toUpperCase(),
+      textContent: "",
+      parentNode: null,
+      children: [],
+      attrs: {},
+      setAttribute(name, value) {
+        el.attrs[name] = value;
+      },
+      getAttribute(name) {
+        return el.attrs[name] ?? null;
+      },
+      hasAttribute(name) {
+        return name in el.attrs;
+      },
+      removeAttribute(name) {
+        delete el.attrs[name];
+      },
+      appendChild(child) {
+        child.parentNode = el;
+        el.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentNode = el;
+        const at = ref ? el.children.indexOf(ref) : -1;
+        if (at === -1) el.children.push(child);
+        else el.children.splice(at, 0, child);
+        return child;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      closest: () => null,
+      get firstChild() {
+        return el.children[0] ?? null;
+      },
+      get nextSibling() {
+        const siblings = el.parentNode?.children ?? [];
+        return siblings[siblings.indexOf(el) + 1] ?? null;
+      },
+    };
+    return el;
+  }
+
+  function all(root: FakeNode): FakeNode[] {
+    return [root, ...root.children.flatMap(all)];
+  }
+
+  /** Press Promote with the script running, GitHub refusing with `body`. */
+  async function pressPromote(status: number, body: unknown): Promise<FakeNode> {
+    const { INLINE_ACTIONS_SCRIPT } = await import("../src/ui/components/inline-actions");
+    const card = node("section");
+    const heading = node("h2");
+    heading.textContent = "Actions";
+    card.appendChild(heading);
+    card.querySelector = (selector) => (selector === "h2" ? heading : null);
+    const form = node("form");
+    form.setAttribute("data-inline-action", "");
+    form.setAttribute("action", "/api/changes/chg_test123/github-pr");
+    (form as unknown as { action: string }).action = "/api/changes/chg_test123/github-pr";
+    form.closest = (selector) => (selector === ".card" ? card : null);
+    card.appendChild(form);
+    const button = node("button");
+    button.setAttribute("data-pending", "Promoting…");
+    form.appendChild(button);
+    (button as unknown as { innerHTML: string }).innerHTML = "Promote to GitHub";
+
+    let onSubmit: ((event: unknown) => void) | undefined;
+    const document = {
+      addEventListener: (type: string, fn: (event: unknown) => void) => {
+        if (type === "submit") onSubmit = fn;
+      },
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      createElement: node,
+    };
+    const fetch = vi.fn(async () => ({
+      ok: false,
+      status,
+      redirected: false,
+      url: "",
+      headers: { get: () => "application/json" },
+      json: async () => body,
+    }));
+    class FakeFormData {}
+    class FakeParams {
+      toString() {
+        return "";
+      }
+    }
+    const window = {
+      fetch,
+      DOMParser: class {},
+      FormData: FakeFormData,
+      URLSearchParams: FakeParams,
+    };
+    const run = new Function(
+      "window",
+      "Element",
+      "document",
+      "fetch",
+      "FormData",
+      "URLSearchParams",
+      INLINE_ACTIONS_SCRIPT,
+    );
+    run(window, { prototype: { closest: () => null } }, document, fetch, FakeFormData, FakeParams);
+    expect(onSubmit).toBeDefined();
+    onSubmit?.({ target: form, submitter: button, defaultPrevented: false, preventDefault() {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const result = card.children.find((child) => child.hasAttribute("data-action-result"));
+    expect(result).toBeDefined();
+    return result as FakeNode;
+  }
+
+  const message =
+    "Stratum can't open a pull request on acme/widgets yet. Install the Stratum GitHub App on that repository and link it to @acme.";
+
+  it("shows the plain message and links to the setup page", async () => {
+    const result = await pressPromote(403, {
+      error: message,
+      code: "GITHUB_APP_NOT_AUTHORIZED",
+      setupUrl: "/github/app/setup",
+    });
+    expect(result.getAttribute("role")).toBe("alert");
+    const nodes = all(result);
+    expect(nodes.some((n) => n.tagName === "P" && n.textContent === message)).toBe(true);
+    const links = nodes.filter((n) => n.tagName === "A");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.href).toBe("/github/app/setup");
+    expect(links[0]?.textContent).toBe("Set up the GitHub App");
+  });
+
+  it("links only to the setup page itself, whatever else an answer names", async () => {
+    for (const setupUrl of ["https://evil.example/github/app/setup", "javascript:alert(1)", 42]) {
+      const result = await pressPromote(403, { error: message, code: "X", setupUrl });
+      expect(all(result).filter((n) => n.tagName === "A")).toHaveLength(0);
+    }
+    const plain = await pressPromote(403, { error: "Change must be accepted before promotion" });
+    expect(all(plain).filter((n) => n.tagName === "A")).toHaveLength(0);
+  });
+
+  it("serves the script that does this on the change page", () => {
+    const html = renderToString(
+      <ChangeDetailPage
+        change={{ ...baseChange, status: "accepted" }}
+        evalRuns={[]}
+        provenance={null}
+        user={{ id: "usr_1", email: "a@example.com", username: "ana" }}
+        canReview
+        layerMode
+        nonce="n0nce"
+      />,
+    );
+    expect(html).toContain('action="/api/changes/chg_test123/github-pr"');
+    expect(html).toContain('var SETUP_PATH = "/github/app/setup";');
+  });
+});
+
 describe("ChangeDetailPage while a blocking AI review runs as a job (SI-33)", () => {
   it("says the AI review is in progress, and since when", () => {
     const html = renderToString(

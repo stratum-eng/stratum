@@ -507,7 +507,10 @@ async function mintInstallationToken(
             .join(", ")}): ${message}`,
           "GITHUB_APP_PERMISSION_DENIED",
           403,
-          { installationId },
+          // `permissions` is what was asked for, by name and level, so a
+          // caller can say which one is missing without parsing the message
+          // (SI-271). The installation id is for logs, never for a caller.
+          { installationId, permissions: { ...repoScope.permissions } },
         ),
       );
     }
