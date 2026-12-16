@@ -39,6 +39,10 @@ interface UserRow {
   // Added in migration 045; NULL until the user sets one. Optional in the type
   // because stub/legacy reads may omit the column entirely.
   display_name?: string | null;
+  // Added in migration 113 (SI-262); NULL until the person accepts the terms.
+  // Optional for the same reason as display_name.
+  terms_version?: string | null;
+  terms_accepted_at?: string | null;
 }
 
 /** Maps a users row to the public `User`, omitting nullable columns that are unset rather than carrying nulls. */
@@ -61,6 +65,8 @@ function rowToUser(row: UserRow): User {
   // column must mean "opted in" (today's behavior), never `undefined` leaking
   // into a truthiness test downstream.
   if (row.telemetry_opt_out === 1) user.telemetryOptOut = true;
+  if (row.terms_version != null) user.termsVersion = row.terms_version;
+  if (row.terms_accepted_at != null) user.termsAcceptedAt = row.terms_accepted_at;
   return user;
 }
 
@@ -83,6 +89,13 @@ export interface CreateUserOptions {
    * `auth_completed` event reads this row straight after.
    */
   telemetryOptOut?: boolean;
+  /**
+   * The Terms of Service version (its `last_updated` date) the person agreed
+   * to on the sign-up form (SI-262). Written by the INSERT with the time, so
+   * the account never exists without the record. Left out, both columns stay
+   * NULL. Callers pass `termsVersionAtSignup(env)`, never a request value.
+   */
+  termsVersion?: string;
 }
 
 export async function createUser(
@@ -139,12 +152,32 @@ export async function createUser(
     // Users and orgs share the `@name` namespace. The org check sits in the
     // INSERT so an org created after a route's preflight cannot end up sharing
     // this name (createOrg and renameUser guard the other directions).
-    const inserted = await db
-      .prepare(
-        "INSERT INTO users (id, email, username, token_hash, telemetry_opt_out) SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM orgs WHERE slug = ?)",
-      )
-      .bind(id, email, username, tokenHash, telemetryOptOut ? 1 : 0, username)
-      .run();
+    //
+    // The terms columns (migration 113) are named only when there is a version
+    // to write, so with the legal pages off this is the INSERT it always was.
+    const termsVersion = options.termsVersion;
+    const termsAcceptedAt = termsVersion !== undefined ? new Date().toISOString() : undefined;
+    const inserted = await (termsVersion !== undefined && termsAcceptedAt !== undefined
+      ? db
+          .prepare(
+            "INSERT INTO users (id, email, username, token_hash, telemetry_opt_out, terms_version, terms_accepted_at) SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM orgs WHERE slug = ?)",
+          )
+          .bind(
+            id,
+            email,
+            username,
+            tokenHash,
+            telemetryOptOut ? 1 : 0,
+            termsVersion,
+            termsAcceptedAt,
+            username,
+          )
+      : db
+          .prepare(
+            "INSERT INTO users (id, email, username, token_hash, telemetry_opt_out) SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM orgs WHERE slug = ?)",
+          )
+          .bind(id, email, username, tokenHash, telemetryOptOut ? 1 : 0, username)
+    ).run();
     if ((inserted.meta?.changes ?? 0) === 0) {
       return err(new AppError("That username is already taken.", "CONFLICT", 409, { username }));
     }
@@ -157,6 +190,10 @@ export async function createUser(
       createdAt: new Date().toISOString(),
     };
     if (telemetryOptOut) user.telemetryOptOut = true;
+    if (termsVersion !== undefined && termsAcceptedAt !== undefined) {
+      user.termsVersion = termsVersion;
+      user.termsAcceptedAt = termsAcceptedAt;
+    }
 
     logger.info("User created", { userId: id, username, emailHash: hashEmail(email) });
     return ok({ user, plaintext });
@@ -333,6 +370,39 @@ export async function setUserTelemetryOptOut(
     return err(
       new AppError("Failed to update telemetry preference", "STORAGE_ERROR", 500, { userId }),
     );
+  }
+}
+
+/**
+ * Record that the user accepted a version of the Terms of Service (SI-262):
+ * the version (the terms file's `last_updated` date) and the time, together.
+ * Writes only the given user's own row. The caller passes the version of the
+ * bundled terms file, never a request value.
+ *
+ * @returns The time recorded
+ */
+export async function setUserTermsAcceptance(
+  db: D1Database,
+  userId: string,
+  termsVersion: string,
+  logger: Logger,
+): Promise<Result<string, AppError>> {
+  try {
+    const acceptedAt = new Date().toISOString();
+    const result = await db
+      .prepare("UPDATE users SET terms_version = ?, terms_accepted_at = ? WHERE id = ?")
+      .bind(termsVersion, acceptedAt, userId)
+      .run();
+    if ((result.meta?.changes ?? 0) === 0) {
+      return err(new AppError(`User '${userId}' not found`, "NOT_FOUND", 404, { userId }));
+    }
+    logger.info("User accepted the terms", { userId, termsVersion });
+    return ok(acceptedAt);
+  } catch (error) {
+    logger.error("Failed to record terms acceptance", error instanceof Error ? error : undefined, {
+      userId,
+    });
+    return err(new AppError("Failed to record terms acceptance", "STORAGE_ERROR", 500, { userId }));
   }
 }
 

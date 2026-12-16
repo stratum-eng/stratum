@@ -1117,6 +1117,14 @@ export interface User {
    * Absent means opted in, which is the default for every account.
    */
   telemetryOptOut?: boolean;
+  /**
+   * The Terms of Service version (the terms file's `last_updated` date) this
+   * account accepted, and when (SI-262). Absent until it accepts one: at
+   * sign-up while the legal pages are on, or from the notice shown when the
+   * terms change.
+   */
+  termsVersion?: string;
+  termsAcceptedAt?: string;
 }
 
 export interface Session {

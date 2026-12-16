@@ -67,3 +67,58 @@ export function legalDocument(key: LegalPageKey): LegalDocument {
   const source = SOURCES[key];
   return parseLegalDocument(source.markdown, source.fallbackTitle);
 }
+
+/**
+ * The version of the Terms of Service in force (SI-262): the terms file's
+ * `last_updated` date, or null when it has none. It always comes from the
+ * bundled file, never from a request.
+ */
+export function currentTermsVersion(): string | null {
+  return legalDocument("terms").lastUpdated;
+}
+
+/**
+ * The terms version to record on an account made by a sign-up form, which
+ * shows the "By signing up you agree to the Terms" line (SI-262). Undefined
+ * while the legal pages are off, or when the terms carry no date, so nothing
+ * is recorded then.
+ */
+export function termsVersionAtSignup(
+  env: { LEGAL_PAGES_ENABLED?: string } | undefined,
+): string | undefined {
+  if (!legalPagesEnabled(env)) return undefined;
+  return currentTermsVersion() ?? undefined;
+}
+
+/**
+ * Whether an account that accepted `accepted` (null: none) should be asked to
+ * accept the current terms. Versions are `YYYY-MM-DD` dates, so they compare
+ * as strings. False while the legal pages are off, or when the terms carry no
+ * date, since there is then no version to record.
+ */
+export function termsAcceptanceDue(
+  env: { LEGAL_PAGES_ENABLED?: string } | undefined,
+  accepted: string | null | undefined,
+): boolean {
+  if (!legalPagesEnabled(env)) return false;
+  const current = currentTermsVersion();
+  if (current === null) return false;
+  return accepted == null || accepted < current;
+}
+
+/** Where the terms notice's OK button posts (SI-262). */
+export const TERMS_ACCEPT_PATH = "/settings/terms/accept";
+
+/**
+ * The page to go back to after the terms notice's OK: a path on this site, or
+ * `/`. Anything that could leave the site (`//host`, `/\host`, a scheme) or
+ * carries control characters is replaced by `/`, so the field cannot be used
+ * as an open redirect.
+ */
+export function safeReturnPath(value: unknown): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 2048) return "/";
+  if (!value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) return "/";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting them is the point.
+  if (/[\u0000-\u001f\u007f\\]/.test(value)) return "/";
+  return value;
+}

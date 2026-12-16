@@ -39,6 +39,14 @@ every project is keyed under it (after deleting your last project, allow up to
 your handle or email address and let you pick another before the account
 exists. A separate display name, shown in the header, can be changed any time.
 
+**Terms of Service.** When an instance publishes its Terms (`LEGAL_PAGES_ENABLED`
+set; see [deployment](../developer/deployment.md)), the sign-up forms link to
+them, and your account records which version you accepted and when. If your
+account has no record yet (it predates the Terms, or was made by SSO or SCIM),
+or the Terms change later, a short notice at the top of the app's pages links
+to them with an **OK** button. Choosing OK records the current version; the
+notice blocks nothing, and only you can accept it, in a signed-in browser.
+
 **Or let your agent sign you up.** An agent can request the account for you
 with `POST /api/agent-signup` (your email, a username, and its own name). The
 agent shows you a short code, and you get an email naming the agent. Follow the

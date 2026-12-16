@@ -25,7 +25,7 @@ import type { Env } from "../types";
 import { AuthShell } from "../ui/components/auth-shell";
 import { LegalAgreement } from "../ui/components/legal-agreement";
 import { TelemetryConsentField } from "../ui/components/telemetry-consent";
-import { legalPagesEnabled } from "../ui/legal";
+import { legalPagesEnabled, termsVersionAtSignup } from "../ui/legal";
 /**
  * The "choose your username" step of a GitHub or Google signup.
  *
@@ -443,11 +443,15 @@ app.post("/", async (c) => {
   const claim = await claimSignupAdmission(c.env, admission, logger);
   if (!claim.claimed) return formError(c, claim.reason, username);
 
+  // The "Choose your username" page names the Terms while the legal pages are
+  // on, so the account records the version it showed (SI-262).
+  const termsVersion = termsVersionAtSignup(c.env);
   const created = await createUser(c.env.DB, record.email, logger, username, {
     telemetryOptOut: newAccountTelemetryOptOut(
       c.env,
       telemetryConsentGiven(body[TELEMETRY_CONSENT_FIELD]),
     ),
+    ...(termsVersion !== undefined ? { termsVersion } : {}),
   });
   if (!created.success) await releaseSignupAdmission(c.env, admission);
   if (!created.success && created.error.statusCode === 409) {

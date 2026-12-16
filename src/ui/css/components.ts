@@ -203,6 +203,16 @@ export const PAGE_NOTICE_CSS = `/* A one-line outcome above a page's content: no
   background: var(--bg-card); border: 1px solid var(--accent-border); border-radius: var(--radius-md);
   color: var(--text-body);
 }
+/* The one-time "read the Terms" notice in the shared chrome (SI-262): the
+   page notice's box, with its OK button on the same line where it fits. */
+.terms-notice {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--space-2) var(--space-4); margin-bottom: var(--space-6);
+  padding: var(--space-3) var(--space-4); background: var(--bg-card);
+  border: 1px solid var(--accent-border); border-radius: var(--radius-md); color: var(--text-body);
+}
+.terms-notice p { margin: 0; }
+.terms-notice-form { margin: 0; }
 
 `;
 
