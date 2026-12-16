@@ -114,6 +114,9 @@ beforeEach(async () => {
   orgId = org.data.id;
   otherOrgId = other.data.id;
   await addOrgMember(env.DB, logger, orgId, "usr_admin", "admin");
+  // The sender of every invite here; an invite admits only while its sender
+  // is in the org (SI-274).
+  await addOrgMember(env.DB, logger, otherOrgId, "usr_admin", "admin");
   cookies.eve = await session("usr_eve");
   cookies.otto = await session("usr_otto");
 });
@@ -297,6 +300,40 @@ describe("Join", () => {
     expect(res.headers.get("Location")).toBe("/?invite=gone");
     const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_otto");
     expect(role.success && role.data).toBeNull();
+  });
+
+  it("refuses, and the dashboard doesn't offer, an invite whose sender left the org (SI-274)", async () => {
+    const sent = await invite("eve@elsewhere.test", { role: "admin" });
+    const expired = await invite("eve@elsewhere.test", {
+      org: otherOrgId,
+      at: new Date(Date.now() - ORG_INVITE_TTL_MS - 3 * 24 * 60 * 60 * 1000),
+    });
+    const before = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(before).toContain(`action="/orgs/acme/invites/${sent.id}/join"`);
+    expect(before).toContain("Expired: ask @ari");
+    // The sender's memberships are gone, the invites never withdrawn.
+    raw.prepare("DELETE FROM org_members WHERE user_id = ?").run("usr_admin");
+
+    const page = await (await request("GET", "/", { cookie: cookies.eve })).text();
+    expect(page).not.toContain("invited you to join");
+    expect(page).not.toContain("Expired: ask @ari");
+    const listed = await request("GET", "/api/me/org-invites", {
+      cookie: cookies.eve,
+      accept: "application/json",
+    });
+    expect(((await listed.json()) as { invites: unknown[] }).invites).toEqual([]);
+
+    const res = await request("POST", `/orgs/acme/invites/${sent.id}/join`, {
+      cookie: cookies.eve,
+    });
+    expect(res.headers.get("Location")).toBe("/?invite=gone");
+    const role = await getOrgMemberRole(env.DB, logger, orgId, "usr_eve");
+    expect(role.success && role.data).toBeNull();
+    for (const id of [sent.id, expired.id]) {
+      const stored = await getOrgInvite(env.DB, id);
+      expect(stored?.acceptedAt).toBeNull();
+      expect(stored?.withdrawnAt).toBeNull();
+    }
   });
 
   it("won't say 'You joined' from a crafted link for an org the person isn't in", async () => {

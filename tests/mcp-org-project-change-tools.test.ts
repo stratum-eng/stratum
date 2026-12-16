@@ -306,6 +306,28 @@ describe("org invites over MCP (SI-274)", () => {
     refused(await call("stratum_get_org", { org: "acme" }, TOKENS.otto), "not found");
   });
 
+  it("refuses an invite whose sender left the org even though it was never withdrawn", async () => {
+    // As after an account deletion whose withdrawal failed: the membership
+    // is gone, the invite still reads open.
+    const sent = await inviteOtto("org_acme", "usr_reed");
+    await db
+      .prepare("DELETE FROM org_members WHERE org_id = ? AND user_id = ?")
+      .bind("org_acme", "usr_reed")
+      .run();
+    expect((await getOrgInvite(db, sent.id))?.withdrawnAt).toBeNull();
+
+    refused(await call("stratum_accept_org_invite", { org: "acme" }, TOKENS.otto), "not found");
+    refused(await call("stratum_get_org", { org: "acme" }, TOKENS.otto), "not found");
+    expect((await getOrgInvite(db, sent.id))?.acceptedAt).toBeNull();
+  });
+
+  it("accepts an invite whose sender is still in the org as a plain member", async () => {
+    // An admin demoted after sending: still in the org, so the invite stands.
+    await inviteOtto("org_acme", "usr_wren");
+    ok(await call("stratum_accept_org_invite", { org: "acme" }, TOKENS.otto));
+    ok(await call("stratum_get_org", { org: "acme" }, TOKENS.otto));
+  });
+
   it("still accepts an open invite, so the refusals above are the invite's state", async () => {
     await inviteOtto("org_acme", "usr_alice");
     ok(await call("stratum_accept_org_invite", { org: "acme" }, TOKENS.otto));

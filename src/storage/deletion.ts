@@ -1366,6 +1366,9 @@ export async function deleteAccountCascade(
     // Withdrawn before the memberships go, each with its audit row in the same
     // batch, so a withdrawal is never left unaudited. A failure changes
     // nothing and is a residual, so the re-drive withdraws and audits them.
+    // Until then the memberships below are gone, and every acceptance path
+    // refuses an invite whose sender is no longer in its org, so none of
+    // them admits anyone in the meantime.
     try {
       await withdrawInvitesSentBy(db, userId, {
         actorType: "system",

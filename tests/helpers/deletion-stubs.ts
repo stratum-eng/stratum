@@ -366,7 +366,10 @@ export function makeJobsD1(
     };
   }
 
-  // A batch runs its statements in order, each recorded like any other.
+  // A batch runs its statements in order, each recorded like any other. There
+  // is no rollback, unlike D1's batch: when one throws, the statements before
+  // it stay recorded, so a test can't read a failed batch as having changed
+  // nothing.
   const batch = async (statements: Array<ReturnType<typeof makeStmt>>) => {
     const results = [];
     for (const stmt of statements) results.push(await stmt.all());

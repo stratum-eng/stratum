@@ -302,6 +302,32 @@ describe("org invites by GitHub username (SI-250)", () => {
     expect(accepted.status).toBe(404);
   });
 
+  it("admits and joins no one on a GitHub invite whose sender left the org (SI-274)", async () => {
+    stubGithub();
+    const { env, raw, call, orgId } = await setup();
+    expect((await call("POST", "/api/orgs/acme/invites", { github: "octocat" })).status).toBe(201);
+    // The sender's membership is gone, the invite never withdrawn.
+    raw.prepare("DELETE FROM org_members WHERE user_id = ?").run("usr_admin");
+
+    const linked = { email: "octo@elsewhere.test", githubId: "583231" };
+    expect(await myOrgInvites(env.DB, logger, linked)).toEqual([]);
+    const accepted = await call("POST", "/api/orgs/acme/invites/accept", undefined, "usr_linked");
+    expect(accepted.status).toBe(404);
+    expect(
+      await getOrgMemberRole(env.DB, logger, orgId, "usr_linked").then((r) => r.success && r.data),
+    ).toBeNull();
+    expect(
+      await githubSignUp(
+        env,
+        raw,
+        { email: "any@mail.test", githubLogin: "hubot", githubId: "583231" },
+        "usr_new",
+      ),
+    ).toEqual({ admitted: false, reason: "not_invited" });
+    const stored = raw.prepare("SELECT accepted_at, withdrawn_at FROM org_invites").get();
+    expect(stored).toEqual({ accepted_at: null, withdrawn_at: null });
+  });
+
   it("joins through a GitHub invite when an instance invite admitted the sign-up", async () => {
     stubGithub();
     const { env, raw, call, orgId } = await setup();
