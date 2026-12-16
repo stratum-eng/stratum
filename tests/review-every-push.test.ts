@@ -251,6 +251,7 @@ describe("review every push (SI-36)", () => {
       policyHash: expect.stringMatching(/^[0-9a-f]{64}$/),
       model: "@cf/meta/llama-4-scout-17b-16e-instruct",
       baseSha: "base-sha",
+      intentHash: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     expect(firstRow?.reason).toContain("Reviewed in full up to 1111111.");
     expect(buildReviewDelta).not.toHaveBeenCalled();
@@ -311,6 +312,7 @@ describe("review every push (SI-36)", () => {
       policyHash: firstRow?.review?.policyHash,
       model: "@cf/meta/llama-4-scout-17b-16e-instruct",
       baseSha: "base-sha",
+      intentHash: firstRow?.review?.intentHash,
     });
     expect(latest?.reason).toBe(
       "The index is fixed. The earlier finding is resolved. Reviewed up to 2222222: the 1 commit since 1111111, with 1 earlier finding re-checked.",

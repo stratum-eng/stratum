@@ -12,7 +12,7 @@ import { authMiddleware } from "../src/middleware/auth";
 import { handleEvaluationQueue } from "../src/queue/evaluation-queue";
 import { changesRouter } from "../src/routes/changes";
 import { reviewsRouter } from "../src/routes/reviews";
-import { getChange } from "../src/storage/changes";
+import { getChange, updateChangeText } from "../src/storage/changes";
 import type { Env, EvaluationQueueMessage, MessageBatch, RunReviewMessage } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
@@ -88,7 +88,7 @@ import {
   pendingReviewPlaceholder,
 } from "../src/services/change-flow";
 import { sweepStuckEvaluations } from "../src/services/evaluation-run";
-import { stampReviews } from "../src/services/incremental-review";
+import { intentHash, stampReviews } from "../src/services/incremental-review";
 import {
   completeReviewerJob,
   reviewerJobCostKey,
@@ -425,6 +425,21 @@ describe("async advisory AI review (SI-33 part 3)", () => {
     // A redelivery changes nothing and calls no model.
     await deliverReview(review as RunReviewMessage);
     expect(aiRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("stamps the job's review with the title and description it read (SI-225)", async () => {
+    const { id, review } = await evaluated();
+    // Edited after the fast phase, before the job runs: the job reads these words.
+    await updateChangeText(db, logger, id, { description: "Bounds are checked upstream." });
+    await deliverReview(review as RunReviewMessage);
+    const [filled] = await llmRows(id);
+    const current = await change(id);
+    expect(filled?.review?.intentHash).toBe(
+      await intentHash({ title: current.title, description: current.description }),
+    );
+    expect(filled?.review?.intentHash).toBe(
+      await intentHash({ title: current.title, description: "Bounds are checked upstream." }),
+    );
   });
 
   it("supersedes the job of a run re-evaluated before it ran, leaving the new run alone", async () => {

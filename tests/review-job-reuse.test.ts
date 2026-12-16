@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authMiddleware } from "../src/middleware/auth";
 import { handleEvaluationQueue } from "../src/queue/evaluation-queue";
 import { changesRouter } from "../src/routes/changes";
-import { getChange } from "../src/storage/changes";
+import { getChange, updateChangeText } from "../src/storage/changes";
 import type { Env, EvaluationQueueMessage, MessageBatch } from "../src/types";
 import type { Logger } from "../src/utils/logger";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
@@ -282,7 +282,7 @@ describe("reuse an AI review of the same commit (SI-218)", () => {
     expect(second?.issues).toEqual(first?.issues);
     expect(second?.review).toEqual(first?.review);
     expect(second?.reason).toContain(
-      "Reused from the last AI review: same commit, base, policy and model.",
+      "Reused from the last AI review: same commit, base, policy, model, title and description.",
     );
     // Nothing spent: the reused row carries no tokens or dollars.
     expect(second?.llmTokens).toBeUndefined();
@@ -291,8 +291,34 @@ describe("reuse an AI review of the same commit (SI-218)", () => {
     expect(first?.review?.policyHash).toMatch(/^[0-9a-f]{64}$/);
     expect(first?.review?.model).toBe("@cf/meta/llama-4-scout-17b-16e-instruct");
     expect(first?.review?.baseSha).toBe("base-sha");
+    expect(first?.review?.intentHash).toMatch(/^[0-9a-f]{64}$/);
     const change = await getChange(db, logger, id);
     expect(change.success && change.data.status).toBe("needs_changes");
+  });
+
+  it("reviews again after the description was edited, reading the new words (SI-225)", async () => {
+    const id = await firstRun();
+    const edited = await updateChangeText(db, logger, id, {
+      description: "The array index is checked by the caller.",
+    });
+    expect(edited.success).toBe(true);
+    await againRun(id);
+
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("The array index is checked by the caller.");
+    const rows = await llmRows(id);
+    expect(rows.at(-1)?.reason).not.toContain("Reused");
+    expect(rows.at(-1)?.review?.intentHash).not.toBe(rows[0]?.review?.intentHash);
+  });
+
+  it("reuses the review again once the edited description has been reviewed", async () => {
+    const id = await firstRun();
+    await updateChangeText(db, logger, id, { title: "Index the list safely" });
+    await againRun(id);
+    await againRun(id);
+
+    expect(prompts).toHaveLength(2);
+    expect((await llmRows(id)).at(-1)?.reason).toContain("Reused from the last AI review");
   });
 
   it("reviews again under a different policy", async () => {
