@@ -124,7 +124,7 @@ import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger } from "../utils/logger";
 import type { Logger } from "../utils/logger";
 import { eventsForViewer, importProgressForViewer } from "../utils/reader-views";
-import { readJsonWithLimit } from "../utils/request-body";
+import { readFormWithLimit, readJsonWithLimit } from "../utils/request-body";
 import {
   appError,
   badRequest,
@@ -3407,8 +3407,13 @@ app.post("/:namespace/:slug/move", async (c) => {
     if (parsed instanceof Response) return parsed;
     body = parsed;
   } else {
-    const form = await c.req.parseBody();
-    body = { org: form.org, confirm: form.confirm };
+    // Capped like the JSON read; a body that can't be read is a failed confirm.
+    const form = await readFormWithLimit(c, MAX_PROJECT_DELETE_BODY_BYTES, logger).catch(
+      () => null,
+    );
+    if (form instanceof Response) return form;
+    if (form === null) return backToSettings("CONFIRM");
+    body = { org: form.get("org") ?? undefined, confirm: form.get("confirm") ?? undefined };
   }
   if (typeof body.org !== "string" || body.org === "") {
     if (!isJson) return backToSettings("ORG_NOT_FOUND");

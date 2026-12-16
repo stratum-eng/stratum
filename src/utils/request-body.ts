@@ -45,6 +45,28 @@ export async function readJsonWithLimit<T>(
 }
 
 /**
+ * Reads an `application/x-www-form-urlencoded` body (an HTML form's default)
+ * under the same streaming byte ceiling as `readJsonWithLimit`, which Hono's
+ * `parseBody()` doesn't have. Returns the fields, or a `413` Response for an
+ * oversized body. Any other encoding, multipart included, reads as no fields.
+ */
+export async function readFormWithLimit(
+  c: BodyLimitedContext,
+  maxBytes: number,
+  logger?: Logger,
+): Promise<URLSearchParams | Response> {
+  const contentType = c.req.header("content-type") ?? "";
+  const read = await readTextWithLimit(c, maxBytes, logger);
+  if (read.tooLarge) {
+    return payloadTooLarge(`request body too large (max ${maxBytes} bytes)`);
+  }
+  if (!contentType.toLowerCase().startsWith("application/x-www-form-urlencoded")) {
+    return new URLSearchParams();
+  }
+  return new URLSearchParams(read.text);
+}
+
+/**
  * The capped read itself, returning the raw text.
  *
  * Split out of `readJsonWithLimit` so a caller that must answer an oversized
