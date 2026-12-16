@@ -47,7 +47,7 @@ const STATE_LABELS: Record<OrgInviteState, string> = {
 
 function invitedText(email: string, emailed: "queued" | "not_configured"): string {
   return emailed === "queued"
-    ? `Invited ${email}. They'll get an email with how to join.`
+    ? `Invited ${email}. We're emailing them how to join; if it doesn't arrive, tell them yourself.`
     : `Invited ${email}. This instance can't send email, so tell them yourself.`;
 }
 

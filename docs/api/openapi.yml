@@ -4880,17 +4880,19 @@ paths:
       summary: Invite a teammate by email (org admins)
       description: >
         Every invite gets the same answer, whether or not the address has an
-        account, and the email goes out after the answer. An address with no
-        account gets an invite email: the invite lets that address sign up,
-        even while sign-up is invite-only, and the new account joins the org
-        with the role given. An existing account gets an email and joins when
-        its owner accepts (`POST /api/orgs/{slug}/invites/accept`). An invite
+        account, and the email is attempted after the answer (`emailed`
+        doesn't confirm delivery). An address with no account gets an invite
+        that lets that address sign up, even while sign-up is invite-only, and
+        the new account joins the org with the role given. An existing account
+        joins when its owner accepts (`POST /api/orgs/{slug}/invites/accept`). An invite
         admits only its address, into this org, for 14 days. While sign-up is
-        invite-only, only an org whose owner signed up
-        from an instance invite (or is the instance administrator) may send
-        them (`403 ORG_INVITES_NOT_ALLOWED`). Each org holds up to
+        invite-only, only an org whose owner signed up from an instance
+        invite may send them (`403 ORG_INVITES_NOT_ALLOWED`). The exceptions
+        are an org whose owner is the instance administrator, and the instance
+        administrator calling as an admin of the org. Each org holds up to
         `ORG_INVITE_LIMIT` open invites (10 by default); a withdrawn invite
-        still counts for a day (`429 ORG_INVITE_LIMIT`). User credentials only.
+        still counts for a day, an expired one doesn't (`429
+        ORG_INVITE_LIMIT`). User credentials only.
         Audited as `org_invite.sent`; the use of an invite as
         `org_invite.accepted`.
       requestBody:
@@ -4916,7 +4918,7 @@ paths:
                   emailed:
                     type: string
                     enum: [queued, not_configured]
-                    description: Whether this instance sends email; the email itself goes out after the answer
+                    description: "`queued` means the email will be attempted after the answer, not that it was delivered; `not_configured` means this instance sends no email"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
