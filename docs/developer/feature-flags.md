@@ -108,8 +108,10 @@ A flip takes up to about 30 seconds to reach every request, under either provide
 ### Two flips at the same moment (SI-267)
 
 - **KV**: each scope is its own key, so a flip writes only its own scope's key. Two
-  flips of one flag at different scopes (say instance-wide and one org) both survive.
-  Two flips of the *same* scope are last-writer-wins, as KV is.
+  flips of one flag at different scopes (say instance-wide and one org) both survive,
+  also on a flag that still has a pre-SI-267 document (see
+  [KV key layout](#kv-key-layout)). Two flips of the *same* scope are
+  last-writer-wins, as KV is.
 - **Flagship**: its API has no PATCH and no precondition (no version, ETag or
   `If-Match`; a flag carries only `updated_at` and `updated_by`), and a PUT replaces the
   whole flag, so a flip sends back the rules it read. After the PUT Stratum reads the
@@ -145,12 +147,24 @@ site passes them: at most three reads, each cached, and never a KV list. The adm
 lists a flag's overrides by the `flag:<name>:` prefix.
 
 **Before SI-267** a flag was one document under `flag:<name>`:
-`{ "value": v, "orgs": { "<org>": v }, "projects": { "<org>/<slug>": v } }`. Such a
-document is still read: an override in it applies when its scope has no key of its own.
-The first flip of the flag after SI-267 migrates it, copying each of its overrides to
-its own key (unless that key already exists). The overrides are dropped from
-`flag:<name>` the next time that key is rewritten: by an instance-wide flip, or by
-unsetting an org or project the old document named. Nothing set before SI-267 is lost.
+`{ "value": v, "orgs": { "<org>": v }, "projects": { "<org>/<slug>": v } }`. There is
+no migration step: such a document's overrides stay where they are and are read as a
+fallback, applying when their scope has no key of its own (a scope's own key always
+wins). Nothing ever copies a legacy override into a per-scope key: KV has no
+compare-and-set, so such a copy could land after a flip of that scope made at the same
+moment and overwrite it with the old value. Nothing set before SI-267 is lost.
+
+- **An org or project flip** writes only that scope's key.
+- **Unsetting an org or project** deletes its key, except when the legacy document
+  names that scope: then the key gets a tombstone, `{ "unset": true }` (with
+  `{ "unset": true }` as its metadata), so the legacy value cannot come back. A
+  tombstone reads as "no override here, and ignore the legacy value for this scope".
+  The admin page and `GET /api/admin/flags` do not list tombstones. Setting the scope
+  again replaces it.
+- **An instance-wide flip** rewrites `flag:<name>` with the new value and the legacy
+  overrides it held, carried along unchanged: it never adds to or removes from them, so
+  it neither drops nor brings back a scope. Unsetting the instance-wide value keeps the
+  document with its legacy overrides and no `value`.
 
 ## Production on Flagship
 

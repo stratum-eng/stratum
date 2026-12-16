@@ -27,6 +27,8 @@ import {
   flagScopeKey,
   isFlagOrg,
   isFlagProject,
+  listFlagOverrides,
+  readFlagDocument,
   writeFlagDocument,
   writeFlagScope,
 } from "../src/storage/flag-store";
@@ -108,6 +110,33 @@ function gateReads(kv: KVNamespace, key: string, count: number, batches = 1): vo
     }
     return value;
   }) as unknown as KVNamespace["get"]);
+}
+
+/**
+ * Holds every `kv.get(key)` with its answer in hand until `release()`: a reader
+ * started before another writer finishes acts on what it read before that write.
+ */
+function holdReads(kv: KVNamespace, key: string): () => void {
+  const realGet = kv.get.bind(kv) as (k: string) => Promise<string | null>;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  vi.spyOn(kv, "get").mockImplementation((async (k: string) => {
+    const value = await realGet(k);
+    if (k === key) await released;
+    return value;
+  }) as unknown as KVNamespace["get"]);
+  return release;
+}
+
+/** A copy of a fake KV's keys in a new namespace: no isolate cache, no recent writes, no metadata. */
+async function copyStore(env: { STATE: KVNamespace }, vars: Partial<Record<string, string>>) {
+  const fresh = kvEnv(vars);
+  for (const [key, value] of (env.STATE as ReturnType<typeof makeFakeKV>).store) {
+    await fresh.STATE.put(key, value);
+  }
+  return fresh;
 }
 
 afterEach(() => {
@@ -228,17 +257,15 @@ describe("the KV provider", () => {
 
   it("keeps both of two interleaved flips of different scopes of one flag", async () => {
     const env = kvEnv({ GIT_PUSH_GATED_ENABLED: "false" });
-    // Both flips read the flag before either writes: under the single
-    // document the later write dropped the other's edit.
-    gateReads(env.STATE, flagKey("git-push-gated-enabled"), 2);
-    await Promise.all([
-      writeFlagScope(env.STATE, "git-push-gated-enabled", { kind: "default" }, true),
-      writeFlagScope(env.STATE, "git-push-gated-enabled", { kind: "org", org: "acme" }, false),
-    ]);
-    const fresh = kvEnv({ GIT_PUSH_GATED_ENABLED: "false" });
-    for (const [key, value] of (env.STATE as ReturnType<typeof makeFakeKV>).store) {
-      await fresh.STATE.put(key, value);
-    }
+    // The instance flip reads the flag, then the org flip lands, then the
+    // instance flip writes: under the single document that write dropped the
+    // org's edit.
+    const release = holdReads(env.STATE, flagKey("git-push-gated-enabled"));
+    const instance = writeFlagScope(env.STATE, "git-push-gated-enabled", { kind: "default" }, true);
+    await writeFlagScope(env.STATE, "git-push-gated-enabled", { kind: "org", org: "acme" }, false);
+    release();
+    await instance;
+    const fresh = await copyStore(env, { GIT_PUSH_GATED_ENABLED: "false" });
     expect(await evaluateFlag(fresh, "git-push-gated-enabled")).toEqual({
       value: true,
       source: "kv",
@@ -276,47 +303,143 @@ describe("the KV provider", () => {
     expect(list).not.toHaveBeenCalled();
   });
 
-  it("still reads a pre-SI-267 single document, and migrates it on the next write", async () => {
+  it("still reads a pre-SI-267 single document as it is", async () => {
     const env = kvEnv({ GIT_PUSH_GATED_ENABLED: "false" });
-    const legacy = {
-      value: false,
-      orgs: { acme: true, beta: true },
-      projects: { "acme/legacy": false },
-    };
-    await env.STATE.put(flagKey("git-push-gated-enabled"), JSON.stringify(legacy));
+    await env.STATE.put(
+      flagKey("git-push-gated-enabled"),
+      JSON.stringify({ value: false, orgs: { acme: true }, projects: { "acme/legacy": false } }),
+    );
     const read = (scope: { org?: string; project?: string }) =>
       flags.getBoolean(env, "git-push-gated-enabled", scope);
     expect(await read({ org: "acme" })).toBe(true);
     expect(await read({ org: "acme", project: "acme/legacy" })).toBe(false);
-    expect(await read({ org: "beta" })).toBe(true);
+    expect(await read({ org: "beta" })).toBe(false);
     expect(await read({})).toBe(false);
+  });
 
-    // A flip of another org copies every legacy override to its own key and
-    // leaves the instance-wide value alone.
-    await writeFlagScope(env.STATE, "git-push-gated-enabled", { kind: "org", org: "gamma" }, true);
-    const store = (env.STATE as ReturnType<typeof makeFakeKV>).store;
-    const at = (key: string) => JSON.parse(store.get(key) ?? "null");
-    expect(at("flag:git-push-gated-enabled:org:acme")).toEqual({ value: true });
-    expect(at("flag:git-push-gated-enabled:org:beta")).toEqual({ value: true });
-    expect(at("flag:git-push-gated-enabled:project:acme/legacy")).toEqual({ value: false });
-    expect(at("flag:git-push-gated-enabled:org:gamma")).toEqual({ value: true });
+  describe("on a flag with a pre-SI-267 document", () => {
+    const NAME = "git-push-gated-enabled";
+    const LEGACY = {
+      value: false,
+      orgs: { acme: true, beta: false },
+      projects: { "acme/legacy": false },
+    };
+    const store = (env: { STATE: KVNamespace }) =>
+      (env.STATE as ReturnType<typeof makeFakeKV>).store;
+    const at = (env: { STATE: KVNamespace }, key: string) =>
+      JSON.parse(store(env).get(key) ?? "null");
+    const legacyEnv = async () => {
+      const env = kvEnv({ GIT_PUSH_GATED_ENABLED: "false" });
+      await env.STATE.put(flagKey(NAME), JSON.stringify(LEGACY));
+      return env;
+    };
 
-    // Unsetting a scope the old document named does not fall back to its old value.
-    await writeFlagScope(env.STATE, "git-push-gated-enabled", { kind: "org", org: "beta" }, null);
-    expect(at(flagKey("git-push-gated-enabled"))).toEqual({ value: false });
-    expect(store.has("flag:git-push-gated-enabled:org:beta")).toBe(false);
+    it("keeps concurrent first writes to different scopes, and copies no legacy value", async () => {
+      const env = await legacyEnv();
+      // The two writes that read the flag (an unset of a scope the legacy
+      // document names, and an instance flip) both read it before either
+      // writes; the org and project flips land in between.
+      gateReads(env.STATE, flagKey(NAME), 2);
+      await Promise.all([
+        writeFlagScope(env.STATE, NAME, { kind: "org", org: "acme" }, false),
+        writeFlagScope(env.STATE, NAME, { kind: "project", project: "acme/legacy" }, true),
+        writeFlagScope(env.STATE, NAME, { kind: "org", org: "beta" }, null),
+        writeFlagScope(env.STATE, NAME, { kind: "default" }, true),
+      ]);
 
-    // An instance-wide flip writes the instance key with that value alone.
-    await writeFlagScope(env.STATE, "git-push-gated-enabled", { kind: "default" }, true);
-    expect(at(flagKey("git-push-gated-enabled"))).toEqual({ value: true });
+      // Each scope key holds what its own write put there and nothing else:
+      // no legacy value was copied into any key.
+      expect(
+        [...store(env).keys()].filter((key) => key.startsWith(`${flagKey(NAME)}:`)).sort(),
+      ).toEqual([
+        `${flagKey(NAME)}:org:acme`,
+        `${flagKey(NAME)}:org:beta`,
+        `${flagKey(NAME)}:project:acme/legacy`,
+      ]);
+      expect(at(env, `${flagKey(NAME)}:org:acme`)).toEqual({ value: false });
+      expect(at(env, `${flagKey(NAME)}:project:acme/legacy`)).toEqual({ value: true });
+      expect(at(env, `${flagKey(NAME)}:org:beta`)).toEqual({ unset: true });
+      expect(at(env, flagKey(NAME))).toEqual({ ...LEGACY, value: true });
 
-    vi.useFakeTimers();
-    vi.setSystemTime(Date.now() + FLAG_CACHE_TTL_MS + 1);
-    expect(await read({ org: "acme" })).toBe(true);
-    expect(await read({ org: "acme", project: "acme/legacy" })).toBe(false);
-    expect(await read({ org: "beta" })).toBe(true);
-    expect(await read({ org: "gamma" })).toBe(true);
-    expect(await read({ org: "delta" })).toBe(true);
+      const fresh = await copyStore(env, { GIT_PUSH_GATED_ENABLED: "false" });
+      const read = (scope: { org?: string; project?: string }) =>
+        flags.getBoolean(fresh, NAME, scope);
+      expect(await read({ org: "acme" })).toBe(false);
+      expect(await read({ org: "acme", project: "acme/legacy" })).toBe(true);
+      expect(await read({ org: "beta" })).toBe(true);
+      expect(await read({})).toBe(true);
+    });
+
+    it("keeps a scope the legacy document names unset after the cache expires", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-16T12:00:00Z"));
+      const env = await legacyEnv();
+      await writeFlagScope(env.STATE, NAME, { kind: "default" }, true);
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "acme" }, null);
+      expect(at(env, `${flagKey(NAME)}:org:acme`)).toEqual({ unset: true });
+      expect(await flags.getBoolean(env, NAME, { org: "acme" })).toBe(true);
+
+      vi.setSystemTime(Date.now() + FLAG_CACHE_TTL_MS + 1);
+      expect(await evaluateFlag(env, NAME, { org: "acme" })).toEqual({
+        value: true,
+        source: "kv",
+      });
+      // The legacy entry is still there, and still hidden.
+      expect(at(env, flagKey(NAME)).orgs).toEqual(LEGACY.orgs);
+
+      // Setting the scope again replaces the tombstone.
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "acme" }, false);
+      expect(await flags.getBoolean(env, NAME, { org: "acme" })).toBe(false);
+
+      // A scope the legacy document does not name is deleted, not tombstoned.
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "gamma" }, false);
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "gamma" }, null);
+      expect(store(env).has(`${flagKey(NAME)}:org:gamma`)).toBe(false);
+    });
+
+    it("carries the legacy overrides through instance flips, readable after each", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-16T12:00:00Z"));
+      const env = await legacyEnv();
+      const read = (scope: { org?: string; project?: string }) =>
+        flags.getBoolean(env, NAME, scope);
+
+      await writeFlagScope(env.STATE, NAME, { kind: "default" }, true);
+      expect(at(env, flagKey(NAME))).toEqual({ ...LEGACY, value: true });
+      vi.setSystemTime(Date.now() + FLAG_CACHE_TTL_MS + 1);
+      expect(await read({})).toBe(true);
+      expect(await read({ org: "acme" })).toBe(true);
+      expect(await read({ org: "beta" })).toBe(false);
+      expect(await read({ org: "acme", project: "acme/legacy" })).toBe(false);
+      expect(await read({ org: "delta" })).toBe(true);
+
+      // Unsetting the instance-wide value keeps the legacy overrides too.
+      await writeFlagScope(env.STATE, NAME, { kind: "default" }, null);
+      const { value: _value, ...overrides } = LEGACY;
+      expect(at(env, flagKey(NAME))).toEqual(overrides);
+      vi.setSystemTime(Date.now() + FLAG_CACHE_TTL_MS + 1);
+      expect(await evaluateFlag(env, NAME)).toEqual({ value: false, source: "var" });
+      expect(await read({ org: "acme" })).toBe(true);
+    });
+
+    it("hides tombstones from the admin listing", async () => {
+      const env = await legacyEnv();
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "gamma" }, true);
+      await writeFlagScope(env.STATE, NAME, { kind: "org", org: "beta" }, null);
+      await writeFlagScope(env.STATE, NAME, { kind: "project", project: "acme/legacy" }, null);
+      const expected = { ok: true, orgs: { acme: true, gamma: true }, projects: {} };
+
+      // In the isolate that wrote them (recent writes laid over the list)...
+      const doc = await readFlagDocument(env.STATE, NAME, { fresh: true });
+      if (!doc.ok) throw new Error("unreadable");
+      expect(await listFlagOverrides(env.STATE, NAME, doc.doc)).toEqual(expected);
+
+      // ...and in another one, from KV alone.
+      const fresh = await copyStore(env, {});
+      const freshDoc = await readFlagDocument(fresh.STATE, NAME);
+      if (!freshDoc.ok) throw new Error("unreadable");
+      expect(await listFlagOverrides(fresh.STATE, NAME, freshDoc.doc)).toEqual(expected);
+    });
   });
 
   it("builds keys only from identifiers that cannot make two scopes share a key", () => {
@@ -833,9 +956,9 @@ describe("the flags API and page", () => {
   });
 
   it("keeps both of two simultaneous admin flips of one flag, auditing each", async () => {
-    // Each flip reads the flag twice (its value before, then the write's own
-    // fresh read); both flips make each read before either writes.
-    gateReads(kv, flagKey("entitlements-enforce"), 2, 2);
+    // Both flips read the flag's value before either writes (an org flip
+    // reads nothing more; the instance flip reads the flag once more, fresh).
+    gateReads(kv, flagKey("entitlements-enforce"), 2);
     const flip = (input: { value: boolean; org?: string }) => {
       const parsed = parseFlagWrite("entitlements-enforce", input);
       if (!parsed.ok) throw new Error(parsed.refusal.message);
@@ -849,7 +972,11 @@ describe("the flags API and page", () => {
     expect(JSON.parse(kv.store.get("flag:entitlements-enforce:org:acme") ?? "{}")).toEqual({
       value: false,
     });
-    expect(audits().map((row) => JSON.parse(row.detail).scope)).toEqual(["default", "org:acme"]);
+    expect(
+      audits()
+        .map((row) => JSON.parse(row.detail).scope)
+        .sort(),
+    ).toEqual(["default", "org:acme"]);
 
     const list = await request("GET", "/api/admin/flags/entitlements-enforce", {
       cookie: cookies.admin,

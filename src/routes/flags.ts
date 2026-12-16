@@ -276,9 +276,9 @@ function scopeOf(write: FlagWrite): FlagScope {
 }
 
 async function writeKv(env: Env, write: FlagWrite): Promise<void> {
-  // Only this flip's own scope key is written (after migrating a legacy
-  // document, if the flag still has one), so a flip of another scope of the
-  // same flag at the same moment survives.
+  // Only this flip's own scope key is written (an instance-wide flip carries
+  // any legacy overrides in `flag:<name>` along unchanged), so a flip of
+  // another scope of the same flag at the same moment survives.
   await writeFlagScope(env.STATE, write.name, write.scope, write.value);
 }
 

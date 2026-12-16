@@ -36,16 +36,20 @@ function own(map: Record<string, StoredFlagValue> | undefined, key: string | und
 
 /**
  * The stored value for this context, and whether an override chose it. A
- * scope's own key wins over the same scope in a legacy document; a project
+ * scope's own key wins over the same scope in a legacy document, and a
+ * tombstone in it (the scope was unset) hides that legacy entry; a project
  * beats an org, which beats the instance-wide value.
  */
 function pick(
   read: Extract<FlagValuesRead, { ok: true }>,
   context: EvaluationContext,
 ): { value: StoredFlagValue; targeted: boolean } | undefined {
-  const project = read.project ?? own(read.doc?.projects, attribute(context, "project"));
+  const project =
+    read.project ??
+    (read.projectUnset ? undefined : own(read.doc?.projects, attribute(context, "project")));
   if (project !== undefined) return { value: project, targeted: true };
-  const org = read.org ?? own(read.doc?.orgs, attribute(context, "org"));
+  const org =
+    read.org ?? (read.orgUnset ? undefined : own(read.doc?.orgs, attribute(context, "org")));
   if (org !== undefined) return { value: org, targeted: true };
   if (read.doc?.value !== undefined) return { value: read.doc.value, targeted: false };
   return undefined;

@@ -15,12 +15,20 @@
  * carries shapes a key beyond a validated slug.
  *
  * Legacy layout (before SI-267): one document per flag under `flag:<name>`,
- * `{ value, orgs: { <org>: v }, projects: { <org>/<slug>: v } }`. It is still
- * read: an override in it applies when its scope has no key of its own. The
- * first write to the flag migrates it: each legacy override is copied to its
- * own key (unless that key already exists), and `flag:<name>` drops them the
- * next time it is rewritten ({@link writeFlagScope}). Nothing set before
- * SI-267 is lost.
+ * `{ value, orgs: { <org>: v }, projects: { <org>/<slug>: v } }`. It is never
+ * migrated: KV has no compare-and-set, so copying a legacy override into its
+ * own key could land after, and overwrite, a flip of that scope made at the
+ * same moment. Instead a legacy override stays where it is and is read as a
+ * fallback: it applies when its scope has no key of its own. Nothing ever
+ * writes a legacy value into a per-scope key, and nothing adds to or removes
+ * from the legacy overrides: an instance-wide write rewrites `flag:<name>`
+ * carrying them along unchanged.
+ *
+ * Tombstones: unsetting a scope that the legacy document names writes
+ * `{ "unset": true }` to that scope's own key rather than deleting it, so the
+ * legacy value cannot come back. A tombstone reads as "no override here, and
+ * ignore the legacy value for this scope"; the admin listing hides it. A scope
+ * the legacy document does not name is simply deleted.
  *
  * An evaluation reads the instance key plus, when the context has them, the
  * org key and the project key: never a KV list. The admin page lists a flag's
@@ -38,12 +46,18 @@ export type StoredFlagValue = boolean | string;
 
 /**
  * What a flag key holds. `flag:<name>` and every override key hold `value`;
- * `orgs` and `projects` are the legacy single-document overrides in
- * `flag:<name>`, read until the next write migrates them.
+ * an override key may instead hold `unset` (a tombstone). `orgs` and
+ * `projects` are the legacy single-document overrides in `flag:<name>`, read
+ * as a fallback and carried along unchanged by every instance-wide write.
  */
 export interface FlagDocument {
   /** The value for this key's scope. Absent: the next source decides. */
   value?: StoredFlagValue;
+  /**
+   * A tombstone on an override key: the scope was unset while the legacy
+   * document names it, so neither this key nor the legacy entry applies.
+   */
+  unset?: true;
   /** Legacy per-org overrides, keyed by org slug (no `@`), lower case. */
   orgs?: Record<string, StoredFlagValue>;
   /** Legacy per-project overrides, keyed by `<org>/<slug>`, lower case. */
@@ -135,10 +149,12 @@ export function parseFlagDocument(raw: string): FlagDocument | null {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   const record = parsed as Record<string, unknown>;
   if (record.value !== undefined && !isStoredValue(record.value)) return null;
+  if (record.unset !== undefined && record.unset !== true) return null;
   if (record.orgs !== undefined && !isValueMap(record.orgs)) return null;
   if (record.projects !== undefined && !isValueMap(record.projects)) return null;
   return {
     ...(record.value !== undefined ? { value: record.value as StoredFlagValue } : {}),
+    ...(record.unset === true ? { unset: true as const } : {}),
     ...(record.orgs !== undefined ? { orgs: record.orgs as Record<string, StoredFlagValue> } : {}),
     ...(record.projects !== undefined
       ? { projects: record.projects as Record<string, StoredFlagValue> }
@@ -146,7 +162,7 @@ export function parseFlagDocument(raw: string): FlagDocument | null {
   };
 }
 
-/** Whether a document still carries legacy overrides. */
+/** Whether a document carries legacy overrides. */
 export function hasLegacyOverrides(doc: FlagDocument | null): boolean {
   return (
     doc !== null &&
@@ -196,7 +212,7 @@ async function readKey(
   return { ok: true, doc };
 }
 
-/** Reads a flag's instance key, with any legacy overrides still in it. */
+/** Reads a flag's instance key, with any legacy overrides in it. */
 export function readFlagDocument(
   kv: KVNamespace,
   name: string,
@@ -215,6 +231,10 @@ export type FlagValuesRead =
       org?: StoredFlagValue;
       /** The context's project key, when it has one. */
       project?: StoredFlagValue;
+      /** The context's org key is a tombstone: ignore that org's legacy override. */
+      orgUnset?: true;
+      /** The context's project key is a tombstone: ignore that project's legacy override. */
+      projectUnset?: true;
     }
   | { ok: false; error: "read_failed" | "malformed" };
 
@@ -249,6 +269,10 @@ export async function readFlagValues(
     doc: instance.doc,
     ...(orgValue !== undefined ? { org: orgValue } : {}),
     ...(projectValue !== undefined ? { project: projectValue } : {}),
+    ...(orgValue === undefined && orgRead?.doc?.unset === true ? { orgUnset: true as const } : {}),
+    ...(projectValue === undefined && projectRead?.doc?.unset === true
+      ? { projectUnset: true as const }
+      : {}),
   };
 }
 
@@ -260,21 +284,26 @@ export async function readFlagValues(
  * who just flipped an override should see it on the page they land on.
  */
 const RECENT_WRITE_TTL_MS = 60_000;
+
+/** What a write left in an override key: a value, a tombstone, or nothing (deleted). */
+type OverrideState = StoredFlagValue | typeof TOMBSTONE | null;
+const TOMBSTONE = Symbol("unset");
+
 const recentWrites = new WeakMap<
   KVNamespace,
-  Map<string, { expires: number; value: StoredFlagValue | null }>
+  Map<string, { expires: number; state: OverrideState }>
 >();
 
-function noteWrite(kv: KVNamespace, key: string, value: StoredFlagValue | null, now: number) {
+function noteWrite(kv: KVNamespace, key: string, state: OverrideState, now: number) {
   let writes = recentWrites.get(kv);
   if (writes === undefined) {
     writes = new Map();
     recentWrites.set(kv, writes);
   }
-  writes.set(key, { expires: now + RECENT_WRITE_TTL_MS, value });
+  writes.set(key, { expires: now + RECENT_WRITE_TTL_MS, state });
   entriesFor(kv).set(key, {
     expires: now + FLAG_CACHE_TTL_MS,
-    doc: value === null ? null : { value },
+    doc: state === null ? null : state === TOMBSTONE ? { unset: true } : { value: state },
   });
 }
 
@@ -288,8 +317,9 @@ export type FlagOverridesRead =
 
 /**
  * A flag's per-org and per-project overrides: its own override keys (listed by
- * prefix), over any legacy ones still in `flag:<name>` (`legacy`). For the
- * admin page only, never per request.
+ * prefix), over any legacy ones in `flag:<name>` (`legacy`). A tombstone hides
+ * its scope's legacy entry and is not listed itself. For the admin page only,
+ * never per request.
  */
 export async function listFlagOverrides(
   kv: KVNamespace,
@@ -298,11 +328,11 @@ export async function listFlagOverrides(
   opts: { now?: number } = {},
 ): Promise<FlagOverridesRead> {
   const now = opts.now ?? Date.now();
-  const found = new Map<string, StoredFlagValue>();
+  const found = new Map<string, StoredFlagValue | typeof TOMBSTONE>();
   try {
     let cursor: string | undefined;
     do {
-      const page = await kv.list<{ value?: unknown }>({
+      const page = await kv.list<{ value?: unknown; unset?: unknown }>({
         prefix: flagOverridePrefix(name),
         ...(cursor !== undefined ? { cursor } : {}),
       });
@@ -313,9 +343,15 @@ export async function listFlagOverrides(
           found.set(key.name, listed);
           continue;
         }
+        if (key.metadata?.unset === true) {
+          found.set(key.name, TOMBSTONE);
+          continue;
+        }
         // Written without metadata: read the key itself.
         const read = await readKey(kv, key.name, { now });
-        if (read.ok && read.doc?.value !== undefined) found.set(key.name, read.doc.value);
+        if (!read.ok) continue;
+        if (read.doc?.value !== undefined) found.set(key.name, read.doc.value);
+        else if (read.doc?.unset === true) found.set(key.name, TOMBSTONE);
       }
       cursor = page.list_complete ? undefined : page.cursor;
     } while (cursor !== undefined);
@@ -324,48 +360,70 @@ export async function listFlagOverrides(
   }
   for (const [key, write] of recentWrites.get(kv) ?? []) {
     if (write.expires <= now || scopeOfKey(name, key) === null) continue;
-    if (write.value === null) found.delete(key);
-    else found.set(key, write.value);
+    if (write.state === null) found.delete(key);
+    else found.set(key, write.state);
   }
   const orgs: Record<string, StoredFlagValue> = { ...(legacy?.orgs ?? {}) };
   const projects: Record<string, StoredFlagValue> = { ...(legacy?.projects ?? {}) };
   for (const [key, value] of found) {
     const scope = scopeOfKey(name, key);
-    if (scope?.kind === "org") orgs[scope.org] = value;
-    if (scope?.kind === "project") projects[scope.project] = value;
+    if (scope?.kind === "org") {
+      if (value === TOMBSTONE) delete orgs[scope.org];
+      else orgs[scope.org] = value;
+    }
+    if (scope?.kind === "project") {
+      if (value === TOMBSTONE) delete projects[scope.project];
+      else projects[scope.project] = value;
+    }
   }
   return { ok: true, orgs, projects };
 }
 
 // --- Writing ----------------------------------------------------------------
 
-async function putValue(
+/** Writes one override key: a value, a tombstone, or (null) nothing. */
+async function putOverride(
   kv: KVNamespace,
   key: string,
-  value: StoredFlagValue | null,
+  state: OverrideState,
   now: number,
 ): Promise<void> {
-  if (value === null) {
+  if (state === null) {
     await kv.delete(key);
+  } else if (state === TOMBSTONE) {
+    // The marker rides in metadata too, so the listing can hide it without a read.
+    await kv.put(key, JSON.stringify({ unset: true }), { metadata: { unset: true } });
   } else {
     // The value rides in metadata too, so listing overrides needs no read per key.
-    await kv.put(key, JSON.stringify({ value }), { metadata: { value } });
+    await kv.put(key, JSON.stringify({ value: state }), { metadata: { value: state } });
   }
-  noteWrite(kv, key, value, now);
+  noteWrite(kv, key, state, now);
+}
+
+/** Whether the legacy document names this org or project scope. */
+function legacyNames(doc: FlagDocument | null, scope: FlagStoreScope): boolean {
+  if (scope.kind === "org") return Object.hasOwn(doc?.orgs ?? {}, scope.org);
+  if (scope.kind === "project") return Object.hasOwn(doc?.projects ?? {}, scope.project);
+  return false;
 }
 
 /**
  * Sets (or, with null, unsets) one scope of a flag, writing that scope's key
- * and, outside the one-time migration below, no other.
+ * and no other. Nothing here ever copies a legacy override into a per-scope
+ * key, so a flip of one scope can never be overwritten by a stale legacy value
+ * written for another flip at the same moment.
  *
- * Migration: when `flag:<name>` still holds legacy overrides, each is first
- * copied to its own key unless that key already exists (a key of its own was
- * set later and wins). Its own key then shadows the legacy entry on every read.
- * The legacy entries are dropped from `flag:<name>` by the next instance-wide
- * write, which rewrites that key anyway, or by unsetting a scope the legacy
- * document names, which would otherwise fall back to the legacy value. Only
- * those two cases rewrite `flag:<name>` for a migration, so a flip of an org or
- * project never rewrites the instance-wide value.
+ * - An org or project value: written to its own key, without reading anything.
+ * - Unsetting an org or project: when the legacy document in `flag:<name>`
+ *   names that scope, a tombstone (`{ unset: true }`) in the scope's own key,
+ *   so the legacy value cannot resurface; otherwise the key is deleted.
+ * - The instance-wide value: `flag:<name>` is rewritten with the new value and
+ *   the legacy overrides it held, carried along unchanged (never added to or
+ *   removed from), so an instance flip neither drops nor resurrects a scope.
+ *   Two instance flips at the same moment are the same scope: last one wins.
+ *
+ * The legacy overrides are never changed by any write, so reading them (past
+ * the cache) before writing is never stale in a way that matters.
  *
  * Throws when KV refuses a read or a write.
  */
@@ -377,67 +435,37 @@ export async function writeFlagScope(
   now: number = Date.now(),
 ): Promise<void> {
   const target = flagScopeKey(name, scope);
-  // Read past the cache: a migration must start from what KV holds now.
+
+  if (scope.kind !== "default" && value !== null) {
+    await putOverride(kv, target, value, now);
+    return;
+  }
+
+  // Read past the cache: the legacy overrides decide what this write leaves.
   const read = await readFlagDocument(kv, name, { fresh: true, now });
   if (!read.ok) throw new Error(`Could not read flag ${name} before writing it`);
   const doc = read.doc;
 
-  if (scope.kind === "default") {
-    if (hasLegacyOverrides(doc)) await copyLegacyOverrides(kv, name, doc, target, now);
-    await putValue(kv, target, value, now);
+  if (scope.kind !== "default") {
+    await putOverride(kv, target, legacyNames(doc, scope) ? TOMBSTONE : null, now);
     return;
   }
 
-  if (hasLegacyOverrides(doc)) {
-    await copyLegacyOverrides(kv, name, doc, target, now);
-    const legacyHasScope =
-      scope.kind === "org"
-        ? Object.hasOwn(doc?.orgs ?? {}, scope.org)
-        : Object.hasOwn(doc?.projects ?? {}, scope.project);
-    if (value === null && legacyHasScope) {
-      // Unsetting must not fall back to the legacy value: drop the legacy
-      // entries (all copied above), keeping the instance-wide value as KV
-      // holds it now.
-      const latest = await readFlagDocument(kv, name, { fresh: true, now });
-      if (!latest.ok) throw new Error(`Could not read flag ${name} before writing it`);
-      if (hasLegacyOverrides(latest.doc)) {
-        await putValue(kv, flagKey(name), latest.doc?.value ?? null, now);
-      }
-    }
-  }
-
-  await putValue(kv, target, value, now);
-}
-
-/** Copies each legacy override to its own key, except `skip` and keys that already exist. */
-async function copyLegacyOverrides(
-  kv: KVNamespace,
-  name: string,
-  doc: FlagDocument | null,
-  skip: string,
-  now: number,
-): Promise<void> {
-  const legacy: Array<[FlagStoreScope, StoredFlagValue]> = [
-    ...Object.entries(doc?.orgs ?? {})
-      .filter(([org]) => isFlagOrg(org))
-      .map(([org, v]): [FlagStoreScope, StoredFlagValue] => [{ kind: "org", org }, v]),
-    ...Object.entries(doc?.projects ?? {})
-      .filter(([project]) => isFlagProject(project))
-      .map(([project, v]): [FlagStoreScope, StoredFlagValue] => [{ kind: "project", project }, v]),
-  ];
-  for (const [legacyScope, legacyValue] of legacy) {
-    const key = flagScopeKey(name, legacyScope);
-    if (key === skip) continue;
-    if ((await kv.get(key)) !== null) continue;
-    await putValue(kv, key, legacyValue, now);
-  }
+  const next: FlagDocument = {
+    ...(value !== null ? { value } : {}),
+    ...(doc?.orgs !== undefined && Object.keys(doc.orgs).length > 0 ? { orgs: doc.orgs } : {}),
+    ...(doc?.projects !== undefined && Object.keys(doc.projects).length > 0
+      ? { projects: doc.projects }
+      : {}),
+  };
+  await writeFlagDocument(kv, name, next, now);
 }
 
 /**
- * Writes `flag:<name>` as a whole document (null deletes it), refreshing this
- * isolate's cache: the pre-SI-267 single-document writer, kept for tests that
- * set up a legacy document or an instance-wide value. Flips go through
- * {@link writeFlagScope}.
+ * Writes `flag:<name>` as a whole document (null, or one with no value and no
+ * legacy overrides, deletes it), refreshing this isolate's cache. Flips go
+ * through {@link writeFlagScope}, which uses this for the instance-wide value;
+ * tests use it to set up a legacy document.
  */
 export async function writeFlagDocument(
   kv: KVNamespace,
