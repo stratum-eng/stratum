@@ -3,6 +3,11 @@
  * migrations/111_org_invites.sql. The org routes create and withdraw them;
  * the sign-up gate (`src/beta/signup-access.ts`) reads, claims and records
  * them the way it does instance invites.
+ *
+ * An invite names its invitee by email or, since migration 112 (SI-250), by
+ * GitHub account: GitHub's numeric user id, resolved from a login when the
+ * invite is sent. A GitHub invite is matched on that id only, never on a login
+ * or an email.
  */
 import { normalizeInviteValue } from "./signup-invites";
 
@@ -20,7 +25,12 @@ export type OrgInviteRole = "member" | "admin";
 export interface OrgInvite {
   id: string;
   orgId: string;
-  email: string;
+  /** The invited address, lowercased; null on a GitHub invite. */
+  email: string | null;
+  /** GitHub's numeric user id, as text, on a GitHub invite; else null. */
+  githubId: string | null;
+  /** The GitHub login when the invite was sent, for display only. */
+  githubLogin: string | null;
   role: OrgInviteRole;
   invitedBy: string;
   createdAt: string;
@@ -36,7 +46,9 @@ export type OrgInviteState = "open" | "expired" | "accepted" | "withdrawn";
 interface OrgInviteRow {
   id: string;
   org_id: string;
-  email: string;
+  email: string | null;
+  github_id: string | null;
+  github_login: string | null;
   role: string;
   invited_by: string;
   created_at: string;
@@ -47,7 +59,7 @@ interface OrgInviteRow {
 }
 
 const COLUMNS =
-  "id, org_id, email, role, invited_by, created_at, expires_at, accepted_at, accepted_user_id, withdrawn_at";
+  "id, org_id, email, github_id, github_login, role, invited_by, created_at, expires_at, accepted_at, accepted_user_id, withdrawn_at";
 
 const ORG_INVITE_ID = /^oinv_[0-9a-f]{32}$/;
 
@@ -61,6 +73,8 @@ function fromRow(row: OrgInviteRow): OrgInvite {
     id: row.id,
     orgId: row.org_id,
     email: row.email,
+    githubId: row.github_id,
+    githubLogin: row.github_login,
     role: row.role === "admin" ? "admin" : "member",
     invitedBy: row.invited_by,
     createdAt: row.created_at,
@@ -108,23 +122,65 @@ export async function findOpenOrgInvite(
 }
 
 /**
- * The open invite to one org addressed to this email, if there is one: what
- * an existing account accepts (SI-239).
+ * The open invite that admits this GitHub account, if any (SI-250): the
+ * oldest unused, unwithdrawn, unexpired one. `githubId` must be the numeric id
+ * GitHub itself reported at sign-in. Throws on a failed read.
  */
-export async function findOpenOrgInviteForOrg(
+export async function findOpenOrgInviteForGithub(
   db: D1Database,
-  orgId: string,
-  email: string,
+  githubId: string,
   now: Date = new Date(),
 ): Promise<OrgInvite | null> {
   const row = await db
     .prepare(
       `SELECT ${COLUMNS} FROM org_invites
-        WHERE org_id = ? AND email = ? AND accepted_at IS NULL AND withdrawn_at IS NULL
+        WHERE github_id = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
+          AND org_id IN (SELECT id FROM orgs)
+        ORDER BY created_at LIMIT 1`,
+    )
+    .bind(githubId, now.toISOString())
+    .first<OrgInviteRow>();
+  return row ? fromRow(row) : null;
+}
+
+/**
+ * Who an invite may go to: the account's own verified email and, when the
+ * account is linked to a GitHub account, that account's numeric id. Never a
+ * value from the request.
+ */
+export interface InviteeIdentity {
+  email: string;
+  githubId?: string | undefined;
+}
+
+/** The SQL that matches an invite to an invitee, with its bound values. */
+function inviteeMatch(invitee: InviteeIdentity): { sql: string; values: string[] } {
+  const email = normalizeInviteValue(invitee.email);
+  return invitee.githubId !== undefined && invitee.githubId !== ""
+    ? { sql: "(email = ? OR github_id = ?)", values: [email, invitee.githubId] }
+    : { sql: "email = ?", values: [email] };
+}
+
+/**
+ * The open invite to one org addressed to this invitee, if there is one: what
+ * an existing account accepts (SI-239), by its email or its linked GitHub
+ * account (SI-250).
+ */
+export async function findOpenOrgInviteForOrg(
+  db: D1Database,
+  orgId: string,
+  invitee: InviteeIdentity,
+  now: Date = new Date(),
+): Promise<OrgInvite | null> {
+  const match = inviteeMatch(invitee);
+  const row = await db
+    .prepare(
+      `SELECT ${COLUMNS} FROM org_invites
+        WHERE org_id = ? AND ${match.sql} AND accepted_at IS NULL AND withdrawn_at IS NULL
           AND expires_at > ?
         ORDER BY created_at LIMIT 1`,
     )
-    .bind(orgId, normalizeInviteValue(email), now.toISOString())
+    .bind(orgId, ...match.values, now.toISOString())
     .first<OrgInviteRow>();
   return row ? fromRow(row) : null;
 }
@@ -136,40 +192,42 @@ export async function findOpenOrgInviteForOrg(
  */
 export async function listOpenOrgInvitesForEmail(
   db: D1Database,
-  email: string,
+  invitee: InviteeIdentity,
   now: Date = new Date(),
 ): Promise<OrgInvite[]> {
+  const match = inviteeMatch(invitee);
   const result = await db
     .prepare(
       `SELECT ${COLUMNS} FROM org_invites
-        WHERE email = ? AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
+        WHERE ${match.sql} AND accepted_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?
           AND org_id IN (SELECT id FROM orgs)
         ORDER BY created_at LIMIT 50`,
     )
-    .bind(normalizeInviteValue(email), now.toISOString())
+    .bind(...match.values, now.toISOString())
     .all<OrgInviteRow>();
   return (result.results ?? []).map(fromRow);
 }
 
 /**
  * The invitee turning an open invite down (SI-246): closed like a withdrawal,
- * but only by the address it names, in the org it is for. False when it was
+ * but only by the address or GitHub account it names, in the org it is for. False when it was
  * already used, withdrawn or expired, or names another address or org.
  */
 export async function declineOrgInvite(
   db: D1Database,
   id: string,
-  opts: { orgId: string; email: string },
+  opts: { orgId: string } & InviteeIdentity,
   now: Date = new Date(),
 ): Promise<boolean> {
   const at = now.toISOString();
+  const match = inviteeMatch(opts);
   const result = await db
     .prepare(
       `UPDATE org_invites SET withdrawn_at = ?
-        WHERE id = ? AND org_id = ? AND email = ? AND accepted_at IS NULL
+        WHERE id = ? AND org_id = ? AND ${match.sql} AND accepted_at IS NULL
           AND withdrawn_at IS NULL AND expires_at > ?`,
     )
-    .bind(at, id, opts.orgId, normalizeInviteValue(opts.email), at)
+    .bind(at, id, opts.orgId, ...match.values, at)
     .run();
   return (result.meta?.changes ?? 0) > 0;
 }
@@ -247,6 +305,12 @@ export async function listAllOrgInvites(db: D1Database): Promise<OrgInvite[]> {
   return (results ?? []).map(fromRow);
 }
 
+/** A GitHub account an invite names: its numeric id (as text) and its login when sent. */
+export interface GithubInvitee {
+  id: string;
+  login: string;
+}
+
 export class OrgInviteLimitError extends Error {}
 export class DuplicateOrgInviteError extends Error {}
 
@@ -255,19 +319,27 @@ export class DuplicateOrgInviteError extends Error {}
  * holds fewer than `limit` open invites, so two sends at once can't both slip
  * under the cap. An invite withdrawn in the last day still counts, so
  * withdrawing and sending again can't turn the cap into a stream of emails.
- * An expired unused invite to the same email is withdrawn first. Throws
- * OrgInviteLimitError at the cap and DuplicateOrgInviteError when the email
+ * Email and GitHub invites count toward the same cap. An expired unused invite
+ * to the same address or GitHub account is withdrawn first. Throws
+ * OrgInviteLimitError at the cap and DuplicateOrgInviteError when the invitee
  * already has an open invite from this org.
  */
 export async function createOrgInvite(
   db: D1Database,
-  input: { orgId: string; email: string; role: OrgInviteRole; invitedBy: string; limit: number },
+  input: {
+    orgId: string;
+    role: OrgInviteRole;
+    invitedBy: string;
+    limit: number;
+  } & ({ email: string; github?: undefined } | { email?: undefined; github: GithubInvitee }),
   now: Date = new Date(),
 ): Promise<OrgInvite> {
   const invite: OrgInvite = {
     id: `oinv_${crypto.randomUUID().replaceAll("-", "")}`,
     orgId: input.orgId,
-    email: normalizeInviteValue(input.email),
+    email: input.email !== undefined ? normalizeInviteValue(input.email) : null,
+    githubId: input.github?.id ?? null,
+    githubLogin: input.github?.login ?? null,
     role: input.role,
     invitedBy: input.invitedBy,
     createdAt: now.toISOString(),
@@ -276,23 +348,25 @@ export async function createOrgInvite(
     acceptedUserId: null,
     withdrawnAt: null,
   };
-  // Close an expired invite to the same address so the unique index allows a
+  // Close an expired invite to the same invitee so the unique index allows a
   // new one. It is stamped with its own expiry, not now, so it never counts as
   // a recent withdrawal against the cap (SI-245).
+  const sameInvitee = invite.githubId !== null ? "github_id = ?" : "email = ?";
   await db
     .prepare(
       `UPDATE org_invites SET withdrawn_at = expires_at
-        WHERE org_id = ? AND email = ? AND accepted_at IS NULL AND withdrawn_at IS NULL
+        WHERE org_id = ? AND ${sameInvitee} AND accepted_at IS NULL AND withdrawn_at IS NULL
           AND expires_at <= ?`,
     )
-    .bind(invite.orgId, invite.email, invite.createdAt)
+    .bind(invite.orgId, invite.githubId ?? invite.email, invite.createdAt)
     .run();
   let changes: number;
   try {
     const result = await db
       .prepare(
-        `INSERT INTO org_invites (id, org_id, email, role, invited_by, created_at, expires_at)
-         SELECT ?, ?, ?, ?, ?, ?, ?
+        `INSERT INTO org_invites (id, org_id, email, github_id, github_login, role, invited_by,
+           created_at, expires_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE (SELECT COUNT(*) FROM org_invites
                   WHERE org_id = ? AND accepted_at IS NULL
                     AND ((withdrawn_at IS NULL AND expires_at > ?)
@@ -302,6 +376,8 @@ export async function createOrgInvite(
         invite.id,
         invite.orgId,
         invite.email,
+        invite.githubId,
+        invite.githubLogin,
         invite.role,
         invite.invitedBy,
         invite.createdAt,
