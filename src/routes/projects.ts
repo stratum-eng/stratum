@@ -3391,17 +3391,32 @@ app.post("/:namespace/:slug/move", async (c) => {
     return notFound("Project", `${namespace}/${slug}`);
   }
 
-  const body = await readJsonWithLimit<{ org?: unknown; confirm?: unknown }>(
-    c,
-    MAX_PROJECT_DELETE_BODY_BYTES,
-    logger,
-  ).catch(() => ({}) as { org?: unknown; confirm?: unknown });
-  if (body instanceof Response) return body;
+  // The settings page posts a form; it gets a page back, never JSON.
+  const isJson = c.req.header("content-type")?.includes("application/json") ?? false;
+  const settingsPath = `/${project.namespace}/${project.slug}/settings`;
+  const backToSettings = (code: string) =>
+    c.redirect(`${settingsPath}?move_error=${encodeURIComponent(code)}#move`, 303);
+
+  let body: { org?: unknown; confirm?: unknown };
+  if (isJson) {
+    const parsed = await readJsonWithLimit<{ org?: unknown; confirm?: unknown }>(
+      c,
+      MAX_PROJECT_DELETE_BODY_BYTES,
+      logger,
+    ).catch(() => ({}) as { org?: unknown; confirm?: unknown });
+    if (parsed instanceof Response) return parsed;
+    body = parsed;
+  } else {
+    const form = await c.req.parseBody();
+    body = { org: form.org, confirm: form.confirm };
+  }
   if (typeof body.org !== "string" || body.org === "") {
+    if (!isJson) return backToSettings("ORG_NOT_FOUND");
     return badRequest("org must be the slug of the organization to move the project into");
   }
   const expected = `${project.namespace}/${project.slug}`;
   if (body.confirm !== expected) {
+    if (!isJson) return backToSettings("CONFIRM");
     return badRequest(`Confirmation must exactly equal "${expected}"`);
   }
 
@@ -3412,7 +3427,13 @@ app.post("/:namespace/:slug/move", async (c) => {
     binding: credentialBindingFrom(c),
     waitUntil: getWaitUntil(c),
   });
-  if (!moved.success) return appError(moved.error);
+  if (!moved.success) {
+    if (!isJson && moved.error.statusCode < 500) return backToSettings(moved.error.code);
+    return appError(moved.error);
+  }
+  if (!isJson) {
+    return c.redirect(`/${moved.data.project.namespace}/${moved.data.project.slug}/settings`, 303);
+  }
   return c.json({
     project: moved.data.project,
     from: `${moved.data.from.namespace}/${moved.data.from.slug}`,
