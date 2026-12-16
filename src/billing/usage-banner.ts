@@ -171,7 +171,7 @@ export async function loadUsageBanner(
     for (const notice of notices) {
       if (!worst || notice.used / notice.limit > worst.used / worst.limit) worst = notice;
     }
-    return worst === null ? null : { ...worst, enforcing: enforcementBinding(env) };
+    return worst === null ? null : { ...worst, enforcing: await enforcementBinding(env) };
   } catch (error) {
     logger.debug("Usage banner unreadable; rendering without it", {
       userId,

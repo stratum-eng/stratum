@@ -31,6 +31,7 @@
  * below.
  */
 
+import { type FlagEnv, flags } from "../flags";
 import { createLogger } from "../utils/logger";
 
 const logger = createLogger({ component: "WebAnalytics" });
@@ -157,15 +158,26 @@ export function isSelfReferential(target: string, requestOrigin: string): boolea
  * who left browser analytics off running a PostHog relay on their own origin
  * and their own subrequest budget.
  */
-export function browserAnalyticsEnabled(env: {
-  POSTHOG_PUBLIC_KEY?: string;
-  STRATUM_TELEMETRY_DISABLED?: string;
-  BROWSER_ANALYTICS?: string;
-}): boolean {
+export async function browserAnalyticsEnabled(
+  env: FlagEnv & {
+    POSTHOG_PUBLIC_KEY?: string;
+    STRATUM_TELEMETRY_DISABLED?: string;
+  },
+): Promise<boolean> {
   if (env.STRATUM_TELEMETRY_DISABLED === "true") return false;
-  if (!browserAnalyticsSwitchedOn(env.BROWSER_ANALYTICS)) return false;
   const token = env.POSTHOG_PUBLIC_KEY?.trim();
-  return token !== undefined && token !== "" && PROJECT_TOKEN_PATTERN.test(token);
+  if (token === undefined || token === "" || !PROJECT_TOKEN_PATTERN.test(token)) return false;
+  // The key is checked first so an instance without one never reads the flag.
+  return browserAnalyticsSwitch(env);
+}
+
+/**
+ * The code-side switch as this request sees it: the `browser-analytics` flag
+ * (SI-264), whose env var fallback is `BROWSER_ANALYTICS` read by
+ * {@link browserAnalyticsSwitchedOn}.
+ */
+export async function browserAnalyticsSwitch(env: FlagEnv): Promise<boolean> {
+  return flags.getBoolean(env, "browser-analytics");
 }
 
 /**

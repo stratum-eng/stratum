@@ -1,4 +1,5 @@
 import { type Context, Hono } from "hono";
+import { flags, projectFlagScope } from "../flags";
 import { type EventActor, emitEvent } from "../queue/events";
 import { dispatchEvaluationRun } from "../services/evaluation-run";
 import { ARTIFACTS_FILE_LIMIT_BYTES, formatFileBytes } from "../services/import-size-check";
@@ -814,7 +815,8 @@ app.post("/:namespace/:slug/workspaces/:name/update", async (c) => {
 async function stageCommittedTree(
   c: Context<{ Bindings: Env }>,
   logger: ReturnType<typeof createLogger>,
-  project: FencedProject,
+  // Callers hand in the project entry, whose namespace and slug scope the flag.
+  project: FencedProject & { namespace?: string; slug?: string },
   workspace: { name: string; createdAt: string },
   fs: NodeFS,
   dir: string,
@@ -824,7 +826,10 @@ async function stageCommittedTree(
   // Stage the tip tree to R2 for the fetch-free merge path (ADR 004). Best-effort:
   // a staging failure must not fail the commit — the merge falls back to the cold
   // path when no staged tree is present.
-  if (c.env.REPO_DO_ENABLED === "true" && c.env.REPO_OBJECTS) {
+  if (
+    c.env.REPO_OBJECTS &&
+    (await flags.getBoolean(c.env, "repo-do-enabled", projectFlagScope(project)))
+  ) {
     const stageResult = await stageWorkspaceTree(
       c.env.REPO_OBJECTS,
       stagedTreeKey(project.id, workspaceName),

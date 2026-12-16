@@ -362,6 +362,7 @@ name = "EMAIL"
 # Browser analytics in the app also needs this set to "on" (SI-188). The key can
 # arrive from a deploy-time --var; this flag can't, so turning analytics on is a
 # reviewed change to this file. Anything but "on" leaves it off.
+# Runtime flag `browser-analytics` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 BROWSER_ANALYTICS = "off"
 POSTHOG_HOST = "https://app.posthog.com"
 # Terms and Privacy pages (SI-261): /terms, /privacy and the links to them in
@@ -377,9 +378,15 @@ STRATUM_ENVIRONMENT = "development"
 # envs do NOT inherit top-level vars, so staging/production (which re-declare
 # their own [vars]) leave this unset and the route stays inert there.
 DEV_LOGIN_ENABLED = "true"
+# Runtime feature flags (SI-264): unset or "kv" reads flags from this
+# instance's KV store; "flagship" with a [[flagship]] FLAGS binding reads
+# Cloudflare Flagship first. Every flag falls back to its var. Left unset in
+# every environment here; see docs/developer/feature-flags.md.
+# FLAG_PROVIDER = "flagship"
 # RepoDO fast-forward path (ADR 004, Phase 1). Default off: merges take the proven
 # cold path. Flip to "true" to enable the fast-forward ref authority (and to run
 # the benchmark "after" number). This is the kill switch / rollback.
+# Runtime flag `repo-do-enabled` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 REPO_DO_ENABLED = "false"
 # EU-only: restrict every Durable Object (all four classes) to a Cloudflare
 # jurisdiction: "eu", "us" or "fedramp". Unset, or set to the empty string, =
@@ -436,6 +443,7 @@ REPO_DO_ENABLED = "false"
 # To switch first-party CI checks off for a project without refusing it (no
 # check runs, nothing posted to its pull requests; for a project that runs the
 # same steps elsewhere), list it the same way:
+# Runtime flag `ci-checks-paused-projects` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 #      CI_CHECKS_PAUSED_PROJECTS = "@acme/api"
 # Set these to your own host when self-hosting (and register the callback URLs
 # in your GitHub/Google OAuth apps):
@@ -453,11 +461,13 @@ GOOGLE_REDIRECT_URI = "http://localhost:8787/auth/google/callback"
 # accepted, matching what /admit returns. REFERRAL_SERVICE_URL alone (without
 # BETA_GATE) still enables that listing, so codes minted while the gate was on
 # stay visible to their owners after it is switched off.
+# Runtime flag `beta-gate` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 # BETA_GATE = "1"
 # REFERRAL_SERVICE_URL = "https://your-referral-service.example.com"
 # Invite-only sign-up (SI-172), independent of the beta gate: new accounts only
 # for emails or GitHub logins an admin invited at /api/admin/signup-invites.
 # With the beta gate also on, a valid referral code admits too.
+# Runtime flag `signup-mode` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 # SIGNUP_MODE = "invite-only"
 # SIGNUP_WAITLIST_URL = "https://example.com/waitlist"
 # Org admins can invite teammates through the gate (SI-239). How many open
@@ -483,6 +493,7 @@ GOOGLE_REDIRECT_URI = "http://localhost:8787/auth/google/callback"
 # DEV_LOGIN_ENABLED is spelled out per env. Setting it WITHOUT
 # BILLING_SERVICE_URL is enforcement that looks on and does nothing;
 # `entitlementsConfigError` (src/middleware/config-guard.ts) logs exactly that.
+# Runtime flag `entitlements-enforce` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 ENTITLEMENTS_ENFORCE = "0"
 #
 # The evaluator's provider allowlist, and the ONLY place a provider endpoint may
@@ -609,6 +620,7 @@ ENTITLEMENTS_ENFORCE = "0"
 # and records the verdict the inline run would have; one that cannot run fails
 # the change closed. Unset or "off", the default, every review runs inline.
 # Per-env, like every var here.
+# Runtime flag `async-review` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 # ASYNC_REVIEW = "advisory"
 #
 # A review job's time budget in milliseconds, in place of the inline review's
@@ -876,6 +888,7 @@ GITHUB_APP_SLUG = "stratum-eng"
 # Browser analytics in the app also needs this set to "on" (SI-188). The key can
 # arrive from a deploy-time --var; this flag can't, so turning analytics on is a
 # reviewed change to this file. Anything but "on" leaves it off.
+# Runtime flag `browser-analytics` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 BROWSER_ANALYTICS = "off"
 POSTHOG_HOST = "https://app.posthog.com"
 # Segments this environment's analytics (see top-level [vars]). Declared per-env
@@ -896,10 +909,12 @@ CI_EXECUTOR_PROJECTS = "@stratum/stratum"
 # (Dec 11). This switches them off for our project: no executor jobs and no
 # stratum/check/* statuses. The executor stays deployed for other projects.
 # Delete this line to switch them back on.
+# Runtime flag `ci-checks-paused-projects` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 CI_CHECKS_PAUSED_PROJECTS = "@stratum/stratum"
 # AI reviews run as their own reviewer jobs, blocking ones included, with a
 # 10-minute budget (SI-33; see the commented examples under [vars]). Remove
 # both lines to go back to inline reviews.
+# Runtime flag `async-review` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 ASYNC_REVIEW = "all"
 ASYNC_REVIEW_TIMEOUT_MS = "600000"
 # Telemetry kill switch. Must be declared here, not only at top level — named
@@ -947,9 +962,11 @@ DEV_LOGIN_ENABLED = "false"
 # binding (staging has one) — without it the fast path throws "REPO_OBJECTS not
 # bound" at merge time and workspace staging silently no-ops. The config-guard
 # middleware logs an error if this is set "true" with no bucket bound.
+# Runtime flag `repo-do-enabled` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 REPO_DO_ENABLED = "false"
 # Gated git push (ADR 005 slice 2b) — off until validated on staging; pushes to
 # a project URL keep getting the in-protocol refusal pointing at workspaces.
+# Runtime flag `git-push-gated-enabled` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 GIT_PUSH_GATED_ENABLED = "false"
 # Production OAuth callbacks. The matching callback URLs must also be registered
 # in the GitHub and Google OAuth app settings.
@@ -969,12 +986,14 @@ EMAIL_FROM_ADDRESS = "noreply@app.usestratum.dev"
 # the custom domain). REFERRAL_SERVICE_SECRET is set out-of-band via
 # `wrangler secret put` and must match the stratum-landing Worker. Staging keeps
 # the gate ON so the invite path stays exercised end-to-end.
+# Runtime flag `beta-gate` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 BETA_GATE = "0"
 REFERRAL_SERVICE_URL = "https://referral.usestratum.dev"
 # Invite-only for now (SI-172): a new account is created only for an email or
 # GitHub login on the invite list, which an admin manages at
 # /api/admin/signup-invites (no deploy needed). Existing accounts, their
 # sessions and tokens are unaffected. Remove both lines to reopen sign-up.
+# Runtime flag `signup-mode` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 SIGNUP_MODE = "invite-only"
 SIGNUP_WAITLIST_URL = "https://usestratum.dev"
 # Usage metering / entitlements / BYOK. Declared here as well as at top level
@@ -985,6 +1004,7 @@ SIGNUP_WAITLIST_URL = "https://usestratum.dev"
 # BILLING_SERVICE_URL = "https://<the cloud billing service host>"
 # Observe-only: the limits are measured for a period before they gate anything
 # (PRD Goal 3 — metering is always on, enforcement is a separate switch).
+# Runtime flag `entitlements-enforce` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 ENTITLEMENTS_ENFORCE = "0"
 # Operator-configured LLM provider allowlist; unset = Workers AI only, which is
 # what production runs on today. A project opts in by naming one of these in its
@@ -1237,6 +1257,7 @@ service = "stratum-ci-executor-staging"
 # Browser analytics in the app also needs this set to "on" (SI-188). The key can
 # arrive from a deploy-time --var; this flag can't, so turning analytics on is a
 # reviewed change to this file. Anything but "on" leaves it off.
+# Runtime flag `browser-analytics` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 BROWSER_ANALYTICS = "off"
 POSTHOG_HOST = "https://app.posthog.com"
 # Segments this environment's analytics (see top-level [vars]). Declared per-env
@@ -1246,6 +1267,7 @@ STRATUM_ENVIRONMENT = "staging"
 # AI reviews run as their own reviewer jobs, blocking ones included, with a
 # 10-minute budget (SI-33; see the commented examples under [vars]). Staging
 # first, then production.
+# Runtime flag `async-review` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 ASYNC_REVIEW = "all"
 ASYNC_REVIEW_TIMEOUT_MS = "600000"
 # The same gateway as production: one place to see and cap all review spend,
@@ -1268,6 +1290,7 @@ CI_EXECUTOR_PROJECTS = "@stratum/stratum"
 # (Dec 11). This switches them off for our project: no executor jobs and no
 # stratum/check/* statuses. The executor stays deployed for other projects.
 # Delete this line to switch them back on.
+# Runtime flag `ci-checks-paused-projects` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 CI_CHECKS_PAUSED_PROJECTS = "@stratum/stratum"
 # Telemetry kill switch; must be declared per-env (see env.production.vars).
 # STRATUM_TELEMETRY_DISABLED = "true"
@@ -1277,16 +1300,19 @@ TELEMETRY_CONSENT_AT_SIGNUP = "true"
 DEV_LOGIN_ENABLED = "false"
 # RepoDO + R2 merge path (ADR 004). "true" on staging: workspace commits stage to
 # R2 and merges route through the fetch-free R2 path (cold path as fallback).
+# Runtime flag `repo-do-enabled` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 REPO_DO_ENABLED = "true"
 # Gated git push (ADR 005 slice 2b): a push to a project's default branch lands
 # on a server-managed workspace and opens an eval-gated change. Staging-first;
 # flip production once validated end-to-end against real Artifacts.
+# Runtime flag `git-push-gated-enabled` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 GIT_PUSH_GATED_ENABLED = "true"
 OAUTH_REDIRECT_URI = "https://staging.app.usestratum.dev/auth/github/callback"
 GOOGLE_REDIRECT_URI = "https://staging.app.usestratum.dev/auth/google/callback"
 EMAIL_FROM_ADDRESS = "noreply@staging.app.usestratum.dev"
 # Closed beta — validate the invite gate on staging before prod. Points at the
 # live stratum-landing Worker (see [env.production.vars] cutover note).
+# Runtime flag `beta-gate` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 BETA_GATE = "1"
 REFERRAL_SERVICE_URL = "https://referral.usestratum.dev"
 # Usage metering / entitlements / BYOK; declared per env (see [env.production.vars]
@@ -1296,6 +1322,7 @@ REFERRAL_SERVICE_URL = "https://referral.usestratum.dev"
 # Staging is where enforcement gets validated first, as with every other flag
 # here — but only once the billing service is live and a period of observation
 # has produced real numbers. Off until then.
+# Runtime flag `entitlements-enforce` falls back to this var (SI-264); see docs/developer/feature-flags.md.
 ENTITLEMENTS_ENFORCE = "0"
 # Operator-configured LLM provider allowlist; unset = Workers AI only. Staging is
 # where a new provider entry gets exercised end-to-end before production, since a

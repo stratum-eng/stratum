@@ -248,8 +248,8 @@ app.get("/", async (c) => {
   // silently replaced by one they already decided against.
   const typed = c.req.query("username");
   const username = typed !== undefined ? typed : (record.suggestedUsername ?? "");
-  const betaGate = betaGateEnabled(c.env);
-  const inviteOnly = inviteOnlySignup(c.env);
+  const betaGate = await betaGateEnabled(c.env);
+  const inviteOnly = await inviteOnlySignup(c.env);
   const providerLabel = PROVIDER_LABEL[record.provider];
 
   // Invite-only with no code to offer instead (SI-172): an identity that isn't

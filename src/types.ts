@@ -229,6 +229,24 @@ export interface Env {
   ARTIFACTS: ArtifactsNamespace;
   STATE: KVNamespace;
   DB: D1Database;
+  /**
+   * Where runtime feature flags are read (SI-264, `src/flags.ts`). `"flagship"`
+   * with a `FLAGS` binding reads them from Cloudflare Flagship; anything else,
+   * unset included, reads them from this instance's own KV store (`STATE`,
+   * keys under `flag:`). Every flag falls back to its env var last.
+   */
+  FLAG_PROVIDER?: string;
+  /** The Cloudflare Flagship binding (`[[flagship]] binding = "FLAGS"`). Optional: unbound, flags come from KV. */
+  FLAGS?: Flagship;
+  /**
+   * A Flagship app-scoped API token with write access (secret). With it, and
+   * `CLOUDFLARE_ACCOUNT_ID` and `FLAGSHIP_APP_ID`, a flip on `/admin/flags`
+   * under Flagship sets the flag through the Flagship API. Without it the page
+   * is read-only under Flagship. Never logged or rendered.
+   */
+  FLAGSHIP_API_TOKEN?: string;
+  /** The Flagship app id the `FLAGS` binding reads, for writes through the Flagship API. Not a secret. */
+  FLAGSHIP_APP_ID?: string;
   POSTHOG_API_KEY?: string;
   /**
    * The PostHog **project** token, published in every page of HTML.

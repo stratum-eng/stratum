@@ -25,6 +25,7 @@ import type { EventQueueMessage } from "./queue/events";
 import { handleImportQueue } from "./queue/import-queue";
 import { handleMirrorQueue } from "./queue/mirror-queue";
 import { handleReviewQueue } from "./queue/review-queue";
+import { adminFlagsRouter } from "./routes/admin-flags";
 import { adminInvitesRouter } from "./routes/admin-invites";
 import { agentReviewCallbackRouter } from "./routes/agent-reviews";
 import { agentSignupRouter } from "./routes/agent-signup";
@@ -45,6 +46,7 @@ import {
   projectDeploymentsRouter,
 } from "./routes/deployments";
 import { emailAuthRouter } from "./routes/email-auth";
+import { flagsRouter } from "./routes/flags";
 import { NEW_PROJECT_FORM_PATHS, newProjectFormFallback } from "./routes/form-pages";
 import { gitHttpRouter } from "./routes/git-http";
 import { githubAppRouter } from "./routes/github-app";
@@ -280,6 +282,8 @@ app.route("/api/admin/restore", restoreRouter);
 app.route("/api/admin/deletion-jobs", deletionJobsRouter);
 app.route("/api/admin/backfill-project-id", backfillRouter);
 app.route("/api/admin/signup-invites", signupInvitesRouter);
+// Runtime feature flags (SI-264): the instance admin's browser session only.
+app.route("/api/admin/flags", flagsRouter);
 
 // Redirects from old /ui/* URLs to new paths (backward compatibility)
 app.get("/ui", (c) => c.redirect("/", 301));
@@ -394,6 +398,8 @@ app.route("/", gitHttpRouter);
 // The sign-up invites page for the instance admin (SI-221), ahead of uiRouter
 // and its /:namespace/:slug catch-all.
 app.route("/admin/invites", adminInvitesRouter);
+// The feature flags page for the instance admin (SI-264), ahead of uiRouter too.
+app.route("/admin/flags", adminFlagsRouter);
 
 // An org admin's invites page (SI-244), ahead of uiRouter too.
 app.route("/orgs", orgInvitesPageRouter);

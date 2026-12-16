@@ -288,7 +288,7 @@ async function send(
     // What happens at 100% is a question about whether limits BIND, not about
     // whether they exist: during the observe-only month nothing is refused, and
     // a mail that says otherwise is teaching people to disbelieve it later.
-    enforcing: enforcementBinding(env),
+    enforcing: await enforcementBinding(env),
   });
   await env.EMAIL.send({
     to: user.data.email,

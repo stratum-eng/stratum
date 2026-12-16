@@ -205,7 +205,7 @@ export const posthogProxyRouter = new Hono<{ Bindings: Env }>();
  */
 posthogProxyRouter.get("/static/:version/array.js", async (c) => {
   // Nothing to serve on an instance that never injects the SDK.
-  if (!browserAnalyticsEnabled(c.env)) return c.notFound();
+  if (!(await browserAnalyticsEnabled(c.env))) return c.notFound();
 
   // Only the pinned version, not any semver. Serving an arbitrary version would
   // make this a general jsDelivr proxy and would defeat the pinning guarantee
@@ -268,7 +268,7 @@ posthogProxyRouter.all("/*", async (c) => {
   // anything. Suppressing the script only stops NEW page loads; a tab opened
   // before the user opted out keeps posting, and this is the point that can
   // still refuse it.
-  if (!browserAnalyticsEnabled(c.env)) return noContent();
+  if (!(await browserAnalyticsEnabled(c.env))) return noContent();
   if (c.get("telemetryOptOut") === true) return noContent();
 
   if (!ALLOWED_METHODS.has(request.method)) {

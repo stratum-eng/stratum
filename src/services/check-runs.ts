@@ -697,7 +697,7 @@ export async function dispatchChecks(
   const entries = checksEntries(target.policy);
   // The operator switched this project's first-party CI off: no runs, so
   // nothing reaches the executor or sits pending on the pull request.
-  const paused = target.policy.ci !== undefined && ciChecksPaused(env, target.project);
+  const paused = target.policy.ci !== undefined && (await ciChecksPaused(env, target.project));
   if (paused) {
     logger.info("First-party CI is paused for this project; no CI job dispatched", {
       changeId: target.changeId,
@@ -840,7 +840,7 @@ export async function rerunCheck(
   }
   // `entry` is a `checks` evaluator's entry, never a CI step: the policy
   // parser refuses a name both declare. So a CI step always lands here.
-  if (entry === undefined && ci !== undefined && ciChecksPaused(env, project)) {
+  if (entry === undefined && ci !== undefined && (await ciChecksPaused(env, project))) {
     return err(
       new AppError(
         "First-party CI is switched off for this project on this instance",

@@ -13,6 +13,7 @@
 import { diffTouchesProtectedConfig } from "../evaluation";
 import { diffFilePaths } from "../evaluation/diff-lines";
 import type { EvalPolicy, EvalResult } from "../evaluation/types";
+import { type FlagEnv, type FlagScope, flags, projectFlagScope } from "../flags";
 import { reportStandingVerdict } from "../github/report-standing";
 import { buildEvaluationReport } from "../github/sync";
 import { emitEvent } from "../queue/events";
@@ -111,11 +112,15 @@ export interface EvaluationRunOptions {
 }
 
 /**
- * The `ASYNC_REVIEW` switch (SI-33). Anything but "advisory" or "all" is off.
+ * The `async-review` flag (SI-33, a runtime flag since SI-264; its env var
+ * fallback is `ASYNC_REVIEW`). Anything but "advisory" or "all" is off.
  * "advisory" defers advisory AI reviews; "all" defers blocking ones too.
  */
-export function asyncReviewMode(env: Pick<Env, "ASYNC_REVIEW">): "off" | "advisory" | "all" {
-  const value = env.ASYNC_REVIEW?.trim().toLowerCase();
+export async function asyncReviewMode(
+  env: FlagEnv,
+  scope: FlagScope = {},
+): Promise<"off" | "advisory" | "all"> {
+  const value = await flags.getString(env, "async-review", scope);
   return value === "advisory" || value === "all" ? value : "off";
 }
 
@@ -254,7 +259,10 @@ export async function runEvaluationJob(
     if (!latest.success) return latest.error.code !== "NOT_FOUND";
     return latest.data.status === "evaluating" && latest.data.evalRunId === runId;
   };
-  const reviewMode = options.allowAsyncReview === true ? asyncReviewMode(env) : "off";
+  const reviewMode =
+    options.allowAsyncReview === true
+      ? await asyncReviewMode(env, projectFlagScope(project))
+      : "off";
   const evaluation = await evaluateWorkspace(env, log, {
     project,
     workspaceRemote: workspaceResult.data.remote,

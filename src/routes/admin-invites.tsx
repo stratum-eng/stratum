@@ -165,11 +165,12 @@ async function renderPage(
     opts.withdraw !== undefined
       ? rows.find((row) => row.id === opts.withdraw && row.acceptedAt === null && !row.closed)
       : undefined;
+  const inviteOnly = await inviteOnlySignup(c.env);
   return c.html(
     <AdminInvitesPage
       user={user}
       invites={rows}
-      inviteOnly={inviteOnlySignup(c.env)}
+      inviteOnly={inviteOnly}
       {...(opts.notice !== undefined ? { notice: opts.notice } : {})}
       {...(opts.form !== undefined ? { form: opts.form } : {})}
       {...(confirm !== undefined ? { confirm } : {})}

@@ -64,6 +64,11 @@ export type AuditAction =
   // which credential granted admin; never the address itself.
   | "signup_invite.created"
   | "signup_invite.deleted"
+  // The instance administrator changed a runtime feature flag (SI-264), on
+  // /admin/flags or /api/admin/flags. Records the flag, the value before and
+  // after, the scope (everyone, one org or one project) and which provider
+  // took the write; never a credential.
+  | "flag.changed"
   // An org admin's invite to a teammate (SI-239): sent, used (a new account
   // joined, or an existing one was added), withdrawn by an admin, declined by
   // the invitee (SI-246), and resent or renewed (SI-248). Records the org, the

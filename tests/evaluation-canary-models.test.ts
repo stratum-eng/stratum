@@ -182,32 +182,35 @@ describe("the canary with an added model (SI-255)", () => {
 });
 
 describe("the time an added model gets", () => {
-  const budgetOf = (path: ReturnType<typeof canaryPath>) =>
+  const budgetOf = (path: Awaited<ReturnType<typeof canaryPath>>) =>
     llmTimeoutMs(path.policy.evaluators[0] as LlmEvaluatorConfig);
 
-  it("is the inline timeout a policy naming the model gets when reviews run inline", () => {
+  it("is the inline timeout a policy naming the model gets when reviews run inline", async () => {
     for (const env of [{}, { ASYNC_REVIEW_TIMEOUT_MS: "600000" }, { ASYNC_REVIEW: "off" }]) {
-      const path = canaryPath(LUNA, env);
+      const path = await canaryPath(LUNA, env);
       expect(path.label).toBe("inline timeout");
       expect(path.policy.evaluators).toEqual([{ type: "llm", model: LUNA }]);
       expect(budgetOf(path)).toBe(llmTimeoutMs({ model: LUNA }));
     }
   });
 
-  it("gets the job budget when reviews run as jobs", () => {
-    const path = canaryPath(LUNA, { ASYNC_REVIEW: "all", ASYNC_REVIEW_TIMEOUT_MS: "180000" });
+  it("gets the job budget when reviews run as jobs", async () => {
+    const path = await canaryPath(LUNA, { ASYNC_REVIEW: "all", ASYNC_REVIEW_TIMEOUT_MS: "180000" });
     expect(path.label).toBe("job budget, 180s");
     expect(budgetOf(path)).toBe(180_000);
   });
 
-  it("caps the job budget so the canary fits in its cron", () => {
-    const path = canaryPath(LUNA, { ASYNC_REVIEW: "advisory", ASYNC_REVIEW_TIMEOUT_MS: "600000" });
+  it("caps the job budget so the canary fits in its cron", async () => {
+    const path = await canaryPath(LUNA, {
+      ASYNC_REVIEW: "advisory",
+      ASYNC_REVIEW_TIMEOUT_MS: "600000",
+    });
     expect(budgetOf(path)).toBe(MAX_CANARY_ATTEMPT_MS);
     expect(path.label).toBe(`job budget, ${MAX_CANARY_ATTEMPT_MS / 1000}s`);
   });
 
-  it("is the inline timeout when jobs have no budget of their own", () => {
-    expect(canaryPath(LUNA, { ASYNC_REVIEW: "all" }).label).toBe("inline timeout");
+  it("is the inline timeout when jobs have no budget of their own", async () => {
+    expect((await canaryPath(LUNA, { ASYNC_REVIEW: "all" })).label).toBe("inline timeout");
   });
 
   it("is the one the canary uses", async () => {

@@ -15,6 +15,7 @@ import type { IssueComment } from "../../src/storage/issue-comments";
 import type { Issue } from "../../src/storage/issues";
 import { groupChangeRows, toChangeRowView } from "../../src/ui/change-list-view";
 import { ActivityPage } from "../../src/ui/pages/activity";
+import { AdminFlagsPage } from "../../src/ui/pages/admin-flags";
 import { BranchesPage } from "../../src/ui/pages/branches";
 import { ChangeDetailPage } from "../../src/ui/pages/change-detail";
 import { ChangesPage } from "../../src/ui/pages/changes";
@@ -673,6 +674,77 @@ export function renderAllPages(): RenderedPage[] {
           subscribableEvents={["change.created", "change.merged"]}
           user={user}
           nonce="sweep"
+        />
+      ),
+    ],
+    [
+      "admin-flags",
+      () => (
+        <AdminFlagsPage
+          user={user}
+          provider="kv"
+          mode={{ kind: "kv" }}
+          notice={{ kind: "changed", flag: "repo-do-enabled", scope: "project ana/api" }}
+          flags={[
+            {
+              name: "repo-do-enabled",
+              type: "boolean",
+              description: "Route merges through the per-repository Durable Object.",
+              envVar: "REPO_DO_ENABLED",
+              guarded: false,
+              value: false,
+              source: "var",
+              varValue: false,
+              overrides: [{ scope: "project", target: "ana/api", value: true }],
+            },
+            {
+              name: "signup-mode",
+              type: "string",
+              description: "Open sign-up, or new accounts only for invited people.",
+              envVar: "SIGNUP_MODE",
+              guarded: true,
+              values: ["open", "invite-only"],
+              value: "invite-only",
+              source: "kv",
+              varValue: "open",
+              kvValue: "invite-only",
+              overrides: [],
+            },
+            {
+              name: "ci-checks-paused-projects",
+              type: "string",
+              description: "Projects whose first-party CI checks are switched off.",
+              envVar: "CI_CHECKS_PAUSED_PROJECTS",
+              guarded: false,
+              value: "@ana/api",
+              source: "var",
+              varValue: "@ana/api",
+              overrides: [],
+            },
+          ]}
+        />
+      ),
+    ],
+    [
+      "admin-flags-read-only",
+      () => (
+        <AdminFlagsPage
+          user={user}
+          provider="flagship"
+          mode={{ kind: "read-only", reason: "no-token" }}
+          flags={[
+            {
+              name: "beta-gate",
+              type: "boolean",
+              description: "Every new account needs a referral code.",
+              envVar: "BETA_GATE",
+              guarded: true,
+              value: true,
+              source: "flagship",
+              varValue: false,
+              overrides: [],
+            },
+          ]}
         />
       ),
     ],

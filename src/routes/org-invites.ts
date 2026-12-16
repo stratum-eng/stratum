@@ -136,7 +136,7 @@ export async function mayInvite(
   callerId: string,
   logger: Logger,
 ): Promise<boolean> {
-  if (!inviteOnlySignup(env)) return true;
+  if (!(await inviteOnlySignup(env))) return true;
   const ownerInvited = await env.DB.prepare(
     "SELECT 1 FROM signup_invites WHERE accepted_user_id = ? LIMIT 1",
   )
