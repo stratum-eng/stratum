@@ -124,6 +124,22 @@ app.post("/:name", bodyLimit({ maxSize: 8 * 1024 }), async (c) => {
   if (!isFlagName(name)) return notFoundResponse(c);
 
   const body = await c.req.parseBody();
+  // Only the scopes the form offers; anything else must not quietly become
+  // "everyone". (No scope at all is the form without the scope picker.)
+  if (
+    body.scope !== undefined &&
+    body.scope !== "default" &&
+    body.scope !== "org" &&
+    body.scope !== "project"
+  ) {
+    return renderPage(
+      c,
+      logger,
+      user,
+      { kind: "error", message: "Choose who this applies to." },
+      400,
+    );
+  }
   // An org or project scope with no name must not quietly become "everyone".
   if (
     (body.scope === "org" || body.scope === "project") &&

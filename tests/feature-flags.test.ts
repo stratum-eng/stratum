@@ -668,6 +668,13 @@ describe("the flags API and page", () => {
     });
     expect(empty.status).toBe(400);
 
+    const unknownScope = await request("POST", "/admin/flags/repo-do-enabled", {
+      cookie: cookies.admin,
+      form: { value: "on", scope: "team", target: "acme" },
+    });
+    expect(unknownScope.status).toBe(400);
+    expect(await flags.getBoolean(env, "repo-do-enabled", { org: "zeta" })).toBe(false);
+
     const unset = await request("POST", "/admin/flags/repo-do-enabled", {
       cookie: cookies.admin,
       form: { value: "", scope: "project", target: "acme/app" },
