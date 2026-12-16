@@ -209,7 +209,7 @@ jobs:
                 listed=$((listed + 1))
                 [ "$id" = "$GITHUB_RUN_ID" ] && continue
                 if [ "$status" = completed ]; then
-                  ran=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" --jq '[.jobs[].steps[]? | select(.name == "Claude Code review" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "cancelled"))] | length') || return 2
+                  ran=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" --jq '[.jobs[].steps[]? | select(.name == "Claude Code review" and .conclusion != null and .conclusion != "skipped")] | length') || return 2
                   case "$ran" in ''|*[!0-9]*) return 2 ;; esac
                   [ "$ran" -gt 0 ] || continue
                 fi
@@ -477,7 +477,7 @@ jobs:
                 listed=$((listed + 1))
                 [ "$id" = "$GITHUB_RUN_ID" ] && continue
                 if [ "$status" = completed ]; then
-                  ran=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" --jq '[.jobs[].steps[]? | select(.name == "Claude Code review" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "cancelled"))] | length') || return 2
+                  ran=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}/jobs?per_page=100" --jq '[.jobs[].steps[]? | select(.name == "Claude Code review" and .conclusion != null and .conclusion != "skipped")] | length') || return 2
                   case "$ran" in ''|*[!0-9]*) return 2 ;; esac
                   [ "$ran" -gt 0 ] || continue
                 fi
