@@ -8,13 +8,19 @@ import {
   releaseWhenSettled,
 } from "../billing/private-project-gauge";
 import {
+  PRIVATE_SOURCE_MESSAGE,
+  PRIVATE_SOURCE_REFUSED,
+  checkPrivateSourceAccess,
+} from "../github/private-source";
+import { parseGitHubRepo as parseGitHubRepoStrict } from "../github/remote";
+import {
   importRateLimitMiddleware,
   rateLimitMiddleware,
   releaseImportLock,
 } from "../middleware/rate-limit";
 import { emitEvent } from "../queue/events";
 import { describeImportSizeCheck, inspectImportSource } from "../services/import-size-check";
-import { syncOrImportProject } from "../services/project-sync";
+import { importProjectSource, syncOrImportProject } from "../services/project-sync";
 import {
   MAX_NATIVE_LOG_DEPTH,
   getCommitLogPreferNative,
@@ -32,7 +38,6 @@ import {
   createBranchRef,
   deleteBranchRef,
   freshRepoToken,
-  importFromGitHub,
   initAndPush,
   isValidBranchName,
   listRepoBranches,
@@ -94,6 +99,9 @@ import {
   NEW_PROJECT_ERROR_INVALID_URL,
   NEW_PROJECT_ERROR_NAME_TAKEN,
   NEW_PROJECT_ERROR_PRIVATE_LIMIT,
+  NEW_PROJECT_ERROR_PRIVATE_SOURCE,
+  NEW_PROJECT_ERROR_PRIVATE_SOURCE_PUBLIC,
+  NEW_PROJECT_ERROR_PRIVATE_SOURCE_UNCHECKED,
   type NewProjectFormValues,
   newProjectError,
 } from "../ui/pages/new-project";
@@ -838,7 +846,7 @@ app.post(
           typeof body.branch === "string" && body.branch.trim().length > 0
             ? body.branch.trim()
             : undefined;
-        const { branch, sizeCheck } = await inspectImportSource(
+        const { branch, sizeCheck, sourceVisibility } = await inspectImportSource(
           body.url,
           requestedBranch,
           depth,
@@ -854,6 +862,54 @@ app.post(
             return badRequest("visibility must be 'private' or 'public'");
           }
           visibility = body.visibility;
+        }
+
+        // A private GitHub repository (SI-226) is read only through the
+        // Stratum GitHub App, with an installation linked to the project's
+        // owner that covers the repository. A 404 is checked the same way: a
+        // private repository looks missing to a credential that can't see it.
+        // Checked before anything is created, so a refusal leaves nothing.
+        let sourcePrivate = false;
+        const githubSource = parseGitHubRepoStrict(body.url);
+        if (githubSource && (sourceVisibility === "private" || sourceVisibility === "not_found")) {
+          const access = await checkPrivateSourceAccess(c.env, githubSource, owner, logger);
+          if (!access.success) {
+            await releaseImportLock(c.env.STATE, namespace, slug, logger);
+            const refused = access.error.code === PRIVATE_SOURCE_REFUSED;
+            if (isForm) {
+              return refuseToForm(
+                refused
+                  ? NEW_PROJECT_ERROR_PRIVATE_SOURCE
+                  : NEW_PROJECT_ERROR_PRIVATE_SOURCE_UNCHECKED,
+                { ...formValues, visibility },
+                refused ? 403 : 400,
+              );
+            }
+            return refused
+              ? c.json({ error: PRIVATE_SOURCE_MESSAGE, code: PRIVATE_SOURCE_REFUSED }, 403)
+              : c.json(
+                  {
+                    error: "Couldn't check access to this GitHub repository. Try again shortly.",
+                    code: "GITHUB_ERROR",
+                  },
+                  503,
+                );
+          }
+          // A private repository makes a private project, whatever was asked.
+          if (body.visibility === "public") {
+            await releaseImportLock(c.env.STATE, namespace, slug, logger);
+            if (isForm) {
+              return refuseToForm(NEW_PROJECT_ERROR_PRIVATE_SOURCE_PUBLIC, {
+                ...formValues,
+                visibility: "private",
+              });
+            }
+            return badRequest(
+              "This GitHub repository is private, so its project has to be private too.",
+            );
+          }
+          visibility = "private";
+          sourcePrivate = true;
         }
 
         // Too big for Artifacts: refuse before anything is created, so a person
@@ -985,6 +1041,7 @@ app.post(
           sourceRepo: parsedUrl?.info.repo,
           sourceDefaultBranch: branch,
           visibility,
+          ...(sourcePrivate ? { sourcePrivate: true } : {}),
           importCompleted: false,
           ...(gaugeSubjectId !== undefined ? { gaugeSubjectId } : {}),
         };
@@ -1166,13 +1223,12 @@ async function processImportJob(
     // Check cancellation after status update
     if (await checkCancelled()) return;
 
-    const importResult = await importFromGitHub(
-      env.ARTIFACTS,
-      artifactsRepoName,
-      githubUrl,
+    // A private GitHub source (SI-226) is fetched with a narrowed App token.
+    const importResult = await importProjectSource(
+      env,
+      project,
+      { artifactsRepoName, sourceUrl: githubUrl, branch, depth },
       logger,
-      branch,
-      depth,
     );
 
     if (!importResult.success) {
@@ -3021,6 +3077,7 @@ export async function processSyncJob(
         branch,
         depth,
         logContext: { namespace, slug },
+        privateSource: { env, project },
       },
       logger,
     );

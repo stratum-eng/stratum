@@ -121,6 +121,39 @@ describe("syncFromGitHub (incremental sync wrapper)", () => {
     expect(importFn).not.toHaveBeenCalled();
   });
 
+  it("reads a private source with its own token, and a public one anonymously (SI-226)", async () => {
+    const { artifacts } = makeArtifacts();
+    const sourceToken = "narrowed-installation-token";
+
+    const result = await syncFromGitHub(
+      artifacts,
+      REMOTE,
+      SOURCE_URL,
+      logger,
+      "main",
+      undefined,
+      undefined,
+      sourceToken,
+    );
+    expect(result.success).toBe(true);
+    const sourceFetch = vi
+      .mocked(git.fetch)
+      .mock.calls.map(([args]) => args)
+      .find((args) => args.remote === "source");
+    expect(sourceFetch?.onAuth?.("", {} as never)).toEqual({
+      username: "x-access-token",
+      password: sourceToken,
+    });
+
+    vi.mocked(git.fetch).mockClear();
+    await syncFromGitHub(makeArtifacts().artifacts, REMOTE, SOURCE_URL, logger, "main");
+    const publicFetch = vi
+      .mocked(git.fetch)
+      .mock.calls.map(([args]) => args)
+      .find((args) => args.remote === "source");
+    expect(publicFetch).not.toHaveProperty("onAuth");
+  });
+
   // #240: the deepening loop's starting window assumes the project clone and the
   // source fetch begin at the SAME depth. cloneRepo used to pin itself to 50
   // while the fetch honoured the caller's `depth`, so a caller asking for more

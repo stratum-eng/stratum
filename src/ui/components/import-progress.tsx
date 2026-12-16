@@ -251,7 +251,7 @@ export function classifyError(errorMessage: string): ErrorInfo {
         "We couldn't access the repository. This usually means the repository requires authentication or the provided credentials are invalid.",
       tips: [
         "Verify that the repository URL is correct and publicly accessible",
-        "If it's a private repository, ensure your GitHub account has access",
+        "If it's a private repository, install the Stratum GitHub App on it and link the installation at /github/app/setup",
         "Check if the repository requires specific permissions or SSH keys",
         "Try accessing the repository directly in your browser to confirm it exists",
       ],

@@ -82,6 +82,32 @@ A private import counts toward the private-project limit exactly as creating a
 private project there does. A token bound to one project or organization cannot
 import.
 
+### Private GitHub repositories
+
+A private GitHub repository is imported, synced and read for issues through
+the Stratum GitHub App, never anonymously and never with an instance-wide
+GitHub token:
+
+1. Install the Stratum GitHub App on the repository, with the **Contents**
+   permission (and **Issues: read**, to import its issues).
+2. Link the installation to the account or organization the project will
+   belong to, at `/github/app/setup`. An import into an organization needs the
+   installation linked to that organization.
+3. Import as usual. The project is private; asking for `"visibility": "public"`
+   is refused with `400`.
+
+Before anything is created, the import checks that an installation linked to
+the project's owner covers the repository. Without one it is refused with
+`403` and code `GITHUB_PRIVATE_REPO_NOT_LINKED`, whose message names the fix. A
+repository GitHub answers `404` for is checked the same way, since a private
+repository looks missing to anyone who can't see it.
+
+Each import, sync and issue import mints its own installation token, limited to
+that one repository with read-only access, and sends it only to that
+repository's `github.com` address. The token is never stored, logged or put in
+a URL. If the installation is removed or unlinked, the next sync fails with the
+same message until it is linked again.
+
 ### Options
 
 | Field        | Default                   | Description |
@@ -222,10 +248,11 @@ neither an initiator address nor an operator address can be resolved.
 
 What import does **not** do yet:
 
-- **Public repositories only.** Imports clone anonymously — provider tokens are
-  not used for the clone, and GitHub sign-in only requests the `user:email`
-  OAuth scope. Token-authenticated clones of private repositories are future
-  work.
+- **Private repositories on GitHub only, one at a time.** A private GitHub
+  repository imports through the Stratum GitHub App (see
+  [Private GitHub repositories](#private-github-repositories)). A private
+  repository on another provider is not supported, and bulk import takes public
+  repositories only. Public repositories are cloned anonymously.
 - **Git data only.** Pull requests, releases, and tags are not imported — only
   the selected branch's commit history and files. Issues come across in a
   separate step once the import completes: see

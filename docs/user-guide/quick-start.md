@@ -10,8 +10,10 @@ It takes about 15 minutes. For the whole product, see
 What you need:
 
 - The email address or GitHub account your invite names.
-- A **public** GitHub repository you administer. Importing a private repository
-  is not supported yet.
+- A GitHub repository you administer. A public one imports directly. A private
+  one needs the Stratum GitHub App installed on it, and the installation linked
+  to your account at `/github/app/setup` (step 2 installs the App anyway). See
+  [Private GitHub repositories](importing.md#private-github-repositories).
 - An MCP-capable agent, such as Claude Code. The CLI works too
   ([The CLI](cli.md)).
 

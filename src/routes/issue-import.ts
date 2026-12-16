@@ -11,14 +11,19 @@
  * The source repository is never caller-supplied: it is the project's own
  * GitHub source. The import reads GitHub with the instance's credential, which
  * may see repositories the caller cannot, so letting the caller name a repo
- * would turn this route into a way to read someone else's issues. For the same
- * reason a private source is refused until credentials are bound per owner.
+ * would turn this route into a way to read someone else's issues. A private
+ * source is read only with the GitHub App, through an installation linked to
+ * the project's owner and narrowed to the repository (SI-226).
  */
 
 import { Hono } from "hono";
-import { GitHubClient } from "../github/client";
 import { enqueueIssueImportPage, githubRepoKey } from "../github/issue-import";
-import { isIssueImportRefusal, resolveIssueImportToken } from "../github/issue-import-credential";
+import {
+  ISSUE_VISIBILITY_UNCHECKED,
+  PRIVATE_ISSUES_REFUSED,
+  isIssueImportRefusal,
+  resolveIssueReadToken,
+} from "../github/issue-import-credential";
 import { recordAudit } from "../storage/audit";
 import { isTargetDeleting } from "../storage/deletion";
 import {
@@ -51,7 +56,8 @@ export const ISSUE_IMPORT_NOTICES = {
   active: "An issue import is already running for this project.",
   "no-source": "This project has no GitHub source to import issues from.",
   incomplete: "The repository import has not finished yet; import issues after it completes.",
-  private: "Issues can only be imported from public GitHub repositories for now.",
+  private:
+    "A private repository's issues are imported through the Stratum GitHub App. Install it on the repository with read access to issues, link it to this project's owner at /github/app/setup, and try again.",
   "not-configured": "GitHub integration is not configured on this instance.",
   "not-authorized":
     "No GitHub credential on this instance may read this repository for this project's owner. Link the GitHub App installation to the owner, or ask the operator for a binding.",
@@ -148,19 +154,16 @@ app.post("/:namespace/:slug/issues/import/github", async (c) => {
   if (repoKey === null) return refuse("no-source", 400);
   const [owner, repo] = repoKey.split("/") as [string, string];
 
-  const token = await resolveIssueImportToken(c.env, project, { owner, repo }, logger);
+  // A public repository is read with the instance's credential for the
+  // owner; a private one only with the GitHub App, narrowed to it (SI-226).
+  const token = await resolveIssueReadToken(c.env, project, { owner, repo }, logger);
   if (!token.success) {
+    if (token.error.code === PRIVATE_ISSUES_REFUSED) return refuse("private", 403);
+    if (token.error.code === ISSUE_VISIBILITY_UNCHECKED) return refuse("github", 502);
     return isIssueImportRefusal(token.error)
       ? refuse("not-authorized", 403)
       : refuse("not-configured", 503);
   }
-
-  const visibility = await new GitHubClient(token.data, logger).getRepoVisibility(owner, repo);
-  if (!visibility.success) {
-    logger.warn("Could not check GitHub repository visibility", { repo: repoKey });
-    return refuse("github", 502);
-  }
-  if (visibility.private) return refuse("private", 403);
 
   const run = await createIssueImportRun(c.env.DB, logger, {
     projectId: project.id,

@@ -4113,7 +4113,18 @@ export async function syncFromGitHub(
   branch = "main",
   depth = SYNC_FETCH_DEPTH,
   maxDepth = SYNC_MAX_FETCH_DEPTH,
+  /**
+   * For a private GitHub source only (SI-226): a GitHub App installation token
+   * narrowed to the source repository with read-only contents. The caller
+   * builds `sourceUrl` for it (`openPrivateSource`), so it goes only to that
+   * repository. Never logged. Absent, the source is read anonymously.
+   */
+  sourceToken?: string,
 ): Promise<Result<SourceSyncResult, AppError>> {
+  const sourceAuth =
+    sourceToken !== undefined
+      ? { onAuth: () => ({ username: "x-access-token", password: sourceToken }) }
+      : {};
   // Normalised once, here, rather than at each use. `depth` reaches three
   // places: this clone, the source fetch, and the deepening loop's starting
   // window. The first two are forwarded by isomorphic-git into the upload-pack
@@ -4166,6 +4177,7 @@ export async function syncFromGitHub(
         ref: branch,
         singleBranch: true,
         depth: startDepth,
+        ...sourceAuth,
       }),
       SYNC_FETCH_TIMEOUT_MS,
       "syncFromGitHub: git.fetch source",
@@ -4237,7 +4249,8 @@ export async function syncFromGitHub(
    * Deepens the SOURCE side (the upstream public repo at `source`) by
    * `increment` commits. Separate from {@link deepenProject} because the two
    * remotes differ in the ways that matter here: the source is anonymous (no
-   * `onAuth`) and its failures must name the source URL, not the Artifacts
+   * `onAuth`) unless it is a private repository read with its own narrowed
+   * token (SI-226), and its failures must name the source URL, not the Artifacts
    * remote, so an operator reading the log can tell which fetch gave out.
    */
   const deepenSource: DeepenFetch = async (increment) => {
@@ -4252,6 +4265,7 @@ export async function syncFromGitHub(
           singleBranch: true,
           depth: increment,
           relative: true,
+          ...sourceAuth,
         }),
         SYNC_FETCH_TIMEOUT_MS,
         "syncFromGitHub: git.fetch deepenSource",

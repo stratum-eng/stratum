@@ -616,7 +616,7 @@ describe("GitHub issue import job", () => {
     expect(run.success && run.data?.message).toMatch(/source changed/);
   });
 
-  it("stops when the repository is made private between pages", async () => {
+  it("stops when the repository is made private between pages and no App installation may read it", async () => {
     gh.issues = Array.from({ length: ISSUES_PER_PAGE + 3 }, (_, i) => ghIssue(i + 1));
     const ctx = await makeEnv();
     const run = await createIssueImportRun(ctx.db, logger, {
@@ -641,7 +641,8 @@ describe("GitHub issue import job", () => {
     const second = await processIssueImportMessage(ctx.env, message(2), logger);
     expect(second.success && second.data).toBe("failed");
     const after = await getIssueImportRun(ctx.db, logger, run.data.id);
-    expect(after.success && after.data?.message).toMatch(/no longer public/);
+    // The instance credential never reads a private repository's issues (SI-226).
+    expect(after.success && after.data?.message).toMatch(/only through the Stratum GitHub App/);
     const issues = await listIssues(ctx.db, logger, "widgets", undefined, {
       projectId: PROJECT_ID,
     });

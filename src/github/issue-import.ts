@@ -32,7 +32,7 @@ import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { GitHubClient, type GitHubPageResult } from "./client";
-import { resolveIssueImportToken } from "./issue-import-credential";
+import { resolveIssueReadToken } from "./issue-import-credential";
 import {
   type GitHubAuthor,
   parseGitHubComment,
@@ -462,27 +462,14 @@ export async function processIssueImportMessage(
       await failRun(env, logger, run.id, "The project's GitHub source changed during the import"),
     );
   }
-  const token = await resolveIssueImportToken(env, project, repo, logger);
+  // Re-decided on every page, not only when the run was queued: a run spans
+  // many messages and rate-limit waits, and a repository made private midway
+  // must stop being read with the instance credential. It goes on only through
+  // the GitHub App, narrowed to the repository (SI-226). Fails closed.
+  const token = await resolveIssueReadToken(env, project, repo, logger);
   if (!token.success) return ok(await failRun(env, logger, run.id, token.error.message));
 
-  const client = new GitHubClient(token.data, logger);
-  // Re-checked on every page, not only when the run was queued: a run spans
-  // many messages and rate-limit waits, and a repository made private midway
-  // must stop being copied with the instance credential. Fails closed — a
-  // failed check counts as "not public".
-  const visibility = await client.getRepoVisibility(repo.owner, repo.repo);
-  if (!visibility.success || visibility.private) {
-    return ok(
-      await failRun(
-        env,
-        logger,
-        run.id,
-        visibility.success
-          ? "The GitHub repository is no longer public"
-          : "Could not confirm the GitHub repository is still public",
-      ),
-    );
-  }
+  const client = new GitHubClient(token.data.token, logger);
 
   await recordIssueImportProgress(env.DB, logger, run.id, { status: "running", message: null });
 

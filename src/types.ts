@@ -821,6 +821,13 @@ export interface ProjectEntry {
   sourceOwner?: string;
   sourceRepo?: string;
   sourceDefaultBranch?: string;
+  /**
+   * The source is a private GitHub repository (SI-226). It is then imported,
+   * synced and read for issues only with a GitHub App installation token
+   * narrowed to that repository (`src/github/private-source.ts`), never
+   * anonymously and never with the instance PAT. Set at import.
+   */
+  sourcePrivate?: boolean;
   // Sync tracking
   lastSyncedAt?: string;
   lastSyncedCommit?: string;

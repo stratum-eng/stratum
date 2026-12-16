@@ -12,6 +12,12 @@ export const NEW_PROJECT_ERROR_INVALID_NAME = "invalid_name";
 export const NEW_PROJECT_ERROR_NAME_TAKEN = "name_taken";
 /** `?error=` code for an import URL that is not a supported repository URL. */
 export const NEW_PROJECT_ERROR_INVALID_URL = "invalid_url";
+/** `?error=` code for a private GitHub repository the App can't read for this owner (SI-226). */
+export const NEW_PROJECT_ERROR_PRIVATE_SOURCE = "private_source";
+/** `?error=` code for a private GitHub repository asked to import as a public project. */
+export const NEW_PROJECT_ERROR_PRIVATE_SOURCE_PUBLIC = "private_source_public";
+/** `?error=` code for a private-repository access check GitHub didn't answer. */
+export const NEW_PROJECT_ERROR_PRIVATE_SOURCE_UNCHECKED = "private_source_unchecked";
 
 /** Which field an error is about; absent for one about the whole form. */
 type NewProjectField = "name" | "url";
@@ -41,6 +47,18 @@ const NEW_PROJECT_ERRORS: Record<string, NewProjectError> = {
   [NEW_PROJECT_ERROR_INVALID_URL]: {
     field: "url",
     message: INVALID_URL_MESSAGE,
+  },
+  [NEW_PROJECT_ERROR_PRIVATE_SOURCE]: {
+    field: "url",
+    message:
+      "This GitHub repository is private, or Stratum can't see it. Install the Stratum GitHub App on it, link the installation at /github/app/setup, then import again.",
+  },
+  [NEW_PROJECT_ERROR_PRIVATE_SOURCE_PUBLIC]: {
+    message: "This GitHub repository is private, so its project has to be private too.",
+  },
+  [NEW_PROJECT_ERROR_PRIVATE_SOURCE_UNCHECKED]: {
+    field: "url",
+    message: "Stratum couldn't check access to this repository on GitHub. Try again in a minute.",
   },
 };
 
@@ -270,7 +288,8 @@ export const NewProjectPage: FC<NewProjectProps> = ({
             />
             <FieldError for="np-url" message={urlError} reserve />
             <p class="help-text" id="np-url-help">
-              Public repositories import directly; the name fills in for you.
+              Public repositories import directly. A private one needs the Stratum GitHub App
+              installed on it and linked to your account. The name fills in for you.
             </p>
           </div>
 
