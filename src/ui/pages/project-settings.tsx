@@ -127,6 +127,11 @@ interface ProjectSettingsProps {
     defaultBranch: string;
     notice?: ResyncNotice;
   };
+  /**
+   * The "Delete finished workspaces" card (SI-242), present only for project
+   * admins, the people its route admits. `notice` is set after a save.
+   */
+  workspaceCleanup?: { enabled: boolean; notice?: "on" | "off" };
   user?: { id: string; email: string; username: string } | null;
 }
 
@@ -388,6 +393,7 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
   mirror,
   mirrorUnavailable,
   resync,
+  workspaceCleanup,
   user,
 }) => {
   const nameError = secretErrorField === "name" ? secretError : undefined;
@@ -457,6 +463,39 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
               Sync settings &amp; history
             </a>
           </div>
+        </div>
+      )}
+
+      {workspaceCleanup && (
+        <div class="card" id="workspaces">
+          <h3 class="settings-card-title">Workspaces</h3>
+          {workspaceCleanup.notice !== undefined && (
+            <p class="settings-help">
+              {workspaceCleanup.notice === "on"
+                ? "Saved. Finished workspaces will be deleted a week after their change merges."
+                : "Saved. Finished workspaces will be kept until they are 30 days old."}
+            </p>
+          )}
+          <form
+            method="post"
+            action={`/api/projects/${project.namespace}/${project.slug}/workspace-cleanup`}
+            class="settings-stack-form"
+          >
+            <label class="checkbox-label">
+              <input type="checkbox" name="enabled" checked={workspaceCleanup.enabled} />
+              Delete finished workspaces after 7 days
+            </label>
+            <p class="settings-help">
+              A workspace is deleted a week after its change merges, if nothing was pushed to it
+              since and no other change is open on it. Every workspace is deleted after 30 days
+              without an open change, whatever this says.
+            </p>
+            <div class="action-row">
+              <button type="submit" class="btn">
+                Save
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

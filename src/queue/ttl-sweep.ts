@@ -1,7 +1,13 @@
+import {
+  type FinishedWorkspaceSkip,
+  type ReadWorkspaceTip,
+  finishedWorkspaceVerdict,
+} from "../services/workspace-cleanup";
 import { TERMINAL_CHANGE_STATUSES } from "../storage/change-evaluation";
 import { updateChangeStatus } from "../storage/changes";
 import { deleteStagedTrees } from "../storage/git-ops";
 import { forgetHotIndexTree } from "../storage/staged-tree-fence";
+import { listProjects } from "../storage/state";
 import {
   WORKSPACE_DELETION_WINDOW_MS,
   clearWorkspaceDeleting,
@@ -9,12 +15,18 @@ import {
   purgeOldWorkspaceDeletions,
 } from "../storage/workspace-deletions";
 import { WORKSPACE_PREFIX } from "../storage/workspace-key";
-import type { Env } from "../types";
-import type { WorkspaceEntry } from "../types";
+import type { Env, ProjectEntry, WorkspaceEntry } from "../types";
 import type { Logger } from "../utils/logger";
 import { createLogger } from "../utils/logger";
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * The most younger workspaces one sweep checks for a finished change (SI-242).
+ * Each check reads the workspace's tip (two subrequests); the rest wait for
+ * tomorrow, and a workspace is deleted at 30 days regardless.
+ */
+export const MAX_FINISHED_WORKSPACE_CHECKS = 100;
 
 /**
  * Whether a change still needs `workspace`. `changes.workspace` holds the bare
@@ -122,8 +134,24 @@ export async function closeOrphanedChanges(env: Env, logger: Logger): Promise<nu
 export async function runTtlSweep(
   env: Env,
   logger: Logger = createLogger({ component: "TtlSweep" }),
+  deps: { readTip?: ReadWorkspaceTip; now?: Date } = {},
 ): Promise<{ deleted: number }> {
   logger.info("Starting TTL sweep");
+  const now = deps.now ?? new Date();
+
+  // Projects by id, read once, for the early delete of finished workspaces
+  // (SI-242). If they can't be read, only the 30-day rule runs this time.
+  let projects: Map<string, ProjectEntry> | null = null;
+  const listed = await listProjects(env.STATE, logger).catch(() => null);
+  if (listed?.success) projects = new Map(listed.data.map((project) => [project.id, project]));
+  else logger.warn("Could not list projects; finished workspaces wait for the 30-day rule");
+  let finishedChecks = 0;
+  let finishedDeleted = 0;
+  const kept: Partial<Record<FinishedWorkspaceSkip | "unknown_project" | "check_limit", number>> =
+    {};
+  const keep = (reason: keyof typeof kept) => {
+    kept[reason] = (kept[reason] ?? 0) + 1;
+  };
 
   // Before the marks are purged, they show which changes a delete may have
   // left open with no workspace (SI-155). A failure here only waits for
@@ -160,11 +188,39 @@ export async function runTtlSweep(
 
         const workspace = JSON.parse(raw) as WorkspaceEntry;
         const createdAt = new Date(workspace.createdAt).getTime();
-        if (Date.now() - createdAt < THIRTY_DAYS_MS) continue;
+        const expired = now.getTime() - createdAt >= THIRTY_DAYS_MS;
 
         const workspaceId = key.name.replace(/^workspace:/, "");
 
         if (await hasLiveChange(env.DB, workspace)) continue;
+
+        // Younger than 30 days: deleted only once its change merged a week ago
+        // and nothing was pushed since (SI-242). Through the same path below.
+        if (!expired) {
+          if (projects === null) continue;
+          const project = projects.get(workspace.parent);
+          if (project === undefined) {
+            keep("unknown_project");
+            continue;
+          }
+          if (finishedChecks >= MAX_FINISHED_WORKSPACE_CHECKS) {
+            keep("check_limit");
+            continue;
+          }
+          finishedChecks++;
+          const verdict = await finishedWorkspaceVerdict(
+            env,
+            workspace,
+            project,
+            logger,
+            now,
+            deps.readTip !== undefined ? { readTip: deps.readTip } : undefined,
+          );
+          if (!verdict.delete) {
+            keep(verdict.reason);
+            continue;
+          }
+        }
 
         // The workspace is marked in D1 first (SI-147). A change being opened
         // writes its row and then looks for this mark, and the check below
@@ -249,7 +305,8 @@ export async function runTtlSweep(
           );
         }
         deleted++;
-        logger.info("Deleted expired workspace", {
+        if (!expired) finishedDeleted++;
+        logger.info(expired ? "Deleted expired workspace" : "Deleted a finished workspace", {
           workspaceId,
           workspace: workspace.name,
           createdAt: workspace.createdAt,
@@ -267,6 +324,14 @@ export async function runTtlSweep(
     cursor = result.cursor;
   }
 
-  logger.info("TTL sweep completed", { processed, deleted });
+  // One line a run: what went, and why the younger workspaces it looked at stayed.
+  logger.info("TTL sweep completed", {
+    processed,
+    deleted,
+    finishedDeleted,
+    finishedChecks,
+    projects: projects?.size ?? null,
+    kept,
+  });
   return { deleted };
 }

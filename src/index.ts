@@ -82,6 +82,7 @@ import { twoFactorRouter } from "./routes/two-factor";
 import { uiRouter } from "./routes/ui";
 import { usersRouter } from "./routes/users";
 import { webhooksRouter } from "./routes/webhooks";
+import { workspaceCleanupSettingsRouter } from "./routes/workspace-cleanup-settings";
 import { workspacesRouter } from "./routes/workspaces";
 import { runScheduledJobs } from "./scheduled";
 import { createSession } from "./storage/sessions";
@@ -323,6 +324,8 @@ app.route("/api/projects", mirrorRouter);
 // Break-glass resync (#418): :namespace/:slug/resync, ahead of projectsRouter
 // for the same reason. Deliberately NOT mounted in the MCP dispatcher.
 app.route("/api/projects", resyncRouter);
+// The "Delete finished workspaces" setting (SI-242), ahead of projectsRouter too.
+app.route("/api/projects", workspaceCleanupSettingsRouter);
 app.route("/api/projects", projectsRouter);
 // The CI executor's signed report on a pipeline deployment (#416). Its own
 // prefix, like /api/checks: it is outside the surfaces a project- or org-bound

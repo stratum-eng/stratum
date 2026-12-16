@@ -938,6 +938,8 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   // Break-glass resync (#418): the same `requireAdmin`, so a token bound to
   // another project is refused like any other non-admin.
   "POST /api/projects/:namespace/:slug/resync",
+  // "Delete finished workspaces" (SI-242): the same `requireAdmin` again.
+  "POST /api/projects/:namespace/:slug/workspace-cleanup",
 ];
 
 describe("the route table", () => {
