@@ -1288,8 +1288,11 @@ export async function createChangeWithEvaluation(
     project.id,
   );
 
+  // The flag as this run stored it, not the previous run's (SI-228).
+  const { policyAbsent: _priorPolicyAbsent, ...unflagged } = change;
   const updatedChange: Change = {
-    ...change,
+    ...unflagged,
+    ...(policy.absent === true ? { policyAbsent: true } : {}),
     status: newStatus,
     evalScore: evalResult.score,
     evalPassed: evalResult.passed,

@@ -1012,8 +1012,8 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
           </dl>
           {change.policyAbsent === true && (
             <p class="change-no-policy">
-              No <code>.stratum/policy.yaml</code> on the default branch: only the secret scan and
-              the default size limits ran.{" "}
+              No <code>.stratum/policy.yaml</code> on the default branch when this change was
+              evaluated, so its only evaluators were the secret scan and the default size limits.{" "}
               <a href={POLICY_DOCS_URL} target="_blank" rel="noopener noreferrer">
                 Add a policy
               </a>

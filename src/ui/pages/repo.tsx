@@ -273,12 +273,13 @@ export const RepoPage: FC<RepoProps> = ({
         />
       )}
 
-      {policyAbsent && (
+      {/* A view still behind the branch may predate a policy added since (SI-228). */}
+      {policyAbsent && !behindAt && (
         <div class="card repo-no-policy">
           <h3>No policy file</h3>
           <p>
-            Changes are checked by the secret scan and the default size limits only. Commit this as{" "}
-            <code>.stratum/policy.yaml</code> on the default branch to add AI review.{" "}
+            The only evaluators on changes are the secret scan and the default size limits. Commit
+            this as <code>.stratum/policy.yaml</code> on the default branch to add AI review.{" "}
             <a href={POLICY_DOCS_URL} target="_blank" rel="noopener noreferrer">
               How policies work
             </a>

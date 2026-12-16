@@ -129,7 +129,7 @@ export function buildEvaluationReport(
  * belongs to the run.
  */
 export function latestEvaluationReport(
-  change: Pick<Change, "evalScore" | "evalPassed">,
+  change: Pick<Change, "evalScore" | "evalPassed" | "policyAbsent">,
   runs: ReadonlyArray<{
     evaluatorType: string;
     score: number;
@@ -152,6 +152,8 @@ export function latestEvaluationReport(
   }
   if (latestKey === undefined && of !== undefined) return null;
   return {
+    // Carried over so a comment rewritten on promotion keeps the notice (SI-228).
+    ...(change.policyAbsent === true ? { policyAbsent: true } : {}),
     score: change.evalScore,
     passed: change.evalPassed,
     results: runs

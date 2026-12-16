@@ -787,8 +787,11 @@ async function recordRunVerdict(
     change.projectId ?? project.id,
   );
 
+  // The flag as this run stored it, not the previous run's (SI-228).
+  const { policyAbsent: _priorPolicyAbsent, ...unflagged } = change;
   const updatedChange: Change = {
-    ...change,
+    ...unflagged,
+    ...(policy.absent === true ? { policyAbsent: true } : {}),
     // What the row landed on: a request for changes made while the run was
     // pending turns a pass into needs_changes.
     status: finalized.data.status ?? newStatus,

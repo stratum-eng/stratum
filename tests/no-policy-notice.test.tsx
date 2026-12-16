@@ -1,6 +1,6 @@
 /**
- * SI-228: a project with no policy file is checked by the secret scan and the
- * default size limits only. The project page, the change page, the GitHub
+ * SI-228: a project with no policy file has only the secret scan and the
+ * default size limits as evaluators. The project page, the change page, the GitHub
  * evaluation comment and the change API (which MCP answers carry) say so.
  */
 import { renderToString } from "hono/jsx/dom/server";
@@ -11,7 +11,11 @@ import {
   POLICY_DOCS_URL,
   policyFileMissing,
 } from "../src/evaluation/policy-notice";
-import { buildEvaluationComment, buildEvaluationReport } from "../src/github/sync";
+import {
+  buildEvaluationComment,
+  buildEvaluationReport,
+  latestEvaluationReport,
+} from "../src/github/sync";
 import { createChange, getChange, updateChangeStatus } from "../src/storage/changes";
 import { readFileFromRepo } from "../src/storage/git-ops";
 import { ChangeDetailPage } from "../src/ui/pages/change-detail";
@@ -89,6 +93,27 @@ describe("the GitHub evaluation comment", () => {
     const present = buildEvaluationComment(buildEvaluationReport({ score: 1, passed: true }, runs));
     expect(present).not.toContain(NO_POLICY_LINE);
   });
+
+  it("keeps the line when the comment is rebuilt from stored runs on promotion", () => {
+    const stored = [
+      {
+        evaluatorType: "secret_scan",
+        score: 1,
+        passed: true,
+        reason: "No secrets detected",
+        ranAt: "2026-12-16T00:00:00Z",
+      },
+    ];
+    const rebuilt = latestEvaluationReport(
+      { evalScore: 1, evalPassed: true, policyAbsent: true },
+      stored,
+    );
+    expect(rebuilt?.policyAbsent).toBe(true);
+    if (rebuilt === null) throw new Error("no report");
+    expect(buildEvaluationComment(rebuilt)).toContain(NO_POLICY_LINE);
+    const withPolicy = latestEvaluationReport({ evalScore: 1, evalPassed: true }, stored);
+    expect(withPolicy?.policyAbsent).toBeUndefined();
+  });
 });
 
 describe("the change page", () => {
@@ -113,9 +138,9 @@ describe("the change page", () => {
     );
 
   it("shows the line under the verdict only when the policy was absent", () => {
-    expect(render(true)).toContain("only the secret scan and");
+    expect(render(true)).toContain("its only evaluators were");
     expect(render(true)).toContain(POLICY_DOCS_URL);
-    expect(render()).not.toContain("only the secret scan and");
+    expect(render()).not.toContain("its only evaluators were");
   });
 });
 
@@ -144,6 +169,11 @@ describe("the project page", () => {
     expect(html).toContain("type: llm");
     expect(html).toContain(POLICY_DOCS_URL);
     expect(renderToString(<RepoPage {...props} />)).not.toContain("No policy file");
+  });
+
+  it("stays quiet while the view is behind the branch, which may have a policy since", () => {
+    const html = renderToString(<RepoPage {...props} policyAbsent behindAt={"a".repeat(40)} />);
+    expect(html).not.toContain("No policy file");
   });
 
   it("decides from the default branch's file list, and never on a partial one", () => {
