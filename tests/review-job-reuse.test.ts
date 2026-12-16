@@ -155,7 +155,7 @@ const REST = `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n
 const FULL_1 = `${REST}diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,0 +1,2 @@\n+export const a = 1;\n+export const b = items[items.length];\n`;
 const FULL_2 = `${REST}diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,0 +1,2 @@\n+export const a = 1;\n+export const b = items[items.length - 1];\n`;
 
-function diffAt(tip: string, diff: string) {
+function diffAt(tip: string, diff: string, base = "base-sha") {
   return {
     success: true as const,
     data: {
@@ -163,8 +163,8 @@ function diffAt(tip: string, diff: string) {
       workspaceOid: tip,
       workspaceTreeOid: `tree-${tip}`,
       workspaceSha: tip,
-      baseOid: "base-sha",
-      mergeBaseOid: "base-sha",
+      baseOid: base,
+      mergeBaseOid: base,
       behindBy: 0,
       commits: [],
     },
@@ -268,7 +268,7 @@ describe("reuse an AI review of the same commit (SI-218)", () => {
     expect(message.ack).toHaveBeenCalled();
   }
 
-  it("records the last review again for the same commit, policy and model, calling no model", async () => {
+  it("records the last review again for the same commit, base, policy and model, calling no model", async () => {
     const id = await firstRun();
     await againRun(id);
 
@@ -282,7 +282,7 @@ describe("reuse an AI review of the same commit (SI-218)", () => {
     expect(second?.issues).toEqual(first?.issues);
     expect(second?.review).toEqual(first?.review);
     expect(second?.reason).toContain(
-      "Reused from the last AI review: same commit, policy and model.",
+      "Reused from the last AI review: same commit, base, policy and model.",
     );
     // Nothing spent: the reused row carries no tokens or dollars.
     expect(second?.llmTokens).toBeUndefined();
@@ -290,6 +290,7 @@ describe("reuse an AI review of the same commit (SI-218)", () => {
     // The first review recorded what it ran under.
     expect(first?.review?.policyHash).toMatch(/^[0-9a-f]{64}$/);
     expect(first?.review?.model).toBe("@cf/meta/llama-4-scout-17b-16e-instruct");
+    expect(first?.review?.baseSha).toBe("base-sha");
     const change = await getChange(db, logger, id);
     expect(change.success && change.data.status).toBe("needs_changes");
   });
@@ -319,6 +320,19 @@ describe("reuse an AI review of the same commit (SI-218)", () => {
     const rows = await llmRows(id);
     expect(rows.at(-1)?.reason).not.toContain("Reused");
     expect(rows.at(-1)?.review?.model).toBe("@cf/openai/gpt-oss-120b");
+  });
+
+  it("reviews again when main moved under the same commit", async () => {
+    const id = await firstRun();
+    // The tip is the same, but the merge base moved, so the diff can differ.
+    vi.mocked(getDiffBetweenRepos).mockResolvedValue(diffAt(TIP_1, FULL_1, "base-sha-2"));
+    vi.mocked(buildReviewDelta).mockResolvedValue({ kind: "full", why: "test" });
+    await againRun(id);
+
+    expect(prompts).toHaveLength(2);
+    const rows = await llmRows(id);
+    expect(rows.at(-1)?.reason).not.toContain("Reused");
+    expect(rows.at(-1)?.review?.baseSha).toBe("base-sha-2");
   });
 
   it("reviews a new commit", async () => {

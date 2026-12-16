@@ -58,10 +58,11 @@ export interface PriorReview {
   checks?: ReviewCheckResult[];
   /**
    * The review as it was recorded, when it finished (SI-218): neither cut
-   * short nor still running. A run of the same commit under the same policy
-   * and model records this instead of reviewing again ({@link reusedReview}).
+   * short nor still running. A run of the same commit against the same base,
+   * under the same policy and model, records this instead of reviewing again
+   * ({@link reusedReview}).
    */
-  recorded?: { result: EvalResult; policyHash?: string; model?: string };
+  recorded?: { result: EvalResult; policyHash?: string; model?: string; baseSha?: string };
 }
 
 /** What an AI review ran under (SI-218), recorded on its coverage. */
@@ -70,6 +71,12 @@ export interface ReviewIdentity {
   policyHash: string;
   /** The model the first `llm` entry calls. */
   model: string;
+  /**
+   * The commit the review's diff was built against (the merge base). When
+   * main moves, the same tip can diff differently, so a review read against
+   * another base is never reused.
+   */
+  baseSha?: string;
 }
 
 /** JSON with object keys sorted, so the same policy always hashes the same. */
@@ -107,6 +114,15 @@ export async function reviewIdentity(policy: EvalPolicy): Promise<ReviewIdentity
   return { policyHash, model: first.model ?? LLMEvaluator.DEFAULT_MODEL };
 }
 
+/** {@link reviewIdentity} with the commit the review's diff is built against. */
+export async function withBase(
+  identity: Promise<ReviewIdentity | undefined>,
+  baseSha: string,
+): Promise<ReviewIdentity | undefined> {
+  const resolved = await identity;
+  return resolved === undefined ? undefined : { ...resolved, baseSha };
+}
+
 /** A stored row as the result it was written from. */
 function recordedResult(run: EvalRun): EvalResult {
   const { outcome } = run;
@@ -123,9 +139,9 @@ function recordedResult(run: EvalRun): EvalResult {
 
 /**
  * The last review's result for this run to record instead of reviewing again
- * (SI-218), or null. Only when it read exactly this commit, finished, and ran
- * under the same policy and model; a row from before SI-218 has neither, so
- * it never matches. The prior is the same change's (`loadPriorReview` reads
+ * (SI-218), or null. Only when it read exactly this commit against the same
+ * base, finished, and ran under the same policy and model; a row from before
+ * SI-218 has none of these, so it never matches. The prior is the same change's (`loadPriorReview` reads
  * one change's rows), so a review never crosses changes.
  */
 export function reusedReview(
@@ -137,6 +153,8 @@ export function reusedReview(
   if (prior.toSha !== args.tipSha) return null;
   if (recorded.policyHash !== args.identity.policyHash) return null;
   if (recorded.model !== args.identity.model) return null;
+  // The diff the review read depends on the base as much as the tip.
+  if (recorded.baseSha === undefined || recorded.baseSha !== args.identity.baseSha) return null;
   // A reused review can itself be reused: say so once, however many times.
   const reason = recorded.result.reason.endsWith(REUSED_NOTE)
     ? recorded.result.reason
@@ -145,7 +163,7 @@ export function reusedReview(
 }
 
 /** Ends the reason of a review recorded again rather than run (SI-218). */
-const REUSED_NOTE = "Reused from the last AI review: same commit, policy and model.";
+const REUSED_NOTE = "Reused from the last AI review: same commit, base, policy and model.";
 
 const SHORT_SHA = 7;
 export const shortSha = (sha: string): string => sha.slice(0, SHORT_SHA);
@@ -187,6 +205,7 @@ export function latestReview(runs: readonly EvalRun[]): PriorReview | null {
             result: recordedResult(run),
             ...(run.review?.policyHash !== undefined ? { policyHash: run.review.policyHash } : {}),
             ...(run.review?.model !== undefined ? { model: run.review.model } : {}),
+            ...(run.review?.baseSha !== undefined ? { baseSha: run.review.baseSha } : {}),
           },
         }
       : {}),
@@ -472,7 +491,13 @@ export function stampReviews<T extends { evaluatorType: string; result: EvalResu
       scope: asIncremental ? ("incremental" as const) : ("full" as const),
       toSha: tipSha,
       ...(asIncremental ? { fromSha: incremental.input.sinceSha } : {}),
-      ...(identity !== undefined ? { policyHash: identity.policyHash, model: identity.model } : {}),
+      ...(identity !== undefined
+        ? {
+            policyHash: identity.policyHash,
+            model: identity.model,
+            ...(identity.baseSha !== undefined ? { baseSha: identity.baseSha } : {}),
+          }
+        : {}),
     };
     const rechecked = incremental?.input.priorFindings.length ?? 0;
     const merged = asIncremental && incremental.acrossMerge;

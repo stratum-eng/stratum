@@ -180,10 +180,8 @@ export function parseReview(value: string | null | undefined): ReviewCoverage | 
   try {
     const parsed: unknown = JSON.parse(value);
     if (typeof parsed !== "object" || parsed === null) return undefined;
-    const { scope, toSha, fromSha, findings, blocking, policyHash, model } = parsed as Record<
-      string,
-      unknown
-    >;
+    const { scope, toSha, fromSha, findings, blocking, policyHash, model, baseSha } =
+      parsed as Record<string, unknown>;
     if (scope !== "full" && scope !== "incremental") return undefined;
     const strings = (value: unknown): value is string[] =>
       Array.isArray(value) && value.every((f) => typeof f === "string");
@@ -194,6 +192,7 @@ export function parseReview(value: string | null | undefined): ReviewCoverage | 
     if (typeof fromSha === "string") review.fromSha = fromSha;
     if (typeof policyHash === "string") review.policyHash = policyHash;
     if (typeof model === "string") review.model = model;
+    if (typeof baseSha === "string") review.baseSha = baseSha;
     return review;
   } catch {
     return undefined;

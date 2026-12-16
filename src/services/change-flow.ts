@@ -70,6 +70,7 @@ import {
   reusedReview,
   reviewIdentity,
   stampReviews,
+  withBase,
   withCarriedChecks,
 } from "./incremental-review";
 
@@ -869,22 +870,24 @@ export async function evaluateWorkspace(
   // Deferred only when it would really run: a review that cannot run fails
   // here, inline, as it always has.
   const reviewIndex = built.findIndex(({ type }) => type === "llm");
-  // A re-run at the commit the last finished review read, under the same
-  // policy and model (a CI flake, a retry), records that review again instead
-  // of paying for a new one that could only differ by chance (SI-218).
+  // A re-run at the commit the last finished review read, against the same
+  // base and under the same policy and model (a CI flake, a retry), records
+  // that review again instead of paying for a new one that could only differ
+  // by chance (SI-218). A moved base changes the diff, so it reviews again.
   // Hashed only when the last review could match, so a pass with nothing to
   // reuse starts its evaluators without waiting on it.
   const couldReuse =
     reviewIndex >= 0 &&
     args.rereview !== true &&
     args.priorReview?.toSha === evaluatedSha &&
-    args.priorReview.recorded?.policyHash !== undefined;
-  let identity = couldReuse ? await reviewIdentity(policy) : undefined;
+    args.priorReview.recorded?.policyHash !== undefined &&
+    args.priorReview.recorded.baseSha === mergeBaseOid;
+  let identity = couldReuse ? await withBase(reviewIdentity(policy), mergeBaseOid) : undefined;
   const reused = couldReuse
     ? reusedReview(args.priorReview, { tipSha: evaluatedSha, identity })
     : null;
   if (reused !== null) {
-    logger.info("Reusing the last AI review: same commit, policy and model", {
+    logger.info("Reusing the last AI review: same commit, base, policy and model", {
       evaluatedSha,
     });
   }
@@ -959,7 +962,7 @@ export async function evaluateWorkspace(
     ran.splice(Math.min(reviewIndex, ran.length), 0, { evaluatorType: "llm", result: reused });
   }
   const evaluated = combineVerdict(ran, policy, logger);
-  identity ??= await reviewIdentity(policy);
+  identity ??= await withBase(reviewIdentity(policy), mergeBaseOid);
   const stamped = stampReviews(evaluated.evalRuns, {
     tipSha: evaluatedSha,
     prior: priorReview,

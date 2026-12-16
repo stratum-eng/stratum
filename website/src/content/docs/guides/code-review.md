@@ -383,16 +383,19 @@ The whole change is reviewed again instead:
 ### Re-running at the same commit reuses the review
 
 Re-evaluating a change whose workspace hasn't moved since its last finished AI
-review, under the same policy and the same model, doesn't review it again. The
-other gates run as usual, and the AI review's result (its verdict, findings and
-named checks) is recorded again for the new run, at no cost. Its reason ends
-with "Reused from the last AI review: same commit, policy and model." This is
+review, against the same base and under the same policy and the same model,
+doesn't review it again. The other gates run as usual, and the AI review's
+result (its verdict, findings and named checks) is recorded again for the new
+run, at no cost. Its reason ends with "Reused from the last AI review: same
+commit, base, policy and model." This is
 what a re-run after a CI failure or a retry usually is, and a new review there
 could only differ by chance.
 
 "Same policy" means the policy's `llm` entries and its `review` section
 (instructions, path instructions, named checks) are unchanged; a change to any
-other gate doesn't count. A review that was cut short (timed out, or stopped
+other gate doesn't count. "Same base" means the commit on the default branch
+the diff is built against hasn't moved: if the default branch moved, the same
+workspace can show a different diff, so it's reviewed again. A review that was cut short (timed out, or stopped
 partway) is never reused, and nor is one recorded before this was added.
 
 To have the AI review run anyway, re-evaluate with `?rereview=true`

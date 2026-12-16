@@ -76,6 +76,7 @@ import {
   planIncrementalReview,
   reviewIdentity,
   stampReviews,
+  withBase,
   withCarriedChecks,
 } from "./incremental-review";
 
@@ -465,7 +466,7 @@ export async function completeReviewerJob(
     tipSha: job.evaluatedSha,
     prior,
     incremental: args.failure !== undefined ? null : (args.planned?.incremental ?? null),
-    identity: await reviewIdentity(job.policy),
+    identity: await withBase(reviewIdentity(job.policy), job.mergeBaseSha),
   });
 
   const stored = await listEvalRuns(env.DB, log, change.id);

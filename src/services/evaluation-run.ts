@@ -59,6 +59,7 @@ import {
   loadPriorReview,
   reviewIdentity,
   stampReviews,
+  withBase,
 } from "./incremental-review";
 import {
   dispatchReviewJob,
@@ -530,7 +531,7 @@ export async function finishBlockingReview(
     // The prior the job planned with, even none (see completeReviewerJob).
     prior: args.planned ? args.planned.prior : await loadPriorReview(env.DB, log, change.id),
     incremental: stored === null ? null : (args.planned?.incremental ?? null),
-    identity: await reviewIdentity(job.policy),
+    identity: await withBase(reviewIdentity(job.policy), job.mergeBaseSha),
   });
   const evalRuns = stamped.runs;
   const evalResult =

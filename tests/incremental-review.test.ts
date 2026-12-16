@@ -592,7 +592,7 @@ describe("priorReasonFence (SI-219)", () => {
 });
 
 describe("reusedReview (SI-218)", () => {
-  const identity = { policyHash: "h1", model: "m1" };
+  const identity = { policyHash: "h1", model: "m1", baseSha: "b1" };
   const prior = (reason: string) => ({
     toSha: "abc",
     passed: true,
@@ -602,25 +602,34 @@ describe("reusedReview (SI-218)", () => {
       result: { evaluatorType: "llm", score: 0.9, passed: true, reason } as EvalResult,
       policyHash: "h1",
       model: "m1",
+      baseSha: "b1",
     },
   });
 
   it("notes the reuse once, however many times a review is reused", () => {
     const first = reusedReview(prior("Looks fine."), { tipSha: "abc", identity });
     expect(first?.reason).toBe(
-      "Looks fine. Reused from the last AI review: same commit, policy and model.",
+      "Looks fine. Reused from the last AI review: same commit, base, policy and model.",
     );
     const again = reusedReview(prior(first?.reason ?? ""), { tipSha: "abc", identity });
     expect(again?.reason).toBe(first?.reason);
   });
 
-  it("reuses nothing at another commit, policy or model", () => {
+  it("reuses nothing at another commit, base, policy or model", () => {
     expect(reusedReview(prior("ok"), { tipSha: "def", identity })).toBeNull();
     expect(
-      reusedReview(prior("ok"), { tipSha: "abc", identity: { policyHash: "h2", model: "m1" } }),
+      reusedReview(prior("ok"), { tipSha: "abc", identity: { ...identity, policyHash: "h2" } }),
     ).toBeNull();
     expect(
-      reusedReview(prior("ok"), { tipSha: "abc", identity: { policyHash: "h1", model: "m2" } }),
+      reusedReview(prior("ok"), { tipSha: "abc", identity: { ...identity, model: "m2" } }),
     ).toBeNull();
+    expect(
+      reusedReview(prior("ok"), { tipSha: "abc", identity: { ...identity, baseSha: "b2" } }),
+    ).toBeNull();
+  });
+
+  it("reuses nothing recorded without its base", () => {
+    const { baseSha: _baseSha, ...recorded } = prior("ok").recorded;
+    expect(reusedReview({ ...prior("ok"), recorded }, { tipSha: "abc", identity })).toBeNull();
   });
 });
