@@ -6,6 +6,7 @@ import {
   type MoveClaimStub,
   claimProjectMove,
   decideMoveClaim,
+  releaseMoveClaim,
 } from "../src/storage/move-claim";
 import { getProjectByPath, setProject } from "../src/storage/state";
 import type { CredentialBinding, Env, ProjectEntry } from "../src/types";
@@ -57,7 +58,9 @@ function fakeRepoDo(opts: { failing?: boolean } = {}) {
         return { claimed: true };
       },
       async releaseMove(token) {
-        if (claims.get(id)?.token === token) claims.delete(id);
+        const next = releaseMoveClaim(claims.get(id), token, Date.now());
+        if (next === undefined) claims.delete(id);
+        else claims.set(id, next);
       },
     }),
   };
@@ -97,28 +100,42 @@ const move = (env: Env, orgSlug: string) =>
 
 describe("deciding a move claim (SI-260)", () => {
   const now = 1_000_000;
+  const hold = (token: string, expiresAt = now + 1) => ({ token, expiresAt });
 
   it("grants a free claim for the move's TTL", () => {
     expect(decideMoveClaim(undefined, { target: "org_a", token: "t1" }, now)).toEqual({
-      claim: { target: "org_a", token: "t1", expiresAt: now + MOVE_CLAIM_TTL_MS },
+      claim: { target: "org_a", holders: [hold("t1", now + MOVE_CLAIM_TTL_MS)] },
     });
   });
 
   it("refuses while another org's move holds a live claim", () => {
-    const held = { target: "org_a", token: "t1", expiresAt: now + 1 };
+    const held = { target: "org_a", holders: [hold("t1")] };
     expect(decideMoveClaim(held, { target: "org_b", token: "t2" }, now)).toEqual({
       refusedFor: "org_a",
     });
   });
 
-  it("lets a move to the same org through, so a stopped move can finish", () => {
-    const held = { target: "org_a", token: "t1", expiresAt: now + 1 };
-    expect("claim" in decideMoveClaim(held, { target: "org_a", token: "t2" }, now)).toBe(true);
+  it("adds a move to the same org beside the first, so a stopped move can finish", () => {
+    const held = { target: "org_a", holders: [hold("t1")] };
+    const decision = decideMoveClaim(held, { target: "org_a", token: "t2" }, now);
+    expect("claim" in decision && decision.claim.holders.map((h) => h.token)).toEqual(["t1", "t2"]);
   });
 
-  it("takes over a claim that has lapsed", () => {
-    const lapsed = { target: "org_a", token: "t1", expiresAt: now };
+  it("takes over a claim whose holds have all lapsed", () => {
+    const lapsed = { target: "org_a", holders: [hold("t1", now)] };
     expect("claim" in decideMoveClaim(lapsed, { target: "org_b", token: "t2" }, now)).toBe(true);
+  });
+
+  it("releases only the finishing move's own hold", () => {
+    const both = { target: "org_a", holders: [hold("t1"), hold("t2")] };
+    const afterB = releaseMoveClaim(both, "t2", now);
+    expect(afterB).toEqual({ target: "org_a", holders: [hold("t1")] });
+    // Move A still holds the claim, so a move into another org is refused.
+    expect(decideMoveClaim(afterB, { target: "org_b", token: "t3" }, now)).toEqual({
+      refusedFor: "org_a",
+    });
+    expect(releaseMoveClaim(afterB, "t1", now)).toBeUndefined();
+    expect(releaseMoveClaim(afterB, "unknown", now)).toEqual(afterB);
   });
 });
 
@@ -141,6 +158,20 @@ describe("one move of a project at a time (SI-260)", () => {
 
     if (first.status === "claimed") await first.release();
     expect((await move(env, "beta")).success).toBe(true);
+  });
+
+  it("keeps the claim while a second move into the same org finishes first", async () => {
+    const repoDo = fakeRepoDo();
+    const { env } = await world(repoDo);
+    const first = await claimProjectMove(env, "p-api", "org_acme", logger);
+    const second = await claimProjectMove(env, "p-api", "org_acme", logger);
+    expect([first.status, second.status]).toEqual(["claimed", "claimed"]);
+    if (second.status === "claimed") await second.release();
+    const run = await move(env, "beta");
+    expect(run.success).toBe(false);
+    if (!run.success) expect(run.error.code).toBe("MOVE_IN_PROGRESS");
+    if (first.status === "claimed") await first.release();
+    expect(repoDo.claims.size).toBe(0);
   });
 
   it("releases the claim when the move finishes", async () => {

@@ -18,7 +18,7 @@ import {
   stagedTreeShaKey,
 } from "../storage/git-ops";
 import { type CommitOutcome, commitPhasesFromSpans, recordCommitMetrics } from "../storage/metrics";
-import { type MoveClaim, decideMoveClaim } from "../storage/move-claim";
+import { type MoveClaim, decideMoveClaim, releaseMoveClaim } from "../storage/move-claim";
 import { putObject } from "../storage/object-store";
 import { projectForChange } from "../storage/project-for-change";
 import { recordProvenance } from "../storage/provenance";
@@ -451,10 +451,13 @@ export class RepoDO extends DurableObject<Env> {
     return { claimed: true };
   }
 
-  /** Release a move's claim, if `token` still holds it (SI-260). */
+  /** Release the hold of the move named by `token`, leaving other moves' holds (SI-260). */
   async releaseMove(token: string): Promise<void> {
     const existing = await this.ctx.storage.get<MoveClaim>(MOVE_CLAIM_KEY);
-    if (existing?.token === token) await this.ctx.storage.delete(MOVE_CLAIM_KEY);
+    if (existing === undefined) return;
+    const next = releaseMoveClaim(existing, token, Date.now());
+    if (next === undefined) await this.ctx.storage.delete(MOVE_CLAIM_KEY);
+    else await this.ctx.storage.put(MOVE_CLAIM_KEY, next);
   }
 
   /** GC staged trees from the hot index after their changes have landed. */
