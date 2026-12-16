@@ -8,7 +8,7 @@
 import { renderToString } from "hono/jsx/dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { outcomeToStore, reviewOutcome } from "../src/evaluation/advisory";
-import type { EvalResult } from "../src/evaluation/types";
+import type { EvalPolicy, EvalResult } from "../src/evaluation/types";
 import type { InlineReviewClient } from "../src/github/inline-review";
 import { postInlineReview } from "../src/github/inline-review";
 import {
@@ -22,6 +22,7 @@ import {
   countUnfinishedAdvisoryReviews,
 } from "../src/services/evaluation-health";
 import { latestReview } from "../src/services/incremental-review";
+import { llmReviewer, reviewJobBudgetMinutes } from "../src/services/review-job";
 import { listEvalRuns, parseOutcome, recordEvalRuns } from "../src/storage/eval-runs";
 import type { Env } from "../src/types";
 import { ChangeDetailPage, reviewBadge } from "../src/ui/pages/change-detail";
@@ -265,5 +266,104 @@ describe("evaluation health and pending reviews", () => {
     const { findings } = await countUnfinishedAdvisoryReviews(env, logger, NOW);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toContain("3 ran out of time");
+  });
+});
+
+describe("the change page while a blocking AI review runs as a job (SI-273)", () => {
+  const SINCE = "2026-12-16T10:00:00.000Z";
+  const POLICY: EvalPolicy = { evaluators: [{ type: "llm" }] };
+  const signedIn = { id: "usr_1", email: "a@example.com", username: "alice" };
+  const TEN_SECONDS = "This page refreshes every 10 seconds";
+
+  function page(user: typeof signedIn | null, env: { ASYNC_REVIEW_TIMEOUT_MS?: string }) {
+    return renderToString(
+      <ChangeDetailPage
+        change={{
+          id: "chg_wait",
+          project: "p",
+          workspace: "w",
+          createdAt: "2026-12-16T09:59:00.000Z",
+          status: "evaluating",
+        }}
+        evalRuns={[]}
+        provenance={null}
+        user={user}
+        reviewInProgressSince={SINCE}
+        reviewBudgetMinutes={reviewJobBudgetMinutes(env, POLICY)}
+      />,
+    );
+  }
+
+  function evalCard(html: string): string {
+    const start = html.indexOf("<h2>Eval result</h2>");
+    return html.slice(start, html.indexOf("</p>", start));
+  }
+
+  it("tells a signed-out viewer the page refreshes every 10 seconds, and refreshes it", () => {
+    const html = page(null, { ASYNC_REVIEW_TIMEOUT_MS: "600000" });
+    expect(html).toContain('http-equiv="refresh"');
+    expect(evalCard(html)).toContain(TEN_SECONDS);
+    expect(evalCard(html)).not.toContain("can take up to about");
+    expect(html).not.toContain(">Refresh</a>");
+  });
+
+  it("tells a signed-in viewer how long the review can take, with a link to refresh", () => {
+    const html = page(signedIn, { ASYNC_REVIEW_TIMEOUT_MS: "600000" });
+    expect(html).not.toContain('http-equiv="refresh"');
+    expect(html).not.toContain(TEN_SECONDS);
+    const card = evalCard(html);
+    expect(card).toContain("the AI review has been in progress since");
+    expect(card).toContain(
+      "The AI review can take up to about 10 minutes, and the change cannot be merged until the result is recorded.",
+    );
+    expect(card).toContain('<a href="/changes/chg_wait">Refresh</a> to check again.');
+    expect(card).not.toContain("<script");
+  });
+
+  it("takes the minutes from ASYNC_REVIEW_TIMEOUT_MS, rounded up", () => {
+    expect(evalCard(page(signedIn, { ASYNC_REVIEW_TIMEOUT_MS: "300000" }))).toContain(
+      "can take up to about 5 minutes,",
+    );
+    expect(evalCard(page(signedIn, { ASYNC_REVIEW_TIMEOUT_MS: "840000" }))).toContain(
+      "can take up to about 14 minutes,",
+    );
+    expect(reviewJobBudgetMinutes({ ASYNC_REVIEW_TIMEOUT_MS: "600001" }, POLICY)).toBe(11);
+    expect(reviewJobBudgetMinutes({ ASYNC_REVIEW_TIMEOUT_MS: "60000" }, POLICY)).toBe(1);
+    expect(evalCard(page(signedIn, { ASYNC_REVIEW_TIMEOUT_MS: "60000" }))).toContain(
+      "can take up to about 1 minute,",
+    );
+    // Clamped like the job's own budget, to the 15-minute consumer wall clock.
+    expect(reviewJobBudgetMinutes({ ASYNC_REVIEW_TIMEOUT_MS: "99999999" }, POLICY)).toBe(15);
+  });
+
+  it("falls back to the job's own budget when the setting is unset or unusable", () => {
+    const inline = Math.ceil(llmReviewer.budgetMs(POLICY, {}) / 60_000);
+    expect(reviewJobBudgetMinutes({}, POLICY)).toBe(inline);
+    for (const bad of ["", "0", "-5", "ten minutes", "1.5"]) {
+      expect(reviewJobBudgetMinutes({ ASYNC_REVIEW_TIMEOUT_MS: bad }, POLICY)).toBe(inline);
+    }
+    expect(evalCard(page(signedIn, {}))).toContain(`can take up to about ${inline} minutes,`);
+  });
+
+  it("gives a signed-in viewer the refresh link without a time when no review job is known", () => {
+    const html = renderToString(
+      <ChangeDetailPage
+        change={{
+          id: "chg_wait",
+          project: "p",
+          workspace: "w",
+          createdAt: "2026-12-16T09:59:00.000Z",
+          status: "evaluating",
+        }}
+        evalRuns={[]}
+        provenance={null}
+        user={signedIn}
+      />,
+    );
+    const card = evalCard(html);
+    expect(card).toContain("Evaluation in progress.");
+    expect(card).not.toContain("can take up to");
+    expect(card).not.toContain(TEN_SECONDS);
+    expect(card).toContain('<a href="/changes/chg_wait">Refresh</a> to check again.');
   });
 });

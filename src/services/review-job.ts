@@ -231,6 +231,19 @@ export function reviewJobDeadline(
 }
 
 /**
+ * How long, in whole minutes rounded up, a job's AI review may take: the same
+ * budget its deadline is built from, so `ASYNC_REVIEW_TIMEOUT_MS` when set and
+ * usable, else the inline budget a job falls back to. The change page tells a
+ * signed-in viewer waiting on the review this (SI-273).
+ */
+export function reviewJobBudgetMinutes(
+  env: Pick<Env, "ASYNC_REVIEW_TIMEOUT_MS">,
+  policy: EvalPolicy,
+): number {
+  return Math.max(1, Math.ceil(llmReviewer.budgetMs(policy, env) / 60_000));
+}
+
+/**
  * The policy as a job stores it: without a webhook entry's deprecated literal
  * `secret`, which no reviewer reads and which must not be copied into another
  * table. The review prompt strips it anyway (`sanitizePolicy`).

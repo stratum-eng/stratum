@@ -21,6 +21,7 @@ import {
   mintFactorsOf,
   orgBlockingCredentialMint,
 } from "../services/org-second-factor";
+import { reviewJobBudgetMinutes } from "../services/review-job";
 import {
   type BindingRequest,
   describeTokenBindings,
@@ -2118,7 +2119,10 @@ app.get("/changes/:id", async (c) => {
   }
   // A blocking AI review running as a job (SI-33) is what an evaluating
   // change waits on; the page says so. A failed read just leaves it unsaid.
+  // With it, how long the review may take, from the budget the job's own
+  // deadline is built from (SI-273).
   let reviewInProgressSince: string | undefined;
+  let reviewBudgetMinutes: number | undefined;
   if (change.status === "evaluating" && change.evalRunId !== undefined) {
     const job = await findOpenReviewerJob(c.env.DB, logger, {
       changeId: change.id,
@@ -2126,6 +2130,7 @@ app.get("/changes/:id", async (c) => {
     });
     if (job.success && job.data?.mode === "blocking") {
       reviewInProgressSince = job.data.startedAt ?? job.data.createdAt;
+      reviewBudgetMinutes = reviewJobBudgetMinutes(c.env, job.data.policy);
     }
   }
   // The viewer's own Useful and Wrong marks on AI review findings (SI-263):
@@ -2215,6 +2220,7 @@ app.get("/changes/:id", async (c) => {
       user={userResult}
       usageNotice={usageNotice}
       {...(reviewInProgressSince !== undefined ? { reviewInProgressSince } : {})}
+      {...(reviewBudgetMinutes !== undefined ? { reviewBudgetMinutes } : {})}
       {...(findingMarks !== undefined ? { findingMarks } : {})}
       nonce={c.get("cspNonce") ?? ""}
     />,

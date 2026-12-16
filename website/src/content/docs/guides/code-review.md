@@ -465,9 +465,12 @@ large diff that times out inline can finish in the background; a shorter
 A blocking review runs inside the evaluation and decides the change, unless the
 operator sets background reviews for every review. Then it runs on its own too,
 and the change stays "evaluating" until it finishes: the change page says the
-other gates have run and since when the AI review has been in progress. The
-change can't be merged, promoted or approved meanwhile, and the review's
-verdict decides it as it would have inline.
+other gates have run and since when the AI review has been in progress. Signed
+out, the page reloads itself every 10 seconds. Signed in, it doesn't, so a
+comment you are writing isn't lost: it says how long the review can take, the
+operator's `ASYNC_REVIEW_TIMEOUT_MS` budget rounded up to whole minutes, and
+links a refresh. The change can't be merged, promoted or approved meanwhile,
+and the review's verdict decides it as it would have inline.
 
 ## Teaching the AI review your project's rules
 
