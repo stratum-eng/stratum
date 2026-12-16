@@ -836,8 +836,10 @@ app.post("/verify", async (c) => {
           // asks, so its links carry no consent and land here as `false`.
           telemetryConsent: tokenData.telemetryConsent === true,
           // Likewise the Terms (SI-262): only a link from the sign-up form,
-          // which names them, carries the version it showed.
-          termsVersion: legalPagesEnabled(c.env) ? tokenData.termsVersion : undefined,
+          // which names them, carries the version it showed. It was set by the
+          // server when the form was sent, so it is recorded even if the legal
+          // pages have been turned off since: the person did see and accept it.
+          termsVersion: tokenData.termsVersion,
         },
         logger,
       );

@@ -61,7 +61,8 @@ const ISSUER = "https://idp.example.com";
 const TOKEN_ENDPOINT = `${ISSUER}/oauth2/token`;
 const JWKS_URI = `${ISSUER}/oauth2/jwks`;
 const CLIENT_ID = "stratum-client";
-const SSO_SECRET = "test-sso-encryption-secret";
+// Made per run, so the file carries no key material.
+const SSO_SECRET = crypto.randomUUID();
 const SSO_DOMAIN = "corp.example.com";
 const USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User";
 const ACCEPT = "/settings/terms/accept";
@@ -193,7 +194,9 @@ async function magicLinkSignup(email: string, username: string): Promise<void> {
   expect(verify.headers.get("Location")).not.toContain("error=");
 }
 
-const PENDING_TOKEN = "ab".repeat(32);
+const PENDING_TOKEN = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
+  b.toString(16).padStart(2, "0"),
+).join("");
 
 async function oauthSignup(email: string, username: string): Promise<void> {
   await env.STATE.put(
@@ -236,7 +239,7 @@ async function seedSso(e: Env): Promise<string> {
     orgId: "org_acme",
     issuer: ISSUER,
     clientId: CLIENT_ID,
-    clientSecretCiphertext: await encryptToken("client-secret", SSO_SECRET, SSO_SECRET_SALT),
+    clientSecretCiphertext: await encryptToken(crypto.randomUUID(), SSO_SECRET, SSO_SECRET_SALT),
     authorizationEndpoint: `${ISSUER}/oauth2/authorize`,
     tokenEndpoint: TOKEN_ENDPOINT,
     jwksUri: JWKS_URI,
@@ -387,6 +390,15 @@ describe('with LEGAL_PAGES_ENABLED = "true"', () => {
         termsVersion: "2099-01-01",
       });
       await post("/auth/email/verify", { token: linkTokenFromEmail(), termsVersion: "2099-01-01" });
+      expectRecorded("m@example.com");
+    });
+
+    it("from the link even if the legal pages were turned off before it was used", async () => {
+      await post("/auth/email/send-signup", { email: "m@example.com", username: "magicperson" });
+      const token = linkTokenFromEmail();
+      const off = { ...env, LEGAL_PAGES_ENABLED: undefined } as unknown as Env;
+      const verify = await post("/auth/email/verify", { token }, {}, off);
+      expect(verify.headers.get("Location")).not.toContain("error=");
       expectRecorded("m@example.com");
     });
 
