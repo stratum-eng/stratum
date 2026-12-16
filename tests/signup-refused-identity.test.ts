@@ -124,6 +124,33 @@ describe("a refused sign-up says which identity was checked (SI-253)", () => {
     );
   });
 
+  it("names no identity as refused when the invite list couldn't be read", async () => {
+    const db = env.DB;
+    env = {
+      ...env,
+      DB: new Proxy(db, {
+        get(target, prop, receiver) {
+          if (prop === "prepare") {
+            return (sql: string) => {
+              if (/signup_invites|org_invites/.test(sql)) throw new Error("D1 unavailable");
+              return target.prepare(sql);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      }),
+    } as Env;
+    await park({
+      provider: "github",
+      email: "ada@personal.example",
+      github: { id: "42", login: "ada" },
+    });
+    const text = textOf(await (await completePage()).text());
+    expect(text).toContain("We couldn't check invites just now.");
+    expect(text).not.toContain("on the invite list");
+    expect(text).not.toContain("ada@personal.example");
+  });
+
   it("names the address typed into the email form, in the page rather than a redirect", async () => {
     const res = await emailSignup("Ada@Typed.example");
     expect(res.status).toBe(403);
