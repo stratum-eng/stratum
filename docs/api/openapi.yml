@@ -1206,7 +1206,8 @@ paths:
                   type: boolean
                   description: >
                     Require the maintainer importing a pull request to confirm
-                    the contributor agreement. Off for a new mirror. Left
+                    the contributor agreement. Not asked for a dependency
+                    update imported automatically. Off for a new mirror. Left
                     unchanged when omitted.
                 autoImportDependencyUpdates:
                   type: boolean
@@ -10158,7 +10159,8 @@ components:
           type: boolean
           description: >
             Whether importing such a pull request needs a maintainer to
-            confirm the contributor agreement.
+            confirm the contributor agreement. A dependency update imported
+            automatically is not asked for one.
         autoImportDependencyUpdates:
           type: boolean
           description: >

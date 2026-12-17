@@ -251,7 +251,9 @@ the same path does the same thing.
 
 `acceptPullRequests` brings pull requests opened against the mirror's default
 branch into the project as `external` changes, and `requireContributorAgreement`
-makes importing one need a maintainer's confirmation.
+makes importing one need a maintainer's confirmation. A dependency update
+imported automatically is the exception: a bot is not a contributor, so no
+confirmation is asked for or recorded.
 `autoImportDependencyUpdates` imports Dependabot's and Renovate's updates to
 manifests and lockfiles without a maintainer, when every fixed check passes; it
 needs `acceptPullRequests`. All three are off for a new mirror and are left
