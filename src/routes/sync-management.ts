@@ -182,16 +182,36 @@ app.post("/projects/:namespace/:slug/sync/settings", async (c) => {
   });
 
   const body = await readJsonWithLimit<{
-    autoSyncEnabled?: boolean;
-    syncFrequency?: number;
-  }>(c, MAX_SYNC_SETTINGS_BODY_BYTES, logger);
+    autoSyncEnabled?: unknown;
+    syncFrequency?: unknown;
+  }>(c, MAX_SYNC_SETTINGS_BODY_BYTES, logger).catch(() => null);
   if (body instanceof Response) return body;
+  // Checked, not cast: a string "false" is truthy, and the scheduled runner
+  // reads this flag as a boolean, so saving one would switch auto-sync ON.
+  if (
+    body === null ||
+    typeof body !== "object" ||
+    Array.isArray(body) ||
+    (body.autoSyncEnabled !== undefined && typeof body.autoSyncEnabled !== "boolean") ||
+    (body.syncFrequency !== undefined &&
+      !(Number.isInteger(body.syncFrequency) && (body.syncFrequency as number) > 0))
+  ) {
+    return c.json(
+      {
+        error:
+          "Body must be a JSON object; autoSyncEnabled must be a boolean and syncFrequency a positive whole number of minutes",
+        code: "INVALID_INPUT",
+      },
+      400,
+    );
+  }
+  const settings = body as { autoSyncEnabled?: boolean; syncFrequency?: number };
 
   logger.info("Updating sync settings", {
     namespace,
     slug,
-    autoSyncEnabled: body.autoSyncEnabled,
-    syncFrequency: body.syncFrequency,
+    autoSyncEnabled: settings.autoSyncEnabled,
+    syncFrequency: settings.syncFrequency,
   });
 
   // Verify project access
@@ -213,8 +233,8 @@ app.post("/projects/:namespace/:slug/sync/settings", async (c) => {
     namespace,
     slug,
     {
-      autoSyncEnabled: body.autoSyncEnabled,
-      syncFrequency: body.syncFrequency,
+      autoSyncEnabled: settings.autoSyncEnabled,
+      syncFrequency: settings.syncFrequency,
     },
     logger,
   );
@@ -225,19 +245,23 @@ app.post("/projects/:namespace/:slug/sync/settings", async (c) => {
 
   // Mirror autoSyncEnabled onto ProjectEntry so the scheduled runner picks it up.
   // syncFrequency is intentionally NOT mirrored — the runner reads the sync-status blob.
-  if (body.autoSyncEnabled !== undefined) {
+  if (settings.autoSyncEnabled !== undefined) {
     const projectResult = await getProjectByPath(c.env.STATE, namespace, slug, logger);
     if (projectResult.success) {
       const project = projectResult.data;
-      await setProject(c.env.STATE, { ...project, autoSyncEnabled: body.autoSyncEnabled }, logger);
+      await setProject(
+        c.env.STATE,
+        { ...project, autoSyncEnabled: settings.autoSyncEnabled },
+        logger,
+      );
     }
   }
 
   logger.info("Sync settings saved", { namespace, slug });
   return c.json({
     success: true,
-    autoSyncEnabled: body.autoSyncEnabled,
-    syncFrequency: body.syncFrequency,
+    autoSyncEnabled: settings.autoSyncEnabled,
+    syncFrequency: settings.syncFrequency,
   });
 });
 

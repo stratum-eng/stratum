@@ -1,0 +1,2 @@
+### Fixed
+- **Sync settings reject values of the wrong type.** `POST /api/projects/{namespace}/{slug}/sync/settings` now answers `400` (`INVALID_INPUT`) when `autoSyncEnabled` is not a boolean or `syncFrequency` is not a positive whole number of minutes, and when the body is not a JSON object. Before, a string such as `"false"` was saved as is and turned auto-sync on, and malformed JSON answered `500`.
