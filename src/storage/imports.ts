@@ -373,7 +373,7 @@ async function atomicUpdateImportProgress(
         completed_at = ?,
         version = version + 1,
         updated_at = ?
-      WHERE namespace = ? AND slug = ? AND version = ?`,
+      WHERE id = ? AND namespace = ? AND slug = ? AND version = ?`,
     )
     .bind(
       updates.status ?? null,
@@ -384,6 +384,11 @@ async function atomicUpdateImportProgress(
       JSON.stringify(updatedErrors),
       updates.completedAt ?? null,
       now,
+      // Pinned to the row just read. A project keeps one row per sync and they
+      // all start at version 1, so namespace+slug+version alone also matched
+      // any older sibling at the same version and overwrote its status, logs
+      // and completed_at with this job's (SI-308).
+      existing.id,
       namespace,
       slug,
       expectedVersion,
