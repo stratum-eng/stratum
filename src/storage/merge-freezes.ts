@@ -13,6 +13,7 @@
 
 import type { ProjectEntry } from "../types";
 import { AppError } from "../utils/errors";
+import { newId } from "../utils/ids";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { auditInsertStatement } from "./audit";
@@ -28,6 +29,11 @@ export interface MergeFreeze {
   /** The admin's user id. */
   frozenBy: string;
   frozenAt: string;
+  /**
+   * This freeze's own id, new on every freeze (SI-300), which a lift matches
+   * on. Absent on a freeze written before migration 116.
+   */
+  freezeId?: string;
 }
 
 interface MergeFreezeRow {
@@ -35,6 +41,7 @@ interface MergeFreezeRow {
   reason: string | null;
   frozen_by: string;
   frozen_at: string;
+  freeze_id: string | null;
 }
 
 function fromRow(row: MergeFreezeRow): MergeFreeze {
@@ -43,6 +50,7 @@ function fromRow(row: MergeFreezeRow): MergeFreeze {
     reason: row.reason,
     frozenBy: row.frozen_by,
     frozenAt: row.frozen_at,
+    ...(row.freeze_id ? { freezeId: row.freeze_id } : {}),
   };
 }
 
@@ -81,7 +89,7 @@ export async function getMergeFreeze(
   try {
     const row = await db
       .prepare(
-        "SELECT project_id, reason, frozen_by, frozen_at FROM project_merge_freezes WHERE project_id = ?",
+        "SELECT project_id, reason, frozen_by, frozen_at, freeze_id FROM project_merge_freezes WHERE project_id = ?",
       )
       .bind(projectId)
       .first<MergeFreezeRow>();
@@ -111,19 +119,21 @@ export async function freezeMerges(
     reason: args.reason,
     frozenBy: args.userId,
     frozenAt: new Date().toISOString(),
+    freezeId: newId("frz"),
   };
   try {
     await db.batch([
       db
         .prepare(
-          `INSERT INTO project_merge_freezes (project_id, reason, frozen_by, frozen_at)
-           VALUES (?, ?, ?, ?)
+          `INSERT INTO project_merge_freezes (project_id, reason, frozen_by, frozen_at, freeze_id)
+           VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (project_id) DO UPDATE SET
              reason = excluded.reason,
              frozen_by = excluded.frozen_by,
-             frozen_at = excluded.frozen_at`,
+             frozen_at = excluded.frozen_at,
+             freeze_id = excluded.freeze_id`,
         )
-        .bind(freeze.projectId, freeze.reason, freeze.frozenBy, freeze.frozenAt),
+        .bind(freeze.projectId, freeze.reason, freeze.frozenBy, freeze.frozenAt, freeze.freezeId),
       auditInsertStatement(db, {
         action: "project.merge_frozen",
         actorType: "user",
@@ -158,13 +168,20 @@ export async function unfreezeMerges(
   try {
     // Delete only the freeze that was read, and audit only if that delete
     // removed it: a freeze set again between the read and this write stays,
-    // and nothing claims it was lifted.
+    // and nothing claims it was lifted. Matched on the freeze's own id, so
+    // even a refreeze in the same millisecond stays (SI-300); a freeze from
+    // before migration 116 has none and is matched by who froze it and when.
+    const remove = args.current.freezeId
+      ? db
+          .prepare("DELETE FROM project_merge_freezes WHERE project_id = ? AND freeze_id = ?")
+          .bind(args.project.id, args.current.freezeId)
+      : db
+          .prepare(
+            "DELETE FROM project_merge_freezes WHERE project_id = ? AND freeze_id IS NULL AND frozen_by = ? AND frozen_at = ?",
+          )
+          .bind(args.project.id, args.current.frozenBy, args.current.frozenAt);
     const [deleted] = await db.batch([
-      db
-        .prepare(
-          "DELETE FROM project_merge_freezes WHERE project_id = ? AND frozen_by = ? AND frozen_at = ?",
-        )
-        .bind(args.project.id, args.current.frozenBy, args.current.frozenAt),
+      remove,
       auditInsertStatement(
         db,
         {
