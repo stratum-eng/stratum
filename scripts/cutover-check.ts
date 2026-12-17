@@ -6,7 +6,8 @@
  *
  * Read-only by construction. The Stratum API is only ever sent GET, through
  * the injected `fetch`. GitHub is only read with `gh api -i <path>`, through
- * the injected `gh`: no `-X`, `-f`, `-F` or `--input`, so `gh` sends GET.
+ * the injected `gh`: no `-X`, `-f`, `-F` or `--input`, so `gh` sends GET, and
+ * the runner pins it to github.com (see `ghEnvironment`).
  * Every path is built from the validated `--project` and `--repo` parts and
  * fixed text. A check that needs a person to look, or that would write (a
  * POST that is expected to be refused, say), is printed as "by hand".
@@ -168,7 +169,11 @@ export interface Target {
  */
 export function resolveTarget(options: Options): Parsed<Target> {
   const stratumUrl = options.stratumUrl.replace(/\/+$/, "");
-  if (options.project === PLACEHOLDER_PROJECT || options.repo === PLACEHOLDER_REPO) {
+  // GitHub owner and repository names ignore case, so `Stratum-Eng/Stratum`
+  // is production's repository too; project names are compared the same way.
+  const isProductionProject = sameName(options.project, PRODUCTION_PROJECT);
+  const isProductionRepo = sameName(options.repo, PRODUCTION_REPO);
+  if (sameName(options.project, PLACEHOLDER_PROJECT) || sameName(options.repo, PLACEHOLDER_REPO)) {
     return {
       ok: false,
       message:
@@ -187,8 +192,7 @@ export function resolveTarget(options: Options): Parsed<Target> {
       message: `--stratum-url must be ${PRODUCTION_URL} or ${STAGING_URL}`,
     };
   }
-  const usesProductionName =
-    options.project === PRODUCTION_PROJECT || options.repo === PRODUCTION_REPO;
+  const usesProductionName = isProductionProject || isProductionRepo;
   if (options.production) {
     if (stratumUrl !== PRODUCTION_URL) {
       return {
@@ -196,7 +200,7 @@ export function resolveTarget(options: Options): Parsed<Target> {
         message: `--production with ${stratumUrl}: production is ${PRODUCTION_URL}. Drop --production for the staging dry run.`,
       };
     }
-    if (options.project !== PRODUCTION_PROJECT || options.repo !== PRODUCTION_REPO) {
+    if (!isProductionProject || !isProductionRepo) {
       return {
         ok: false,
         message: `--production is only for ${PRODUCTION_PROJECT} and ${PRODUCTION_REPO}: instance, project and repository don't match`,
@@ -216,6 +220,24 @@ export function resolveTarget(options: Options): Parsed<Target> {
       };
     }
   }
+  if (options.production) {
+    // Production's names in their own spelling, whatever case was typed.
+    const [namespace, slug] = PRODUCTION_PROJECT.split("/") as [string, string];
+    const [owner, name] = PRODUCTION_REPO.split("/") as [string, string];
+    return {
+      ok: true,
+      value: {
+        stratumUrl,
+        project: PRODUCTION_PROJECT,
+        namespace,
+        slug,
+        repo: PRODUCTION_REPO,
+        owner,
+        name,
+        production: true,
+      },
+    };
+  }
   return {
     ok: true,
     value: {
@@ -226,9 +248,25 @@ export function resolveTarget(options: Options): Parsed<Target> {
       repo: options.repo,
       owner: repo[1] as string,
       name: repo[2] as string,
-      production: options.production,
+      production: false,
     },
   };
+}
+
+/** Two project or repository names, compared as GitHub compares them: ignoring case. */
+export function sameName(a: string | undefined, b: string | undefined): boolean {
+  return a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase();
+}
+
+/**
+ * The environment `gh` runs with: the caller's, with `GH_HOST` pinned to
+ * github.com, so an operator signed in to GitHub Enterprise never has the
+ * relative `gh api` paths read from another host. Adds nothing else.
+ */
+export function ghEnvironment(
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string | undefined> {
+  return { ...env, GH_HOST: "github.com" };
 }
 
 // ---------------------------------------------------------------------------
@@ -482,8 +520,19 @@ function asString(value: unknown): string | undefined {
 function sameList(a: readonly unknown[], b: readonly unknown[]): boolean {
   return a.length === b.length && a.every((item, i) => item === b[i]);
 }
-function sameSet(a: readonly unknown[], b: readonly unknown[]): boolean {
-  return a.length === b.length && a.every((item) => b.includes(item));
+/**
+ * Set equality: the same members both ways. A list that names a member twice
+ * counts as a difference, so a duplicate can't stand in for a missing name.
+ */
+export function sameSet(a: readonly unknown[], b: readonly unknown[]): boolean {
+  const setA = new Set(a);
+  const setB = new Set(b);
+  return (
+    setA.size === a.length &&
+    setB.size === b.length &&
+    setA.size === setB.size &&
+    [...setA].every((item) => setB.has(item))
+  );
 }
 function short(sha: string | undefined | null): string {
   return sha ? sha.slice(0, 12) : "none";
@@ -600,25 +649,67 @@ export function policyEntries(text: string): PolicyEntries {
 
 /**
  * Whether a ruleset `ref_name` entry names `refs/heads/main`: the default
- * branch, every ref, or a name or fnmatch pattern that matches it (`*` within
- * one path segment, `**` across them, `?` one character), as GitHub reads them.
+ * branch, every ref, or a name or fnmatch pattern that matches it, as GitHub
+ * reads them: `*` and `?` within one path segment, `**` across segments (a
+ * `**` then a slash also matches no directory at all, so `refs/**` then
+ * `/main` matches), and `[...]` character classes (`[!...]` or `[^...]`
+ * negated).
  */
 export function refPatternMatchesMain(pattern: unknown): boolean {
   if (typeof pattern !== "string") return false;
   if (pattern === "~DEFAULT_BRANCH" || pattern === "~ALL") return true;
-  const source = pattern
-    .split(/(\*\*|\*|\?)/)
-    .map((part) =>
-      part === "**"
-        ? ".*"
-        : part === "*"
-          ? "[^/]*"
-          : part === "?"
-            ? "[^/]"
-            : part.replace(/[.+^${}()|[\]\\]/g, "\\$&"),
-    )
-    .join("");
-  return new RegExp(`^${source}$`).test("refs/heads/main");
+  return fnmatchRegExp(pattern).test("refs/heads/main");
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+}
+
+/** An fnmatch pattern (path mode) as an anchored regular expression. */
+export function fnmatchRegExp(pattern: string): RegExp {
+  let source = "";
+  let i = 0;
+  while (i < pattern.length) {
+    if (pattern.startsWith("**/", i)) {
+      source += "(?:.*/)?";
+      i += 3;
+      continue;
+    }
+    if (pattern.startsWith("**", i)) {
+      source += ".*";
+      i += 2;
+      continue;
+    }
+    const char = pattern[i] as string;
+    if (char === "*") {
+      source += "[^/]*";
+      i += 1;
+      continue;
+    }
+    if (char === "?") {
+      source += "[^/]";
+      i += 1;
+      continue;
+    }
+    if (char === "[") {
+      let j = i + 1;
+      const negated = pattern[j] === "!" || pattern[j] === "^";
+      if (negated) j += 1;
+      // A "]" first in the class is a member, not its end.
+      const end = pattern.indexOf("]", pattern[j] === "]" ? j + 1 : j);
+      if (end !== -1) {
+        const members = pattern.slice(j, end).replace(/[\\\]\[^]/g, "\\$&");
+        // In path mode a class never matches "/".
+        source += negated ? `[^/${members}]` : `(?!/)[${members}]`;
+        i = end + 1;
+        continue;
+      }
+      // No closing "]": a literal "[".
+    }
+    source += escapeRegExp(char);
+    i += 1;
+  }
+  return new RegExp(`^${source}$`);
 }
 
 /**
@@ -663,10 +754,15 @@ export interface SecretUse {
 }
 
 const SECRET_REF_RE = /\bsecrets\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*['"]([^'"]+)['"]\s*\])/g;
+/**
+ * The clauses that can make an `if` a guard. A `github.ref == 'refs/heads/...'`
+ * comparison is not one: under `pull_request_target`, `github.ref` is the base
+ * branch, so a draft pull request against `main` satisfies it. The event name
+ * is what keeps a secret off pull requests.
+ */
 const GUARD_RES: readonly RegExp[] = [
   /pull_request\.draft/,
   /github\.event_name\s*==\s*['"](?:push|workflow_dispatch|schedule)['"]/,
-  /github\.ref\s*==\s*['"]refs\/heads\//,
 ];
 
 function secretNames(value: unknown, into: Set<string>): void {
@@ -886,13 +982,17 @@ async function checkAppInstallation(ctx: Context, appId: number | undefined): Pr
     "user/installations?per_page=100",
   ]) {
     const reply = await ctx.read.gh(path);
+    // user/installations lists every account this sign-in reaches: only the
+    // App's installation on the repository's owner counts.
     installation = asArray(field(reply.body, "installations")).find(
-      (item) => field(item, "app_id") === appId,
+      (item) =>
+        field(item, "app_id") === appId &&
+        sameName(asString(field(field(item, "account"), "login")), ctx.target.owner),
     );
     if (reply.status === 200 && installation) break;
     tried.push(
       reply.status === 200
-        ? `${path.split("?")[0]} lists no installation of App ${appId}`
+        ? `${path.split("?")[0]} lists no installation of App ${appId} on ${ctx.target.owner}`
         : describeFailure(reply, path.split("?")[0] as string),
     );
     installation = undefined;
@@ -916,8 +1016,8 @@ async function checkAppInstallation(ctx: Context, appId: number | undefined): Pr
       typeof id === "number"
         ? await ctx.read.gh(`user/installations/${id}/repositories?per_page=100`)
         : { status: 0, body: null };
-    const listed = asArray(field(repos.body, "repositories")).some(
-      (repo) => field(repo, "full_name") === ctx.target.repo,
+    const listed = asArray(field(repos.body, "repositories")).some((repo) =>
+      sameName(asString(field(repo, "full_name")), ctx.target.repo),
     );
     if (!listed) missing.push(`access to ${ctx.target.repo}`);
   }
@@ -1135,11 +1235,14 @@ async function checkWorkflowSecrets(ctx: Context): Promise<void> {
   for (const use of uses) {
     const at = `${use.file}, ${use.where}`;
     if (use.guard) {
+      // The whole if, not only the clauses that matched: a textual match
+      // (`if: github.event.pull_request.draft` runs only on drafts) is for a
+      // person to read in full.
       const clauses = guardClauses(use.guard).join(" | ");
       ctx.emit(
         "by hand",
         "Secret on pull_request",
-        `${at}: ${use.secrets.join(", ")}; confirm the guard in the ${use.guardIn ?? "job"}'s if: ${clip(clauses || use.guard)}`,
+        `${at}: ${use.secrets.join(", ")}; confirm the guard in the ${use.guardIn ?? "job"}'s if: ${use.guard}${clauses ? ` (guarding clauses: ${clauses})` : ""}`,
         source,
       );
     } else {
@@ -1325,8 +1428,16 @@ async function readMirror(
 ): Promise<{ mirror?: Record<string, unknown> | null; error?: string }> {
   const reply = await ctx.read.stratum("/mirror");
   if (reply.status !== 200) return { error: describeFailure(reply, "the project's mirror") };
-  const mirror = field(reply.body, "mirror");
-  return { mirror: asObject(mirror) ?? null };
+  // Only `null` (no mirror) or an object with a boolean `enabled` is an
+  // answer; anything else is not read as "disabled".
+  const body = asObject(reply.body);
+  const mirror = body?.mirror;
+  if (body && mirror === null) return { mirror: null };
+  const object = asObject(mirror);
+  if (object && typeof object.enabled === "boolean") return { mirror: object };
+  return {
+    error: "could not read the mirror state: the reply has no mirror object with a boolean enabled",
+  };
 }
 
 async function checkLayerMode(ctx: Context): Promise<void> {
@@ -1416,6 +1527,18 @@ async function preflight(ctx: Context): Promise<void> {
 
 async function step0(ctx: Context): Promise<void> {
   const source = "Step 0 Check";
+  // GitHub answers 404 for a private repository gh can't read, too, so a 404
+  // on the file only counts once the repository itself answers.
+  const repository = await ctx.read.gh(ctx.read.repoPath(""));
+  if (repository.status !== 200) {
+    ctx.emit(
+      "fail",
+      "GitHub main has no .stratum/ci.yaml",
+      `can't read the repository, so a missing file proves nothing: ${describeFailure(repository, ctx.target.repo)}`,
+      source,
+    );
+    return;
+  }
   const reply = await ctx.read.gh(ctx.read.repoPath("/contents/.stratum/ci.yaml?ref=main"));
   if (reply.status === 404) {
     ctx.emit("pass", "GitHub main has no .stratum/ci.yaml", "404 Not Found", source);
@@ -1430,6 +1553,10 @@ async function step0(ctx: Context): Promise<void> {
     );
   }
 }
+
+/** GitHub leaves `bypass_actors` out of a ruleset its caller can't edit. */
+const BYPASS_UNSEEN =
+  "GitHub's reply has no bypass_actors list, which it leaves out when your gh sign-in can't edit the ruleset; check the bypass list on the ruleset's settings page";
 
 async function step1(ctx: Context): Promise<void> {
   const source = "Step 1 Check";
@@ -1447,8 +1574,10 @@ async function step1(ctx: Context): Promise<void> {
   }
   const { ruleset, error } = await ctx.read.protectMain();
   if (!ruleset) ctx.emit("fail", "Protect Main bypass", error ?? "missing", source);
-  else {
-    const bypass = asArray(ruleset.bypass_actors);
+  else if (!Array.isArray(ruleset.bypass_actors)) {
+    ctx.emit("by hand", "Protect Main bypass", BYPASS_UNSEEN, source);
+  } else {
+    const bypass = ruleset.bypass_actors as unknown[];
     const canBypass = ruleset.current_user_can_bypass;
     const ok = bypass.length === 0 && canBypass === "never";
     ctx.emit(
@@ -1608,9 +1737,11 @@ async function step4(ctx: Context): Promise<void> {
   }
   const { ruleset, error } = await ctx.read.protectMain();
   if (!ruleset) ctx.emit("fail", "Protect Main bypass", error ?? "missing", source);
-  else {
+  else if (!Array.isArray(ruleset.bypass_actors)) {
+    ctx.emit("by hand", "Protect Main bypass", BYPASS_UNSEEN, source);
+  } else {
     const appId = evaluationAppId(ruleset);
-    const bypass = asArray(ruleset.bypass_actors);
+    const bypass = ruleset.bypass_actors as unknown[];
     const only = bypass[0];
     const ok =
       appId !== undefined &&
@@ -1643,18 +1774,23 @@ async function step4(ctx: Context): Promise<void> {
     const rs = asObject(reply.body) ?? {};
     const ruleTypes = asArray(rs.rules).map((rule) => field(rule, "type"));
     const coversMain = rulesetCoversMain(rs);
-    const ok =
+    const bypassSeen = Array.isArray(rs.bypass_actors);
+    const bypassCount = asArray(rs.bypass_actors).length;
+    const rest =
       reply.status === 200 &&
       rs.enforcement === "active" &&
-      asArray(rs.bypass_actors).length === 0 &&
       ruleTypes.includes("non_fast_forward") &&
       coversMain;
+    const status: Status =
+      !rest || (bypassSeen && bypassCount > 0) ? "fail" : bypassSeen ? "pass" : "by hand";
     ctx.emit(
-      ok ? "pass" : "fail",
+      status,
       "Block force pushes ruleset",
-      ok
+      status === "pass"
         ? "active on main, non_fast_forward, no bypass"
-        : `enforcement ${JSON.stringify(rs.enforcement ?? null)}, rules [${ruleTypes.join(", ")}], ${asArray(rs.bypass_actors).length} bypass actors, ${coversMain ? "applies to main" : "does not apply to main"}`,
+        : status === "by hand"
+          ? `active on main, non_fast_forward; ${BYPASS_UNSEEN}`
+          : `enforcement ${JSON.stringify(rs.enforcement ?? null)}, rules [${ruleTypes.join(", ")}], ${bypassSeen ? `${bypassCount} bypass actors` : "bypass actors not shown"}, ${coversMain ? "applies to main" : "does not apply to main"}`,
       "Step 4, item 3",
     );
   }
@@ -1697,10 +1833,11 @@ async function checkMirror(
     JSON.stringify(mirror.enabled ?? null),
     source,
   );
+  const sameRepo = sameName(asString(mirror.repo), ctx.target.repo);
   ctx.emit(
-    mirror.repo === ctx.target.repo ? "pass" : "fail",
+    sameRepo ? "pass" : "fail",
     "Mirror repository",
-    `${JSON.stringify(mirror.repo ?? null)}${mirror.repo === ctx.target.repo ? "" : `, expected ${ctx.target.repo}`}`,
+    `${JSON.stringify(mirror.repo ?? null)}${sameRepo ? "" : `, expected ${ctx.target.repo}`}`,
     source,
   );
   const lastError = asString(mirror.lastError);

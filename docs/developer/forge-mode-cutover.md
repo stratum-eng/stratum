@@ -164,20 +164,26 @@ For production add `--production`. For step 7 add `--change <change id>`.
 - It applies the same guard as the block above. It refuses
   `@stratum/stratum` and `stratum-eng/stratum` without `--production`,
   `--production` with the staging URL, production's URL without it, any other
-  instance, and the placeholder values.
+  instance, and the placeholder values. Names are compared ignoring case, as
+  GitHub compares them, so `Stratum-Eng/Stratum` is production too.
 - It reads the token from `--token-file` or the `STRATUM_TOKEN` environment
   variable, never from an argument, and refuses a token file that other
   accounts can read. `$STRATUM_AUTH` works as it is. It never prints the token.
 - It only reads. Stratum gets `GET` requests. GitHub is read with `gh api`
-  under your own `gh` sign-in.
+  under your own `gh` sign-in, always on github.com: it sets `GH_HOST` to
+  `github.com` for `gh`, so a shell set up for GitHub Enterprise reads the
+  right host.
 - It prints one line per check: `pass`, `fail`, `to do` or `by hand`, what it
   checked, and the section of this runbook it comes from. It exits 1 if any
   check fails, and 2 if it refuses the arguments.
 - `preflight` also reads every workflow in `.github/workflows/` that runs on
   `pull_request` or `pull_request_target`. Each secret one of them reads, other
   than `GITHUB_TOKEN`, must sit under an `if` that keeps it off drafts or off
-  pull requests. It lists each one with its `if` for you to confirm, and fails
-  any with none. It also fails unless the latest **CI - Main Branch** run on
+  pull requests: one that tests `github.event_name` or the pull request's
+  `draft`. A `github.ref == 'refs/heads/...'` test alone does not count: under
+  `pull_request_target`, `github.ref` is the base branch, so a draft against
+  `main` passes it. It lists each use with its whole `if` for you to confirm,
+  and fails any with none. It also fails unless the latest **CI - Main Branch** run on
   `main` finished `success`. A run still going is not a pass. With
   `--production` it also fails unless the cutover log in your checkout has a
   dry run row whose result starts with `Pass`.
@@ -187,8 +193,12 @@ tick (the go-ahead, SI-170, SI-165, SI-164, SI-166, dependency updates, the
 second maintainer), the App id against the App's settings page, the
 break-glass runbook's lock item, `stratum policy check` (step 3), the saved
 files from steps 1 and 6, and anything that would write. Step 5's sync refusal
-is a `POST`, so it stays by hand. If `gh` cannot see the App's installation,
-the App's permissions and events are by hand too. The change that removes
+is a `POST`, so it stays by hand. If `gh` cannot see the App's installation on
+the repository's owner, the App's permissions and events are by hand too. So
+is a ruleset's bypass list when GitHub's answer leaves `bypass_actors` out,
+which it does when your `gh` sign-in can't edit the ruleset. Step 0 counts the
+file as gone only when `gh` can read the repository itself, since GitHub
+answers 404 for a private repository it can't read. The change that removes
 `.stratum/ci.yaml` is found by `ci.yaml` in its title, so the script lists it
 for you to confirm on its change page that it deletes the file and nothing else.
 

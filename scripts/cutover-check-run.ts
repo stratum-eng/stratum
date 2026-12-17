@@ -21,6 +21,7 @@ import {
   USAGE,
   exitCodeFor,
   formatReport,
+  ghEnvironment,
   needsToken,
   parseArgs,
   readToken,
@@ -60,11 +61,16 @@ if (needsToken(options.point)) {
   token = read.value;
 }
 
-/** `gh` with these arguments and no shell. Its output is kept when it exits non-zero. */
+/**
+ * `gh` with these arguments and no shell, against github.com whatever
+ * `GH_HOST` the shell has. Its output is kept when it exits non-zero.
+ */
+const GH_ENV = ghEnvironment(process.env);
 function gh(args: readonly string[]): GhRun {
   try {
     const stdout = execFileSync("gh", [...args], {
       encoding: "utf8",
+      env: GH_ENV,
       maxBuffer: 64 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
     });

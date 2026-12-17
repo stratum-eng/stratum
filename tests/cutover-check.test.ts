@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   type CheckDeps,
@@ -16,7 +17,9 @@ import {
   type Target,
   cutoverLogRows,
   exitCodeFor,
+  fnmatchRegExp,
   formatReport,
+  ghEnvironment,
   guardClauses,
   needsToken,
   parseArgs,
@@ -26,6 +29,8 @@ import {
   resolveTarget,
   rulesetCoversMain,
   runChecks,
+  sameName,
+  sameSet,
   scanWorkflowSecrets,
   scratchPolicyEntries,
 } from "../scripts/cutover-check";
@@ -38,7 +43,8 @@ const APP_ID = 4242;
 const CHANGE = "chg_0123abcd4567";
 
 // This working tree's own files: production's policy and today's workflows.
-const ROOT = new URL("../", import.meta.url).pathname;
+// fileURLToPath, not .pathname: a checkout path with a space stays a space.
+const ROOT = fileURLToPath(new URL("../", import.meta.url).href);
 function workingFile(path: string): string | undefined {
   try {
     return readFileSync(join(ROOT, path), "utf8");
@@ -51,6 +57,20 @@ const WORKFLOW_FILES = readdirSync(join(ROOT, ".github/workflows"))
   .sort()
   .map((file) => `.github/workflows/${file}`);
 const POLICY = workingFile(".stratum/policy.yaml") as string;
+const RUNBOOK_PATH = "docs/developer/forge-mode-cutover.md";
+// The runbook's cutover log as a fixture: the real one gains rows as operators
+// record runs, which must not break these tests.
+const RUNBOOK_FIXTURE = [
+  "# Forge mode cutover",
+  "",
+  "## Cutover log",
+  "",
+  "| Date | Run | Operator | Staging project and scratch repository | Result | Notes / issue |",
+  "| --- | --- | --- | --- | --- | --- |",
+  "",
+  "## Gaps found while writing this",
+  "",
+].join("\n");
 
 // ---------------------------------------------------------------------------
 // A fake GitHub and Stratum
@@ -130,6 +150,7 @@ function world(target: Target): World {
             {
               id: 77,
               app_id: APP_ID,
+              account: { login: target.owner, type: "Organization" },
               repository_selection: "selected",
               permissions: {
                 contents: "write",
@@ -211,7 +232,7 @@ function world(target: Target): World {
     },
     files: {
       ".stratum/policy.yaml": POLICY,
-      "docs/developer/forge-mode-cutover.md": workingFile("docs/developer/forge-mode-cutover.md"),
+      [RUNBOOK_PATH]: RUNBOOK_FIXTURE,
       ...Object.fromEntries(WORKFLOW_FILES.map((path) => [path, workingFile(path)])),
     },
     workflowFiles: [...WORKFLOW_FILES],
@@ -376,6 +397,23 @@ describe("resolveTarget (the runbook's shell guard)", () => {
     expect(productionTarget()).toMatchObject({ production: true, owner: "stratum-eng" });
   });
 
+  it("reads production's repository in any case as production, in its own spelling", () => {
+    const parsed = resolveTarget(
+      options({
+        project: PRODUCTION_PROJECT,
+        repo: "Stratum-Eng/STRATUM",
+        stratumUrl: PRODUCTION_URL,
+        production: true,
+      }),
+    );
+    expect(parsed).toMatchObject({
+      ok: true,
+      value: { repo: PRODUCTION_REPO, owner: "stratum-eng", name: "stratum", production: true },
+    });
+    expect(sameName("Stratum-Eng/Stratum", PRODUCTION_REPO)).toBe(true);
+    expect(sameName(undefined, PRODUCTION_REPO)).toBe(false);
+  });
+
   it.each([
     [
       "production's names without --production",
@@ -394,6 +432,16 @@ describe("resolveTarget (the runbook's shell guard)", () => {
     ],
     ["staging with production's repository", { repo: PRODUCTION_REPO }, /must not use production/],
     [
+      "staging with production's repository in other case",
+      { repo: "Stratum-Eng/Stratum" },
+      /must not use production/,
+    ],
+    [
+      "staging with production's project in other case",
+      { project: "@stratum/Stratum" },
+      /must not use production/,
+    ],
+    [
       "staging with production's project",
       { project: PRODUCTION_PROJECT },
       /must not use production/,
@@ -402,6 +450,11 @@ describe("resolveTarget (the runbook's shell guard)", () => {
     ["another instance", { stratumUrl: "https://evil.example" }, /must be https/],
     ["the runbook's placeholder project", { project: PLACEHOLDER_PROJECT }, /placeholder/],
     ["the runbook's placeholder repository", { repo: PLACEHOLDER_REPO }, /placeholder/],
+    [
+      "the placeholder repository in other case",
+      { repo: "Owner/Scratch-Repository" },
+      /placeholder/,
+    ],
     ["a repository with shell characters", { repo: "acme/x;rm -rf ~" }, /owner\/name/],
     ["a repository starting with a dash", { repo: "-X/POST" }, /owner\/name/],
     ["a repository named ..", { repo: "acme/.." }, /owner\/name/],
@@ -473,6 +526,16 @@ describe("readToken", () => {
   });
 });
 
+describe("ghEnvironment", () => {
+  it("pins gh to github.com, keeps the rest of the environment and adds nothing else", () => {
+    const env = { PATH: "/usr/bin", GH_HOST: "github.example.com", HOME: "/home/op" };
+    const pinned = ghEnvironment(env);
+    expect(pinned).toEqual({ PATH: "/usr/bin", GH_HOST: "github.com", HOME: "/home/op" });
+    expect(env.GH_HOST).toBe("github.example.com");
+    expect(Object.keys(ghEnvironment({ PATH: "/bin" })).sort()).toEqual(["GH_HOST", "PATH"]);
+  });
+});
+
 describe("parseGhInclude", () => {
   it("reads the status and the JSON body", () => {
     expect(parseGhInclude('HTTP/2.0 404 Not Found\r\nA: b\r\n\r\n{"message":"Not Found"}')).toEqual(
@@ -541,7 +604,7 @@ jobs:
 on: [pull_request_target]
 jobs:
   a:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     env:
       K: \${{ secrets.JOB_KEY }}
     steps:
@@ -561,14 +624,14 @@ jobs:
         file: "g.yml",
         where: "job a",
         secrets: ["JOB_KEY"],
-        guard: "github.ref == 'refs/heads/main'",
+        guard: "github.event_name == 'push' && github.ref == 'refs/heads/main'",
         guardIn: "job",
       },
       {
         file: "g.yml",
         where: 'job a, step "#1"',
         secrets: ["STEP_KEY"],
-        guard: "github.ref == 'refs/heads/main'",
+        guard: "github.event_name == 'push' && github.ref == 'refs/heads/main'",
         guardIn: "job",
       },
       {
@@ -579,6 +642,22 @@ jobs:
         guardIn: "step",
       },
     ]);
+  });
+
+  it("does not count a github.ref comparison alone as a guard", () => {
+    // Under pull_request_target github.ref is the base branch, so a draft
+    // pull request against main satisfies it.
+    const text = `
+on: [pull_request_target]
+jobs:
+  a:
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - run: echo \${{ secrets.KEY }}
+`;
+    const { uses } = scanWorkflowSecrets([{ path: "r.yml", text }]);
+    expect(uses).toEqual([{ file: "r.yml", where: 'job a, step "#1"', secrets: ["KEY"] }]);
+    expect(guardClauses("github.ref == 'refs/heads/main'")).toEqual([]);
   });
 
   it("picks out the clauses that make an if a guard", () => {
@@ -639,8 +718,9 @@ describe("preflight", () => {
     expect(
       report.results.filter((result) => result.check === "Secret on pull_request").length,
     ).toBeGreaterThan(0);
+    // The whole if, for a person to read, then the clauses that matched.
     expect(text).toMatch(
-      /claude-review\.yml, job review, step "Claude Code review": CLAUDE_CODE_OAUTH_TOKEN; confirm the guard in the job's if: github\.event\.pull_request\.draft == false/,
+      /claude-review\.yml, job review, step "Claude Code review": CLAUDE_CODE_OAUTH_TOKEN; confirm the guard in the job's if: .*github\.repository == 'stratum-eng\/stratum' && github\.event_name == 'pull_request' && .*github\.event\.pull_request\.head\.repo\.full_name == github\.repository \(guarding clauses: github\.event\.pull_request\.draft == false\)/,
     );
     // Each line names the runbook section it comes from.
     expect(text).toMatch(
@@ -682,6 +762,35 @@ describe("preflight", () => {
         ];
       },
       /merge\.requiredChecks: \["Lint"\], expected \[Lint, Type Check, Unit Tests, Integration Tests\]/,
+    ],
+    [
+      "the project lists a required check twice instead of another",
+      (w, _r, p) => {
+        w.stratum[`${p}/content?path=.stratum/policy.yaml`] = [
+          200,
+          {
+            value: POLICY.replace(
+              'requiredChecks: ["Lint", "Type Check", "Unit Tests", "Integration Tests"]',
+              'requiredChecks: ["Lint", "Lint", "Type Check", "Unit Tests"]',
+            ),
+          },
+        ];
+      },
+      /merge\.requiredChecks: \["Lint","Lint","Type Check","Unit Tests"\], expected/,
+    ],
+    [
+      "the mirror reply has no mirror object",
+      (w, _r, p) => {
+        w.stratum[`${p}/mirror`] = [200, { error: "something else" }];
+      },
+      /Push mirror: could not read the mirror state/,
+    ],
+    [
+      "the mirror reply has no boolean enabled",
+      (w, _r, p) => {
+        w.stratum[`${p}/mirror`] = [200, { mirror: { enabled: "yes" } }];
+      },
+      /Push mirror: could not read the mirror state/,
     ],
     [
       "the project allows force merges",
@@ -872,6 +981,30 @@ describe("preflight", () => {
     );
   });
 
+  it("does not take the App's installation on another account", async () => {
+    const target = stagingTarget();
+    const w = world(target);
+    const answer = w.github["user/installations?per_page=100"] as Answer;
+    const body = answer[1] as { installations: Array<{ account: { login: string } }> };
+    (body.installations[0] as { account: { login: string } }).account.login = "someone-else";
+    const { report } = await run("preflight", target, w);
+    expect(
+      report.results.find((result) => result.check === "GitHub App permissions and events"),
+    ).toMatchObject({
+      status: "by hand",
+      detail: expect.stringContaining(
+        "user/installations lists no installation of App 4242 on acme-scratch",
+      ),
+    });
+    // The owner's login in another case is the same account.
+    (body.installations[0] as { account: { login: string } }).account.login = "ACME-Scratch";
+    const again = await run("preflight", target, w);
+    expect(
+      again.report.results.find((result) => result.check === "GitHub App permissions and events")
+        ?.status,
+    ).toBe("pass");
+  });
+
   it("reads the App from the organization's installations when it can", async () => {
     const target = stagingTarget();
     const w = world(target);
@@ -897,11 +1030,11 @@ describe("preflight", () => {
     expect(first.report.results.find((r) => r.check === "Deploy to Production job")?.status).toBe(
       "pass",
     );
-    const runbook = (w.files["docs/developer/forge-mode-cutover.md"] as string).replace(
+    const runbook = (w.files[RUNBOOK_PATH] as string).replace(
       /(\| --- \| --- \| --- \| --- \| --- \| --- \|)\n/,
       "$1\n| 2026-12-20 | Dry run | Jordan | @scratch/stratum-dry-run, acme-scratch/stratum-copy | Pass | SI-318 |\n",
     );
-    w.files["docs/developer/forge-mode-cutover.md"] = runbook;
+    w.files[RUNBOOK_PATH] = runbook;
     const second = await run("preflight", target, w);
     expect(failures(second.report)).toEqual([]);
     expect(
@@ -928,12 +1061,13 @@ describe("preflight", () => {
 
 describe("the cutover log", () => {
   it("has a column for the staging project and scratch repository", () => {
-    const runbook = workingFile("docs/developer/forge-mode-cutover.md") as string;
+    // The real runbook: its table header only, since its rows change as runs are recorded.
+    const runbook = workingFile(RUNBOOK_PATH) as string;
     expect(runbook).toMatch(
       /\| Date \| Run \| Operator \| Staging project and scratch repository \| Result \| Notes \/ issue \|/,
     );
-    expect(cutoverLogRows(runbook)).toEqual([]);
     expect(runbook).toContain("npm run cutover:check -- preflight");
+    expect(cutoverLogRows(RUNBOOK_FIXTURE)).toEqual([]);
   });
 
   it("reads rows by heading", () => {
@@ -972,6 +1106,7 @@ function stepWorld(target: Target): World {
   const repo = `repos/${target.owner}/${target.name}`;
   const project = `/api/projects/${target.namespace}/${target.slug}`;
   Object.assign(w.github, {
+    [repo]: [200, { full_name: target.repo, private: true }],
     [`${repo}/contents/.stratum/ci.yaml?ref=main`]: [404, { message: "Not Found" }],
     [`${repo}/rules/branches/main`]: [
       200,
@@ -1075,6 +1210,21 @@ describe("step checks", () => {
     w.github[path] = [403, { message: "Forbidden" }];
     expect(failures((await run("step-0", target, w)).report)[0]).toMatch(
       /HTTP 403 Forbidden.*says nothing about the file/,
+    );
+  });
+
+  it("step-0: a 404 on the file proves nothing when the repository can't be read", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    w.github[`repos/${target.owner}/${target.name}`] = [404, { message: "Not Found" }];
+    const { report, calls } = await run("step-0", target, w, { token: undefined });
+    expect(failures(report)).toEqual([
+      expect.stringMatching(
+        /^GitHub main has no \.stratum\/ci\.yaml: can't read the repository, so a missing file proves nothing: could not read acme-scratch\/stratum-copy: HTTP 404/,
+      ),
+    ]);
+    expect(calls.gh.map((args) => args[2])).not.toContain(
+      `repos/${target.owner}/${target.name}/contents/.stratum/ci.yaml?ref=main`,
     );
   });
 
@@ -1213,6 +1363,44 @@ describe("step checks", () => {
     ).toMatchObject({ status: "fail", detail: expect.stringContaining("does not apply to main") });
   });
 
+  it("steps 1 and 4: a ruleset reply without bypass_actors is by hand, not a pass", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    const { bypass_actors: _shown, ...unseen } = protectMain();
+    w.github[`${repo}/rulesets/1`] = [200, unseen];
+    w.stratum[`/api/projects/${target.namespace}/${target.slug}/merge-freeze`] = [
+      200,
+      { frozen: true },
+    ];
+    const one = await run("step-1", target, w);
+    expect(failures(one.report)).toEqual([]);
+    expect(one.report.results.find((r) => r.check === "Protect Main bypass")).toMatchObject({
+      status: "by hand",
+      detail: expect.stringContaining("no bypass_actors list"),
+    });
+    const { bypass_actors: _forceShown, ...forcePush } = (
+      w.github[`${repo}/rulesets/2`] as Answer
+    )[1] as Record<string, unknown>;
+    w.github[`${repo}/rulesets/2`] = [200, forcePush];
+    const four = await run("step-4", target, w);
+    expect(failures(four.report)).toEqual([]);
+    for (const check of ["Protect Main bypass", "Block force pushes ruleset"]) {
+      expect(four.report.results.find((r) => r.check === check)).toMatchObject({
+        status: "by hand",
+        detail: expect.stringContaining("no bypass_actors list"),
+      });
+    }
+    // An unseen list doesn't hide the rest: a ruleset off main still fails.
+    forcePush.conditions = { ref_name: { include: ["refs/heads/release"], exclude: [] } };
+    const off = await run("step-4", target, w);
+    expect(failures(off.report)).toEqual([
+      expect.stringMatching(
+        /^Block force pushes ruleset: .*bypass actors not shown, does not apply to main$/,
+      ),
+    ]);
+  });
+
   it("reads a ruleset as covering main only when its conditions include main and don't exclude it", () => {
     const ruleset = (include: string[], exclude: string[] = [], target = "branch") => ({
       target,
@@ -1246,6 +1434,42 @@ describe("step checks", () => {
     expect(refPatternMatchesMain(7)).toBe(false);
   });
 
+  it("reads ** then a slash as zero or more directories, and character classes (SI-323)", () => {
+    expect(refPatternMatchesMain("refs/heads/**/main")).toBe(true);
+    expect(refPatternMatchesMain("refs/**/main")).toBe(true);
+    expect(refPatternMatchesMain("**/main")).toBe(true);
+    expect(refPatternMatchesMain("refs/**/heads/main")).toBe(true);
+    expect(refPatternMatchesMain("refs/heads/**/release")).toBe(false);
+    expect(refPatternMatchesMain("refs/heads/[m]ain")).toBe(true);
+    expect(refPatternMatchesMain("refs/heads/[a-z]ain")).toBe(true);
+    expect(refPatternMatchesMain("refs/heads/[!m]ain")).toBe(false);
+    expect(refPatternMatchesMain("refs/heads/[^m]ain")).toBe(false);
+    expect(refPatternMatchesMain("refs/heads/[!a-l]ain")).toBe(true);
+    expect(refPatternMatchesMain("refs/heads/[xyz]ain")).toBe(false);
+    expect(refPatternMatchesMain("refs/heads[/]main")).toBe(false);
+    // No closing bracket: a literal "[".
+    expect(refPatternMatchesMain("refs/heads/[main")).toBe(false);
+    expect(fnmatchRegExp("refs/heads/[main").test("refs/heads/[main")).toBe(true);
+    expect(fnmatchRegExp("a+b(c)").test("a+b(c)")).toBe(true);
+    expect(rulesetCoversMain({ conditions: { ref_name: { include: ["refs/**/main"] } } })).toBe(
+      true,
+    );
+    expect(
+      rulesetCoversMain({
+        conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/heads/[m]ain"] } },
+      }),
+    ).toBe(false);
+  });
+
+  it("compares lists as sets, with a duplicate counting as a difference", () => {
+    expect(sameSet(["a", "b"], ["b", "a"])).toBe(true);
+    expect(sameSet([], [])).toBe(true);
+    expect(sameSet(["a", "a", "b"], ["a", "b", "c"])).toBe(false);
+    expect(sameSet(["a", "b", "c"], ["a", "a", "b"])).toBe(false);
+    expect(sameSet(["a", "b"], ["a", "b", "b"])).toBe(false);
+    expect(sameSet(["a"], ["b"])).toBe(false);
+  });
+
   it("step-5: the mirror is on, ok and level with both mains; the sync refusal is by hand", async () => {
     const target = stagingTarget();
     const w = stepWorld(target);
@@ -1274,6 +1498,15 @@ describe("step checks", () => {
       "Mirror pending: true",
       "lastPushedSha: bbbbbbbbbbbb; GitHub main aaaaaaaaaaaa, Stratum main aaaaaaaaaaaa",
       "acceptPullRequests: false",
+    ]);
+  });
+
+  it("step-5: fails when the mirror reply can't be read as a mirror state", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    w.stratum[`/api/projects/${target.namespace}/${target.slug}/mirror`] = [200, {}];
+    expect(failures((await run("step-5", target, w)).report)).toEqual([
+      "Push mirror: could not read the mirror state: the reply has no mirror object with a boolean enabled",
     ]);
   });
 
