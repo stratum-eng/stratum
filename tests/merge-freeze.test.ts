@@ -297,6 +297,94 @@ describe("freezing and lifting", () => {
     expect(audits("project.merge_unfrozen")).toHaveLength(1);
   });
 
+  it("keeps a refreeze made in the same millisecond as the freeze a lift read (SI-300)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-17T05:00:00.000Z"));
+    try {
+      const first = await freezeMerges(env.DB, logger, {
+        project,
+        reason: "First",
+        userId: "usr_admin",
+        wasFrozen: false,
+      });
+      const second = await freezeMerges(env.DB, logger, {
+        project,
+        reason: "Second",
+        userId: "usr_admin",
+        wasFrozen: true,
+      });
+      if (!first.success || !second.success) throw new Error("freeze failed");
+      expect(first.data.frozenAt).toBe(second.data.frozenAt);
+      expect(first.data.freezeId).not.toBe(second.data.freezeId);
+
+      const read = await getMergeFreeze(env.DB, logger, project.id);
+      expect(read.success && read.data?.freezeId).toBe(second.data.freezeId);
+
+      const stale = await unfreezeMerges(env.DB, logger, {
+        project,
+        userId: "usr_admin",
+        current: first.data,
+      });
+      expect(stale.success && stale.data).toBe("changed");
+      const still = await getMergeFreeze(env.DB, logger, project.id);
+      expect(still.success && still.data?.reason).toBe("Second");
+      expect(audits("project.merge_unfrozen")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a refreeze written without a new id, as a Worker from before the migration writes it", async () => {
+    const first = await freezeMerges(env.DB, logger, {
+      project,
+      reason: "First",
+      userId: "usr_admin",
+      wasFrozen: false,
+    });
+    if (!first.success) throw first.error;
+    // The old upsert: reason, by-line and time change, the id stays.
+    await env.DB.prepare(
+      "UPDATE project_merge_freezes SET reason = ?, frozen_at = ? WHERE project_id = ?",
+    )
+      .bind("Second", "2099-01-01T00:00:00.000Z", project.id)
+      .run();
+    const stale = await unfreezeMerges(env.DB, logger, {
+      project,
+      userId: "usr_admin",
+      current: first.data,
+    });
+    expect(stale.success && stale.data).toBe("changed");
+    const still = await getMergeFreeze(env.DB, logger, project.id);
+    expect(still.success && still.data?.reason).toBe("Second");
+  });
+
+  it("lifts a freeze written before freeze ids by who set it and when", async () => {
+    await env.DB.prepare(
+      "INSERT INTO project_merge_freezes (project_id, reason, frozen_by, frozen_at) VALUES (?, ?, ?, ?)",
+    )
+      .bind(project.id, "Old", "usr_admin", "2026-12-16T00:00:00.000Z")
+      .run();
+    const read = await getMergeFreeze(env.DB, logger, project.id);
+    if (!read.success || !read.data) throw new Error("no freeze read");
+    expect(read.data.freezeId).toBeUndefined();
+
+    const stale = await unfreezeMerges(env.DB, logger, {
+      project,
+      userId: "usr_admin",
+      current: { ...read.data, frozenAt: "2026-12-16T00:00:00.001Z" },
+    });
+    expect(stale.success && stale.data).toBe("changed");
+
+    const lifted = await unfreezeMerges(env.DB, logger, {
+      project,
+      userId: "usr_admin",
+      current: read.data,
+    });
+    expect(lifted.success && lifted.data).toBe("lifted");
+    const open = await getMergeFreeze(env.DB, logger, project.id);
+    expect(open.success && open.data).toBeNull();
+  });
+
   it("lets a project admin freeze and lift merges, and audits both flips", async () => {
     const open = await api<FreezeBody>("GET", FREEZE_PATH, bearer(ADMIN_TOKEN));
     expect(open.status).toBe(200);
