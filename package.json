@@ -20,6 +20,7 @@
     "is-live": "node scripts/is-live.mjs",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "coverage:changed": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/changed-lines-coverage-check.ts",
     "test:watch": "vitest",
     "test:integration": "vitest run tests/integration/",
     "test:smoke": "vitest run tests/smoke/ --reporter=verbose",
