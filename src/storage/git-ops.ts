@@ -2,6 +2,7 @@ import { createPatch } from "diff";
 import git, { Errors as GitErrors } from "isomorphic-git";
 import { quoteDiffName } from "../evaluation/diff-lines";
 import type { ArtifactsCreateResult, ArtifactsNamespace, Author, CommitLogEntry } from "../types";
+import { isGitDirPath } from "../utils/commit-paths";
 import { AppError, ExternalServiceError } from "../utils/errors";
 import { FLUSH_PKT, ZERO_OID, encodePktLine, parseReportStatus } from "../utils/git-protocol";
 import type { Logger } from "../utils/logger";
@@ -1170,6 +1171,17 @@ export async function commitAndPush(
       return err(
         new AppError(
           `Invalid file path: ${path} — path traversal is not allowed`,
+          "INVALID_INPUT",
+          422,
+        ),
+      );
+    }
+    // A write under .git would land in the clone's own repository data (its
+    // index, refs or config) rather than in the tree the commit records.
+    if (isGitDirPath(path)) {
+      return err(
+        new AppError(
+          `Invalid file path: ${path} — files inside .git cannot be written`,
           "INVALID_INPUT",
           422,
         ),
@@ -2641,9 +2653,10 @@ export async function resolveConflict(
       );
     }
 
-    // Validate paths — no ../ traversal
+    // Validate paths: no traversal out of the clone (segment-based, so a
+    // trailing `..` counts too) and nothing inside its .git directory.
     for (const { file } of resolutions) {
-      if (file.includes("../") || file.startsWith("/")) {
+      if (isTraversalPath(file) || isGitDirPath(file)) {
         return err(
           new AppError(
             `Invalid file path: ${file} — path traversal is not allowed`,

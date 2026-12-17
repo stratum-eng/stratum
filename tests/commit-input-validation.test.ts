@@ -311,6 +311,21 @@ describe("S7 — commitAndPush guards (every caller, not just the route)", () =>
     }
   });
 
+  it.each([
+    ["the index", ".git/index"],
+    ["a ref", ".git/refs/heads/main"],
+    ["the config, any case", ".GIT/config"],
+    ["a nested .git", "vendor/.git/HEAD"],
+  ])("refuses a write inside .git (%s) with INVALID_INPUT 422", async (_label, key) => {
+    const result = await commitAndPush(fs, "/", WS_REMOTE, "tok", { [key]: "x" }, "msg", logger);
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.code).toBe("INVALID_INPUT");
+      expect(result.error.statusCode).toBe(422);
+      expect(result.error.message).toContain(".git");
+    }
+  });
+
   it("refuses a single file over 10 MB with INVALID_INPUT 422", async () => {
     const result = await commitAndPush(
       fs,
