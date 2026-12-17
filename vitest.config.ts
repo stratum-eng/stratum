@@ -35,10 +35,10 @@ export default defineConfig({
       // regressions without breaking on run-to-run noise. Raise these as
       // coverage improves; never lower them to make a red build pass.
       thresholds: {
-        statements: 75,
+        statements: 87,
         branches: 81,
-        functions: 85,
-        lines: 75,
+        functions: 93,
+        lines: 89,
       },
     },
   },
