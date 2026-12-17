@@ -90,6 +90,7 @@ vi.mock("../src/storage/project-namespace", async (importOriginal) => {
 import app from "../src/index";
 import { runDeletionJob } from "../src/queue/deletion-runner";
 import { queueSyncJob } from "../src/queue/import-queue";
+import { AGENT_CANNOT_DELETE_PROJECT_MESSAGE } from "../src/routes/projects";
 import { moveProjectToOrg } from "../src/services/project-move";
 import { syncOrImportProject } from "../src/services/project-sync";
 import { captureDeletionTarget } from "../src/storage/deletion";
@@ -649,16 +650,20 @@ describe("project deletion", () => {
     expect(runDeletionJob).not.toHaveBeenCalled();
   });
 
-  it("credits a deletion by the owner's agent to the agent, not to a person", async () => {
-    // An agent acts as its owner here (`isDirectOwner` admits its owner's
-    // projects), so it may start the deletion; the audit trail must still say
-    // an agent did, with the owner's id, as every other audited write does.
+  it("refuses the owner's agent with 403: a signed-in owner deletes a project", async () => {
+    const before = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'deletion.requested'",
+    ).first<{ n: number }>();
     const res = await call("DELETE", pathFor("personal"), "agent", confirm);
-    expect(res.status).toBe(202);
-    const audit = await env.DB.prepare(
-      "SELECT actor_type, actor_id FROM audit_log WHERE action = 'deletion.requested' ORDER BY rowid DESC LIMIT 1",
-    ).first<{ actor_type: string; actor_id: string | null }>();
-    expect(audit).toEqual({ actor_type: "agent", actor_id: "usr_owner" });
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      error: AGENT_CANNOT_DELETE_PROJECT_MESSAGE,
+      code: "AGENT_NOT_ALLOWED",
+    });
+    const after = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'deletion.requested'",
+    ).first<{ n: number }>();
+    expect(after?.n).toBe(before?.n);
   });
 });
 

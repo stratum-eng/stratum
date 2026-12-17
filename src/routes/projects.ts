@@ -3309,6 +3309,10 @@ app.post(
   },
 );
 
+/** Why an agent's delete is refused; the API docs quote it. */
+export const AGENT_CANNOT_DELETE_PROJECT_MESSAGE =
+  "Agent credentials cannot delete projects. A signed-in owner must delete the project.";
+
 /**
  * Owner-only project deletion. Requires a confirm token that EXACTLY equals
  * `@namespace/slug` (no normalization) — this makes accidental deletion hard and
@@ -3323,8 +3327,15 @@ async function handleProjectDelete(c: Context<{ Bindings: Env }>) {
     method: c.req.method,
   });
 
+  // A person deletes a project, not an agent, as with a move: the delete can't
+  // be undone. Refused before the lookup, so an agent learns nothing about the
+  // project, and before any job or audit row exists. Both the DELETE and its
+  // form alias land here, and an agent gets the same JSON 403 from either.
+  if (c.get("agentId") !== undefined || c.get("agentOwnerId") !== undefined) {
+    return c.json({ error: AGENT_CANNOT_DELETE_PROJECT_MESSAGE, code: "AGENT_NOT_ALLOWED" }, 403);
+  }
+
   const userId = c.get("userId");
-  const agentOwnerId = c.get("agentOwnerId");
   const namespace = c.req.param("namespace") ?? "";
   const slug = c.req.param("slug") ?? "";
   const isJson = c.req.header("content-type")?.includes("application/json") ?? false;
@@ -3339,7 +3350,7 @@ async function handleProjectDelete(c: Context<{ Bindings: Env }>) {
 
   // Owner-only: mere write access (org member/team) is NOT enough — a 404 hides
   // the project's existence from non-owners.
-  if (!isDirectOwner(project, credentialBindingFrom(c), userId, agentOwnerId)) {
+  if (!isDirectOwner(project, credentialBindingFrom(c), userId)) {
     return notFound("Project", `${namespace}/${slug}`);
   }
 
