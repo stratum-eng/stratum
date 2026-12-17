@@ -24,6 +24,7 @@ import { checkMergeProtection, forgeGitHubConfigNeedsApproval } from "../merge/p
 import { cannotMintLegacyCredential } from "../middleware/auth";
 import { enqueueMergeDeploy } from "../queue/deploy-queue";
 import { emitEvent } from "../queue/events";
+import { beginMergeLanding, isFreezeCode } from "../queue/merge-landing";
 import type { MergeOutcome } from "../queue/merge-queue";
 import {
   createChangeWithEvaluation,
@@ -86,7 +87,12 @@ import {
 } from "../storage/git-ops";
 import { parseRepoUrl } from "../storage/git-providers";
 import { projectPrincipal } from "../storage/github-installations";
-import { getMergeFreeze, mergeFrozenMessage, toMergeFreezeView } from "../storage/merge-freezes";
+import {
+  type MergeFreezeCode,
+  getMergeFreeze,
+  mergeFrozenMessage,
+  toMergeFreezeView,
+} from "../storage/merge-freezes";
 import { rootEntryDiffersNative } from "../storage/native-repo-checks";
 import { prReviewState, readPrReviews } from "../storage/pr-review-state";
 import { projectForChange } from "../storage/project-for-change";
@@ -107,6 +113,7 @@ import {
 } from "../utils/authz";
 import { parseChangeText } from "../utils/change-text";
 import { durableObjectNamespace } from "../utils/durable-objects";
+import { AppError } from "../utils/errors";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { newId } from "../utils/ids";
 import { createLogger } from "../utils/logger";
@@ -1002,6 +1009,26 @@ async function mergeFreezeRefusal(
   );
 }
 
+/**
+ * The answer for a merge a backend or a landing lease stopped for the freeze:
+ * the route's own refusal, with who froze it and when. If the freeze has been
+ * lifted again since (or a backend could not read it), nothing merged either
+ * way, so the backend's answer is passed on as it is.
+ */
+async function frozenOutcomeResponse(
+  c: Context<{ Bindings: Env }>,
+  logger: Logger,
+  project: ProjectEntry,
+  outcome: { error?: string; code: MergeFreezeCode },
+): Promise<Response> {
+  const refusal = await mergeFreezeRefusal(c, logger, project);
+  if (refusal) return refusal;
+  return c.json(
+    { error: outcome.error ?? "Merges are frozen", code: outcome.code },
+    outcome.code === "MERGE_FROZEN" ? 409 : 503,
+  );
+}
+
 app.post("/changes/:id/merge", async (c) => {
   const logger = createLogger({
     requestId: crypto.randomUUID(),
@@ -1312,15 +1339,8 @@ app.post("/changes/:id/merge", async (c) => {
       }
       // Frozen while the merge waited its turn in the backend (SI-293): the
       // same refusal the route gives up front, with who froze it and when.
-      if (result.code === "MERGE_FROZEN" || result.code === "MERGE_FREEZE_UNVERIFIABLE") {
-        const refusal = await mergeFreezeRefusal(c, logger, project);
-        if (refusal) return refusal;
-        // Lifted again since (or the backend could not read it): nothing
-        // merged either way, so pass the backend's answer on as it is.
-        return c.json(
-          { error: result.error ?? "Merges are frozen", code: result.code },
-          result.code === "MERGE_FROZEN" ? 409 : 503,
-        );
+      if (isFreezeCode(result.code)) {
+        return frozenOutcomeResponse(c, logger, project, { ...result, code: result.code });
       }
       return badRequest(result.error ?? "Merge failed");
     }
@@ -1442,31 +1462,53 @@ app.post("/changes/:id/merge", async (c) => {
   if (!workspaceMergeToken.success) return internalError(workspaceMergeToken.error.message);
 
   // Asked again just before the merge lands (SI-293): the gates above can take
-  // seconds, and a freeze set meanwhile must still stop it.
-  const frozenNow = await mergeFreezeRefusal(c, logger, project);
-  if (frozenNow) return frozenNow;
+  // seconds, and a freeze set meanwhile must still stop it. Under a landing
+  // lease (SI-300), held until the change is recorded as merged, so a freeze
+  // written while this merge pushes waits for it rather than missing it.
+  const lease = await beginMergeLanding(c.env, logger, project.id);
+  if (!lease.ok) return frozenOutcomeResponse(c, logger, project, lease.outcome);
 
-  const mergeResult = await mergeWorkspaceIntoProject(
-    project.remote,
-    projectMergeToken.data,
-    workspace.remote,
-    workspaceMergeToken.data,
-    logger,
-    {
-      strategy,
-      branch: projectDefaultBranch(project),
-      // Merge the exact evaluated commit (#115) AND assert the tip hasn't moved
-      // since evaluation (SEC-2, applies even under force). Both pin to the same
-      // evaluated revision; legacy changes without these fields merge the live tip.
-      ...(change.workspaceHeadSha ? { workspaceSha: change.workspaceHeadSha } : {}),
-      ...(change.evaluatedSha !== undefined ? { expectedWorkspaceSha: change.evaluatedSha } : {}),
-      // A squash drops the contributor's commits, so name them on the one it
-      // writes (#420). The trailers are rebuilt from sanitized stored authors.
-      ...(fromPullRequest !== null && strategy === "squash"
-        ? { messageTrailers: coAuthorTrailers(fromPullRequest.commitAuthors) }
-        : {}),
-    },
-  );
+  // All three are set once the merge lands; before that they are never read.
+  let mergedAt = "";
+  let mergeResult: Awaited<ReturnType<typeof mergeWorkspaceIntoProject>>;
+  let updateResult: Awaited<ReturnType<typeof markChangeMerged>> = {
+    success: false,
+    error: new AppError("The merge was not recorded", "MERGE_NOT_RECORDED"),
+  };
+  try {
+    mergeResult = await mergeWorkspaceIntoProject(
+      project.remote,
+      projectMergeToken.data,
+      workspace.remote,
+      workspaceMergeToken.data,
+      logger,
+      {
+        strategy,
+        branch: projectDefaultBranch(project),
+        // Merge the exact evaluated commit (#115) AND assert the tip hasn't moved
+        // since evaluation (SEC-2, applies even under force). Both pin to the same
+        // evaluated revision; legacy changes without these fields merge the live tip.
+        ...(change.workspaceHeadSha ? { workspaceSha: change.workspaceHeadSha } : {}),
+        ...(change.evaluatedSha !== undefined ? { expectedWorkspaceSha: change.evaluatedSha } : {}),
+        // A squash drops the contributor's commits, so name them on the one it
+        // writes (#420). The trailers are rebuilt from sanitized stored authors.
+        ...(fromPullRequest !== null && strategy === "squash"
+          ? { messageTrailers: coAuthorTrailers(fromPullRequest.commitAuthors) }
+          : {}),
+      },
+    );
+    if (mergeResult.success) {
+      mergedAt = new Date().toISOString();
+      updateResult = await markChangeMerged(
+        c.env.DB,
+        logger,
+        id,
+        mergeTransitionOpts(change, mergedAt),
+      );
+    }
+  } finally {
+    await lease.landing.end();
+  }
   if (!mergeResult.success) {
     if (mergeResult.error instanceof MergeConflictError) {
       const conflictId = crypto.randomUUID();
@@ -1515,13 +1557,6 @@ app.post("/changes/:id/merge", async (c) => {
   }
   const commit = mergeResult.data;
 
-  const mergedAt = new Date().toISOString();
-  const updateResult = await markChangeMerged(
-    c.env.DB,
-    logger,
-    id,
-    mergeTransitionOpts(change, mergedAt),
-  );
   if (!updateResult.success) {
     logger.error("Failed to update change status to merged", updateResult.error);
     return badRequest(updateResult.error.message);
@@ -1950,9 +1985,11 @@ app.post("/projects/:name/changes/merge-batch", async (c) => {
     return internalError(e instanceof Error ? e.message : "Failed to prepare repo");
   }
   // Asked again just before the push (SI-293): resolving the batch can take
-  // seconds, and a freeze set meanwhile must still stop it.
-  const frozenNow = await mergeFreezeRefusal(c, logger, project);
-  if (frozenNow) return frozenNow;
+  // seconds, and a freeze set meanwhile must still stop it. Under a landing
+  // lease (SI-300), held until the batch's changes are recorded as merged, so a
+  // freeze written while the batch pushes waits for it rather than missing it.
+  const lease = await beginMergeLanding(c.env, logger, project.id);
+  if (!lease.ok) return frozenOutcomeResponse(c, logger, project, lease.outcome);
   const mergeResult = await batchMergeStagedTrees(
     cloneData.fs,
     cloneData.dir,
@@ -1962,7 +1999,12 @@ app.post("/projects/:name/changes/merge-batch", async (c) => {
     logger,
     projectDefaultBranch(project),
   );
-  if (!mergeResult.success) return internalError(mergeResult.error.message);
+  // An unexpected throw from here to the status write leaves the lease to its
+  // TTL: a freeze meanwhile reports that it could not confirm, the safe answer.
+  if (!mergeResult.success) {
+    await lease.landing.end();
+    return internalError(mergeResult.error.message);
+  }
   const batchMs = Date.now() - tBatch;
 
   // Push mirror (#417): the batch has been pushed to the project, so the
@@ -2040,7 +2082,12 @@ app.post("/projects/:name/changes/merge-batch", async (c) => {
   }
 
   const persist = (async () => {
-    if (statements.length > 0) await c.env.DB.batch(statements);
+    try {
+      if (statements.length > 0) await c.env.DB.batch(statements);
+    } finally {
+      // Recorded as merged: a freeze waiting on this batch can now name it.
+      await lease.landing.end();
+    }
     // One deploy for the whole batch, of its FINAL commit (#416). A batch is
     // one push: its last synthetic commit contains every change that landed,
     // so deploying each change's own commit in turn would publish N

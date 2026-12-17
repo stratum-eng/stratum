@@ -27,8 +27,17 @@
  *
  * Both flips are audited (`project.merge_frozen`, `project.merge_unfrozen`) in
  * the same batch as the write.
+ *
+ * A freeze also waits out a merge whose final push was already under way when
+ * it was written (SI-300): once the freeze is saved, the route calls the
+ * project's `RepoDO` barrier (`settleMerges`, see `src/queue/merge-landing.ts`)
+ * and answers `settled: true` only when every such merge has finished, with
+ * the changes that merged while the freeze was being set. If the barrier fails
+ * or runs out of time the freeze still stands: the answer says `settled:
+ * false` and asks the admin to check that `main` has stopped moving.
  */
 import { Hono } from "hono";
+import { SETTLE_MAX_WAIT_MS, type SettleStub, repoDoStub } from "../queue/merge-landing";
 import {
   MERGE_FREEZE_REASON_MAX,
   type MergeFreezeView,
@@ -46,6 +55,7 @@ import {
   credentialBindingFrom,
   refuseProjectAccess,
 } from "../utils/authz";
+import type { Logger } from "../utils/logger";
 import { readFormWithLimit, readJsonWithLimit } from "../utils/request-body";
 import { badRequest, internalError, notFound, ok, unauthorized } from "../utils/response";
 import { requireAdmin, routeLogger, wantsJson } from "./mirror";
@@ -61,6 +71,10 @@ const MAX_MERGE_FREEZE_BODY_BYTES = 8192;
  */
 export const MERGE_FREEZE_NOTICES = {
   frozen: "Merges are frozen. Nothing merges into this project until the freeze is lifted.",
+  "frozen-landed":
+    "Merges are frozen. A change merged while the freeze was being set, so main moved once more; nothing else is landing, and nothing merges until the freeze is lifted.",
+  "frozen-unsettled":
+    "Merges are frozen and no new merge can start, but Stratum could not confirm that a merge already landing has finished. Read main now, wait a minute, and read it again: it should not have moved.",
   lifted: "The freeze is lifted. Changes can merge again.",
   "too-long": `The reason can be at most ${MERGE_FREEZE_REASON_MAX} characters. Nothing was changed.`,
   failed: "The freeze could not be changed just now. Nothing was changed; try again.",
@@ -79,6 +93,124 @@ export function mergeFreezeNotice(code: string | undefined): string | undefined 
 
 function settingsUrl(project: ProjectEntry, code: MergeFreezeNoticeCode): string {
   return `/${project.namespace}/${project.slug}/settings?merges=${code}#merge-freeze`;
+}
+
+/**
+ * How long the route waits on the barrier, in milliseconds. A little longer
+ * than the barrier's own limit, so the barrier normally answers for itself and
+ * this only catches a call that never comes back.
+ */
+export const SETTLE_TIMEOUT_MS = SETTLE_MAX_WAIT_MS + 5_000;
+
+/** The most merged changes a freeze's answer names. */
+const LANDED_LIMIT = 20;
+
+/** What a freeze adds to the freeze's view (SI-300). */
+export interface FreezeSettlement {
+  /** Every merge that was landing when the freeze was written has finished. */
+  settled: boolean;
+  /** Changes recorded as merged since this request began; null if they could not be read. */
+  landedWhileFreezing: Array<{ changeId: string; title: string | null }> | null;
+  /** One sentence for the admin: what is now true, and what to check. */
+  message: string;
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | "timeout"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Changes of the project recorded as merged at or after `since`. */
+async function mergedSince(
+  db: D1Database,
+  logger: Logger,
+  projectId: string,
+  since: string,
+): Promise<FreezeSettlement["landedWhileFreezing"]> {
+  try {
+    const rows = await db
+      .prepare(
+        "SELECT id, title FROM changes WHERE project_id = ? AND merged_at >= ? ORDER BY merged_at, id LIMIT ?",
+      )
+      .bind(projectId, since, LANDED_LIMIT)
+      .all<{ id: string; title: string | null }>();
+    return (rows.results ?? []).map((row) => ({ changeId: row.id, title: row.title }));
+  } catch (error) {
+    logger.warn("Could not read the changes merged while freezing", {
+      projectId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
+/**
+ * Waits for any merge that was already landing when the freeze was written,
+ * then reads which changes merged since the request began. Never lifts or
+ * changes the freeze, whatever happens here.
+ */
+export async function settleAfterFreeze(
+  env: Env,
+  logger: Logger,
+  projectId: string,
+  since: string,
+): Promise<FreezeSettlement> {
+  let settled = false;
+  const stub = repoDoStub<SettleStub>(env, projectId);
+  if (stub === undefined) {
+    logger.warn("No RepoDO bound: cannot wait for merges already landing", { projectId });
+  } else {
+    try {
+      const outcome = await withTimeout(stub.settleMerges(SETTLE_MAX_WAIT_MS), SETTLE_TIMEOUT_MS);
+      settled = outcome !== "timeout" && outcome.settled === true;
+      if (!settled) {
+        logger.warn("Merges did not settle after the freeze", {
+          projectId,
+          pending: outcome === "timeout" ? "timeout" : outcome.pending,
+        });
+      }
+    } catch (error) {
+      logger.warn("The merge barrier failed; the freeze stands", {
+        projectId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  const landed = await mergedSince(env.DB, logger, projectId, since);
+  return { settled, landedWhileFreezing: landed, message: settlementMessage(settled, landed) };
+}
+
+function settlementMessage(
+  settled: boolean,
+  landed: FreezeSettlement["landedWhileFreezing"],
+): string {
+  if (!settled) {
+    return "Merges are frozen and no new merge can start, but Stratum could not confirm that a merge already landing has finished. Read main now, wait a minute, and read it again: it should not have moved.";
+  }
+  const head =
+    "Merges are frozen: any merge that was already landing has finished, and no new merge can start.";
+  if (landed === null) {
+    return `${head} Stratum could not read which changes merged while the freeze was being set; read main to see where it stopped.`;
+  }
+  if (landed.length === 0) return `${head} None merged while the freeze was being set.`;
+  const ids = landed.map((change) => change.changeId).join(", ");
+  const count = landed.length === 1 ? "1 change" : `${landed.length} changes`;
+  return `${head} ${count} merged while the freeze was being set, and ${landed.length === 1 ? "is" : "are"} on main: ${ids}.`;
+}
+
+/** The settings-page notice for a freeze's settlement. */
+function settlementNotice(settlement: FreezeSettlement): MergeFreezeNoticeCode {
+  if (!settlement.settled) return "frozen-unsettled";
+  return settlement.landedWhileFreezing !== null && settlement.landedWhileFreezing.length > 0
+    ? "frozen-landed"
+    : "frozen";
 }
 
 app.get("/:namespace/:slug/merge-freeze", async (c) => {
@@ -180,6 +312,7 @@ app.on(["PUT", "POST"], "/:namespace/:slug/merge-freeze", async (c) => {
     return json ? internalError("Failed to read the merge freeze") : back("failed");
 
   if (frozen) {
+    const since = new Date().toISOString();
     const saved = await freezeMerges(c.env.DB, logger, {
       project,
       reason,
@@ -187,9 +320,16 @@ app.on(["PUT", "POST"], "/:namespace/:slug/merge-freeze", async (c) => {
       wasFrozen: current.data !== null,
     });
     if (!saved.success) return json ? internalError("Failed to freeze merges") : back("failed");
-    logger.info("Merges frozen", { projectId: project.id, wasFrozen: current.data !== null });
-    if (!json) return back("frozen");
-    return ok(await toMergeFreezeView(c.env.DB, logger, saved.data));
+    // The freeze is written; from here it stands whatever the barrier answers.
+    const settlement = await settleAfterFreeze(c.env, logger, project.id, since);
+    logger.info("Merges frozen", {
+      projectId: project.id,
+      wasFrozen: current.data !== null,
+      settled: settlement.settled,
+      landed: settlement.landedWhileFreezing?.length ?? null,
+    });
+    if (!json) return back(settlementNotice(settlement));
+    return ok({ ...(await toMergeFreezeView(c.env.DB, logger, saved.data)), ...settlement });
   }
 
   const lifted = await unfreezeMerges(c.env.DB, logger, {

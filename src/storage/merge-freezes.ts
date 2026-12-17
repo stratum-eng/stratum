@@ -273,8 +273,11 @@ export async function toMergeFreezeView(
 export interface FrozenMergeOutcome {
   success: false;
   error: string;
-  code: "MERGE_FROZEN" | "MERGE_FREEZE_UNVERIFIABLE";
+  code: MergeFreezeCode;
 }
+
+/** The codes a merge refused by the freeze carries. */
+export type MergeFreezeCode = "MERGE_FROZEN" | "MERGE_FREEZE_UNVERIFIABLE";
 
 /**
  * The freeze, asked again by a merge backend at the moment it is about to land

@@ -373,10 +373,14 @@ people and agents, with or without `force`. Nothing else changes: changes can
 still be opened, evaluated, reviewed and promoted, and a
 [break-glass resync](#resync-from-github-break-glass) still runs.
 
-A freeze stops merges that have not started landing. A merge whose final push
-was already under way when the freeze was written can still finish, a few
-seconds later. To be sure nothing is still landing, read the project's `main`
-after freezing, wait a minute, and read it again: it should not have moved.
+A freeze also waits out a merge whose final push was already under way when
+it was written. Freezing answers only once every such merge has finished, up to
+about 30 seconds, and names the changes that merged in the meantime (see
+[Freeze or lift](#freeze-or-lift)). When the answer says `"settled": true`,
+`main` will not move again until the freeze is lifted. When it says
+`"settled": false`, the freeze is on all the same, but Stratum could not confirm
+that a merge in flight has finished: read the project's `main`, wait a minute,
+and read it again. It should not have moved.
 
 ### Get the freeze
 `GET /api/projects/{namespace}/{slug}/merge-freeze`
@@ -415,6 +419,33 @@ the same millisecond, the newer freeze stands and the lift answers `409 MERGE_FR
 is the freeze as it is now, in the shape above. `POST` to the same path does the same thing; the
 settings page posts a form with `frozen` set to `true` or `false` and is
 answered with a redirect.
+
+Freezing waits, after the freeze is written, for any merge that was already
+pushing, and its answer adds three fields to the shape above:
+
+```json
+{
+  "frozen": true,
+  "reason": "Forge mode cutover",
+  "frozenBy": "jordan",
+  "frozenAt": "2026-12-16T15:04:05.000Z",
+  "settled": true,
+  "landedWhileFreezing": [{ "changeId": "chg_0a1b2c", "title": "Fix the login redirect" }],
+  "message": "Merges are frozen: any merge that was already landing has finished, and no new merge can start. 1 change merged while the freeze was being set, and is on main: chg_0a1b2c."
+}
+```
+
+- `settled` is `true` when every merge that was landing when the freeze was
+  written has finished, so nothing more can land. It is `false` when Stratum
+  could not confirm that within about 30 seconds, or could not ask. The freeze
+  stands either way; it is never lifted because of this.
+- `landedWhileFreezing` lists the changes recorded as merged since the request
+  began, at most 20, oldest first. They are on `main`. It is `null` if they
+  could not be read.
+- `message` says the same in a sentence, and what to check when `settled` is
+  `false`.
+
+The settings page shows the same outcome after its redirect.
 
 Project admins only: the project's owner, or an owner or admin of the
 organization that owns it. A writer who is not an admin gets `403`, anyone else

@@ -10,6 +10,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { MergeQueue } from "../src/queue/merge-queue";
+import { RepoDO } from "../src/queue/repo-do";
+import { SETTLE_TIMEOUT_MS, settleAfterFreeze } from "../src/routes/merge-freeze";
 import { createAgent } from "../src/storage/agents";
 import { BACKUP_TABLES } from "../src/storage/d1-backup";
 import {
@@ -28,6 +30,7 @@ import { addTeamMember, createTeam } from "../src/storage/teams";
 import type { Env, ProjectEntry } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
 import type { Logger } from "../src/utils/logger";
+import { makeDoState } from "./helpers/fake-do-state";
 import { makeFakeKV } from "./helpers/fake-kv";
 import { makeSqliteD1 } from "./helpers/sqlite-d1";
 
@@ -54,6 +57,7 @@ vi.mock("../src/storage/repo-snapshot", async (importActual) => {
 
 import { getCommitLogPreferNative } from "../src/storage/artifacts-reads";
 import {
+  freshRepoToken,
   getDiffBetweenRepos,
   mergeWorkspaceIntoProject,
   readFileFromRepo,
@@ -80,6 +84,8 @@ const FREEZE_PATH = "/api/projects/@acme/app/merge-freeze";
 let env: Env;
 let raw: ReturnType<typeof makeSqliteD1>["raw"];
 let project: ProjectEntry;
+/** The project's RepoDO: its landing leases and the merge barrier (SI-300). */
+let repo: RepoDO;
 /** How many merges reached the merge backend. */
 let backendMerges: number;
 
@@ -107,6 +113,9 @@ async function api<T>(
 
 interface FreezeBody {
   frozen?: boolean;
+  settled?: boolean;
+  landedWhileFreezing?: Array<{ changeId: string; title: string | null }> | null;
+  message?: string;
   reason?: string | null;
   frozenBy?: string | null;
   frozenAt?: string | null;
@@ -186,6 +195,13 @@ beforeEach(async () => {
       }),
     },
   } as unknown as Env;
+  // Bound for leases and the barrier only: merges route through RepoDO when
+  // the repo-do-enabled flag is on, and it is off here.
+  repo = new RepoDO(makeDoState().ctx, env);
+  env.REPO_DO = {
+    idFromName: (name: string) => name,
+    get: () => repo,
+  } as unknown as Env["REPO_DO"];
 
   for (const [id, username, token] of [
     ["usr_admin", "admin", ADMIN_TOKEN],
@@ -646,6 +662,225 @@ describe("merging while frozen", () => {
     const res = await merge(id);
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ code: "MERGE_FROZEN", reason: "Late", frozenBy: "admin" });
+  });
+});
+
+describe("a merge already landing when the freeze is written (SI-300)", () => {
+  /** A promise and the function that settles it. */
+  function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  async function pending(promise: Promise<unknown>): Promise<boolean> {
+    let done = false;
+    void promise.then(() => {
+      done = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    return !done;
+  }
+
+  /** A change recorded as merged now, as a merge in flight would record it. */
+  function markMerged(id: string, title: string | null): void {
+    raw
+      .prepare(
+        "INSERT INTO changes (id, project, project_id, workspace, status, merged_at, title) VALUES (?, ?, ?, ?, 'merged', ?, ?)",
+      )
+      .run(id, project.id, project.id, "feature", new Date().toISOString(), title);
+  }
+
+  it("answers that merges have settled when nothing was landing", async () => {
+    const res = await freeze(bearer(ADMIN_TOKEN), { frozen: true, reason: "Cutover" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      frozen: true,
+      reason: "Cutover",
+      settled: true,
+      landedWhileFreezing: [],
+    });
+    expect(res.body.message).toBe(
+      "Merges are frozen: any merge that was already landing has finished, and no new merge can start. None merged while the freeze was being set.",
+    );
+  });
+
+  it("waits for a squash merge that is pushing, names it, and stops every merge after it", async () => {
+    const id = await acceptedChange();
+    const push = deferred<{ success: true; data: string }>();
+    vi.mocked(mergeWorkspaceIntoProject).mockImplementationOnce(() => push.promise);
+
+    const merging = merge(id, bearer(ADMIN_TOKEN), "?strategy=squash");
+    await vi.waitFor(() => expect(mergeWorkspaceIntoProject).toHaveBeenCalledTimes(1));
+
+    // The freeze is written while that push runs, and waits for it.
+    const freezing = freeze(bearer(ADMIN_TOKEN), { frozen: true, reason: "Cutover" });
+    expect(await pending(freezing)).toBe(true);
+    expect((await api<FreezeBody>("GET", FREEZE_PATH, bearer(ADMIN_TOKEN))).body.frozen).toBe(true);
+
+    push.resolve({ success: true, data: "squash-commit" });
+    const merged = await merging;
+    expect(merged.status).toBe(200);
+    expect(merged.body.merged).toBe(true);
+
+    const frozen = await freezing;
+    expect(frozen.status).toBe(200);
+    expect(frozen.body.settled).toBe(true);
+    expect(frozen.body.landedWhileFreezing?.map((change) => change.changeId)).toEqual([id]);
+    expect(frozen.body.message).toContain(
+      `1 change merged while the freeze was being set, and is on main: ${id}.`,
+    );
+
+    // No merge can start now: the next one stops at its lease.
+    expect(await repo.beginLanding(project.id)).toMatchObject({ code: "MERGE_FROZEN" });
+  });
+
+  it("stops a squash merge at its lease when the freeze lands after the route's own check", async () => {
+    const id = await acceptedChange();
+    // The project's write token is minted just before the lease is taken.
+    vi.mocked(freshRepoToken).mockImplementation(async (_artifacts, remote, access) => {
+      if (remote === PROJECT_REMOTE && access === "write") {
+        await freeze(bearer(ADMIN_TOKEN), { frozen: true, reason: "Late" });
+      }
+      return { success: true, data: "tok" };
+    });
+    const res = await merge(id, bearer(ADMIN_TOKEN), "?strategy=squash");
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: "MERGE_FROZEN", reason: "Late", frozenBy: "admin" });
+    expect(mergeWorkspaceIntoProject).not.toHaveBeenCalled();
+  });
+
+  it("keeps the freeze and says it could not confirm when the barrier fails", async () => {
+    env.REPO_DO = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        settleMerges: async () => {
+          throw new Error("RepoDO unreachable");
+        },
+      }),
+    } as unknown as Env["REPO_DO"];
+    const res = await freeze(bearer(ADMIN_TOKEN), { frozen: true, reason: "Cutover" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ frozen: true, settled: false, landedWhileFreezing: [] });
+    expect(res.body.message).toContain(
+      "could not confirm that a merge already landing has finished",
+    );
+    expect(res.body.message).toContain("Read main now, wait a minute, and read it again");
+    expect((await api<FreezeBody>("GET", FREEZE_PATH, bearer(ADMIN_TOKEN))).body.frozen).toBe(true);
+    expect(audits("project.merge_frozen")).toHaveLength(1);
+    expect(audits("project.merge_unfrozen")).toEqual([]);
+  });
+
+  it("answers not settled when merges are still landing at the barrier's limit", async () => {
+    env.REPO_DO = {
+      idFromName: (name: string) => name,
+      get: () => ({ settleMerges: async () => ({ settled: false, pending: 2 }) }),
+    } as unknown as Env["REPO_DO"];
+    const res = await freeze(bearer(ADMIN_TOKEN), { frozen: true });
+    expect(res.body).toMatchObject({ frozen: true, settled: false });
+  });
+
+  it("stops waiting on a barrier that never answers, and the freeze stands", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stuck = {
+        ...env,
+        REPO_DO: {
+          idFromName: (name: string) => name,
+          get: () => ({ settleMerges: () => new Promise(() => {}) }),
+        },
+      } as unknown as Env;
+      const settling = settleAfterFreeze(stuck, logger, project.id, new Date().toISOString());
+      await vi.advanceTimersByTimeAsync(SETTLE_TIMEOUT_MS);
+      expect(await settling).toMatchObject({ settled: false, landedWhileFreezing: [] });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("names every change that merged while freezing, and says when it could not read them", async () => {
+    env.REPO_DO = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        settleMerges: async () => {
+          markMerged("chg_late_1", "First");
+          markMerged("chg_late_2", null);
+          return { settled: true, pending: 0 };
+        },
+      }),
+    } as unknown as Env["REPO_DO"];
+    const two = await freeze(bearer(ADMIN_TOKEN), { frozen: true });
+    expect(two.body.landedWhileFreezing).toEqual([
+      { changeId: "chg_late_1", title: "First" },
+      { changeId: "chg_late_2", title: null },
+    ]);
+    expect(two.body.message).toContain(
+      "2 changes merged while the freeze was being set, and are on main: chg_late_1, chg_late_2.",
+    );
+
+    env.REPO_DO = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        settleMerges: async () => {
+          raw.exec("ALTER TABLE changes RENAME TO changes_elsewhere");
+          return { settled: true, pending: 0 };
+        },
+      }),
+    } as unknown as Env["REPO_DO"];
+    const unread = await freeze(bearer(ADMIN_TOKEN), { frozen: true });
+    expect(unread.status).toBe(200);
+    expect(unread.body).toMatchObject({ settled: true, landedWhileFreezing: null });
+    expect(unread.body.message).toContain("could not read which changes merged");
+  });
+
+  it("tells the settings page whether merges settled", async () => {
+    const admin = await sessionCookie("usr_admin");
+    const post = async () => {
+      const res = await worker.fetch(
+        new Request(`${ORIGIN}${FREEZE_PATH}`, {
+          method: "POST",
+          headers: {
+            Cookie: admin,
+            Origin: ORIGIN,
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: "frozen=true",
+          redirect: "manual",
+        }),
+        env,
+      );
+      return res.headers.get("Location");
+    };
+    const settingsPage = async (location: string | null) => {
+      const res = await worker.fetch(
+        new Request(`${ORIGIN}${location}`, { headers: { Cookie: admin, Accept: "text/html" } }),
+        env,
+      );
+      return res.text();
+    };
+
+    env.REPO_DO = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        settleMerges: async () => {
+          markMerged("chg_late", "Late");
+          return { settled: true, pending: 0 };
+        },
+      }),
+    } as unknown as Env["REPO_DO"];
+    const landed = await post();
+    expect(landed).toBe("/@acme/app/settings?merges=frozen-landed#merge-freeze");
+    expect(await settingsPage(landed)).toContain("A change merged while the freeze was being set");
+
+    // No RepoDO to wait on: nothing can say a merge in flight has finished.
+    env.REPO_DO = undefined as unknown as Env["REPO_DO"];
+    const unsettled = await post();
+    expect(unsettled).toBe("/@acme/app/settings?merges=frozen-unsettled#merge-freeze");
+    expect(await settingsPage(unsettled)).toContain(
+      "could not confirm that a merge already landing has finished",
+    );
   });
 });
 

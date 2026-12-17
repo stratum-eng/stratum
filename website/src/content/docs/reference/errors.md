@@ -122,7 +122,8 @@ gives `text/html` a higher q-value than `application/json` (q defaults to 1,
   merge into it is refused, with or without `force`, until the freeze is
   lifted. The body carries `reason`, `frozenBy` and `frozenAt`
 - `MERGE_FREEZE_UNVERIFIABLE` — `503`; whether merges are frozen on the project
-  could not be read, so nothing was merged. Retry
+  could not be read, or the merge could not register itself for the freeze to
+  wait on, so nothing was merged. Retry
 - `MERGE_FREEZE_CHANGED` — `409`; a request to lift a
   [merge freeze](/reference/endpoints/#merge-freeze) found that someone froze
   merges again after it read the freeze. The newer freeze stands: read it

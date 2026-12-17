@@ -1367,7 +1367,10 @@ paths:
         same, and the settings page's form post is answered with a redirect.
         Audited as `project.merge_frozen` and `project.merge_unfrozen`, in the
         same transaction as the change. Lifting a freeze that is not on does
-        nothing.
+        nothing. Freezing then waits, up to about 30 seconds, for any merge
+        whose final push was already under way, and answers whether every
+        such merge has finished (`settled`) and which changes merged while the
+        freeze was being set. The freeze stands whatever that wait finds.
       requestBody:
         required: true
         content:
@@ -1383,11 +1386,13 @@ paths:
                   description: Only with `frozen` true. Control characters are replaced with spaces.
       responses:
         "200":
-          description: The freeze now
+          description: >-
+            The freeze now. A freeze also carries `settled`,
+            `landedWhileFreezing` and `message`; a lift does not.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MergeFreeze"
+                $ref: "#/components/schemas/MergeFreezeChange"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1436,11 +1441,11 @@ paths:
                 reason: { type: string, maxLength: 200 }
       responses:
         "200":
-          description: The freeze now (JSON requests)
+          description: The freeze now (JSON requests), as for PUT
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MergeFreeze"
+                $ref: "#/components/schemas/MergeFreezeChange"
         "302":
           description: Form posts are redirected back to the project's settings page
         "400":
@@ -9348,6 +9353,36 @@ components:
         reason: { type: string, nullable: true, description: The admin's reason, if they gave one }
         frozenBy: { type: string, nullable: true, description: Username of the admin who froze merges; null when open, or when that account no longer exists }
         frozenAt: { type: string, format: date-time, nullable: true }
+    MergeFreezeChange:
+      description: >-
+        The freeze after a change to it. Freezing adds `settled`,
+        `landedWhileFreezing` and `message`; lifting answers the plain freeze.
+      allOf:
+        - $ref: "#/components/schemas/MergeFreeze"
+        - type: object
+          properties:
+            settled:
+              type: boolean
+              description: >-
+                Every merge that was landing when the freeze was written has
+                finished, so nothing more can land. False when that could not
+                be confirmed within about 30 seconds; the freeze stands either way.
+            landedWhileFreezing:
+              type: array
+              nullable: true
+              maxItems: 20
+              description: >-
+                Changes recorded as merged since the request began, oldest
+                first. Null when they could not be read.
+              items:
+                type: object
+                required: [changeId, title]
+                properties:
+                  changeId: { type: string }
+                  title: { type: string, nullable: true }
+            message:
+              type: string
+              description: What is now true, in a sentence, and what to check when `settled` is false
     Error:
       type: object
       required: [error]
