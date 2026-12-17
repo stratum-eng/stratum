@@ -7378,7 +7378,10 @@ paths:
         signature (`X-Hub-Signature-256`) against the configured webhook
         secret, not by bearer token. Requires `X-GitHub-Event` and
         `X-GitHub-Delivery` headers; duplicate delivery ids are skipped.
-        Processing errors still return 200 to prevent GitHub retries.
+        Processing errors still return 200 to prevent GitHub retries, and
+        leave the delivery id unused, so redelivering that delivery from
+        GitHub processes it again. A body over 5 MB (5,242,880 bytes) is
+        refused with 413 before its signature is checked.
       security: []
       parameters:
         - name: X-Hub-Signature-256
@@ -7418,6 +7421,11 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "401":
           description: Invalid signature
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: Request body over 5 MB (`PAYLOAD_TOO_LARGE`)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
