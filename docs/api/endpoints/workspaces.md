@@ -20,6 +20,16 @@ and clone it. To continue the work, start a new workspace.
 ## Create Workspace
 `POST /api/workspaces/{namespace}/{slug}/workspaces`
 
+Body: `{ "name": "fix-retries" }`, or `{}` for a generated name (`ws-` and a
+timestamp). Answers `201` with the workspace's name and git remote.
+
+- **Name in use:** `409 WORKSPACE_NAME_TAKEN` when the name is already used by
+  a workspace or a project's repository, in this project or in any other:
+  workspace and project repositories share one namespace. Pick another name,
+  or leave it out. The answer does not say where the name is used.
+- **Storage failure:** `502 ARTIFACTS_ERROR` when the workspace's repository
+  could not be created for another reason. Nothing is recorded; try again.
+
 ## Commit Changes
 `POST /api/workspaces/{name}/commit`
 

@@ -4650,7 +4650,18 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/TargetDeleting"
+          description: >
+            The project (or its owner) is being deleted (code TARGET_DELETING),
+            or the name is already used by a workspace or a project's repository,
+            here or in another project (code WORKSPACE_NAME_TAKEN)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The workspace's repository could not be created (code ARTIFACTS_ERROR); nothing is recorded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
     get:
       operationId: listWorkspaces
       tags: [workspaces]
