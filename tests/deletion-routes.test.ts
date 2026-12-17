@@ -48,6 +48,20 @@ function makeApp(userId: string | undefined) {
   return app;
 }
 
+// An agent credential as the auth middleware leaves it: the agent's id and its
+// owner's id, and no userId (an agent token and an agent-bound OAuth grant
+// alike).
+function makeAgentApp(agentId: string, agentOwnerId: string) {
+  const app = new Hono<{ Bindings: Env }>();
+  app.use("*", async (c, next) => {
+    c.set("agentId", agentId);
+    c.set("agentOwnerId", agentOwnerId);
+    await next();
+  });
+  app.route("/api/projects", projectsRouter);
+  return app;
+}
+
 const env = { DB: {}, STATE: {}, ARTIFACTS: {} } as unknown as Env;
 const ctx = {
   waitUntil: () => {},
@@ -136,6 +150,83 @@ describe("DELETE /api/projects/:namespace/:slug", () => {
     expect(body.jobId).toBe("del_existing");
     // A deduped request must not record a second deletion.requested audit entry.
     expect(recordAudit).not.toHaveBeenCalled();
+  });
+});
+
+describe("project deletion refuses agent credentials", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const refusal = {
+    error: "Agent credentials cannot delete projects. A signed-in owner must delete the project.",
+    code: "AGENT_NOT_ALLOWED",
+  };
+
+  it("403 for the owner's own agent on DELETE, with no job or audit row", async () => {
+    vi.mocked(getProjectByPath).mockResolvedValue({ success: true, data: ownedProject } as never);
+    const app = makeAgentApp("agt_1", "usr_1");
+    const res = await app.fetch(
+      jsonReq("DELETE", "/api/projects/@alice/api", { confirm: "@alice/api" }),
+      env,
+      ctx,
+    );
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual(refusal);
+    expect(createDeletionJob).not.toHaveBeenCalled();
+    expect(recordAudit).not.toHaveBeenCalled();
+    // Refused before the lookup: the answer says nothing about the project.
+    expect(getProjectByPath).not.toHaveBeenCalled();
+  });
+
+  it("403 for the owner's own agent on the form alias too", async () => {
+    vi.mocked(getProjectByPath).mockResolvedValue({ success: true, data: ownedProject } as never);
+    const app = makeAgentApp("agt_1", "usr_1");
+    const res = await app.fetch(
+      new Request("http://localhost/api/projects/@alice/api/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ confirm: "@alice/api" }).toString(),
+      }),
+      env,
+      ctx,
+    );
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual(refusal);
+    expect(createDeletionJob).not.toHaveBeenCalled();
+    expect(recordAudit).not.toHaveBeenCalled();
+  });
+
+  it("an agent gets the same 403 for a project its owner doesn't own", async () => {
+    vi.mocked(getProjectByPath).mockResolvedValue({ success: true, data: ownedProject } as never);
+    const app = makeAgentApp("agt_2", "usr_other");
+    const res = await app.fetch(
+      jsonReq("DELETE", "/api/projects/@alice/api", { confirm: "@alice/api" }),
+      env,
+      ctx,
+    );
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual(refusal);
+    expect(createDeletionJob).not.toHaveBeenCalled();
+  });
+
+  it("the owner signed in still gets 202, audited as a person", async () => {
+    vi.mocked(getProjectByPath).mockResolvedValue({ success: true, data: ownedProject } as never);
+    const app = makeApp("usr_1");
+    const res = await app.fetch(
+      jsonReq("DELETE", "/api/projects/@alice/api", { confirm: "@alice/api" }),
+      env,
+      ctx,
+    );
+    expect(res.status).toBe(202);
+    expect(createDeletionJob).toHaveBeenCalledTimes(1);
+    expect(recordAudit).toHaveBeenCalledWith(
+      env.DB,
+      expect.any(Object),
+      expect.objectContaining({
+        action: "deletion.requested",
+        actorType: "user",
+        actorId: "usr_1",
+      }),
+    );
   });
 });
 

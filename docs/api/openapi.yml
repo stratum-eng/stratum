@@ -314,7 +314,10 @@ paths:
         Owner-only. Requires a confirm token that EXACTLY equals
         `@namespace/slug`. Enqueues a durable deletion job; a repeated request
         while a cascade is in flight returns the same in-flight job.
-        Non-owners receive a 404 (existence is not disclosed).
+        Non-owners receive a 404 (existence is not disclosed). Agent tokens and
+        agent-bound OAuth grants are refused with a 403 (code
+        AGENT_NOT_ALLOWED), even for a project their owner owns: a signed-in
+        owner must delete the project.
       requestBody:
         required: true
         content:
@@ -337,6 +340,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: >-
+            An agent credential (code AGENT_NOT_ALLOWED): agents can't delete
+            projects, and a signed-in owner must delete the project.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "404":
           description: Not found or not the owner
           content:
@@ -353,7 +363,10 @@ paths:
       operationId: deleteProjectForm
       tags: [projects]
       summary: Delete project (form-friendly alias of DELETE)
-      description: Same semantics as `DELETE /api/projects/{namespace}/{slug}` for HTML forms that cannot send DELETE.
+      description: >-
+        Same semantics as `DELETE /api/projects/{namespace}/{slug}` for HTML
+        forms that cannot send DELETE. Agent credentials get the same JSON 403
+        (code AGENT_NOT_ALLOWED): a signed-in owner must delete the project.
       requestBody:
         required: true
         content:
@@ -373,6 +386,11 @@ paths:
           description: Redirect to home (form callers)
         "400":
           $ref: "#/components/responses/BadRequest"
+        "403":
+          description: An agent credential (code AGENT_NOT_ALLOWED); a signed-in owner must delete the project.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "404":
           $ref: "#/components/responses/NotFound"
 

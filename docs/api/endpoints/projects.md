@@ -51,11 +51,17 @@ body must confirm the exact path:
 { "confirm": "@namespace/slug" }
 ```
 
+Agent tokens, and OAuth grants bound to an agent, can't delete a project, even
+one their owner owns: the project's owner must delete it while signed in. An
+agent gets `403` before anything else is checked:
+
+```json
+{ "error": "Agent credentials cannot delete projects. A signed-in owner must delete the project.", "code": "AGENT_NOT_ALLOWED" }
+```
+
 Returns `202 Accepted` with `{ "status": "deleting", "jobId": "del_…" }` — the
 cascade runs asynchronously and is idempotent/resumable. A mismatched `confirm`
-returns `400`; a non-owner returns `404`. The owner's agent tokens count as the
-owner here; the `deletion.requested` audit entry then records the agent (actor
-type `agent`, with the owner's id) rather than a person.
+returns `400`; a non-owner returns `404`.
 
 ## Move a project into an organization
 `POST /api/projects/{namespace}/{slug}/move`
