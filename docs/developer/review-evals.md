@@ -48,8 +48,10 @@ thinking is billed as output, so it is only in the high figure. The judge's call
 line, not in the figures, since the launch bar's cost doesn't count them. When a results file or a
 [launch-bar history](launch-bar-runs.md) row exists for the same reviewer, its measured dollars per
 review are printed beside the estimate. `--launch-bar --estimate` adds the bar set's median per
-review against the cost bar. An agent (`codex:`, `ocr:`) reads the repository itself, so the estimate
-gives no figure for it; a `replay:` calls no model to review.
+review against the cost bar; when `--case` leaves bar cases out, the verdict is UNKNOWN, since the
+bar needs the whole set. An agent (`codex:`, `ocr:`) reads the repository itself, so the estimate
+gives no figure for it and its cost bar is UNKNOWN until a recorded run; a `replay:` calls no model
+to review.
 
 **Three rounds.** The same model on the same cases swings widely from run to run: on Dec 6, three
 runs of GPT-5.6 Terra placed 3, 7 and 8 of 65 findings. So every setting runs three times by default

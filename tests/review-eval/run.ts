@@ -140,7 +140,7 @@ import {
   replayReviewer,
 } from "./agents";
 import { type BudgetMode, budgetMode, describeBudget, reviewBudget } from "./budget";
-import { estimateCommand, resultsFiles } from "./estimate";
+import { agentBarEstimateLines, estimateCommand, resultsFiles } from "./estimate";
 import { BAR_PRS, barSetTotals, launchBarLines, launchBarVerdict } from "./launch-bar";
 import {
   type LaunchBarRun,
@@ -922,6 +922,7 @@ function agentEstimateLines(args: Args): string[] {
     `estimate         ${what}.`,
     `spend cap        ${args.agent?.spend !== undefined ? `$${args.agent.spend} for the run (+spend)` : "none; +spend=DOLLARS stops starting cases at that run total"}`,
     `not counted      ${judge}`,
+    ...(args.launchBar ? agentBarEstimateLines() : []),
   ];
 }
 

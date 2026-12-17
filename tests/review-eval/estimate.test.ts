@@ -10,6 +10,7 @@ import {
   type EstimateInput,
   JUDGE_MAX_OUTPUT_TOKENS,
   RecordingProvider,
+  agentBarEstimateLines,
   barEstimateLines,
   estimateCommand,
   estimateLines,
@@ -243,6 +244,30 @@ describe("review eval estimate (SI-319)", () => {
     expect(barEstimateLines(estimateRun(run(4_000, 1_000)), 0)[0]).toBe(
       "bar set          2 cases (#495-#502)",
     );
+  });
+
+  it("says UNKNOWN when --case left bar cases out, even under the bar", () => {
+    const cases: CaseInput[] = [
+      { name: "a", calls: 1, chars: 4_000, bar: true, judgeChars: 0 },
+      { name: "b", calls: 1, chars: 4_000, bar: true, judgeChars: 0 },
+    ];
+    const run: EstimateInput = {
+      cases,
+      repeat: 1,
+      price: { input: 1, output: 1 },
+      maxOutputTokens: 1_000,
+      contextChars: 0,
+    };
+    expect(barEstimateLines(estimateRun(run), 6, 0.06)).toEqual([
+      "bar set          2 cases (#495-#502), 6 left out by --case",
+      "cost bar         median low $0.0010, high $0.0020 per review, under $0.060 needed: UNKNOWN, the whole bar set is needed",
+    ]);
+  });
+
+  it("gives no bar verdict for an agentic reviewer", () => {
+    expect(agentBarEstimateLines()).toEqual([
+      "cost bar         UNKNOWN: an agent's cost per review is only known from a recorded run",
+    ]);
   });
 
   it("measures the prompts through the gate's evaluator and makes no fetch", async () => {
@@ -486,7 +511,7 @@ describe("earlier measurements beside the estimate (SI-319)", () => {
     expect(text).toContain("judge            openai/gpt-5.6-luna: up to 3 calls");
     expect(text).toContain("bar set          1 case (#495-#502), 1 left out by --case");
     expect(text).toMatch(
-      /cost bar {9}median low \$0\.\d{4}, high \$0\.\d{4} per review, under \$0\.060 needed: PASS at both ends/,
+      /cost bar {9}median low \$0\.\d{4}, high \$0\.\d{4} per review, under \$0\.060 needed: UNKNOWN, the whole bar set is needed/,
     );
 
     // `--judge location`, no earlier runs, no launch bar.

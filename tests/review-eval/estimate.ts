@@ -275,6 +275,14 @@ export function estimateLines(
   return lines;
 }
 
+/**
+ * The launch bar's cost for an agentic reviewer: its input can't be counted
+ * from the diffs, so only a recorded run can say.
+ */
+export function agentBarEstimateLines(): string[] {
+  return ["cost bar         UNKNOWN: an agent's cost per review is only known from a recorded run"];
+}
+
 /** The launch bar's cost by the estimate: the bar set's median per review. */
 export function barEstimateLines(
   estimate: RunEstimate,
@@ -290,7 +298,8 @@ export function barEstimateLines(
   const low = medianOf(bar.map((c) => c.dollars?.low ?? 0));
   const high = medianOf(bar.map((c) => c.dollars?.high ?? 0));
   let verdict: string;
-  if (high < allowed) verdict = "PASS at both ends";
+  if (missing > 0) verdict = "UNKNOWN, the whole bar set is needed";
+  else if (high < allowed) verdict = "PASS at both ends";
   else if (low >= allowed) verdict = "FAIL at both ends";
   else verdict = "depends on the output";
   return [
