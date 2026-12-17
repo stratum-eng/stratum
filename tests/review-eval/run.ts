@@ -10,8 +10,14 @@
  *     [--judge-model M | --judge location] [--case NAME]... [--repeat N]
  *     [--budget job|inline] [--max-diff-chars N] [--timeout-ms N] [--max-output-tokens N]
  *     [--reasoning-effort none|low|medium|high] [--concurrency N] [--[no-]explain]
- *     [--context-chars N] [--explore] [--launch-bar [--record]] [--out FILE]
+ *     [--context-chars N] [--explore] [--launch-bar [--record]] [--out FILE] [--estimate]
  *   npm run eval:review -- --rescore FILE [--out FILE]
+ *
+ * `--estimate` (SI-319) calls no model and reads no credential: it builds every
+ * prompt the run would send, with the same cases, rounds, model, budget and
+ * policy, and prints the characters, the tokens (characters / 4) and a low and
+ * high dollar figure (see estimate.ts). Run it first and quote its range when
+ * asking for a run. With `--launch-bar` it also prints the bar set's median.
  *
  * With the gate's own model and no other flag, the gate's defaults apply, so a
  * baseline measures the gate as projects run it. Any other model is a candidate
@@ -71,10 +77,11 @@
  */
 /// <reference types="vite/client" />
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import {
   MAX_ASYNC_REVIEW_TIMEOUT_MS,
   MAX_LLM_TIMEOUT_MS,
+  llmMaxOutputTokens,
   llmTimeoutMs,
 } from "../../src/evaluation/limits";
 import { LLMEvaluator } from "../../src/evaluation/llm-evaluator";
@@ -87,6 +94,7 @@ import {
 import {
   type ReviewFileSource,
   SUGGESTED_REVIEW_CONTEXT_CHARS,
+  reviewContextChars,
 } from "../../src/evaluation/review-context";
 import {
   type CaseScore,
@@ -108,6 +116,7 @@ import {
   summarizeRounds,
   validateCase,
 } from "../../src/evaluation/review-eval";
+import { DEFAULT_EXPLORE_LIMITS } from "../../src/evaluation/review-explore";
 import {
   type EvalPolicy,
   LLM_REASONING_EFFORTS,
@@ -131,6 +140,7 @@ import {
   replayReviewer,
 } from "./agents";
 import { type BudgetMode, budgetMode, describeBudget, reviewBudget } from "./budget";
+import { agentBarEstimateLines, estimateCommand, resultsFiles } from "./estimate";
 import { BAR_PRS, barSetTotals, launchBarLines, launchBarVerdict } from "./launch-bar";
 import {
   type LaunchBarRun,
@@ -170,6 +180,8 @@ type Args = {
   launchBar?: boolean;
   /** Append the run's row to the launch-bar history (SI-232). */
   record?: boolean;
+  /** Print what the run would cost and call no model (SI-319). */
+  estimate?: boolean;
   out?: string;
   rescore?: string;
 };
@@ -221,6 +233,7 @@ function parseArgs(argv: string[]): Args {
     else if (flag === "--budget") args.budget = budgetMode(value());
     else if (flag === "--launch-bar") args.launchBar = true;
     else if (flag === "--record") args.record = true;
+    else if (flag === "--estimate") args.estimate = true;
     else if (flag === "--concurrency") args.concurrency = Number(value());
     else if (flag === "--explain") args.explain = true;
     else if (flag === "--no-explain") args.explain = false;
@@ -323,6 +336,51 @@ export function cloudflareUnifiedBase(accountId: string): string {
   return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1`;
 }
 
+/**
+ * The model a run reviews with, as {@link makeProvider} picks it, without
+ * reading any credential, so `--estimate` can name it.
+ */
+function modelFor(args: Args): string {
+  if (args.model) return args.model;
+  if (args.provider === "workers-ai") return LLMEvaluator.DEFAULT_MODEL;
+  if (args.provider === "anthropic") return "claude-sonnet-5-5";
+  return need("OPENAI_MODEL");
+}
+
+/**
+ * The budget and policy a run gives its reviewer, from its flags: the gate's
+ * defaults for the gate's own model, a candidate's budget otherwise (SI-33),
+ * and the reviewer job's time unless `--budget inline` (SI-223). The run and
+ * `--estimate` both build the policy here, so the estimate counts the policy
+ * text the run sends.
+ */
+function runSettings(args: Args, model: string) {
+  const candidate = model !== LLMEvaluator.DEFAULT_MODEL;
+  const budget = reviewBudget(args.budget ?? "job");
+  const timeoutMs = args.timeoutMs ?? (candidate ? CANDIDATE_BUDGET.timeoutMs : undefined);
+  const maxDiffChars = args.maxDiffChars ?? (candidate ? CANDIDATE_BUDGET.maxDiffChars : undefined);
+  const maxOutputTokens =
+    args.maxOutputTokens ?? (candidate ? CANDIDATE_BUDGET.maxOutputTokens : undefined);
+  const policy: EvalPolicy = {
+    evaluators: [
+      {
+        type: "llm",
+        model,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(maxDiffChars !== undefined ? { maxDiffChars } : {}),
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+        ...(args.reasoningEffort !== undefined ? { reasoningEffort: args.reasoningEffort } : {}),
+        ...(args.contextChars !== undefined ? { contextChars: args.contextChars } : {}),
+        ...(args.explore ? { explore: true } : {}),
+        // What `withJobBudget` gives a reviewer job's `llm` entry in production.
+        ...(budget.jobBudgetMs !== undefined ? { jobBudgetMs: budget.jobBudgetMs } : {}),
+      },
+    ],
+  };
+  const repeat = Math.max(1, Math.floor(args.repeat) || 1);
+  return { candidate, budget, timeoutMs, maxDiffChars, maxOutputTokens, policy, repeat };
+}
+
 function makeProvider(args: Args): { provider: LlmProvider; model: string } {
   if (args.provider === "workers-ai" && args.model && !args.model.startsWith("@cf/")) {
     // A third-party model (`openai/gpt-5.6-luna`) through Unified Billing.
@@ -339,7 +397,7 @@ function makeProvider(args: Args): { provider: LlmProvider; model: string } {
     const ai = restAiBinding(need("CLOUDFLARE_ACCOUNT_ID"), need("CLOUDFLARE_API_TOKEN"));
     return {
       provider: new WorkersAiProvider(ai, { timeoutMs: TIMEOUT_MS }),
-      model: args.model ?? LLMEvaluator.DEFAULT_MODEL,
+      model: modelFor(args),
     };
   }
   if (args.provider === "anthropic") {
@@ -349,7 +407,7 @@ function makeProvider(args: Args): { provider: LlmProvider; model: string } {
         need("ANTHROPIC_API_KEY"),
         { timeoutMs: TIMEOUT_MS },
       ),
-      model: args.model ?? "claude-sonnet-5-5",
+      model: modelFor(args),
     };
   }
   return {
@@ -358,7 +416,7 @@ function makeProvider(args: Args): { provider: LlmProvider; model: string } {
       need("OPENAI_API_KEY"),
       { timeoutMs: TIMEOUT_MS },
     ),
-    model: args.model ?? need("OPENAI_MODEL"),
+    model: modelFor(args),
   };
 }
 
@@ -572,6 +630,13 @@ function resultsName(model: string): string {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  if (args.estimate && args.record) {
+    throw new Error("--estimate makes no run, so there is nothing to --record");
+  }
+  if (args.estimate && args.rescore !== undefined) {
+    console.log("ESTIMATE ONLY: --rescore calls no model, so it costs nothing.");
+    return;
+  }
   if (args.rescore !== undefined) {
     rescore(args.rescore, args.out);
     return;
@@ -623,6 +688,12 @@ async function main(): Promise<void> {
   if (args.model?.startsWith("replay:") && args.reasoningEffort !== undefined) {
     throw new Error("#EFFORT does not apply to a replay: model");
   }
+  if (args.estimate) {
+    for (const line of agentic ? agentEstimateLines(args) : await estimateLinesFor(args)) {
+      console.log(line);
+    }
+    return;
+  }
   if (agentic) {
     await runAgentic(args);
     return;
@@ -643,34 +714,13 @@ async function main(): Promise<void> {
     args.judgeModel === "location"
       ? locationJudge
       : llmJudge(judgeProvider, args.judgeModel ?? model);
-  const candidate = model !== LLMEvaluator.DEFAULT_MODEL;
-  const budget = reviewBudget(args.budget ?? "job");
-  const timeoutMs = args.timeoutMs ?? (candidate ? CANDIDATE_BUDGET.timeoutMs : undefined);
-  const maxDiffChars = args.maxDiffChars ?? (candidate ? CANDIDATE_BUDGET.maxDiffChars : undefined);
-  const maxOutputTokens =
-    args.maxOutputTokens ?? (candidate ? CANDIDATE_BUDGET.maxOutputTokens : undefined);
-  const policy: EvalPolicy = {
-    evaluators: [
-      {
-        type: "llm",
-        model,
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-        ...(maxDiffChars !== undefined ? { maxDiffChars } : {}),
-        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-        ...(args.reasoningEffort !== undefined ? { reasoningEffort: args.reasoningEffort } : {}),
-        ...(args.contextChars !== undefined ? { contextChars: args.contextChars } : {}),
-        ...(args.explore ? { explore: true } : {}),
-        // What `withJobBudget` gives a reviewer job's `llm` entry in production.
-        ...(budget.jobBudgetMs !== undefined ? { jobBudgetMs: budget.jobBudgetMs } : {}),
-      },
-    ],
-  };
+  const { candidate, budget, timeoutMs, maxDiffChars, maxOutputTokens, policy, repeat } =
+    runSettings(args, model);
   const cases = loadCases(args.cases);
   const withContext = (args.contextChars ?? 0) > 0;
   const readsFiles = withContext || args.explore === true;
   if (readsFiles) ensureCommits(cases);
   const price = MODEL_PRICES[model];
-  const repeat = Math.max(1, Math.floor(args.repeat) || 1);
   // Per round: a candidate's four, the baseline's one. The rounds run side by
   // side, so three take about as long as one and the workflow's 30 minutes
   // hold whatever `--repeat` is.
@@ -792,6 +842,88 @@ async function main(): Promise<void> {
     unlisted: unlistedFindings(scores),
   });
   if (args.launchBar && !launchBar.met) process.exitCode = 1;
+}
+
+/**
+ * `--estimate` for a model call (SI-319): the run's own settings, cases and
+ * policy, with every prompt built by the gate's evaluator and none sent. No
+ * credential is read and no git fetch is made, so it runs anywhere.
+ */
+async function estimateLinesFor(args: Args): Promise<string[]> {
+  const model = modelFor(args);
+  const { budget, timeoutMs, maxDiffChars, maxOutputTokens, policy, repeat } = runSettings(
+    args,
+    model,
+  );
+  const withContext = (args.contextChars ?? 0) > 0;
+  const judgeModel = args.judgeModel === "location" ? undefined : (args.judgeModel ?? model);
+  const effort = args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : "";
+  const out = args.out !== undefined && existsSync(args.out) ? [args.out] : [];
+  return estimateCommand({
+    cases: loadCases(args.cases),
+    allCases: loadCases([]),
+    policy,
+    repeat,
+    price: MODEL_PRICES[model],
+    maxOutputTokens: llmMaxOutputTokens({
+      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    }),
+    contextChars: withContext ? reviewContextChars({ contextChars: args.contextChars }) : 0,
+    ...(args.explore
+      ? { explore: { rounds: DEFAULT_EXPLORE_LIMITS.rounds, chars: DEFAULT_EXPLORE_LIMITS.chars } }
+      : {}),
+    judgeModel,
+    judgePrice: judgeModel === undefined ? undefined : MODEL_PRICES[judgeModel],
+    model,
+    reasoningEffort: args.reasoningEffort,
+    reviewer: `${args.provider} ${model}${effort}`,
+    resultsFiles: [
+      ...out,
+      ...resultsFiles(decodeURIComponent(new URL("results/", import.meta.url).pathname)),
+    ],
+    historyPath: decodeURIComponent(
+      new URL("../../docs/developer/launch-bar-runs.md", import.meta.url).pathname,
+    ),
+    launchBar: args.launchBar === true,
+    header: [
+      `model            ${args.provider} ${model}${effort}`,
+      `review budget    ${describeBudget(budget)}`,
+      `budget           ${llmTimeoutMs({ timeoutMs, jobBudgetMs: budget.jobBudgetMs })} ms per call, ${maxDiffChars ?? "gate default"} diff chars, ${maxOutputTokens ?? "gate default"} output tokens`,
+      `context          ${withContext ? `${args.contextChars} chars per call ceiling` : "off (diff alone)"}`,
+      `explore          ${args.explore ? "on" : "off"}`,
+    ],
+  });
+}
+
+/**
+ * `--estimate` for an agentic reviewer: a replay calls no model to review,
+ * and an agent reads the repository itself, so what it reads can't be
+ * counted from the diffs. Nothing is probed or installed.
+ */
+function agentEstimateLines(args: Args): string[] {
+  const spec = args.model ?? "";
+  const cases = loadCases(args.cases).filter(
+    (c) => !args.barOnly || BAR_PRS.has(c.source?.pr ?? 0),
+  );
+  const repeat = Math.max(1, Math.floor(args.repeat) || 1);
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const reviews = `${plural(cases.length, "case")} x ${plural(repeat, "round")} = ${plural(cases.length * repeat, "review")}`;
+  const judge =
+    args.judgeModel === undefined || args.judgeModel === "location"
+      ? "no judge model"
+      : `the judge, ${args.judgeModel}, up to one call a review`;
+  const what = spec.startsWith("replay:")
+    ? "no model reviews: a replay reads its findings from a file"
+    : "no figure: an agent reads the repository itself, so its input can't be counted from the diffs";
+  return [
+    "ESTIMATE ONLY: no model was called and nothing was sent.",
+    `model            agent: ${spec}`,
+    `reviews          ${reviews}`,
+    `estimate         ${what}.`,
+    `spend cap        ${args.agent?.spend !== undefined ? `$${args.agent.spend} for the run (+spend)` : "none; +spend=DOLLARS stops starting cases at that run total"}`,
+    `not counted      ${judge}`,
+    ...(args.launchBar ? agentBarEstimateLines() : []),
+  ];
 }
 
 /**

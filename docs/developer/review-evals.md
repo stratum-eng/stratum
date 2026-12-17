@@ -22,10 +22,36 @@ npm run eval:review -- --provider openai --model …    # OPENAI_API_KEY, OPENAI
 npm run eval:review -- --judge location               # no judge model; see below
 npm run eval:review -- --repeat 1                     # one round instead of three
 npm run eval:review -- --rescore results.json         # re-score a stored run, no model called
+npm run eval:review -- --estimate                     # what a run would cost, no model called
 ```
 
 It is not part of `npm test`: it calls a real model. A full run is three rounds of one gate call and
 one judge call per case, a few cents on Scout. The Workers AI token needs only **Workers AI Read**.
+
+**Estimate first (SI-319).** Add `--estimate` to a run's flags (less `--record`, which it refuses)
+and it prints what that run would cost, without calling a model or reading a credential. Run it first, and quote its low and high
+figures when asking for a run. It uses the same cases, rounds, model, budget and policy as the run.
+The gate's own evaluator builds every prompt the run would send (system prompt, policy, title,
+description, each part's numbered diff) and a stand-in answers each one, so nothing is sent. It
+prints:
+
+- the reviews and calls the run makes, and the input characters per review;
+- tokens as characters divided by 4, the rule the gate reserves by;
+- dollars per review and for the whole run from the model's price (`MODEL_PRICES`, which takes the
+  gateway models from `src/billing/review-budget.ts`), or "no price" when the model has none.
+
+The **low** figure is the input plus the median output per review of the newest results file for
+the same model and effort in `tests/review-eval/results/` (or `--out FILE`), or no output when there
+is none. The **high** figure is the input plus the output-token cap on every call, with the
+repository context's per-call ceiling and exploration's rounds when those are on. A reasoning model's
+thinking is billed as output, so it is only in the high figure. The judge's calls are on their own
+line, not in the figures, since the launch bar's cost doesn't count them. When a results file or a
+[launch-bar history](launch-bar-runs.md) row exists for the same reviewer, its measured dollars per
+review are printed beside the estimate. `--launch-bar --estimate` adds the run's median per review
+against the cost bar, over every case as a recorded run measures it; when `--case` leaves bar cases out, the verdict is UNKNOWN, since the
+bar needs the whole set. An agent (`codex:`, `ocr:`) reads the repository itself, so the estimate
+gives no figure for it and its cost bar is UNKNOWN until a recorded run; a `replay:` calls no model
+to review.
 
 **Three rounds.** The same model on the same cases swings widely from run to run: on Dec 6, three
 runs of GPT-5.6 Terra placed 3, 7 and 8 of 65 findings. So every setting runs three times by default
