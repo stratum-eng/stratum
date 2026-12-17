@@ -23,6 +23,12 @@ concurrency:
   group: pr-checks-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
+# Read-only for every job (SI-301). Stratum reads these jobs as required
+# checks in forge mode, and a job whose token could write checks could edit a
+# check run. tests/ci-config.test.ts fails if any job here asks for more.
+permissions:
+  contents: read
+
 jobs:
   packages:
     name: CLI & Agent Packages (Node ${{ matrix.node }})
@@ -255,57 +261,28 @@ jobs:
     needs: [lint, typecheck, test, engines-floor, integration-tests]
     runs-on: ubuntu-latest
     if: always()
-    permissions:
-      pull-requests: write
-      checks: write
+    # No write token (SI-301): the summary is this job's own result, so no job
+    # in this workflow can create or edit a check run. Stratum reads these jobs
+    # as required checks in forge mode, and a token that could write checks
+    # could make a check look green.
     steps:
-      - name: Update PR status
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          # Ride out transient GitHub API 5xx (503 brownouts have failed
-          # otherwise-green runs on nothing but the status comment). A retried
-          # POST can rarely duplicate a status comment — accepted trade-off vs.
-          # red runs. Every non-transient 4xx is exempt; 429 stays retryable.
-          retries: 3
-          retry-exempt-status-codes: 400,401,402,403,404,405,406,407,409,410,411,412,413,414,415,416,417,418,421,422,423,424,426,428,431,451
-          script: |
-            const jobs = {
-              lint: '${{ needs.lint.result }}',
-              typecheck: '${{ needs.typecheck.result }}',
-              test: '${{ needs.test.result }}',
-              enginesFloor: '${{ needs.engines-floor.result }}',
-              integration: '${{ needs.integration-tests.result }}'
-            };
-
-            const allPassed = Object.values(jobs).every(r => r === 'success');
-            const status = allPassed ? '✅ All checks passed' : '❌ Some checks failed';
-            const summary = `Lint: ${jobs.lint}, Type Check: ${jobs.typecheck}, Tests: ${jobs.test}, Engines floor: ${jobs.enginesFloor}, Integration: ${jobs.integration}`;
-
-            // A fork PR's token is read-only whatever `permissions` asks for,
-            // so creating the check run would 403 and turn a green run red.
-            // Report through this job's own result instead.
-            // A dispatch has no PR: it runs on a branch in this repository.
-            const pr = context.payload.pull_request;
-            const head = pr ? pr.head.repo : context.payload.repository;
-            if (!head || head.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
-              core.info(`Fork PR: skipping the PR Requirements check run. ${summary}`);
-              if (!allPassed) core.setFailed(`${status}: ${summary}`);
-              return;
-            }
-
-            // Create check run for merge requirements
-            await github.rest.checks.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              name: 'PR Requirements',
-              head_sha: pr ? pr.head.sha : context.sha,
-              status: 'completed',
-              conclusion: allPassed ? 'success' : 'failure',
-              output: {
-                title: status,
-                summary
-              }
-            });
+      - name: Summarize the required jobs
+        env:
+          LINT: ${{ needs.lint.result }}
+          TYPECHECK: ${{ needs.typecheck.result }}
+          TEST: ${{ needs.test.result }}
+          ENGINES_FLOOR: ${{ needs.engines-floor.result }}
+          INTEGRATION: ${{ needs.integration-tests.result }}
+        run: |
+          summary="Lint: $LINT, Type Check: $TYPECHECK, Tests: $TEST, Engines floor: $ENGINES_FLOOR, Integration: $INTEGRATION"
+          echo "$summary"
+          echo "$summary" >> "$GITHUB_STEP_SUMMARY"
+          for result in "$LINT" "$TYPECHECK" "$TEST" "$ENGINES_FLOOR" "$INTEGRATION"; do
+            if [ "$result" != "success" ]; then
+              echo "::error::Some checks failed: $summary"
+              exit 1
+            fi
+          done
 
   # ========================================================================
   # Security Scan

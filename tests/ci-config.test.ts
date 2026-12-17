@@ -5,10 +5,13 @@
  * policy, and the protection that keeps a change from editing its own gate.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
 // Read via Vite's raw import, like tests/wrangler-migration-chain.test.ts, so
 // this type-checks under the Workers tsconfig without node:fs.
+import prChecksWorkflow from "../.github/workflows/pr-checks.yml?raw";
 import securityWorkflow from "../.github/workflows/security.yml?raw";
 import ownCi from "../.stratum/ci.yaml?raw";
+import ownPolicy from "../.stratum/policy.yaml?raw";
 import packageJson from "../package.json?raw";
 import auditCheckScript from "../scripts/security-audit-check.ts?raw";
 import {
@@ -328,6 +331,43 @@ describe("loadPolicy with a CI file", () => {
       .mocked(readFileFromRepo)
       .mock.calls.find((call) => call[2] === CI_CONFIG_PATH);
     expect(ciRead?.[4]).toBe("trunk");
+  });
+
+  it("loads Stratum's own policy and CI file together, requiring the GitHub Actions jobs (SI-301)", async () => {
+    const policy = await load({ ".stratum/policy.yaml": ownPolicy, ".stratum/ci.yaml": ownCi });
+    expect(policy.configError).toBeUndefined();
+    expect(policy.merge?.requiredChecks).toEqual([
+      "Lint",
+      "Type Check",
+      "Unit Tests",
+      "Integration Tests",
+    ]);
+    const github = policy.evaluators.find((entry) => entry.type === "github_checks");
+    expect(github).toBeDefined();
+    // Only jobs of these workflows count, and both run on pull_request.
+    expect((github as { workflows?: string[] }).workflows).toEqual([
+      ".github/workflows/pr-checks.yml",
+      ".github/workflows/security.yml",
+    ]);
+  });
+
+  it("gives no job in the workflows it trusts a token that can write (SI-301)", () => {
+    // Stratum counts a required check only from a job of these workflows; a
+    // job whose token could write checks could make another job's run look
+    // green, so every job runs on the read-only default.
+    for (const [file, text] of [
+      ["pr-checks.yml", prChecksWorkflow],
+      ["security.yml", securityWorkflow],
+    ] as const) {
+      const workflow = parseYaml(text) as {
+        permissions?: Record<string, string>;
+        jobs: Record<string, { permissions?: unknown }>;
+      };
+      expect(workflow.permissions, file).toEqual({ contents: "read" });
+      for (const [name, job] of Object.entries(workflow.jobs)) {
+        expect(job.permissions, `${file}: ${name}`).toBeUndefined();
+      }
+    }
   });
 
   it("works with no policy file at all: CI on the default policy", async () => {
