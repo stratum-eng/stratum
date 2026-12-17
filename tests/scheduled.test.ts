@@ -31,6 +31,7 @@ const noopRunners: JobRunners = {
   "webhook-secret-seal": () => Promise.resolve(),
   "promotion-reminder-sweep": () => Promise.resolve(),
   "deploy-lag-check": () => Promise.resolve(),
+  "deployed-notes": () => Promise.resolve(),
   "workshop-dispatch": () => Promise.resolve(),
   "evaluation-queue-wait": () => Promise.resolve(),
   "commit-upload-purge": () => Promise.resolve(),
@@ -63,7 +64,7 @@ describe("jobsForCron", () => {
     expect(jobs).not.toContain("backup");
   });
 
-  it("runs the event, deletion, import, evaluation, check-deadline, mirror, deploy-report and promotion-reminder sweeps and the deploy-lag check on the */5 trigger", () => {
+  it("runs the event, deletion, import, evaluation, check-deadline, mirror, deploy-report and promotion-reminder sweeps, the deploy-lag check and the deployed-change notes on the */5 trigger", () => {
     expect(jobsForCron("*/5 * * * *")).toEqual([
       "event-sweep",
       "deletion-sweep",
@@ -75,6 +76,7 @@ describe("jobsForCron", () => {
       "deploy-report-sweep",
       "promotion-reminder-sweep",
       "deploy-lag-check",
+      "deployed-notes",
     ]);
   });
 

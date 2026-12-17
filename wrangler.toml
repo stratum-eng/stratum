@@ -562,8 +562,10 @@ ENTITLEMENTS_ENFORCE = "0"
 # from the oldest commit it is missing, and no push-triggered CI run on the
 # branch is queued or running, it raises an operational alert
 # (OPS_ALERT_PROJECT / OPS_ALERT_EMAIL), again about hourly while the lag
-# lasts, and closes it once production catches up. Unset, the default, the
-# check does nothing. It needs a deploy that records its commit (see [build]).
+# lasts, and closes it once production catches up. The same setting comments
+# "Deployed to production" on each change merged in Stratum once a deploy
+# carrying it is running (SI-296). Unset, the default, both do nothing. They
+# need a deploy that records its commit (see [build]).
 # DEPLOY_LAG_PROJECT = "@your-org/your-repo-project"
 # DEPLOY_LAG_BRANCH = "main"
 # DEPLOY_LAG_MINUTES = "15"

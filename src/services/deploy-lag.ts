@@ -111,7 +111,7 @@ interface RunsBody {
   total_count?: unknown;
 }
 
-async function githubGet(
+export async function githubGet(
   doFetch: typeof fetch,
   token: string,
   path: string,
@@ -129,7 +129,7 @@ async function githubGet(
   return { ok: true, body: await response.json() };
 }
 
-async function resolveProject(
+export async function resolveProject(
   env: DeployLagEnv,
   raw: string,
   logger: Logger,

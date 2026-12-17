@@ -12,6 +12,7 @@ import { sweepExpiredAgentReviews } from "./services/agent-review";
 import { sweepOverdueChecks } from "./services/check-runs";
 import { checkDeployLag } from "./services/deploy-lag";
 import { sweepOverdueDeployments } from "./services/deploy-reports";
+import { noteDeployedChanges } from "./services/deployed-notes";
 import { runEvaluationHealthCheck } from "./services/evaluation-health";
 import { runQueueWaitCheck } from "./services/evaluation-queue-health";
 import { sweepStuckEvaluations } from "./services/evaluation-run";
@@ -61,6 +62,7 @@ export type ScheduledJob =
   | "review-cost-report"
   | "promotion-reminder-sweep"
   | "deploy-lag-check"
+  | "deployed-notes"
   | "workshop-dispatch";
 
 /** How long a finished import job is kept before `import-cleanup` prunes it. */
@@ -125,6 +127,11 @@ const IMPORT_RETENTION_DAYS = 30;
  * only when production has trailed main past its threshold, and an ops alert
  * when nothing is on its way. Off unless `DEPLOY_LAG_PROJECT` is set.
  *
+ * `deployed-notes` (SI-296) is one KV read when the build has not changed.
+ * When it has, one GitHub compare call, one indexed read of the project's
+ * merge events, and a comment on each change merged in Stratum that the new
+ * build carries. Off unless `DEPLOY_LAG_PROJECT` is set.
+ *
  * `webhook-secret-seal` (SI-189) rides the 06:00 housekeeping: once
  * `WEBHOOK_SECRET_KEY` is set, it seals up to 200 webhook signing secrets a
  * day that are still plaintext or sealed under a previous key. No-op without
@@ -168,6 +175,7 @@ export function jobsForCron(cron: string): ScheduledJob[] {
         "deploy-report-sweep",
         "promotion-reminder-sweep",
         "deploy-lag-check",
+        "deployed-notes",
       ];
     case "30 * * * *":
       return [
@@ -263,6 +271,7 @@ const JOB_RUNNERS: JobRunners = {
   "review-cost-report": (env, logger) => reportReviewCost(env, logger),
   "promotion-reminder-sweep": (env, logger) => sweepPromotionReminders(env, logger),
   "deploy-lag-check": (env, logger) => checkDeployLag(env, logger),
+  "deployed-notes": (env, logger) => noteDeployedChanges(env, logger),
   "workshop-dispatch": (env, logger) => dispatchWorkshop(env, logger),
 };
 
