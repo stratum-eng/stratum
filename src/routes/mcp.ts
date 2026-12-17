@@ -18,7 +18,7 @@ import { Hono } from "hono";
 import type { AnalyticsTracker } from "../analytics/tracker";
 import { trackerForRequest } from "../analytics/tracker";
 import { BUILD_COMMIT } from "../generated/build-commit";
-import { StratumClient } from "../mcp/client";
+import { StratumClient, parseProjectRef } from "../mcp/client";
 import { dispatchApiRequest } from "../mcp/dispatch";
 import { describeMcpAnalytics, describeMcpOutcome } from "../mcp/outcome";
 import {
@@ -205,6 +205,12 @@ app.post("/mcp", async (c) => {
   const ctx = {
     tools: buildTools(client, { commit: BUILD_COMMIT }),
     serverVersion: mcpServerVersion(BUILD_COMMIT),
+    // Read through the API as the caller, so a project they can't read gives
+    // the prompt nothing (SI-317).
+    mergeInFor: async (project: string) => {
+      const body = (await client.getProject(parseProjectRef(project))) as { mergeIn?: unknown };
+      return body.mergeIn === "stratum" || body.mergeIn === "github" ? body.mergeIn : undefined;
+    },
   };
   // The tool names this build actually defines, so an unrecognised name in a
   // client's request is never echoed into the export. Derived from `ctx.tools`

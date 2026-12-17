@@ -35,6 +35,7 @@ import { dispatchChecks, dispatchTextOf } from "../services/check-runs";
 import { type DispatchOutcome, dispatchEvaluationRun } from "../services/evaluation-run";
 import { dropRejectedConnection, resolvePrAuthor } from "../services/github-pr-author";
 import { loadPriorReview } from "../services/incremental-review";
+import { PROMOTE_REFUSED_FORGE_MODE, projectMergeIn } from "../services/merge-target";
 import { changePageUrl, recordPromotionWaiting } from "../services/promotion-waiting";
 import { workspaceLockRefusal } from "../services/workspace-lock";
 import { getCommitLogPreferNative } from "../storage/artifacts-reads";
@@ -951,10 +952,14 @@ app.get("/changes/:id", async (c) => {
     : { success: true as const, data: [] };
   // Present only for a change that came from the mirror's pull request (#420).
   const external = await getExternalPullRequestByChange(c.env.DB, logger, id);
+  // Where an accepted change merges (SI-317): "github" promotes to a pull
+  // request, "stratum" merges here. Left out when the mirror could not be read.
+  const mergeIn = await projectMergeIn(c.env.DB, logger, project);
 
   logger.info("Change retrieved", { changeId: id });
   return ok({
     change: changeForViewer(change, canWrite),
+    ...(mergeIn !== undefined ? { mergeIn } : {}),
     // True while the AI review on the latest evaluation is still running
     // (SI-282): the change can read `accepted` before its findings exist.
     reviewPending: reviewPending(evalRunsResult.data),
@@ -3422,8 +3427,7 @@ async function promoteToGitHub(
   if (mirrorMode === "forge") {
     return c.json(
       {
-        error:
-          "This project mirrors to GitHub, so changes merge in Stratum and are not promoted to GitHub pull requests",
+        error: PROMOTE_REFUSED_FORGE_MODE,
         code: "PUSH_MIRROR_ENABLED",
       },
       409,

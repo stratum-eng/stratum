@@ -83,6 +83,13 @@ requests. Do not open one yourself, and do not push a branch to GitHub** (`gh pr
 3. **Open a change**: `stratum_create_change`, with a `title` and a `description` (they become
    the pull request's). Poll `stratum_get_change` until its status leaves `evaluating`. On
    `needs_changes`, fix, push to the workspace again, and `stratum_evaluate_change`.
+   **After the forge mode cutover** (`docs/developer/forge-mode-cutover.md`), this project merges
+   in Stratum: its push mirror is on, `stratum_get_change` answers `mergeIn: "stratum"`, and every
+   promote is refused with `409 PUSH_MIRROR_ENABLED`. Then skip step 4 and the pull request steps
+   after it. Wait until the change is `accepted`, `reviewPending` is false and its required checks
+   (`stratum_list_checks`) have passed, then tell your person it is ready to merge on the change
+   page. Agent credentials can't merge. Until the cutover, `mergeIn` is `"github"` and the steps
+   below hold.
 4. **Promote** an `accepted` change: `stratum_promote_change`. That pushes the branch
    `stratum/<change id>` to GitHub and opens the pull request, as a draft, with the change's
    title and description (see "Commit & PR conventions" for what they should say). The pull

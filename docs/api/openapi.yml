@@ -3456,6 +3456,14 @@ paths:
                       True while the AI review on the change's latest evaluation is still
                       running in the background. The change can already read `accepted`;
                       wait for this to be false before acting on findings or promoting.
+                  mergeIn:
+                    type: string
+                    enum: [stratum, github]
+                    description: >-
+                      Where the change merges once accepted. `github`: promote it to a
+                      pull request. `stratum`: the project mirrors to GitHub or has no
+                      GitHub repository, so it merges in Stratum and promoting is
+                      refused. Absent when the project's push mirror could not be read.
                   evalRuns:
                     type: array
                     items: { $ref: "#/components/schemas/EvalRun" }
@@ -4234,6 +4242,8 @@ paths:
             to another Stratum project (no `github` field).
             Or `PUSH_MIRROR_ENABLED` — the project mirrors to GitHub, so its
             changes merge in Stratum and are not promoted (no `github` field).
+            The `error` says to merge the change in Stratum instead, on the
+            change page or with `stratum_merge_change`.
             Or `STALE_WORKSPACE` — the workspace has commits the evaluation did
             not see; re-evaluate the change, then promote (no `github` field).
             Or `PR_BRANCH_IN_USE` — an open pull request on the change's branch
@@ -9607,6 +9617,15 @@ components:
         githubConnectionStatus:
           type: string
           enum: [connected, disconnected]
+        mergeIn:
+          type: string
+          enum: [stratum, github]
+          description: >-
+            Where the project's accepted changes merge. `github`: the project is
+            linked to GitHub in layer mode, so a change is promoted to a pull
+            request. `stratum`: the project has a push mirror on (forge mode) or
+            no GitHub repository, so a change merges in Stratum and promoting is
+            refused. Absent when the push mirror could not be read.
 
     Workspace:
       type: object

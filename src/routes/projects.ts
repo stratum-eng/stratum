@@ -20,6 +20,7 @@ import {
 } from "../middleware/rate-limit";
 import { emitEvent } from "../queue/events";
 import { describeImportSizeCheck, inspectImportSource } from "../services/import-size-check";
+import { projectMergeIn } from "../services/merge-target";
 import { moveProjectToOrg } from "../services/project-move";
 import { importProjectSource, syncOrImportProject } from "../services/project-sync";
 import {
@@ -657,6 +658,8 @@ app.get("/:namespace/:slug", async (c, next) => {
     userId,
     agentOwnerId,
   );
+  // Where its accepted changes merge (SI-317); left out when unknown.
+  const mergeIn = await projectMergeIn(c.env.DB, logger, project);
   logger.info("Project retrieved", { namespace, slug });
   return ok({
     id: project.id,
@@ -672,6 +675,7 @@ app.get("/:namespace/:slug", async (c, next) => {
     githubRepo: project.githubRepo,
     githubDefaultBranch: project.githubDefaultBranch,
     githubConnectionStatus: project.githubConnectionStatus,
+    ...(mergeIn !== undefined ? { mergeIn } : {}),
   });
 });
 
