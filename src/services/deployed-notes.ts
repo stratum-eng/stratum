@@ -26,7 +26,7 @@
 import { BUILD_COMMIT } from "../generated/build-commit";
 import { resolveGitHubToken } from "../github/app-auth";
 import { resolveGitHubRepo } from "../github/sync";
-import { addComment, listComments } from "../storage/change-reviews";
+import { addCommentUnlessPrefixed } from "../storage/change-reviews";
 import { getChange } from "../storage/changes";
 import { projectPrincipal } from "../storage/github-installations";
 import { SYSTEM_AUTHOR_ID } from "../storage/issues";
@@ -43,9 +43,13 @@ export const DEPLOYED_NOTE_PREFIX = "Deployed to production";
 /** Notes posted per tick at most; the rest are posted on the next tick. */
 export const MAX_NOTES_PER_TICK = 30;
 
-/** How many `change.merged` events are read back: more than 90 days of merges
- * (the events' retention) for any project this is meant for. */
-export const MERGED_EVENTS_LIMIT = 1000;
+/** Commit ids per query when matching merge events: D1 binds at most 100
+ * parameters a statement, and the project id takes one. */
+export const SHAS_PER_QUERY = 90;
+
+/** Commits per page of a GitHub compare (GitHub's maximum), and pages read at most. */
+export const COMPARE_PER_PAGE = 100;
+export const MAX_COMPARE_PAGES = 25;
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
 
@@ -74,6 +78,7 @@ export interface DeployedNotesDeps {
 
 interface CompareBody {
   status?: unknown;
+  total_commits?: unknown;
   commits?: unknown;
 }
 
@@ -91,30 +96,36 @@ export function deployedNote(opts: {
 
 /**
  * The changes whose Stratum merge landed one of `commits`, from the project's
- * `change.merged` events, newest merge first, each once.
+ * `change.merged` events, newest merge first, each once. Matched in SQL a batch
+ * of commits at a time, so no merge in the range is missed however many events
+ * the project has.
  */
 export async function changesMergedAt(
   db: D1Database,
   projectId: string,
   commits: ReadonlySet<string>,
 ): Promise<Array<{ changeId: string; commit: string }>> {
-  const result = await db
-    .prepare(
-      "SELECT payload FROM events WHERE project_id = ? AND type = 'change.merged' ORDER BY created_at DESC LIMIT ?",
-    )
-    .bind(projectId, MERGED_EVENTS_LIMIT)
-    .all<{ payload: string }>();
+  const all = [...commits];
+  const rows: Array<{ payload: string; created_at: string }> = [];
+  for (let i = 0; i < all.length; i += SHAS_PER_QUERY) {
+    const batch = all.slice(i, i + SHAS_PER_QUERY);
+    const result = await db
+      .prepare(
+        `SELECT payload, created_at FROM events WHERE project_id = ? AND type = 'change.merged' AND lower(CASE WHEN json_valid(payload) THEN json_extract(payload, '$.commit') END) IN (${batch.map(() => "?").join(", ")})`,
+      )
+      .bind(projectId, ...batch)
+      .all<{ payload: string; created_at: string }>();
+    rows.push(...result.results);
+  }
+  rows.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
   const seen = new Set<string>();
   const found: Array<{ changeId: string; commit: string }> = [];
-  for (const row of result.results) {
-    let payload: unknown;
-    try {
-      payload = JSON.parse(row.payload);
-    } catch {
-      continue;
-    }
-    if (payload === null || typeof payload !== "object") continue;
-    const { changeId, commit } = payload as { changeId?: unknown; commit?: unknown };
+  for (const row of rows) {
+    // The query matched on the payload's commit, so it is a valid JSON object.
+    const { changeId, commit } = JSON.parse(row.payload) as {
+      changeId?: unknown;
+      commit?: unknown;
+    };
     if (typeof changeId !== "string" || typeof commit !== "string") continue;
     const sha = commit.toLowerCase();
     if (!commits.has(sha) || seen.has(changeId)) continue;
@@ -162,24 +173,38 @@ export async function noteDeployedChanges(
       return { status: "skipped", why: `no GitHub credential: ${token.error.message}` };
     }
 
-    const compared = await githubGet(
-      deps.fetch ?? fetch,
-      token.data.token,
-      `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/compare/${stored}...${commit}?per_page=250`,
-    );
-    if (!compared.ok) {
-      return { status: "skipped", why: `GitHub compare answered ${compared.status}` };
-    }
-    const body = compared.body as CompareBody;
-    if (body.status !== "ahead" && body.status !== "diverged") {
-      // Behind (a rollback) or identical: nothing new reached production.
-      await env.STATE.put(DEPLOYED_NOTES_KEY, commit);
-      return { status: "rolled-back", commit, previous: stored };
-    }
+    const comparePath = `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/compare/${stored}...${commit}?per_page=${COMPARE_PER_PAGE}`;
+    const doFetch = deps.fetch ?? fetch;
     const shas = new Set<string>();
-    for (const entry of Array.isArray(body.commits) ? body.commits : []) {
-      const sha = (entry as { sha?: unknown } | null)?.sha;
-      if (typeof sha === "string") shas.add(sha.toLowerCase());
+    let listed = 0;
+    for (let page = 1; page <= MAX_COMPARE_PAGES; page++) {
+      const compared = await githubGet(doFetch, token.data.token, `${comparePath}&page=${page}`);
+      if (!compared.ok) {
+        return { status: "skipped", why: `GitHub compare answered ${compared.status}` };
+      }
+      const body = compared.body as CompareBody;
+      if (body.status !== "ahead" && body.status !== "diverged") {
+        // Behind (a rollback) or identical: nothing new reached production.
+        await env.STATE.put(DEPLOYED_NOTES_KEY, commit);
+        return { status: "rolled-back", commit, previous: stored };
+      }
+      const entries = Array.isArray(body.commits) ? body.commits : [];
+      for (const entry of entries) {
+        const sha = (entry as { sha?: unknown } | null)?.sha;
+        if (typeof sha === "string") shas.add(sha.toLowerCase());
+      }
+      listed += entries.length;
+      const total = typeof body.total_commits === "number" ? body.total_commits : listed;
+      if (entries.length === 0 || listed >= total) break;
+      if (page === MAX_COMPARE_PAGES) {
+        // Thousands of commits in one deploy: note what was read and say so.
+        logger.warn("Deployed-change notes read only part of a long range", {
+          previous: stored,
+          commit,
+          listed,
+          total,
+        });
+      }
     }
 
     const projectId = project.id;
@@ -203,19 +228,17 @@ export async function noteDeployedChanges(
       // A change reverted after its merge is not what production runs.
       if (!change.success || change.data.status !== "merged") continue;
       if (change.data.projectId && change.data.projectId !== projectId) continue;
-      const comments = await listComments(env.DB, logger, changeId);
-      if (!comments.success) throw comments.error;
-      const already = comments.data.some(
-        (c) => c.authorId === SYSTEM_AUTHOR_ID && c.body.startsWith(DEPLOYED_NOTE_PREFIX),
-      );
-      if (already) continue;
-      const added = await addComment(env.DB, logger, {
+      // One statement checks for an earlier note and adds this one, so two
+      // overlapping ticks cannot both note the same change.
+      const added = await addCommentUnlessPrefixed(env.DB, logger, {
         changeId,
         authorType: "agent",
         authorId: SYSTEM_AUTHOR_ID,
         body: note,
+        prefix: DEPLOYED_NOTE_PREFIX,
       });
       if (!added.success) throw added.error;
+      if (!added.data) continue;
       noted.push(changeId);
     }
 

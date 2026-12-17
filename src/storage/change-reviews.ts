@@ -168,6 +168,52 @@ export async function addComment(
   }
 }
 
+/**
+ * Add a top-level comment unless the change already has one by the same author
+ * whose body starts with `prefix`, in one statement, so two callers racing on
+ * the same change cannot both add it (SI-296). Returns whether it was added.
+ */
+export async function addCommentUnlessPrefixed(
+  db: D1Database,
+  logger: Logger,
+  opts: {
+    changeId: string;
+    authorType: "user" | "agent";
+    authorId: string;
+    body: string;
+    prefix: string;
+  },
+): Promise<Result<boolean, AppError>> {
+  const id = newId("cmt");
+  const createdAt = new Date().toISOString();
+  try {
+    const result = await db
+      .prepare(
+        "INSERT INTO change_comments (id, change_id, author_type, author_id, body, created_at, file, line, side, commit_sha, parent_comment_id, resolved) SELECT ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, 0 WHERE NOT EXISTS (SELECT 1 FROM change_comments WHERE change_id = ? AND author_id = ? AND substr(body, 1, length(?)) = ?)",
+      )
+      .bind(
+        id,
+        opts.changeId,
+        opts.authorType,
+        opts.authorId,
+        opts.body,
+        createdAt,
+        opts.changeId,
+        opts.authorId,
+        opts.prefix,
+        opts.prefix,
+      )
+      .run();
+    const added = (result.meta?.changes ?? 0) > 0;
+    if (added) logger.info("Comment added", { commentId: id, changeId: opts.changeId });
+    return ok(added);
+  } catch (error) {
+    const appError = toAppError(error, "addCommentUnlessPrefixed", { changeId: opts.changeId });
+    logger.error("Failed to add comment", appError, { changeId: opts.changeId });
+    return err(appError);
+  }
+}
+
 export async function listComments(
   db: D1Database,
   logger: Logger,

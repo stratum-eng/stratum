@@ -6,12 +6,13 @@ vi.mock("../src/github/app-auth", () => ({ resolveGitHubToken: tokenMock }));
 import {
   DEPLOYED_NOTES_KEY,
   DEPLOYED_NOTE_PREFIX,
+  MAX_COMPARE_PAGES,
   MAX_NOTES_PER_TICK,
   changesMergedAt,
   deployedNote,
   noteDeployedChanges,
 } from "../src/services/deployed-notes";
-import { addComment, listComments } from "../src/storage/change-reviews";
+import { addComment, addCommentUnlessPrefixed, listComments } from "../src/storage/change-reviews";
 import { createChange, updateChangeStatus } from "../src/storage/changes";
 import { insertEvent } from "../src/storage/events";
 import { SYSTEM_AUTHOR_ID } from "../src/storage/issues";
@@ -78,6 +79,22 @@ function fakeGitHub(compare: { status: number; body?: unknown }) {
       return new Response(JSON.stringify(compare.body ?? {}), { status: compare.status });
     }
     return new Response("not found", { status: 404 });
+  });
+  return { doFetch: doFetch as unknown as typeof fetch, calls };
+}
+
+/** A fake GitHub compare that pages `shas` 100 at a time, as GitHub does. */
+function pagedGitHub(shas: string[]) {
+  const calls: string[] = [];
+  const doFetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    calls.push(`${url.pathname}${url.search}`);
+    const page = Number(url.searchParams.get("page"));
+    const per = Number(url.searchParams.get("per_page"));
+    const commits = shas.slice((page - 1) * per, page * per).map((s) => ({ sha: s }));
+    return new Response(JSON.stringify({ status: "ahead", total_commits: shas.length, commits }), {
+      status: 200,
+    });
   });
   return { doFetch: doFetch as unknown as typeof fetch, calls };
 }
@@ -179,7 +196,7 @@ describe("noteDeployedChanges (SI-296)", () => {
     expect(outcome).toMatchObject({ status: "noted", previous: PREVIOUS, remaining: 0 });
     expect(outcome.status === "noted" && [...outcome.noted].sort()).toEqual([first, second].sort());
     expect(github.calls).toEqual([
-      `/repos/stratum-eng/stratum/compare/${PREVIOUS}...${CURRENT}?per_page=250`,
+      `/repos/stratum-eng/stratum/compare/${PREVIOUS}...${CURRENT}?per_page=100&page=1`,
     ]);
     for (const id of [first, second]) {
       const posted = await notes(env, id);
@@ -196,6 +213,44 @@ describe("noteDeployedChanges (SI-296)", () => {
     const again = await run(env, github);
     expect(again).toMatchObject({ status: "noted", noted: [] });
     expect(await notes(env, first)).toHaveLength(1);
+  });
+
+  it("reads every page of a long range, and matches more commits than one query binds", async () => {
+    const { env, kv } = makeEnv();
+    const shas = Array.from({ length: 250 }, (_, i) => sha(i + 1));
+    const early = await mergedChange(env, shas[3] as string);
+    const late = await mergedChange(env, shas[245] as string);
+    const github = pagedGitHub([...shas, CURRENT]);
+    const outcome = await run(env, github);
+    expect(outcome.status === "noted" && [...outcome.noted].sort()).toEqual([early, late].sort());
+    expect(github.calls.map((c) => new URLSearchParams(c.split("?")[1]).get("page"))).toEqual([
+      "1",
+      "2",
+      "3",
+    ]);
+    expect(kv.store.get(DEPLOYED_NOTES_KEY)).toBe(CURRENT);
+  });
+
+  it("stops at the page cap and warns, noting what it read", async () => {
+    const { env } = makeEnv();
+    const shas = Array.from({ length: MAX_COMPARE_PAGES * 100 + 5 }, (_, i) => sha(i + 1));
+    const first = await mergedChange(env, shas[0] as string);
+    const beyond = await mergedChange(env, shas.at(-1) as string);
+    const github = pagedGitHub(shas);
+    const outcome = await run(env, github);
+    expect(outcome).toMatchObject({ status: "noted", noted: [first] });
+    expect(github.calls).toHaveLength(MAX_COMPARE_PAGES);
+    expect(await notes(env, beyond)).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Deployed-change notes read only part of a long range",
+      expect.objectContaining({ listed: MAX_COMPARE_PAGES * 100 }),
+    );
+  });
+
+  it("does nothing on a change.merged event outside the range", async () => {
+    const { env } = makeEnv();
+    const github = pagedGitHub([CURRENT]);
+    expect(await run(env, github)).toMatchObject({ status: "noted", noted: [], remaining: 0 });
   });
 
   it("does not note a change reverted after its merge", async () => {
@@ -372,5 +427,42 @@ describe("changesMergedAt", () => {
     expect(await changesMergedAt(env.DB, project.id, new Set([sha(1)]))).toEqual([
       { changeId: a, commit: sha(1) },
     ]);
+  });
+});
+
+describe("addCommentUnlessPrefixed", () => {
+  it("adds once per author and prefix, even when called twice at the same time", async () => {
+    const { env } = makeEnv();
+    const id = await mergedChange(env, CURRENT);
+    const opts = {
+      changeId: id,
+      authorType: "agent" as const,
+      authorId: SYSTEM_AUTHOR_ID,
+      body: `${DEPLOYED_NOTE_PREFIX} in commit x.`,
+      prefix: DEPLOYED_NOTE_PREFIX,
+    };
+    const [a, b] = await Promise.all([
+      addCommentUnlessPrefixed(env.DB, logger, opts),
+      addCommentUnlessPrefixed(env.DB, logger, opts),
+    ]);
+    expect([a.success && a.data, b.success && b.data].sort()).toEqual([false, true]);
+    expect(await notes(env, id)).toHaveLength(1);
+    const other = await addCommentUnlessPrefixed(env.DB, logger, { ...opts, authorId: "usr_1" });
+    expect(other.success && other.data).toBe(true);
+  });
+
+  it("returns the storage error", async () => {
+    const { env } = makeEnv();
+    vi.spyOn(env.DB, "prepare").mockImplementation(() => {
+      throw new Error("D1 down");
+    });
+    const result = await addCommentUnlessPrefixed(env.DB, logger, {
+      changeId: "chg_x",
+      authorType: "agent",
+      authorId: SYSTEM_AUTHOR_ID,
+      body: "b",
+      prefix: "b",
+    });
+    expect(result.success).toBe(false);
   });
 });
