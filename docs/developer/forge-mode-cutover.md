@@ -43,6 +43,9 @@ and the dry run itself). For the deploy box, the run that counts is production's
 **CI - Main Branch**; the scratch repository's skipped deploy jobs don't block
 the dry run.
 
+`npm run cutover:check -- preflight` reads what it can of this list for you.
+See [The check script](#the-check-script).
+
 - [ ] Jordan has given the Phase 2 go-ahead.
 - [ ] Stratum runs on its own Cloudflare account (SI-170).
 - [ ] `@stratum/stratum` is a pinned backup project and a restore drill has passed (SI-165). See the [backup and restore runbook](../runbooks/backup-restore.md).
@@ -142,6 +145,50 @@ Every `curl` below passes `-K "$STRATUM_AUTH"` for that header.
 
 `gh` must be signed in as Jordan. Every `gh` command below runs with that
 GitHub sign-in, never with a token on the command line.
+
+### The check script
+
+`scripts/cutover-check-run.ts` runs the read-only checks this runbook lists,
+so nobody copies them into the shell by hand. Run it from a checkout of `main`,
+in the same shell, before step 0 and again after each step:
+
+```bash
+npm run cutover:check -- preflight --project "$PROJECT" --repo "$REPO" \
+  --stratum-url "$STRATUM_URL" --token-file "$STRATUM_AUTH"
+npm run cutover:check -- step-1 --project "$PROJECT" --repo "$REPO" \
+  --stratum-url "$STRATUM_URL" --token-file "$STRATUM_AUTH"
+```
+
+For production add `--production`. For step 7 add `--change <change id>`.
+
+- It applies the same guard as the block above. It refuses
+  `@stratum/stratum` and `stratum-eng/stratum` without `--production`,
+  `--production` with the staging URL, production's URL without it, any other
+  instance, and the placeholder values.
+- It reads the token from `--token-file` or the `STRATUM_TOKEN` environment
+  variable, never from an argument, and refuses a token file that other
+  accounts can read. `$STRATUM_AUTH` works as it is. It never prints the token.
+- It only reads. Stratum gets `GET` requests. GitHub is read with `gh api`
+  under your own `gh` sign-in.
+- It prints one line per check: `pass`, `fail`, `to do` or `by hand`, what it
+  checked, and the section of this runbook it comes from. It exits 1 if any
+  check fails, and 2 if it refuses the arguments.
+- `preflight` also reads every workflow in `.github/workflows/` that runs on
+  `pull_request` or `pull_request_target`. Each secret one of them reads, other
+  than `GITHUB_TOKEN`, must sit under an `if` that keeps it off drafts or off
+  pull requests. It lists each one with its `if` for you to confirm, and fails
+  any with none. It also fails unless the latest **CI - Main Branch** run on
+  `main` finished `success`. A run still going is not a pass. With
+  `--production` it also fails unless the cutover log in your checkout has a
+  dry run row whose result starts with `Pass`.
+
+What it does not check, and prints as `by hand`: the boxes only a person can
+tick (the go-ahead, SI-170, SI-165, SI-164, SI-166, dependency updates, the
+second maintainer), the App id against the App's settings page, the
+break-glass runbook's lock item, `stratum policy check` (step 3), the saved
+files from steps 1 and 6, and anything that would write. Step 5's sync refusal
+is a `POST`, so it stays by hand. If `gh` cannot see the App's installation,
+the App's permissions and events are by hand too.
 
 ## Steps
 
@@ -754,13 +801,21 @@ only in `stratum-eng/stratum`. The run still starts on the mirror's push, which
 is what step 7 checks there: that a push by the staging App starts `push`
 workflows. Step 6's workflow commands are still worth running there.
 
-Record the result as a row in the cutover log. Fix anything this runbook got
-wrong before the cutover.
+Run `npm run cutover:check` with the staging values before step 0 and after
+each step, as in [The check script](#the-check-script). In a dry run its
+`preflight` also prints the `github_checks` entry and `merge.requiredChecks`
+the scratch project's `.stratum/policy.yaml` needs, taken from this checkout's
+own policy file, and fails if the project's file differs. Copy them into the
+scratch repository's policy file before you import it.
+
+Record the result as a row in the cutover log, with the staging project and
+the scratch repository you used. Fix anything this runbook got wrong before the
+cutover.
 
 ## Cutover log
 
-| Date | Run | Operator | Result | Notes / issue |
-| --- | --- | --- | --- | --- |
+| Date | Run | Operator | Staging project and scratch repository | Result | Notes / issue |
+| --- | --- | --- | --- | --- | --- |
 
 ## Gaps found while writing this
 
@@ -835,5 +890,5 @@ wrong before the cutover.
     App's id is read from the existing ruleset because the repository records it
     nowhere else.
 13. **The staging project and scratch repository are not named anywhere in the
-    repository.** The dry run needs both. Record them in the cutover log the
-    first time.
+    repository.** The dry run needs both. Record them in the cutover log's
+    column for them the first time (SI-318).

@@ -1,0 +1,1292 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  type CheckDeps,
+  type CheckReport,
+  type GhRun,
+  type Options,
+  PLACEHOLDER_PROJECT,
+  PLACEHOLDER_REPO,
+  PRODUCTION_PROJECT,
+  PRODUCTION_REPO,
+  PRODUCTION_URL,
+  type Point,
+  STAGING_URL,
+  type Target,
+  cutoverLogRows,
+  exitCodeFor,
+  formatReport,
+  guardClauses,
+  needsToken,
+  parseArgs,
+  parseGhInclude,
+  readToken,
+  resolveTarget,
+  runChecks,
+  scanWorkflowSecrets,
+  scratchPolicyEntries,
+} from "../scripts/cutover-check";
+import { fakeCredential } from "./helpers/fake-credential";
+
+const TOKEN = fakeCredential("stratum_user_", "7".repeat(32));
+const MAIN = "a".repeat(40);
+const OLD = "b".repeat(40);
+const APP_ID = 4242;
+const CHANGE = "chg_0123abcd4567";
+
+// This working tree's own files: production's policy and today's workflows.
+const ROOT = new URL("../", import.meta.url).pathname;
+function workingFile(path: string): string | undefined {
+  try {
+    return readFileSync(join(ROOT, path), "utf8");
+  } catch {
+    return undefined;
+  }
+}
+const WORKFLOW_FILES = readdirSync(join(ROOT, ".github/workflows"))
+  .filter((file) => /\.ya?ml$/.test(file))
+  .sort()
+  .map((file) => `.github/workflows/${file}`);
+const POLICY = workingFile(".stratum/policy.yaml") as string;
+
+// ---------------------------------------------------------------------------
+// A fake GitHub and Stratum
+// ---------------------------------------------------------------------------
+
+type Answer = [number, unknown];
+interface World {
+  github: Record<string, Answer>;
+  stratum: Record<string, Answer>;
+  files: Record<string, string | undefined>;
+  workflowFiles: string[];
+}
+
+function stagingTarget(): Target {
+  const parsed = resolveTarget({
+    point: "preflight",
+    project: "@scratch/stratum-dry-run",
+    repo: "acme-scratch/stratum-copy",
+    stratumUrl: STAGING_URL,
+    production: false,
+  });
+  if (!parsed.ok) throw new Error(parsed.message);
+  return parsed.value;
+}
+
+function productionTarget(): Target {
+  const parsed = resolveTarget({
+    point: "preflight",
+    project: PRODUCTION_PROJECT,
+    repo: PRODUCTION_REPO,
+    stratumUrl: PRODUCTION_URL,
+    production: true,
+  });
+  if (!parsed.ok) throw new Error(parsed.message);
+  return parsed.value;
+}
+
+function protectMain(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 1,
+    name: "Protect Main",
+    enforcement: "active",
+    bypass_actors: [],
+    current_user_can_bypass: "never",
+    rules: [
+      { type: "deletion" },
+      { type: "pull_request" },
+      {
+        type: "required_status_checks",
+        parameters: {
+          required_status_checks: [
+            { context: "Lint", integration_id: 15368 },
+            { context: "stratum/evaluation", integration_id: APP_ID },
+          ],
+        },
+      },
+    ],
+    ...overrides,
+  };
+}
+
+/** A setup where every preflight check passes, for `target`. */
+function world(target: Target): World {
+  const repo = `repos/${target.owner}/${target.name}`;
+  const project = `/api/projects/${target.namespace}/${target.slug}`;
+  const run = { id: 9, head_sha: MAIN, status: "completed", conclusion: "success", event: "push" };
+  return {
+    github: {
+      [`${repo}/rulesets?per_page=100`]: [200, [{ id: 1, name: "Protect Main" }]],
+      [`${repo}/rulesets/1`]: [200, protectMain()],
+      [`orgs/${target.owner}/installations?per_page=100`]: [404, { message: "Not Found" }],
+      "user/installations?per_page=100": [
+        200,
+        {
+          total_count: 1,
+          installations: [
+            {
+              id: 77,
+              app_id: APP_ID,
+              repository_selection: "selected",
+              permissions: {
+                contents: "write",
+                workflows: "write",
+                pull_requests: "write",
+                checks: "read",
+                actions: "read",
+                metadata: "read",
+              },
+              events: ["check_run", "push", "workflow_run"],
+            },
+          ],
+        },
+      ],
+      "user/installations/77/repositories?per_page=100": [
+        200,
+        { repositories: [{ full_name: target.repo }] },
+      ],
+      [`${repo}/actions/workflows?per_page=100`]: [
+        200,
+        {
+          workflows: [
+            { name: "CI - Main Branch", path: ".github/workflows/ci.yml", state: "active" },
+            {
+              name: "Release Autopilot",
+              path: ".github/workflows/release-autopilot.yml",
+              state: "active",
+            },
+          ],
+        },
+      ],
+      [`${repo}/actions/workflows/ci.yml/runs?branch=main&per_page=1`]: [
+        200,
+        { workflow_runs: [run] },
+      ],
+      [`${repo}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1`]: [
+        200,
+        { workflow_runs: [run] },
+      ],
+      [`${repo}/actions/runs/9/jobs?per_page=100`]: [
+        200,
+        {
+          jobs: target.production
+            ? [
+                { name: "Test", conclusion: "success" },
+                { name: "Deploy to Staging", conclusion: "success" },
+                { name: "Deploy to Production", conclusion: "success" },
+              ]
+            : [
+                { name: "Test", conclusion: "success" },
+                { name: "Deploy to Staging", conclusion: "skipped" },
+                { name: "Deploy to Production", conclusion: "skipped" },
+              ],
+        },
+      ],
+      [`${repo}/commits/main`]: [200, { sha: MAIN }],
+    },
+    stratum: {
+      [`${project}/content?path=.stratum/policy.yaml`]: [
+        200,
+        { kind: "content", path: ".stratum/policy.yaml", value: POLICY },
+      ],
+      [`${project}/content?path=.stratum/ci.yaml`]: [200, { kind: "content", value: "steps: []" }],
+      [`${project}/changes?status=accepted&limit=500`]: [
+        200,
+        {
+          changes: [
+            { id: "chg_other", title: "Something else", status: "accepted" },
+            {
+              id: "chg_retireci",
+              title: "Remove .stratum/ci.yaml for the forge mode cutover (SI-292)",
+              status: "accepted",
+            },
+          ],
+        },
+      ],
+      [`${project}/merge-freeze`]: [200, { frozen: false, reason: null, frozenBy: null }],
+      [`${project}/mirror`]: [200, { mirror: null }],
+    },
+    files: {
+      ".stratum/policy.yaml": POLICY,
+      "docs/developer/forge-mode-cutover.md": workingFile("docs/developer/forge-mode-cutover.md"),
+      ...Object.fromEntries(WORKFLOW_FILES.map((path) => [path, workingFile(path)])),
+    },
+    workflowFiles: [...WORKFLOW_FILES],
+  };
+}
+
+interface Calls {
+  gh: string[][];
+  fetch: Array<{ url: string; method: string; auth: string | null }>;
+  unknown: string[];
+}
+
+function deps(w: World, calls: Calls, extra: Partial<CheckDeps> = {}): CheckDeps {
+  return {
+    gh: (args): GhRun => {
+      calls.gh.push([...args]);
+      const path = args[args.length - 1] as string;
+      const answer = w.github[path];
+      if (!answer) calls.unknown.push(`gh ${path}`);
+      const [status, body] = answer ?? [404, { message: "Not Found" }];
+      return {
+        stdout: `HTTP/2.0 ${status} X\nContent-Type: application/json; charset=utf-8\n\n${JSON.stringify(body)}`,
+        stderr: status >= 400 ? `gh: (HTTP ${status})` : "",
+      };
+    },
+    fetch: async (url, init) => {
+      const headers = new Headers(init.headers);
+      calls.fetch.push({ url, method: String(init.method), auth: headers.get("Authorization") });
+      const path = url.replace(/^https:\/\/[^/]+/, "");
+      const answer = w.stratum[path];
+      if (!answer) calls.unknown.push(`stratum ${path}`);
+      const [status, body] = answer ?? [404, { code: "NOT_FOUND", message: "Not found" }];
+      return new Response(JSON.stringify(body), { status });
+    },
+    readWorkingFile: (path) => w.files[path],
+    listWorkflowFiles: () => w.workflowFiles,
+    token: TOKEN,
+    ...extra,
+  };
+}
+
+const WRITE_FLAGS = ["-X", "--method", "-f", "--raw-field", "-F", "--field", "--input"];
+
+/** Run one point and check that nothing but reads went out. */
+async function run(
+  point: Point,
+  target: Target,
+  w: World,
+  extra: Partial<CheckDeps> = {},
+): Promise<{ report: CheckReport; calls: Calls; text: string }> {
+  const calls: Calls = { gh: [], fetch: [], unknown: [] };
+  const report = await runChecks(point, target, deps(w, calls, extra));
+  for (const call of calls.fetch) expect(call.method).toBe("GET");
+  for (const args of calls.gh) {
+    expect(args.slice(0, 2)).toEqual(["api", "-i"]);
+    expect(args).toHaveLength(3);
+    for (const flag of WRITE_FLAGS) expect(args).not.toContain(flag);
+    expect(args[2]).not.toMatch(/^-/);
+  }
+  const text = formatReport(target, point, report, TOKEN);
+  expect(text).not.toContain(TOKEN);
+  return { report, calls, text };
+}
+
+function failures(report: CheckReport): string[] {
+  return report.results
+    .filter((result) => result.status === "fail")
+    .map((result) => `${result.check}: ${result.detail}`);
+}
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+// ---------------------------------------------------------------------------
+// Arguments, the target and the token
+// ---------------------------------------------------------------------------
+
+describe("parseArgs", () => {
+  const base = [
+    "preflight",
+    "--project",
+    "@scratch/stratum-dry-run",
+    "--repo",
+    "acme-scratch/stratum-copy",
+    "--stratum-url",
+    STAGING_URL,
+  ];
+
+  it("reads the checkpoint and options, with or without =", () => {
+    const parsed = parseArgs(["--", ...base, "--token-file=/tmp/auth", "--change", CHANGE]);
+    expect(parsed).toEqual({
+      ok: true,
+      value: {
+        point: "preflight",
+        project: "@scratch/stratum-dry-run",
+        repo: "acme-scratch/stratum-copy",
+        stratumUrl: STAGING_URL,
+        production: false,
+        tokenFile: "/tmp/auth",
+        changeId: CHANGE,
+      },
+    });
+  });
+
+  it("refuses a token as an argument, in either form, without echoing it", () => {
+    for (const args of [
+      [...base, "--token", TOKEN],
+      [...base, `--token=${TOKEN}`],
+      [...base, "--stratum-token", TOKEN],
+    ]) {
+      const parsed = parseArgs(args);
+      expect(parsed.ok).toBe(false);
+      if (!parsed.ok) {
+        expect(parsed.message).toMatch(/--token-file PATH or the STRATUM_TOKEN/);
+        expect(parsed.message).not.toContain(TOKEN);
+      }
+    }
+  });
+
+  it.each([
+    [["step-9", ...base.slice(1)], /unknown checkpoint/],
+    [base.slice(1), /exactly one of/],
+    [[...base, "extra"], /exactly one of/],
+    [[...base, "--nope", "x"], /unknown option --nope/],
+    [base.slice(0, 5), /all required/],
+    [[...base, "--change", "not-a-change"], /change id/],
+    [[...base, "--project", "@a/b"], /given twice/],
+    [[...base, "--production=yes"], /takes no value/],
+    [[...base, "--token-file"], /needs a value/],
+  ])("refuses %j", (args, message) => {
+    const parsed = parseArgs(args);
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.message).toMatch(message);
+  });
+});
+
+describe("resolveTarget (the runbook's shell guard)", () => {
+  const options = (overrides: Partial<Options>): Options => ({
+    point: "preflight",
+    project: "@scratch/stratum-dry-run",
+    repo: "acme-scratch/stratum-copy",
+    stratumUrl: STAGING_URL,
+    production: false,
+    ...overrides,
+  });
+
+  it("accepts a staging dry run and production with --production", () => {
+    expect(resolveTarget(options({ stratumUrl: `${STAGING_URL}/` }))).toEqual({
+      ok: true,
+      value: {
+        stratumUrl: STAGING_URL,
+        project: "@scratch/stratum-dry-run",
+        namespace: "@scratch",
+        slug: "stratum-dry-run",
+        repo: "acme-scratch/stratum-copy",
+        owner: "acme-scratch",
+        name: "stratum-copy",
+        production: false,
+      },
+    });
+    expect(productionTarget()).toMatchObject({ production: true, owner: "stratum-eng" });
+  });
+
+  it.each([
+    [
+      "production's names without --production",
+      { project: PRODUCTION_PROJECT, repo: PRODUCTION_REPO, stratumUrl: PRODUCTION_URL },
+      /pass --production/,
+    ],
+    [
+      "--production with the staging URL",
+      { project: PRODUCTION_PROJECT, repo: PRODUCTION_REPO, production: true },
+      /production is https:\/\/app\.usestratum\.dev/,
+    ],
+    [
+      "--production with a scratch project and repository",
+      { stratumUrl: PRODUCTION_URL, production: true },
+      /don't match/,
+    ],
+    ["staging with production's repository", { repo: PRODUCTION_REPO }, /must not use production/],
+    [
+      "staging with production's project",
+      { project: PRODUCTION_PROJECT },
+      /must not use production/,
+    ],
+    ["production's URL with scratch names", { stratumUrl: PRODUCTION_URL }, /is production/],
+    ["another instance", { stratumUrl: "https://evil.example" }, /must be https/],
+    ["the runbook's placeholder project", { project: PLACEHOLDER_PROJECT }, /placeholder/],
+    ["the runbook's placeholder repository", { repo: PLACEHOLDER_REPO }, /placeholder/],
+    ["a repository with shell characters", { repo: "acme/x;rm -rf ~" }, /owner\/name/],
+    ["a repository starting with a dash", { repo: "-X/POST" }, /owner\/name/],
+    ["a repository named ..", { repo: "acme/.." }, /owner\/name/],
+    ["a path-like repository", { repo: "acme/x/../y" }, /owner\/name/],
+    ["a project without @", { project: "scratch/x" }, /@namespace\/slug/],
+    ["a project with a query", { project: "@scratch/x?status=1" }, /@namespace\/slug/],
+  ])("refuses %s", (_name, overrides, message) => {
+    const parsed = resolveTarget(options(overrides as Partial<Options>));
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) expect(parsed.message).toMatch(message);
+  });
+});
+
+describe("readToken", () => {
+  const file = (mode: number, content: string, isFile = true) => ({
+    stat: () => ({ mode, isFile: () => isFile }),
+    read: () => content,
+  });
+
+  it("refuses a token file others can read, and says why", () => {
+    for (const mode of [0o100644, 0o100640, 0o100604]) {
+      const read = readToken("/tmp/auth", {}, file(mode, TOKEN));
+      expect(read.ok).toBe(false);
+      if (!read.ok) {
+        expect(read.message).toMatch(/other accounts on this machine can read the token/);
+        expect(read.message).toMatch(/chmod 600/);
+        expect(read.message).not.toContain(TOKEN);
+      }
+    }
+  });
+
+  it("reads a bare token or the runbook's curl header line from a 600 file", () => {
+    expect(readToken("/tmp/a", {}, file(0o100600, `${TOKEN}\n`))).toEqual({
+      ok: true,
+      value: TOKEN,
+    });
+    const header = `header = "Authorization: Bearer ${TOKEN}"\n`;
+    expect(readToken("/tmp/a", {}, file(0o100600, header))).toEqual({ ok: true, value: TOKEN });
+  });
+
+  it("prefers the file, falls back to STRATUM_TOKEN, and refuses neither", () => {
+    expect(readToken(undefined, { STRATUM_TOKEN: TOKEN }, file(0o100600, ""))).toEqual({
+      ok: true,
+      value: TOKEN,
+    });
+    const none = readToken(undefined, {}, file(0o100600, ""));
+    expect(none.ok).toBe(false);
+  });
+
+  it("refuses a directory, an unreadable file and text that is not one token", () => {
+    expect(readToken("/tmp", {}, file(0o040700, "", false)).ok).toBe(false);
+    const missing = {
+      stat: () => {
+        throw new Error("ENOENT");
+      },
+      read: () => "",
+    };
+    expect(readToken("/nope", {}, missing).ok).toBe(false);
+    const twoLines = readToken("/tmp/a", {}, file(0o100600, `${TOKEN}\nsecond line`));
+    expect(twoLines.ok).toBe(false);
+    if (!twoLines.ok) expect(twoLines.message).not.toContain(TOKEN);
+  });
+
+  it("is only asked for when a point reads Stratum", () => {
+    expect(needsToken("preflight")).toBe(true);
+    expect(needsToken("step-0")).toBe(false);
+    expect(needsToken("step-6")).toBe(false);
+    expect(needsToken("step-7")).toBe(true);
+  });
+});
+
+describe("parseGhInclude", () => {
+  it("reads the status and the JSON body", () => {
+    expect(parseGhInclude('HTTP/2.0 404 Not Found\r\nA: b\r\n\r\n{"message":"Not Found"}')).toEqual(
+      { status: 404, body: { message: "Not Found" } },
+    );
+    expect(parseGhInclude("HTTP/1.1 200 OK\n\nplain")).toEqual({ status: 200, body: "plain" });
+    expect(parseGhInclude("gh: not logged in")).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The workflow scan
+// ---------------------------------------------------------------------------
+
+describe("scanWorkflowSecrets", () => {
+  it("passes today's workflows: every pull_request secret is guarded", () => {
+    const files = WORKFLOW_FILES.map((path) => ({ path, text: workingFile(path) as string }));
+    const { uses, errors } = scanWorkflowSecrets(files);
+    expect(errors).toEqual([]);
+    expect(uses.filter((use) => !use.guard)).toEqual([]);
+    const docs = uses.find((use) => use.file.endsWith("docs.yml"));
+    expect(docs?.secrets).toEqual(["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"]);
+    expect(docs?.guard).toMatch(/github\.event_name == 'push'/);
+    const evalUse = uses.find((use) => use.file.endsWith("review-eval.yml"));
+    expect(evalUse?.guard).toMatch(/!github\.event\.pull_request\.draft/);
+    const review = uses.filter((use) => use.file.endsWith("claude-review.yml"));
+    expect(review.length).toBeGreaterThan(0);
+    for (const use of review) {
+      expect(use.secrets).toEqual(["CLAUDE_CODE_OAUTH_TOKEN"]);
+      expect(use.guard).toMatch(/workflow_dispatch|pull_request\.draft == false/);
+    }
+    // push-only and dispatch-only workflows are not listed
+    expect(uses.some((use) => use.file.endsWith("ci.yml"))).toBe(false);
+  });
+
+  it("fails an unguarded step secret, a workflow env secret and secrets: inherit", () => {
+    const text = `
+on:
+  pull_request:
+env:
+  SHARED: \${{ secrets.SHARED_KEY }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy
+        env:
+          TOKEN: \${{ secrets['DEPLOY_TOKEN'] }}
+          GH: \${{ secrets.GITHUB_TOKEN }}
+        run: ./deploy
+  call:
+    uses: ./.github/workflows/reusable.yml
+    secrets: inherit
+`;
+    const { uses } = scanWorkflowSecrets([{ path: "x.yml", text }]);
+    expect(uses).toEqual([
+      { file: "x.yml", where: "workflow env, job build", secrets: ["SHARED_KEY"] },
+      { file: "x.yml", where: 'job build, step "Deploy"', secrets: ["DEPLOY_TOKEN"] },
+      { file: "x.yml", where: "workflow env, job call", secrets: ["SHARED_KEY"] },
+      { file: "x.yml", where: "job call", secrets: ["secrets: inherit"] },
+    ]);
+  });
+
+  it("takes a step's guard, else its job's, and ignores workflows not on pull requests", () => {
+    const guarded = `
+on: [pull_request_target]
+jobs:
+  a:
+    if: github.ref == 'refs/heads/main'
+    env:
+      K: \${{ secrets.JOB_KEY }}
+    steps:
+      - run: echo \${{ secrets.STEP_KEY }}
+      - name: Own guard
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          key: \${{ secrets.OTHER_KEY }}
+`;
+    const pushOnly = "on:\n  push:\njobs:\n  a:\n    steps:\n      - run: echo ${{ secrets.X }}\n";
+    const { uses } = scanWorkflowSecrets([
+      { path: "g.yml", text: guarded },
+      { path: "p.yml", text: pushOnly },
+    ]);
+    expect(uses).toEqual([
+      {
+        file: "g.yml",
+        where: "job a",
+        secrets: ["JOB_KEY"],
+        guard: "github.ref == 'refs/heads/main'",
+        guardIn: "job",
+      },
+      {
+        file: "g.yml",
+        where: 'job a, step "#1"',
+        secrets: ["STEP_KEY"],
+        guard: "github.ref == 'refs/heads/main'",
+        guardIn: "job",
+      },
+      {
+        file: "g.yml",
+        where: 'job a, step "Own guard"',
+        secrets: ["OTHER_KEY"],
+        guard: "github.event_name == 'workflow_dispatch'",
+        guardIn: "step",
+      },
+    ]);
+  });
+
+  it("picks out the clauses that make an if a guard", () => {
+    expect(
+      guardClauses(
+        "github.repository == 'stratum-eng/stratum' && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft))",
+      ),
+    ).toEqual(["github.event_name == 'workflow_dispatch'", "!github.event.pull_request.draft"]);
+  });
+
+  it("does not count an if that keeps nothing off pull requests, and reports bad YAML", () => {
+    const text = `
+on: pull_request
+jobs:
+  a:
+    if: github.actor != 'dependabot[bot]'
+    steps:
+      - run: echo \${{ secrets.KEY }}
+`;
+    const { uses, errors } = scanWorkflowSecrets([
+      { path: "a.yml", text },
+      { path: "b.yml", text: "on: [pull_request\n" },
+    ]);
+    expect(uses).toEqual([{ file: "a.yml", where: 'job a, step "#1"', secrets: ["KEY"] }]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/^b\.yml: /);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// preflight
+// ---------------------------------------------------------------------------
+
+describe("preflight", () => {
+  it("passes on a matching staging setup, reading only, and prints the scratch policy", async () => {
+    const target = stagingTarget();
+    const { report, calls, text } = await run("preflight", target, world(target));
+    expect(failures(report)).toEqual([]);
+    expect(exitCodeFor(report.results)).toBe(0);
+    expect(calls.unknown).toEqual([]);
+    expect(calls.fetch.length).toBeGreaterThan(0);
+    for (const call of calls.fetch) expect(call.auth).toBe(`Bearer ${TOKEN}`);
+    const pass = (check: string) =>
+      report.results.find((result) => result.check === check && result.status === "pass");
+    expect(pass("Protect Main ruleset")?.detail).toMatch(String(APP_ID));
+    expect(pass("GitHub App permissions and events")).toBeDefined();
+    expect(pass("Project policy github_checks and merge.requiredChecks")).toBeDefined();
+    expect(pass("Change removing .stratum/ci.yaml")?.detail).toMatch("chg_retireci");
+    expect(pass("pull_request workflows and deploy secrets")).toBeDefined();
+    expect(pass("CI - Main Branch on main")).toBeDefined();
+    expect(pass("Test job")).toBeDefined();
+    expect(pass("Merge freeze")).toBeDefined();
+    expect(pass("Push mirror")).toBeDefined();
+    expect(pass("merge.requiredChecks")).toBeDefined();
+    expect(
+      report.results.filter((result) => result.check === "Secret on pull_request").length,
+    ).toBeGreaterThan(0);
+    expect(text).toMatch(
+      /claude-review\.yml, job review, step "Claude Code review": CLAUDE_CODE_OAUTH_TOKEN; confirm the guard in the job's if: github\.event\.pull_request\.draft == false/,
+    );
+    // Each line names the runbook section it comes from.
+    expect(text).toMatch(
+      /^\[pass\] {4}Merge freeze: not frozen, merges are open \(runbook: Before you start\)$/m,
+    );
+    expect(text).toMatch(/^\[by hand\] Phase 2 go-ahead: /m);
+    expect(text).toMatch(/^\[to do\] {3}Dry run in the cutover log: /m);
+    expect(text).toMatch(/\d+ pass, 0 fail, \d+ to do, \d+ by hand/);
+    // The scratch project's expected entries, from production's policy.
+    expect(report.notes).toHaveLength(1);
+    expect(report.notes[0]).toContain("type: github_checks");
+    expect(report.notes[0]).toContain(".github/workflows/pr-checks.yml");
+    expect(report.notes[0]).toMatch(/requiredChecks:\n\s+- Lint/);
+  });
+
+  type Mutation = [string, (w: World, repo: string, project: string) => void, RegExp];
+  const mismatches: Mutation[] = [
+    [
+      "the project has no github_checks entry",
+      (w, _r, p) => {
+        w.stratum[`${p}/content?path=.stratum/policy.yaml`] = [
+          200,
+          { value: POLICY.replace("type: github_checks", "type: other_checks") },
+        ];
+      },
+      /Project policy github_checks and merge\.requiredChecks: differs .*no github_checks entry/,
+    ],
+    [
+      "the project requires other checks",
+      (w, _r, p) => {
+        w.stratum[`${p}/content?path=.stratum/policy.yaml`] = [
+          200,
+          {
+            value: POLICY.replace(
+              'requiredChecks: ["Lint", "Type Check", "Unit Tests", "Integration Tests"]',
+              'requiredChecks: ["Lint"]',
+            ),
+          },
+        ];
+      },
+      /merge\.requiredChecks: \["Lint"\], expected \[Lint, Type Check, Unit Tests, Integration Tests\]/,
+    ],
+    [
+      "the project allows force merges",
+      (w, _r, p) => {
+        w.stratum[`${p}/content?path=.stratum/policy.yaml`] = [
+          200,
+          { value: POLICY.replace("allowForce: false", "allowForce: true") },
+        ];
+      },
+      /merge\.allowForce: true, expected false/,
+    ],
+    [
+      "the project's policy cannot be read",
+      (w, _r, p) => {
+        w.stratum[`${p}/content?path=.stratum/policy.yaml`] = [401, { message: "Unauthorized" }];
+      },
+      /could not read the project's \.stratum\/policy\.yaml: HTTP 401 Unauthorized \(is the sign-in or token right/,
+    ],
+    [
+      "Protect Main names no App for stratum/evaluation",
+      (w, r) => {
+        w.github[`${r}/rulesets/1`] = [200, protectMain({ rules: [{ type: "deletion" }] })];
+      },
+      /Protect Main ruleset: its required stratum\/evaluation check names no integration_id/,
+    ],
+    [
+      "there is no Protect Main ruleset",
+      (w, r) => {
+        w.github[`${r}/rulesets?per_page=100`] = [200, [{ id: 5, name: "Other" }]];
+      },
+      /Protect Main ruleset: no ruleset named Protect Main/,
+    ],
+    [
+      "the App can only read workflows",
+      (w) => {
+        const answer = w.github["user/installations?per_page=100"] as Answer;
+        const body = answer[1] as { installations: Array<{ permissions: Record<string, string> }> };
+        (body.installations[0] as { permissions: Record<string, string> }).permissions.workflows =
+          "read";
+      },
+      /App 4242 lacks Workflows: read and write/,
+    ],
+    [
+      "the App does not receive Workflow run events",
+      (w) => {
+        const answer = w.github["user/installations?per_page=100"] as Answer;
+        const body = answer[1] as { installations: Array<{ events: string[] }> };
+        (body.installations[0] as { events: string[] }).events = ["check_run"];
+      },
+      /App 4242 lacks the Workflow run event/,
+    ],
+    [
+      "the App is not installed on the repository",
+      (w) => {
+        w.github["user/installations/77/repositories?per_page=100"] = [200, { repositories: [] }];
+      },
+      /App 4242 lacks access to acme-scratch\/stratum-copy/,
+    ],
+    [
+      "CI - Main Branch is disabled",
+      (w, r) => {
+        w.github[`${r}/actions/workflows?per_page=100`] = [
+          200,
+          { workflows: [{ name: "CI - Main Branch", state: "disabled_manually" }] },
+        ];
+      },
+      /CI - Main Branch workflow: disabled_manually, expected active/,
+    ],
+    [
+      "the latest CI run on main failed",
+      (w, r) => {
+        w.github[`${r}/actions/workflows/ci.yml/runs?branch=main&per_page=1`] = [
+          200,
+          {
+            workflow_runs: [{ id: 9, head_sha: MAIN, status: "completed", conclusion: "failure" }],
+          },
+        ];
+      },
+      /CI - Main Branch on main: the latest run \(aaaaaaaaaaaa\) concluded failure/,
+    ],
+    [
+      "the latest CI run on main is still running",
+      (w, r) => {
+        w.github[`${r}/actions/workflows/ci.yml/runs?branch=main&per_page=1`] = [
+          200,
+          { workflow_runs: [{ id: 9, head_sha: MAIN, status: "in_progress", conclusion: null }] },
+        ];
+      },
+      /still in_progress; not a pass yet, run this again when it finishes/,
+    ],
+    [
+      "merges are already frozen",
+      (w, _r, p) => {
+        w.stratum[`${p}/merge-freeze`] = [
+          200,
+          { frozen: true, frozenBy: "jordan", frozenAt: "2026-12-17T10:00:00Z" },
+        ];
+      },
+      /Merge freeze: frozen by jordan at 2026-12-17T10:00:00Z; expected open/,
+    ],
+    [
+      "the token cannot write the project",
+      (w, _r, p) => {
+        w.stratum[`${p}/merge-freeze`] = [403, { code: "FORBIDDEN", message: "No write access" }];
+      },
+      /Merge freeze: could not read the merge freeze \(it needs write access to the project\): HTTP 403 FORBIDDEN/,
+    ],
+    [
+      "the mirror is already on",
+      (w, _r, p) => {
+        w.stratum[`${p}/mirror`] = [200, { mirror: { enabled: true, state: "ok" } }];
+      },
+      /Push mirror: already enabled/,
+    ],
+    [
+      "no accepted change removes ci.yaml",
+      (w, _r, p) => {
+        w.stratum[`${p}/changes?status=accepted&limit=500`] = [200, { changes: [] }];
+      },
+      /Change removing \.stratum\/ci\.yaml: no accepted change whose title names ci\.yaml/,
+    ],
+    [
+      "a pull_request workflow reads a secret with no guard",
+      (w) => {
+        w.workflowFiles.push(".github/workflows/leak.yml");
+        w.files[".github/workflows/leak.yml"] =
+          "on: pull_request\njobs:\n  a:\n    steps:\n      - name: Leak\n        run: echo ${{ secrets.CLOUDFLARE_API_TOKEN }}\n";
+      },
+      /Secret on pull_request: \.github\/workflows\/leak\.yml, job a, step "Leak": CLOUDFLARE_API_TOKEN with no if/,
+    ],
+  ];
+
+  it.each(mismatches)("fails when %s", async (_name, mutate, message) => {
+    const target = stagingTarget();
+    const w = clone(world(target));
+    mutate(
+      w,
+      `repos/${target.owner}/${target.name}`,
+      `/api/projects/${target.namespace}/${target.slug}`,
+    );
+    const { report } = await run("preflight", target, w);
+    const failed = failures(report);
+    expect(failed.length).toBeGreaterThan(0);
+    expect(failed.some((line) => message.test(line))).toBe(true);
+    expect(exitCodeFor(report.results)).toBe(1);
+  });
+
+  it("passes when ci.yaml is already gone from the project", async () => {
+    const target = stagingTarget();
+    const w = world(target);
+    w.stratum[`/api/projects/${target.namespace}/${target.slug}/content?path=.stratum/ci.yaml`] = [
+      404,
+      { code: "NOT_FOUND" },
+    ];
+    const { report } = await run("preflight", target, w);
+    expect(
+      report.results.find((result) => result.check === "Change removing .stratum/ci.yaml"),
+    ).toMatchObject({ status: "pass", detail: expect.stringMatching(/already/) });
+  });
+
+  it("leaves the App to a person when gh cannot see its installation", async () => {
+    const target = stagingTarget();
+    const w = world(target);
+    w.github["user/installations?per_page=100"] = [403, { message: "Resource not accessible" }];
+    const { report, calls } = await run("preflight", target, w);
+    expect(
+      report.results.find((result) => result.check === "GitHub App permissions and events"),
+    ).toMatchObject({
+      status: "by hand",
+      detail: expect.stringMatching(
+        /orgs\/acme-scratch\/installations: HTTP 404.*user\/installations: HTTP 403 .*settings page/,
+      ),
+    });
+    expect(calls.gh.map((args) => args[2])).toContain(
+      "orgs/acme-scratch/installations?per_page=100",
+    );
+  });
+
+  it("reads the App from the organization's installations when it can", async () => {
+    const target = stagingTarget();
+    const w = world(target);
+    w.github["orgs/acme-scratch/installations?per_page=100"] = w.github[
+      "user/installations?per_page=100"
+    ] as Answer;
+    w.github["user/installations?per_page=100"] = [500, { message: "should not be read" }];
+    const { report, calls } = await run("preflight", target, w);
+    expect(
+      report.results.find((result) => result.check === "GitHub App permissions and events")?.status,
+    ).toBe("pass");
+    expect(calls.gh.map((args) => args[2])).not.toContain("user/installations?per_page=100");
+  });
+
+  it("in production, checks the deploy jobs and wants a passed dry run in the log", async () => {
+    const target = productionTarget();
+    const w = world(target);
+    const first = await run("preflight", target, w);
+    expect(first.report.notes).toEqual([]);
+    expect(failures(first.report)).toEqual([
+      "Dry run in the cutover log: no dry-run row with a pass result in this working tree's runbook",
+    ]);
+    expect(first.report.results.find((r) => r.check === "Deploy to Production job")?.status).toBe(
+      "pass",
+    );
+    const runbook = (w.files["docs/developer/forge-mode-cutover.md"] as string).replace(
+      /(\| --- \| --- \| --- \| --- \| --- \| --- \|)\n/,
+      "$1\n| 2026-12-20 | Dry run | Jordan | @scratch/stratum-dry-run, acme-scratch/stratum-copy | Pass | SI-318 |\n",
+    );
+    w.files["docs/developer/forge-mode-cutover.md"] = runbook;
+    const second = await run("preflight", target, w);
+    expect(failures(second.report)).toEqual([]);
+    expect(
+      second.report.results.find((r) => r.check === "Dry run in the cutover log")?.detail,
+    ).toBe("passed on 2026-12-20 with @scratch/stratum-dry-run, acme-scratch/stratum-copy");
+  });
+
+  it("fails production when a deploy job was skipped", async () => {
+    const target = productionTarget();
+    const w = world(target);
+    w.github[`repos/${target.owner}/${target.name}/actions/runs/9/jobs?per_page=100`] = [
+      200,
+      {
+        jobs: [
+          { name: "Deploy to Staging", conclusion: "success" },
+          { name: "Deploy to Production", conclusion: "skipped" },
+        ],
+      },
+    ];
+    const { report } = await run("preflight", target, w);
+    expect(failures(report)).toContain("Deploy to Production job: concluded skipped");
+  });
+});
+
+describe("the cutover log", () => {
+  it("has a column for the staging project and scratch repository", () => {
+    const runbook = workingFile("docs/developer/forge-mode-cutover.md") as string;
+    expect(runbook).toMatch(
+      /\| Date \| Run \| Operator \| Staging project and scratch repository \| Result \| Notes \/ issue \|/,
+    );
+    expect(cutoverLogRows(runbook)).toEqual([]);
+    expect(runbook).toContain("npm run cutover:check -- preflight");
+  });
+
+  it("reads rows by heading", () => {
+    const text =
+      "# x\n\n## Cutover log\n\n| Date | Run | Result |\n| --- | --- | --- |\n| d | Dry run | Pass |\n\n## Next\n| a | b |\n";
+    expect(cutoverLogRows(text)).toEqual([{ Date: "d", Run: "Dry run", Result: "Pass" }]);
+    expect(cutoverLogRows("no log")).toEqual([]);
+  });
+});
+
+describe("scratchPolicyEntries", () => {
+  it("derives the github_checks entry and requiredChecks from production's policy", () => {
+    const text = scratchPolicyEntries(POLICY);
+    expect(text).toContain("type: github_checks");
+    for (const job of [
+      "Lint",
+      "Type Check",
+      "Unit Tests",
+      "Integration Tests",
+      "Dependency audit",
+      "Secret scan",
+    ]) {
+      expect(text).toContain(job);
+    }
+    expect(text).not.toContain("type: llm");
+    expect(text).toMatch(/^merge:\n {2}requiredChecks:/m);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The steps
+// ---------------------------------------------------------------------------
+
+function stepWorld(target: Target): World {
+  const w = world(target);
+  const repo = `repos/${target.owner}/${target.name}`;
+  const project = `/api/projects/${target.namespace}/${target.slug}`;
+  Object.assign(w.github, {
+    [`${repo}/contents/.stratum/ci.yaml?ref=main`]: [404, { message: "Not Found" }],
+    [`${repo}/rules/branches/main`]: [
+      200,
+      ["deletion", "non_fast_forward", "pull_request", "required_status_checks", "update"].map(
+        (type) => ({ type }),
+      ),
+    ],
+    [`${repo}/pulls?state=open&per_page=100`]: [200, []],
+    [`${repo}/actions/variables/RELEASE_AUTOPILOT`]: [
+      200,
+      { name: "RELEASE_AUTOPILOT", value: "off" },
+    ],
+    [`${repo}/actions/variables/WORKSHOP`]: [200, { name: "WORKSHOP", value: "off" }],
+    [`${repo}/rulesets?per_page=100`]: [
+      200,
+      [
+        { id: 1, name: "Protect Main" },
+        { id: 2, name: "Block force pushes" },
+      ],
+    ],
+    [`${repo}/rulesets/2`]: [
+      200,
+      { id: 2, enforcement: "active", bypass_actors: [], rules: [{ type: "non_fast_forward" }] },
+    ],
+    [`${repo}/pulls?state=open&head=${target.owner}:stratum/checks/${CHANGE}&per_page=100`]: [
+      200,
+      [],
+    ],
+  });
+  Object.assign(w.stratum, {
+    [`${project}/changes?status=promoted&limit=500`]: [200, { changes: [] }],
+    [`${project}/sync/status`]: [
+      200,
+      { lastSyncStatus: "success", lastSyncedCommit: MAIN, commitsBehind: 0, hasUpdates: false },
+    ],
+    [`${project}/branches`]: [
+      200,
+      {
+        branches: [
+          { name: "dev", oid: OLD },
+          { name: "main", oid: MAIN },
+        ],
+      },
+    ],
+    [`${project}/content?path=.stratum/ci.yaml`]: [404, { code: "NOT_FOUND" }],
+    [`${project}/mirror`]: [
+      200,
+      {
+        mirror: {
+          repo: target.repo,
+          enabled: true,
+          state: "ok",
+          pending: false,
+          lastPushedSha: MAIN,
+          lastError: null,
+          acceptPullRequests: true,
+          requireContributorAgreement: true,
+        },
+      },
+    ],
+    [`${project}/deployments?limit=5`]: [200, { deployments: [] }],
+    [`/api/changes/${CHANGE}/checks`]: [
+      200,
+      {
+        checks: ["Lint", "Type Check", "Unit Tests", "Integration Tests", "Secret scan"].map(
+          (name) => ({ name, status: "passed" }),
+        ),
+      },
+    ],
+    "/api/health/simple": [200, { deployed: { commit: MAIN } }],
+  });
+  return w;
+}
+
+describe("step checks", () => {
+  it("step-0: 404 passes, 200 fails, anything else says nothing about the file", async () => {
+    const target = stagingTarget();
+    const path = `repos/${target.owner}/${target.name}/contents/.stratum/ci.yaml?ref=main`;
+    const w = stepWorld(target);
+    const gone = await run("step-0", target, w, { token: undefined });
+    expect(gone.report.results).toEqual([
+      {
+        status: "pass",
+        check: "GitHub main has no .stratum/ci.yaml",
+        detail: "404 Not Found",
+        source: "Step 0 Check",
+      },
+    ]);
+    expect(gone.calls.fetch).toEqual([]);
+    w.github[path] = [200, { name: "ci.yaml" }];
+    expect(failures((await run("step-0", target, w)).report)[0]).toMatch(
+      /200: the file is still there/,
+    );
+    w.github[path] = [403, { message: "Forbidden" }];
+    expect(failures((await run("step-0", target, w)).report)[0]).toMatch(
+      /HTTP 403 Forbidden.*says nothing about the file/,
+    );
+  });
+
+  it("step-0: says so when gh gives no HTTP answer", async () => {
+    const target = stagingTarget();
+    const calls: Calls = { gh: [], fetch: [], unknown: [] };
+    const d = deps(stepWorld(target), calls);
+    d.gh = (args) => {
+      calls.gh.push([...args]);
+      return { stdout: "", stderr: "To get started with GitHub CLI, please run: gh auth login\n" };
+    };
+    const report = await runChecks("step-0", target, d);
+    expect(failures(report)[0]).toMatch(/gh gave no HTTP answer: To get started/);
+  });
+
+  it("step-1: passes once main is locked, variables are off and merges are frozen", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    w.stratum[`/api/projects/${target.namespace}/${target.slug}/merge-freeze`] = [
+      200,
+      { frozen: true, frozenBy: "jordan", frozenAt: "2026-12-20T15:00:00Z" },
+    ];
+    expect(failures((await run("step-1", target, w)).report)).toEqual([]);
+    w.github[`${repo}/actions/variables/WORKSHOP`] = [200, { value: "on" }];
+    w.github[`${repo}/actions/variables/RELEASE_AUTOPILOT`] = [404, { message: "Not Found" }];
+    w.github[`${repo}/rulesets/1`] = [200, protectMain({ current_user_can_bypass: "always" })];
+    w.github[`${repo}/pulls?state=open&per_page=100`] = [200, [{ number: 12 }]];
+    const { report } = await run("step-1", target, w);
+    expect(failures(report)).toEqual([
+      'Protect Main bypass: 0 bypass actors, current_user_can_bypass "always"; expected none and "never"',
+      "Variable RELEASE_AUTOPILOT: not set; step 1 sets it to off",
+      'Variable WORKSHOP: "on", expected "off"',
+    ]);
+    expect(report.results.find((r) => r.check === "Open pull requests")).toMatchObject({
+      status: "by hand",
+      detail: expect.stringContaining("#12"),
+    });
+  });
+
+  it("step-2: passes when the three commits agree, and fails when they don't", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const ok = await run("step-2", target, w);
+    expect(failures(ok.report)).toEqual([]);
+    expect(ok.report.results.at(-1)?.detail).toMatch(/write it down/);
+    w.stratum[`/api/projects/${target.namespace}/${target.slug}/sync/status`] = [
+      200,
+      { lastSyncStatus: "failed", lastSyncedCommit: OLD, commitsBehind: 2, hasUpdates: true },
+    ];
+    const { report } = await run("step-2", target, w);
+    expect(failures(report)).toEqual([
+      'lastSyncStatus: "failed"',
+      "commitsBehind: 2",
+      "hasUpdates: true; sync again until false",
+      "Same main commit: GitHub aaaaaaaaaaaa, Stratum aaaaaaaaaaaa, lastSyncedCommit bbbbbbbbbbbb",
+    ]);
+  });
+
+  it("step-3: checks the merge block, the github_checks entry and ci.yaml", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const ok = await run("step-3", target, w);
+    expect(failures(ok.report)).toEqual([]);
+    expect(ok.report.results.find((r) => r.check === "stratum policy check")?.status).toBe(
+      "by hand",
+    );
+    const project = `/api/projects/${target.namespace}/${target.slug}`;
+    w.stratum[`${project}/content?path=.stratum/policy.yaml`] = [
+      200,
+      {
+        value: POLICY.replace('      - "Secret scan"\n', "").replace(
+          "requiredApprovals: 1",
+          "requiredApprovals: 0",
+        ),
+      },
+    ];
+    w.stratum[`${project}/content?path=.stratum/ci.yaml`] = [200, { value: "steps: []" }];
+    const { report } = await run("step-3", target, w);
+    expect(failures(report)).toEqual([
+      "merge.requiredApprovals: 0, expected 1",
+      expect.stringMatching(
+        /^github_checks entry: checks are \[Lint, Type Check, Unit Tests, Integration Tests, Dependency audit\]/,
+      ),
+      "Stratum main has no .stratum/ci.yaml: the file is still there: step 0 is not done",
+    ]);
+  });
+
+  it("step-4: passes with only the App as bypass and a force-push ruleset", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    w.github[`${repo}/rulesets/1`] = [
+      200,
+      protectMain({
+        bypass_actors: [{ actor_id: APP_ID, actor_type: "Integration", bypass_mode: "always" }],
+      }),
+    ];
+    const ok = await run("step-4", target, w, { token: undefined });
+    expect(failures(ok.report)).toEqual([]);
+    expect(ok.calls.fetch).toEqual([]);
+    w.github[`${repo}/rulesets/1`] = [
+      200,
+      protectMain({
+        bypass_actors: [{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" }],
+      }),
+    ];
+    w.github[`${repo}/rulesets?per_page=100`] = [200, [{ id: 1, name: "Protect Main" }]];
+    w.github[`${repo}/rules/branches/main`] = [200, [{ type: "update" }]];
+    const { report } = await run("step-4", target, w);
+    expect(failures(report).map((line) => line.split(":")[0])).toEqual([
+      "Rules on main",
+      "Protect Main bypass",
+      "Block force pushes ruleset",
+    ]);
+  });
+
+  it("step-5: the mirror is on, ok and level with both mains; the sync refusal is by hand", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const ok = await run("step-5", target, w);
+    expect(failures(ok.report)).toEqual([]);
+    expect(ok.report.results.find((r) => r.check === "Sync is refused")?.status).toBe("by hand");
+    w.stratum[`/api/projects/${target.namespace}/${target.slug}/mirror`] = [
+      200,
+      {
+        mirror: {
+          repo: "someone/else",
+          enabled: true,
+          state: "diverged",
+          pending: true,
+          lastPushedSha: OLD,
+          lastError: "GitHub main moved",
+          acceptPullRequests: false,
+          requireContributorAgreement: true,
+        },
+      },
+    ];
+    const { report } = await run("step-5", target, w);
+    expect(failures(report)).toEqual([
+      'Mirror repository: "someone/else", expected acme-scratch/stratum-copy',
+      'Mirror state: "diverged"; lastError: GitHub main moved',
+      "Mirror pending: true",
+      "lastPushedSha: bbbbbbbbbbbb; GitHub main aaaaaaaaaaaa, Stratum main aaaaaaaaaaaa",
+      "acceptPullRequests: false",
+    ]);
+  });
+
+  it("step-5: fails when no mirror is configured", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    w.stratum[`/api/projects/${target.namespace}/${target.slug}/mirror`] = [200, { mirror: null }];
+    expect(failures((await run("step-5", target, w)).report)).toEqual([
+      "Push mirror: not configured",
+    ]);
+  });
+
+  it("step-6: CI stays active and Release Autopilot is disabled", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    expect(failures((await run("step-6", target, w, { token: undefined })).report)).toEqual([
+      "Release Autopilot workflow: active, expected disabled_manually",
+    ]);
+    w.github[`repos/${target.owner}/${target.name}/actions/workflows?per_page=100`] = [
+      200,
+      {
+        workflows: [
+          { name: "CI - Main Branch", state: "active" },
+          { name: "Release Autopilot", state: "disabled_manually" },
+        ],
+      },
+    ];
+    expect(failures((await run("step-6", target, w)).report)).toEqual([]);
+  });
+
+  it("step-7 on staging: mirror pushed, CI ran its Test job, checks pull request closed", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const ok = await run("step-7", target, w, { changeId: CHANGE });
+    expect(failures(ok.report)).toEqual([]);
+    expect(ok.calls.unknown).toEqual([]);
+    expect(ok.report.results.find((r) => r.check === "Deployed commit")?.status).toBe("by hand");
+    expect(ok.calls.fetch.some((call) => call.url.endsWith("/api/health/simple"))).toBe(false);
+    const without = await run("step-7", target, w);
+    expect(
+      without.report.results.find((r) => r.check === "Checks pull request closed")?.status,
+    ).toBe("to do");
+  });
+
+  it("step-7 in production: production must report the merged commit", async () => {
+    const target = productionTarget();
+    const w = stepWorld(target);
+    const ok = await run("step-7", target, w, { changeId: CHANGE });
+    expect(failures(ok.report)).toEqual([]);
+    const health = ok.calls.fetch.find(
+      (call) => call.url === `${PRODUCTION_URL}/api/health/simple`,
+    );
+    expect(health?.auth).toBeNull();
+    w.stratum["/api/health/simple"] = [200, { deployed: { commit: OLD } }];
+    w.github[
+      `repos/${target.owner}/${target.name}/pulls?state=open&head=${target.owner}:stratum/checks/${CHANGE}&per_page=100`
+    ] = [200, [{ number: 950 }]];
+    w.stratum[`/api/changes/${CHANGE}/checks`] = [
+      200,
+      { checks: [{ name: "Lint", status: "queued" }] },
+    ];
+    const { report } = await run("step-7", target, w, { changeId: CHANGE });
+    expect(failures(report)).toEqual([
+      "Production runs the merged commit: deployed.commit bbbbbbbbbbbb, GitHub main aaaaaaaaaaaa",
+      "Checks pull request closed: still open: #950 (closes within five minutes of the merge)",
+      "Check Lint: queued",
+      "Check Type Check: not on the change",
+      "Check Unit Tests: not on the change",
+      "Check Integration Tests: not on the change",
+    ]);
+  });
+
+  it("never prints the token, even when a reply echoes it", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    w.stratum[`/api/projects/${target.namespace}/${target.slug}/sync/status`] = [
+      401,
+      { message: `bad token ${TOKEN}` },
+    ];
+    const { text } = await run("step-2", target, w);
+    expect(text).toContain("bad token [redacted]");
+  });
+
+  it("reports a network failure as a fail, not a crash", async () => {
+    const target = stagingTarget();
+    const calls: Calls = { gh: [], fetch: [], unknown: [] };
+    const d = deps(stepWorld(target), calls);
+    d.fetch = async () => {
+      throw new Error("getaddrinfo ENOTFOUND");
+    };
+    const report = await runChecks("step-2", target, d);
+    expect(failures(report)[0]).toMatch(/request failed: getaddrinfo ENOTFOUND/);
+  });
+});
