@@ -137,6 +137,11 @@ docs/
 - [ADR 006: SSH Transport for Git](adr/006-ssh-transport.md)
 - [ADR 007: Sandbox Evaluator Threat Model and Time Budget](adr/007-sandbox-evaluator-threat-model.md)
 - [ADR 008: LLM Provider Seam and BYOK Threat Model](adr/008-llm-provider-byok-threat-model.md)
+- [ADR 009: Asynchronous Evaluation](adr/009-asynchronous-evaluation.md)
+- [ADR 010: Agent Identity on MCP OAuth Grants](adr/010-mcp-grant-agent-identity.md)
+- [ADR 011: Check Runs](adr/011-check-runs.md)
+- [ADR 012: Runtime for the First-Party CI Executor](adr/012-ci-executor-runtime.md)
+- [ADR 013: `@cloudflare/ci` and Workers Builds Against Stratum's CI Executor](adr/013-cloudflare-ci-and-workers-builds.md)
 
 **Historical Reference:**
 - [Archived Documents](archive/README.md) - Code reviews, audits, etc.
