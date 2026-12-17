@@ -24,11 +24,20 @@ import { putObject } from "../storage/object-store";
 import { projectForChange } from "../storage/project-for-change";
 import { recordProvenance } from "../storage/provenance";
 import { getWorkspace } from "../storage/state";
-import type { Env, ProjectEntry } from "../types";
+import type { Change, Env, ProjectEntry } from "../types";
 import { isBehindProject, projectDefaultBranch } from "../types";
 import { type Logger, createLogger } from "../utils/logger";
 import { PhaseTimer } from "../utils/phase-timer";
 import { GroupCommitCoordinator, type ItemOutcome } from "./group-commit";
+import {
+  type BeginLandingOutcome,
+  LANDING_KEY_PREFIX,
+  LANDING_LEASE_TTL_MS,
+  LANDING_POLL_MS,
+  SETTLE_MAX_WAIT_MS,
+  type SettleOutcome,
+  finishMergeLanding,
+} from "./merge-landing";
 import type { MergeOutcome } from "./merge-queue";
 
 const MERGEABLE_STATUSES = new Set(["approved", "accepted", "promoted"]);
@@ -250,10 +259,6 @@ export class RepoDO extends DurableObject<Env> {
       return { success: false, error: "Project owner is being deleted" };
     }
 
-    // At this merge's turn, not only when the route queued it (SI-293).
-    const frozen = await frozenMergeOutcome(this.env.DB, log, project.id);
-    if (frozen) return frozen;
-
     const latestKey = stagedTreeKey(project.id, change.workspace);
     // #124: the merge must consume the tree of the EVALUATED commit, not the
     // latest staged tip (which every re-push overwrites). The pinned sha is the
@@ -314,13 +319,49 @@ export class RepoDO extends DurableObject<Env> {
       };
     }
 
+    // At this merge's turn, not only when the route queued it (SI-293), and
+    // under a landing lease (SI-300): a freeze written from here until the
+    // change is recorded as merged waits for this merge rather than missing it.
+    const lease = await this.beginLanding(project.id);
+    if (!("token" in lease)) return lease;
+    // GC'd once the tree has landed (Task 6): both the latest-tip key and the
+    // merged commit's sha-keyed copy (#124). A newer, unmerged commit keeps its
+    // own sha-keyed copy, so deleting the latest key only ever costs a later
+    // merge its fast path, never its correctness.
+    const gc = { bucket, keys: shaKey !== undefined ? [latestKey, shaKey] : [latestKey] };
+    const merge = { pushed: false, recorded: false };
+    try {
+      return await this.landViaR2(change, change.baseSha, project, staged, gc, log, merge);
+    } finally {
+      // A push whose status write failed keeps its lease (finishMergeLanding).
+      await finishMergeLanding({ end: () => this.endLanding(lease.token) }, log, merge, {
+        changeId: change.id,
+      });
+    }
+  }
+
+  /**
+   * The push and the bookkeeping of {@link mergeViaR2}, under its landing
+   * lease. Sets `merge.pushed` once the commit has landed and `merge.recorded`
+   * once the change is recorded as merged, which decide whether the lease ends.
+   */
+  private async landViaR2(
+    change: Change,
+    baseSha: string,
+    project: ProjectEntry,
+    staged: StagedTree,
+    gc: { bucket: R2Bucket; keys: string[] },
+    log: Logger,
+    merge: { pushed: boolean; recorded: boolean },
+  ): Promise<MergeOutcome> {
+    const changeId = change.id;
     this.projectRemote = project.remote;
     this.projectBranch = projectDefaultBranch(project);
     let result: StagedItemResult;
     try {
       result = await this.r2Coordinator().submit({
         changeId,
-        baseSha: change.baseSha,
+        baseSha,
         staged,
         // Re-validated inside the batch merge, right where the synthetic commit
         // is built (#124 defense in depth; O(1) string compare).
@@ -337,6 +378,7 @@ export class RepoDO extends DurableObject<Env> {
         error: result.reason ?? "Merge conflict: change could not be auto-merged",
       };
     }
+    merge.pushed = true;
 
     // Keep the cached head fresh so a later change that falls back to advance()
     // predicts the fast-forward correctly instead of racing on a stale head.
@@ -349,6 +391,7 @@ export class RepoDO extends DurableObject<Env> {
       mergeTransitionOpts(change, new Date().toISOString()),
     );
     if (!updateResult.success) return { success: false, error: updateResult.error.message };
+    merge.recorded = true;
     const { transitioned } = updateResult.data;
     // A concurrent invocation already merged this change (interleaved before our
     // CAS). The winner recorded provenance and GC'd the staged tree; skip both so
@@ -377,14 +420,10 @@ export class RepoDO extends DurableObject<Env> {
       log.error("Failed to record provenance after R2 merge", provenanceResult.error);
     }
 
-    // GC the staged tree now that it has landed (Task 6) — both the latest-tip
-    // key and the merged commit's sha-keyed copy (#124). A newer, unmerged
-    // commit keeps its own sha-keyed copy, so deleting the latest key only ever
-    // costs a later merge its fast path, never its correctness.
-    const gcKeys = shaKey !== undefined ? [latestKey, shaKey] : [latestKey];
+    // GC the staged tree now that it has landed (see mergeViaR2).
     await Promise.all(
-      gcKeys.map((k) =>
-        bucket.delete(k).catch((error) => {
+      gc.keys.map((k) =>
+        gc.bucket.delete(k).catch((error) => {
           log.warn("Failed to delete staged tree", {
             key: k,
             error: error instanceof Error ? error.message : String(error),
@@ -496,6 +535,82 @@ export class RepoDO extends DurableObject<Env> {
       this.projectBranch = "main";
       this.stagedTableReady = false;
     });
+  }
+
+  // --- Landing leases and the merge barrier (SI-300): src/queue/merge-landing.ts ---
+
+  /**
+   * Take a landing lease for a merge about to push, then read the freeze. The
+   * lease is stored first: that order is what lets {@link settleMerges} wait
+   * for every merge that saw merges open. A frozen project (or a freeze that
+   * cannot be read) drops the lease and answers why the merge must stop.
+   *
+   * Called by the merge paths that push outside this object's lock (the route's
+   * squash and cold merges, the batch merge, `MergeQueue`) and by
+   * {@link mergeViaR2}. Not reachable from outside the Worker.
+   */
+  async beginLanding(projectId: string): Promise<BeginLandingOutcome> {
+    const log = createLogger({ component: "RepoDO.landing", projectId });
+    const token = crypto.randomUUID();
+    const key = `${LANDING_KEY_PREFIX}${token}`;
+    await this.ctx.storage.put(key, Date.now());
+    const frozen = await frozenMergeOutcome(this.env.DB, log, projectId);
+    if (frozen) {
+      await this.ctx.storage.delete(key);
+      return frozen;
+    }
+    return { token };
+  }
+
+  /** Drop a landing lease once its merge has landed and been recorded, or failed. */
+  async endLanding(token: string): Promise<void> {
+    await this.ctx.storage.delete(`${LANDING_KEY_PREFIX}${token}`);
+  }
+
+  /**
+   * The merge barrier the freeze route calls once a freeze is written: resolves
+   * when every merge that was landing on this project when it was called has
+   * finished. It changes no state (beyond dropping leases past their TTL).
+   *
+   * An `advance` in flight holds `blockConcurrencyWhile`, so this call is not
+   * even delivered until it ends; the empty `blockConcurrencyWhile` says so in
+   * code. Leases are waited on by polling storage, which other calls (each
+   * merge's `endLanding`) can reach while this one sleeps. Only the leases that
+   * existed at the start count: a lease taken later reads the freeze and stops.
+   *
+   * @param maxWaitMs - Longest wait, capped at {@link SETTLE_MAX_WAIT_MS}
+   */
+  async settleMerges(maxWaitMs: number = SETTLE_MAX_WAIT_MS): Promise<SettleOutcome> {
+    await this.ctx.blockConcurrencyWhile(async () => {});
+    const budget = Math.min(Math.max(0, maxWaitMs), SETTLE_MAX_WAIT_MS);
+    const deadline = Date.now() + budget;
+    let waitingFor = await this.liveLandings();
+    for (;;) {
+      if (waitingFor.size === 0) return { settled: true, pending: 0 };
+      if (Date.now() >= deadline) return { settled: false, pending: waitingFor.size };
+      await new Promise((resolve) => setTimeout(resolve, LANDING_POLL_MS));
+      const live = await this.liveLandings();
+      waitingFor = new Set([...waitingFor].filter((key) => live.has(key)));
+    }
+  }
+
+  /** The keys of leases still held, dropping any past their TTL. */
+  private async liveLandings(): Promise<Set<string>> {
+    const entries = await this.ctx.storage.list<number>({ prefix: LANDING_KEY_PREFIX });
+    const now = Date.now();
+    const live = new Set<string>();
+    const expired: string[] = [];
+    for (const [key, startedAt] of entries) {
+      if (typeof startedAt === "number" && now - startedAt <= LANDING_LEASE_TTL_MS) live.add(key);
+      else expired.push(key);
+    }
+    if (expired.length > 0) {
+      createLogger({ component: "RepoDO.landing" }).warn("Dropping abandoned landing leases", {
+        count: expired.length,
+      });
+      await this.ctx.storage.delete(expired);
+    }
+    return live;
   }
 
   /**

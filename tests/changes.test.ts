@@ -2281,6 +2281,9 @@ describe("POST /api/projects/:name/changes/merge-batch", () => {
       gcStagedTrees: vi.fn(async (ws: string[]) => {
         gcCalls.push(ws);
       }),
+      // The landing lease the batch takes before its push (SI-300).
+      beginLanding: vi.fn(async () => ({ token: "lease-1" })),
+      endLanding: vi.fn(async () => {}),
     };
     // biome-ignore lint/suspicious/noExplicitAny: minimal DO + D1 stubs
     env.REPO_DO = { idFromName: (n: string) => n, get: () => stub } as any;
@@ -2312,6 +2315,98 @@ describe("POST /api/projects/:name/changes/merge-batch", () => {
     // Deferred bookkeeping GCs only the landed workspace from the hot index.
     await Promise.all(waitUntils);
     expect(gcCalls).toEqual([["fix-bug"]]);
+  });
+
+  describe("landing lease (SI-300)", () => {
+    type LeaseStub = {
+      beginLanding: ReturnType<typeof vi.fn>;
+      endLanding: ReturnType<typeof vi.fn>;
+    };
+    const leaseStub = () => (env.REPO_DO as unknown as { get: () => LeaseStub }).get() as LeaseStub;
+    const mergeBatch = () =>
+      app.fetch(
+        request(
+          "POST",
+          "/api/projects/my-project/changes/merge-batch",
+          { changeIds: ["chg_b1", "chg_b2"], force: true },
+          USER_AUTH,
+        ),
+        env,
+        // biome-ignore lint/suspicious/noExplicitAny: minimal ExecutionContext
+        exec() as any,
+      );
+
+    it("holds the lease from before the push until the changes are recorded as merged", async () => {
+      const order: string[] = [];
+      const stub = leaseStub();
+      stub.beginLanding.mockImplementation(async () => {
+        order.push("lease taken");
+        return { token: "lease-1" };
+      });
+      stub.endLanding.mockImplementation(async () => {
+        order.push("lease ended");
+      });
+      vi.mocked(batchMergeStagedTrees).mockImplementationOnce(async () => {
+        order.push("pushed");
+        return { success: true, data: [{ changeId: "chg_b1", merged: true, commit: "merge-1" }] };
+      });
+      (env.DB as unknown as { batch: ReturnType<typeof vi.fn> }).batch.mockImplementation(
+        async () => {
+          order.push("recorded");
+          return [];
+        },
+      );
+      expect((await mergeBatch()).status).toBe(200);
+      await Promise.all(waitUntils);
+      expect(order).toEqual(["lease taken", "pushed", "recorded", "lease ended"]);
+      expect(stub.endLanding).toHaveBeenCalledWith("lease-1");
+    });
+
+    it("stops at the lease when merges were frozen after the route's own check", async () => {
+      leaseStub().beginLanding.mockResolvedValue({
+        success: false,
+        code: "MERGE_FROZEN",
+        error: "Merges are frozen on this project. A project admin can lift the freeze.",
+      });
+      const res = await mergeBatch();
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ code: "MERGE_FROZEN" });
+      expect(batchMergeStagedTrees).not.toHaveBeenCalled();
+    });
+
+    it("ends the lease when the push fails", async () => {
+      vi.mocked(batchMergeStagedTrees).mockResolvedValueOnce({
+        success: false,
+        error: new AppError("push rejected", "PUSH_FAILED", 500),
+        // biome-ignore lint/suspicious/noExplicitAny: minimal result stub
+      } as any);
+      const res = await mergeBatch();
+      expect(res.status).toBe(500);
+      expect(leaseStub().endLanding).toHaveBeenCalledTimes(1);
+    });
+
+    it("ends the lease when nothing in the batch landed", async () => {
+      vi.mocked(batchMergeStagedTrees).mockResolvedValueOnce({
+        success: true,
+        data: [{ changeId: "chg_b1", merged: false }],
+        // biome-ignore lint/suspicious/noExplicitAny: minimal result stub
+      } as any);
+      expect((await mergeBatch()).status).toBe(200);
+      await Promise.allSettled(waitUntils);
+      expect(leaseStub().endLanding).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the lease when the batch pushed but its status write failed", async () => {
+      (env.DB as unknown as { batch: ReturnType<typeof vi.fn> }).batch.mockRejectedValueOnce(
+        new Error("D1 unavailable"),
+      );
+      expect((await mergeBatch()).status).toBe(200);
+      const settled = await Promise.allSettled(waitUntils);
+      expect(settled.some((s) => s.status === "rejected")).toBe(true);
+      // main moved, but the changes are not recorded: the lease stays until
+      // its TTL, so a freeze meanwhile answers settled: false.
+      expect(leaseStub().endLanding).not.toHaveBeenCalled();
+    });
   });
 
   it("does not throw in deferred persist when a batch merge.forced audit write fails", async () => {

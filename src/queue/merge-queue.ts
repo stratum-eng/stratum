@@ -2,7 +2,6 @@ import { DurableObject } from "cloudflare:workers";
 import { getChange, markChangeMerged, mergeTransitionOpts } from "../storage/changes";
 import { isTargetDeleting } from "../storage/deletion";
 import { freshRepoToken, mergeWorkspaceIntoProject } from "../storage/git-ops";
-import { frozenMergeOutcome } from "../storage/merge-freezes";
 import { commitPhasesFromSpans, recordCommitMetrics } from "../storage/metrics";
 import { projectForChange } from "../storage/project-for-change";
 import { recordProvenance } from "../storage/provenance";
@@ -11,6 +10,7 @@ import type { Env } from "../types";
 import { projectDefaultBranch } from "../types";
 import { type Logger, createLogger } from "../utils/logger";
 import { PhaseTimer } from "../utils/phase-timer";
+import { beginMergeLanding, finishMergeLanding } from "./merge-landing";
 
 const MERGEABLE_STATUSES = new Set(["approved", "accepted", "promoted"]);
 
@@ -69,11 +69,6 @@ export class MergeQueue extends DurableObject<Env> {
         return { success: false, error: "Project owner is being deleted" };
       }
 
-      // Asked again here, at this merge's turn: the route checked before it
-      // queued, and a freeze set since then must still stop it (SI-293).
-      const frozen = await frozenMergeOutcome(this.env.DB, log, project.id);
-      if (frozen) return frozen;
-
       const workspaceResult = await getWorkspace(this.env.STATE, project.id, change.workspace, log);
       if (!workspaceResult.success) {
         return { success: false, error: workspaceResult.error.message };
@@ -91,44 +86,64 @@ export class MergeQueue extends DurableObject<Env> {
       if (!projectToken.success) return { success: false, error: projectToken.error.message };
       if (!workspaceToken.success) return { success: false, error: workspaceToken.error.message };
 
-      const commitResult = await mergeWorkspaceIntoProject(
-        project.remote,
-        projectToken.data,
-        workspace.remote,
-        workspaceToken.data,
-        log,
-        {
-          strategy: "merge",
-          timer,
-          branch: projectDefaultBranch(project),
-          // Merge the exact evaluated commit, not the workspace's live tip (#115),
-          // AND assert that tip hasn't moved since evaluation (SEC-2). Both pin to
-          // the same evaluated revision on the production merge path; legacy
-          // changes without these fields fall back to the live tip.
-          ...(change.workspaceHeadSha ? { workspaceSha: change.workspaceHeadSha } : {}),
-          ...(change.evaluatedSha !== undefined
-            ? { expectedWorkspaceSha: change.evaluatedSha }
-            : {}),
-        },
-      );
-
-      if (!commitResult.success) {
-        return {
-          success: false,
-          error: commitResult.error.message,
-          code: commitResult.error.code,
-        };
-      }
-      const commit = commitResult.data;
-
-      const updateResult = await timer.measure("d1UpdateMs", () =>
-        markChangeMerged(
-          this.env.DB,
+      // Asked again here, at this merge's turn, just before the push: the route
+      // checked before it queued, and a freeze set since then must still stop
+      // it (SI-293). This object does not serialize merges, so the check takes
+      // a landing lease on the project's RepoDO, held until the change is
+      // recorded as merged, for the freeze route to wait on (SI-300).
+      const lease = await beginMergeLanding(this.env, log, project.id);
+      if (!lease.ok) return lease.outcome;
+      let landed:
+        | { commit: string; updateResult: Awaited<ReturnType<typeof markChangeMerged>> }
+        | MergeOutcome;
+      let pushed = false;
+      let recorded = false;
+      try {
+        const commitResult = await mergeWorkspaceIntoProject(
+          project.remote,
+          projectToken.data,
+          workspace.remote,
+          workspaceToken.data,
           log,
-          changeId,
-          mergeTransitionOpts(change, new Date().toISOString()),
-        ),
-      );
+          {
+            strategy: "merge",
+            timer,
+            branch: projectDefaultBranch(project),
+            // Merge the exact evaluated commit, not the workspace's live tip (#115),
+            // AND assert that tip hasn't moved since evaluation (SEC-2). Both pin to
+            // the same evaluated revision on the production merge path; legacy
+            // changes without these fields fall back to the live tip.
+            ...(change.workspaceHeadSha ? { workspaceSha: change.workspaceHeadSha } : {}),
+            ...(change.evaluatedSha !== undefined
+              ? { expectedWorkspaceSha: change.evaluatedSha }
+              : {}),
+          },
+        );
+        if (commitResult.success) {
+          pushed = true;
+          const updateResult = await timer.measure("d1UpdateMs", () =>
+            markChangeMerged(
+              this.env.DB,
+              log,
+              changeId,
+              mergeTransitionOpts(change, new Date().toISOString()),
+            ),
+          );
+          recorded = updateResult.success;
+          landed = { commit: commitResult.data, updateResult };
+        } else {
+          landed = {
+            success: false,
+            error: commitResult.error.message,
+            code: commitResult.error.code,
+          };
+        }
+      } finally {
+        // A push whose status write failed keeps its lease (finishMergeLanding).
+        await finishMergeLanding(lease.landing, log, { pushed, recorded }, { changeId });
+      }
+      if (!("updateResult" in landed)) return landed;
+      const { commit, updateResult } = landed;
 
       if (!updateResult.success) {
         return { success: false, error: updateResult.error.message };

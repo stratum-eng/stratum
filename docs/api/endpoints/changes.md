@@ -278,7 +278,7 @@ the full list and the response shapes):
 | Code | Meaning |
 |---|---|
 | `MERGE_FROZEN` | A project admin has [frozen merges](projects.md#merge-freeze) on the project; refused even with `force`. The body carries `reason`, `frozenBy` and `frozenAt` |
-| `MERGE_FREEZE_UNVERIFIABLE` (`503`) | Whether merges are frozen could not be read. Nothing merged; retry |
+| `MERGE_FREEZE_UNVERIFIABLE` (`503`) | Whether merges are frozen could not be read, or the merge could not register itself for a freeze to wait on. Nothing merged; retry |
 | `EVALUATION_PENDING` | The change is still `evaluating`; refused even with `force` |
 | `EXTERNAL_NOT_IMPORTED` | The change is `external`: a pull request nobody has imported; refused even with `force` |
 | `PR_HEAD_MOVED` | The change came from a pull request that now has commits newer than the ones imported; refused even with `force` — import them first |

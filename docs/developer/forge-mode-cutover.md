@@ -256,7 +256,8 @@ into the project in Stratum.
    curl -s -X PUT "$STRATUM_URL/api/projects/$PROJECT/merge-freeze" \
      -K "$STRATUM_AUTH" \
      -H "Content-Type: application/json" \
-     -d '{"frozen": true, "reason": "Forge mode cutover (SI-292)"}'
+     -d '{"frozen": true, "reason": "Forge mode cutover (SI-292)"}' \
+     | jq '{frozen, settled, landedWhileFreezing, message}'
    ```
 
    Or, in the project's **Settings**, under **Merge freeze**, choose
@@ -275,9 +276,24 @@ curl -s "$STRATUM_URL/api/projects/$PROJECT/merge-freeze" \
 ```
 
 A merge in Stratum now answers `409` with `"code": "MERGE_FROZEN"`.
-A merge that was already landing when the freeze went on can still finish
-within seconds, so read Stratum's `main` now, wait a minute, and read it again.
-It should not have moved:
+The freeze answer itself waited for any merge that was already pushing when the
+freeze went on (up to about 30 seconds) and says how that went:
+
+- `"settled": true`: every such merge has finished and no more merges can
+  land. One thing can still move `main`: the post-merge check of a merge that
+  landed before the freeze does not wait for the freeze, so if it fails, its
+  automatic revert pushes a revert commit. Read `main` once more after those
+  checks finish.
+  `landedWhileFreezing` lists the changes that merged while the freeze was
+  being set. If it lists any, Stratum's `main` moved after the freeze began:
+  look at those changes and decide what to do with them before step 2.
+- `"settled": false`: the freeze is on, but Stratum could not confirm that a
+  merge in flight has finished. Read Stratum's `main` now, wait a minute, and
+  read it again. No merge should have landed; the only new commit you might see
+  is such an automatic revert.
+
+The settings page shows the same outcome after **Freeze merges**. To read
+Stratum's `main`:
 
 ```bash
 curl -s "$STRATUM_URL/api/projects/$PROJECT/branches" \

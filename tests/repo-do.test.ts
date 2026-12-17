@@ -82,6 +82,11 @@ function makeCtx(): { ctx: DurableObjectState; store: Map<string, unknown> } {
       put: async (k: string, v: unknown) => {
         store.set(k, v);
       },
+      delete: async (k: string | string[]) => {
+        for (const key of Array.isArray(k) ? k : [k]) store.delete(key);
+      },
+      list: async ({ prefix }: { prefix: string }) =>
+        new Map([...store].filter(([key]) => key.startsWith(prefix))),
       sql,
     },
     blockConcurrencyWhile: <T>(fn: () => Promise<T>): Promise<T> => fn(),
