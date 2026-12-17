@@ -690,7 +690,7 @@ namespace = "stratum-prod"
 
 [[env.production.kv_namespaces]]
 binding = "STATE"
-id = "2285977f426647cf9e3db347cbc0f03b"
+id = "REPLACE_WITH_NEW_PRODUCTION_STATE_KV_ID"  # SI-170: STATE in the new account
 
 [[env.production.ratelimits]]
 name = "RATE_LIMIT_ANON"  # signed-out requests
@@ -715,7 +715,7 @@ simple = { limit = 20, period = 60 }
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "stratum"
-database_id = "de9b583b-d5f3-4868-a1eb-2208b76c7062"
+database_id = "REPLACE_WITH_NEW_PRODUCTION_D1_ID"  # SI-170: `stratum` in the new account
 migrations_dir = "migrations"
 
 [[env.production.analytics_engine_datasets]]
@@ -875,6 +875,9 @@ binding = "CI_EXECUTOR"
 service = "stratum-ci-executor"
 
 [env.production.vars]
+# The account this Worker runs in. Not a secret. Read by the daily review-spend
+# reconcile, which also needs the REVIEW_RECONCILE_API_TOKEN secret (SI-60).
+CLOUDFLARE_ACCOUNT_ID = "52191ab75be930f95b7b0e827ec383d8"
 # The hosted GitHub App's slug, for the install link on /github/app/setup
 # (SI-227; see the top-level [vars] comment).
 GITHUB_APP_SLUG = "stratum-eng"
@@ -1050,7 +1053,7 @@ namespace = "stratum-staging"
 
 [[env.staging.kv_namespaces]]
 binding = "STATE"
-id = "18a609aeddac442087de919a12677856"
+id = "REPLACE_WITH_NEW_STAGING_STATE_KV_ID"  # SI-170: stratum-staging-STATE in the new account
 
 [[env.staging.ratelimits]]
 name = "RATE_LIMIT_ANON"  # signed-out requests
@@ -1075,7 +1078,7 @@ simple = { limit = 20, period = 60 }
 [[env.staging.d1_databases]]
 binding = "DB"
 database_name = "stratum-staging"
-database_id = "85c63ac2-381e-4cd9-9c35-e89dad02df65"
+database_id = "REPLACE_WITH_NEW_STAGING_D1_ID"  # SI-170: `stratum-staging` in the new account
 migrations_dir = "migrations"
 
 [[env.staging.analytics_engine_datasets]]
@@ -1250,6 +1253,8 @@ binding = "CI_EXECUTOR"
 service = "stratum-ci-executor-staging"
 
 [env.staging.vars]
+# The account this Worker runs in (see [env.production.vars]).
+CLOUDFLARE_ACCOUNT_ID = "52191ab75be930f95b7b0e827ec383d8"
 # Staging leaves GITHUB_APP_SLUG unset: /github/app/setup reads its App's slug
 # from GitHub with the App's own credentials (SI-227).
 # Browser analytics: PostHog's project token (`phc_…`), loaded in users' browsers.
