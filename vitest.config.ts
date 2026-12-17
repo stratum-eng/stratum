@@ -36,7 +36,7 @@ export default defineConfig({
       // coverage improves; never lower them to make a red build pass.
       thresholds: {
         statements: 75,
-        branches: 79,
+        branches: 80,
         functions: 85,
         lines: 75,
       },
