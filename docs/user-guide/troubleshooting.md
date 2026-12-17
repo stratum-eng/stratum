@@ -434,6 +434,10 @@ branch deploys its head. The check needs a deploy that records its commit
 (`deployed.commit` in `GET /api/health/simple` is not `null`) and does nothing
 when `DEPLOY_LAG_PROJECT` is unset.
 
+With `DEPLOY_LAG_PROJECT` set, each change merged in Stratum also gets a comment,
+"Deployed to production in commit `abc1234`", once a deploy carrying its merge is
+running. A failed deploy or a rollback adds none.
+
 ### A scheduled GitHub workflow starts hours late (self-hosting)
 
 GitHub can start a repository's `schedule` runs hours late or skip them. For the

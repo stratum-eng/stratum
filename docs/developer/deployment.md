@@ -942,6 +942,20 @@ instance sets it to `@stratum/stratum` in `[env.production.vars]`; staging
 leaves it unset. To see which commit is live by hand, `npm run is-live` and the
 `deployed.commit` field of `GET /api/health/simple` answer it.
 
+The same `DEPLOY_LAG_PROJECT` also notes on each change merged in Stratum when it
+reached production (`src/services/deployed-notes.ts`, SI-296), which `ci.yml`'s
+"Deployed to production" pull request comments can't do for a change with no
+merged pull request. Every 5 minutes the instance compares the commit it was
+built from with the one it saw last (kept in KV). When the build has moved
+forward, it lists the commits between the two with GitHub's compare call, finds
+the changes whose Stratum merge landed one of them (the project's
+`change.merged` events), and comments once on each that is still merged:
+"Deployed to production in commit `abc1234`". A failed deploy leaves the old
+Worker running, so it notes nothing; a rollback notes nothing and the next
+deploy is measured from it; the first run only records the commit. At most 30
+notes go out per tick, and the rest follow on the next. A change reverted after
+its merge, and changes merged on GitHub in layer mode, are not noted.
+
 `WORKSHOP_DISPATCH_PROJECT` starts the workshop workflow
 (`.github/workflows/workshop.yml`, see `docs/workshop/actions.md`) every hour,
 because GitHub starts a repository's own scheduled runs hours late

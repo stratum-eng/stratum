@@ -303,8 +303,10 @@ export interface Env {
    * The Stratum project, as `@namespace/slug`, linked to the GitHub repository
    * this instance is built and deployed from. Set, a 5-minute check raises an
    * operational alert when production has trailed the branch head for longer
-   * than {@link DEPLOY_LAG_MINUTES} with no CI run on its way (SI-81). Unset,
-   * the default, the check does nothing. See `src/services/deploy-lag.ts`.
+   * than {@link DEPLOY_LAG_MINUTES} with no CI run on its way (SI-81), and
+   * comments "Deployed to production" on each change merged in Stratum once a
+   * build carrying it runs (SI-296). Unset, the default, both do nothing. See
+   * `src/services/deploy-lag.ts` and `src/services/deployed-notes.ts`.
    */
   DEPLOY_LAG_PROJECT?: string;
   /** The branch production deploys from, for the deploy-lag check. Default `main`. */
