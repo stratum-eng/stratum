@@ -9356,7 +9356,8 @@ components:
     MergeFreezeChange:
       description: >-
         The freeze after a change to it. Freezing adds `settled`,
-        `landedWhileFreezing` and `message`; lifting answers the plain freeze.
+        `landedWhileFreezing`, `landedTruncated` and `message`; lifting answers
+        the plain freeze.
       allOf:
         - $ref: "#/components/schemas/MergeFreeze"
         - type: object
@@ -9382,6 +9383,12 @@ components:
                 properties:
                   changeId: { type: string }
                   title: { type: string, nullable: true }
+            landedTruncated:
+              type: boolean
+              description: >-
+                More than 20 changes merged while freezing, so
+                `landedWhileFreezing` names only the first 20. False otherwise,
+                including when the list could not be read.
             message:
               type: string
               description: What is now true, in a sentence, and what to check when `settled` is false

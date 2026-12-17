@@ -374,9 +374,10 @@ still be opened, evaluated, reviewed and promoted, and a
 [break-glass resync](#resync-from-github-break-glass) still runs.
 
 A freeze also waits out a merge whose final push was already under way when
-it was written. Freezing answers only once every such merge has finished, up to
-about 30 seconds, and names the changes that merged in the meantime (see
-[Freeze or lift](#freeze-or-lift)). When the answer says `"settled": true`,
+it was written. Freezing answers once every such merge has finished, or after
+about 30 seconds if one has not, and names the changes that merged in the
+meantime (see [Freeze or lift](#freeze-or-lift)). The answer says which of the
+two happened. When the answer says `"settled": true`,
 no merge can land on `main` until the freeze is lifted. One thing can still
 move it: the post-merge check of a merge that landed before the freeze does not
 wait for the freeze, so if that check fails, its automatic revert can still
@@ -424,7 +425,7 @@ settings page posts a form with `frozen` set to `true` or `false` and is
 answered with a redirect.
 
 Freezing waits, after the freeze is written, for any merge that was already
-pushing, and its answer adds three fields to the shape above:
+pushing, and its answer adds four fields to the shape above:
 
 ```json
 {
@@ -434,6 +435,7 @@ pushing, and its answer adds three fields to the shape above:
   "frozenAt": "2026-12-16T15:04:05.000Z",
   "settled": true,
   "landedWhileFreezing": [{ "changeId": "chg_0a1b2c", "title": "Fix the login redirect" }],
+  "landedTruncated": false,
   "message": "Merges are frozen: any merge that was already landing has finished, and no new merge can start. 1 change merged while the freeze was being set, and is on main: chg_0a1b2c."
 }
 ```
@@ -447,6 +449,9 @@ pushing, and its answer adds three fields to the shape above:
 - `landedWhileFreezing` lists the changes recorded as merged since the request
   began, at most 20, oldest first. They are on `main`. It is `null` if they
   could not be read.
+- `landedTruncated` is `true` when more than 20 changes merged in that time,
+  so `landedWhileFreezing` names only the first 20; read `main` for the rest.
+  It is `false` otherwise, including when the list could not be read.
 - `message` says the same in a sentence, and what to check when `settled` is
   `false`.
 

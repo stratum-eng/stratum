@@ -72,7 +72,7 @@ const MAX_MERGE_FREEZE_BODY_BYTES = 8192;
 export const MERGE_FREEZE_NOTICES = {
   frozen: "Merges are frozen. Nothing merges into this project until the freeze is lifted.",
   "frozen-landed":
-    "Merges are frozen. A change merged while the freeze was being set, so main moved once more; nothing else is landing, and nothing merges until the freeze is lifted.",
+    "Merges are frozen. Changes merged while the freeze was being set, so main moved; nothing else is landing, and nothing merges until the freeze is lifted.",
   "frozen-unsettled":
     "Merges are frozen and no new merge can start, but Stratum could not confirm that a merge already landing has finished. Read main now, wait a minute, and read it again: no merge should have landed, though a post-merge check may still push a revert of an earlier merge.",
   lifted: "The freeze is lifted. Changes can merge again.",
@@ -111,6 +111,8 @@ export interface FreezeSettlement {
   settled: boolean;
   /** Changes recorded as merged since this request began; null if they could not be read. */
   landedWhileFreezing: Array<{ changeId: string; title: string | null }> | null;
+  /** More changes merged than `landedWhileFreezing` names; it holds only the first LANDED_LIMIT. */
+  landedTruncated: boolean;
   /** One sentence for the admin: what is now true, and what to check. */
   message: string;
 }
@@ -133,21 +135,28 @@ async function mergedSince(
   logger: Logger,
   projectId: string,
   since: string,
-): Promise<FreezeSettlement["landedWhileFreezing"]> {
+): Promise<Pick<FreezeSettlement, "landedWhileFreezing" | "landedTruncated">> {
   try {
+    // One row past the limit tells a full list from a cut one.
     const rows = await db
       .prepare(
         "SELECT id, title FROM changes WHERE project_id = ? AND merged_at >= ? ORDER BY merged_at, id LIMIT ?",
       )
-      .bind(projectId, since, LANDED_LIMIT)
+      .bind(projectId, since, LANDED_LIMIT + 1)
       .all<{ id: string; title: string | null }>();
-    return (rows.results ?? []).map((row) => ({ changeId: row.id, title: row.title }));
+    const results = rows.results ?? [];
+    return {
+      landedWhileFreezing: results
+        .slice(0, LANDED_LIMIT)
+        .map((row) => ({ changeId: row.id, title: row.title })),
+      landedTruncated: results.length > LANDED_LIMIT,
+    };
   } catch (error) {
     logger.warn("Could not read the changes merged while freezing", {
       projectId,
       error: error instanceof Error ? error.message : String(error),
     });
-    return null;
+    return { landedWhileFreezing: null, landedTruncated: false };
   }
 }
 
@@ -184,12 +193,17 @@ export async function settleAfterFreeze(
     }
   }
   const landed = await mergedSince(env.DB, logger, projectId, since);
-  return { settled, landedWhileFreezing: landed, message: settlementMessage(settled, landed) };
+  return {
+    settled,
+    ...landed,
+    message: settlementMessage(settled, landed.landedWhileFreezing, landed.landedTruncated),
+  };
 }
 
 function settlementMessage(
   settled: boolean,
   landed: FreezeSettlement["landedWhileFreezing"],
+  truncated: boolean,
 ): string {
   if (!settled) {
     return "Merges are frozen and no new merge can start, but Stratum could not confirm that a merge already landing has finished. Read main now, wait a minute, and read it again: no merge should have landed, though a post-merge check may still push a revert of an earlier merge.";
@@ -201,6 +215,9 @@ function settlementMessage(
   }
   if (landed.length === 0) return `${head} None merged while the freeze was being set.`;
   const ids = landed.map((change) => change.changeId).join(", ");
+  if (truncated) {
+    return `${head} More than ${landed.length} changes merged while the freeze was being set, and are on main. The first ${landed.length}: ${ids}. Read main to see the rest.`;
+  }
   const count = landed.length === 1 ? "1 change" : `${landed.length} changes`;
   return `${head} ${count} merged while the freeze was being set, and ${landed.length === 1 ? "is" : "are"} on main: ${ids}.`;
 }
@@ -327,6 +344,7 @@ app.on(["PUT", "POST"], "/:namespace/:slug/merge-freeze", async (c) => {
       wasFrozen: current.data !== null,
       settled: settlement.settled,
       landed: settlement.landedWhileFreezing?.length ?? null,
+      landedTruncated: settlement.landedTruncated,
     });
     if (!json) return back(settlementNotice(settlement));
     return ok({ ...(await toMergeFreezeView(c.env.DB, logger, saved.data)), ...settlement });
