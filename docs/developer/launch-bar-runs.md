@@ -11,5 +11,8 @@ The launch bars, from `tests/review-eval/launch-bar.json`:
 
 A bar reads `unknown` when the run can't say: no price for the model, or bar cases left out.
 
+Before asking for a run, run `npm run eval:review -- --launch-bar --estimate` with the run's flags
+and quote the low and high figures it prints. It calls no model.
+
 | Date | Commit | Reviewer | Budget | Repeats | Bar recall placed | Median $/review | Mean $/review | Recall bar | Cost bar |
 |---|---|---|---|---|---|---|---|---|---|
