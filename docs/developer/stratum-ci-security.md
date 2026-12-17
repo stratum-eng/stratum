@@ -6,6 +6,15 @@ from GitHub to Stratum ([forge mode cutover](forge-mode-cutover.md)). Until
 the cutover both run, and the GitHub jobs stay as they are. This page records
 what runs where, and the decision on code scanning (SI-291).
 
+> **Decided Dec 16, 2026: these checks stay on GitHub Actions after the
+> cutover.** Our project's CI executor stays paused, so the cutover removes
+> `.stratum/ci.yaml` (step 0 of the [runbook](forge-mode-cutover.md)), and the
+> steps below with it. `security.yml`'s **Dependency audit** and **Secret scan**
+> run on each change's draft checks pull request and reach Stratum through the
+> policy's `github_checks` entry (SI-301), shown on the change and not
+> required, as on GitHub today. The steps below come back from git history if
+> the executor is turned on for the project.
+
 ## What runs
 
 | Check | GitHub Actions | Stratum CI step | Required in Stratum |
