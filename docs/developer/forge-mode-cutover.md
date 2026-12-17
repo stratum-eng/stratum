@@ -789,13 +789,15 @@ wrong before the cutover.
    stays off (`WORKSHOP` not `on`) until it merges in Stratum.
 9. **The docs site deploys from GitHub: decided, it stays there (SI-298).**
    `docs.yml` deploys it on pushes to `main`, which the mirror's pushes are.
-10. **Previews and Claude Code review: decided, off (SI-298).** Previews were
-    turned off in SI-170 (PR #904), with no separate previews account, decided
-    by Jordan on Dec 16. Claude Code review (`claude-review.yml`) skips draft
-    pull requests, so it does not run on the checks pull requests, and it is
-    not moved into Stratum: Stratum's own AI review runs on every change and is
-    the review of record. The workflow file stays until a cleanup change
-    removes it, which needs a person's promote.
+10. **Previews off; Claude Code review not part of the forge flow: decided
+    (SI-298).** Previews were turned off in SI-170 (PR #904), with no separate
+    previews account, decided by Jordan on Dec 16. Claude Code review
+    (`claude-review.yml`) is not disabled: it still runs on any pull request
+    marked ready. It skips drafts, and the checks pull requests stay drafts, so
+    it does not run in the forge flow, and it is not moved into Stratum:
+    Stratum's own AI review runs on every change and is the review of record.
+    Nobody should mark a checks pull request ready. The workflow file stays
+    until a cleanup change removes it, which needs a person's promote.
 11. **Dependency updates need a person each time.** Without SI-120, each
     Dependabot pull request is an `external` change that a maintainer imports,
     confirming the contributor agreement, and someone else approves.
