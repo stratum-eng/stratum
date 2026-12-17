@@ -62,3 +62,23 @@ export async function artifactsRepoExists(
     return !/not[ _-]?found|404|does not exist|no such/i.test(message);
   }
 }
+
+/**
+ * Whether `get` returned a handle for the Artifacts repo `name`: the strict
+ * counterpart of `artifactsRepoExists`. A failed read answers false here, so
+ * a caller that refuses a name only when the repo is known to exist (SI-312)
+ * never blames a transient error on the name.
+ */
+export async function artifactsRepoSeen(
+  artifacts: ArtifactsNamespace,
+  name: string,
+): Promise<boolean> {
+  try {
+    const handle = await artifacts.get(name);
+    if (handle == null) return false;
+    disposeRpc(handle);
+    return true;
+  } catch {
+    return false;
+  }
+}

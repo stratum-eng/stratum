@@ -55,7 +55,7 @@ import {
 } from "../storage/git-ops";
 import { writeIndexFromTree } from "../storage/index-from-tree";
 import { projectRepoName } from "../storage/project-repo";
-import { artifactsRepoExists, forkArtifactsRepo } from "../storage/rpc-dispose";
+import { artifactsRepoExists, artifactsRepoSeen, forkArtifactsRepo } from "../storage/rpc-dispose";
 import {
   type FencedProject,
   forgetHotIndexTree,
@@ -175,9 +175,38 @@ app.post("/:namespace/:slug/workspaces", async (c) => {
   if (body instanceof Response) return body;
   const workspaceName = isValidSlug(body.name) ? body.name : `ws-${Date.now()}`;
 
+  // A workspace's storage repo is named after the workspace alone, and that
+  // namespace is shared by every project (SI-312). A name already used here,
+  // or by any other project's workspace, is refused with a 409 rather than
+  // failing the fork with a 500. The message never says which project holds
+  // the name.
+  const nameTaken = () =>
+    c.json(
+      {
+        error: `The workspace name "${workspaceName}" is already in use. Pick another name, or leave the name out to get a generated one.`,
+        code: "WORKSPACE_NAME_TAKEN",
+      },
+      409,
+    );
+  const existing = await getWorkspace(c.env.STATE, project.id, workspaceName, logger);
+  if (existing.success) return nameTaken();
+
   // The repo the project's remote names, which outlives a move (SI-254).
   const artifactsRepoName = projectRepoName(project);
-  const forked = await forkArtifactsRepo(c.env.ARTIFACTS, artifactsRepoName, workspaceName);
+  let forked: { remote: string };
+  try {
+    forked = await forkArtifactsRepo(c.env.ARTIFACTS, artifactsRepoName, workspaceName);
+  } catch (error) {
+    if (await artifactsRepoSeen(c.env.ARTIFACTS, workspaceName)) return nameTaken();
+    logger.error("Failed to fork workspace", error instanceof Error ? error : undefined, {
+      workspaceName,
+      projectId: project.id,
+    });
+    return c.json(
+      { error: "Could not create the workspace's repository. Try again.", code: "ARTIFACTS_ERROR" },
+      502,
+    );
+  }
 
   const setResult = await setWorkspace(
     c.env.STATE,
