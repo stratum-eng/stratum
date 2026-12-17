@@ -23,7 +23,9 @@ Enabling a mirror puts the project in forge mode. While the mirror is enabled:
   (`409 PUSH_MIRROR_ENABLED`), and a push to the GitHub repository does not
   trigger a sync;
 - promoting a change to a GitHub pull request is refused
-  (`409 PUSH_MIRROR_ENABLED`).
+  (`409 PUSH_MIRROR_ENABLED`). Changes merge in Stratum instead, and the change
+  page offers Merge, not Promote. The API's change and project responses say
+  so as `mergeIn: "stratum"`, so agents skip the promote step.
 - If Stratum cannot read whether a project has a mirror, it refuses both with
   `503 PUSH_MIRROR_UNKNOWN` and tries again later. It never treats a failed
   read as "no mirror", and it ignores pull request events from GitHub in the

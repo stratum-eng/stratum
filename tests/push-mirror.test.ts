@@ -1618,7 +1618,47 @@ describe("forge mode excludes layer mode", () => {
       .run(PROJECT_ID);
     const res = await json("/api/changes/chg_promote/github-pr", cookies.admin, "POST", {});
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ code: "PUSH_MIRROR_ENABLED" });
+    const body = (await res.json()) as { code: string; error: string };
+    expect(body.code).toBe("PUSH_MIRROR_ENABLED");
+    // The refusal names what to do instead (SI-317).
+    expect(body.error).toContain("Merge the change in Stratum instead");
+    expect(body.error).toContain("stratum_merge_change");
+  });
+
+  it("says where a change merges: GitHub in layer mode, Stratum once the mirror is on (SI-317)", async () => {
+    const stored = JSON.parse((await env.STATE.get("project:@acme:app")) ?? "{}");
+    await env.STATE.put(
+      "project:@acme:app",
+      JSON.stringify({ ...stored, sourceUrl: `https://github.com/${MIRROR_REPO}` }),
+    );
+    raw
+      .prepare(
+        "INSERT INTO changes (id, project, project_id, workspace, status) VALUES ('chg_where', '@acme/app', ?, 'ws', 'accepted')",
+      )
+      .run(PROJECT_ID);
+    const read = async (path: string) =>
+      (await (await request(path, cookies.admin, { method: "GET" })).json()) as {
+        mergeIn?: string;
+      };
+
+    expect((await read("/api/changes/chg_where")).mergeIn).toBe("github");
+    expect((await read("/api/projects/@acme/app")).mergeIn).toBe("github");
+
+    await configureMirror();
+    expect((await read("/api/changes/chg_where")).mergeIn).toBe("stratum");
+    expect((await read("/api/projects/@acme/app")).mergeIn).toBe("stratum");
+
+    // An unknown answer is left out rather than guessed.
+    const unread = await withMirrorUnreadable(() => read("/api/changes/chg_where"));
+    expect(unread.mergeIn).toBeUndefined();
+  });
+
+  it("says a project with no GitHub repository merges in Stratum (SI-317)", async () => {
+    const stored = JSON.parse((await env.STATE.get("project:@acme:app")) ?? "{}");
+    const { sourceUrl: _source, githubUrl: _github, ...unlinked } = stored;
+    await env.STATE.put("project:@acme:app", JSON.stringify(unlinked));
+    const res = await request("/api/projects/@acme/app", cookies.admin, { method: "GET" });
+    expect(((await res.json()) as { mergeIn?: string }).mergeIn).toBe("stratum");
   });
 
   it("skips the project in the scheduled auto-sync", async () => {

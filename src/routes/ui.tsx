@@ -1932,8 +1932,25 @@ export async function promotesToGitHub(
   logger: Logger,
   project: ProjectEntry,
 ): Promise<boolean> {
-  if (githubRepoKey(project) === null) return false;
-  return (await pushMirrorMode(env.DB, logger, project.id)) !== "forge";
+  return (await mergeTargetOf(env, logger, project)).layerMode;
+}
+
+/**
+ * Both answers the change page needs from one read of the mirror (SI-317):
+ * whether accepted changes are promoted to GitHub (`layerMode`, as
+ * {@link promotesToGitHub}), and whether the project is linked to GitHub but
+ * mirrors to it, so changes merge here (`mergesInStratum`). A failed read is
+ * neither: the page keeps the linked project's Promote label, as before, and
+ * the promote route checks again.
+ */
+async function mergeTargetOf(
+  env: Pick<Env, "DB">,
+  logger: Logger,
+  project: ProjectEntry,
+): Promise<{ layerMode: boolean; mergesInStratum: boolean }> {
+  if (githubRepoKey(project) === null) return { layerMode: false, mergesInStratum: false };
+  const mode = await pushMirrorMode(env.DB, logger, project.id);
+  return { layerMode: mode !== "forge", mergesInStratum: mode === "forge" };
 }
 
 // GET /p/:name/changes — Changes list
@@ -2295,7 +2312,7 @@ app.get("/changes/:id", async (c) => {
       overlaps={overlaps.get(change.id) ?? []}
       externalPullRequest={externalPullRequest}
       requireContributorAgreement={requireContributorAgreement}
-      layerMode={await promotesToGitHub(c.env, logger, projectResult.data)}
+      {...(await mergeTargetOf(c.env, logger, projectResult.data))}
       {...(importNotice(c.req.query("import")) !== undefined
         ? { importNotice: importNotice(c.req.query("import")) as string }
         : {})}

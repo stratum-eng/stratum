@@ -13,7 +13,8 @@
  * resources, sampling — is capability-gated, and we advertise only `tools` and
  * `prompts` (SI-230), so a well-behaved client never asks for the rest.
  */
-import { PromptRequestError, getPrompt, promptListing } from "./prompts";
+import type { MergeIn } from "../services/merge-target";
+import { PROJECT_REF, PromptRequestError, getPrompt, promptListing } from "./prompts";
 import type { ToolDef } from "./tools";
 import { staleToolListHint, toolListVersion, toolListing } from "./tools";
 
@@ -101,6 +102,12 @@ export interface McpContext {
   /** Reported in the `initialize` handshake. Read from package.json at build
    * time by the caller so the wire version cannot drift from the release. */
   serverVersion: string;
+  /**
+   * Where a project's changes merge, read as the caller (SI-317), so the
+   * `first-change` prompt gives only the steps that apply. Undefined, or an
+   * answer of undefined, leaves both branches in the text.
+   */
+  mergeInFor?: (project: string) => Promise<MergeIn | undefined>;
 }
 
 interface InitializeParams {
@@ -122,6 +129,31 @@ function negotiateVersion(params: unknown): string {
 interface CallToolParams {
   name?: unknown;
   arguments?: unknown;
+}
+
+/**
+ * Where the `first-change` prompt's project merges, read as the caller, or
+ * undefined. Only a valid project reference is looked up; anything else is
+ * left for `getPrompt` to refuse. A failed lookup (no such project, no access,
+ * a storage error) answers undefined, so the prompt keeps both branches and
+ * says nothing about a project the caller can't read.
+ */
+async function promptMergeIn(
+  ctx: McpContext,
+  params: { name?: unknown; arguments?: unknown },
+): Promise<MergeIn | undefined> {
+  if (ctx.mergeInFor === undefined || params.name !== "first-change") return undefined;
+  const args = params.arguments;
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return undefined;
+  const project = (args as Record<string, unknown>).project;
+  if (typeof project !== "string") return undefined;
+  const ref = project.trim();
+  if (!PROJECT_REF.test(ref)) return undefined;
+  try {
+    return await ctx.mergeInFor(ref);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -196,7 +228,11 @@ export async function handleMessage(
       if (isNotification) return null;
       const params = (message.params ?? {}) as { name?: unknown; arguments?: unknown };
       try {
-        return rpcResult(id, getPrompt(params.name, params.arguments));
+        const mergeIn = await promptMergeIn(ctx, params);
+        return rpcResult(
+          id,
+          getPrompt(params.name, params.arguments, mergeIn !== undefined ? { mergeIn } : {}),
+        );
       } catch (error) {
         if (error instanceof PromptRequestError) {
           return rpcError(id, JSON_RPC.INVALID_PARAMS, error.message);

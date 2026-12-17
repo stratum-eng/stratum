@@ -142,6 +142,11 @@ interface ChangeDetailProps {
    * to promote" rather than "Ready to merge" (the Changes list says the same).
    */
   layerMode?: boolean;
+  /**
+   * Whether the project is linked to GitHub and mirrors to it (forge mode,
+   * SI-317): changes merge here, Promote is not offered, and the page says so.
+   */
+  mergesInStratum?: boolean;
   /** Whether the current user may submit review verdicts. */
   canReview?: boolean;
   /**
@@ -647,6 +652,7 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
   requireContributorAgreement = false,
   importNotice,
   layerMode = false,
+  mergesInStratum = false,
   diffContext = null,
   canReview = false,
   mergeFreeze,
@@ -728,7 +734,10 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
     (change.status === "approved" && change.evalPassed === true);
   // Every action here is for project writers: the routes refuse anyone else, so
   // a reader of a public project is not offered buttons that can only fail.
-  const canPromote = !hasGithubPr && canReview && promotable;
+  // Only a project in layer mode promotes: in forge mode every promote is
+  // refused with PUSH_MIRROR_ENABLED, and an unlinked project has nowhere to
+  // promote to, so the button could only fail (SI-317).
+  const canPromote = !hasGithubPr && canReview && promotable && layerMode;
   const canPush =
     hasGithubPr &&
     canReview &&
@@ -854,6 +863,12 @@ export const ChangeDetailPage: FC<ChangeDetailProps> = ({
                   {githubPrNumber !== undefined && <> #{githubPrNumber}</>}
                 </a>{" "}
                 on GitHub.
+              </p>
+            )}
+            {!hasGithubPr && mergesInStratum && !TERMINAL_STATUSES.includes(change.status) && (
+              <p class="text-muted" data-merges-in-stratum>
+                This project mirrors to GitHub, so this change merges here in Stratum, not as a
+                GitHub pull request. The mirror then pushes the merge to GitHub.
               </p>
             )}
             {hasGithubPr && !fromGithub && (
