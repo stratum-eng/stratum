@@ -4594,8 +4594,10 @@ paths:
           required: false
           description: |
             The `nextCursor` of the previous page: only marks after the last
-            one that page returned. Opaque; anything this route did not return
-            is refused with 400.
+            one that page returned. Opaque: pass it back unchanged. A value
+            that isn't a well-formed cursor is refused with 400; a well-formed
+            one that wasn't returned only moves where the page starts, within
+            this project's marks.
           schema: { type: string, maxLength: 1024, pattern: "^[A-Za-z0-9_-]+$" }
       responses:
         "200":
