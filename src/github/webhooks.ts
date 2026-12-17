@@ -26,6 +26,8 @@ import { getWorkspace } from "../storage/state";
 import { getSyncStatus, isSyncInProgress, setSyncInProgress } from "../storage/sync";
 import { type Env, projectDefaultBranch } from "../types";
 import { type Logger, createLogger } from "../utils/logger";
+import { readTextWithLimit } from "../utils/request-body";
+import { payloadTooLarge } from "../utils/response";
 import { DEFAULT_CLONE_DEPTH } from "../utils/validation";
 import { handleGitHubChecksEvent } from "./actions-checks";
 import { invalidateInstallationCache } from "./app-auth";
@@ -35,6 +37,20 @@ import { applyPullRequestClosed, changeProjectScope } from "./pr-reconcile";
 const app = new Hono<{ Bindings: Env }>();
 
 /**
+ * The largest webhook body this endpoint reads. GitHub caps payloads at 25 MB,
+ * but nothing handled here needs near that: pull request, review, check and
+ * authorization events are tens of KB. The two that grow are `push`, whose
+ * commit file lists are never read here (only `ref`, `after` and the
+ * repository are), and `installation` / `installation_repositories`, whose
+ * repository lists run to roughly 200 bytes a repository, so 5 MB still holds
+ * some 25,000 of them. A Worker holds the bytes, the decoded string and the
+ * parsed object at once, so a 25 MB cap would put one request near the
+ * isolate's memory limit. A push over this cap only loses its webhook-started
+ * sync; the project still syncs on its next push or a manual sync.
+ */
+export const MAX_GITHUB_WEBHOOK_BODY_BYTES = 5 * 1024 * 1024;
+
+/**
  * Verify GitHub webhook signature
  */
 async function verifyWebhookSignature(
@@ -42,6 +58,11 @@ async function verifyWebhookSignature(
   signature: string,
   secret: string,
 ): Promise<boolean> {
+  // GitHub always sends `sha256=` and the hex digest. Anything else is refused
+  // outright; this looks only at what the caller sent, never at the secret.
+  const prefix = "sha256=";
+  if (!signature.startsWith(prefix)) return false;
+
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
@@ -51,7 +72,7 @@ async function verifyWebhookSignature(
     ["sign"],
   );
 
-  const sigBytes = hexToBytes(signature.replace("sha256=", ""));
+  const sigBytes = hexToBytes(signature.slice(prefix.length));
   const expectedSig = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
 
   // Constant-time comparison to prevent timing attacks
@@ -804,8 +825,17 @@ app.post("/", async (c) => {
     return c.json({ error: "Webhook not configured" }, 501);
   }
 
-  // Get raw payload for signature verification
-  const payload = await c.req.text();
+  // Read the raw payload for signature verification under a byte cap, before
+  // any HMAC or JSON parse runs on it: anyone can POST here, and an unbounded
+  // read would buffer whatever they send. A declared Content-Length over the
+  // cap is refused without reading; the cap is also enforced while reading,
+  // since Content-Length can be absent or wrong.
+  const read = await readTextWithLimit(c, MAX_GITHUB_WEBHOOK_BODY_BYTES, logger);
+  if (read.tooLarge) {
+    logger.warn("GitHub webhook body over the size limit", { deliveryId, eventType });
+    return payloadTooLarge(`request body too large (max ${MAX_GITHUB_WEBHOOK_BODY_BYTES} bytes)`);
+  }
+  const payload = read.text;
 
   // Verify signature
   const isValid = await verifyWebhookSignature(payload, signature, webhookSecret);
@@ -816,6 +846,16 @@ app.post("/", async (c) => {
 
   logger.info("Received valid GitHub webhook", { eventType, deliveryId });
 
+  // Parse before the delivery is claimed below: a body that is not JSON will
+  // never process, and must not use up its delivery id.
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(payload);
+  } catch {
+    logger.warn("Invalid JSON payload");
+    return c.json({ error: "Invalid JSON" }, 400);
+  }
+
   // Check for duplicate delivery (idempotency)
   const deliveryKey = `webhook_delivery:${deliveryId}`;
   const existingDelivery = await c.env.STATE.get(deliveryKey);
@@ -824,17 +864,10 @@ app.post("/", async (c) => {
     return c.json({ received: true, duplicate: true });
   }
 
-  // Record delivery immediately to prevent race conditions
+  // Claim the delivery before processing, so a copy that arrives while this
+  // one is still running is skipped. The claim is released below if the
+  // processing throws (SI-314).
   await c.env.STATE.put(deliveryKey, Date.now().toString(), { expirationTtl: 86400 }); // 24 hour retention
-
-  // Parse payload
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(payload);
-  } catch {
-    logger.warn("Invalid JSON payload");
-    return c.json({ error: "Invalid JSON" }, 400);
-  }
 
   // Process based on event type
   try {
@@ -944,6 +977,23 @@ app.post("/", async (c) => {
       eventType,
       deliveryId,
     });
+
+    // Release the claim, so a redelivery of this delivery (GitHub keeps its
+    // X-GitHub-Delivery id when one is redelivered) runs again instead of
+    // being skipped as a duplicate for a day. Safe because what throws here
+    // can run twice: the pull request, review, installation, checks and
+    // mirror handlers read state before they write, and their writes are
+    // upserts or status moves; a push throws before its enqueue, or after it,
+    // where a second sync job only fetches the same commits again. A failed
+    // release leaves today's behaviour: the redelivery is skipped.
+    try {
+      await c.env.STATE.delete(deliveryKey);
+    } catch (releaseError) {
+      logger.warn("Could not release a failed webhook delivery for redelivery", {
+        deliveryId,
+        error: releaseError instanceof Error ? releaseError.message : String(releaseError),
+      });
+    }
 
     // Track webhook failure for monitoring
     await trackWebhookFailure(
