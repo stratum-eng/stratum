@@ -166,8 +166,6 @@ export function unfinishedReviewCause(reason: string): UnfinishedReviewCause {
  */
 export const CANARY_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 
-const CANARY_POLICY: EvalPolicy = { evaluators: [{ type: "llm", model: CANARY_MODEL }] };
-
 /**
  * Most models the canary reviews with in a day, {@link CANARY_MODEL} included
  * (SI-255). Each costs two cases and up to two tries a case.
@@ -184,11 +182,11 @@ export const CANARY_IN_USE = "in-use";
 export const IN_USE_WINDOW_DAYS = 7;
 
 /**
- * The longest one try of an added model's case may take. A reviewer job may
- * have up to 15 minutes, but the canary runs inside the daily cron, which has
- * 15 minutes for everything. The added models and their cases run side by
- * side, so a case tried twice takes at most twice this, after the canary's own
- * model (two cases, two tries of at most 30 seconds): about 10 minutes in all.
+ * The longest one try of a canary case may take. A reviewer job may have up
+ * to 15 minutes, but the canary runs inside the daily cron, which has 15
+ * minutes for everything. Every model and case runs side by side, the
+ * canary's own model included (SI-251), so a case tried twice takes at most
+ * twice this: 8 minutes in all.
  */
 export const MAX_CANARY_ATTEMPT_MS = 240_000;
 
@@ -297,7 +295,8 @@ export async function canaryExtraModels(
 }
 
 /**
- * The time an added model gets: the reviewer-job budget when `ASYNC_REVIEW`
+ * The time a model the canary checks gets, its own model and the added ones
+ * alike (SI-251): the reviewer-job budget when `ASYNC_REVIEW`
  * runs reviews as jobs and `ASYNC_REVIEW_TIMEOUT_MS` gives jobs a budget of
  * their own; otherwise the inline timeout a policy that names the model gets.
  * The budget is capped at {@link MAX_CANARY_ATTEMPT_MS} so the canary fits in
@@ -401,7 +400,7 @@ async function attemptCanaryCase(
   evaluator: LLMEvaluator,
   testCase: ReviewCase,
   logger: Logger,
-  policy: EvalPolicy = CANARY_POLICY,
+  policy: EvalPolicy,
 ): Promise<string | null> {
   const result = await reviewCase(evaluator, testCase, policy, logger);
   // A provider failure comes back as an error; `runEvaluation` records its
@@ -443,10 +442,10 @@ export async function runEvaluationCanary(
   // Through the operator's gateway, like every review call, so its spend
   // limit and logs see the canary too. The binding gets the same deadline as
   // the evaluator, as on a real review, so neither gives up first.
-  const evaluatorWith = (timeoutMs?: number) =>
+  const evaluatorWith = (timeoutMs: number) =>
     new LLMEvaluator(
       new WorkersAiProvider(ai, {
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        timeoutMs,
         ...operatorGateway(
           env.REVIEW_AI_GATEWAY_ID,
           { stratum_source: "canary" },
@@ -455,43 +454,51 @@ export async function runEvaluationCanary(
         zeroDataRetention: gatewayZdrEnabled(env.AI_GATEWAY_ZDR),
       }),
     );
-  const evaluator = evaluatorWith();
-
-  const findings: string[] = [];
-  for (const testCase of CANARY_CASES) {
-    const first = await attemptCanaryCase(evaluator, testCase, logger);
-    if (first === null) continue;
-    const second = await attemptCanaryCase(evaluator, testCase, logger);
-    if (second !== null) findings.push(second);
-  }
+  // Every model, the canary's own included, is checked with the time a real
+  // review of it gets on this instance (SI-251): on an instance that runs
+  // reviews as jobs, no review is held to the 30-second inline timeout, so a
+  // canary that was would report a model as broken that reviews fine. Models
+  // and cases run side by side, so the canary fits in its cron.
+  const checkModel = async (model: string) => {
+    const { policy, label } = await canaryPath(model, env);
+    const entry = policy.evaluators[0] as LlmEvaluatorConfig;
+    const evaluator = evaluatorWith(llmTimeoutMs(entry));
+    const outcomes = await Promise.all(
+      CANARY_CASES.map(async (testCase) => {
+        const first = await attemptCanaryCase(evaluator, testCase, logger, policy);
+        if (first === null) return null;
+        return attemptCanaryCase(evaluator, testCase, logger, policy);
+      }),
+    );
+    return {
+      model,
+      label,
+      found: outcomes.filter((outcome): outcome is string => outcome !== null),
+    };
+  };
 
   // The models projects really review with, when the operator asks (SI-255).
-  // Side by side, so the canary fits in its cron; each finding names its
-  // model and the time it was given.
+  // Each of their findings names its model and the time it was given.
   const discovered = await canaryExtraModels(env, logger, now);
   const extras = discovered.models;
   const unknown = discovered.unknown === true ? { modelsUnknown: true as const } : {};
+  const [own, perModel] = await Promise.all([
+    checkModel(CANARY_MODEL),
+    Promise.all(extras.map(checkModel)),
+  ]);
+  const findings: string[] = [...own.found];
+  if (own.found.length > 0) {
+    logger.warn("Evaluation canary: the canary's model failed", {
+      model: CANARY_MODEL,
+      time: own.label,
+      failing: own.found.length,
+    });
+  }
   if (extras.length === 0) return { skipped: false, findings, ...unknown };
-  const perModel = await Promise.all(
-    extras.map(async (model) => {
-      const { policy, label } = await canaryPath(model, env);
-      const entry = policy.evaluators[0] as LlmEvaluatorConfig;
-      const evaluator = evaluatorWith(llmTimeoutMs(entry));
-      const outcomes = await Promise.all(
-        CANARY_CASES.map(async (testCase) => {
-          const first = await attemptCanaryCase(evaluator, testCase, logger, policy);
-          if (first === null) return null;
-          return attemptCanaryCase(evaluator, testCase, logger, policy);
-        }),
-      );
-      const found = outcomes
-        .filter((outcome): outcome is string => outcome !== null)
-        .map((outcome) => `\`${model}\` (${label}): ${outcome}`);
-      return { model, found };
-    }),
-  );
   const failingModels = perModel.filter(({ found }) => found.length > 0).map(({ model }) => model);
-  for (const { found } of perModel) findings.push(...found);
+  for (const { model, label, found } of perModel) {
+    findings.push(...found.map((outcome) => `\`${model}\` (${label}): ${outcome}`));
+  }
   logger.info("Evaluation canary: added models checked", {
     models: extras.length,
     failing: failingModels.length,
@@ -724,6 +731,7 @@ function nativeReadSummary(counts: NativeReadCount[]): string {
 function alertBody(
   findings: string[],
   model: string,
+  time: string | undefined,
   found: { blocking: boolean; advisory: boolean; extraModels?: string[]; nativeReads?: boolean },
 ): string {
   return [
@@ -738,7 +746,7 @@ function alertBody(
         ]
       : []),
     "Where to look:",
-    `- The canary reviews with \`${model}\`. Workers AI retires models; check its deprecation notices at https://developers.cloudflare.com/changelog/product/workers-ai/`,
+    `- The canary reviews with \`${model}\`${time === undefined ? "" : ` (${time})`}. Workers AI retires models; check its deprecation notices at https://developers.cloudflare.com/changelog/product/workers-ai/`,
     ...(found.extraModels !== undefined && found.extraModels.length > 0
       ? [
           `- A finding that starts with another model's name comes from \`CANARY_EXTRA_MODELS\`, which checks the models projects review with: ${found.extraModels.map((m) => `\`${m}\``).join(", ")}. Look at that model's provider, and the AI Gateway logs for calls tagged \`stratum_source: canary\`.`,
@@ -789,6 +797,12 @@ export async function runEvaluationHealthCheck(
   const nativeReads = await countNativeReadFallbacks(env);
   const blocking = [...(canary.skipped ? [] : canary.findings), ...counted.findings];
   const findings = [...blocking, ...advisory.findings, ...nativeReads.findings];
+  // The time the canary's own model was given, so the alert says what a
+  // timeout finding was measured against.
+  const canaryTime =
+    !canary.skipped && canary.findings.length > 0
+      ? (await canaryPath(CANARY_MODEL, env)).label
+      : undefined;
 
   // With nothing found but a count that couldn't read its runs, the check
   // can't say evaluation is healthy, so an open alert stays open.
@@ -796,7 +810,7 @@ export async function runEvaluationHealthCheck(
     findings.length > 0
       ? await raiseOpsAlert(env, logger, {
           title: EVALUATION_HEALTH_ALERT_TITLE,
-          body: alertBody(findings, CANARY_MODEL, {
+          body: alertBody(findings, CANARY_MODEL, canaryTime, {
             blocking: blocking.length > 0,
             advisory: advisory.findings.length > 0,
             ...(!canary.skipped && canary.failingModels !== undefined
