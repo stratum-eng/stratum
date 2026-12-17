@@ -1582,6 +1582,7 @@ paths:
                 autoSyncEnabled: { type: boolean }
                 syncFrequency:
                   type: integer
+                  minimum: 1
                   description: Minutes between auto-syncs
       responses:
         "200":
@@ -1594,6 +1595,17 @@ paths:
                   success: { type: boolean }
                   autoSyncEnabled: { type: boolean }
                   syncFrequency: { type: integer }
+        "400":
+          description: >-
+            The body is not a JSON object, `autoSyncEnabled` is not a boolean, or
+            `syncFrequency` is not a positive whole number (code `INVALID_INPUT`).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+                  code: { type: string }
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
