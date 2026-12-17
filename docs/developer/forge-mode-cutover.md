@@ -176,10 +176,12 @@ produces no runs, and GitHub's ruleset gates merges.
 removal to Stratum, and step 3 checks it there.
 
 ```bash
-gh api "repos/$REPO/contents/.stratum/ci.yaml?ref=main" --silent && echo "STILL THERE" || echo "removed"
+gh api -i "repos/$REPO/contents/.stratum/ci.yaml?ref=main" 2>/dev/null | head -1
 ```
 
-`gh` prints a `404` for the missing file and then `removed`.
+`HTTP/2.0 404 Not Found` means the file is gone. `200` means it is still
+there. Any other status (401, 403, 5xx) or no output says nothing about the
+file: stop and find out why before going on.
 
 **Rollback:** nothing to undo for the cutover. In layer mode the file's absence
 changes nothing. Put it back only if the project's CI executor is turned on
@@ -334,7 +336,7 @@ merge. It came over in step 2, so check it now. The `merge:` block should read:
 | `requiredEvaluators` | `["secret_scan"]` | The secret scan must have passed. |
 | `allowForce` | `false` | No force merge. |
 | `requireFreshBase` | `true` | A change evaluated on an old base re-evaluates first (`409 STALE_BASE`). |
-| `requiredChecks` | `["Lint", "Type Check", "Unit Tests", "Integration Tests"]` | The GitHub Actions jobs of `pr-checks.yml`, run on a draft pull request from `stratum/checks/<change id>` and read back through the App (SI-301). `Dependency audit` and `Secret scan` from `security.yml` are read back too and shown on the change, but do not block the merge, as on GitHub today. |
+| `requiredChecks` | `["Lint", "Type Check", "Unit Tests", "Integration Tests"]` | The GitHub Actions jobs of `pr-checks.yml`, run on a draft pull request from `stratum/checks/<change id>` and read back through the App (SI-301). `Dependency audit` and `Secret scan` from `security.yml` are read back too and shown on the change, but are not required checks, as on GitHub today. Stratum's own `secret_scan` evaluator (`requiredEvaluators` above) still gates every merge. |
 
 The `github_checks` entry under `evaluators:` must name those six jobs, from
 `.github/workflows/pr-checks.yml` and `.github/workflows/security.yml` only.
@@ -654,7 +656,8 @@ curl -s "$STRATUM_URL/api/projects/$PROJECT/deployments?limit=5" \
   -K "$STRATUM_AUTH" | jq '.deployments[] | {name, status}'
 # Within five minutes of the merge, the checks pull request is closed and its
 # branch deleted.
-gh pr list -R "$REPO" --state open --search "head:stratum/checks/" --json number,headRefName
+gh pr list -R "$REPO" --state open --limit 200 --json number,headRefName \
+  --jq '.[] | select(.headRefName | startswith("stratum/checks/"))'
 ```
 
 The mirror is `ok` with `lastPushedSha` equal to GitHub's `main`. The newest

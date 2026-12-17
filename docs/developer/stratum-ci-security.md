@@ -12,7 +12,8 @@ what runs where, and the decision on code scanning (SI-291).
 > steps below with it. `security.yml`'s **Dependency audit** and **Secret scan**
 > run on each change's draft checks pull request and reach Stratum through the
 > policy's `github_checks` entry (SI-301), shown on the change and not
-> required, as on GitHub today. The steps below come back from git history if
+> required checks, as on GitHub today. Stratum's own `secret_scan` evaluator
+> still gates every merge. The steps below come back from git history if
 > the executor is turned on for the project.
 
 ## What runs
