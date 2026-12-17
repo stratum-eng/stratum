@@ -69,7 +69,7 @@ function makeEnv(overrides: Partial<Env> = {}, lastSeen: string | null = PREVIOU
 }
 
 /** A fake GitHub answering the compare call, recording the paths asked for. */
-function fakeGitHub(compare: { status: number; body?: unknown }) {
+function fakeGitHub(compare: { status: number; body?: unknown }, repoStatus = 404) {
   const calls: string[] = [];
   const doFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -77,6 +77,11 @@ function fakeGitHub(compare: { status: number; body?: unknown }) {
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer tok");
     if (url.pathname.includes("/compare/")) {
       return new Response(JSON.stringify(compare.body ?? {}), { status: compare.status });
+    }
+    if (url.pathname === "/repos/stratum-eng/stratum") {
+      return new Response(JSON.stringify({ full_name: "stratum-eng/stratum" }), {
+        status: repoStatus,
+      });
     }
     return new Response("not found", { status: 404 });
   });
@@ -274,6 +279,54 @@ describe("noteDeployedChanges (SI-296)", () => {
     expect(kv.store.get(DEPLOYED_NOTES_KEY)).toBe(PREVIOUS);
   });
 
+  it("moves past a stored commit GitHub can't compare when it can still read the repository", async () => {
+    for (const status of [404, 422]) {
+      vi.mocked(logger.warn).mockClear();
+      const { env, kv } = makeEnv();
+      const id = await mergedChange(env, CURRENT);
+      const github = fakeGitHub({ status }, 200);
+      expect(await run(env, github)).toEqual({
+        status: "rebased",
+        commit: CURRENT,
+        previous: PREVIOUS,
+      });
+      expect(github.calls.at(-1)).toBe("/repos/stratum-eng/stratum");
+      expect(kv.store.get(DEPLOYED_NOTES_KEY)).toBe(CURRENT);
+      expect(await notes(env, id)).toEqual([]);
+      expect(logger.warn).toHaveBeenCalledWith(
+        "Deployed-change notes moved past a range GitHub can't compare",
+        expect.objectContaining({ status }),
+      );
+    }
+  });
+
+  it("keeps the stored commit on a 404 when the repository can't be read either", async () => {
+    const { env, kv } = makeEnv();
+    const github = fakeGitHub({ status: 404 }, 404);
+    expect(await run(env, github)).toEqual({
+      status: "skipped",
+      why: "GitHub compare answered 404",
+    });
+    expect(kv.store.get(DEPLOYED_NOTES_KEY)).toBe(PREVIOUS);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Deployed-change notes could not compare; retrying next tick",
+      expect.objectContaining({ status: 404 }),
+    );
+  });
+
+  it("keeps the stored commit when a change can't be read, so the next tick retries it", async () => {
+    const { env, kv } = makeEnv();
+    await mergedChange(env, CURRENT);
+    const github = fakeGitHub(ahead([CURRENT]));
+    const prepare = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, "prepare").mockImplementation((query: string) => {
+      if (query.startsWith("SELECT * FROM changes WHERE id")) throw new Error("D1 down");
+      return prepare(query);
+    });
+    expect(await run(env, github)).toEqual({ status: "skipped", why: "the check failed" });
+    expect(kv.store.get(DEPLOYED_NOTES_KEY)).toBe(PREVIOUS);
+  });
+
   it("keeps the last commit when GitHub's compare fails, so the next tick retries", async () => {
     const { env, kv } = makeEnv();
     await mergedChange(env, CURRENT);
@@ -282,6 +335,7 @@ describe("noteDeployedChanges (SI-296)", () => {
       status: "skipped",
       why: "GitHub compare answered 502",
     });
+    expect(github.calls).toHaveLength(1);
     expect(kv.store.get(DEPLOYED_NOTES_KEY)).toBe(PREVIOUS);
   });
 
