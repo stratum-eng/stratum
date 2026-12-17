@@ -281,10 +281,13 @@ Nothing here starts without the CTO's OK on a monthly number.
 
 **CI.**
 
-1. Turn the existing executor back on for `@stratum/stratum`: restore
-   `.stratum/ci.yaml` from git history (cutover step 0's rollback) and remove
-   the project from `CI_CHECKS_PAUSED_PROJECTS`. This is the cheapest path,
-   because it is built and tested.
+1. Turn the existing executor back on for `@stratum/stratum`: restore the
+   header and check steps of `.stratum/ci.yaml` from git history (cutover step
+   0's rollback) and remove the project from `CI_CHECKS_PAUSED_PROJECTS`.
+   Leave out its `deploy:` section, which deploys the same Workers as
+   `ci.yml`: deploys stay on `ci.yml` until the steps below move them, so two
+   systems never deploy the same Worker. This is the cheapest path, because
+   it is built and tested.
 2. If step orchestration needs to be durable, move the executor's step loop
    onto a Workflow inside the executor Worker, using Workflows directly rather
    than `@cloudflare/ci`. The executor keeps its bindings as they are (no
@@ -301,15 +304,19 @@ Nothing here starts without the CTO's OK on a monthly number.
 
 1. After the forge-mode cutover and the move to Stratum's own Cloudflare
    account (SI-170).
-2. Connect the staging Worker first, with a deploy command that runs what
-   `ci.yml`'s staging job runs: migrations, queues, deploy, smoke test. Remove
-   the staging job from `ci.yml` in the same change, so two systems never
-   deploy the same Worker.
-3. Keep production on `ci.yml` until there is a documented way to order
-   production after staging, an approval step, and an account-owned token with
-   D1 edit. Then move it the same way.
-4. Rollback at either stage: disconnect the Worker in Workers Builds and put
-   the job back in `ci.yml`.
+2. Move staging and production together, not staging first. In `ci.yml`,
+   `production-guard` and `deploy-production` both list `deploy-staging` in
+   `needs`, so removing the staging job alone would stop the whole workflow,
+   and with it production deploys and the rule that production follows a
+   passing staging run of the same commit.
+3. Wait until Workers Builds has a documented way to deploy production only
+   after staging succeeded for the same commit, an approval step, and an
+   account-owned token with D1 edit. Then connect both Workers, with deploy
+   commands that run what `ci.yml`'s jobs run (migrations, queues, deploy,
+   smoke test), and remove both deploy jobs and their guards from `ci.yml` in
+   the same change, so two systems never deploy the same Worker.
+4. Rollback: disconnect both Workers in Workers Builds and put the deploy
+   jobs and their guards back in `ci.yml`.
 
 ## When to revisit
 
@@ -343,7 +350,7 @@ Nothing here starts without the CTO's OK on a monthly number.
   the same reasons, and because the external-PR profile, base-read config and
   tree verification would all have to be rebuilt on top of it.
 - **Workers Builds for deploys now.** Rejected under Question 2: it costs
-  nothing, but it loses staging-then-production ordering and the approval
+  nothing, but it lacks staging-then-production ordering and an approval
   step, needs a person's token with D1 edit, and the source it would deploy
   from is not authoritative until the cutover runs.
 
