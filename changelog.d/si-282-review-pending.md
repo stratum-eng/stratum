@@ -1,2 +1,0 @@
-### Added
-- **Agents can tell when the AI review is still running.** A change's API answer (`GET /api/changes/{id}`, and so `stratum_get_change`) now has `reviewPending: true` while the AI review on its latest evaluation runs in the background, when the change can already read `accepted`. The tool's description and the `first-change` prompt tell agents to wait for it to be false before reading findings or promoting. Promoting is still allowed, and its answer carries `reviewPending` too (SI-282).
