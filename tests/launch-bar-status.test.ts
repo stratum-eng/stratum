@@ -1,0 +1,535 @@
+import { describe, expect, it } from "vitest";
+import {
+  type FetchLike,
+  type ProductionRead,
+  bareModel,
+  isCostReportComment,
+  launchBarStatus,
+  parseCostReportComment,
+  parseLaunchBarRuns,
+  readProductionCost,
+  renderLaunchBarStatus,
+  tokenFromFile,
+} from "../scripts/launch-bar-status";
+import {
+  REVIEW_COST_REPORT_TITLE,
+  type ReviewCostRow,
+  reportBody,
+  reportHeading,
+  summarizeReviewCosts,
+} from "../src/billing/review-cost-report";
+import { type LaunchBarThresholds, launchBarVerdict } from "./review-eval/launch-bar";
+import {
+  type LaunchBarRun,
+  launchBarRow,
+  launchBarRunsHeader,
+} from "./review-eval/launch-bar-record";
+
+// The launch bar page (SI-321): recall and both cost figures in one table.
+
+const BARS: LaunchBarThresholds = { minBarRecallPlaced: 0.83, maxMedianDollarsPerReview: 0.06 };
+const LUNA = "openai/gpt-5.6-luna";
+const SCOUT = "@cf/meta/llama-4-scout-17b-16e-instruct";
+const WEEK = { start: "2026-12-07", last: "2026-12-13" };
+
+/** A recorded run, written by the recorder itself so the parser reads what it writes. */
+function recordedRow(
+  overrides: Partial<LaunchBarRun> & { found?: number; missing?: number } = {},
+): string {
+  const { found = 11, missing = 0, ...rest } = overrides;
+  const median = rest.medianDollars === undefined && "medianDollars" in rest ? undefined : 0.0123;
+  return launchBarRow({
+    ranAt: new Date("2026-12-18T03:00:00Z"),
+    commit: "0a648a0346b3",
+    reviewer: `openai ${LUNA} (reasoning low)`,
+    budget: "reviewer job, 600 s per review (wrangler.toml)",
+    repeats: 1,
+    recallByRound: [found / 12],
+    medianDollars: median,
+    meanDollars: median,
+    verdict: launchBarVerdict({
+      barFound: found,
+      barExpected: 12,
+      barMissing: missing,
+      medianDollars: median,
+    }),
+    ...rest,
+  });
+}
+
+function runsFile(...rows: string[]): string {
+  return `${launchBarRunsHeader()}${rows.map((row) => `${row}\n`).join("")}`;
+}
+
+/** Report rows: `usd` per review, one row each, on `model`. */
+function costRows(usd: readonly number[], model: string | null = LUNA): ReviewCostRow[] {
+  return usd.map((value, i) => ({
+    usd_micros: Math.round(value * 1_000_000),
+    llm_tokens: 1000,
+    llm_model: model,
+    has_review: 1,
+    scope: "full",
+    change_id: `chg_${i}`,
+  }));
+}
+
+/** The comment the weekly job posts, built by the job's own functions. */
+function reportComment(rows: readonly ReviewCostRow[], week = WEEK): string {
+  return `${reportHeading(week)}\n\n${reportBody(summarizeReviewCosts(rows))}`;
+}
+
+/** Ten reviews: median $0.01, 90th percentile $0.03. */
+const UNDER_BAR = [0.005, 0.008, 0.01, 0.01, 0.01, 0.01, 0.01, 0.02, 0.03, 0.04];
+/** Median $0.08. */
+const OVER_BAR = [0.05, 0.07, 0.08, 0.08, 0.09, 0.1];
+
+function readFrom(comment: string): ProductionRead {
+  const cost = parseCostReportComment(comment);
+  if (cost === null) throw new Error("fixture did not parse");
+  return { status: "read", issue: 12, cost };
+}
+
+describe("the recorded runs", () => {
+  it("reads no runs from the header alone", () => {
+    expect(parseLaunchBarRuns(launchBarRunsHeader())).toEqual([]);
+  });
+
+  it("reads the committed history", async () => {
+    const { readFileSync } = await import("node:fs");
+    const text = readFileSync(
+      new URL("../docs/developer/launch-bar-runs.md", import.meta.url),
+      "utf8",
+    );
+    expect(Array.isArray(parseLaunchBarRuns(text))).toBe(true);
+  });
+
+  it("reads a row the recorder wrote, newest last", () => {
+    const runs = parseLaunchBarRuns(
+      runsFile(recordedRow({ found: 6 }), recordedRow({ found: 11, commit: "b1b2b3" })),
+    );
+    expect(runs).toHaveLength(2);
+    expect(runs[1]).toEqual({
+      date: "2026-12-18",
+      commit: "b1b2b3",
+      reviewer: `openai ${LUNA} (reasoning low)`,
+      recall: 0.92,
+      recallText: "0.92 (11.0 of 12)",
+      recallComplete: true,
+      medianDollars: 0.0123,
+    });
+  });
+
+  it("reads no price, no bar cases and left-out bar cases", () => {
+    const [noPrice] = parseLaunchBarRuns(runsFile(recordedRow({ medianDollars: undefined })));
+    expect(noPrice?.medianDollars).toBeUndefined();
+    const [leftOut] = parseLaunchBarRuns(runsFile(recordedRow({ missing: 2 })));
+    expect(leftOut?.recallComplete).toBe(false);
+    const [none] = parseLaunchBarRuns(
+      runsFile(
+        recordedRow({
+          recallByRound: [],
+          verdict: launchBarVerdict({
+            barFound: 0,
+            barExpected: 0,
+            barMissing: 0,
+            medianDollars: 0.01,
+          }),
+        }),
+      ),
+    );
+    expect(none?.recall).toBeUndefined();
+    expect(none?.recallText).toBe("no bar cases");
+  });
+
+  it("skips rows with the wrong number of cells and tables before the header", () => {
+    const text = `| A | B |\n|---|---|\n| 1 | 2 |\n${runsFile("| 2026-12-18 | short |", recordedRow())}`;
+    expect(parseLaunchBarRuns(text)).toHaveLength(1);
+  });
+});
+
+describe("the weekly report comment", () => {
+  it("reads the median, 90th percentile, reviews, models and week the job writes", () => {
+    const cost = parseCostReportComment(reportComment(costRows(UNDER_BAR)));
+    expect(cost).toEqual({
+      week: WEEK,
+      overall: { medianUsd: 0.01, p90Usd: 0.03, reviews: 10 },
+      models: [{ model: LUNA, reviews: 10, medianUsd: 0.01 }],
+    });
+  });
+
+  it("reads several models, a model not recorded, and thousands of reviews", () => {
+    const many = Array.from({ length: 1200 }, () => 0.02);
+    const rows = [...costRows(many), ...costRows([0.1, 0.2], SCOUT), ...costRows([0.3], null)];
+    const cost = parseCostReportComment(reportComment(rows));
+    expect(cost?.overall?.reviews).toBe(1203);
+    expect(cost?.models).toEqual([
+      { model: LUNA, reviews: 1200, medianUsd: 0.02 },
+      { model: SCOUT, reviews: 2, medianUsd: 0.15 },
+      { model: null, reviews: 1, medianUsd: 0.3 },
+    ]);
+  });
+
+  it("reads a week when no review called a model", () => {
+    expect(parseCostReportComment(reportComment([]))).toEqual({
+      week: WEEK,
+      overall: null,
+      models: [],
+    });
+  });
+
+  it("is not fooled by the marked findings table after the cost table", () => {
+    const body = reportBody(summarizeReviewCosts(costRows(UNDER_BAR)), {
+      rows: [{ model: SCOUT, verify: true, useful: 3, wrong: 1 }],
+      complete: true,
+    });
+    const cost = parseCostReportComment(`${reportHeading(WEEK)}\n\n${body}`);
+    expect(cost?.models.map((row) => row.model)).toEqual([LUNA]);
+  });
+
+  it("refuses a comment that is not a report, or whose figures are gone", () => {
+    expect(parseCostReportComment("Looks good to me")).toBeNull();
+    expect(isCostReportComment("Looks good to me")).toBe(false);
+    expect(parseCostReportComment(`${reportHeading(WEEK)}\n\nfigures lost`)).toBeNull();
+  });
+});
+
+describe("the launch bar status", () => {
+  it("says recall is not recorded when no run is", () => {
+    const status = launchBarStatus({
+      runs: [],
+      production: { status: "unknown", why: "no token" },
+      thresholds: BARS,
+    });
+    expect(status.summary).toContain("recall: not recorded");
+    expect(status.rows.map((row) => [row.bar, row.from, row.figure, row.outcome])).toEqual([
+      ["recall", "eval", "not recorded", "unknown"],
+      ["cost", "eval", "not recorded", "unknown"],
+      ["cost", "production", "unknown (no token)", "unknown"],
+    ]);
+    expect(status.costOfRecord).toBe("unknown");
+    const text = renderLaunchBarStatus(status, BARS);
+    expect(text).toContain("recall at least 0.83 placed, median under $0.06 per review");
+    expect(text).toContain("recall: not recorded");
+    expect(text).toContain("unknown (no token)");
+  });
+
+  it("passes both bars on a passing run and a production median under the bar", () => {
+    const status = launchBarStatus({
+      runs: parseLaunchBarRuns(runsFile(recordedRow())),
+      production: readFrom(reportComment(costRows(UNDER_BAR))),
+      thresholds: BARS,
+    });
+    expect(status.rows.map((row) => row.outcome)).toEqual(["pass", "pass", "pass"]);
+    expect(status.summary).toEqual(["recall: pass", "cost: pass (production)"]);
+    expect(status.costOfRecord).toBe("production");
+    expect(status.notes).toEqual([]);
+    const production = status.rows[2];
+    expect(production?.from).toBe(`production 2026-12-07 to 2026-12-13, ${LUNA}`);
+    expect(production?.figure).toBe("median $0.01, 90th percentile $0.03, 10 reviews");
+    expect(status.rows[0]?.needed).toBe("at least 0.83 placed");
+  });
+
+  it("fails the cost bar on a production median over $0.06", () => {
+    const status = launchBarStatus({
+      runs: parseLaunchBarRuns(runsFile(recordedRow())),
+      production: readFrom(reportComment(costRows(OVER_BAR))),
+      thresholds: BARS,
+    });
+    expect(status.rows[1]?.outcome).toBe("pass");
+    expect(status.rows[2]?.outcome).toBe("fail");
+    expect(status.summary).toEqual(["recall: pass", "cost: fail (production)"]);
+  });
+
+  it("shows a model mismatch between the eval and production, and judges on the eval", () => {
+    const status = launchBarStatus({
+      runs: parseLaunchBarRuns(runsFile(recordedRow({ reviewer: `workers-ai ${SCOUT}` }))),
+      production: readFrom(reportComment(costRows(UNDER_BAR))),
+      thresholds: BARS,
+    });
+    expect(status.costOfRecord).toBe("eval");
+    expect(status.summary).toEqual(["recall: pass", "cost: pass (eval)"]);
+    expect(status.notes.join("\n")).toContain(
+      `Model mismatch: the eval ran workers-ai ${SCOUT}; production ran ${LUNA}.`,
+    );
+    expect(status.notes[0]).toContain("no figure for llama-4-scout-17b-16e-instruct");
+    expect(renderLaunchBarStatus(status, BARS)).toContain("Model mismatch");
+  });
+
+  it("gives the eval model's own production median when production ran several", () => {
+    const rows = [...costRows(UNDER_BAR), ...costRows(OVER_BAR, SCOUT)];
+    const status = launchBarStatus({
+      runs: parseLaunchBarRuns(runsFile(recordedRow({ reviewer: `workers-ai ${SCOUT}` }))),
+      production: readFrom(reportComment(rows)),
+      thresholds: BARS,
+    });
+    expect(status.costOfRecord).toBe("production");
+    expect(status.rows[2]?.from).toContain(`${LUNA} (10), ${SCOUT} (6)`);
+    expect(status.notes).toEqual([
+      `Production for ${SCOUT} alone: median $0.08 over 6 reviews. The production row is judged on this figure.`,
+    ]);
+    // The week's overall median is under the bar, but the eval model's own is over it.
+    expect(status.rows[2]?.outcome).toBe("fail");
+    expect(status.summary).toContain("cost: fail (production)");
+  });
+
+  it("judges against the bars as they are now, not as recorded", () => {
+    const status = launchBarStatus({
+      runs: parseLaunchBarRuns(runsFile(recordedRow({ found: 10 }))),
+      production: { status: "unknown", why: "no token" },
+      thresholds: { minBarRecallPlaced: 0.9, maxMedianDollarsPerReview: 0.01 },
+    });
+    expect(status.rows.map((row) => row.outcome)).toEqual(["fail", "fail", "unknown"]);
+    expect(status.notes).toEqual([
+      "The cost bar of record is unknown until production is read; the eval row stands in.",
+    ]);
+  });
+
+  it("leaves recall unknown when bar cases were left out, and cost unknown with no price", () => {
+    const status = launchBarStatus({
+      runs: parseLaunchBarRuns(runsFile(recordedRow({ missing: 1, medianDollars: undefined }))),
+      production: readFrom(reportComment([])),
+      thresholds: BARS,
+    });
+    expect(status.rows.map((row) => row.outcome)).toEqual(["unknown", "unknown", "unknown"]);
+    expect(status.rows[1]?.figure).toBe("no price");
+    expect(status.rows[2]?.figure).toBe("no review called a model that week");
+    expect(status.costOfRecord).toBe("eval");
+  });
+
+  it("takes production as the bar of record when no run is recorded", () => {
+    const status = launchBarStatus({
+      runs: [],
+      production: readFrom(reportComment(costRows(UNDER_BAR))),
+      thresholds: BARS,
+    });
+    expect(status.summary).toEqual(["recall: not recorded", "cost: pass (production)"]);
+  });
+
+  it("keeps a pipe in a cell from breaking the table", () => {
+    const status = launchBarStatus({
+      runs: [],
+      production: { status: "unknown", why: "a | b" },
+      thresholds: BARS,
+    });
+    expect(renderLaunchBarStatus(status, BARS)).toContain("unknown (a / b)");
+  });
+});
+
+describe("bare model names", () => {
+  it("compares the eval's label with the report's model", () => {
+    expect(bareModel(`openai ${LUNA} (reasoning low)`)).toBe("gpt-5.6-luna");
+    expect(bareModel(LUNA)).toBe("gpt-5.6-luna");
+    expect(bareModel("agent codex:gpt-5.6-luna#high (bar cases only)")).toBe("gpt-5.6-luna");
+    expect(bareModel(`workers-ai ${SCOUT}`)).toBe("llama-4-scout-17b-16e-instruct");
+  });
+});
+
+// --------------------------------------------------------------------------
+// Reading through the Stratum API, with a stub in place of the network.
+
+const BASE = "https://stratum.test";
+const TOKEN = "stm_test_secret_value";
+
+type Call = { url: string; init: RequestInit };
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function stubApi(routes: Record<string, () => Response>): { fetch: FetchLike; calls: Call[] } {
+  const calls: Call[] = [];
+  return {
+    calls,
+    fetch: async (url, init) => {
+      calls.push({ url, init });
+      const path = url.slice(BASE.length);
+      const route = Object.keys(routes).find((prefix) => path.startsWith(prefix));
+      return route ? (routes[route] as () => Response)() : json({ error: "not found" }, 404);
+    },
+  };
+}
+
+const ISSUES = "/api/projects/%40stratum/stratum/issues?";
+const system = { authorId: "system", authorType: "agent" };
+
+describe("reading production's cost", () => {
+  const read = (fetch: FetchLike, project = "@stratum/stratum") =>
+    readProductionCost({ base: BASE, token: TOKEN, project, fetch });
+
+  it("reads the newest report on the newest system issue, with GET and no redirects", async () => {
+    const api = stubApi({
+      [ISSUES]: () =>
+        json({
+          issues: [
+            { number: 5, title: REVIEW_COST_REPORT_TITLE, ...system },
+            { number: 40, title: REVIEW_COST_REPORT_TITLE, ...system },
+            // Someone else's issue with the same title is not the report's.
+            { number: 90, title: REVIEW_COST_REPORT_TITLE, authorId: "user_1" },
+            { number: 41, title: `${REVIEW_COST_REPORT_TITLE} notes`, ...system },
+          ],
+          hasMore: false,
+          nextOffset: null,
+        }),
+      "/api/projects/%40stratum/stratum/issues/40/comments": () =>
+        json({
+          comments: [
+            {
+              ...system,
+              body: reportComment(costRows(OVER_BAR), { start: "2026-11-30", last: "2026-12-06" }),
+            },
+            { ...system, body: reportComment(costRows(UNDER_BAR)) },
+            // Anyone can comment: a report-shaped comment by a person is not a report.
+            { authorId: "user_1", body: reportComment(costRows([5])) },
+            { ...system, body: "Not a report" },
+          ],
+        }),
+    });
+    const result = await read(api.fetch);
+    expect(result).toEqual({
+      status: "read",
+      issue: 40,
+      cost: parseCostReportComment(reportComment(costRows(UNDER_BAR))),
+    });
+    expect(api.calls.map((call) => call.url)).toEqual([
+      `${BASE}${ISSUES}q=Weekly%20AI%20review%20cost&limit=100`,
+      `${BASE}/api/projects/%40stratum/stratum/issues/40/comments?limit=500&offset=0`,
+    ]);
+    for (const call of api.calls) {
+      expect(call.init.method).toBe("GET");
+      expect(call.init.redirect).toBe("error");
+      expect(call.init.body).toBeUndefined();
+      expect((call.init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+    }
+  });
+
+  it("pages through the comments to the newest", async () => {
+    const page = (offset: number) =>
+      Array.from({ length: offset === 0 ? 500 : 3 }, (_, i) => ({
+        ...system,
+        body:
+          offset > 0 && i === 2
+            ? reportComment(costRows(OVER_BAR))
+            : reportComment(costRows(UNDER_BAR)),
+      }));
+    const api = stubApi({
+      [ISSUES]: () => json({ issues: [{ number: 7, title: REVIEW_COST_REPORT_TITLE, ...system }] }),
+      "/api/projects/%40stratum/stratum/issues/7/comments?limit=500&offset=0": () =>
+        json({ comments: page(0) }),
+      "/api/projects/%40stratum/stratum/issues/7/comments?limit=500&offset=500": () =>
+        json({ comments: page(500) }),
+    });
+    const result = await read(api.fetch);
+    expect(result.status === "read" && result.cost.overall?.medianUsd).toBe(0.08);
+    expect(api.calls).toHaveLength(3);
+  });
+
+  it("falls back to an older issue when the newest has no report yet", async () => {
+    const api = stubApi({
+      [ISSUES]: () =>
+        json({
+          issues: [
+            { number: 9, title: REVIEW_COST_REPORT_TITLE, ...system },
+            { number: 3, title: REVIEW_COST_REPORT_TITLE, ...system },
+          ],
+        }),
+      "/api/projects/%40stratum/stratum/issues/9/comments": () => json({ comments: [] }),
+      "/api/projects/%40stratum/stratum/issues/3/comments": () =>
+        json({ comments: [{ ...system, body: reportComment(costRows(UNDER_BAR)) }] }),
+    });
+    expect(await read(api.fetch)).toMatchObject({ status: "read", issue: 3 });
+  });
+
+  it("is unknown, with the reason and never the token, when a read fails", async () => {
+    const refused = await read(stubApi({ [ISSUES]: () => json({ error: "no" }, 401) }).fetch);
+    expect(refused).toEqual({
+      status: "unknown",
+      why: "GET /api/projects/%40stratum/stratum/issues?q=Weekly%20AI%20review%20cost&limit=100 answered 401",
+    });
+
+    const unreachable = await read(async () => {
+      throw new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
+    });
+    expect(unreachable.status).toBe("unknown");
+    expect(unreachable.status === "unknown" && unreachable.why).toContain(
+      "fetch failed: unexpected redirect",
+    );
+
+    const timedOut = await read(async () => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    });
+    expect(timedOut.status === "unknown" && timedOut.why).toContain("timed out");
+
+    const notJson = await read(async () => new Response("<html>", { status: 200 }));
+    expect(notJson.status === "unknown" && notJson.why).toContain("did not answer JSON");
+
+    for (const result of [refused, unreachable, timedOut, notJson]) {
+      expect(JSON.stringify(result)).not.toContain(TOKEN);
+    }
+  });
+
+  it("is unknown when there is no report issue, no report, or the report can't be read", async () => {
+    expect(await read(stubApi({ [ISSUES]: () => json({ issues: [] }) }).fetch)).toEqual({
+      status: "unknown",
+      why: `no "${REVIEW_COST_REPORT_TITLE}" issue in @stratum/stratum`,
+    });
+
+    const noReport = stubApi({
+      [ISSUES]: () => json({ issues: [{ number: 2, title: REVIEW_COST_REPORT_TITLE, ...system }] }),
+      "/api/projects/%40stratum/stratum/issues/2/comments": () => json({ comments: [] }),
+    });
+    expect(await read(noReport.fetch)).toEqual({
+      status: "unknown",
+      why: "no weekly report has been posted yet",
+    });
+
+    const broken = stubApi({
+      [ISSUES]: () => json({ issues: [{ number: 2, title: REVIEW_COST_REPORT_TITLE, ...system }] }),
+      "/api/projects/%40stratum/stratum/issues/2/comments": () =>
+        json({ comments: [{ ...system, body: `${reportHeading(WEEK)}\n\nfigures lost` }] }),
+    });
+    expect(await read(broken.fetch)).toEqual({
+      status: "unknown",
+      why: "the newest report on issue #2 could not be read",
+    });
+  });
+
+  it("refuses a project that is not @namespace/slug without a request", async () => {
+    const api = stubApi({});
+    expect(await read(api.fetch, "stratum")).toEqual({
+      status: "unknown",
+      why: "project must be @namespace/slug, not stratum",
+    });
+    expect(api.calls).toHaveLength(0);
+  });
+});
+
+describe("the token file", () => {
+  const io = (mode: number, text: string, isFile = true) => ({
+    stat: () => ({ isFile: () => isFile, mode }),
+    read: () => text,
+  });
+
+  it("reads a token only its owner can read", () => {
+    expect(tokenFromFile("/t", io(0o100600, `${TOKEN}\n`))).toBe(TOKEN);
+  });
+
+  it("refuses a file others can read, a directory, an empty file, or more than a token", () => {
+    expect(() => tokenFromFile("/t", io(0o100644, TOKEN))).toThrow("can be read by others");
+    expect(() => tokenFromFile("/t", io(0o100640, TOKEN))).toThrow("can be read by others");
+    expect(() => tokenFromFile("/t", io(0o40700, TOKEN, false))).toThrow("not a regular file");
+    expect(() => tokenFromFile("/t", io(0o100600, "  \n"))).toThrow("is empty");
+    expect(() => tokenFromFile("/t", io(0o100600, `${TOKEN} extra`))).toThrow("one token");
+  });
+
+  it("never puts the file's contents in an error", () => {
+    expect.assertions(1);
+    try {
+      tokenFromFile("/t", io(0o100600, `${TOKEN} extra`));
+    } catch (error) {
+      expect((error as Error).message).not.toContain(TOKEN);
+    }
+  });
+});
