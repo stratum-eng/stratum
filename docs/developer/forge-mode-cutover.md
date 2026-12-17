@@ -257,7 +257,7 @@ into the project in Stratum.
      -K "$STRATUM_AUTH" \
      -H "Content-Type: application/json" \
      -d '{"frozen": true, "reason": "Forge mode cutover (SI-292)"}' \
-     | jq '{frozen, settled, landedWhileFreezing, message}'
+     | jq '{frozen, settled, landedWhileFreezing, landedTruncated, message}'
    ```
 
    Or, in the project's **Settings**, under **Merge freeze**, choose
@@ -286,7 +286,9 @@ freeze went on (up to about 30 seconds) and says how that went:
   checks finish.
   `landedWhileFreezing` lists the changes that merged while the freeze was
   being set. If it lists any, Stratum's `main` moved after the freeze began:
-  look at those changes and decide what to do with them before step 2.
+  look at those changes and decide what to do with them before step 2. It
+  names at most 20; `"landedTruncated": true` means more merged, so read
+  `main` for the rest.
 - `"settled": false`: the freeze is on, but Stratum could not confirm that a
   merge in flight has finished. Read Stratum's `main` now, wait a minute, and
   read it again. No merge should have landed; the only new commit you might see

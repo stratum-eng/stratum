@@ -115,6 +115,7 @@ interface FreezeBody {
   frozen?: boolean;
   settled?: boolean;
   landedWhileFreezing?: Array<{ changeId: string; title: string | null }> | null;
+  landedTruncated?: boolean;
   message?: string;
   reason?: string | null;
   frozenBy?: string | null;
@@ -857,6 +858,7 @@ describe("a merge already landing when the freeze is written (SI-300)", () => {
       { changeId: "chg_late_1", title: "First" },
       { changeId: "chg_late_2", title: null },
     ]);
+    expect(two.body.landedTruncated).toBe(false);
     expect(two.body.message).toContain(
       "2 changes merged while the freeze was being set, and are on main: chg_late_1, chg_late_2.",
     );
@@ -874,6 +876,46 @@ describe("a merge already landing when the freeze is written (SI-300)", () => {
     expect(unread.status).toBe(200);
     expect(unread.body).toMatchObject({ settled: true, landedWhileFreezing: null });
     expect(unread.body.message).toContain("could not read which changes merged");
+  });
+
+  it("names the first 20 merged changes and says when more merged", async () => {
+    const ids = Array.from({ length: 21 }, (_, i) => `chg_many_${String(i).padStart(2, "0")}`);
+    env.REPO_DO = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        settleMerges: async () => {
+          for (const id of ids) markMerged(id, null);
+          return { settled: true, pending: 0 };
+        },
+      }),
+    } as unknown as Env["REPO_DO"];
+    const many = await freeze(bearer(ADMIN_TOKEN), { frozen: true });
+    expect(many.status).toBe(200);
+    expect(many.body.landedTruncated).toBe(true);
+    expect(many.body.landedWhileFreezing?.map((change) => change.changeId)).toEqual(
+      ids.slice(0, 20),
+    );
+    expect(many.body.message).toContain(
+      "More than 20 changes merged while the freeze was being set, and are on main. The first 20:",
+    );
+    expect(many.body.message).not.toContain("chg_many_20");
+  });
+
+  it("names exactly 20 merged changes without saying more merged", async () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `chg_twenty_${String(i).padStart(2, "0")}`);
+    env.REPO_DO = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        settleMerges: async () => {
+          for (const id of ids) markMerged(id, null);
+          return { settled: true, pending: 0 };
+        },
+      }),
+    } as unknown as Env["REPO_DO"];
+    const twenty = await freeze(bearer(ADMIN_TOKEN), { frozen: true });
+    expect(twenty.body.landedTruncated).toBe(false);
+    expect(twenty.body.landedWhileFreezing).toHaveLength(20);
+    expect(twenty.body.message).toContain("20 changes merged while the freeze was being set");
   });
 
   it("tells the settings page whether merges settled", async () => {
@@ -913,7 +955,7 @@ describe("a merge already landing when the freeze is written (SI-300)", () => {
     } as unknown as Env["REPO_DO"];
     const landed = await post();
     expect(landed).toBe("/@acme/app/settings?merges=frozen-landed#merge-freeze");
-    expect(await settingsPage(landed)).toContain("A change merged while the freeze was being set");
+    expect(await settingsPage(landed)).toContain("Changes merged while the freeze was being set");
 
     // No RepoDO to wait on: nothing can say a merge in flight has finished.
     env.REPO_DO = undefined as unknown as Env["REPO_DO"];
