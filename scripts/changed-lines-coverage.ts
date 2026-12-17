@@ -35,6 +35,47 @@ export function isMeasured(path: string): boolean {
 }
 
 /**
+ * A path as git writes it in a diff header. Git wraps a path holding unusual
+ * characters in double quotes with C-style escapes (`"b/src/a\"b.ts"`, octal
+ * bytes for non-ASCII), and leaves any other path bare.
+ */
+export function unquotePath(raw: string): string {
+  if (!(raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"'))) return raw;
+  const body = raw.slice(1, -1);
+  const bytes: number[] = [];
+  const simple: Record<string, number> = {
+    a: 7,
+    b: 8,
+    t: 9,
+    n: 10,
+    v: 11,
+    f: 12,
+    r: 13,
+    '"': 34,
+    "\\": 92,
+  };
+  for (let i = 0; i < body.length; i++) {
+    const char = body[i] as string;
+    if (char !== "\\") {
+      bytes.push(...new TextEncoder().encode(char));
+      continue;
+    }
+    const next = body[i + 1] ?? "";
+    const octal = /^[0-7]{3}/.exec(body.slice(i + 1, i + 4));
+    if (octal) {
+      bytes.push(Number.parseInt(octal[0], 8));
+      i += 3;
+    } else if (next in simple) {
+      bytes.push(simple[next] as number);
+      i += 1;
+    } else {
+      bytes.push(92);
+    }
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+/**
  * The lines each file gained or changed, from `git diff --unified=0`: keyed by
  * the path on the new side. A deleted file has no new side and is left out; a
  * renamed file counts under its new path, with only its changed lines.
@@ -44,7 +85,7 @@ export function addedLines(diff: string): Map<string, number[]> {
   let current: number[] | null = null;
   for (const line of diff.split("\n")) {
     if (line.startsWith("+++ ")) {
-      const target = line.slice(4).trim();
+      const target = unquotePath(line.slice(4).trim());
       if (target === "/dev/null") {
         current = null;
         continue;
@@ -81,14 +122,22 @@ export function lineHits(file: FileCoverage): Map<number, number> {
   return hits;
 }
 
-/** The coverage entry for a repository-relative path, whatever root the run used. */
+/**
+ * The coverage entry for a repository-relative path, whatever root the run
+ * used. When more than one entry ends with the path (`/r/src/a.ts` and
+ * `/r/src/vendor/src/a.ts` both end with `src/a.ts`), the shortest is the one
+ * at the repository root, so it wins whatever order the report lists them in.
+ */
 export function coverageFor(coverage: CoverageMap, path: string): FileCoverage | undefined {
   const suffix = `/${path}`;
+  let best: { length: number; file: FileCoverage } | undefined;
   for (const [key, file] of Object.entries(coverage)) {
     const normalized = key.replace(/\\/g, "/");
-    if (normalized === path || normalized.endsWith(suffix)) return file;
+    if (normalized !== path && !normalized.endsWith(suffix)) continue;
+    if (best === undefined || normalized.length < best.length)
+      best = { length: normalized.length, file };
   }
-  return undefined;
+  return best?.file;
 }
 
 export interface ChangedLinesResult {

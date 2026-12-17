@@ -63,7 +63,17 @@ let diff: string;
 try {
   diff = execFileSync(
     "git",
-    ["diff", "--unified=0", "--no-color", "--no-ext-diff", `${base}...HEAD`, "--", "src/"],
+    [
+      "-c",
+      "core.quotePath=false",
+      "diff",
+      "--unified=0",
+      "--no-color",
+      "--no-ext-diff",
+      `${base}...HEAD`,
+      "--",
+      "src/",
+    ],
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
 } catch (error) {

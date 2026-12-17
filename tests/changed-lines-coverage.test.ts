@@ -9,6 +9,7 @@ import {
   isMeasured,
   lineHits,
   report,
+  unquotePath,
 } from "../scripts/changed-lines-coverage";
 
 /** A file's coverage from `[line, hits]` pairs: one statement starting on each line. */
@@ -110,6 +111,29 @@ describe("addedLines", () => {
   });
 });
 
+describe("unquotePath", () => {
+  it("leaves a bare path alone", () => {
+    expect(unquotePath("b/src/a b.ts")).toBe("b/src/a b.ts");
+  });
+
+  it("reads git's quoted form: escapes and octal UTF-8 bytes", () => {
+    expect(unquotePath('"b/src/a\\"b.ts"')).toBe('b/src/a"b.ts');
+    expect(unquotePath('"b/src/tab\\there.ts"')).toBe("b/src/tab\there.ts");
+    expect(unquotePath('"b/src/caf\\303\\251.ts"')).toBe("b/src/café.ts");
+  });
+
+  it("counts a quoted path's lines under the plain path", () => {
+    const diff = [
+      '--- "a/src/caf\\303\\251.ts"',
+      '+++ "b/src/caf\\303\\251.ts"',
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+    ].join("\n");
+    expect(addedLines(diff)).toEqual(new Map([["src/café.ts", [1]]]));
+  });
+});
+
 describe("lineHits", () => {
   it("keeps the highest count of the statements starting on a line", () => {
     const file = fileCoverage("/r/src/a.ts", [
@@ -142,6 +166,13 @@ describe("coverageFor", () => {
     expect(coverageFor(coverage, "src/a.ts")).toBe(unix);
     expect(coverageFor(coverage, "src/b.ts")).toBe(windows);
     expect(coverageFor(coverage, "src/c.ts")).toBeUndefined();
+  });
+
+  it("picks the entry at the repository root when a nested path also matches", () => {
+    const nested = fileCoverage("/r/src/vendor/src/a.ts", [[1, 0]]);
+    const root = fileCoverage("/r/src/a.ts", [[1, 1]]);
+    expect(coverageFor(coverageOf(nested, root), "src/a.ts")).toBe(root);
+    expect(coverageFor(coverageOf(root, nested), "src/a.ts")).toBe(root);
   });
 
   it("does not match a file whose name only ends the same way", () => {
