@@ -1,0 +1,2 @@
+### Added
+- **List the Useful and Wrong marks on a project's AI review findings.** `GET /api/projects/:namespace/:slug/review-findings/feedback` returns the marks, oldest first, with each Wrong mark's note and never who cast it; `since` (a date) and `limit` (at most 200) narrow it. It needs write access to the project, as the marks on the change page do; a read-only token is enough. `npm run eval:candidates` uses it to turn marked findings into candidate review eval cases, which a person checks before they count.

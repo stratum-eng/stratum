@@ -744,6 +744,11 @@ with `{ "verdict": "useful" | "wrong", "note": "..." }`, and the
 key is `<eval run id>.<index>`: the AI review run's id and the finding's
 place in that run's `issues`, counting from 0. Marks are kept for 180 days.
 
+A project's writers can read its marks back with
+`GET /api/projects/{namespace}/{slug}/review-findings/feedback?since=YYYY-MM-DD`
+(oldest first, at most 200 a request, never who cast them); a read-only token
+is enough. Stratum's own eval suite turns them into candidate review eval cases.
+
 On an instance that posts the weekly AI review cost report, the report counts
 the findings marked useful and wrong that week, per model and with the
 verifier on or off.

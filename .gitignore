@@ -10,3 +10,7 @@ coverage/
 # Local screenshots
 *.png
 !coverage/*.png
+
+# Review eval candidates (SI-320): exported for a person to check, and moved
+# into tests/review-eval/cases/ to be used. Only the README is kept.
+tests/review-eval/candidates/*.json

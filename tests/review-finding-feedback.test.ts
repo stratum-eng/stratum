@@ -3,7 +3,7 @@ import { jsx } from "hono/jsx";
 import { renderToString } from "hono/jsx/dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/storage/changes", () => ({ getChange: vi.fn() }));
+vi.mock("../src/storage/changes", () => ({ getChange: vi.fn(), getChangesByIds: vi.fn() }));
 vi.mock("../src/storage/state", () => ({ getProject: vi.fn() }));
 vi.mock("../src/storage/eval-runs", () => ({ listEvalRuns: vi.fn() }));
 vi.mock("../src/utils/authz", async (importOriginal) => ({
@@ -16,14 +16,16 @@ import { feedbackLines, reportBody, summarizeReviewCosts } from "../src/billing/
 import type { StratumClient } from "../src/mcp/client";
 import { buildTools } from "../src/mcp/tools";
 import { reviewsRouter } from "../src/routes/reviews";
-import { getChange } from "../src/storage/changes";
+import { getChange, getChangesByIds } from "../src/storage/changes";
 import { type EvalRun, listEvalRuns } from "../src/storage/eval-runs";
 import {
   countFindingFeedback,
   findingKey,
   isFindingLine,
   listChangeFeedback,
+  listFindingFeedbackSince,
   parseFindingKey,
+  readFeedbackNote,
   recordFindingFeedback,
 } from "../src/storage/review-feedback";
 import { getProject } from "../src/storage/state";
@@ -396,5 +398,225 @@ describe("the weekly review cost report", () => {
     expect(feedbackLines({ rows: [], complete: true })).toContain(
       "- **Findings marked by reviewers:** none this week",
     );
+  });
+});
+
+describe("GET /api/projects/:namespace/:slug/review-findings/feedback", () => {
+  const project = { id: "pid_1", name: "@acme/app", namespace: "@acme", slug: "app" };
+  const vote = (
+    changeId: string,
+    index: number,
+    verdict: "useful" | "wrong",
+    day: string,
+    voter: { type: "user" | "agent"; id: string } = { type: "user", id: "usr_9" },
+    note?: string,
+  ) =>
+    recordFindingFeedback(env.STATE, {
+      changeId,
+      findingKey: findingKey("erun_1", index),
+      voter,
+      verdict,
+      ...(note !== undefined ? { note } : {}),
+      model: "openai/gpt-5.6-luna",
+      verify: false,
+      now: new Date(`${day}T12:00:00.000Z`),
+    });
+
+  function list(
+    query = "",
+    vars: { userId?: string; agentId?: string; agentOwnerId?: string } = { userId: "usr_1" },
+  ) {
+    return app(vars).request(
+      `/api/projects/acme/app/review-findings/feedback${query}`,
+      { method: "GET" },
+      env,
+    );
+  }
+
+  beforeEach(() => {
+    vi.mocked(getProject).mockResolvedValue({
+      success: true,
+      data: project as unknown as ProjectEntry,
+    });
+    vi.mocked(getChangesByIds).mockImplementation(async (_db, _logger, ids) => ({
+      success: true,
+      data: ids.map(
+        (id) =>
+          ({
+            id,
+            project: id === "chg_legacy" ? "@acme/app" : "other",
+            ...(id === "chg_1" ? { projectId: "pid_1" } : {}),
+            ...(id === "chg_other" ? { projectId: "pid_2" } : {}),
+          }) as unknown as Change,
+      ),
+    }));
+  });
+
+  it("lists the project's marks since a day, oldest first, with notes and no voter ids", async () => {
+    await vote("chg_1", 1, "wrong", "2026-12-15", { type: "user", id: "usr_9" }, "checked above");
+    await vote("chg_1", 2, "useful", "2026-12-10", { type: "agent", id: "agt_1" });
+    await vote("chg_1", 3, "useful", "2026-11-01");
+    await vote("chg_legacy", 1, "useful", "2026-12-12");
+    await vote("chg_other", 1, "wrong", "2026-12-14", undefined, "another project");
+
+    const res = await list("?since=2026-12-01");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      project: string;
+      projectId: string;
+      since: string;
+      marks: Array<Record<string, unknown>>;
+      hasMore: boolean;
+      complete: boolean;
+    };
+    expect(body).toMatchObject({
+      project: "@acme/app",
+      projectId: "pid_1",
+      since: "2026-12-01",
+      hasMore: false,
+      complete: true,
+    });
+    expect(body.marks).toEqual([
+      {
+        changeId: "chg_1",
+        findingKey: "erun_1.2",
+        verdict: "useful",
+        at: "2026-12-10T12:00:00.000Z",
+        voterType: "agent",
+      },
+      {
+        changeId: "chg_legacy",
+        findingKey: "erun_1.1",
+        verdict: "useful",
+        at: "2026-12-12T12:00:00.000Z",
+        voterType: "user",
+      },
+      {
+        changeId: "chg_1",
+        findingKey: "erun_1.1",
+        verdict: "wrong",
+        at: "2026-12-15T12:00:00.000Z",
+        voterType: "user",
+        note: "checked above",
+      },
+    ]);
+    expect(JSON.stringify(body)).not.toContain("usr_9");
+    expect(JSON.stringify(body)).not.toContain("agt_1");
+    expect(vi.mocked(getProject).mock.calls[0]?.[1]).toBe("@acme/app");
+  });
+
+  it("lists every mark with no since, and pages by limit", async () => {
+    await vote("chg_1", 1, "useful", "2026-11-01");
+    await vote("chg_1", 2, "useful", "2026-12-01");
+    const all = (await (await list()).json()) as { marks: unknown[]; since: null };
+    expect(all.marks).toHaveLength(2);
+    expect(all.since).toBeNull();
+    const one = (await (await list("?limit=1")).json()) as {
+      marks: Array<{ findingKey: string }>;
+      hasMore: boolean;
+    };
+    expect(one.marks.map((m) => m.findingKey)).toEqual(["erun_1.1"]);
+    expect(one.hasMore).toBe(true);
+  });
+
+  it("refuses a bad since or limit", async () => {
+    for (const query of [
+      "?since=2026-13-01",
+      "?since=yesterday",
+      "?limit=0",
+      "?limit=201",
+      "?limit=x",
+    ]) {
+      expect((await list(query)).status).toBe(400);
+    }
+  });
+
+  it("needs a signed-in writer of the project", async () => {
+    expect((await list("", {})).status).toBe(401);
+    vi.mocked(canWriteProject).mockResolvedValue(false);
+    expect((await list()).status).toBe(403);
+    vi.mocked(canReadProject).mockResolvedValue(false);
+    expect((await list()).status).toBe(404);
+    vi.mocked(getProject).mockResolvedValue({
+      success: false,
+      error: { code: "NOT_FOUND", message: "no" },
+    } as never);
+    expect((await list()).status).toBe(404);
+  });
+
+  it("answers 500 when the project or the changes can't be read", async () => {
+    await vote("chg_1", 1, "useful", "2026-12-01");
+    vi.mocked(getChangesByIds).mockResolvedValue({
+      success: false,
+      error: { code: "DATABASE_ERROR", message: "down" },
+    } as never);
+    expect((await list()).status).toBe(500);
+    vi.mocked(getProject).mockResolvedValue({
+      success: false,
+      error: { code: "DATABASE_ERROR", message: "down" },
+    } as never);
+    expect((await list()).status).toBe(500);
+  });
+
+  it("lets an agent of a writer list", async () => {
+    await vote("chg_1", 1, "useful", "2026-12-01");
+    const res = await list("", { agentId: "agt_1", agentOwnerId: "usr_1" });
+    expect(res.status).toBe(200);
+  });
+});
+
+describe("listing votes across changes", () => {
+  it("skips keys that are not votes, and reads a note back", async () => {
+    const kv = makeFakeKV();
+    await recordFindingFeedback(kv, {
+      changeId: "chg_1",
+      findingKey: "erun_1.0",
+      voter: { type: "user", id: "usr_1" },
+      verdict: "wrong",
+      note: "  not   a bug ",
+      model: null,
+      verify: false,
+      now: new Date("2026-12-10T00:00:00.000Z"),
+    });
+    await kv.put("review-feedback:nochange", "{}", { metadata: { v: "useful", at: "2026-12-10" } });
+    await kv.put("review-feedback:chg_2:erun_1.0:robot:x", "{}", {
+      metadata: { v: "useful", at: "2026-12-10" },
+    });
+    await kv.put("review-feedback:chg_3:erun_1.0:user:u", "{}");
+    const { votes, complete } = await listFindingFeedbackSince(kv, "2026-12-01");
+    expect(complete).toBe(true);
+    expect(votes).toEqual([
+      {
+        changeId: "chg_1",
+        findingKey: "erun_1.0",
+        voter: { type: "user", id: "usr_1" },
+        verdict: "wrong",
+        at: "2026-12-10T00:00:00.000Z",
+      },
+    ]);
+    expect(await readFeedbackNote(kv, votes[0] as (typeof votes)[number])).toBe("not a bug");
+    expect(
+      await readFeedbackNote(kv, {
+        changeId: "chg_9",
+        findingKey: "erun_1.0",
+        voter: { type: "user", id: "usr_1" },
+      }),
+    ).toBeUndefined();
+    await kv.put("review-feedback:chg_4:erun_1.0:user:u", "not json");
+    expect(
+      await readFeedbackNote(kv, {
+        changeId: "chg_4",
+        findingKey: "erun_1.0",
+        voter: { type: "user", id: "u" },
+      }),
+    ).toBeUndefined();
+    await kv.put("review-feedback:chg_5:erun_1.0:user:u", JSON.stringify({ verdict: "useful" }));
+    expect(
+      await readFeedbackNote(kv, {
+        changeId: "chg_5",
+        findingKey: "erun_1.0",
+        voter: { type: "user", id: "u" },
+      }),
+    ).toBeUndefined();
   });
 });

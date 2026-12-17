@@ -184,6 +184,37 @@ reads each against the case's diff and files it in the case:
 
 Triage decides what counts, so an agent may propose entries but a person confirms them.
 
+## Candidates from marks
+
+People mark AI review findings Useful or Wrong on the change page (SI-263). Those marks are the best
+source of new cases, so `npm run eval:candidates` (SI-320) turns them into candidate cases:
+
+```bash
+npm run eval:candidates -- --project @stratum/stratum --since 2026-12-01 --token-file ~/.stratum-token
+```
+
+- It reads the project's marks since that day from
+  `GET /api/projects/{namespace}/{slug}/review-findings/feedback` and each marked change from
+  `GET /api/changes/{id}`. Marks are shown only to the project's writers, so the token must be a
+  writer's; read scope is enough. The token comes from `--token-file` (a file only you can read) or
+  `STRATUM_TOKEN`, never an argument. `--stratum-url` defaults to production and must be https.
+- Every mark and change must be the named project's, or it writes nothing.
+- Each diff is `git diff <base> <sha>` in your checkout, the commits the review read. A run whose
+  commits you don't have is skipped with the two commits named: fetch them and run again.
+- It writes one file per marked review run into `tests/review-eval/candidates/` (or `--out`). Each
+  Useful finding becomes an `expected` entry (the reviewer must keep finding it); each Wrong finding
+  becomes a `falseAlarms` entry, with the mark's note as `why`. `falseAlarms` is the suite's
+  "must not find": a reviewer that reports one again scores a false positive, and recall and the
+  launch-bar recall bar are unchanged. A finding marked both ways, or a Useful one with no line in
+  the diff, is skipped and listed.
+- Notes, finding text, titles and descriptions have anything that looks like a token or an email
+  address replaced with `[removed]`.
+
+**A candidate is not used until a person moves it into `cases/`.** `eval:review` reads
+`cases/*.json` only, and the candidate files are ignored by git. Check each one as in Triage above
+(are the Useful findings real and on the right lines, is `shouldPass` right, which follows from the
+Useful marks alone), then move it.
+
 ## Cases
 
 | Case | Change | Expected | Found by |

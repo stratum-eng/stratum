@@ -15,17 +15,20 @@ import {
   submitChangesRequested,
   submitReview,
 } from "../storage/change-reviews";
-import { getChange } from "../storage/changes";
+import { getChange, getChangesByIds } from "../storage/changes";
 import { isTargetDeleting } from "../storage/deletion";
 import { listEvalRuns } from "../storage/eval-runs";
 import { projectForChange } from "../storage/project-for-change";
 import {
   type FindingVerdict,
   isFindingLine,
+  listFindingFeedbackSince,
   normalizeFeedbackNote,
   parseFindingKey,
+  readFeedbackNote,
   recordFindingFeedback,
 } from "../storage/review-feedback";
+import { getProject } from "../storage/state";
 import type { Change, Env, ProjectEntry } from "../types";
 import {
   canReadProject,
@@ -703,6 +706,114 @@ app.post("/changes/:id/review-findings/:findingKey/feedback", async (c) => {
     return c.redirect(`/changes/${change.id}#finding-${key}`, 302);
   }
   return ok({ feedback: { ...vote, finding: issue } });
+});
+
+/** Marks one listing returns by default, and at most (each Wrong mark is one KV read for its note). */
+const DEFAULT_FEEDBACK_LIST_LIMIT = 100;
+const MAX_FEEDBACK_LIST_LIMIT = 200;
+/** Change ids per D1 query when narrowing marks to the project (D1 binds at most 100). */
+const CHANGE_ID_CHUNK = 50;
+
+/** A calendar date, `YYYY-MM-DD`, that exists. */
+function isIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+/** Whether a change is the project's, by its id or either legacy form of its name. */
+function changeInProject(change: Change, project: ProjectEntry): boolean {
+  if (change.projectId !== undefined) return change.projectId === project.id;
+  return change.project === project.id || change.project === project.name;
+}
+
+// GET /api/projects/:namespace/:slug/review-findings/feedback — The Useful and
+// Wrong marks on the project's AI review findings (SI-320), oldest first, for
+// turning into review eval candidates. Only the project's writers see marks,
+// as on the change page, so it needs write access to the project; a read-only
+// token of a writer is enough, since this is a GET. Voter ids are never
+// returned. `since` (YYYY-MM-DD) keeps marks cast on or after that day.
+app.get("/projects/:namespace/:slug/review-findings/feedback", async (c) => {
+  const logger = createLogger({
+    requestId: crypto.randomUUID(),
+    userId: c.get("userId"),
+    path: c.req.path,
+    method: c.req.method,
+  });
+
+  const userId = c.get("userId");
+  const agentId = c.get("agentId");
+  const agentOwnerId = c.get("agentOwnerId");
+  if (!userId && !agentId) return unauthorized("Authentication required");
+
+  const namespace = c.req.param("namespace");
+  const ref = `${namespace.startsWith("@") ? namespace : `@${namespace}`}/${c.req.param("slug")}`;
+  const projectResult = await getProject(c.env.STATE, ref, logger);
+  if (!projectResult.success) {
+    if (projectResult.error.code === "NOT_FOUND") return notFound("Project", ref);
+    logger.error("Failed to get project", projectResult.error);
+    return internalError(projectResult.error.message);
+  }
+  const project = projectResult.data;
+  const binding = credentialBindingFrom(c);
+  if (!(await canReadProject(c.env.DB, project, binding, userId, agentOwnerId))) {
+    return notFound("Project", ref);
+  }
+  if (!(await canWriteProject(c.env.DB, project, binding, userId, agentOwnerId))) {
+    return forbidden("Reading review finding marks needs write access to the project");
+  }
+
+  const since = c.req.query("since");
+  if (since !== undefined && !isIsoDate(since)) {
+    return badRequest("since must be a date, YYYY-MM-DD");
+  }
+  const rawLimit = c.req.query("limit");
+  const limit = rawLimit === undefined ? DEFAULT_FEEDBACK_LIST_LIMIT : Number(rawLimit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_FEEDBACK_LIST_LIMIT) {
+    return badRequest(`limit must be a whole number from 1 to ${MAX_FEEDBACK_LIST_LIMIT}`);
+  }
+
+  const { votes, complete } = await listFindingFeedbackSince(c.env.STATE, since ?? "");
+  const changeIds = [...new Set(votes.map((vote) => vote.changeId))];
+  const inProject = new Set<string>();
+  for (let i = 0; i < changeIds.length; i += CHANGE_ID_CHUNK) {
+    const result = await getChangesByIds(c.env.DB, logger, changeIds.slice(i, i + CHANGE_ID_CHUNK));
+    if (!result.success) return internalError(result.error.message);
+    for (const change of result.data) {
+      if (changeInProject(change, project)) inProject.add(change.id);
+    }
+  }
+  const ours = votes
+    .filter((vote) => inProject.has(vote.changeId))
+    .sort(
+      (a, b) =>
+        a.at.localeCompare(b.at) ||
+        a.changeId.localeCompare(b.changeId) ||
+        a.findingKey.localeCompare(b.findingKey),
+    );
+  const page = ours.slice(0, limit);
+  const marks = await Promise.all(
+    page.map(async (vote) => {
+      const note = vote.verdict === "wrong" ? await readFeedbackNote(c.env.STATE, vote) : undefined;
+      return {
+        changeId: vote.changeId,
+        findingKey: vote.findingKey,
+        verdict: vote.verdict,
+        at: vote.at,
+        voterType: vote.voter.type,
+        ...(note !== undefined ? { note } : {}),
+      };
+    }),
+  );
+  logger.info("Review finding marks listed", { projectId: project.id, count: marks.length });
+  return ok({
+    project: `${project.namespace}/${project.slug}`,
+    projectId: project.id,
+    since: since ?? null,
+    marks,
+    hasMore: ours.length > limit,
+    complete,
+  });
 });
 
 export { app as reviewsRouter };

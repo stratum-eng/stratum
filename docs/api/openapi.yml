@@ -4559,6 +4559,69 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/projects/{namespace}/{slug}/review-findings/feedback:
+    parameters:
+      - $ref: "#/components/parameters/Namespace"
+      - $ref: "#/components/parameters/Slug"
+    get:
+      operationId: listReviewFindingMarks
+      tags: [reviews]
+      summary: List the Useful and Wrong marks on a project's AI review findings (SI-320)
+      description: |
+        The marks people and agents left on the project's AI review findings,
+        oldest first, each with its change, finding key, verdict, when it was
+        cast, whether a person or an agent cast it, and a Wrong mark's note.
+        Who cast a mark is never returned. Used by `npm run eval:candidates`
+        to turn marks into candidate review eval cases. Marks are shown only
+        to the project's writers, as on the change page, so this needs write
+        access to the project; a read-only token is enough, since it is a GET.
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: Only marks cast on or after this day (UTC).
+          schema: { type: string, format: date }
+        - name: limit
+          in: query
+          required: false
+          description: At most this many marks (default 100).
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+      responses:
+        "200":
+          description: The marks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  project: { type: string, description: "`@namespace/slug`" }
+                  projectId: { type: string }
+                  since: { type: string, format: date, nullable: true }
+                  marks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        changeId: { type: string }
+                        findingKey: { type: string, description: "`<eval run id>.<index in that run's issues>`" }
+                        verdict: { type: string, enum: [useful, wrong] }
+                        at: { type: string, format: date-time }
+                        voterType: { type: string, enum: [user, agent] }
+                        note: { type: string, description: "A Wrong mark's note, when it has one" }
+                  hasMore: { type: boolean, description: "More marks match than `limit`: ask again with a later `since`" }
+                  complete: { type: boolean, description: "False when there were more marks than one read lists" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The caller can read the project but not write to it
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/changes/{id}/reviews:
     parameters:
       - $ref: "#/components/parameters/ChangeId"

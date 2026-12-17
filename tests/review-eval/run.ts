@@ -139,7 +139,11 @@ import {
   recordLaunchBarRow,
 } from "./launch-bar-record";
 
-/** Every case file, read by Vite at load time (not node:fs: see tests/node-fs.d.ts). */
+/**
+ * Every case file, read by Vite at load time (not node:fs: see tests/node-fs.d.ts).
+ * Only `cases/`: exported candidates in `candidates/` (SI-320) are never run
+ * until a person checks one and moves it here.
+ */
 const CASE_FILES = import.meta.glob<string>("./cases/*.json", {
   eager: true,
   query: "?raw",
