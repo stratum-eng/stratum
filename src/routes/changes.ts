@@ -1742,6 +1742,14 @@ app.post("/projects/:name/changes/merge-batch", async (c) => {
       if (isBehindProject(change)) {
         return { id, skip: "workspace is behind the project; merge this change on its own" };
       }
+      // As on the single-merge route (SA-3): force skips the approval gate, so
+      // a change that edits the merge-protection config is never force-merged.
+      if (force && change.touchesProtectedConfig) {
+        return {
+          id,
+          skip: "edits the merge-protection config; needs a human approval and cannot be force-merged",
+        };
+      }
       if (force && (await forgeGitHubConfigNeedsApproval(c.env.DB, logger, change))) {
         return {
           id,
