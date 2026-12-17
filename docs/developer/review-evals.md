@@ -28,8 +28,8 @@ npm run eval:review -- --estimate                     # what a run would cost, n
 It is not part of `npm test`: it calls a real model. A full run is three rounds of one gate call and
 one judge call per case, a few cents on Scout. The Workers AI token needs only **Workers AI Read**.
 
-**Estimate first (SI-319).** Add `--estimate` to any run's flags and it prints what that run would
-cost, without calling a model or reading a credential. Run it first, and quote its low and high
+**Estimate first (SI-319).** Add `--estimate` to a run's flags (less `--record`, which it refuses)
+and it prints what that run would cost, without calling a model or reading a credential. Run it first, and quote its low and high
 figures when asking for a run. It uses the same cases, rounds, model, budget and policy as the run.
 The gate's own evaluator builds every prompt the run would send (system prompt, policy, title,
 description, each part's numbered diff) and a stand-in answers each one, so nothing is sent. It
@@ -47,8 +47,8 @@ repository context's per-call ceiling and exploration's rounds when those are on
 thinking is billed as output, so it is only in the high figure. The judge's calls are on their own
 line, not in the figures, since the launch bar's cost doesn't count them. When a results file or a
 [launch-bar history](launch-bar-runs.md) row exists for the same reviewer, its measured dollars per
-review are printed beside the estimate. `--launch-bar --estimate` adds the bar set's median per
-review against the cost bar; when `--case` leaves bar cases out, the verdict is UNKNOWN, since the
+review are printed beside the estimate. `--launch-bar --estimate` adds the run's median per review
+against the cost bar, over every case as a recorded run measures it; when `--case` leaves bar cases out, the verdict is UNKNOWN, since the
 bar needs the whole set. An agent (`codex:`, `ocr:`) reads the repository itself, so the estimate
 gives no figure for it and its cost bar is UNKNOWN until a recorded run; a `replay:` calls no model
 to review.

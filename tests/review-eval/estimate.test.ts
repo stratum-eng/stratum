@@ -233,13 +233,13 @@ describe("review eval estimate (SI-319)", () => {
     });
     // 4,000 chars = 1,000 tokens = $0.001 low; high adds the cap at $1/M.
     expect(barEstimateLines(estimateRun(run(4_000, 1_000)), 0, 0.06)[1]).toBe(
-      "cost bar         median low $0.0010, high $0.0020 per review, under $0.060 needed: PASS at both ends",
+      "cost bar         run median low $0.0010, high $0.0020 per review, under $0.060 needed: PASS at both ends",
     );
     expect(barEstimateLines(estimateRun(run(4_000, 100_000)), 0, 0.06)[1]).toBe(
-      "cost bar         median low $0.0010, high $0.1010 per review, under $0.060 needed: depends on the output",
+      "cost bar         run median low $0.0010, high $0.1010 per review, under $0.060 needed: depends on the output",
     );
     expect(barEstimateLines(estimateRun(run(400_000, 1_000)), 0, 0.06)[1]).toBe(
-      "cost bar         median low $0.1000, high $0.1010 per review, under $0.060 needed: FAIL at both ends",
+      "cost bar         run median low $0.1000, high $0.1010 per review, under $0.060 needed: FAIL at both ends",
     );
     expect(barEstimateLines(estimateRun(run(4_000, 1_000)), 0)[0]).toBe(
       "bar set          2 cases (#495-#502)",
@@ -260,8 +260,50 @@ describe("review eval estimate (SI-319)", () => {
     };
     expect(barEstimateLines(estimateRun(run), 6, 0.06)).toEqual([
       "bar set          2 cases (#495-#502), 6 left out by --case",
-      "cost bar         median low $0.0010, high $0.0020 per review, under $0.060 needed: UNKNOWN, the whole bar set is needed",
+      "cost bar         run median low $0.0010, high $0.0020 per review, under $0.060 needed: UNKNOWN, the whole bar set is needed",
     ]);
+  });
+
+  it("takes the cost bar from every case's median, as a recorded run does", () => {
+    const cheap = (name: string): CaseInput => ({
+      name,
+      calls: 1,
+      chars: 4_000,
+      bar: true,
+      judgeChars: 0,
+    });
+    const dear = (name: string): CaseInput => ({
+      name,
+      calls: 1,
+      chars: 400_000,
+      bar: false,
+      judgeChars: 0,
+    });
+    const run: EstimateInput = {
+      cases: [cheap("a"), cheap("b"), dear("c"), dear("d"), dear("e")],
+      repeat: 1,
+      price: { input: 1, output: 1 },
+      maxOutputTokens: 1_000,
+      contextChars: 0,
+    };
+    // The bar cases alone would pass at $0.001; the run's median is a dear case.
+    expect(barEstimateLines(estimateRun(run), 0, 0.06)[1]).toBe(
+      "cost bar         run median low $0.1000, high $0.1010 per review, under $0.060 needed: FAIL at both ends",
+    );
+  });
+
+  it("keeps an earlier run's output within this run's output cap", () => {
+    const run: EstimateInput = {
+      cases: [{ name: "a", calls: 1, chars: 4_000, bar: true, judgeChars: 0 }],
+      repeat: 1,
+      price: { input: 1, output: 10 },
+      maxOutputTokens: 1_000,
+      contextChars: 0,
+      priorOutputTokens: 8_000,
+    };
+    const [only] = estimateRun(run).perCase;
+    expect(only?.outputTokens).toEqual({ low: 1_000, high: 1_000 });
+    expect(only?.dollars?.low).toBeLessThanOrEqual(only?.dollars?.high ?? 0);
   });
 
   it("gives no bar verdict for an agentic reviewer", () => {
@@ -511,7 +553,7 @@ describe("earlier measurements beside the estimate (SI-319)", () => {
     expect(text).toContain("judge            openai/gpt-5.6-luna: up to 3 calls");
     expect(text).toContain("bar set          1 case (#495-#502), 1 left out by --case");
     expect(text).toMatch(
-      /cost bar {9}median low \$0\.\d{4}, high \$0\.\d{4} per review, under \$0\.060 needed: UNKNOWN, the whole bar set is needed/,
+      /cost bar {9}run median low \$0\.\d{4}, high \$0\.\d{4} per review, under \$0\.060 needed: UNKNOWN, the whole bar set is needed/,
     );
 
     // `--judge location`, no earlier runs, no launch bar.

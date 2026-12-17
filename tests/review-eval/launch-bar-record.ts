@@ -45,7 +45,7 @@ export function launchBarRunsHeader(thresholds: LaunchBarThresholds = LAUNCH_BAR
     "A bar reads `unknown` when the run can't say: no price for the model, or bar cases left out.",
     "",
     "Before asking for a run, run `npm run eval:review -- --launch-bar --estimate` with the run's flags",
-    "and quote the low and high figures it prints. It calls no model.",
+    "less `--record`, and quote the low and high figures it prints. It calls no model.",
     "",
     `| ${LAUNCH_BAR_COLUMNS.join(" | ")} |`,
     `|${LAUNCH_BAR_COLUMNS.map(() => "---").join("|")}|`,

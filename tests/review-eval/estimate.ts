@@ -134,7 +134,6 @@ export function medianOf(values: readonly number[]): number {
 export function estimateCase(input: CaseInput, run: EstimateInput): CaseEstimate {
   // Low: what the prompts measured, and the output measured before (or none).
   const lowIn = tokens(input.chars);
-  const lowOut = run.priorOutputTokens ?? 0;
   // High: each call carries its full context ceiling and answers up to its
   // cap; an exploring call may be made once per round and once for the
   // verdict, each resending the prompt, plus what the rounds read, exactly as
@@ -144,6 +143,8 @@ export function estimateCase(input: CaseInput, run: EstimateInput): CaseEstimate
     tokens(input.chars + input.calls * run.contextChars) * callsPerPart +
     (run.explore ? input.calls * tokens(run.explore.chars) * run.explore.rounds : 0);
   const highOut = input.calls * callsPerPart * run.maxOutputTokens;
+  // An earlier run's output can't exceed what this run's caps allow.
+  const lowOut = Math.min(run.priorOutputTokens ?? 0, highOut);
   const { price } = run;
   return {
     name: input.name,
@@ -283,7 +284,11 @@ export function agentBarEstimateLines(): string[] {
   return ["cost bar         UNKNOWN: an agent's cost per review is only known from a recorded run"];
 }
 
-/** The launch bar's cost by the estimate: the bar set's median per review. */
+/**
+ * The launch bar's cost by the estimate: the median per review over every
+ * case in the run, as a recorded run measures it, once the run holds the
+ * whole bar set.
+ */
 export function barEstimateLines(
   estimate: RunEstimate,
   missing: number,
@@ -292,11 +297,12 @@ export function barEstimateLines(
   const bar = estimate.perCase.filter((c) => c.bar);
   const head = `bar set          ${bar.length} case${bar.length === 1 ? "" : "s"} (#495-#502)${missing > 0 ? `, ${missing} left out by --case` : ""}`;
   if (bar.length === 0) return [head, "cost bar         no bar cases in this run: UNKNOWN"];
-  if (bar.some((c) => c.dollars === undefined)) {
+  const all = estimate.perCase;
+  if (all.some((c) => c.dollars === undefined)) {
     return [head, `cost bar         no price for this model, ${usd(allowed, 3)} allowed: UNKNOWN`];
   }
-  const low = medianOf(bar.map((c) => c.dollars?.low ?? 0));
-  const high = medianOf(bar.map((c) => c.dollars?.high ?? 0));
+  const low = medianOf(all.map((c) => c.dollars?.low ?? 0));
+  const high = medianOf(all.map((c) => c.dollars?.high ?? 0));
   let verdict: string;
   if (missing > 0) verdict = "UNKNOWN, the whole bar set is needed";
   else if (high < allowed) verdict = "PASS at both ends";
@@ -304,7 +310,7 @@ export function barEstimateLines(
   else verdict = "depends on the output";
   return [
     head,
-    `cost bar         median low ${usd(low, 4)}, high ${usd(high, 4)} per review, under ${usd(allowed, 3)} needed: ${verdict}`,
+    `cost bar         run median low ${usd(low, 4)}, high ${usd(high, 4)} per review, under ${usd(allowed, 3)} needed: ${verdict}`,
   ];
 }
 
