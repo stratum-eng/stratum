@@ -21,6 +21,8 @@ It fails when fewer than 80% of those lines ran, and lists the ones that didn't 
 
 Only lines where a statement starts count. Comments, blank lines, imports and type declarations count neither way. A changed file that no test imports counts every changed line as uncovered. `src/index.ts` and `.d.ts` files aren't measured, matching `vitest.config.ts`.
 
+On a pull request, the Changed-lines Coverage job in `.github/workflows/pr-checks.yml` runs the same check on the Unit Tests job's coverage report and writes its report to the job summary. It isn't a required check yet.
+
 ## Test Structure
 
 - Unit tests in `tests/`
