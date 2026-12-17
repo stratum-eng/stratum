@@ -147,6 +147,26 @@ describe("blocker line", () => {
     ).toBe("Edits merge protection config · only a person can promote");
   });
 
+  it("flags a change that edits .github/ before any promote is refused (SI-310)", () => {
+    const github = row({ id: "a", status: "accepted", touchesGitHubConfig: true });
+    expect(changeBlocker(github, undefined, undefined, NOW, true)?.text).toBe(
+      "Edits GitHub workflows · only a person can promote",
+    );
+    expect(changeBlocker(github, undefined, undefined, NOW, false)?.text).toBe(
+      "Edits GitHub workflows · needs a person's approval",
+    );
+    // A refused promote says more, and wins.
+    expect(
+      changeBlocker(
+        { ...github, promotionWaitingReason: "github_workflows" },
+        undefined,
+        undefined,
+        NOW,
+        true,
+      )?.text,
+    ).toBe("Edits GitHub workflows · an agent can't promote it, a person has to");
+  });
+
   it("says an agent was refused and a person has to promote it (SI-54)", () => {
     expect(
       changeBlocker(

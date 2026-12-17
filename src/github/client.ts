@@ -1480,8 +1480,12 @@ export class GitHubClient {
       { method: "DELETE" },
       { timeoutMs: DEFAULT_TIMEOUT_MS, notFoundIsAnswer: true, noContent: true },
     );
-    // 422 is GitHub's "Reference does not exist" for a ref deleted already.
-    if (result.success || result.status === 404 || result.status === 422) return { success: true };
+    if (result.success || result.status === 404) return { success: true };
+    // A ref deleted already answers 422 "Reference does not exist". Any other
+    // 422, such as a protected branch, means the branch is still there (SI-310).
+    if (result.status === 422 && /reference does not exist/i.test(result.error)) {
+      return { success: true };
+    }
     return { success: false, error: result.error, status: result.status };
   }
 

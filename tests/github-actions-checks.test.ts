@@ -17,6 +17,7 @@ import {
   type GitHubCheckRunFacts,
   MAX_VERIFICATIONS_PER_NAME,
   closeGitHubCheckBranch,
+  closeGitHubCheckBranchesForDeletion,
   outcomeOf,
   parseCheckRun,
   sweepGitHubChecks,
@@ -1166,6 +1167,44 @@ describe("cleanup", () => {
       .get() as { state: string; cleanup_attempts: number; last_error: string };
     expect(row).toMatchObject({ state: "closed", cleanup_attempts: 5 });
     expect(row.last_error).toContain("GITHUB_APP_NOT_INSTALLED");
+  });
+});
+
+describe("deleting the project (SI-310)", () => {
+  it("closes the pull request and deletes the branch of a change still open", async () => {
+    const id = await openForgeChange();
+    const result = await closeGitHubCheckBranchesForDeletion(env, logger, PROJECT.id);
+    expect(result).toEqual({ closed: 1, residuals: [] });
+    expect(github.closedPulls).toEqual([7]);
+    expect(github.deletedRefs).toEqual([`stratum/checks/${id}`]);
+  });
+
+  it("names each branch it could not close, for the deletion to report", async () => {
+    const id = await openForgeChange();
+    vi.mocked(resolveGitHubToken).mockImplementation(async () => {
+      const { AppError } = await import("../src/utils/errors");
+      return { success: false, error: new AppError("no", "GITHUB_APP_NOT_INSTALLED", 404) };
+    });
+    const result = await closeGitHubCheckBranchesForDeletion(env, logger, PROJECT.id);
+    expect(result).toEqual({
+      closed: 0,
+      residuals: [`github:checks-branch:${OWNER}/${REPO}:stratum/checks/${id}`],
+    });
+    expect(github.closedPulls).toEqual([]);
+    expect(github.deletedRefs).toEqual([]);
+  });
+
+  it("does nothing for a project with no open checks branches", async () => {
+    const result = await closeGitHubCheckBranchesForDeletion(env, logger, PROJECT.id);
+    expect(result).toEqual({ closed: 0, residuals: [] });
+    expect(resolveGitHubToken).not.toHaveBeenCalled();
+  });
+
+  it("leaves another project's branches alone", async () => {
+    await openForgeChange();
+    const result = await closeGitHubCheckBranchesForDeletion(env, logger, "another-project");
+    expect(result).toEqual({ closed: 0, residuals: [] });
+    expect(github.closedPulls).toEqual([]);
   });
 });
 

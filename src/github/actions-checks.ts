@@ -75,6 +75,7 @@ import {
   getGitHubCheckBranchStillToClose,
   githubChecksBranch,
   listActiveGitHubCheckBranchesBySha,
+  listActiveGitHubCheckBranchesForProject,
   listGitHubCheckBranchesAwaitingResults,
   listGitHubCheckBranchesToClose,
   recordGitHubCheckCleanup,
@@ -1128,6 +1129,8 @@ export async function closeGitHubCheckBranch(
     const project = await getProjectById(env.STATE, record.projectId, logger);
     if (!project.success) {
       if (project.error.code === "NOT_FOUND") {
+        // Gone without its credential: a project deletion closes its branches
+        // before it removes their rows (SI-310), so nothing is left to do here.
         await recordGitHubCheckCleanup(env.DB, logger, record, { closed: true });
         return true;
       }
@@ -1194,6 +1197,116 @@ export async function closeGitHubCheckBranch(
     return true;
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));
+  }
+}
+
+/**
+ * Close every open checks branch of a project that is being deleted (SI-310):
+ * its draft pull requests are closed and its `stratum/checks/<change id>`
+ * branches deleted, with the project's own GitHub credential, which exists
+ * only while its entry does. A deletion calls this before it removes the
+ * branches' rows and the entry, and covers open changes too, since they go
+ * with the project. Best effort: each branch it could not close comes back as
+ * a residual for the deletion job to report, naming the repository and branch.
+ */
+export async function closeGitHubCheckBranchesForDeletion(
+  env: Env,
+  logger: Logger,
+  projectId: string,
+): Promise<{ closed: number; residuals: string[] }> {
+  const listed = await listActiveGitHubCheckBranchesForProject(env.DB, logger, projectId);
+  if (!listed.success) return { closed: 0, residuals: ["github:checks-branches:list-failed"] };
+  if (listed.data.length === 0) return { closed: 0, residuals: [] };
+  const residual = (record: GitHubCheckBranch) =>
+    `github:checks-branch:${record.repoOwner}/${record.repoName}:${record.branch}`;
+  const project = await getProjectById(env.STATE, projectId, logger);
+  if (!project.success) {
+    logger.warn("A deleted project's GitHub checks branches can't be closed without it", {
+      projectId,
+      branches: listed.data.length,
+    });
+    return { closed: 0, residuals: listed.data.map(residual) };
+  }
+  const clients = new Map<string, GitHubClient | null>();
+  let closed = 0;
+  const residuals: string[] = [];
+  for (const record of listed.data) {
+    const repoKey = `${record.repoOwner}/${record.repoName}`;
+    let client = clients.get(repoKey);
+    if (client === undefined) {
+      const token = await resolveGitHubToken(
+        env,
+        {
+          owner: record.repoOwner,
+          repo: record.repoName,
+          principal: projectPrincipal(project.data),
+          project: project.data,
+          repoScope: { permissions: { contents: "write", pull_requests: "write" } },
+        },
+        logger,
+      );
+      client = token.success ? new GitHubClient(token.data.token, logger) : null;
+      clients.set(repoKey, client);
+    }
+    const error = client === null ? "no GitHub credential" : await closeOnGitHub(client, record);
+    if (error === null) {
+      closed++;
+    } else {
+      logger.warn("Could not close a deleted project's GitHub checks branch", {
+        projectId,
+        changeId: record.changeId,
+        error,
+      });
+      residuals.push(residual(record));
+    }
+  }
+  return { closed, residuals };
+}
+
+/**
+ * Close a checks branch's pull requests and delete the branch, with no
+ * re-reads in between. Null when done, including when GitHub already had
+ * them closed or deleted; otherwise what failed.
+ */
+async function closeOnGitHub(
+  client: GitHubClient,
+  record: GitHubCheckBranch,
+): Promise<string | null> {
+  const where = { owner: record.repoOwner, repo: record.repoName, branch: record.branch };
+  try {
+    let pullNumbers: number[];
+    if (record.prNumber !== undefined) {
+      pullNumbers = [record.prNumber];
+    } else {
+      const listed = await client.listOpenPullRequestsForHead(
+        record.repoOwner,
+        record.repoName,
+        record.branch,
+      );
+      if (!listed.success)
+        return `listing the branch's pull requests failed (HTTP ${listed.status})`;
+      if (!Array.isArray(listed.data)) return "GitHub did not list pull requests";
+      pullNumbers = listed.data
+        .filter((pr) => isOpenFromBranch(pr, where))
+        .map((pr) => (pr as { number: number }).number);
+    }
+    for (const pullNumber of pullNumbers) {
+      const closedPr = await client.updatePR({
+        owner: record.repoOwner,
+        repo: record.repoName,
+        pull_number: pullNumber,
+        state: "closed",
+      });
+      if (!closedPr.success && closedPr.status !== 404 && closedPr.status !== 422) {
+        return `closing pull request #${pullNumber} failed (HTTP ${closedPr.status})`;
+      }
+    }
+    // An already deleted branch counts as deleted; any other refusal does not.
+    const deleted = await client.deleteBranch(record.repoOwner, record.repoName, record.branch);
+    if (!deleted.success) return `deleting the branch failed (HTTP ${deleted.status})`;
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
   }
 }
 

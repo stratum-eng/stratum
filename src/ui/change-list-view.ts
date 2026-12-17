@@ -197,6 +197,14 @@ export function changeBlocker(
         ? "Edits merge protection config · only a person can promote"
         : "Edits merge protection config · needs a person's approval",
     );
+  } else if (row.status === "accepted" && row.touchesGitHubConfig) {
+    // The same flag Awaiting you reads (SI-302), so both say so before any
+    // agent tries to promote it (SI-310).
+    parts.push(
+      layerMode
+        ? "Edits GitHub workflows · only a person can promote"
+        : "Edits GitHub workflows · needs a person's approval",
+    );
   }
 
   if (requested.length > 0 && row.status !== "merged") {

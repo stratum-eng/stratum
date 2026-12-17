@@ -565,6 +565,15 @@ export async function deleteProjectCascade(
 ): Promise<Result<{ residuals: string[] }, AppError>> {
   const residuals: string[] = [];
   try {
+    // 0) GitHub (SI-310): close the project's draft checks pull requests and
+    // delete their branches while its entry still names its GitHub credential.
+    // Step 1 removes their rows, after which nothing could find them again.
+    // Loaded on demand: the GitHub checks module is large, and deletion is
+    // imported by modules it depends on.
+    const { closeGitHubCheckBranchesForDeletion } = await import("../github/actions-checks");
+    const github = await closeGitHubCheckBranchesForDeletion(env, logger, target.projectId);
+    residuals.push(...github.residuals);
+
     // 1) D1 — FK children first, keyed by the id-sets captured up front so
     // they stay deletable even after a crash removed their parents.
     await deleteByIdChunks(env.DB, "eval_runs", "change_id", target.changeIds);

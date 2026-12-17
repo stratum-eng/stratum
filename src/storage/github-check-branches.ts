@@ -221,6 +221,33 @@ export async function listActiveGitHubCheckBranchesBySha(
 }
 
 /**
+ * Every open branch of a project, whatever its change's state: what a project
+ * deletion closes on GitHub before it removes the rows (SI-310).
+ */
+export async function listActiveGitHubCheckBranchesForProject(
+  db: D1Database,
+  logger: Logger,
+  projectId: string,
+): Promise<Result<GitHubCheckBranch[], Error>> {
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT * FROM github_check_branches
+         WHERE project_id = ? AND state = 'active'
+         ORDER BY change_id`,
+      )
+      .bind(projectId)
+      .all<Row>();
+    return ok(rows.results.map(fromRow));
+  } catch (error) {
+    logger.error("Failed to list a project's GitHub checks branches", toError(error), {
+      projectId,
+    });
+    return err(toError(error));
+  }
+}
+
+/**
  * Open branches whose change still waits on a GitHub check of the pushed
  * commit: the sweep's fallback for a webhook GitHub did not deliver.
  */

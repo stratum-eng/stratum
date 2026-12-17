@@ -79,7 +79,11 @@ policy file is protected config.
 A change that edits GitHub workflows (`.github/`) or the merge-protection
 config can only be promoted by a person signed in to Stratum: an agent's
 promotion is refused. Its project's **Changes** list says so on the change's
-row, and **Awaiting you**, in the account menu under your name, lists every
+row as soon as the change is accepted: "Edits GitHub workflows · only a person
+can promote", or "Edits merge protection config · only a person can promote".
+In forge mode the row reads "… · needs a person's approval" instead, since
+such a change also needs an approval to merge. If an agent's promotion was
+refused, the row says that instead. **Awaiting you**, in the account menu under your name, lists every
 such change across all your projects and orgs on one page (`/awaiting`). Each
 row gives the project, the change's title, why it needs a person ("Edits GitHub
 workflows" or "Edits merge protection config") and how long it has waited, and
