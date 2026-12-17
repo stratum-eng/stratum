@@ -10,10 +10,7 @@ import { parse as parseYaml } from "yaml";
 // this type-checks under the Workers tsconfig without node:fs.
 import prChecksWorkflow from "../.github/workflows/pr-checks.yml?raw";
 import securityWorkflow from "../.github/workflows/security.yml?raw";
-import ownCi from "../.stratum/ci.yaml?raw";
 import ownPolicy from "../.stratum/policy.yaml?raw";
-import packageJson from "../package.json?raw";
-import auditCheckScript from "../scripts/security-audit-check.ts?raw";
 import {
   CI_CONFIG_PATH,
   type CiConfig,
@@ -229,67 +226,18 @@ steps:
   });
 });
 
-describe("Stratum's own .stratum/ci.yaml", () => {
-  it("is valid, and gates on every suite the PR checks run", async () => {
-    const ci = await config(ownCi);
-    expect(requiredCiStepNames(ci)).toEqual([
-      "install",
-      "typecheck",
-      "test",
-      "integration",
-      "cli",
-      "agent",
-      "ci-executor",
-      "audit",
-      "lint",
-    ]);
-    // Lint last, per AGENTS.md.
-    expect(ci.steps.at(-1)?.name).toBe("lint");
-    // The steps' own limits fit inside the job's.
-    expect(Math.max(...ci.steps.map((step) => step.timeoutSeconds))).toBeLessThanOrEqual(
-      ci.timeoutSeconds,
-    );
-  });
-});
+describe("Stratum's own project has no .stratum/ci.yaml (SI-292)", () => {
+  // Our project's CI executor stays paused (CI_CHECKS_PAUSED_PROJECTS), so a
+  // step listed in .stratum/ci.yaml would never get a run, and in forge mode
+  // every listed step is required to merge. Checks run on GitHub Actions and
+  // come back through the policy's github_checks entry instead (SI-301). The
+  // file, with its SI-291 security steps, is in git history if the executor is
+  // turned on for the project again.
+  const configFiles = import.meta.glob("../.stratum/*", { query: "?raw", import: "default" });
 
-describe("Stratum's own security steps (SI-291)", () => {
-  async function step(name: string) {
-    const found = (await config(ownCi)).steps.find((s) => s.name === name);
-    if (!found) throw new Error(`no ${name} step`);
-    return found;
-  }
-
-  it("runs the dependency audit security.yml runs, as a required step", async () => {
-    const audit = await step("audit");
-    expect(audit.required).toBe(true);
-    // security.yml runs `npm run security:audit`, which is this script.
-    expect(securityWorkflow).toContain("npm run security:audit");
-    expect(packageJson).toMatch(/"security:audit": "[^"]*scripts\/security-audit-check\.ts"/);
-    // The step runs the base commit's copy of the same script and its rules.
-    expect(audit.run).toContain('git show "refs/stratum/base:scripts/$f"');
-    expect(audit.run).toContain("security-audit-check.ts security-audit.ts");
-    expect(audit.run).toContain("/tmp/audit/security-audit-check.ts");
-    // And that script reads the allowlist security.yml's run reads.
-    expect(auditCheckScript).toContain('const ALLOWLIST = ".github/audit-allowlist.json";');
-  });
-
-  it("runs gitleaks at security.yml's version, checked and with the base's config", async () => {
-    const scan = await step("secret-scan");
-    expect(scan.required).toBe(false);
-    const version = securityWorkflow.match(/gitleaks\/v8@v(\d+\.\d+\.\d+)/)?.[1];
-    expect(version).toBeDefined();
-    expect(scan.run).toContain(`/download/v${version}/gitleaks_${version}_linux_x64.tar.gz`);
-    expect(scan.run).toMatch(/const sha256 = "[0-9a-f]{64}";/);
-    expect(scan.run).toContain("git show refs/stratum/base:.gitleaks.toml > /tmp/gitleaks.toml");
-    expect(scan.run).toContain("--redact --config /tmp/gitleaks.toml");
-    expect(scan.run).toContain('--log-opts="refs/stratum/base..HEAD"');
-  });
-
-  it("lets the job reach only the hosts the download needs", async () => {
-    expect((await config(ownCi)).allowHosts).toEqual([
-      "github.com",
-      "release-assets.githubusercontent.com",
-    ]);
+  it("keeps .stratum/ci.yaml out of the repository", () => {
+    expect(Object.keys(configFiles)).not.toContain("../.stratum/ci.yaml");
+    expect(Object.keys(configFiles)).toContain("../.stratum/policy.yaml");
   });
 });
 
@@ -333,9 +281,16 @@ describe("loadPolicy with a CI file", () => {
     expect(ciRead?.[4]).toBe("trunk");
   });
 
-  it("loads Stratum's own policy and CI file together, requiring the GitHub Actions jobs (SI-301)", async () => {
-    const policy = await load({ ".stratum/policy.yaml": ownPolicy, ".stratum/ci.yaml": ownCi });
+  it("loads Stratum's own policy with no CI file, requiring the GitHub Actions jobs (SI-301)", async () => {
+    const policy = await load({ ".stratum/policy.yaml": ownPolicy });
     expect(policy.configError).toBeUndefined();
+    // With no CI file, the four GitHub Actions jobs are the only required checks.
+    expect(requiredCheckNames(policy)).toEqual([
+      "Lint",
+      "Type Check",
+      "Unit Tests",
+      "Integration Tests",
+    ]);
     expect(policy.merge?.requiredChecks).toEqual([
       "Lint",
       "Type Check",
