@@ -1301,10 +1301,9 @@ async function closeOnGitHub(
         return `closing pull request #${pullNumber} failed (HTTP ${closedPr.status})`;
       }
     }
+    // An already deleted branch counts as deleted; any other refusal does not.
     const deleted = await client.deleteBranch(record.repoOwner, record.repoName, record.branch);
-    if (!deleted.success && deleted.status !== 404 && deleted.status !== 422) {
-      return `deleting the branch failed (HTTP ${deleted.status})`;
-    }
+    if (!deleted.success) return `deleting the branch failed (HTTP ${deleted.status})`;
     return null;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
