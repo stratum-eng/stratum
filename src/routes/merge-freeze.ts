@@ -74,7 +74,7 @@ export const MERGE_FREEZE_NOTICES = {
   "frozen-landed":
     "Merges are frozen. A change merged while the freeze was being set, so main moved once more; nothing else is landing, and nothing merges until the freeze is lifted.",
   "frozen-unsettled":
-    "Merges are frozen and no new merge can start, but Stratum could not confirm that a merge already landing has finished. Read main now, wait a minute, and read it again: it should not have moved.",
+    "Merges are frozen and no new merge can start, but Stratum could not confirm that a merge already landing has finished. Read main now, wait a minute, and read it again: no merge should have landed, though a post-merge check may still push a revert of an earlier merge.",
   lifted: "The freeze is lifted. Changes can merge again.",
   "too-long": `The reason can be at most ${MERGE_FREEZE_REASON_MAX} characters. Nothing was changed.`,
   failed: "The freeze could not be changed just now. Nothing was changed; try again.",
@@ -192,7 +192,7 @@ function settlementMessage(
   landed: FreezeSettlement["landedWhileFreezing"],
 ): string {
   if (!settled) {
-    return "Merges are frozen and no new merge can start, but Stratum could not confirm that a merge already landing has finished. Read main now, wait a minute, and read it again: it should not have moved.";
+    return "Merges are frozen and no new merge can start, but Stratum could not confirm that a merge already landing has finished. Read main now, wait a minute, and read it again: no merge should have landed, though a post-merge check may still push a revert of an earlier merge.";
   }
   const head =
     "Merges are frozen: any merge that was already landing has finished, and no new merge can start.";
