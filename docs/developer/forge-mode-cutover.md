@@ -191,6 +191,21 @@ For production add `--production`. For step 7 add `--change <change id>`.
   `main` finished `success`. A run still going is not a pass. With
   `--production` it also fails unless the cutover log in your checkout has a
   dry run row whose result starts with `Pass`.
+- In a dry run, `preflight` compares the scratch project's whole
+  `github_checks` entry with your checkout's: `checks`, `workflows` and
+  `deadlineMs` (the same value, or absent from both), and
+  `merge.requiredChecks`. It also reads production's latest **CI - Main
+  Branch** run on `main` in `stratum-eng/stratum`, with `gh` only, and prints
+  it on a line of its own with its two deploy jobs, since that is the run the
+  deploy box counts. That line is `pass` or `by hand`, never `fail`: production's
+  CI doesn't block the dry run, and the production `preflight` fails on it.
+- Steps 1 and 4 read which rulesets put the `update` rule on `main` (GitHub
+  names each rule's `ruleset_id`). If one other than Protect Main carries it,
+  its bypass list is checked the same way as Protect Main's: empty and
+  `"never"` at step 1, only the App at step 4.
+- Step 7 with `--change` also checks that the `stratum/checks/<change id>`
+  branch is gone: GitHub answers 404 for it while it can read `main`. A
+  branch still there fails.
 
 What it does not check, and prints as `by hand`: the boxes only a person can
 tick (the go-ahead, SI-170, SI-165, SI-164, SI-166, dependency updates, the
@@ -200,8 +215,15 @@ files from steps 1 and 6, and anything that would write. Step 5's sync refusal
 is a `POST`, so it stays by hand. If `gh` cannot see the App's installation on
 the repository's owner, the App's permissions and events are by hand too. So
 is a ruleset's bypass list when GitHub's answer leaves `bypass_actors` out,
-which it does when your `gh` sign-in can't edit the ruleset. Step 0 counts the
-file as gone only when `gh` can read the repository itself, since GitHub
+which it does when your `gh` sign-in can't edit the ruleset, an `update` rule
+whose ruleset GitHub doesn't name, and a ruleset `ref_name` pattern the script
+can't read (a malformed range such as `[z-a]`), which leaves whether the
+force-push ruleset applies to `main` to you. In a dry run, production's
+**CI - Main Branch** run is by hand when `gh` can't read it or it didn't
+deploy, and the deploy box itself stays by hand. Step 7's branch check is by
+hand when GitHub answers anything but 200 or 404, or 404 while `main` can't be
+read. Step 0 counts the file as gone only when `gh` can read the repository
+itself, since GitHub
 answers 404 for a private repository it can't read. The change that removes
 `.stratum/ci.yaml` is found by `ci.yaml` in its title, so the script lists it
 for you to confirm on its change page that it deletes the file and nothing else.

@@ -33,6 +33,7 @@ import {
   sameSet,
   scanWorkflowSecrets,
   scratchPolicyEntries,
+  updateRulesetIds,
 } from "../scripts/cutover-check";
 import { fakeCredential } from "./helpers/fake-credential";
 
@@ -132,6 +133,9 @@ function protectMain(overrides: Record<string, unknown> = {}): Record<string, un
   };
 }
 
+const PRODUCTION_CI_RUNS = `repos/${PRODUCTION_REPO}/actions/workflows/ci.yml/runs?branch=main&per_page=1`;
+const PRODUCTION_CI_JOBS = `repos/${PRODUCTION_REPO}/actions/runs/31/jobs?per_page=100`;
+
 /** A setup where every preflight check passes, for `target`. */
 function world(target: Target): World {
   const repo = `repos/${target.owner}/${target.name}`;
@@ -207,6 +211,29 @@ function world(target: Target): World {
         },
       ],
       [`${repo}/commits/main`]: [200, { sha: MAIN }],
+      // In a dry run, production's own CI - Main Branch run (the deploy box's).
+      ...(target.production
+        ? {}
+        : {
+            [PRODUCTION_CI_RUNS]: [
+              200,
+              {
+                workflow_runs: [
+                  { id: 31, head_sha: OLD, status: "completed", conclusion: "success" },
+                ],
+              },
+            ],
+            [PRODUCTION_CI_JOBS]: [
+              200,
+              {
+                jobs: [
+                  { name: "Test", conclusion: "success" },
+                  { name: "Deploy to Staging", conclusion: "success" },
+                  { name: "Deploy to Production", conclusion: "success" },
+                ],
+              },
+            ],
+          }),
     },
     stratum: {
       [`${project}/content?path=.stratum/policy.yaml`]: [
@@ -779,6 +806,26 @@ describe("preflight", () => {
       /merge\.requiredChecks: \["Lint","Lint","Type Check","Unit Tests"\], expected/,
     ],
     [
+      "the project's github_checks entry has another deadlineMs",
+      (w, _r, p) => {
+        w.stratum[`${p}/content?path=.stratum/policy.yaml`] = [
+          200,
+          { value: POLICY.replace("deadlineMs: 3600000", "deadlineMs: 600000") },
+        ];
+      },
+      /github_checks\.deadlineMs is 600000, expected 3600000/,
+    ],
+    [
+      "the project's github_checks entry has no deadlineMs",
+      (w, _r, p) => {
+        w.stratum[`${p}/content?path=.stratum/policy.yaml`] = [
+          200,
+          { value: POLICY.replace("    deadlineMs: 3600000\n", "") },
+        ];
+      },
+      /github_checks\.deadlineMs is absent, expected 3600000/,
+    ],
+    [
       "the mirror reply has no mirror object",
       (w, _r, p) => {
         w.stratum[`${p}/mirror`] = [200, { error: "something else" }];
@@ -951,6 +998,111 @@ describe("preflight", () => {
     ).toMatchObject({ status: "pass", detail: expect.stringMatching(/already/) });
   });
 
+  it("passes deadlineMs when it is absent from both policies (SI-324)", async () => {
+    const target = stagingTarget();
+    const w = world(target);
+    const noDeadline = POLICY.replace("    deadlineMs: 3600000\n", "");
+    expect(noDeadline).not.toContain("deadlineMs");
+    w.files[".stratum/policy.yaml"] = noDeadline;
+    w.stratum[
+      `/api/projects/${target.namespace}/${target.slug}/content?path=.stratum/policy.yaml`
+    ] = [200, { value: noDeadline }];
+    const { report } = await run("preflight", target, w);
+    expect(failures(report)).toEqual([]);
+    // Present in ours, absent in theirs, is a difference; the printed entry has it.
+    w.files[".stratum/policy.yaml"] = POLICY;
+    const differs = await run("preflight", target, w);
+    expect(failures(differs.report)).toEqual([
+      expect.stringMatching(/github_checks\.deadlineMs is absent, expected 3600000/),
+    ]);
+    expect(differs.report.notes[0]).toContain("deadlineMs: 3600000");
+  });
+
+  it("in a dry run, reads production's CI - Main Branch run with gh only (SI-324)", async () => {
+    const target = stagingTarget();
+    const check = `Production's CI - Main Branch on main (${PRODUCTION_REPO})`;
+    const w = world(target);
+    const ok = await run("preflight", target, w);
+    expect(ok.report.results.find((r) => r.check === check)).toMatchObject({
+      status: "pass",
+      detail:
+        "the latest run (bbbbbbbbbbbb) concluded success; Deploy to Staging success, Deploy to Production success",
+      source: "Before you start",
+    });
+    // The by-hand note stays, after the line it points to.
+    const checks = ok.report.results.map((r) => r.check);
+    expect(checks.indexOf("Production deploys")).toBe(checks.indexOf(check) + 1);
+    expect(ok.report.results.find((r) => r.check === "Production deploys")?.status).toBe("by hand");
+    // Production's run went through gh, read-only; Stratum was only asked on staging.
+    const ghPaths = ok.calls.gh.map((args) => args[2]);
+    expect(ghPaths).toContain(PRODUCTION_CI_RUNS);
+    expect(ghPaths).toContain(PRODUCTION_CI_JOBS);
+    for (const call of ok.calls.fetch) {
+      expect(call.url.startsWith(`${STAGING_URL}/`)).toBe(true);
+      expect(call.url).not.toContain(PRODUCTION_REPO);
+      expect(call.url).not.toContain(PRODUCTION_URL);
+    }
+    // A red, running or unreadable production run is for a person, not a dry-run failure.
+    const cases: Array<[Answer, Answer | undefined, RegExp]> = [
+      [
+        [
+          200,
+          {
+            workflow_runs: [{ id: 31, head_sha: OLD, status: "completed", conclusion: "failure" }],
+          },
+        ],
+        undefined,
+        /concluded failure; the deploy box is not ticked yet/,
+      ],
+      [
+        [200, { workflow_runs: [{ id: 31, head_sha: OLD, status: "in_progress" }] }],
+        undefined,
+        /still in_progress/,
+      ],
+      [
+        [403, { message: "Resource not accessible" }],
+        undefined,
+        /HTTP 403.*check it on stratum-eng\/stratum/,
+      ],
+      [
+        w.github[PRODUCTION_CI_RUNS] as Answer,
+        [
+          200,
+          {
+            jobs: [
+              { name: "Deploy to Staging", conclusion: "success" },
+              { name: "Deploy to Production", conclusion: "skipped" },
+            ],
+          },
+        ],
+        /Deploy to Production skipped; the deploy box is not ticked yet/,
+      ],
+    ];
+    for (const [runs, jobs, message] of cases) {
+      const v = clone(world(target));
+      v.github[PRODUCTION_CI_RUNS] = runs;
+      if (jobs) v.github[PRODUCTION_CI_JOBS] = jobs;
+      const { report } = await run("preflight", target, v);
+      expect(failures(report)).toEqual([]);
+      expect(report.results.find((r) => r.check === check)).toMatchObject({
+        status: "by hand",
+        detail: expect.stringMatching(message),
+      });
+    }
+  });
+
+  it("in production, does not read production's run a second time as a dry-run line", async () => {
+    const target = productionTarget();
+    const w = world(target);
+    w.files[RUNBOOK_PATH] = RUNBOOK_FIXTURE.replace(
+      "| --- | --- | --- | --- | --- | --- |",
+      "| --- | --- | --- | --- | --- | --- |\n| 2026-12-18 | Dry run | jordan | @scratch/x, acme/y | Pass | |",
+    );
+    const { report } = await run("preflight", target, w);
+    expect(report.results.some((r) => r.check.startsWith("Production's CI"))).toBe(false);
+    expect(report.results.some((r) => r.check === "Production deploys")).toBe(false);
+  });
+
   it("fails, rather than stopping, when this working tree's policy does not parse", async () => {
     const target = stagingTarget();
     const w = world(target);
@@ -1111,7 +1263,12 @@ function stepWorld(target: Target): World {
     [`${repo}/rules/branches/main`]: [
       200,
       ["deletion", "non_fast_forward", "pull_request", "required_status_checks", "update"].map(
-        (type) => ({ type }),
+        (type) => ({
+          type,
+          ruleset_source_type: "Repository",
+          ruleset_source: target.repo,
+          ruleset_id: type === "non_fast_forward" ? 2 : 1,
+        }),
       ),
     ],
     [`${repo}/pulls?state=open&per_page=100`]: [200, []],
@@ -1142,6 +1299,7 @@ function stepWorld(target: Target): World {
       200,
       [],
     ],
+    [`${repo}/git/ref/heads/stratum/checks/${CHANGE}`]: [404, { message: "Not Found" }],
   });
   Object.assign(w.stratum, {
     [`${project}/changes?status=promoted&limit=500`]: [200, { changes: [] }],
@@ -1263,6 +1421,148 @@ describe("step checks", () => {
       status: "by hand",
       detail: expect.stringContaining("#12"),
     });
+  });
+
+  it("steps 1 and 4: checks the bypass list of the ruleset that carries update (SI-324)", async () => {
+    const target = stagingTarget();
+    const repo = `repos/${target.owner}/${target.name}`;
+    const lockPath = `${repo}/rulesets/5?includes_parents=true`;
+    const lockRules = (ids: Array<number | undefined>) =>
+      [
+        { type: "deletion", ruleset_id: 1 },
+        { type: "pull_request", ruleset_id: 1 },
+        { type: "required_status_checks", ruleset_id: 1 },
+        { type: "non_fast_forward", ruleset_id: 2 },
+        ...ids.map((id) =>
+          id === undefined ? { type: "update" } : { type: "update", ruleset_id: id },
+        ),
+      ] as unknown[];
+    const lockRuleset = (overrides: Record<string, unknown> = {}) => ({
+      id: 5,
+      name: "Lock main",
+      target: "branch",
+      enforcement: "active",
+      bypass_actors: [],
+      current_user_can_bypass: "never",
+      rules: [{ type: "update" }],
+      ...overrides,
+    });
+    const frozen = (w: World) => {
+      w.stratum[`/api/projects/${target.namespace}/${target.slug}/merge-freeze`] = [
+        200,
+        { frozen: true },
+      ];
+    };
+    const line = (report: CheckReport) =>
+      report.results.find((r) => r.check === 'Bypass on ruleset 5 "Lock main"');
+
+    // Carried by Protect Main only: no second read, no extra line.
+    const plain = stepWorld(target);
+    frozen(plain);
+    const one = await run("step-1", target, plain);
+    expect(failures(one.report)).toEqual([]);
+    expect(
+      one.calls.gh.map((args) => args[2]).some((path) => path?.includes("includes_parents")),
+    ).toBe(false);
+    expect(one.report.results.some((r) => r.check.startsWith("Bypass on"))).toBe(false);
+
+    // Step 1: carried by another ruleset, whose list is empty and "never": pass.
+    const w = stepWorld(target);
+    frozen(w);
+    w.github[`${repo}/rules/branches/main`] = [200, lockRules([5])];
+    w.github[lockPath] = [200, lockRuleset()];
+    const ok = await run("step-1", target, w);
+    expect(failures(ok.report)).toEqual([]);
+    expect(ok.calls.unknown).toEqual([]);
+    expect(line(ok.report)).toMatchObject({
+      status: "pass",
+      detail:
+        'it carries the update rule, not Protect Main: 0 bypass actors, current_user_can_bypass "never"',
+      source: "Step 1 Check",
+    });
+    // A bypass actor on it is a fail, though Protect Main's own list is empty.
+    w.github[lockPath] = [
+      200,
+      lockRuleset({
+        bypass_actors: [{ actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always" }],
+        current_user_can_bypass: "always",
+      }),
+    ];
+    expect(failures((await run("step-1", target, w)).report)).toEqual([
+      'Bypass on ruleset 5 "Lock main": it carries the update rule, not Protect Main: 1 bypass actors, current_user_can_bypass "always"; expected none and "never"',
+    ]);
+    // No bypass_actors in the reply: by hand, as for Protect Main.
+    const { bypass_actors: _unseen, ...unseen } = lockRuleset();
+    w.github[lockPath] = [200, unseen];
+    const hidden = await run("step-1", target, w);
+    expect(failures(hidden.report)).toEqual([]);
+    expect(line(hidden.report)).toMatchObject({
+      status: "by hand",
+      detail: expect.stringContaining("no bypass_actors list"),
+    });
+    // Unreadable: a fail that names the ruleset.
+    w.github[lockPath] = [404, { message: "Not Found" }];
+    expect(failures((await run("step-1", target, w)).report)).toEqual([
+      expect.stringMatching(
+        /^Bypass on ruleset 5: it carries the update rule; could not read ruleset 5: HTTP 404/,
+      ),
+    ]);
+    // An update rule with no ruleset_id: by hand.
+    w.github[`${repo}/rules/branches/main`] = [200, lockRules([undefined])];
+    const unnamed = await run("step-1", target, w);
+    expect(failures(unnamed.report)).toEqual([]);
+    expect(
+      unnamed.report.results.find((r) => r.check === "Bypass on the update ruleset"),
+    ).toMatchObject({ status: "by hand", detail: expect.stringContaining("no ruleset_id") });
+
+    // Step 4: the other ruleset must let only the App through, like Protect Main.
+    const four = stepWorld(target);
+    four.github[`${repo}/rulesets/1`] = [
+      200,
+      protectMain({
+        bypass_actors: [{ actor_id: APP_ID, actor_type: "Integration", bypass_mode: "always" }],
+      }),
+    ];
+    four.github[`${repo}/rules/branches/main`] = [200, lockRules([1, 5, 5])];
+    four.github[lockPath] = [200, lockRuleset()];
+    const missingApp = await run("step-4", target, four, { token: undefined });
+    expect(failures(missingApp.report)).toEqual([
+      `Bypass on ruleset 5 "Lock main": it carries the update rule, not Protect Main: [], current_user_can_bypass "never"; expected only App ${APP_ID} (Integration, always) and "never"`,
+    ]);
+    // Read once, though two of its rules came back.
+    expect(missingApp.calls.gh.filter((args) => args[2] === lockPath)).toHaveLength(1);
+    four.github[lockPath] = [
+      200,
+      lockRuleset({
+        bypass_actors: [{ actor_id: APP_ID, actor_type: "Integration", bypass_mode: "always" }],
+      }),
+    ];
+    const appOnly = await run("step-4", target, four, { token: undefined });
+    expect(failures(appOnly.report)).toEqual([]);
+    expect(line(appOnly.report)).toMatchObject({
+      status: "pass",
+      detail: `it carries the update rule, not Protect Main: only App ${APP_ID}, always; "never" for you`,
+    });
+  });
+
+  it("lists the rulesets that carry update, once each", () => {
+    expect(
+      updateRulesetIds([
+        { type: "update", ruleset_id: 1 },
+        { type: "update", ruleset_id: 7 },
+        { type: "update", ruleset_id: 1 },
+        { type: "deletion", ruleset_id: 9 },
+      ]),
+    ).toEqual({ ids: [1, 7], unattributed: false });
+    expect(updateRulesetIds([{ type: "update", ruleset_id: "1" }, { type: "update" }])).toEqual({
+      ids: [],
+      unattributed: true,
+    });
+    expect(updateRulesetIds([{ type: "update", ruleset_id: -3 }])).toEqual({
+      ids: [],
+      unattributed: true,
+    });
+    expect(updateRulesetIds({ message: "Not Found" })).toEqual({ ids: [], unattributed: false });
   });
 
   it("step-2: passes when the three commits agree, and fails when they don't", async () => {
@@ -1449,8 +1749,8 @@ describe("step checks", () => {
     expect(refPatternMatchesMain("refs/heads[/]main")).toBe(false);
     // No closing bracket: a literal "[".
     expect(refPatternMatchesMain("refs/heads/[main")).toBe(false);
-    expect(fnmatchRegExp("refs/heads/[main").test("refs/heads/[main")).toBe(true);
-    expect(fnmatchRegExp("a+b(c)").test("a+b(c)")).toBe(true);
+    expect(fnmatchRegExp("refs/heads/[main")?.test("refs/heads/[main")).toBe(true);
+    expect(fnmatchRegExp("a+b(c)")?.test("a+b(c)")).toBe(true);
     expect(rulesetCoversMain({ conditions: { ref_name: { include: ["refs/**/main"] } } })).toBe(
       true,
     );
@@ -1459,6 +1759,50 @@ describe("step checks", () => {
         conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/heads/[m]ain"] } },
       }),
     ).toBe(false);
+  });
+
+  it("reads a malformed character range as unknown, never a throw (SI-324)", () => {
+    expect(() => fnmatchRegExp("refs/heads/[z-a]ain")).not.toThrow();
+    expect(fnmatchRegExp("refs/heads/[z-a]ain")).toBeUndefined();
+    expect(refPatternMatchesMain("refs/heads/[z-a]ain")).toBeUndefined();
+    const ruleset = (include: string[], exclude: string[] = []) => ({
+      target: "branch",
+      conditions: { ref_name: { include, exclude } },
+    });
+    expect(rulesetCoversMain(ruleset(["refs/heads/[z-a]ain"]))).toBeUndefined();
+    expect(rulesetCoversMain(ruleset(["~ALL"], ["refs/heads/[z-a]ain"]))).toBeUndefined();
+    // A clear answer elsewhere still decides.
+    expect(rulesetCoversMain(ruleset(["refs/heads/[z-a]ain", "~DEFAULT_BRANCH"]))).toBe(true);
+    expect(rulesetCoversMain(ruleset(["~ALL"], ["refs/heads/[z-a]ain", "refs/heads/main"]))).toBe(
+      false,
+    );
+    expect(rulesetCoversMain(ruleset(["refs/heads/release", "refs/heads/[z-a]"]))).toBeUndefined();
+  });
+
+  it("step-4: a malformed ref pattern on the force-push ruleset is by hand (SI-324)", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    w.github[`${repo}/rulesets/1`] = [
+      200,
+      protectMain({
+        bypass_actors: [{ actor_id: APP_ID, actor_type: "Integration", bypass_mode: "always" }],
+      }),
+    ];
+    const force = (w.github[`${repo}/rulesets/2`] as Answer)[1] as Record<string, unknown>;
+    force.conditions = { ref_name: { include: ["~ALL"], exclude: ["refs/heads/[z-a]"] } };
+    const { report } = await run("step-4", target, w, { token: undefined });
+    expect(failures(report)).toEqual([]);
+    expect(report.results.some((r) => r.check === "Check run")).toBe(false);
+    expect(report.results.find((r) => r.check === "Block force pushes ruleset")).toMatchObject({
+      status: "by hand",
+      detail: expect.stringContaining("[z-a]"),
+    });
+    // Still a fail when something else is wrong with it.
+    force.enforcement = "disabled";
+    expect(failures((await run("step-4", target, w)).report)).toEqual([
+      expect.stringMatching(/^Block force pushes ruleset: .*a ref pattern can't be read$/),
+    ]);
   });
 
   it("compares lists as sets, with a duplicate counting as a difference", () => {
@@ -1549,6 +1893,54 @@ describe("step checks", () => {
     expect(
       without.report.results.find((r) => r.check === "Checks pull request closed")?.status,
     ).toBe("to do");
+  });
+
+  it("step-7: the checks branch must be gone, not only its pull request (SI-324)", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    const ref = `${repo}/git/ref/heads/stratum/checks/${CHANGE}`;
+    const branchLine = (report: CheckReport) =>
+      report.results.find((r) => r.check === "Checks branch deleted");
+    const gone = await run("step-7", target, w, { changeId: CHANGE });
+    expect(gone.calls.gh.map((args) => args[2])).toContain(ref);
+    expect(branchLine(gone.report)).toMatchObject({
+      status: "pass",
+      detail: `stratum/checks/${CHANGE} is gone (404)`,
+      source: "Step 7 Check",
+    });
+    w.github[ref] = [200, { ref: `refs/heads/stratum/checks/${CHANGE}`, object: { sha: OLD } }];
+    expect(failures((await run("step-7", target, w, { changeId: CHANGE })).report)).toEqual([
+      `Checks branch deleted: stratum/checks/${CHANGE} is still on ${target.repo} (Stratum deletes it with the pull request, within five minutes of the merge)`,
+    ]);
+    w.github[ref] = [403, { message: "Forbidden" }];
+    const forbidden = await run("step-7", target, w, { changeId: CHANGE });
+    expect(failures(forbidden.report)).toEqual([]);
+    expect(branchLine(forbidden.report)).toMatchObject({
+      status: "by hand",
+      detail: expect.stringMatching(/HTTP 403 Forbidden.*check the branch list/),
+    });
+    // A 404 proves nothing when GitHub won't answer for the repository's main either.
+    w.github[ref] = [404, { message: "Not Found" }];
+    w.github[`${repo}/commits/main`] = [404, { message: "Not Found" }];
+    const blind = await run("step-7", target, w, { changeId: CHANGE });
+    expect(branchLine(blind.report)).toMatchObject({
+      status: "by hand",
+      detail: expect.stringContaining("proves nothing"),
+    });
+  });
+
+  it("step-7: refuses a change id of the wrong shape before building any path", async () => {
+    const target = stagingTarget();
+    const bad = "chg_../../orgs/x";
+    const { report, calls } = await run("step-7", target, stepWorld(target), { changeId: bad });
+    expect(report.results.find((r) => r.check === "Checks pull request closed")).toMatchObject({
+      status: "fail",
+      detail: "the change id is not one like chg_0123abcd",
+    });
+    for (const args of calls.gh) expect(args[2]).not.toContain("chg_");
+    for (const call of calls.fetch) expect(call.url).not.toContain("chg_");
+    expect(report.results.some((r) => r.check === "Checks branch deleted")).toBe(false);
   });
 
   it("step-7 in production: production must report the merged commit", async () => {
