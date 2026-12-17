@@ -26,7 +26,7 @@
     "test:integration": "vitest run tests/integration/",
     "test:smoke": "vitest run tests/smoke/ --reporter=verbose",
     "eval:review": "vite-node --config vitest.config.ts tests/review-eval/run.ts --",
-    "launch-bar:status": "vite-node --config vitest.config.ts scripts/launch-bar-status-run.ts --",
+    "eval:candidates": "vite-node --config vitest.config.ts scripts/export-review-candidates-run.ts --",
     "sync:legal": "node scripts/sync-legal.mjs",
     "precheck": "vite-node --config vitest.config.ts scripts/precheck-run.ts --",
     "lint": "biome check src tests",
