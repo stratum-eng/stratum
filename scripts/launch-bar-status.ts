@@ -444,6 +444,13 @@ export function launchBarStatus(input: {
   } else {
     const { cost } = production;
     const { overall } = cost;
+    const evalModel = run ? bareModel(run.reviewer) : "";
+    const matching = cost.models.filter((row) => bareModels(row.model).includes(evalModel));
+    // With several models in production, the eval model's own median is the
+    // figure of record, not the week's overall median.
+    const ownModel =
+      run !== undefined && overall !== null && cost.models.length > 1 ? matching[0] : undefined;
+    const judgedMedian = ownModel ? ownModel.medianUsd : overall?.medianUsd;
     rows.push({
       bar: "cost",
       from: `production ${cost.week.start} to ${cost.week.last}, ${productionModelsText(cost)}`,
@@ -452,11 +459,12 @@ export function launchBarStatus(input: {
           ? "no review called a model that week"
           : `median ${usd(overall.medianUsd)}${overall.p90Usd !== undefined ? `, 90th percentile ${usd(overall.p90Usd)}` : ""}, ${overall.reviews} reviews`,
       needed: costNeeded,
-      outcome: overall === null ? "unknown" : costOutcome(overall.medianUsd, thresholds),
+      outcome:
+        overall === null || judgedMedian === undefined
+          ? "unknown"
+          : costOutcome(judgedMedian, thresholds),
     });
 
-    const evalModel = run ? bareModel(run.reviewer) : "";
-    const matching = cost.models.filter((row) => bareModels(row.model).includes(evalModel));
     if (run === undefined || overall === null) {
       costOfRecord = overall === null ? (run ? "eval" : "unknown") : "production";
     } else if (matching.length > 0) {
@@ -465,7 +473,7 @@ export function launchBarStatus(input: {
         const [first] = matching;
         if (first) {
           notes.push(
-            `Production for ${first.model ?? evalModel} alone: median ${usd(first.medianUsd)} over ${first.reviews} reviews.`,
+            `Production for ${first.model ?? evalModel} alone: median ${usd(first.medianUsd)} over ${first.reviews} reviews. The production row is judged on this figure.`,
           );
         }
       }

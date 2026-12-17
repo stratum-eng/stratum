@@ -264,7 +264,12 @@ describe("the launch bar status", () => {
     });
     expect(status.costOfRecord).toBe("production");
     expect(status.rows[2]?.from).toContain(`${LUNA} (10), ${SCOUT} (6)`);
-    expect(status.notes).toEqual([`Production for ${SCOUT} alone: median $0.08 over 6 reviews.`]);
+    expect(status.notes).toEqual([
+      `Production for ${SCOUT} alone: median $0.08 over 6 reviews. The production row is judged on this figure.`,
+    ]);
+    // The week's overall median is under the bar, but the eval model's own is over it.
+    expect(status.rows[2]?.outcome).toBe("fail");
+    expect(status.summary).toContain("cost: fail (production)");
   });
 
   it("judges against the bars as they are now, not as recorded", () => {
