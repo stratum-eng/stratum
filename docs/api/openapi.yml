@@ -7672,8 +7672,9 @@ paths:
           in: query
           schema: { type: string, default: shared.txt }
         - name: bytes
+          description: Payload size of the random blob. Values above 65536 are clamped to 65536.
           in: query
-          schema: { type: integer, default: 256, minimum: 1, maximum: 100000 }
+          schema: { type: integer, default: 256, minimum: 1, maximum: 65536 }
       responses:
         "200":
           description: Blob written and ref advanced

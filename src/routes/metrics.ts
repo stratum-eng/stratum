@@ -222,7 +222,9 @@ app.post("/bench", async (c) => {
   if (!c.env.REPO_OBJECTS) return internalError("REPO_OBJECTS not bound");
   const repo = c.req.query("repo") ?? "bench-repo";
   const path = c.req.query("path") ?? "shared.txt";
-  const bytes = clampInt(c.req.query("bytes"), 256, 1, 100_000);
+  // 65,536 is the most crypto.getRandomValues fills in one call; above it the
+  // call throws and every request 500s.
+  const bytes = clampInt(c.req.query("bytes"), 256, 1, 65_536);
   try {
     // Object plane: build + write the real git blob HERE, in the Worker — this
     // parallelizes across requests instead of serializing through the single DO.
