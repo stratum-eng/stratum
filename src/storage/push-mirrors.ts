@@ -55,6 +55,12 @@ export interface PushMirror {
    * contributor agreement (#420).
    */
   requireContributorAgreement: boolean;
+  /**
+   * Whether dependency-update pull requests from Dependabot or Renovate are
+   * imported without a maintainer (SI-120). Has effect only while
+   * {@link acceptPullRequests} is on. Off unless an admin turns it on.
+   */
+  autoImportDependencyUpdates: boolean;
   state: PushMirrorState;
   requestedSeq: number;
   pushedSeq: number;
@@ -93,6 +99,8 @@ interface PushMirrorRow {
   /** Added by migration 080; optional so an older row or fixture still maps. */
   accept_pull_requests?: number | null;
   require_contributor_agreement?: number | null;
+  /** Added by migration 117; optional for the same reason. */
+  auto_import_dependency_updates?: number | null;
 }
 
 /** Narrow a stored state column to a known mirror state. */
@@ -111,6 +119,7 @@ function fromRow(row: PushMirrorRow): PushMirror {
     enabled: row.enabled === 1,
     acceptPullRequests: row.accept_pull_requests === 1,
     requireContributorAgreement: row.require_contributor_agreement === 1,
+    autoImportDependencyUpdates: row.auto_import_dependency_updates === 1,
     state: isState(row.state) ? row.state : "idle",
     requestedSeq: row.requested_seq,
     pushedSeq: row.pushed_seq,
@@ -235,6 +244,8 @@ export interface UpsertPushMirrorInput {
   acceptPullRequests?: boolean;
   /** Left as stored when omitted (off for a new mirror). */
   requireContributorAgreement?: boolean;
+  /** Left as stored when omitted (off for a new mirror). */
+  autoImportDependencyUpdates?: boolean;
 }
 
 /**
@@ -265,18 +276,22 @@ export async function upsertPushMirror(
     value === undefined ? null : value ? 1 : 0;
   const accept = flag(input.acceptPullRequests);
   const agreement = flag(input.requireContributorAgreement);
+  const autoImport = flag(input.autoImportDependencyUpdates);
   try {
     const row = await db
       .prepare(
         `INSERT INTO push_mirrors
            (project_id, namespace, slug, repo_owner, repo_name, enabled, state,
             configured_by, created_at, updated_at,
-            accept_pull_requests, require_contributor_agreement)
-         VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, COALESCE(?, 0), COALESCE(?, 0))
+            accept_pull_requests, require_contributor_agreement,
+            auto_import_dependency_updates)
+         VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, COALESCE(?, 0), COALESCE(?, 0), COALESCE(?, 0))
          ON CONFLICT (project_id) DO UPDATE SET
            accept_pull_requests = COALESCE(?, push_mirrors.accept_pull_requests),
            require_contributor_agreement =
              COALESCE(?, push_mirrors.require_contributor_agreement),
+           auto_import_dependency_updates =
+             COALESCE(?, push_mirrors.auto_import_dependency_updates),
            namespace = excluded.namespace,
            slug = excluded.slug,
            enabled = excluded.enabled,
@@ -330,8 +345,10 @@ export async function upsertPushMirror(
         now,
         accept,
         agreement,
+        autoImport,
         accept,
         agreement,
+        autoImport,
       )
       .first<PushMirrorRow>();
     if (!row) return err(new AppError("Push mirror vanished after save", "DATABASE_ERROR", 500));

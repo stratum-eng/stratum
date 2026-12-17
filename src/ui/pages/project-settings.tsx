@@ -789,6 +789,24 @@ export const ProjectSettingsPage: FC<ProjectSettingsProps> = ({
               <label class="checkbox-label">
                 <input
                   type="checkbox"
+                  name="autoImportDependencyUpdates"
+                  aria-describedby="mirror-deps-help"
+                  checked={mirror.current?.autoImportDependencyUpdates ?? false}
+                />
+                Import dependency updates automatically
+              </label>
+              <p class="settings-help mirror-field-help" id="mirror-deps-help">
+                Needs Accept pull requests. A pull request from Dependabot or Renovate is imported
+                without a maintainer when every commit in it is the bot's own and verified, and it
+                changes only dependency manifests and lockfiles. It is then evaluated, checked and
+                merged like any other change: merging still needs whatever your policy asks for.
+                GitHub Actions updates and anything else stay manual.
+              </p>
+            </div>
+            <div class="mirror-field">
+              <label class="checkbox-label">
+                <input
+                  type="checkbox"
                   name="requireContributorAgreement"
                   aria-describedby="mirror-cla-help"
                   checked={mirror.current?.requireContributorAgreement ?? false}

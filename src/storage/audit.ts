@@ -193,6 +193,11 @@ export type AuditAction =
   // by the system: a pull request closed on GitHub closing its change, and
   // Stratum closing a pull request whose change merged.
   | "external_change.imported"
+  // A dependency update from Dependabot or Renovate that Stratum imported by
+  // itself (SI-120), because the project opted in and every check passed.
+  // Written by the system; names the bot, the pull request, its head and the
+  // author of record.
+  | "external_pull_request.auto_imported"
   | "contributor_agreement.confirmed"
   | "external_change.closed"
   | "external_change.pull_request_closed";

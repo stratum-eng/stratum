@@ -236,7 +236,8 @@ anyone else `404`, and an agent `401`.
     "nextAttemptAt": null,
     "attempts": 0,
     "acceptPullRequests": false,
-    "requireContributorAgreement": false
+    "requireContributorAgreement": false,
+    "autoImportDependencyUpdates": false
   }
 }
 ```
@@ -262,7 +263,8 @@ the state, not the raw failure text. `GET …/import/status` and
   "repo": "acme/widgets",
   "enabled": true,
   "acceptPullRequests": true,
-  "requireContributorAgreement": true
+  "requireContributorAgreement": true,
+  "autoImportDependencyUpdates": false
 }
 ```
 
@@ -271,9 +273,16 @@ the same path does the same thing.
 
 `acceptPullRequests` brings pull requests opened against the mirror's default
 branch into the project as `external` changes, and `requireContributorAgreement`
-makes importing one need a maintainer's confirmation. Both are off for a new
-mirror and are left unchanged when omitted. See
-[Pull requests on the mirror](/guides/mirror-pull-requests/).
+makes importing one need a maintainer's confirmation. A dependency update
+imported automatically is the exception: a bot is not a contributor, so no
+confirmation is asked for or recorded.
+`autoImportDependencyUpdates` imports Dependabot's and Renovate's updates to
+manifests and lockfiles without a maintainer, when every fixed check passes; it
+needs `acceptPullRequests`. All three are off for a new mirror and are left
+unchanged when omitted. See
+[Pull requests on the mirror](/guides/mirror-pull-requests/) and its
+[Dependency updates](/guides/mirror-pull-requests/#dependency-updates)
+section.
 
 The target is checked against GitHub before it is saved, whether or not the
 mirror is enabled; only disabling an existing mirror skips the check. Saving an

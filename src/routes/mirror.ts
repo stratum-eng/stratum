@@ -71,6 +71,11 @@ export interface PushMirrorView {
   acceptPullRequests: boolean;
   /** Whether importing one needs the contributor agreement confirmed (#420). */
   requireContributorAgreement: boolean;
+  /**
+   * Whether Dependabot's and Renovate's dependency updates are imported
+   * without a maintainer (SI-120). Has effect only with `acceptPullRequests`.
+   */
+  autoImportDependencyUpdates: boolean;
 }
 
 /**
@@ -92,6 +97,7 @@ export function toPushMirrorView(mirror: PushMirror): PushMirrorView {
     attempts: mirror.attempts,
     acceptPullRequests: mirror.acceptPullRequests,
     requireContributorAgreement: mirror.requireContributorAgreement,
+    autoImportDependencyUpdates: mirror.autoImportDependencyUpdates,
   };
 }
 
@@ -268,15 +274,17 @@ app.on(["PUT", "POST"], "/:namespace/:slug/mirror", async (c) => {
   let enabled = true;
   // Undefined means "not stated", and leaves the stored setting alone: an API
   // client written before these existed must not switch pull requests off by
-  // re-saving a mirror. The form always states both.
+  // re-saving a mirror. The form always states all three.
   let acceptPullRequests: boolean | undefined;
   let requireContributorAgreement: boolean | undefined;
+  let autoImportDependencyUpdates: boolean | undefined;
   if (json) {
     interface MirrorBody {
       repo?: unknown;
       enabled?: unknown;
       acceptPullRequests?: unknown;
       requireContributorAgreement?: unknown;
+      autoImportDependencyUpdates?: unknown;
     }
     const parsed = await readJsonWithLimit<MirrorBody>(c, MAX_MIRROR_BODY_BYTES, logger).catch(
       () => ({}) as MirrorBody,
@@ -297,6 +305,9 @@ app.on(["PUT", "POST"], "/:namespace/:slug/mirror", async (c) => {
     if (body.requireContributorAgreement !== undefined) {
       requireContributorAgreement = body.requireContributorAgreement === true;
     }
+    if (body.autoImportDependencyUpdates !== undefined) {
+      autoImportDependencyUpdates = body.autoImportDependencyUpdates === true;
+    }
   } else {
     const form = await c.req.parseBody();
     repoInput = form.repo;
@@ -304,6 +315,7 @@ app.on(["PUT", "POST"], "/:namespace/:slug/mirror", async (c) => {
     enabled = form.enabled !== undefined;
     acceptPullRequests = form.acceptPullRequests !== undefined;
     requireContributorAgreement = form.requireContributorAgreement !== undefined;
+    autoImportDependencyUpdates = form.autoImportDependencyUpdates !== undefined;
   }
 
   const target = parseGitHubRepo(repoInput);
@@ -347,6 +359,7 @@ app.on(["PUT", "POST"], "/:namespace/:slug/mirror", async (c) => {
     configuredBy: userId,
     ...(acceptPullRequests !== undefined ? { acceptPullRequests } : {}),
     ...(requireContributorAgreement !== undefined ? { requireContributorAgreement } : {}),
+    ...(autoImportDependencyUpdates !== undefined ? { autoImportDependencyUpdates } : {}),
   });
   if (!saved.success) {
     return saved.error.code === "MIRROR_TARGET_TAKEN"
@@ -366,6 +379,7 @@ app.on(["PUT", "POST"], "/:namespace/:slug/mirror", async (c) => {
       enabled,
       acceptPullRequests: saved.data.acceptPullRequests,
       requireContributorAgreement: saved.data.requireContributorAgreement,
+      autoImportDependencyUpdates: saved.data.autoImportDependencyUpdates,
     },
   });
 

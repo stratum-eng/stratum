@@ -180,6 +180,8 @@ import { resetCircuitBreakersForTests } from "../src/github/client";
 import {
   CLOSURE_GRACE_MS,
   EXTERNAL_PR_LIMITS,
+  autoImportDependencyUpdate,
+  handleMirrorPullRequest,
   mergedComment,
   parsePullRequestEvent,
   settleMergedPullRequests,
@@ -206,7 +208,9 @@ import {
 import { linkInstallation, upsertInstallation } from "../src/storage/github-installations";
 import { MemoryFS } from "../src/storage/memory-fs";
 import { addOrgMember, createOrg } from "../src/storage/orgs";
+import { getPushMirror, upsertPushMirror } from "../src/storage/push-mirrors";
 import { createSession } from "../src/storage/sessions";
+import { getProjectByPath } from "../src/storage/state";
 import { addTeamMember, createTeam } from "../src/storage/teams";
 import type { Env, Message, MessageBatch } from "../src/types";
 import { hashToken } from "../src/utils/crypto";
@@ -417,6 +421,15 @@ interface FakePull {
   head: string;
   commits?: number;
   changedFiles?: number;
+  /** GitHub's account type for the author; `User` unless a test says otherwise. */
+  userType?: string;
+  /** The head branch's name and repository; a fork's `patch-1` unless a test says otherwise. */
+  headRef?: string;
+  headRepo?: string;
+  /** What `GET …/pulls/<n>/commits` lists; one verified commit by the author at the head if unset. */
+  commitList?: unknown[];
+  /** What `GET …/pulls/<n>/files` lists; nothing if unset. */
+  fileList?: unknown[];
 }
 
 const flush = () => new TextEncoder().encode("0000");
@@ -454,6 +467,8 @@ class FakeGitHub {
   strays: string[] = [];
   /** The `deepen` each fetch asked for. */
   fetchDepths: number[] = [];
+  /** When true, listing a pull request's commits is refused (403). */
+  failCommitLists = false;
 
   async init(): Promise<void> {
     this.repo = await Repo.create();
@@ -620,8 +635,12 @@ class FakeGitHub {
       state: pull.state,
       merged: pull.merged,
       title: pull.title,
-      user: { login: pull.login },
-      head: { sha: pull.head, ref: "patch-1", repo: { full_name: `${pull.login}/app-mirror` } },
+      user: { login: pull.login, type: pull.userType ?? "User" },
+      head: {
+        sha: pull.head,
+        ref: pull.headRef ?? "patch-1",
+        repo: { full_name: pull.headRepo ?? `${pull.login}/app-mirror` },
+      },
       base: { ref: pull.baseRef, repo: { full_name: MIRROR_REPO } },
       ...(pull.commits !== undefined ? { commits: pull.commits } : {}),
       ...(pull.changedFiles !== undefined ? { changed_files: pull.changedFiles } : {}),
@@ -689,6 +708,28 @@ class FakeGitHub {
           if (body.state === "closed") pull.state = "closed";
         }
         return Response.json(this.pullJson(pull));
+      }
+      const listMatch = rest.match(/^\/pulls\/(\d+)\/(commits|files)$/);
+      if (listMatch && method === "GET") {
+        const pull = this.pulls.get(Number(listMatch[1]));
+        if (!pull) return Response.json({ message: "Not Found" }, { status: 404 });
+        if (listMatch[2] === "files") return Response.json(pull.fileList ?? []);
+        if (this.failCommitLists) {
+          return Response.json(
+            { message: "Resource not accessible by integration" },
+            { status: 403 },
+          );
+        }
+        return Response.json(
+          pull.commitList ?? [
+            {
+              sha: pull.head,
+              author: { login: pull.login },
+              committer: { login: "web-flow" },
+              commit: { verification: { verified: true } },
+            },
+          ],
+        );
       }
       const commentMatch = rest.match(/^\/issues\/(\d+)\/comments$/);
       if (commentMatch && method === "POST") {
@@ -767,10 +808,17 @@ let forks: Map<string, string>;
 let deletedForks: string[];
 const cookies = { admin: "", writer: "", second: "", outsider: "" };
 
+/** Work a request handed to `waitUntil`, so a test can wait for it. */
+const background: Array<Promise<unknown>> = [];
 const ctx = {
-  waitUntil: () => {},
+  waitUntil: (promise: Promise<unknown>) => void background.push(promise),
   passThroughOnException: () => {},
 } as unknown as ExecutionContext;
+
+/** Waits for everything requests have handed to `waitUntil` so far. */
+async function settle(): Promise<void> {
+  while (background.length > 0) await background.shift();
+}
 
 async function request(path: string, cookie: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
@@ -973,6 +1021,7 @@ beforeEach(async () => {
   harness.configReads.length = 0;
   harness.workspacePushes.length = 0;
   harness.afterPush = null;
+  background.length = 0;
 
   source = await Repo.create();
   await source.commit({ "README.md": "# app\n", "widget.txt": "broken\n" }, "initial");
@@ -2682,5 +2731,485 @@ describe("closing the pull request", () => {
       importedHeadSha: null,
       agreementConfirmedBy: null,
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Dependency updates imported without a maintainer (SI-120)
+// ---------------------------------------------------------------------------
+
+const LOCKFILES = {
+  "package.json": '{ "dependencies": { "left-pad": "1.3.1" } }\n',
+  "package-lock.json": '{ "lockfileVersion": 3 }\n',
+};
+
+/** GitHub's changed-files entries for a set of added files. */
+const added = (paths: string[]) => paths.map((filename) => ({ filename, status: "added" }));
+
+/**
+ * Hands an event to the mirror's handler directly, with this file's logger (so
+ * a test can read why an update was left alone) and a `waitUntil` that
+ * {@link settle} waits for. The webhook route itself is covered by tests that
+ * use {@link webhook}.
+ */
+async function deliver(payload: unknown): Promise<void> {
+  expect(
+    await handleMirrorPullRequest(env, payload, logger, {
+      waitUntil: (promise) => void background.push(promise),
+    }),
+  ).toBe("handled");
+  await settle();
+}
+
+/**
+ * Opens pull request `number` as a bot would: on a branch of the mirror itself,
+ * touching `files`, and delivers `opened` through the webhook route. Waits for
+ * what the webhook handed to `waitUntil`.
+ */
+async function openDependencyUpdate(
+  number = 21,
+  files: Record<string, string> = LOCKFILES,
+  options: Partial<Omit<FakePull, "head" | "number">> = {},
+  via: "webhook" | "handler" = "webhook",
+): Promise<{ fork: Repo; head: string; changeId: string }> {
+  const botFork = await fork();
+  const head = await botFork.commit(files, "Bump left-pad from 1.3.0 to 1.3.1", contributor);
+  await github.openPull(botFork, head, {
+    number,
+    title: "Bump left-pad from 1.3.0 to 1.3.1",
+    login: "dependabot[bot]",
+    userType: "Bot",
+    headRef: "dependabot/npm_and_yarn/left-pad-1.3.1",
+    headRepo: MIRROR_REPO,
+    fileList: added(Object.keys(files)),
+    ...options,
+  });
+  if (via === "handler") {
+    await deliver(github.payload(number, "opened"));
+  } else {
+    expect((await webhook(github.payload(number, "opened"))).status).toBe(200);
+    await settle();
+  }
+  const [record] = rows<{ change_id: string }>(
+    "SELECT change_id FROM external_pull_requests WHERE pr_number = ?",
+    number,
+  );
+  return { fork: botFork, head, changeId: record?.change_id ?? "" };
+}
+
+function autoImports(): Array<{ actor_type: string; actor_id: string | null; detail: string }> {
+  return rows(
+    "SELECT actor_type, actor_id, detail FROM audit_log WHERE action = 'external_pull_request.auto_imported'",
+  );
+}
+
+/** The reason the last dependency update was left for a maintainer, as logged. */
+function lastSkipReason(): string | undefined {
+  const calls = vi
+    .mocked(logger.info)
+    .mock.calls.filter(([message]) => message === "Dependency update left for a maintainer");
+  return (calls.at(-1)?.[1] as { reason?: string } | undefined)?.reason;
+}
+
+async function acmeApp() {
+  const found = await getProjectByPath(env.STATE, "@acme", "app", logger);
+  if (!found.success) throw found.error;
+  return found.data;
+}
+
+describe("dependency updates imported without a maintainer", () => {
+  it("is off unless an admin turns it on: the update waits like any pull request", async () => {
+    await configureMirror();
+    const { changeId } = await openDependencyUpdate();
+    expect((await getChange(changeId)).change.status).toBe("external");
+    expect(github.count("GET api.github.com/repos/acme-gh/app-mirror/pulls/21")).toBe(0);
+    expect(autoImports()).toEqual([]);
+  });
+
+  it("imports Dependabot's verified update of a manifest and its lockfile, and evaluates it", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    const { changeId, head } = await openDependencyUpdate();
+
+    const body = await getChange(changeId);
+    // Imported and evaluated: the default policy accepts it. Merging is not
+    // automated and has not happened.
+    expect(body.change.status).toBe("accepted");
+    expect(body.change.evaluatedSha).toBe(head);
+    // The admin who configured the mirror is the author of record.
+    expect(body.change.createdByUserId).toBe("usr_admin");
+    expect(body.externalPullRequest).toMatchObject({
+      importedHeadSha: head,
+      author: "dependabot[bot]",
+      agreementConfirmedBy: null,
+    });
+
+    // Read with the import's narrowed token, from the API, at import time.
+    expect(github.count("GET api.github.com/repos/acme-gh/app-mirror/pulls/21/commits")).toBe(1);
+    expect(github.count("GET api.github.com/repos/acme-gh/app-mirror/pulls/21/files")).toBe(1);
+    expect(github.tokenRequests.at(-1)).toEqual({
+      repositories: ["app-mirror"],
+      permissions: { contents: "read", pull_requests: "read" },
+    });
+
+    // Audited as the system's own import, not a person's.
+    const audit = autoImports();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ actor_type: "system", actor_id: null });
+    expect(JSON.parse(audit[0]?.detail ?? "{}")).toMatchObject({
+      bot: "dependabot[bot]",
+      pullRequest: 21,
+      headSha: head,
+      authorOfRecord: "usr_admin",
+    });
+    expect(rows("SELECT * FROM audit_log WHERE action = 'external_change.imported'")).toEqual([]);
+  });
+
+  it("imports Renovate's update on a renovate/ branch", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    const { changeId } = await openDependencyUpdate(
+      22,
+      { "go.mod": "module x\n" },
+      {
+        login: "renovate[bot]",
+        headRef: "renovate/golang.org-x-net-0.x",
+      },
+    );
+    expect((await getChange(changeId)).change.status).toBe("accepted");
+    expect(JSON.parse(autoImports()[0]?.detail ?? "{}")).toMatchObject({ bot: "renovate[bot]" });
+  });
+
+  it("does not ask for, or record, a contributor agreement for a bot", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true, requireContributorAgreement: true });
+    const { changeId } = await openDependencyUpdate();
+    const body = await getChange(changeId);
+    expect(body.change.status).toBe("accepted");
+    expect(body.externalPullRequest?.agreementConfirmedBy).toBeNull();
+    expect(
+      rows("SELECT * FROM audit_log WHERE action = 'contributor_agreement.confirmed'"),
+    ).toEqual([]);
+  });
+
+  const leftForAMaintainer: Array<[string, Partial<Omit<FakePull, "head" | "number">>]> = [
+    ["a branch on a fork", { headRepo: "someone/app-mirror" }],
+    ["a branch not named like the bot's", { headRef: "patch-1" }],
+    ["the other bot's branch prefix", { headRef: "renovate/left-pad" }],
+    ["a bot login on an account that is not a bot", { userType: "User" }],
+    ["a person whose login only resembles the bot", { login: "dependabot", userType: "User" }],
+  ];
+  for (const [what, options] of leftForAMaintainer) {
+    it(`leaves ${what} for a maintainer, without asking GitHub`, async () => {
+      await configureMirror({ autoImportDependencyUpdates: true });
+      const { changeId } = await openDependencyUpdate(21, LOCKFILES, options);
+      expect((await getChange(changeId)).change.status).toBe("external");
+      expect(github.count("GET api.github.com/repos/acme-gh/app-mirror/pulls/21")).toBe(0);
+      expect(autoImports()).toEqual([]);
+    });
+  }
+
+  const verified = (
+    sha: string,
+    login = "dependabot[bot]",
+    extra: Record<string, unknown> = {},
+  ) => ({
+    sha,
+    author: { login },
+    committer: { login: "web-flow" },
+    commit: { verification: { verified: true } },
+    ...extra,
+  });
+
+  it("leaves it when a person pushed a commit onto the bot's branch", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    const botFork = await fork();
+    const first = await botFork.commit(LOCKFILES, "Bump", contributor);
+    const head = await botFork.commit({ "yarn.lock": "# lock\n" }, "fixup", contributor);
+    await github.openPull(botFork, head, {
+      number: 21,
+      login: "dependabot[bot]",
+      userType: "Bot",
+      headRef: "dependabot/npm_and_yarn/left-pad-1.3.1",
+      headRepo: MIRROR_REPO,
+      fileList: added([...Object.keys(LOCKFILES), "yarn.lock"]),
+      commitList: [verified(first), verified(head, "casey-c")],
+    });
+    await deliver(github.payload(21, "opened"));
+    const [record] = rows<{ change_id: string; refusal_code: string | null }>(
+      "SELECT change_id, refusal_code FROM external_pull_requests",
+    );
+    expect((await getChange(record?.change_id ?? "")).change.status).toBe("external");
+    expect(lastSkipReason()).toBe("a commit was not authored by the bot");
+    // Not refused: only not automatic. A maintainer can still import it.
+    expect(record?.refusal_code).toBeNull();
+    expect(autoImports()).toEqual([]);
+  });
+
+  it("leaves it when a commit is not verified", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    const botFork = await fork();
+    const head = await botFork.commit(LOCKFILES, "Bump", contributor);
+    await github.openPull(botFork, head, {
+      number: 21,
+      login: "dependabot[bot]",
+      userType: "Bot",
+      headRef: "dependabot/npm_and_yarn/left-pad-1.3.1",
+      headRepo: MIRROR_REPO,
+      fileList: added(Object.keys(LOCKFILES)),
+      commitList: [
+        verified(head, "dependabot[bot]", { commit: { verification: { verified: false } } }),
+      ],
+    });
+    await deliver(github.payload(21, "opened"));
+    expect(rows("SELECT status FROM changes")).toEqual([{ status: "external" }]);
+    expect(lastSkipReason()).toBe("a commit is not verified");
+  });
+
+  it("leaves a GitHub Actions update, and anything outside manifests and lockfiles", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    const actions = await openDependencyUpdate(
+      21,
+      { ".github/workflows/ci.yml": "on: push\n" },
+      {},
+      "handler",
+    );
+    expect(lastSkipReason()).toBe("a changed file is not a dependency manifest or lockfile");
+    const source = await openDependencyUpdate(
+      23,
+      { ...LOCKFILES, "src/index.ts": "export {};\n" },
+      {},
+      "handler",
+    );
+    expect(lastSkipReason()).toBe("a changed file is not a dependency manifest or lockfile");
+    expect((await getChange(actions.changeId)).change.status).toBe("external");
+    expect((await getChange(source.changeId)).change.status).toBe("external");
+    expect(autoImports()).toEqual([]);
+  });
+
+  it("leaves it when GitHub errors, and the webhook is still handled", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    github.failCommitLists = true;
+    const botFork = await fork();
+    const head = await botFork.commit(LOCKFILES, "Bump", contributor);
+    await github.openPull(botFork, head, {
+      number: 21,
+      login: "dependabot[bot]",
+      userType: "Bot",
+      headRef: "dependabot/npm_and_yarn/left-pad-1.3.1",
+      headRepo: MIRROR_REPO,
+      fileList: added(Object.keys(LOCKFILES)),
+    });
+    // Called without `waitUntil`: the import runs inline, and still cannot
+    // change what the handler answers.
+    expect(await handleMirrorPullRequest(env, github.payload(21, "opened"), logger)).toBe(
+      "handled",
+    );
+    expect(rows("SELECT status FROM changes")).toEqual([{ status: "external" }]);
+    expect(lastSkipReason()).toBe("GitHub could not list the commits (403)");
+    expect(autoImports()).toEqual([]);
+  });
+
+  it("imports the bot's new head again after it rebases, with every check made again", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    const { changeId, fork: botFork } = await openDependencyUpdate();
+    expect((await getChange(changeId)).change.status).toBe("accepted");
+
+    const next = await botFork.commit({
+      "package-lock.json": '{ "lockfileVersion": 3, "x": 1 }\n',
+    });
+    await github.pushToPull(21, botFork, next);
+    expect((await webhook(github.payload(21, "synchronize"))).status).toBe(200);
+    await settle();
+
+    const body = await getChange(changeId);
+    expect(body.change.status).toBe("accepted");
+    expect(body.externalPullRequest?.importedHeadSha).toBe(next);
+    expect(autoImports()).toHaveLength(2);
+    expect(github.count("GET api.github.com/repos/acme-gh/app-mirror/pulls/21/commits")).toBe(2);
+  });
+
+  it("imports a reopened update as a new change", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    const { changeId } = await openDependencyUpdate();
+    (github.pulls.get(21) as FakePull).state = "closed";
+    await webhook(github.payload(21, "closed"));
+    (github.pulls.get(21) as FakePull).state = "open";
+    await webhook(github.payload(21, "reopened"));
+    await settle();
+    const [fresh] = rows<{ change_id: string }>("SELECT change_id FROM external_pull_requests");
+    expect(fresh?.change_id).not.toBe(changeId);
+    expect((await getChange(fresh?.change_id ?? "")).change.status).toBe("accepted");
+  });
+
+  it("leaves it when the admin who configured the mirror is no longer an admin", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    db.prepare("UPDATE push_mirrors SET configured_by = 'usr_writer'").run();
+    const { changeId } = await openDependencyUpdate(21, LOCKFILES, {}, "handler");
+    expect((await getChange(changeId)).change.status).toBe("external");
+    expect(lastSkipReason()).toBe(
+      "the admin who configured the mirror is no longer an admin of the project",
+    );
+    expect(github.count("GET api.github.com/repos/acme-gh/app-mirror/pulls/21")).toBe(0);
+  });
+
+  it("leaves it when the import itself refuses, with the import's own refusal", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    // The default branch gets its own package.json after the bot branched.
+    await seedBase({ "package.json": '{ "name": "app" }\n' });
+    const { changeId } = await openDependencyUpdate(21, LOCKFILES, {}, "handler");
+    expect((await getChange(changeId)).change.status).toBe("external");
+    expect(
+      rows<{ refusal_code: string }>("SELECT refusal_code FROM external_pull_requests"),
+    ).toEqual([{ refusal_code: "PR_CONFLICTS" }]);
+    expect(lastSkipReason()).toBe("import did not complete (PR_CONFLICTS)");
+    expect(autoImports()).toEqual([]);
+  });
+
+  it("checks again before importing, and never throws", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    const { changeId, head } = await openDependencyUpdate(21, LOCKFILES, { headRef: "patch-1" });
+    const project = await acmeApp();
+    const run = (overrides: Partial<Parameters<typeof autoImportDependencyUpdate>[2]> = {}) =>
+      autoImportDependencyUpdate(env, logger, {
+        project,
+        changeId,
+        prNumber: 21,
+        headSha: head,
+        ...overrides,
+      });
+
+    const skipped = async (
+      overrides: Partial<Parameters<typeof autoImportDependencyUpdate>[2]> = {},
+    ) => {
+      expect(await run(overrides)).toBe("skipped");
+      return lastSkipReason();
+    };
+
+    // GitHub's own answer is checked, not only the webhook's.
+    expect(await skipped()).toBe("head branch is not named like the bot's branches");
+    expect(await skipped({ headSha: "f".repeat(40) })).toBe("a newer head was recorded");
+    expect(await skipped({ changeId: "chg_missing" })).toBe("change could not be read");
+    db.prepare("UPDATE external_pull_requests SET refusal_code = 'PR_CONFLICTS'").run();
+    expect(await skipped()).toBe("this head was refused");
+    db.prepare("UPDATE external_pull_requests SET refusal_code = NULL").run();
+    github.granted.delete("pull_requests");
+    expect(await skipped()).toBe("no GitHub credential (GITHUB_APP_PERMISSION_DENIED)");
+    github.granted.add("pull_requests");
+    db.prepare("UPDATE changes SET status = 'rejected' WHERE id = ?").run(changeId);
+    expect(await skipped()).toBe("change is not waiting to be imported");
+    db.prepare("UPDATE push_mirrors SET auto_import_dependency_updates = 0").run();
+    expect(await skipped()).toBe("automatic import is off");
+    // A fault anywhere is caught.
+    const broken = {
+      ...project,
+      get ownerType(): never {
+        throw new Error("boom");
+      },
+    };
+    db.prepare("UPDATE push_mirrors SET auto_import_dependency_updates = 1").run();
+    db.prepare("UPDATE push_mirrors SET configured_by = 'usr_writer'").run();
+    expect(await run({ project: broken })).toBe("failed");
+    expect(autoImports()).toEqual([]);
+  });
+
+  it("reads the setting again when asked directly, after the event", async () => {
+    await configureMirror();
+    const { changeId } = await openDependencyUpdate();
+    db.prepare("UPDATE push_mirrors SET auto_import_dependency_updates = 1").run();
+    // The webhook offered nothing (the setting was off); asked now, the
+    // import itself re-reads the mirror.
+    db.prepare("UPDATE push_mirrors SET auto_import_dependency_updates = 0").run();
+    const project = await acmeApp();
+    const head = (github.pulls.get(21) as FakePull).head;
+    expect(
+      await autoImportDependencyUpdate(env, logger, {
+        project,
+        changeId,
+        prNumber: 21,
+        headSha: head,
+      }),
+    ).toBe("skipped");
+    expect(lastSkipReason()).toBe("automatic import is off");
+  });
+});
+
+describe("the dependency-update setting", () => {
+  it("is stored, read back, and left alone by a save that does not name it", async () => {
+    await configureMirror({ autoImportDependencyUpdates: true });
+    const resaved = await json("/api/projects/@acme/app/mirror", cookies.admin, "PUT", {
+      repo: MIRROR_REPO,
+    });
+    expect(resaved.status).toBe(200);
+    expect(
+      ((await resaved.json()) as { mirror: { autoImportDependencyUpdates: boolean } }).mirror,
+    ).toMatchObject({ autoImportDependencyUpdates: true });
+
+    const off = await json("/api/projects/@acme/app/mirror", cookies.admin, "PUT", {
+      repo: MIRROR_REPO,
+      autoImportDependencyUpdates: false,
+    });
+    expect(
+      ((await off.json()) as { mirror: { autoImportDependencyUpdates: boolean } }).mirror,
+    ).toMatchObject({ autoImportDependencyUpdates: false });
+    const [audit] = rows<{ detail: string }>(
+      "SELECT detail FROM audit_log WHERE action = 'mirror.configured' ORDER BY rowid DESC LIMIT 1",
+    );
+    expect(JSON.parse(audit?.detail ?? "{}")).toMatchObject({ autoImportDependencyUpdates: false });
+  });
+
+  it("is off for a new mirror, and round-trips through storage", async () => {
+    const saved = await upsertPushMirror(env.DB, logger, {
+      projectId: "proj_other",
+      namespace: "@acme",
+      slug: "other",
+      repoOwner: "acme-gh",
+      repoName: "other",
+      enabled: true,
+      configuredBy: "usr_admin",
+    });
+    expect(saved.success && saved.data.autoImportDependencyUpdates).toBe(false);
+    await upsertPushMirror(env.DB, logger, {
+      projectId: "proj_other",
+      namespace: "@acme",
+      slug: "other",
+      repoOwner: "acme-gh",
+      repoName: "other",
+      enabled: true,
+      configuredBy: "usr_admin",
+      autoImportDependencyUpdates: true,
+    });
+    const read = await getPushMirror(env.DB, logger, "proj_other");
+    expect(read.success && read.data?.autoImportDependencyUpdates).toBe(true);
+  });
+
+  it("is set from the settings form, ticked or not", async () => {
+    await configureMirror();
+    const post = (fields: Record<string, string>) =>
+      request("/api/projects/@acme/app/mirror", cookies.admin, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ repo: MIRROR_REPO, enabled: "on", ...fields }).toString(),
+      });
+    expect(
+      (await post({ acceptPullRequests: "on", autoImportDependencyUpdates: "on" })).status,
+    ).toBe(302);
+    expect(rows("SELECT auto_import_dependency_updates AS v FROM push_mirrors")).toEqual([
+      { v: 1 },
+    ]);
+    expect((await post({ acceptPullRequests: "on" })).status).toBe(302);
+    expect(rows("SELECT auto_import_dependency_updates AS v FROM push_mirrors")).toEqual([
+      { v: 0 },
+    ]);
+  });
+
+  it("can be changed only by a project admin", async () => {
+    await configureMirror();
+    const res = await json("/api/projects/@acme/app/mirror", cookies.writer, "PUT", {
+      repo: MIRROR_REPO,
+      autoImportDependencyUpdates: true,
+    });
+    expect(res.status).toBeGreaterThanOrEqual(403);
+    expect(res.status).toBeLessThan(500);
+    expect(rows("SELECT auto_import_dependency_updates AS v FROM push_mirrors")).toEqual([
+      { v: 0 },
+    ]);
   });
 });
