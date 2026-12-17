@@ -188,7 +188,9 @@ second maintainer), the App id against the App's settings page, the
 break-glass runbook's lock item, `stratum policy check` (step 3), the saved
 files from steps 1 and 6, and anything that would write. Step 5's sync refusal
 is a `POST`, so it stays by hand. If `gh` cannot see the App's installation,
-the App's permissions and events are by hand too.
+the App's permissions and events are by hand too. The change that removes
+`.stratum/ci.yaml` is found by `ci.yaml` in its title, so the script lists it
+for you to confirm on its change page that it deletes the file and nothing else.
 
 ## Steps
 

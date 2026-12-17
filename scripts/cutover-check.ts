@@ -602,6 +602,24 @@ export function policyEntries(text: string): PolicyEntries {
  * The `.stratum/policy.yaml` entries the dry run's scratch project needs,
  * from production's file (this working tree's), as YAML to paste.
  */
+/**
+ * Whether a branch ruleset applies to `main`: its `ref_name` conditions
+ * include the default branch, every branch or `refs/heads/main` by name, and
+ * exclude none of them. A ruleset with the right name but scoped to another
+ * branch protects nothing the cutover relies on.
+ */
+export function rulesetCoversMain(ruleset: Record<string, unknown>): boolean {
+  if (ruleset.target !== undefined && ruleset.target !== "branch") return false;
+  const refName = asObject(field(ruleset.conditions, "ref_name"));
+  const include = asArray(refName?.include);
+  const exclude = asArray(refName?.exclude);
+  const names = ["~DEFAULT_BRANCH", "~ALL", "refs/heads/main"];
+  return (
+    include.some((name) => names.includes(name as string)) &&
+    !exclude.some((name) => ["~DEFAULT_BRANCH", "refs/heads/main"].includes(name as string))
+  );
+}
+
 export function scratchPolicyEntries(productionPolicy: string): string {
   const entries = policyEntries(productionPolicy);
   const doc: Record<string, unknown> = {};
@@ -909,13 +927,28 @@ async function checkPolicyMatchesWorkingTree(ctx: Context): Promise<void> {
     );
     return;
   }
+  let ours: PolicyEntries;
+  let scratch: string;
+  try {
+    ours = policyEntries(local);
+    scratch = scratchPolicyEntries(local);
+  } catch (parseError) {
+    const reason = parseError instanceof Error ? parseError.message : String(parseError);
+    ctx.emit(
+      "fail",
+      check,
+      `this working tree's .stratum/policy.yaml does not parse: ${clip(reason)}`,
+      source,
+    );
+    return;
+  }
   if (!ctx.target.production) {
     ctx.notes.push(
       [
         "Expected in the scratch project's .stratum/policy.yaml, from production's",
         "(this working tree's .stratum/policy.yaml):",
         "",
-        scratchPolicyEntries(local),
+        scratch,
       ].join("\n"),
     );
   }
@@ -932,7 +965,6 @@ async function checkPolicyMatchesWorkingTree(ctx: Context): Promise<void> {
     ctx.emit("fail", check, `the project's policy does not parse: ${clip(reason)}`, source);
     return;
   }
-  const ours = policyEntries(local);
   const problems: string[] = [];
   const ourChecks = asArray(ours.githubChecks?.checks);
   const theirChecks = asArray(theirs.githubChecks?.checks);
@@ -1060,8 +1092,15 @@ async function checkCiYamlChange(ctx: Context): Promise<void> {
       BEFORE,
     );
   } else {
+    // A title is only a name: the change itself must delete the file, which
+    // this read can't see, so a person confirms it on the change page.
     const ids = found.map((change) => asString(field(change, "id")) ?? "?").join(", ");
-    ctx.emit("pass", check, `accepted, ready to promote at step 0: ${ids}`, BEFORE);
+    ctx.emit(
+      "by hand",
+      check,
+      `accepted, with ci.yaml in the title: ${ids}. Confirm on its change page that it deletes .stratum/ci.yaml and nothing else`,
+      BEFORE,
+    );
   }
 }
 
@@ -1584,17 +1623,19 @@ async function step4(ctx: Context): Promise<void> {
     const reply = await ctx.read.gh(ctx.read.repoPath(`/rulesets/${forceId}`));
     const rs = asObject(reply.body) ?? {};
     const ruleTypes = asArray(rs.rules).map((rule) => field(rule, "type"));
+    const coversMain = rulesetCoversMain(rs);
     const ok =
       reply.status === 200 &&
       rs.enforcement === "active" &&
       asArray(rs.bypass_actors).length === 0 &&
-      ruleTypes.includes("non_fast_forward");
+      ruleTypes.includes("non_fast_forward") &&
+      coversMain;
     ctx.emit(
       ok ? "pass" : "fail",
       "Block force pushes ruleset",
       ok
-        ? "active, non_fast_forward, no bypass"
-        : `enforcement ${JSON.stringify(rs.enforcement ?? null)}, rules [${ruleTypes.join(", ")}], ${asArray(rs.bypass_actors).length} bypass actors`,
+        ? "active on main, non_fast_forward, no bypass"
+        : `enforcement ${JSON.stringify(rs.enforcement ?? null)}, rules [${ruleTypes.join(", ")}], ${asArray(rs.bypass_actors).length} bypass actors, ${coversMain ? "applies to main" : "does not apply to main"}`,
       "Step 4, item 3",
     );
   }

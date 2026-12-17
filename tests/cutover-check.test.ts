@@ -23,6 +23,7 @@ import {
   parseGhInclude,
   readToken,
   resolveTarget,
+  rulesetCoversMain,
   runChecks,
   scanWorkflowSecrets,
   scratchPolicyEntries,
@@ -624,7 +625,10 @@ describe("preflight", () => {
     expect(pass("Protect Main ruleset")?.detail).toMatch(String(APP_ID));
     expect(pass("GitHub App permissions and events")).toBeDefined();
     expect(pass("Project policy github_checks and merge.requiredChecks")).toBeDefined();
-    expect(pass("Change removing .stratum/ci.yaml")?.detail).toMatch("chg_retireci");
+    // A title is only a name, so the change it finds is left for a person to confirm.
+    expect(
+      report.results.find((result) => result.check === "Change removing .stratum/ci.yaml"),
+    ).toMatchObject({ status: "by hand", detail: expect.stringContaining("chg_retireci") });
     expect(pass("pull_request workflows and deploy secrets")).toBeDefined();
     expect(pass("CI - Main Branch on main")).toBeDefined();
     expect(pass("Test job")).toBeDefined();
@@ -837,6 +841,18 @@ describe("preflight", () => {
     ).toMatchObject({ status: "pass", detail: expect.stringMatching(/already/) });
   });
 
+  it("fails, rather than stopping, when this working tree's policy does not parse", async () => {
+    const target = stagingTarget();
+    const w = world(target);
+    w.files[".stratum/policy.yaml"] = "merge: [unclosed";
+    const { report } = await run("preflight", target, w);
+    expect(
+      report.results.find(
+        (result) => result.check === "Project policy github_checks and merge.requiredChecks",
+      ),
+    ).toMatchObject({ status: "fail", detail: expect.stringContaining("does not parse") });
+  });
+
   it("leaves the App to a person when gh cannot see its installation", async () => {
     const target = stagingTarget();
     const w = world(target);
@@ -977,7 +993,14 @@ function stepWorld(target: Target): World {
     ],
     [`${repo}/rulesets/2`]: [
       200,
-      { id: 2, enforcement: "active", bypass_actors: [], rules: [{ type: "non_fast_forward" }] },
+      {
+        id: 2,
+        target: "branch",
+        enforcement: "active",
+        bypass_actors: [],
+        conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
+        rules: [{ type: "non_fast_forward" }],
+      },
     ],
     [`${repo}/pulls?state=open&head=${target.owner}:stratum/checks/${CHANGE}&per_page=100`]: [
       200,
@@ -1166,6 +1189,42 @@ describe("step checks", () => {
       "Protect Main bypass",
       "Block force pushes ruleset",
     ]);
+  });
+
+  it("step-4: fails a force-push ruleset that does not apply to main", async () => {
+    const target = stagingTarget();
+    const w = stepWorld(target);
+    const repo = `repos/${target.owner}/${target.name}`;
+    w.github[`${repo}/rulesets/2`] = [
+      200,
+      {
+        id: 2,
+        target: "branch",
+        enforcement: "active",
+        bypass_actors: [],
+        conditions: { ref_name: { include: ["refs/heads/release"], exclude: [] } },
+        rules: [{ type: "non_fast_forward" }],
+      },
+    ];
+    const { report } = await run("step-4", target, w);
+    expect(
+      report.results.find((result) => result.check === "Block force pushes ruleset"),
+    ).toMatchObject({ status: "fail", detail: expect.stringContaining("does not apply to main") });
+  });
+
+  it("reads a ruleset as covering main only when its conditions include main and don't exclude it", () => {
+    const ruleset = (include: string[], exclude: string[] = [], target = "branch") => ({
+      target,
+      conditions: { ref_name: { include, exclude } },
+    });
+    expect(rulesetCoversMain(ruleset(["~DEFAULT_BRANCH"]))).toBe(true);
+    expect(rulesetCoversMain(ruleset(["~ALL"]))).toBe(true);
+    expect(rulesetCoversMain(ruleset(["refs/heads/main"]))).toBe(true);
+    expect(rulesetCoversMain(ruleset(["refs/heads/release"]))).toBe(false);
+    expect(rulesetCoversMain(ruleset(["~ALL"], ["refs/heads/main"]))).toBe(false);
+    expect(rulesetCoversMain(ruleset(["~ALL"], ["~DEFAULT_BRANCH"]))).toBe(false);
+    expect(rulesetCoversMain(ruleset(["~ALL"], [], "tag"))).toBe(false);
+    expect(rulesetCoversMain({})).toBe(false);
   });
 
   it("step-5: the mirror is on, ok and level with both mains; the sync refusal is by hand", async () => {
