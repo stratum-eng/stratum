@@ -25,6 +25,7 @@ cost:
 | Staging and production deploys (`ci.yml`) | GitHub Actions, on each push to `main` | The same, started by the mirror's push of each Stratum merge |
 | Docs site (`docs.yml`) | GitHub Actions, on push to `main` | The same |
 | Pull request previews | Off since SI-170 (PR #904) | Off. No separate previews account. |
+| Claude Code review (`claude-review.yml`) | Advisory, on pull requests marked ready | Not run. Stratum's checks pull requests stay drafts, which it skips, and Stratum's own AI review already runs on every change (SI-298). |
 
 > **Status: not yet run.** The [cutover log](#cutover-log) is empty. Some steps
 > cannot be completed with what is in the repository today. They are marked
@@ -770,13 +771,13 @@ wrong before the cutover.
    instead of relying on a rule people follow.
 4. **Deploys from Stratum: not needed while deploys run on GitHub.** The
    executor has no deploy target for this project (`ci-executor/wrangler.toml`
-   has no `DEPLOY_TARGETS`), SI-295. Only if deploys move to Stratum's
-   pipeline later.
-5. **A Stratum deploy does not record its commit (SI-294).** Matters only for
-   deploys from Stratum's pipeline. While `ci.yml` deploys, the build stamps
-   `GITHUB_SHA`.
-6. **The deploy-lag alert waits for a GitHub run (SI-294).** Not a problem
-   while `ci.yml` deploys: the mirror's push starts that run.
+   has no `DEPLOY_TARGETS`). SI-295 is closed for now; reopen it if deploys
+   move to Stratum's pipeline.
+5. **A Stratum deploy does not record its commit.** Matters only for deploys
+   from Stratum's pipeline. While `ci.yml` deploys, the build stamps
+   `GITHUB_SHA`. SI-294 is closed for now, with 6 below; reopen it with SI-295.
+6. **The deploy-lag alert waits for a GitHub run.** Not a problem while
+   `ci.yml` deploys: the mirror's push starts that run.
 7. **No "Deployed to production" comments for Stratum merges (SI-296).**
    `ci.yml` still runs `scripts/deployed-pr-comments.mjs` after each production
    deploy, but it comments only on merged pull requests, and a Stratum merge
@@ -788,11 +789,13 @@ wrong before the cutover.
    stays off (`WORKSHOP` not `on`) until it merges in Stratum.
 9. **The docs site deploys from GitHub: decided, it stays there (SI-298).**
    `docs.yml` deploys it on pushes to `main`, which the mirror's pushes are.
-10. **Previews: decided, off (SI-298).** Turned off in SI-170 (PR #904), with no
-    separate previews account, decided by Jordan on Dec 16. Claude Code review
-    (`claude-review.yml`) skips draft pull requests, so it does not run on the
-    checks pull requests; whether to drop it or run it from Stratum is still
-    open in SI-298.
+10. **Previews and Claude Code review: decided, off (SI-298).** Previews were
+    turned off in SI-170 (PR #904), with no separate previews account, decided
+    by Jordan on Dec 16. Claude Code review (`claude-review.yml`) skips draft
+    pull requests, so it does not run on the checks pull requests, and it is
+    not moved into Stratum: Stratum's own AI review runs on every change and is
+    the review of record. The workflow file stays until a cleanup change
+    removes it, which needs a person's promote.
 11. **Dependency updates need a person each time.** Without SI-120, each
     Dependabot pull request is an `external` change that a maintainer imports,
     confirming the contributor agreement, and someone else approves.
