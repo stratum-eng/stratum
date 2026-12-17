@@ -334,6 +334,30 @@ describe("freezing and lifting", () => {
     }
   });
 
+  it("keeps a refreeze written without a new id, as a Worker from before the migration writes it", async () => {
+    const first = await freezeMerges(env.DB, logger, {
+      project,
+      reason: "First",
+      userId: "usr_admin",
+      wasFrozen: false,
+    });
+    if (!first.success) throw first.error;
+    // The old upsert: reason, by-line and time change, the id stays.
+    await env.DB.prepare(
+      "UPDATE project_merge_freezes SET reason = ?, frozen_at = ? WHERE project_id = ?",
+    )
+      .bind("Second", "2099-01-01T00:00:00.000Z", project.id)
+      .run();
+    const stale = await unfreezeMerges(env.DB, logger, {
+      project,
+      userId: "usr_admin",
+      current: first.data,
+    });
+    expect(stale.success && stale.data).toBe("changed");
+    const still = await getMergeFreeze(env.DB, logger, project.id);
+    expect(still.success && still.data?.reason).toBe("Second");
+  });
+
   it("lifts a freeze written before freeze ids by who set it and when", async () => {
     await env.DB.prepare(
       "INSERT INTO project_merge_freezes (project_id, reason, frozen_by, frozen_at) VALUES (?, ?, ?, ?)",

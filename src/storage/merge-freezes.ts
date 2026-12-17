@@ -169,12 +169,22 @@ export async function unfreezeMerges(
     // Delete only the freeze that was read, and audit only if that delete
     // removed it: a freeze set again between the read and this write stays,
     // and nothing claims it was lifted. Matched on the freeze's own id, so
-    // even a refreeze in the same millisecond stays (SI-300); a freeze from
-    // before migration 116 has none and is matched by who froze it and when.
+    // even a refreeze in the same millisecond stays (SI-300), and on who froze
+    // it and when as well: while a deploy rolls out, a Worker from before
+    // migration 116 can refreeze without writing a new id, and its new time
+    // still tells the two freezes apart. A freeze from before the migration
+    // has no id and is matched by who froze it and when.
     const remove = args.current.freezeId
       ? db
-          .prepare("DELETE FROM project_merge_freezes WHERE project_id = ? AND freeze_id = ?")
-          .bind(args.project.id, args.current.freezeId)
+          .prepare(
+            "DELETE FROM project_merge_freezes WHERE project_id = ? AND freeze_id = ? AND frozen_by = ? AND frozen_at = ?",
+          )
+          .bind(
+            args.project.id,
+            args.current.freezeId,
+            args.current.frozenBy,
+            args.current.frozenAt,
+          )
       : db
           .prepare(
             "DELETE FROM project_merge_freezes WHERE project_id = ? AND freeze_id IS NULL AND frozen_by = ? AND frozen_at = ?",
