@@ -84,10 +84,13 @@ What keeps running on GitHub, and needs watching there:
   deploy-lag alert and `npm run is-live` keep working, because the GitHub build
   still stamps its commit.
 - **"Deployed to production" comments.** `ci.yml` still runs this step, but a
-  Stratum merge has no merged pull request on GitHub, so it posts nothing
-  (SI-296).
+  Stratum merge has no merged pull request on GitHub, so it posts nothing.
+  Stratum notes the deploy on the change page instead, within about five
+  minutes of the deploy (SI-296).
 - **Releases.** Not covered: see step 6 and SI-166.
-- **Workshop.** Stays off until it merges in Stratum (SI-297).
+- **Workshop.** Stays off until it merges in Stratum: the merge pass for
+  forge mode is built in the Workshop's own repository and waits to be merged
+  there and called from this one (SI-297).
 
 ## Set up the shell
 
@@ -796,15 +799,19 @@ wrong before the cutover.
    `GITHUB_SHA`. SI-294 is closed for now, with 6 below; reopen it with SI-295.
 6. **The deploy-lag alert waits for a GitHub run.** Not a problem while
    `ci.yml` deploys: the mirror's push starts that run.
-7. **No "Deployed to production" comments for Stratum merges (SI-296).**
+7. **"Deployed to production" notes for Stratum merges: done (SI-296).**
    `ci.yml` still runs `scripts/deployed-pr-comments.mjs` after each production
    deploy, but it comments only on merged pull requests, and a Stratum merge
-   has none (its checks pull request is closed, not merged). It posts nothing
-   and fails nothing. Optional: a change page would then not say when it
-   reached production.
+   has none, so it posts nothing and fails nothing. The production Worker now
+   notes the deploy on each merged change's page itself, on its five-minute
+   cron, because `DEPLOY_LAG_PROJECT` is set
+   ([Deployment](deployment.md)).
 8. **The Workshop merges on GitHub (SI-297).** Its merge pass promotes accepted
-   changes and squash-merges their pull requests, which forge mode refuses. It
-   stays off (`WORKSHOP` not `on`) until it merges in Stratum.
+   changes and squash-merges their pull requests, which forge mode refuses. A
+   forge-mode merge pass is built in the Workshop's own repository
+   (`stratum-eng/workshop`) and waits to be merged there; this repository then
+   calls it at a pinned commit. Until then the Workshop stays off (`WORKSHOP`
+   not `on`).
 9. **The docs site deploys from GitHub: decided, it stays there (SI-298).**
    `docs.yml` deploys it on pushes to `main`, which the mirror's pushes are.
 10. **Previews off; Claude Code review not part of the forge flow: decided
