@@ -751,7 +751,9 @@ place in that run's `issues`, counting from 0. Marks are kept for 180 days.
 A project's writers can read its marks back with
 `GET /api/projects/{namespace}/{slug}/review-findings/feedback?since=YYYY-MM-DD`
 (oldest first, at most 200 a request, never who cast them); a read-only token
-is enough. Stratum's own eval suite turns them into candidate review eval cases.
+is enough. When `hasMore` is true, ask again with `after` set to the
+`nextCursor` it returned for the next page. Stratum's own eval suite turns the
+marks into candidate review eval cases.
 
 On an instance that posts the weekly AI review cost report, the report counts
 the findings marked useful and wrong that week, per model and with the

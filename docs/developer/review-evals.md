@@ -194,8 +194,11 @@ npm run eval:candidates -- --project @stratum/stratum --since 2026-12-01 --token
 ```
 
 - It reads the project's marks since that day from
-  `GET /api/projects/{namespace}/{slug}/review-findings/feedback` and each marked change from
-  `GET /api/changes/{id}`. Marks are shown only to the project's writers, so the token must be a
+  `GET /api/projects/{namespace}/{slug}/review-findings/feedback`, every page of them (200 a page,
+  each next page by the `nextCursor` the last one returned) before it groups any, and each marked
+  change from `GET /api/changes/{id}`. More than 50 pages (10,000 marks) and it refuses and writes
+  nothing: run it with a later `--since`. When Stratum says its listing was cut short, the report
+  says some marks may be missing. Marks are shown only to the project's writers, so the token must be a
   writer's; read scope is enough. The token comes from `--token-file` (a file only you can read) or
   `STRATUM_TOKEN`, never an argument. `--stratum-url` defaults to production and must be https.
 - Every mark and change must be the named project's, or it writes nothing.
@@ -208,7 +211,10 @@ npm run eval:candidates -- --project @stratum/stratum --since 2026-12-01 --token
   launch-bar recall bar are unchanged. A finding marked both ways, or a Useful one with no line in
   the diff, is skipped and listed.
 - Notes, finding text, titles and descriptions have anything that looks like a token or an email
-  address replaced with `[removed]`.
+  address replaced with `[removed]`. The diff is copied as it is, so a run whose diff holds anything
+  the secret scanner flags (a known token prefix, a private-key block, a JWT, a credential-named
+  high-entropy value; not email addresses) gets no candidate and is listed as skipped: build that
+  case by hand.
 
 **A candidate is not used until a person moves it into `cases/`.** `eval:review` reads
 `cases/*.json` only, and the candidate files are ignored by git. Check each one as in Triage above

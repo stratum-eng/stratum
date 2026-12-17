@@ -563,6 +563,114 @@ describe("GET /api/projects/:namespace/:slug/review-findings/feedback", () => {
     const res = await list("", { agentId: "agt_1", agentOwnerId: "usr_1" });
     expect(res.status).toBe(200);
   });
+
+  type Page = {
+    marks: Array<{ changeId: string; findingKey: string; voterType: string; at: string }>;
+    hasMore: boolean;
+    nextCursor: string | null;
+  };
+  const cursorOf = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+
+  it("pages with a cursor that continues exactly after the last mark, through marks cast at the same time", async () => {
+    // All on one day at the same second, so only the change and finding order them.
+    await vote("chg_1", 1, "useful", "2026-12-10");
+    await vote("chg_1", 2, "wrong", "2026-12-10", undefined, "fine as it is");
+    // Two people on one finding at the same moment: one place in the order.
+    await vote("chg_1", 3, "useful", "2026-12-10", { type: "user", id: "usr_8" });
+    await vote("chg_1", 3, "useful", "2026-12-10", { type: "agent", id: "agt_2" });
+    await vote("chg_1", 4, "useful", "2026-12-10");
+    await vote("chg_legacy", 1, "wrong", "2026-12-10");
+    await vote("chg_other", 1, "wrong", "2026-12-10");
+    await vote("chg_1", 5, "useful", "2026-12-11");
+
+    const all = (await (await list()).json()) as Page;
+    expect(all.hasMore).toBe(false);
+    expect(all.nextCursor).toBeNull();
+    expect(all.marks).toHaveLength(7);
+
+    const first = (await (await list("?limit=2")).json()) as Page;
+    expect(first.marks.map((m) => m.findingKey)).toEqual(["erun_1.1", "erun_1.2"]);
+    expect(first.hasMore).toBe(true);
+    expect(first.nextCursor).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(JSON.parse(Buffer.from(first.nextCursor as string, "base64url").toString())).toEqual({
+      at: "2026-12-10T12:00:00.000Z",
+      changeId: "chg_1",
+      findingKey: "erun_1.2",
+    });
+
+    // limit=1 lands inside the two votes on erun_1.3: the page takes both.
+    const second = (await (await list(`?limit=1&after=${first.nextCursor}`)).json()) as Page;
+    expect(second.marks.map((m) => `${m.findingKey} ${m.voterType}`).sort()).toEqual([
+      "erun_1.3 agent",
+      "erun_1.3 user",
+    ]);
+    expect(second.hasMore).toBe(true);
+
+    // Walking every page one mark at a time gives the unpaged listing, once each.
+    const walked: Page["marks"] = [];
+    let after: string | null = null;
+    for (let n = 0; n < 20; n++) {
+      const page = (await (
+        await list(`?limit=1${after !== null ? `&after=${after}` : ""}`)
+      ).json()) as Page;
+      walked.push(...page.marks);
+      after = page.nextCursor;
+      if (!page.hasMore) break;
+      expect(after).not.toBeNull();
+    }
+    expect(after).toBeNull();
+    expect(walked).toEqual(all.marks);
+    expect(walked.map((m) => m.changeId)).not.toContain("chg_other");
+    expect(JSON.stringify(walked)).not.toContain("usr_8");
+  });
+
+  it("keeps since and the project's own marks when paging", async () => {
+    await vote("chg_1", 1, "useful", "2026-11-20");
+    await vote("chg_other", 1, "wrong", "2026-12-05");
+    await vote("chg_1", 2, "useful", "2026-12-06");
+    // A cursor from before everything still lists only this project's marks since the day.
+    const early = cursorOf({
+      at: "2026-01-01T00:00:00.000Z",
+      changeId: "chg_0",
+      findingKey: "x.0",
+    });
+    const page = (await (await list(`?since=2026-12-01&after=${early}`)).json()) as Page;
+    expect(page.marks.map((m) => [m.changeId, m.findingKey])).toEqual([["chg_1", "erun_1.2"]]);
+  });
+
+  it("refuses an after that is not a cursor it returned", async () => {
+    const good = { at: "2026-12-10T12:00:00.000Z", changeId: "chg_1", findingKey: "erun_1.1" };
+    for (const after of [
+      "",
+      "not%20base64",
+      "!!!!",
+      "a".repeat(1025),
+      Buffer.from("not json").toString("base64url"),
+      Buffer.from([0xff, 0xfe, 0x7b]).toString("base64url"),
+      cursorOf(null),
+      cursorOf([1, 2, 3]),
+      cursorOf({ at: good.at, changeId: good.changeId }),
+      cursorOf({ ...good, extra: 1 }),
+      cursorOf({ ...good, at: 5 }),
+      cursorOf({ ...good, at: "yesterday" }),
+      cursorOf({ ...good, changeId: "../chg_1" }),
+      cursorOf({ ...good, findingKey: "erun_1.01" }),
+    ]) {
+      const res = await list(`?after=${after}`);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error?: string }).error).toBe(
+        "after must be a cursor this route returned",
+      );
+    }
+    expect((await list(`?after=${cursorOf(good)}`)).status).toBe(200);
+  });
+
+  it("checks access before it reads a cursor", async () => {
+    const bad = "!!!!";
+    expect((await list(`?after=${bad}`, {})).status).toBe(401);
+    vi.mocked(canWriteProject).mockResolvedValue(false);
+    expect((await list(`?after=${bad}`)).status).toBe(403);
+  });
 });
 
 describe("listing votes across changes", () => {

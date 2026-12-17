@@ -4584,8 +4584,19 @@ paths:
         - name: limit
           in: query
           required: false
-          description: At most this many marks (default 100).
+          description: |
+            At most this many marks (default 100). A page never ends between
+            marks from different people on one finding cast at the same
+            moment, so it can hold a few more.
           schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: after
+          in: query
+          required: false
+          description: |
+            The `nextCursor` of the previous page: only marks after the last
+            one that page returned. Opaque; anything this route did not return
+            is refused with 400.
+          schema: { type: string, maxLength: 1024, pattern: "^[A-Za-z0-9_-]+$" }
       responses:
         "200":
           description: The marks
@@ -4608,7 +4619,11 @@ paths:
                         at: { type: string, format: date-time }
                         voterType: { type: string, enum: [user, agent] }
                         note: { type: string, description: "A Wrong mark's note, when it has one" }
-                  hasMore: { type: boolean, description: "More marks match than `limit`: ask again with a later `since`" }
+                  hasMore: { type: boolean, description: "More marks follow: ask again with `after` set to `nextCursor`" }
+                  nextCursor:
+                    type: string
+                    nullable: true
+                    description: Pass as `after` for the next page; null when `hasMore` is false
                   complete: { type: boolean, description: "False when there were more marks than one read lists" }
         "400":
           $ref: "#/components/responses/BadRequest"

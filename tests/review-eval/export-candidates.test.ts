@@ -3,7 +3,9 @@ import {
   type Candidate,
   DEFAULT_OUT_DIR,
   DEFAULT_STRATUM_URL,
+  DIFF_SECRET_REASON,
   type ExportDeps,
+  MAX_PAGES,
   type Mark,
   type Options,
   REMOVED,
@@ -19,7 +21,7 @@ import {
   stratumOrigin,
 } from "../../scripts/export-review-candidates";
 import { type CaseScore, countPairs, validateCase } from "../../src/evaluation/review-eval";
-import { fakeCredential } from "../helpers/fake-credential";
+import { fakeCredential, pemBlock } from "../helpers/fake-credential";
 
 // Turning Useful and Wrong marks into candidate eval cases (SI-320).
 
@@ -58,6 +60,11 @@ const options: Options = {
 interface World {
   marks: Mark[];
   page?: Record<string, unknown>;
+  /**
+   * The marks listing as pages: page i answers `after=c<i>` (the first, no
+   * `after`), and says hasMore with nextCursor `c<i+1>` unless it is the last.
+   */
+  pages?: Mark[][];
   changes: Record<string, unknown>;
   status?: Record<string, number>;
 }
@@ -108,12 +115,17 @@ function deps(w: World, diff: ExportDeps["diff"] = () => DIFF) {
     if (path.startsWith("/api/projects/@stratum/stratum/review-findings/feedback?")) {
       const status = w.status?.marks ?? 200;
       if (status !== 200) return answer(status, { error: "Forbidden", message: "needs write" });
+      const after = new URL(url).searchParams.get("after");
+      const index = after === null ? 0 : Number(after.slice(1));
+      const pages = w.pages ?? [w.marks];
+      const last = index >= pages.length - 1;
       return answer(200, {
         project: "@stratum/stratum",
         projectId: PROJECT_ID,
         since: "2026-12-01",
-        marks: w.marks,
-        hasMore: false,
+        marks: pages[index] ?? [],
+        hasMore: !last,
+        nextCursor: last ? null : `c${index + 1}`,
         complete: true,
         ...w.page,
       });
@@ -256,16 +268,117 @@ describe("exportCandidates", () => {
     expect(b.skipped[0]).toMatch(/not both in this checkout/);
   });
 
-  it("warns when there are more marks than one page, or the list was cut", async () => {
-    const w = world({ page: { hasMore: true, complete: false } });
+  it("reads every page before grouping, so a run split across two pages is one candidate", async () => {
+    const [useful, wrong] = world().marks as [Mark, Mark];
+    const w = world({ pages: [[useful], [wrong]] });
+    const { deps: d, calls } = deps(w);
+    const result = await exportCandidates(options, d);
+    expect(calls.map((c) => c.url)).toEqual([
+      `${DEFAULT_STRATUM_URL}/api/projects/@stratum/stratum/review-findings/feedback?since=2026-12-01&limit=200`,
+      `${DEFAULT_STRATUM_URL}/api/projects/@stratum/stratum/review-findings/feedback?since=2026-12-01&limit=200&after=c1`,
+      `${DEFAULT_STRATUM_URL}/api/changes/${CHANGE}`,
+    ]);
+    expect(result.warnings).toEqual([]);
+    expect(result.candidates).toHaveLength(1);
+    const candidate = result.candidates[0]?.candidate as Candidate;
+    expect(candidate.expected?.map((e) => e.summary)).toEqual([
+      "Null dereference: `user` can be undefined here",
+    ]);
+    expect(candidate.falseAlarms?.map((f) => f.summary)).toEqual([
+      "Unused variable: `user` is never read",
+    ]);
+  });
+
+  it("refuses, writing nothing, past the page cap", async () => {
+    const [useful] = world().marks as [Mark];
+    const w = world({ pages: Array.from({ length: MAX_PAGES + 1 }, () => [useful]) });
+    const { deps: d, fetch } = deps(w);
+    const error = await exportCandidates(options, d).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(RefusedError);
+    expect(String(error)).toContain(`more than ${MAX_PAGES * 200} marks since 2026-12-01`);
+    // It stopped at the cap and never went on to read a change.
+    expect(fetch).toHaveBeenCalledTimes(MAX_PAGES);
+
+    // Exactly the cap is fine.
+    const atCap = world({ pages: Array.from({ length: MAX_PAGES }, () => [useful]) });
+    await expect(exportCandidates(options, deps(atCap).deps)).resolves.toMatchObject({
+      candidates: [expect.anything()],
+    });
+  });
+
+  it("stops when the listing says there are more but gives no usable cursor", async () => {
+    for (const nextCursor of [null, "", "../x", "c0"]) {
+      const w = world({ pages: [world().marks, []], page: { nextCursor } });
+      await expect(exportCandidates(options, deps(w).deps)).rejects.toThrow(/no cursor/);
+    }
+  });
+
+  it("refuses when a later page is another project's", async () => {
+    let n = 0;
+    const w = world({ pages: [world().marks, []] });
+    const { deps: d } = deps(w);
+    const inner = d.fetch;
+    d.fetch = async (url, init) => {
+      const response = await inner(url, init);
+      if (!url.includes("review-findings") || n++ === 0) return response;
+      const body = (await response.json()) as Record<string, unknown>;
+      return new Response(JSON.stringify({ ...body, projectId: "pid_other" }), { status: 200 });
+    };
+    await expect(exportCandidates(options, d)).rejects.toThrow(/changed project between pages/);
+  });
+
+  it("says the listing may be incomplete when Stratum's read was cut short", async () => {
+    const w = world({ page: { complete: false } });
     const result = await exportCandidates(options, deps(w).deps);
+    expect(result.candidates).toHaveLength(1);
     expect(result.warnings).toEqual([
-      "more than 200 marks since 2026-12-01: this covers the oldest 200. Run again with --since 2026-12-11 for the rest.",
-      "Stratum could not list every mark in one read; some may be missing.",
+      "Stratum's listing of marks was cut short, so it may be incomplete: some marks may be missing from these candidates.",
     ]);
     const text = formatResult({ ...result, skipped: ["x: y"] }, DEFAULT_OUT_DIR);
     expect(text).toContain("Skipped 1:\n  x: y");
-    expect(text).toContain("Note: more than 200 marks");
+    expect(text).toContain("Note: Stratum's listing of marks was cut short");
+  });
+
+  it("skips a run whose diff holds a credential, and keeps one that only has an email", async () => {
+    const leaky = [
+      `${DIFF}diff --git a/.env b/.env`,
+      "--- a/.env",
+      "+++ b/.env",
+      "@@ -1 +1 @@",
+      `-GH=${fakeCredential("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8")}`,
+      "+GH=",
+      "",
+    ].join("\n");
+    const a = await exportCandidates(options, deps(world(), () => leaky).deps);
+    expect(a.candidates).toEqual([]);
+    expect(a.skipped).toEqual([`${CHANGE} erun_1: ${DIFF_SECRET_REASON}`]);
+    expect(JSON.stringify(a)).not.toContain("ghp_");
+
+    const key = [
+      `${DIFF}diff --git a/k.pem b/k.pem`,
+      "--- /dev/null",
+      "+++ b/k.pem",
+      "@@ -0,0 +1,3 @@",
+      ...pemBlock("RSA PRIVATE KEY", "MIIBOgIBAAJBAK")
+        .trimEnd()
+        .split("\n")
+        .map((line) => `+${line}`),
+      "",
+    ].join("\n");
+    const b = await exportCandidates(options, deps(world(), () => key).deps);
+    expect(b.skipped).toEqual([`${CHANGE} erun_1: ${DIFF_SECRET_REASON}`]);
+
+    const jwt = `eyJ${"h".repeat(12)}.eyJ${"p".repeat(12)}.${"s".repeat(8)}`;
+    const c = await exportCandidates(
+      options,
+      deps(world(), () => `${DIFF}+const t = "${jwt}";\n`).deps,
+    );
+    expect(c.skipped).toEqual([`${CHANGE} erun_1: ${DIFF_SECRET_REASON}`]);
+
+    const withEmail = `${DIFF.slice(0, -1)}\n+// Ask ops@example.com before changing this.\n`;
+    const d = await exportCandidates(options, deps(world(), () => withEmail).deps);
+    expect(d.skipped).toEqual([]);
+    expect(d.candidates[0]?.candidate.diff).toBe(withEmail);
   });
 
   it("fails readably when Stratum refuses, and never echoes the token", async () => {

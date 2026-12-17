@@ -25,15 +25,28 @@ import {
   diffFiles,
   validateCase,
 } from "../src/evaluation/review-eval";
-import { redactSecretLike, shannonEntropy } from "../src/evaluation/secret-scanner";
+import {
+  looksLikeSecret,
+  redactSecretLike,
+  shannonEntropy,
+} from "../src/evaluation/secret-scanner";
 import { isFindingLine, parseFindingKey } from "../src/storage/review-feedback";
 
 export const DEFAULT_STRATUM_URL = "https://app.usestratum.dev";
 export const DEFAULT_OUT_DIR = "tests/review-eval/candidates";
 /** The most marks one request returns (the route's own cap). */
 export const PAGE_LIMIT = 200;
+/**
+ * The most pages of marks one export reads (10,000 marks at {@link
+ * PAGE_LIMIT}). Past it the export refuses and writes nothing, rather than
+ * build candidates from part of the marks: run it again with a later --since.
+ */
+export const MAX_PAGES = 50;
 /** What a removed token or email reads as in a candidate. */
 export const REMOVED = "[removed]";
+/** Why a run whose diff holds a credential-like string gets no candidate. */
+export const DIFF_SECRET_REASON =
+  "the diff holds text that looks like a credential; build this case by hand";
 
 export const USAGE = `usage: npm run eval:candidates -- --project @namespace/slug --since YYYY-MM-DD [--out DIR] [--stratum-url URL] [--token-file PATH]
 
@@ -243,7 +256,12 @@ interface MarksPage {
   marks: Mark[];
   hasMore: boolean;
   complete: boolean;
+  /** Where the next page starts, when `hasMore`: the route's opaque cursor. */
+  nextCursor?: string;
 }
+
+/** The route's cursors are base64url; anything else is not passed back to it. */
+const CURSOR_RE = /^[A-Za-z0-9_-]{1,1024}$/;
 
 interface EvalRunView {
   id: string;
@@ -333,6 +351,7 @@ function readMarksPage(body: unknown): MarksPage {
     marks,
     hasMore: page.hasMore === true,
     complete: page.complete !== false,
+    ...(typeof page.nextCursor === "string" ? { nextCursor: page.nextCursor } : {}),
   };
 }
 
@@ -366,7 +385,7 @@ export interface ExportResult {
   candidates: Array<{ file: string; candidate: Candidate }>;
   /** What was left out, and why, one line each. */
   skipped: string[];
-  /** Things the person running it should know (more marks than one page, say). */
+  /** Things the person running it should know (a listing cut short, say). */
   warnings: string[];
 }
 
@@ -411,8 +430,15 @@ export function buildCandidate(input: {
   today: string;
 }): { candidate: Candidate; skipped: string[] } | { reason: string; skipped: string[] } {
   const { change, run, diff } = input;
-  const files = diffFiles(diff);
   const skipped: string[] = [];
+  // The diff is copied as it is (rewriting it would break the case), and a
+  // person may move the candidate into tracked cases/, so a diff holding
+  // anything the secret scanner flags gets no candidate at all. Email
+  // addresses are not checked: our public code and tests are full of them.
+  if (looksLikeSecret(diff)) {
+    return { reason: `${change.id} ${run.id}: ${DIFF_SECRET_REASON}`, skipped };
+  }
+  const files = diffFiles(diff);
   const expected: ExpectedFinding[] = [];
   const falseAlarms: KnownFalseAlarm[] = [];
   const where = (index: number) => `${change.id} ${run.id}.${index}`;
@@ -490,38 +516,69 @@ export function buildCandidate(input: {
   return { candidate, skipped };
 }
 
+/** Every page of the project's marks since `options.since`, read before any grouping. */
+async function readAllMarks(
+  options: Options,
+  deps: ExportDeps,
+): Promise<{ projectId: string; project: string; marks: Mark[]; complete: boolean }> {
+  const [namespace, slug] = options.project.split("/") as [string, string];
+  const marks: Mark[] = [];
+  let complete = true;
+  let first: MarksPage | undefined;
+  let after: string | undefined;
+  for (let read = 0; read < MAX_PAGES; read++) {
+    const query = `since=${options.since}&limit=${PAGE_LIMIT}${after !== undefined ? `&after=${after}` : ""}`;
+    const page = readMarksPage(
+      await stratumGet(
+        options,
+        deps,
+        `/api/projects/${namespace}/${slug}/review-findings/feedback?${query}`,
+      ),
+    );
+    if (!sameProject(page.project, options.project)) {
+      throw new RefusedError(
+        `asked for ${options.project}, but the marks are ${page.project}'s: refusing`,
+      );
+    }
+    if (first === undefined) first = page;
+    else if (page.projectId !== first.projectId) {
+      throw new RefusedError("the marks changed project between pages: refusing");
+    }
+    marks.push(...page.marks);
+    if (!page.complete) complete = false;
+    if (!page.hasMore) {
+      return { projectId: first.projectId, project: first.project, marks, complete };
+    }
+    if (
+      page.nextCursor === undefined ||
+      !CURSOR_RE.test(page.nextCursor) ||
+      page.nextCursor === after
+    ) {
+      throw new Error("the marks listing said there are more but gave no cursor to read them by");
+    }
+    after = page.nextCursor;
+  }
+  throw new RefusedError(
+    `more than ${MAX_PAGES * PAGE_LIMIT} marks since ${options.since} (${MAX_PAGES} pages): refusing rather than build candidates from part of them. Run again with a later --since.`,
+  );
+}
+
 /**
- * Read the project's marks since `options.since` and build its candidates.
+ * Read every page of the project's marks since `options.since`, then build its
+ * candidates, so one review run's marks are never split across two exports.
  * Throws {@link RefusedError} when anything read is not the named project's,
- * so the runner writes nothing.
+ * or there are more pages than {@link MAX_PAGES}, so the runner writes nothing.
  */
 export async function exportCandidates(options: Options, deps: ExportDeps): Promise<ExportResult> {
-  const [namespace, slug] = options.project.split("/") as [string, string];
-  const query = `since=${options.since}&limit=${PAGE_LIMIT}`;
-  const page = readMarksPage(
-    await stratumGet(
-      options,
-      deps,
-      `/api/projects/${namespace}/${slug}/review-findings/feedback?${query}`,
-    ),
-  );
-  if (!sameProject(page.project, options.project)) {
-    throw new RefusedError(
-      `asked for ${options.project}, but the marks are ${page.project}'s: refusing`,
-    );
-  }
+  const listing = await readAllMarks(options, deps);
   const result: ExportResult = { candidates: [], skipped: [], warnings: [] };
-  if (page.hasMore) {
-    const last = page.marks.at(-1)?.at.slice(0, 10) ?? options.since;
+  if (!listing.complete) {
     result.warnings.push(
-      `more than ${PAGE_LIMIT} marks since ${options.since}: this covers the oldest ${PAGE_LIMIT}. Run again with --since ${last} for the rest.`,
+      "Stratum's listing of marks was cut short, so it may be incomplete: some marks may be missing from these candidates.",
     );
-  }
-  if (!page.complete) {
-    result.warnings.push("Stratum could not list every mark in one read; some may be missing.");
   }
 
-  const grouped = groupMarks(page.marks, result.skipped);
+  const grouped = groupMarks(listing.marks, result.skipped);
   const views = new Map<string, ChangeView>();
   for (const changeId of grouped.keys()) {
     if (!CHANGE_ID_RE.test(changeId)) {
@@ -536,7 +593,10 @@ export async function exportCandidates(options: Options, deps: ExportDeps): Prom
     ) {
       throw new Error(`change ${changeId} came back in an unexpected shape`);
     }
-    if (view.change.id !== changeId || !belongsTo(view.change, page.projectId, page.project)) {
+    if (
+      view.change.id !== changeId ||
+      !belongsTo(view.change, listing.projectId, listing.project)
+    ) {
       throw new RefusedError(`change ${changeId} is not in ${options.project}: refusing`);
     }
     views.set(changeId, view);

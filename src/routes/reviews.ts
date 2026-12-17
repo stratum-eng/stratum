@@ -721,6 +721,71 @@ function isIsoDate(value: string): boolean {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+/** Where a page of marks ended: the last mark's place in the listing's order. */
+interface FeedbackCursor {
+  at: string;
+  changeId: string;
+  findingKey: string;
+}
+
+/** The longest cursor taken back: three short fields, base64url. */
+const MAX_FEEDBACK_CURSOR_CHARS = 1024;
+
+/** Plain code-unit order, the same on every runtime (unlike localeCompare). */
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** The listing's order: when the mark was cast, then its change, then its finding. */
+function compareMarks(a: FeedbackCursor, b: FeedbackCursor): number {
+  return (
+    compareText(a.at, b.at) ||
+    compareText(a.changeId, b.changeId) ||
+    compareText(a.findingKey, b.findingKey)
+  );
+}
+
+/** A cursor as the route hands it out: base64url of the JSON of the last mark's place. */
+function encodeFeedbackCursor(mark: FeedbackCursor): string {
+  const json = JSON.stringify({
+    at: mark.at,
+    changeId: mark.changeId,
+    findingKey: mark.findingKey,
+  });
+  let binary = "";
+  for (const byte of new TextEncoder().encode(json)) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/**
+ * A cursor this route handed out, or null for anything else. It only says
+ * where in the project's own, already narrowed listing to start, so a forged
+ * one can skip marks but never reach another project's.
+ */
+function decodeFeedbackCursor(raw: string): FeedbackCursor | null {
+  if (raw.length > MAX_FEEDBACK_CURSOR_CHARS || !/^[A-Za-z0-9_-]+$/.test(raw)) return null;
+  let parsed: unknown;
+  try {
+    const base64 = raw.replace(/-/g, "+").replace(/_/g, "/");
+    const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const fields = parsed as Record<string, unknown>;
+  if (Object.keys(fields).sort().join(",") !== "at,changeId,findingKey") return null;
+  const { at, changeId, findingKey } = fields;
+  if (typeof at !== "string" || typeof changeId !== "string" || typeof findingKey !== "string") {
+    return null;
+  }
+  if (at.length > 64 || Number.isNaN(Date.parse(at))) return null;
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(changeId)) return null;
+  if (parseFindingKey(findingKey) === null) return null;
+  return { at, changeId, findingKey };
+}
+
 /** Whether a change is the project's, by its id or either legacy form of its name. */
 function changeInProject(change: Change, project: ProjectEntry): boolean {
   if (change.projectId !== undefined) return change.projectId === project.id;
@@ -733,6 +798,8 @@ function changeInProject(change: Change, project: ProjectEntry): boolean {
 // as on the change page, so it needs write access to the project; a read-only
 // token of a writer is enough, since this is a GET. Voter ids are never
 // returned. `since` (YYYY-MM-DD) keeps marks cast on or after that day.
+// `after` is the `nextCursor` of the page before, so a caller pages through
+// every mark however many share a day or a second.
 app.get("/projects/:namespace/:slug/review-findings/feedback", async (c) => {
   const logger = createLogger({
     requestId: crypto.randomUUID(),
@@ -772,6 +839,9 @@ app.get("/projects/:namespace/:slug/review-findings/feedback", async (c) => {
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_FEEDBACK_LIST_LIMIT) {
     return badRequest(`limit must be a whole number from 1 to ${MAX_FEEDBACK_LIST_LIMIT}`);
   }
+  const rawAfter = c.req.query("after");
+  const after = rawAfter === undefined ? undefined : decodeFeedbackCursor(rawAfter);
+  if (after === null) return badRequest("after must be a cursor this route returned");
 
   const { votes, complete } = await listFindingFeedbackSince(c.env.STATE, since ?? "");
   const changeIds = [...new Set(votes.map((vote) => vote.changeId))];
@@ -784,14 +854,24 @@ app.get("/projects/:namespace/:slug/review-findings/feedback", async (c) => {
     }
   }
   const ours = votes
-    .filter((vote) => inProject.has(vote.changeId))
-    .sort(
-      (a, b) =>
-        a.at.localeCompare(b.at) ||
-        a.changeId.localeCompare(b.changeId) ||
-        a.findingKey.localeCompare(b.findingKey),
-    );
-  const page = ours.slice(0, limit);
+    .filter(
+      (vote) =>
+        inProject.has(vote.changeId) && (after === undefined || compareMarks(vote, after) > 0),
+    )
+    .sort(compareMarks);
+  // Votes from different people on one finding can share a place in the order;
+  // a page never ends between them, so starting strictly after the cursor skips
+  // none. Such a run is a handful of votes, so the page stays near `limit`.
+  let end = Math.min(limit, ours.length);
+  while (
+    end < ours.length &&
+    compareMarks(ours[end - 1] as FeedbackCursor, ours[end] as FeedbackCursor) === 0
+  ) {
+    end++;
+  }
+  const page = ours.slice(0, end);
+  const hasMore = ours.length > end;
+  const last = page.at(-1);
   const marks = await Promise.all(
     page.map(async (vote) => {
       const note = vote.verdict === "wrong" ? await readFeedbackNote(c.env.STATE, vote) : undefined;
@@ -811,7 +891,8 @@ app.get("/projects/:namespace/:slug/review-findings/feedback", async (c) => {
     projectId: project.id,
     since: since ?? null,
     marks,
-    hasMore: ours.length > limit,
+    hasMore,
+    nextCursor: hasMore && last !== undefined ? encodeFeedbackCursor(last) : null,
     complete,
   });
 });
