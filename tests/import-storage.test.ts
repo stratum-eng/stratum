@@ -489,8 +489,64 @@ describe("updateImportProgress", () => {
     expect(result.success).toBe(false);
     if (!result.success) {
       expect(result.error.code).toBe("STORAGE_ERROR");
-      expect(result.error.message).toBe("Failed to get import progress");
+      expect(result.error.message).toBe("Failed to get import by ID");
     }
+  });
+
+  it("keeps writing the job it first read when a newer job appears between reads", async () => {
+    const { db, raw } = freshDb();
+    await seed(db, "imp_a");
+    await seed(db, "imp_b");
+    // imp_a is the newest job when the update first reads; imp_b becomes the
+    // newest just before the second read, at the same version (both are 1).
+    setColumns(raw, "imp_b", { started_at: "2020-01-01T00:00:00.000Z" });
+    setColumns(raw, "imp_a", { started_at: "2021-01-01T00:00:00.000Z" });
+    const racing = interceptD1(db, {
+      before: (_sql, _kind, call) => {
+        if (call === 2) setColumns(raw, "imp_b", { started_at: "2030-01-01T00:00:00.000Z" });
+      },
+    });
+
+    const result = await updateImportProgress(
+      racing,
+      "@acme",
+      "widgets",
+      { status: "processing", progress: { processedFiles: 3 } },
+      logger,
+    );
+
+    expect(result.success && result.data.id).toBe("imp_a");
+    const b = await getImportById(db, "imp_b", logger);
+    expect(b.success && b.data).toMatchObject({
+      status: "queued",
+      version: 1,
+      progress: { processedFiles: 0 },
+    });
+  });
+
+  it("treats a version change between its two reads as a conflict and retries", async () => {
+    const { db, raw } = freshDb();
+    await seed(db, "imp_1");
+    const racing = interceptD1(db, {
+      before: (_sql, _kind, call) => {
+        if (call === 2)
+          raw.prepare("UPDATE import_jobs SET version = version + 1 WHERE id = 'imp_1'").run();
+      },
+    });
+
+    const result = await updateImportProgress(
+      racing,
+      "@acme",
+      "widgets",
+      { status: "cloning" },
+      logger,
+    );
+
+    expect(result.success && result.data.status).toBe("cloning");
+    expect(logger.debug).toHaveBeenCalledWith(
+      "Version conflict detected, retrying with backoff",
+      expect.objectContaining({ expectedVersion: 1, actualVersion: 2 }),
+    );
   });
 
   it("returns STORAGE_ERROR when the post-update read fails", async () => {

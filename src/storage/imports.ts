@@ -329,14 +329,17 @@ export async function getImportProgress(
  */
 async function atomicUpdateImportProgress(
   db: D1Database,
+  id: string,
   namespace: string,
   slug: string,
   updates: Partial<ImportProgress>,
   expectedVersion: number,
   logger: Logger,
 ): Promise<ImportProgress> {
-  // First, get the existing record
-  const existingResult = await getImportProgress(db, namespace, slug, logger);
+  // Re-read the very row the caller read, by id. Reading "the newest job" here
+  // again could return a job created in between, and the write would land on
+  // it instead.
+  const existingResult = await getImportById(db, id, logger);
   if (!existingResult.success) {
     throw existingResult.error;
   }
@@ -344,6 +347,13 @@ async function atomicUpdateImportProgress(
   const existing = existingResult.data;
   if (!existing) {
     throw new AppError("Import job not found", "NOT_FOUND", 404);
+  }
+  if (existing.version !== expectedVersion) {
+    throw new VersionConflictError(
+      `Version conflict: expected ${expectedVersion}, found ${existing.version}`,
+      expectedVersion,
+      existing.version,
+    );
   }
 
   // Merge progress updates
@@ -384,11 +394,11 @@ async function atomicUpdateImportProgress(
       JSON.stringify(updatedErrors),
       updates.completedAt ?? null,
       now,
-      // Pinned to the row just read. A project keeps one row per sync and they
-      // all start at version 1, so namespace+slug+version alone also matched
-      // any older sibling at the same version and overwrote its status, logs
-      // and completed_at with this job's (SI-308).
-      existing.id,
+      // Pinned to the row the caller read. A project keeps one row per sync and
+      // they all start at version 1, so namespace+slug+version alone also
+      // matched any older sibling at the same version and overwrote its status,
+      // logs and completed_at with this job's (SI-308).
+      id,
       namespace,
       slug,
       expectedVersion,
@@ -400,7 +410,7 @@ async function atomicUpdateImportProgress(
   const changes = result.meta?.changes ?? 0;
   if (changes === 0) {
     // Fetch current version for error details
-    const currentResult = await getImportProgress(db, namespace, slug, logger);
+    const currentResult = await getImportById(db, id, logger);
     const actualVersion =
       currentResult.success && currentResult.data ? currentResult.data.version : -1;
 
@@ -412,7 +422,7 @@ async function atomicUpdateImportProgress(
   }
 
   // Fetch and return the updated record
-  const updatedResult = await getImportProgress(db, namespace, slug, logger);
+  const updatedResult = await getImportById(db, id, logger);
   if (!updatedResult.success || !updatedResult.data) {
     throw new AppError("Failed to fetch updated import progress", "STORAGE_ERROR", 500);
   }
@@ -461,6 +471,7 @@ export async function updateImportProgress(
   try {
     const updated = await atomicUpdateImportProgress(
       db,
+      existing.id,
       namespace,
       slug,
       updates,
