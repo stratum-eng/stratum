@@ -449,6 +449,11 @@ describe("addCommentUnlessPrefixed", () => {
     expect(await notes(env, id)).toHaveLength(1);
     const other = await addCommentUnlessPrefixed(env.DB, logger, { ...opts, authorId: "usr_1" });
     expect(other.success && other.data).toBe(true);
+    const sameIdAsUser = await addCommentUnlessPrefixed(env.DB, logger, {
+      ...opts,
+      authorType: "user",
+    });
+    expect(sameIdAsUser.success && sameIdAsUser.data).toBe(true);
   });
 
   it("returns the storage error", async () => {

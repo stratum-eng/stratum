@@ -170,6 +170,7 @@ export async function addComment(
 
 /**
  * Add a top-level comment unless the change already has one by the same author
+ * (type and id)
  * whose body starts with `prefix`, in one statement, so two callers racing on
  * the same change cannot both add it (SI-296). Returns whether it was added.
  */
@@ -189,7 +190,7 @@ export async function addCommentUnlessPrefixed(
   try {
     const result = await db
       .prepare(
-        "INSERT INTO change_comments (id, change_id, author_type, author_id, body, created_at, file, line, side, commit_sha, parent_comment_id, resolved) SELECT ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, 0 WHERE NOT EXISTS (SELECT 1 FROM change_comments WHERE change_id = ? AND author_id = ? AND substr(body, 1, length(?)) = ?)",
+        "INSERT INTO change_comments (id, change_id, author_type, author_id, body, created_at, file, line, side, commit_sha, parent_comment_id, resolved) SELECT ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, 0 WHERE NOT EXISTS (SELECT 1 FROM change_comments WHERE change_id = ? AND author_type = ? AND author_id = ? AND substr(body, 1, length(?)) = ?)",
       )
       .bind(
         id,
@@ -199,6 +200,7 @@ export async function addCommentUnlessPrefixed(
         opts.body,
         createdAt,
         opts.changeId,
+        opts.authorType,
         opts.authorId,
         opts.prefix,
         opts.prefix,
