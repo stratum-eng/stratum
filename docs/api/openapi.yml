@@ -1710,7 +1710,11 @@ paths:
                     type: object
                     required: [file, content]
                     properties:
-                      file: { type: string }
+                      file:
+                        type: string
+                        description: >
+                          Repo-relative path. A leading `/`, a `..` segment or a
+                          `.git` segment (any case) is refused with 422 `INVALID_PATH`.
                       content: { type: string }
       responses:
         "200":
@@ -1743,7 +1747,9 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "422":
-          description: Resolution failed to apply (or invalid file path)
+          description: >
+            Resolution failed to apply, or a file path is invalid (code
+            INVALID_PATH: absolute, a `..` segment, or inside `.git`)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

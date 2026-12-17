@@ -26,10 +26,12 @@ import {
 import type { CredentialBinding, Env } from "../types";
 import { projectDefaultBranch, projectDisplayName } from "../types";
 import { canWriteProject, credentialBindingFrom } from "../utils/authz";
+import { isGitDirPath } from "../utils/commit-paths";
 import { getWaitUntil } from "../utils/execution-ctx";
 import { createLogger } from "../utils/logger";
 import { readJsonWithLimit } from "../utils/request-body";
 import { notFound, ok } from "../utils/response";
+import { isTraversalPath } from "../utils/validation";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -531,7 +533,9 @@ app.post("/projects/conflicts/:id/resolve", async (c) => {
           400,
         );
       }
-      if ((r.file as string).includes("../") || (r.file as string).startsWith("/")) {
+      // Segment-based, so a trailing `..` is caught, and nothing inside .git,
+      // which would write the clone's repository data rather than a file.
+      if (isTraversalPath(r.file) || isGitDirPath(r.file)) {
         return c.json(
           {
             error: `Invalid file path: ${r.file} — path traversal is not allowed`,

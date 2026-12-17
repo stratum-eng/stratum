@@ -49,6 +49,32 @@ describe("resolveConflict — input validation", () => {
     if (!result.success) expect(result.error.statusCode).toBe(422);
   });
 
+  it.each([
+    ["a trailing dot-dot segment", "dir/.."],
+    ["the clone's index", ".git/index"],
+    ["a nested .git", "sub/.Git/config"],
+  ])("rejects %s with a 422 before cloning", async (_label, file) => {
+    const { resolveConflict } =
+      await vi.importActual<typeof import("../src/storage/git-ops")>("../src/storage/git-ops");
+    const result = await resolveConflict(
+      {
+        projectRemote: "r",
+        projectToken: "t",
+        workspaceRemote: "r2",
+        workspaceToken: "t2",
+        strategy: "manual",
+        manualResolutions: [{ file, content: "x" }],
+      },
+      logger,
+    );
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.code).toBe("INVALID_INPUT");
+      expect(result.error.statusCode).toBe(422);
+    }
+  });
+
   it("rejects files exceeding 10 MB", async () => {
     const { resolveConflict } =
       await vi.importActual<typeof import("../src/storage/git-ops")>("../src/storage/git-ops");
@@ -312,6 +338,22 @@ describe("POST /api/projects/conflicts/:id/resolve (route)", () => {
     );
 
     expect(res.status).toBe(422);
+  });
+
+  it.each([".git/index", "dir/.."])("returns 422 for a manual resolution of %s", async (file) => {
+    const kv = makeKv();
+
+    const res = await app.fetch(
+      new Request("http://localhost/api/projects/conflicts/conflict-abc/resolve", {
+        method: "POST",
+        headers: { ...AUTH_HEADER, "Content-Type": "application/json" },
+        body: JSON.stringify({ strategy: "manual", resolutions: [{ file, content: "x" }] }),
+      }),
+      { STATE: kv, DB: makeDb() },
+    );
+
+    expect(res.status).toBe(422);
+    expect(((await res.json()) as { code?: string }).code).toBe("INVALID_PATH");
   });
 
   it("resolves successfully and deletes the conflict KV key", async () => {
