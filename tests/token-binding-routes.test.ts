@@ -860,6 +860,8 @@ const AUDITED_BOUND_REACHABLE: readonly string[] = [
   "GET /api/projects/:namespace/:slug/issues/import/github",
   "GET /api/projects/:namespace/:slug/log",
   "GET /api/projects/:namespace/:slug/provenance",
+  // SI-320: canReadProject then canWriteProject with credentialBindingFrom(c).
+  "GET /api/projects/:namespace/:slug/review-findings/feedback",
   "GET /api/projects/:namespace/:slug/secrets",
   "GET /api/projects/:namespace/:slug/sync/history",
   "GET /api/projects/:namespace/:slug/sync/status",

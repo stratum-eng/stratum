@@ -157,6 +157,18 @@ function matchSecret(line: string): string | undefined {
 }
 
 /**
+ * Whether any line of `text` holds what this scanner's rules flag: a named
+ * secret pattern (known token prefixes, private-key blocks, JWTs, connection
+ * strings) or a high-entropy value assigned to a credential-named key. The
+ * same rules as the blocking gate, so ordinary code and email addresses pass.
+ * For deciding whether text may be copied somewhere a person might commit it,
+ * such as a review eval candidate's diff (SI-320).
+ */
+export function looksLikeSecret(text: string): boolean {
+  return text.split("\n").some((line) => matchSecret(line) !== undefined);
+}
+
+/**
  * Replace what this scanner's rules would flag in `text` with `placeholder`:
  * every match of a named secret pattern, and any long token-ish value assigned
  * to a credential-named key. For text a person will read that may quote a
