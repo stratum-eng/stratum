@@ -38,20 +38,27 @@ prints:
 - the reviews and calls the run makes, and the input characters per review;
 - tokens as characters divided by 4, the rule the gate reserves by;
 - dollars per review and for the whole run from the model's price (`MODEL_PRICES`, which takes the
-  gateway models from `src/billing/review-budget.ts`), or "no price" when the model has none.
+  gateway models from `src/billing/review-budget.ts`), or "no price" when the model has none (an id
+  is looked up as the table's own entry only, so a name like `constructor` has no price).
 
 The **low** figure is the input plus the median output per review of the newest results file for
 the same model and effort in `tests/review-eval/results/` (or `--out FILE`), or no output when there
-is none. The **high** figure is the input plus the output-token cap on every call, with the
+is none; a results file that can't be read as one (not an object, no model, a field of the wrong
+type) is skipped. The **high** figure is the input plus the output-token cap on every call, with the
 repository context's per-call ceiling and exploration's rounds when those are on. A reasoning model's
-thinking is billed as output, so it is only in the high figure. The judge's calls are on their own
-line, not in the figures, since the launch bar's cost doesn't count them. When a results file or a
+thinking is billed as output, so it is in the high figure. It is in the low figure only when the
+earlier results file came from a run with a reasoning effort, whose stored output is the provider's
+completion tokens and can include thinking; the method line then says so. The judge's calls are on
+their own line, not in the figures, since the launch bar's cost doesn't count them; the judge is
+asked about a case's expected findings and its known false alarms, as scoring asks it, so a case
+with either counts. When a results file or a
 [launch-bar history](launch-bar-runs.md) row exists for the same reviewer, its measured dollars per
 review are printed beside the estimate. `--launch-bar --estimate` adds the run's median per review
 against the cost bar, over every case as a recorded run measures it; when `--case` leaves bar cases out, the verdict is UNKNOWN, since the
 bar needs the whole set. An agent (`codex:`, `ocr:`) reads the repository itself, so the estimate
 gives no figure for it and its cost bar is UNKNOWN until a recorded run; a `replay:` calls no model
-to review.
+to review. Like the run itself, an agentic estimate (`replay:` included) needs `--judge-model M` or
+`--judge location`.
 
 **Three rounds.** The same model on the same cases swings widely from run to run: on Dec 6, three
 runs of GPT-5.6 Terra placed 3, 7 and 8 of 65 findings. So every setting runs three times by default
@@ -113,7 +120,9 @@ weekly AI review cost report from production, read through the Stratum API. Each
 `launch-bar.json` as it is now, and a model that differs between the eval and production is named.
 The production read needs a token that can read `@stratum/stratum`, in `STRATUM_API_TOKEN` or in a
 file only you can read, passed as `--token-file`. Without one the production row reads unknown and
-the eval rows still print.
+the eval rows still print. The token is only sent to an https `STRATUM_URL` with no user name,
+password, query or fragment; the read checks this itself, so any other base reads unknown with
+nothing sent.
 
 **Candidates (SI-33).** Any other model is measured as a candidate for an asynchronous reviewer, with
 that reviewer's budget unless a flag says otherwise: the reviewer job's time (above; 120 seconds a

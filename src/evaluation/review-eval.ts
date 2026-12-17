@@ -262,6 +262,18 @@ export function knownKeys(testCase: ReviewCase): string[] {
 }
 
 /**
+ * The judge's list for a case: its expected findings, then its known false
+ * alarms as {@link falseAlarmAsExpected} gives them. {@link scoreCase} asks
+ * the judge with this list, and the review eval's estimate sizes the judge's
+ * prompt from it, so the two can't drift apart.
+ */
+export function judgeKnown(
+  testCase: Pick<ReviewCase, "expected" | "falseAlarms">,
+): ExpectedFinding[] {
+  return [...(testCase.expected ?? []), ...(testCase.falseAlarms ?? []).map(falseAlarmAsExpected)];
+}
+
+/**
  * A known false alarm in the judge's EXPECTED list. The judge only says
  * whether two findings are the same problem, so it is not told which entries
  * are real; the scoring knows from the index.
@@ -432,6 +444,17 @@ export const MODEL_PRICES: Record<string, Price> = {
   "openai/gpt-5.6-sol": { input: 5, output: 30 },
 };
 
+/**
+ * The list price of `model`, or undefined when the table has none. An own
+ * property only, so an id like `constructor` or `toString` finds no price
+ * rather than something inherited from `Object.prototype`.
+ */
+export function modelPrice(model: string | undefined): Price | undefined {
+  return model !== undefined && Object.hasOwn(MODEL_PRICES, model)
+    ? MODEL_PRICES[model]
+    : undefined;
+}
+
 export function dollars(meter: Pick<Meter, "inputTokens" | "outputTokens">, price: Price): number {
   return (meter.inputTokens * price.input + meter.outputTokens * price.output) / 1_000_000;
 }
@@ -521,8 +544,7 @@ export async function scoreCase(
     };
   }
   const findings = reportedFindings(result.data, testCase.diff);
-  const known = [...expected, ...(testCase.falseAlarms ?? []).map(falseAlarmAsExpected)];
-  const pairs = await judge(known, findings);
+  const pairs = await judge(judgeKnown(testCase), findings);
   return {
     ...base,
     passed: result.data.passed,

@@ -2,19 +2,30 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ReviewCase, buildJudgeMessages } from "../../src/evaluation/review-eval";
-import type { EvalPolicy } from "../../src/evaluation/types";
 import {
+  type Judge,
+  type ReviewCase,
+  buildJudgeMessages,
+  judgeKnown,
+  modelPrice,
+  scoreCase,
+} from "../../src/evaluation/review-eval";
+import type { EvalPolicy } from "../../src/evaluation/types";
+import { err, ok } from "../../src/utils/result";
+import {
+  AGENTIC_JUDGE_NEEDED,
   CHARS_PER_TOKEN,
   type CaseInput,
   type EstimateInput,
   JUDGE_MAX_OUTPUT_TOKENS,
   RecordingProvider,
   agentBarEstimateLines,
+  agenticJudgeProblem,
   barEstimateLines,
   estimateCommand,
   estimateLines,
   estimateRun,
+  isAgenticModel,
   judgeBaseChars,
   measureReviewInput,
   medianOf,
@@ -23,6 +34,7 @@ import {
   priorRuns,
   rangeText,
   resultsFiles,
+  storedResults,
 } from "./estimate";
 
 /** A fixed two-case run: one bar case with expected findings, one other case in two parts. */
@@ -394,6 +406,107 @@ describe("review eval estimate (SI-319)", () => {
     );
   });
 
+  it("sizes the judge's prompt from known false alarms too, as scoring asks it (SI-325)", async () => {
+    const alarm = { file: "src/a.ts", lines: [1, 1] as [number, number], summary: "a is unused" };
+    const alarmsOnly = testCase("alarms-only", 600, { falseAlarms: [alarm] });
+    const mixed = testCase("mixed", 600, { expected: EXPECTED, falseAlarms: [alarm] });
+    const expectedOnly = testCase("expected-only", 600, { expected: EXPECTED });
+    const chars = (known: ReturnType<typeof judgeKnown>) =>
+      buildJudgeMessages(known, []).reduce((t, m) => t + m.content.length, 0);
+    const [a, m, e] = await measureReviewInput([alarmsOnly, mixed, expectedOnly], POLICY, {
+      judge: true,
+    });
+    // A case with only false alarms still asks the judge.
+    expect(a?.judgeChars).toBeGreaterThan(0);
+    expect(a?.judgeChars).toBe(chars(judgeKnown(alarmsOnly)));
+    // A mixed case counts both lists, more than its expected findings alone.
+    expect(m?.judgeChars).toBe(chars([...EXPECTED, ...judgeKnown({ falseAlarms: [alarm] })]));
+    expect(m?.judgeChars ?? 0).toBeGreaterThan(e?.judgeChars ?? 0);
+    // No list, or `--judge location`: no judge call.
+    const [none] = await measureReviewInput([testCase("none", 600)], POLICY, { judge: true });
+    expect(none?.judgeChars).toBe(0);
+    const [located] = await measureReviewInput([mixed], POLICY, { judge: false });
+    expect(located?.judgeChars).toBe(0);
+    const run = estimateRun({ ...RUN, repeat: 1, cases: [a as CaseInput] });
+    expect(run.judgeCalls).toBe(1);
+
+    // Scoring asks the judge with the same list the estimate sized.
+    const judge = vi.fn<Judge>(async () => []);
+    const verdict = {
+      passed: false,
+      score: 0.5,
+      reason: "r",
+      findings: [{ severity: "minor", message: "something", file: "src/a.ts", line: 2 }],
+    };
+    await scoreCase(mixed, ok(verdict) as never, judge, {
+      inputTokens: 0,
+      outputTokens: 0,
+      latencyMs: 0,
+    });
+    expect(judge).toHaveBeenCalledTimes(1);
+    expect(judge.mock.calls[0]?.[0]).toEqual(judgeKnown(mixed));
+    expect(judgeBaseChars(judgeKnown(mixed))).toBe(m?.judgeChars);
+    await scoreCase(mixed, err({ message: "boom" }) as never, judge, {
+      inputTokens: 0,
+      outputTokens: 0,
+      latencyMs: 0,
+    });
+    expect(judge).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the low figure holds an earlier reasoning run's output, numbers unchanged (SI-325)", () => {
+    const plain = estimateLines(estimateRun(RUN), RUN);
+    const reasoned = estimateLines(estimateRun(RUN), RUN, { priorReasoningEffort: "high" });
+    expect(reasoned.join("\n")).toContain(
+      "Reasoning tokens are billed as output; the low figure includes the earlier run's (reasoning high) as its provider counted them.",
+    );
+    expect(reasoned.join("\n")).not.toContain("are not in the low figure");
+    // Only the method's second line differs.
+    expect(reasoned.slice(0, -1)).toEqual(plain.slice(0, -1));
+    // With no earlier output in the low figure, today's wording stands.
+    const bare: EstimateInput = { ...RUN, priorOutputTokens: undefined };
+    const none = estimateLines(estimateRun(bare), bare, { priorReasoningEffort: "high" });
+    expect(none.at(-1)).toBe(
+      "                 Reasoning tokens are billed as output and are not in the low figure.",
+    );
+  });
+
+  it("finds no price for an inherited property name, so nothing prints $NaN (SI-325)", () => {
+    expect(modelPrice("constructor")).toBeUndefined();
+    expect(modelPrice("toString")).toBeUndefined();
+    expect(modelPrice("__proto__")).toBeUndefined();
+    expect(modelPrice(undefined)).toBeUndefined();
+    expect(modelPrice("openai/gpt-5.6-sol")).toEqual({ input: 5, output: 30 });
+    const run: EstimateInput = {
+      ...RUN,
+      price: modelPrice("constructor"),
+      judgePrice: modelPrice("hasOwnProperty"),
+    };
+    const lines = estimateLines(estimateRun(run), run, { judge: "hasOwnProperty" });
+    expect(lines.join("\n")).not.toContain("NaN");
+    expect(lines).toContain("price            no price for this model");
+    expect(lines).toContain("whole run        no price");
+  });
+
+  it("refuses an agentic estimate without a judge choice, as the run does (SI-325)", () => {
+    for (const model of ["codex:gpt-5.6", "replay:findings.json", "ocr:gpt-5.6"]) {
+      expect(isAgenticModel(model)).toBe(true);
+      expect(agenticJudgeProblem({ model })).toBe(AGENTIC_JUDGE_NEEDED);
+      expect(agenticJudgeProblem({ model, judgeModel: "" })).toBe(AGENTIC_JUDGE_NEEDED);
+      // `--judge location` is the explicit no-model choice.
+      expect(agenticJudgeProblem({ model, judgeModel: "location" })).toBeUndefined();
+      expect(agenticJudgeProblem({ model, judgeModel: "@cf/judge" })).toBeUndefined();
+    }
+    expect(AGENTIC_JUDGE_NEEDED).toBe(
+      "an agentic reviewer needs --judge-model or --judge location",
+    );
+    // A model call judges with its own model when none is named.
+    expect(isAgenticModel("openai/gpt-5.6-luna")).toBe(false);
+    expect(isAgenticModel(undefined)).toBe(false);
+    expect(agenticJudgeProblem({ model: "openai/gpt-5.6-luna" })).toBeUndefined();
+    expect(agenticJudgeProblem({})).toBeUndefined();
+  });
+
   it("takes medians and ranges as a reader expects", () => {
     expect(medianOf([])).toBe(0);
     expect(medianOf([3, 1, 2])).toBe(2);
@@ -455,11 +568,56 @@ describe("earlier measurements beside the estimate (SI-319)", () => {
     });
     expect(priorFromResults(files, "m", "high")).toEqual({
       source: `${join(dir, "c.json")} (2026-12-12)`,
+      reasoningEffort: "high",
     });
     expect(priorFromResults(files, "nobody", undefined)).toBeUndefined();
     // A file with no date still counts when it is the only one.
     const undated = write("e.json", { model: "z" });
     expect(priorFromResults([undated], "z", undefined)?.source).toBe(undated);
+  });
+
+  it("skips a results file that parses but can't be used, and keeps older valid ones (SI-325)", () => {
+    const files = [
+      write("null.json", "null"),
+      write("number.json", "42"),
+      write("string.json", '"text"'),
+      write("array.json", [{ model: "m" }]),
+      write("no-model.json", { ranAt: "2026-12-20T00:00:00Z" }),
+      write("model-number.json", { model: 5 }),
+      write("bad-ran-at.json", { model: "m", ranAt: 7 }),
+      write("bad-effort.json", { model: "m", reasoningEffort: 3, ranAt: "2026-12-20T00:00:00Z" }),
+      write("bad-summary.json", { model: "m", summary: "x", ranAt: "2026-12-20T00:00:00Z" }),
+      write("bad-cases.json", { model: "m", cases: { outputTokens: 1 }, ranAt: "2026-12-20" }),
+      // Older and valid: no summary, and case entries that give no figure.
+      write("older.json", {
+        ranAt: "2026-12-01T00:00:00Z",
+        model: "m",
+        cases: [null, 3, "x", { outputTokens: "9" }, { outputTokens: 40 }, { outputTokens: 60 }],
+      }),
+    ];
+    expect(() => priorFromResults(files, "m", undefined)).not.toThrow();
+    expect(priorFromResults(files, "m", undefined)).toEqual({
+      source: `${join(dir, "older.json")} (2026-12-01)`,
+      medianOutputTokens: 50,
+    });
+    expect(storedResults(null)).toBeUndefined();
+    expect(storedResults({ model: "m" })).toEqual({ model: "m", summary: {}, outputTokens: [] });
+    expect(storedResults({ model: "m", reasoningEffort: null })).toEqual({
+      model: "m",
+      summary: {},
+      outputTokens: [],
+    });
+    // A reasoning run's effort travels with its output, for the method line.
+    const reasoned = write("reasoned.json", {
+      model: "m",
+      reasoningEffort: "high",
+      cases: [{ outputTokens: 900 }],
+    });
+    expect(priorFromResults([reasoned], "m", "high")).toEqual({
+      source: reasoned,
+      medianOutputTokens: 900,
+      reasoningEffort: "high",
+    });
   });
 
   it("reads the history's last row for the same reviewer", () => {
@@ -577,8 +735,43 @@ describe("earlier measurements beside the estimate (SI-319)", () => {
       header: [],
     });
     expect(plain.join("\n")).not.toContain("judge ");
+    expect(plain.at(-1)).toBe(
+      "                 Reasoning tokens are billed as output and are not in the low figure.",
+    );
     expect(plain.join("\n")).not.toContain("bar set");
     expect(plain).toContain("whole run        no price");
+
+    // An earlier reasoning run's output is in the low figure, and the method says so.
+    const reasoned = write("reasoned.json", {
+      ranAt: "2026-12-12T00:00:00Z",
+      model: "openai/gpt-5.6-luna",
+      reasoningEffort: "high",
+      cases: [{ outputTokens: 700 }],
+    });
+    const withReasoning = await estimateCommand({
+      cases: [bar],
+      allCases: [bar],
+      policy: POLICY,
+      repeat: 1,
+      price: { input: 0.2, output: 1.2 },
+      maxOutputTokens: 1_000,
+      contextChars: 0,
+      judgeModel: undefined,
+      judgePrice: undefined,
+      model: "openai/gpt-5.6-luna",
+      reasoningEffort: "high",
+      reviewer: "workers-ai openai/gpt-5.6-luna (reasoning high)",
+      resultsFiles: [results, reasoned],
+      historyPath: join(dir, "none.md"),
+      launchBar: false,
+      header: [],
+    });
+    expect(withReasoning).toContain(
+      "output tokens    low 700 per review, high 1,000 per call (the cap)",
+    );
+    expect(withReasoning.at(-1)).toBe(
+      "                 Reasoning tokens are billed as output; the low figure includes the earlier run's (reasoning high) as its provider counted them.",
+    );
     expect(fetch).not.toHaveBeenCalled();
   });
 });
