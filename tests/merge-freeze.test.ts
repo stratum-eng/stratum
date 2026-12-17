@@ -737,6 +737,47 @@ describe("a merge already landing when the freeze is written (SI-300)", () => {
     expect(await repo.beginLanding(project.id)).toMatchObject({ code: "MERGE_FROZEN" });
   });
 
+  it("keeps a squash merge's lease when it pushed but was not recorded, and ends it when the push fails", async () => {
+    const id = await acceptedChange();
+
+    // The push fails: nothing moved, so the lease ends.
+    vi.mocked(mergeWorkspaceIntoProject).mockResolvedValueOnce({
+      success: false,
+      error: Object.assign(new Error("push rejected"), { code: "PUSH_FAILED" }),
+      // biome-ignore lint/suspicious/noExplicitAny: minimal error stub
+    } as any);
+    expect((await merge(id, bearer(ADMIN_TOKEN), "?strategy=squash")).status).toBe(400);
+    expect(await repo.settleMerges(0)).toEqual({ settled: true, pending: 0 });
+
+    // The push lands, then the status write fails: main moved, but the change
+    // is not recorded, so the lease stays until its TTL and a freeze meanwhile
+    // answers settled: false.
+    const db = env.DB;
+    env.DB = new Proxy(db, {
+      get(target, prop) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            if (sql.startsWith("UPDATE changes SET status = 'merged'")) {
+              throw new Error("D1 unavailable");
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    vi.mocked(mergeWorkspaceIntoProject).mockResolvedValueOnce({
+      success: true,
+      data: "squash-commit",
+    });
+    const failed = await merge(id, bearer(ADMIN_TOKEN), "?strategy=squash");
+    env.DB = db;
+    expect(failed.status).toBe(400);
+    expect(failed.body.error).toBe("D1 unavailable");
+    expect(await repo.settleMerges(0)).toEqual({ settled: false, pending: 1 });
+  });
+
   it("stops a squash merge at its lease when the freeze lands after the route's own check", async () => {
     const id = await acceptedChange();
     // The project's write token is minted just before the lease is taken.

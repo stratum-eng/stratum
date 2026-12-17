@@ -36,6 +36,7 @@ import {
   LANDING_POLL_MS,
   SETTLE_MAX_WAIT_MS,
   type SettleOutcome,
+  finishMergeLanding,
 } from "./merge-landing";
 import type { MergeOutcome } from "./merge-queue";
 
@@ -328,14 +329,22 @@ export class RepoDO extends DurableObject<Env> {
     // own sha-keyed copy, so deleting the latest key only ever costs a later
     // merge its fast path, never its correctness.
     const gc = { bucket, keys: shaKey !== undefined ? [latestKey, shaKey] : [latestKey] };
+    const merge = { pushed: false, recorded: false };
     try {
-      return await this.landViaR2(change, change.baseSha, project, staged, gc, log);
+      return await this.landViaR2(change, change.baseSha, project, staged, gc, log, merge);
     } finally {
-      await this.endLanding(lease.token);
+      // A push whose status write failed keeps its lease (finishMergeLanding).
+      await finishMergeLanding({ end: () => this.endLanding(lease.token) }, log, merge, {
+        changeId: change.id,
+      });
     }
   }
 
-  /** The push and the bookkeeping of {@link mergeViaR2}, under its landing lease. */
+  /**
+   * The push and the bookkeeping of {@link mergeViaR2}, under its landing
+   * lease. Sets `merge.pushed` once the commit has landed and `merge.recorded`
+   * once the change is recorded as merged, which decide whether the lease ends.
+   */
   private async landViaR2(
     change: Change,
     baseSha: string,
@@ -343,6 +352,7 @@ export class RepoDO extends DurableObject<Env> {
     staged: StagedTree,
     gc: { bucket: R2Bucket; keys: string[] },
     log: Logger,
+    merge: { pushed: boolean; recorded: boolean },
   ): Promise<MergeOutcome> {
     const changeId = change.id;
     this.projectRemote = project.remote;
@@ -368,6 +378,7 @@ export class RepoDO extends DurableObject<Env> {
         error: result.reason ?? "Merge conflict: change could not be auto-merged",
       };
     }
+    merge.pushed = true;
 
     // Keep the cached head fresh so a later change that falls back to advance()
     // predicts the fast-forward correctly instead of racing on a stale head.
@@ -380,6 +391,7 @@ export class RepoDO extends DurableObject<Env> {
       mergeTransitionOpts(change, new Date().toISOString()),
     );
     if (!updateResult.success) return { success: false, error: updateResult.error.message };
+    merge.recorded = true;
     const { transitioned } = updateResult.data;
     // A concurrent invocation already merged this change (interleaved before our
     // CAS). The winner recorded provenance and GC'd the staged tree; skip both so

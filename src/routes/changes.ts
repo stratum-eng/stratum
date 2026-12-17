@@ -24,7 +24,7 @@ import { checkMergeProtection, forgeGitHubConfigNeedsApproval } from "../merge/p
 import { cannotMintLegacyCredential } from "../middleware/auth";
 import { enqueueMergeDeploy } from "../queue/deploy-queue";
 import { emitEvent } from "../queue/events";
-import { beginMergeLanding, isFreezeCode } from "../queue/merge-landing";
+import { beginMergeLanding, finishMergeLanding, isFreezeCode } from "../queue/merge-landing";
 import type { MergeOutcome } from "../queue/merge-queue";
 import {
   createChangeWithEvaluation,
@@ -1475,6 +1475,7 @@ app.post("/changes/:id/merge", async (c) => {
     success: false,
     error: new AppError("The merge was not recorded", "MERGE_NOT_RECORDED"),
   };
+  let pushed = false;
   try {
     mergeResult = await mergeWorkspaceIntoProject(
       project.remote,
@@ -1498,6 +1499,7 @@ app.post("/changes/:id/merge", async (c) => {
       },
     );
     if (mergeResult.success) {
+      pushed = true;
       mergedAt = new Date().toISOString();
       updateResult = await markChangeMerged(
         c.env.DB,
@@ -1507,7 +1509,13 @@ app.post("/changes/:id/merge", async (c) => {
       );
     }
   } finally {
-    await lease.landing.end();
+    // A push whose status write failed keeps its lease (finishMergeLanding).
+    await finishMergeLanding(
+      lease.landing,
+      logger,
+      { pushed, recorded: updateResult.success },
+      { changeId: id },
+    );
   }
   if (!mergeResult.success) {
     if (mergeResult.error instanceof MergeConflictError) {
@@ -2082,11 +2090,19 @@ app.post("/projects/:name/changes/merge-batch", async (c) => {
   }
 
   const persist = (async () => {
+    let recorded = false;
     try {
       if (statements.length > 0) await c.env.DB.batch(statements);
+      recorded = true;
     } finally {
-      // Recorded as merged: a freeze waiting on this batch can now name it.
-      await lease.landing.end();
+      // Recorded as merged: a freeze waiting on this batch can now name it. A
+      // batch that pushed but whose status write failed keeps its lease.
+      await finishMergeLanding(
+        lease.landing,
+        logger,
+        { pushed: landed.length > 0, recorded },
+        { changeIds: merged },
+      );
     }
     // One deploy for the whole batch, of its FINAL commit (#416). A batch is
     // one push: its last synthetic commit contains every change that landed,

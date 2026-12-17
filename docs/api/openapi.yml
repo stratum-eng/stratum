@@ -9365,8 +9365,10 @@ components:
               type: boolean
               description: >-
                 Every merge that was landing when the freeze was written has
-                finished, so nothing more can land. False when that could not
-                be confirmed within about 30 seconds; the freeze stands either way.
+                finished, so no more merges can land. A post-merge check's
+                automatic revert of a merge that landed before the freeze can
+                still push a revert commit. False when that could not be
+                confirmed within about 30 seconds; the freeze stands either way.
             landedWhileFreezing:
               type: array
               nullable: true

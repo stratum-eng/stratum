@@ -2384,6 +2384,29 @@ describe("POST /api/projects/:name/changes/merge-batch", () => {
       expect(res.status).toBe(500);
       expect(leaseStub().endLanding).toHaveBeenCalledTimes(1);
     });
+
+    it("ends the lease when nothing in the batch landed", async () => {
+      vi.mocked(batchMergeStagedTrees).mockResolvedValueOnce({
+        success: true,
+        data: [{ changeId: "chg_b1", merged: false }],
+        // biome-ignore lint/suspicious/noExplicitAny: minimal result stub
+      } as any);
+      expect((await mergeBatch()).status).toBe(200);
+      await Promise.allSettled(waitUntils);
+      expect(leaseStub().endLanding).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the lease when the batch pushed but its status write failed", async () => {
+      (env.DB as unknown as { batch: ReturnType<typeof vi.fn> }).batch.mockRejectedValueOnce(
+        new Error("D1 unavailable"),
+      );
+      expect((await mergeBatch()).status).toBe(200);
+      const settled = await Promise.allSettled(waitUntils);
+      expect(settled.some((s) => s.status === "rejected")).toBe(true);
+      // main moved, but the changes are not recorded: the lease stays until
+      // its TTL, so a freeze meanwhile answers settled: false.
+      expect(leaseStub().endLanding).not.toHaveBeenCalled();
+    });
   });
 
   it("does not throw in deferred persist when a batch merge.forced audit write fails", async () => {

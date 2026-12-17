@@ -399,10 +399,13 @@ A freeze also waits out a merge whose final push was already under way when
 it was written. Freezing answers only once every such merge has finished, up to
 about 30 seconds, and names the changes that merged in the meantime (see
 [Freeze or lift](#freeze-or-lift)). When the answer says `"settled": true`,
-`main` will not move again until the freeze is lifted. When it says
-`"settled": false`, the freeze is on all the same, but Stratum could not confirm
-that a merge in flight has finished: read the project's `main`, wait a minute,
-and read it again. It should not have moved.
+no merge can land on `main` until the freeze is lifted. One thing can still
+move it: the post-merge check of a merge that landed before the freeze does not
+wait for the freeze, so if that check fails, its automatic revert can still
+push a revert commit. When the answer says `"settled": false`, the freeze is on
+all the same, but Stratum could not confirm that a merge in flight has
+finished: read the project's `main`, wait a minute, and read it again. No merge
+should have landed; the only new commit you might see is such a revert.
 
 #### Get the freeze
 `GET /api/projects/{namespace}/{slug}/merge-freeze`
@@ -458,7 +461,9 @@ pushing, and its answer adds three fields to the shape above:
 ```
 
 - `settled` is `true` when every merge that was landing when the freeze was
-  written has finished, so nothing more can land. It is `false` when Stratum
+  written has finished, so no more merges can land. A post-merge check's
+  automatic revert of a merge that landed before the freeze can still push a
+  revert commit. It is `false` when Stratum
   could not confirm that within about 30 seconds, or could not ask. The freeze
   stands either way; it is never lifted because of this.
 - `landedWhileFreezing` lists the changes recorded as merged since the request

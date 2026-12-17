@@ -48,6 +48,7 @@ import {
   LANDING_LEASE_TTL_MS,
   SETTLE_MAX_WAIT_MS,
   beginMergeLanding,
+  finishMergeLanding,
   isFreezeCode,
   repoDoStub,
 } from "../src/queue/merge-landing";
@@ -310,6 +311,35 @@ describe("RepoDO.mergeViaR2 under a lease", () => {
     expect(leases(store)).toEqual([]);
   });
 
+  it("keeps the lease when the push landed but the status write failed, and warns", async () => {
+    const { ctx, store } = makeCtx();
+    vi.mocked(batchMergeStagedTrees).mockResolvedValueOnce({
+      success: true,
+      data: [{ changeId: "chg_1", merged: true, commit: "r2-commit" }],
+    });
+    vi.mocked(markChangeMerged).mockResolvedValueOnce({
+      success: false,
+      // biome-ignore lint/suspicious/noExplicitAny: minimal error stub
+      error: new Error("D1 unavailable") as any,
+    });
+    const outcome = await new RepoDO(ctx, r2env).mergeViaR2("chg_1");
+    expect(outcome).toMatchObject({ success: false, error: "D1 unavailable" });
+    // main moved, but the change is not recorded: the lease stays until its TTL.
+    expect(leases(store)).toHaveLength(1);
+    expect(await new RepoDO(ctx, r2env).settleMerges(0)).toEqual({ settled: false, pending: 1 });
+  });
+
+  it("keeps the lease when the status write throws after the push", async () => {
+    const { ctx, store } = makeCtx();
+    vi.mocked(batchMergeStagedTrees).mockResolvedValueOnce({
+      success: true,
+      data: [{ changeId: "chg_1", merged: true, commit: "r2-commit" }],
+    });
+    vi.mocked(markChangeMerged).mockRejectedValueOnce(new Error("D1 threw"));
+    await expect(new RepoDO(ctx, r2env).mergeViaR2("chg_1")).rejects.toThrow("D1 threw");
+    expect(leases(store)).toHaveLength(1);
+  });
+
   it("stops for a freeze at its turn, before the batch", async () => {
     const { ctx, store } = makeCtx();
     vi.mocked(frozenMergeOutcome).mockResolvedValue(FROZEN);
@@ -381,6 +411,22 @@ describe("beginMergeLanding", () => {
     expect(logger.warn).toHaveBeenCalled();
   });
 
+  it("finishMergeLanding ends the lease unless the merge pushed and was not recorded", async () => {
+    const end = vi.fn(async () => {});
+    await finishMergeLanding({ end }, logger, { pushed: false, recorded: false });
+    expect(end).toHaveBeenCalledTimes(1);
+    await finishMergeLanding({ end }, logger, { pushed: true, recorded: true });
+    expect(end).toHaveBeenCalledTimes(2);
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    await finishMergeLanding({ end }, logger, { pushed: true, recorded: false }, { changeId: "c" });
+    expect(end).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining("keeping its landing lease"),
+      expect.objectContaining({ changeId: "c", leaseTtlMs: LANDING_LEASE_TTL_MS }),
+    );
+  });
+
   it("knows the freeze's own codes", () => {
     expect(isFreezeCode("MERGE_FROZEN")).toBe(true);
     expect(isFreezeCode("MERGE_FREEZE_UNVERIFIABLE")).toBe(true);
@@ -438,5 +484,26 @@ describe("MergeQueue under a lease", () => {
     });
     expect(markChangeMerged).not.toHaveBeenCalled();
     expect(leases(store)).toEqual([]);
+  });
+
+  it("keeps the lease when the push landed but the change was not recorded", async () => {
+    const { ctx, store } = makeCtx();
+    const queueEnv = {
+      ...env,
+      REPO_DO: { idFromName: (name: string) => name, get: () => new RepoDO(ctx, env) },
+    } as unknown as Env;
+    const queue = new MergeQueue({} as DurableObjectState, queueEnv);
+    vi.mocked(markChangeMerged).mockResolvedValueOnce({
+      success: false,
+      // biome-ignore lint/suspicious/noExplicitAny: minimal error stub
+      error: new Error("D1 unavailable") as any,
+    });
+    expect(await queue.merge("chg_1")).toEqual({ success: false, error: "D1 unavailable" });
+    expect(leases(store)).toHaveLength(1);
+
+    // A status write that throws after the push keeps its lease too.
+    vi.mocked(markChangeMerged).mockRejectedValueOnce(new Error("D1 threw"));
+    expect(await queue.merge("chg_1")).toMatchObject({ success: false, error: "D1 threw" });
+    expect(leases(store)).toHaveLength(2);
   });
 });

@@ -103,8 +103,8 @@ export function repoDoStub<T extends LandingStub | SettleStub>(
 /**
  * The last freeze check before a merge that pushes outside `RepoDO`'s lock,
  * and the lease that lets the freeze route wait for that push. Call it as late
- * as possible before the push, and call `end` once the change is recorded as
- * merged (or the merge failed).
+ * as possible before the push, and finish it with {@link finishMergeLanding}
+ * once the change is recorded as merged (or the merge failed).
  *
  * Without a `REPO_DO` binding (tests, and a deployment that never bound it)
  * it reads the freeze only: nothing can wait for such a merge, and the freeze
@@ -150,6 +150,30 @@ export async function beginMergeLanding(
       },
     },
   };
+}
+
+/**
+ * End a lease once its merge is done with it: the merge never pushed (or the
+ * push failed), or it pushed and was recorded as merged. A merge that pushed
+ * but whose `merged` status was not written keeps its lease: `main` moved, but
+ * a freeze cannot name the change, so until the lease expires after
+ * {@link LANDING_LEASE_TTL_MS} a freeze answers `settled: false`, the safe
+ * direction. Never throws.
+ */
+export async function finishMergeLanding(
+  landing: MergeLanding,
+  logger: Logger,
+  merge: { pushed: boolean; recorded: boolean },
+  context: Record<string, unknown> = {},
+): Promise<void> {
+  if (merge.pushed && !merge.recorded) {
+    logger.warn(
+      "A merge pushed but was not recorded as merged; keeping its landing lease until it expires, so a freeze meanwhile answers settled: false",
+      { ...context, leaseTtlMs: LANDING_LEASE_TTL_MS },
+    );
+    return;
+  }
+  await landing.end();
 }
 
 /** Whether an outcome code is one of the freeze's own refusals. */

@@ -10,7 +10,7 @@ import type { Env } from "../types";
 import { projectDefaultBranch } from "../types";
 import { type Logger, createLogger } from "../utils/logger";
 import { PhaseTimer } from "../utils/phase-timer";
-import { beginMergeLanding } from "./merge-landing";
+import { beginMergeLanding, finishMergeLanding } from "./merge-landing";
 
 const MERGEABLE_STATUSES = new Set(["approved", "accepted", "promoted"]);
 
@@ -96,6 +96,8 @@ export class MergeQueue extends DurableObject<Env> {
       let landed:
         | { commit: string; updateResult: Awaited<ReturnType<typeof markChangeMerged>> }
         | MergeOutcome;
+      let pushed = false;
+      let recorded = false;
       try {
         const commitResult = await mergeWorkspaceIntoProject(
           project.remote,
@@ -117,21 +119,28 @@ export class MergeQueue extends DurableObject<Env> {
               : {}),
           },
         );
-        landed = commitResult.success
-          ? {
-              commit: commitResult.data,
-              updateResult: await timer.measure("d1UpdateMs", () =>
-                markChangeMerged(
-                  this.env.DB,
-                  log,
-                  changeId,
-                  mergeTransitionOpts(change, new Date().toISOString()),
-                ),
-              ),
-            }
-          : { success: false, error: commitResult.error.message, code: commitResult.error.code };
+        if (commitResult.success) {
+          pushed = true;
+          const updateResult = await timer.measure("d1UpdateMs", () =>
+            markChangeMerged(
+              this.env.DB,
+              log,
+              changeId,
+              mergeTransitionOpts(change, new Date().toISOString()),
+            ),
+          );
+          recorded = updateResult.success;
+          landed = { commit: commitResult.data, updateResult };
+        } else {
+          landed = {
+            success: false,
+            error: commitResult.error.message,
+            code: commitResult.error.code,
+          };
+        }
       } finally {
-        await lease.landing.end();
+        // A push whose status write failed keeps its lease (finishMergeLanding).
+        await finishMergeLanding(lease.landing, log, { pushed, recorded }, { changeId });
       }
       if (!("updateResult" in landed)) return landed;
       const { commit, updateResult } = landed;
