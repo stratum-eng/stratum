@@ -31,6 +31,7 @@ import { getChange } from "../storage/changes";
 import { projectPrincipal } from "../storage/github-installations";
 import { SYSTEM_AUTHOR_ID } from "../storage/issues";
 import type { Env } from "../types";
+import { NotFoundError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type DeployLagEnv, githubGet, resolveProject } from "./deploy-lag";
 
@@ -60,6 +61,14 @@ export type DeployedNotesOutcome =
   | { status: "unchanged"; commit: string }
   | { status: "recorded"; commit: string }
   | { status: "rolled-back"; commit: string; previous: string }
+  | {
+      /** GitHub can't compare from the stored commit (gone after a force-push,
+       * say) though it can read the repository: the baseline moved to this
+       * build, and that range gets no notes. */
+      status: "rebased";
+      commit: string;
+      previous: string;
+    }
   | {
       status: "noted";
       commit: string;
@@ -180,7 +189,34 @@ export async function noteDeployedChanges(
     for (let page = 1; page <= MAX_COMPARE_PAGES; page++) {
       const compared = await githubGet(doFetch, token.data.token, `${comparePath}&page=${page}`);
       if (!compared.ok) {
-        return { status: "skipped", why: `GitHub compare answered ${compared.status}` };
+        const why = `GitHub compare answered ${compared.status}`;
+        if (page === 1 && (compared.status === 404 || compared.status === 422)) {
+          // Either the stored commit is gone (a force-push, a history
+          // rewrite) or the credential lost the repository: both answer 404.
+          // Only a readable repository says it is the commit, and only then
+          // does the baseline move, or every later tick would fail the same
+          // way and no change would ever be noted again.
+          const repoRead = await githubGet(
+            doFetch,
+            token.data.token,
+            `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}`,
+          );
+          if (repoRead.ok) {
+            logger.warn("Deployed-change notes moved past a range GitHub can't compare", {
+              previous: stored,
+              commit,
+              status: compared.status,
+            });
+            await env.STATE.put(DEPLOYED_NOTES_KEY, commit);
+            return { status: "rebased", commit, previous: stored };
+          }
+        }
+        logger.warn("Deployed-change notes could not compare; retrying next tick", {
+          previous: stored,
+          commit,
+          status: compared.status,
+        });
+        return { status: "skipped", why };
       }
       const body = compared.body as CompareBody;
       if (body.status !== "ahead" && body.status !== "diverged") {
@@ -198,6 +234,8 @@ export async function noteDeployedChanges(
       if (entries.length === 0 || listed >= total) break;
       if (page === MAX_COMPARE_PAGES) {
         // Thousands of commits in one deploy: note what was read and say so.
+        // Merges past this point get no note; that is accepted (SI-315), as no
+        // deploy here carries anything like this many commits.
         logger.warn("Deployed-change notes read only part of a long range", {
           previous: stored,
           commit,
@@ -225,8 +263,14 @@ export async function noteDeployedChanges(
         break;
       }
       const change = await getChange(env.DB, logger, changeId);
+      if (!change.success) {
+        // A change deleted since is skipped; any other failure keeps the old
+        // commit so the next tick reads the range again (SI-315).
+        if (change.error instanceof NotFoundError) continue;
+        throw change.error;
+      }
       // A change reverted after its merge is not what production runs.
-      if (!change.success || change.data.status !== "merged") continue;
+      if (change.data.status !== "merged") continue;
       if (change.data.projectId && change.data.projectId !== projectId) continue;
       // One statement checks for an earlier note and adds this one, so two
       // overlapping ticks cannot both note the same change.

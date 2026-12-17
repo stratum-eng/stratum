@@ -954,7 +954,13 @@ the changes whose Stratum merge landed one of them (the project's
 Worker running, so it notes nothing; a rollback notes nothing and the next
 deploy is measured from it; the first run only records the commit. At most 30
 notes go out per tick, and the rest follow on the next. A change reverted after
-its merge, and changes merged on GitHub in layer mode, are not noted.
+its merge, and changes merged on GitHub in layer mode, are not noted. A failed
+storage read keeps the last commit, so the next tick tries the range again. If
+GitHub can't compare from the last commit (it was removed by a force-push, for
+example) but can still read the repository, the job logs a warning and starts
+again from the running build, and that range gets no notes; if the repository
+can't be read either, it keeps the last commit and retries. A deploy carrying
+more than 2,500 commits gets notes for the first 2,500 only, with a warning.
 
 `WORKSHOP_DISPATCH_PROJECT` starts the workshop workflow
 (`.github/workflows/workshop.yml`, see `docs/workshop/actions.md`) every hour,
