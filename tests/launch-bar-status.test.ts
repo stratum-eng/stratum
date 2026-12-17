@@ -510,9 +510,11 @@ describe("reading production's cost", () => {
       json({ issues: [{ number: 4, title: REVIEW_COST_REPORT_TITLE, ...system }] });
     const comments = () =>
       json({ comments: [{ ...system, body: reportComment(costRows(UNDER_BAR)) }] });
+    // Built at run time, so no credential-shaped URL sits in the source.
+    const userInfo = ["user", "not-a-real-one"].join(":");
     for (const [base, why] of [
       ["http://stratum.test", "STRATUM_URL must be an https:// URL"],
-      ["https://user:s3cr3t@stratum.test", "STRATUM_URL must not contain a user name or password"],
+      [`https://${userInfo}@stratum.test`, "STRATUM_URL must not contain a user name or password"],
       ["https://stratum.test/?to=elsewhere", "STRATUM_URL must not have a query or fragment"],
       ["not a url", "STRATUM_URL is not a valid URL"],
       ["  ", "STRATUM_URL is empty"],
@@ -528,7 +530,7 @@ describe("reading production's cost", () => {
       expect(api.calls).toHaveLength(0);
       // Neither the token nor what was in the URL comes back.
       expect(JSON.stringify(result)).not.toContain(TOKEN);
-      expect(JSON.stringify(result)).not.toContain("s3cr3t");
+      expect(JSON.stringify(result)).not.toContain("not-a-real-one");
     }
 
     // A good https base, with a trailing slash, still reads, and only there.
