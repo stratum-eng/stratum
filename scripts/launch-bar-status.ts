@@ -21,6 +21,7 @@ import { REVIEW_COST_REPORT_TITLE } from "../src/billing/review-cost-report";
 import { SYSTEM_AUTHOR_ID } from "../src/storage/issues";
 import type { BarOutcome, LaunchBarThresholds } from "../tests/review-eval/launch-bar";
 import { LAUNCH_BAR_COLUMNS } from "../tests/review-eval/launch-bar-record";
+import { stratumBase } from "./release-stratum";
 
 // ---------------------------------------------------------------------------
 // The recorded eval runs
@@ -218,8 +219,11 @@ type ApiComment = { authorId?: unknown; body?: unknown };
 
 /**
  * The newest weekly report's figures, read with GET requests only. `token` is
- * sent to `base` and nowhere else: redirects are an error, not followed. Never
- * throws; a failure is `unknown` with the reason, which never holds the token.
+ * sent to `base` and nowhere else: redirects are an error, not followed. The
+ * base is checked first by the runner's own rules ({@link stratumBase}: https,
+ * no user name or password, no query or fragment), so a caller that skipped
+ * that check sends nothing. Never throws; a failure is `unknown` with the
+ * reason, which never holds the token or the base.
  */
 export async function readProductionCost(options: {
   base: string;
@@ -228,6 +232,15 @@ export async function readProductionCost(options: {
   fetch: FetchLike;
   timeoutMs?: number;
 }): Promise<ProductionRead> {
+  // Before any request: an empty base would fall back to the default URL, so
+  // it is refused here rather than read as production.
+  let base: string;
+  try {
+    if (options.base.trim() === "") throw new Error("STRATUM_URL is empty");
+    base = stratumBase(options.base);
+  } catch (error) {
+    return { status: "unknown", why: error instanceof Error ? error.message : String(error) };
+  }
   const [namespace, slug, ...rest] = options.project.split("/");
   if (!namespace?.startsWith("@") || !slug || rest.length > 0) {
     return { status: "unknown", why: `project must be @namespace/slug, not ${options.project}` };
@@ -237,7 +250,7 @@ export async function readProductionCost(options: {
   const get = async <T>(path: string): Promise<T> => {
     let response: Response;
     try {
-      response = await options.fetch(`${options.base}${path}`, {
+      response = await options.fetch(`${base}${path}`, {
         method: "GET",
         redirect: "error",
         headers: { Authorization: `Bearer ${options.token}`, Accept: "application/json" },

@@ -14,7 +14,9 @@
  * figure is that input plus the output-token cap on every call, with the
  * repository context's per-call ceiling and exploration's rounds when the run
  * turns them on. A reasoning model's thinking is billed as output, so it is
- * in the high figure only.
+ * in the high figure, and in the low one only as far as the earlier results
+ * file's output counted it (a run with a reasoning effort stores the
+ * provider's completion tokens, which can include thinking).
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -30,6 +32,7 @@ import {
   type Price,
   type ReviewCase,
   buildJudgeMessages,
+  judgeKnown,
   reviewCase,
 } from "../../src/evaluation/review-eval";
 import type { EvalPolicy } from "../../src/evaluation/types";
@@ -55,8 +58,8 @@ export type CaseInput = {
   bar: boolean;
   /**
    * Characters of the judge's prompt before any reported finding is added;
-   * 0 when no judge model would be asked (no expected findings, or
-   * `--judge location`).
+   * 0 when no judge model would be asked (no expected findings and no known
+   * false alarms, or `--judge location`).
    */
   judgeChars: number;
 };
@@ -168,7 +171,7 @@ export function estimateRun(run: EstimateInput): RunEstimate {
   const lows = perCase.map((c) => c.dollars?.low ?? 0);
   const highs = perCase.map((c) => c.dollars?.high ?? 0);
   // The judge is asked once per review that reports a finding on a case with
-  // expected findings. Low: no finding reported, so no call. High: every call
+  // expected findings or known false alarms. Low: no finding reported, so no call. High: every call
   // of the review filled its output with findings, and the judge its own cap.
   const judged = run.cases.filter((c) => c.judgeChars > 0);
   const judgeHigh = run.judgePrice
@@ -236,13 +239,29 @@ export type PriorRun = {
   medianDollars?: number;
   /** Median output tokens per review, when the source has them. */
   medianOutputTokens?: number;
+  /**
+   * The reasoning effort the source's run was made with, when it had one: its
+   * output tokens are the provider's completion tokens, which can include the
+   * model's thinking.
+   */
+  reasoningEffort?: string;
 };
 
 /** The estimate's lines, under the run's own header lines. */
 export function estimateLines(
   estimate: RunEstimate,
   run: Pick<EstimateInput, "price" | "maxOutputTokens" | "contextChars" | "explore">,
-  options: { header?: readonly string[]; prior?: readonly PriorRun[]; judge?: string } = {},
+  options: {
+    header?: readonly string[];
+    prior?: readonly PriorRun[];
+    judge?: string;
+    /**
+     * The reasoning effort of the earlier run whose output the low figure
+     * uses, when it had one: the method line then says that output can hold
+     * that run's reasoning.
+     */
+    priorReasoningEffort?: string;
+  } = {},
 ): string[] {
   const lines = [
     "ESTIMATE ONLY: no model was called and nothing was sent.",
@@ -269,9 +288,16 @@ export function estimateLines(
     estimate.lowOutputTokens > 0
       ? `${count(estimate.lowOutputTokens)} output tokens per review, the median of the earlier results file`
       : "no output (no earlier results file for this model)";
+  // An earlier run with a reasoning effort stored the provider's completion
+  // tokens as its output, which can include thinking, so its median carries
+  // that run's reasoning into the low figure.
+  const reasoning =
+    estimate.lowOutputTokens > 0 && options.priorReasoningEffort !== undefined
+      ? `Reasoning tokens are billed as output; the low figure includes the earlier run's (reasoning ${options.priorReasoningEffort}) as its provider counted them.`
+      : "Reasoning tokens are billed as output and are not in the low figure.";
   lines.push(
     `method           tokens = characters / ${CHARS_PER_TOKEN}. Low: input plus ${lowOutput}. High: input${run.contextChars > 0 ? ` with ${count(run.contextChars)} chars of context a call` : ""}${run.explore ? ` resent on each of ${run.explore.rounds + 1} explore calls` : ""} plus the output cap on every call.`,
-    "                 Reasoning tokens are billed as output and are not in the low figure.",
+    `                 ${reasoning}`,
   );
   return lines;
 }
@@ -344,10 +370,14 @@ export class RecordingProvider implements LlmProvider {
   }
 }
 
-/** The judge prompt's characters with no reported finding yet. */
-export function judgeBaseChars(expected: readonly ExpectedFinding[]): number {
-  if (expected.length === 0) return 0;
-  return buildJudgeMessages(expected, []).reduce((t, m) => t + m.content.length, 0);
+/**
+ * The judge prompt's characters with no reported finding yet, for the judge's
+ * list ({@link judgeKnown}: expected findings, then known false alarms). 0 for
+ * an empty list, which the judge is never asked about.
+ */
+export function judgeBaseChars(known: readonly ExpectedFinding[]): number {
+  if (known.length === 0) return 0;
+  return buildJudgeMessages([...known], []).reduce((t, m) => t + m.content.length, 0);
 }
 
 /**
@@ -371,20 +401,57 @@ export async function measureReviewInput(
       calls: provider.calls.length,
       chars: provider.calls.reduce((t, c) => t + c.chars, 0),
       bar: BAR_PRS.has(testCase.source?.pr ?? 0),
-      judgeChars: options.judge ? judgeBaseChars(testCase.expected ?? []) : 0,
+      judgeChars: options.judge ? judgeBaseChars(judgeKnown(testCase)) : 0,
     });
   }
   return measured;
 }
 
+/** What the estimate reads from a results file, once checked. */
 type StoredResults = {
   ranAt?: string;
-  provider?: string;
-  model?: string;
-  reasoningEffort?: string | null;
-  summary?: { dollarsPerReview?: number; dollarsPerReviewMedian?: number };
-  cases?: { outputTokens?: number }[];
+  model: string;
+  reasoningEffort?: string;
+  summary: { dollarsPerReview?: number; dollarsPerReviewMedian?: number };
+  /** Each case's output tokens, where the case gives a finite number. */
+  outputTokens: number[];
 };
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * A parsed results file as {@link StoredResults}, or undefined when it can't
+ * be used: not an object, no model id, or a field the estimate reads (ranAt,
+ * reasoningEffort, summary, cases) of the wrong type. An older file that
+ * leaves out the optional fields is still read; a case entry that is not an
+ * object, or has no numeric outputTokens, adds no output figure.
+ */
+export function storedResults(value: unknown): StoredResults | undefined {
+  if (!isRecord(value) || typeof value.model !== "string") return undefined;
+  const { ranAt, reasoningEffort, summary, cases } = value;
+  if (ranAt !== undefined && typeof ranAt !== "string") return undefined;
+  if (reasoningEffort !== undefined && reasoningEffort !== null) {
+    if (typeof reasoningEffort !== "string") return undefined;
+  }
+  if (summary !== undefined && !isRecord(summary)) return undefined;
+  if (cases !== undefined && !Array.isArray(cases)) return undefined;
+  const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
+  const mean = summary?.dollarsPerReview;
+  const median = summary?.dollarsPerReviewMedian;
+  return {
+    ...(ranAt !== undefined ? { ranAt } : {}),
+    model: value.model,
+    ...(typeof reasoningEffort === "string" ? { reasoningEffort } : {}),
+    summary: {
+      ...(finite(mean) ? { dollarsPerReview: mean } : {}),
+      ...(finite(median) ? { dollarsPerReviewMedian: median } : {}),
+    },
+    outputTokens: (cases ?? [])
+      .map((c: unknown) => (isRecord(c) ? c.outputTokens : undefined))
+      .filter(finite),
+  };
+}
 
 /**
  * The newest results file in `files` for this model and effort, read as a
@@ -397,30 +464,29 @@ export function priorFromResults(
 ): PriorRun | undefined {
   let best: { ranAt: string; path: string; stored: StoredResults } | undefined;
   for (const path of files) {
-    let stored: StoredResults;
+    let parsed: unknown;
     try {
-      stored = JSON.parse(readFileSync(path, "utf8")) as StoredResults;
+      parsed = JSON.parse(readFileSync(path, "utf8"));
     } catch {
       continue;
     }
-    if (stored.model !== model || (stored.reasoningEffort ?? undefined) !== reasoningEffort) {
-      continue;
-    }
+    const stored = storedResults(parsed);
+    if (stored === undefined) continue;
+    if (stored.model !== model || stored.reasoningEffort !== reasoningEffort) continue;
     const ranAt = stored.ranAt ?? "";
     if (!best || ranAt > best.ranAt) best = { ranAt, path, stored };
   }
   if (!best) return undefined;
-  const outputs = (best.stored.cases ?? [])
-    .map((c) => c.outputTokens)
-    .filter((t): t is number => typeof t === "number" && Number.isFinite(t));
-  const { dollarsPerReview, dollarsPerReviewMedian } = best.stored.summary ?? {};
+  const outputs = best.stored.outputTokens;
+  const { dollarsPerReview, dollarsPerReviewMedian } = best.stored.summary;
   return {
     source: `${best.path}${best.ranAt ? ` (${best.ranAt.slice(0, 10)})` : ""}`,
-    ...(typeof dollarsPerReview === "number" ? { meanDollars: dollarsPerReview } : {}),
-    ...(typeof dollarsPerReviewMedian === "number"
-      ? { medianDollars: dollarsPerReviewMedian }
-      : {}),
+    ...(dollarsPerReview !== undefined ? { meanDollars: dollarsPerReview } : {}),
+    ...(dollarsPerReviewMedian !== undefined ? { medianDollars: dollarsPerReviewMedian } : {}),
     ...(outputs.length > 0 ? { medianOutputTokens: medianOf(outputs) } : {}),
+    ...(best.stored.reasoningEffort !== undefined
+      ? { reasoningEffort: best.stored.reasoningEffort }
+      : {}),
   };
 }
 
@@ -487,6 +553,30 @@ export function priorRuns(options: {
   return prior;
 }
 
+/** A `replay:`, `codex:` or `ocr:` model: an agentic reviewer, not a model call. */
+export function isAgenticModel(model: string | undefined): boolean {
+  return (
+    model !== undefined &&
+    (model.startsWith("replay:") || model.startsWith("codex:") || model.startsWith("ocr:"))
+  );
+}
+
+/** Why an agentic run is refused without a judge choice. */
+export const AGENTIC_JUDGE_NEEDED = "an agentic reviewer needs --judge-model or --judge location";
+
+/**
+ * An agentic reviewer (`replay:` included) has no model of its own to judge
+ * with, so a run needs `--judge-model M` or `--judge location`. The reason it
+ * is refused, or undefined when it may go on; `--estimate` checks the same, so
+ * it never prices a run that would be refused.
+ */
+export function agenticJudgeProblem(args: {
+  model?: string | undefined;
+  judgeModel?: string | undefined;
+}): string | undefined {
+  return isAgenticModel(args.model) && !args.judgeModel ? AGENTIC_JUDGE_NEEDED : undefined;
+}
+
 /** Everything `--estimate` needs from the run, resolved as the run would. */
 export type EstimateCommand = {
   cases: readonly ReviewCase[];
@@ -517,9 +607,8 @@ export async function estimateCommand(command: EstimateCommand): Promise<string[
     judge: command.judgeModel !== undefined,
   });
   const prior = priorRuns(command);
-  const priorOutputTokens = prior.find(
-    (p) => p.medianOutputTokens !== undefined,
-  )?.medianOutputTokens;
+  const priorOutput = prior.find((p) => p.medianOutputTokens !== undefined);
+  const priorOutputTokens = priorOutput?.medianOutputTokens;
   const run: EstimateInput = {
     cases: inputs,
     repeat: command.repeat,
@@ -535,6 +624,9 @@ export async function estimateCommand(command: EstimateCommand): Promise<string[
     header: command.header,
     prior,
     ...(command.judgeModel !== undefined ? { judge: command.judgeModel } : {}),
+    ...(priorOutput?.reasoningEffort !== undefined
+      ? { priorReasoningEffort: priorOutput.reasoningEffort }
+      : {}),
   });
   if (command.launchBar) {
     const picked = new Set(command.cases.map((c) => c.name));

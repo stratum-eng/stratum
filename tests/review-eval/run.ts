@@ -99,7 +99,6 @@ import {
 import {
   type CaseScore,
   type Judge,
-  MODEL_PRICES,
   MeteredProvider,
   type Price,
   type ReviewCase,
@@ -109,6 +108,7 @@ import {
   llmJudge,
   locationJudge,
   mapPool,
+  modelPrice,
   rescoreCase,
   reviewCase,
   scoreCase,
@@ -140,7 +140,14 @@ import {
   replayReviewer,
 } from "./agents";
 import { type BudgetMode, budgetMode, describeBudget, reviewBudget } from "./budget";
-import { agentBarEstimateLines, estimateCommand, resultsFiles } from "./estimate";
+import {
+  AGENTIC_JUDGE_NEEDED,
+  agentBarEstimateLines,
+  agenticJudgeProblem,
+  estimateCommand,
+  isAgenticModel,
+  resultsFiles,
+} from "./estimate";
 import { BAR_PRS, barSetTotals, launchBarLines, launchBarVerdict } from "./launch-bar";
 import {
   type LaunchBarRun,
@@ -612,7 +619,7 @@ function rescore(file: string, outFile: string | undefined): void {
     );
     return next;
   });
-  const price = stored.model ? MODEL_PRICES[stored.model] : undefined;
+  const price = modelPrice(stored.model);
   const summary = printSummary(scores, price, [
     `rescored         ${file} (${stored.model ?? "unknown model"}), judge pairs kept`,
   ]);
@@ -645,10 +652,7 @@ async function main(): Promise<void> {
     rescore(args.rescore, args.out);
     return;
   }
-  const agentic =
-    args.model?.startsWith("replay:") ||
-    args.model?.startsWith("codex:") ||
-    args.model?.startsWith("ocr:");
+  const agentic = isAgenticModel(args.model);
   // Options that only an agentic reviewer reads fail loudly elsewhere, so a run
   // never looks tightened when it was not.
   const agentOptions = Object.keys(args.agent ?? {});
@@ -692,6 +696,10 @@ async function main(): Promise<void> {
   if (args.model?.startsWith("replay:") && args.reasoningEffort !== undefined) {
     throw new Error("#EFFORT does not apply to a replay: model");
   }
+  // Checked before `--estimate` too, so an estimate never shows a run that
+  // would be refused.
+  const judgeProblem = agenticJudgeProblem(args);
+  if (judgeProblem !== undefined) throw new Error(judgeProblem);
   if (args.estimate) {
     for (const line of agentic ? agentEstimateLines(args) : await estimateLinesFor(args)) {
       console.log(line);
@@ -724,7 +732,7 @@ async function main(): Promise<void> {
   const withContext = (args.contextChars ?? 0) > 0;
   const readsFiles = withContext || args.explore === true;
   if (readsFiles) ensureCommits(cases);
-  const price = MODEL_PRICES[model];
+  const price = modelPrice(model);
   // Per round: a candidate's four, the baseline's one. The rounds run side by
   // side, so three take about as long as one and the workflow's 30 minutes
   // hold whatever `--repeat` is.
@@ -868,7 +876,7 @@ async function estimateLinesFor(args: Args): Promise<string[]> {
     allCases: loadCases([]),
     policy,
     repeat,
-    price: MODEL_PRICES[model],
+    price: modelPrice(model),
     maxOutputTokens: llmMaxOutputTokens({
       ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     }),
@@ -877,7 +885,7 @@ async function estimateLinesFor(args: Args): Promise<string[]> {
       ? { explore: { rounds: DEFAULT_EXPLORE_LIMITS.rounds, chars: DEFAULT_EXPLORE_LIMITS.chars } }
       : {}),
     judgeModel,
-    judgePrice: judgeModel === undefined ? undefined : MODEL_PRICES[judgeModel],
+    judgePrice: modelPrice(judgeModel),
     model,
     reasoningEffort: args.reasoningEffort,
     reviewer: `${args.provider} ${model}${effort}`,
@@ -914,7 +922,7 @@ function agentEstimateLines(args: Args): string[] {
   const reviews = `${plural(cases.length, "case")} x ${plural(repeat, "round")} = ${plural(cases.length * repeat, "review")}`;
   const judge =
     args.judgeModel === undefined || args.judgeModel === "location"
-      ? "no judge model"
+      ? "no judge model (--judge location)"
       : `the judge, ${args.judgeModel}, up to one call a review`;
   const what = spec.startsWith("replay:")
     ? "no model reviews: a replay reads its findings from a file"
@@ -1015,8 +1023,7 @@ async function runAgentic(args: Args): Promise<void> {
     ].filter((t) => t !== "");
     label = `codex ${model}${args.reasoningEffort ? ` (reasoning ${args.reasoningEffort})` : ""}${tightening.length ? `, ${tightening.join(", ")}` : ""}`;
   }
-  if (!args.judgeModel)
-    throw new Error("an agentic reviewer needs --judge-model or --judge location");
+  if (!args.judgeModel) throw new Error(AGENTIC_JUDGE_NEEDED);
   const judge: Judge =
     args.judgeModel === "location"
       ? locationJudge
