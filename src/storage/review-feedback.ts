@@ -258,3 +258,47 @@ export async function countFindingFeedback(
     complete,
   };
 }
+
+/** A vote with the change it is on, as {@link listFindingFeedbackSince} lists it. */
+export interface ChangeFindingVote extends FindingVote {
+  changeId: string;
+}
+
+/**
+ * Every vote cast on or after `since` (`YYYY-MM-DD`, inclusive), on any
+ * change, from one list of the namespace (SI-320). The caller narrows them to
+ * one project: a vote's key names its change, not the change's project.
+ * `complete` is false when there were more votes than one list reads.
+ */
+export async function listFindingFeedbackSince(
+  kv: KVNamespace,
+  since: string,
+): Promise<{ votes: ChangeFindingVote[]; complete: boolean }> {
+  const { keys, complete } = await listAll(kv, FEEDBACK_PREFIX);
+  const votes = keys.flatMap((key): ChangeFindingVote[] => {
+    const meta = readMetadata(key.metadata);
+    if (meta === null || meta.at.slice(0, 10) < since) return [];
+    const rest = key.name.slice(FEEDBACK_PREFIX.length);
+    const sep = rest.indexOf(":");
+    if (sep <= 0) return [];
+    const parsed = parseVoteKey(rest.slice(sep + 1));
+    if (parsed === null) return [];
+    return [{ changeId: rest.slice(0, sep), ...parsed, verdict: meta.v, at: meta.at }];
+  });
+  return { votes, complete };
+}
+
+/** The note a voter left on a Wrong vote, or undefined when there is none. */
+export async function readFeedbackNote(
+  kv: KVNamespace,
+  vote: { changeId: string; findingKey: string; voter: FeedbackVoter },
+): Promise<string | undefined> {
+  const raw = await kv.get(voteKey(vote.changeId, vote.findingKey, vote.voter));
+  if (raw === null) return undefined;
+  try {
+    const note = (JSON.parse(raw) as { note?: unknown } | null)?.note;
+    return typeof note === "string" ? normalizeFeedbackNote(note) : undefined;
+  } catch {
+    return undefined;
+  }
+}
