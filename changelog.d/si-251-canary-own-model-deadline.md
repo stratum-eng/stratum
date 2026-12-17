@@ -1,0 +1,2 @@
+### Fixed
+- **The daily evaluation canary no longer reports Llama 4 Scout as broken on instances that run reviews as jobs.** The canary's own model now gets the time a real review of it gets, as added models already did: the reviewer-job budget, capped at 4 minutes, when `ASYNC_REVIEW` and `ASYNC_REVIEW_TIMEOUT_MS` are set, and the 30-second inline timeout otherwise. Its two diffs now run side by side with the added models, so the canary still fits in its cron. The *Evaluation health check is failing* issue says how long the canary's model was given.

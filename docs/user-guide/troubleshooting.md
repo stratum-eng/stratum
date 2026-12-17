@@ -312,7 +312,9 @@ Once a day an instance checks its own evaluation in three ways:
   (`@cf/meta/llama-4-scout-17b-16e-instruct`) on two fixed diffs, one that
   should pass and one that should not. The two diffs are built into Stratum; no
   project's code is sent. An instance with no Workers AI binding skips this
-  part and still does the next. Scout is not the default review model, so to
+  part and still does the next. Scout gets the time a real review of it gets,
+  as below, so an instance that runs reviews as jobs doesn't hold it to the
+  30-second inline timeout. Scout is not the default review model, so to
   check the models projects really review with, list them in
   `CANARY_EXTRA_MODELS` in the environment's `[vars]`, separated by commas, or
   add `in-use` for the models `llm` reviews ran with over the last 7 days on

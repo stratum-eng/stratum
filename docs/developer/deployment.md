@@ -1057,12 +1057,13 @@ commas or spaces, or add `in-use` for the models `llm` reviews ran with over
 the last 7 days on the instance's AI binding (a project's own provider key is
 left out, and with `LLM_PROVIDERS` set only `@cf/` models are taken, since a
 provider-key run can record a catalog-looking name); at most five models run
-in all, Scout included. Each gets the
+in all, Scout included. Each, Scout included, gets the
 time a real review of it gets (the reviewer-job budget when `ASYNC_REVIEW` and
 `ASYNC_REVIEW_TIMEOUT_MS` are set, capped at 4 minutes so the canary fits in
 its cron; the inline timeout otherwise), and a failure names the model and
-that time in the *Evaluation health check is failing* issue. The cron calls
-the model itself, so this checks the model, not the review job queue. Each
+that time in the *Evaluation health check is failing* issue. All models and
+both diffs run side by side, so the canary takes at most 8 minutes. The cron
+calls the model itself, so this checks the model, not the review job queue. Each
 added model costs two reviews a day, or up to four when one is retried.
 Unset, the default.
 

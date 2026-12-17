@@ -423,3 +423,79 @@ describe("the alert for an added model", () => {
     expect(issue?.body).not.toContain("CANARY_EXTRA_MODELS");
   });
 });
+
+describe("the canary's own model gets the time a real review gets (SI-251)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A binding where the canary's model answers correctly after `delayMs`. */
+  function slowCanaryModel(delayMs: number): AiBinding {
+    return {
+      run: vi.fn(async (model: string, options: unknown) => {
+        const unsound = JSON.stringify(options).includes(
+          JSON.stringify(numberDiffLines(CANARY_UNSOUND_DIFF)).slice(1, -1),
+        );
+        if (model === CANARY_MODEL) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        const text = verdict(!unsound);
+        return model.startsWith("@") ? { response: text } : { output_text: text };
+      }),
+    } as unknown as AiBinding;
+  }
+
+  it("is not reported for a 60-second answer when reviews run as jobs", async () => {
+    vi.useFakeTimers();
+    const pending = runEvaluationCanary(
+      { AI: slowCanaryModel(60_000), ASYNC_REVIEW: "all", ASYNC_REVIEW_TIMEOUT_MS: "600000" },
+      logger,
+      NOW,
+    );
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(await pending).toEqual({ skipped: false, findings: [] });
+  });
+
+  it("is still held to the inline timeout when reviews run inline", async () => {
+    vi.useFakeTimers();
+    const pending = runEvaluationCanary({ AI: slowCanaryModel(60_000) }, logger, NOW);
+    await vi.advanceTimersByTimeAsync(200_000);
+    const result = await pending;
+    if (result.skipped) throw new Error("not skipped");
+    expect(result.findings).toHaveLength(2);
+    for (const finding of result.findings) {
+      expect(finding).toContain("LLM evaluator failed closed: no verdict within 30000ms");
+    }
+  });
+
+  it("checks both cases side by side, so a slow model still fits in the cron", async () => {
+    vi.useFakeTimers();
+    let settled = false;
+    const pending = runEvaluationCanary(
+      { AI: slowCanaryModel(100_000), ASYNC_REVIEW: "all", ASYNC_REVIEW_TIMEOUT_MS: "600000" },
+      logger,
+      NOW,
+    ).then((result) => {
+      settled = true;
+      return result;
+    });
+    // One after the other, the two cases would take 200 seconds.
+    await vi.advanceTimersByTimeAsync(110_000);
+    expect(settled).toBe(true);
+    expect(await pending).toEqual({ skipped: false, findings: [] });
+  });
+
+  it("says in the alert how long the canary's model was given", async () => {
+    const { env } = makeEnv({
+      AI: makeAi([CANARY_MODEL]),
+      ASYNC_REVIEW: "all",
+      ASYNC_REVIEW_TIMEOUT_MS: "120000",
+    } as Partial<Env>);
+    await runEvaluationHealthCheck(env, logger, NOW);
+    const listed = await listIssues(env.DB, logger, project.name, "open", {
+      projectId: project.id,
+    });
+    const [issue] = listed.success ? listed.data : [];
+    expect(issue?.body).toContain(
+      `The canary reviews with \`${CANARY_MODEL}\` (job budget, 120s).`,
+    );
+  });
+});
