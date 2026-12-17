@@ -375,9 +375,11 @@ Rules when changing it, in addition to the two above:
 - The CI class's egress (`egressFor("ci")`) has no credential factory. That is
   the property the tests in `ci-executor/tests/deploy-job.test.ts` hold; a
   change that gives it one is a change to the trust model in ADR 012.
-- Stratum's own repository declares its pipeline in `.stratum/ci.yaml`. It
-  mirrors the deploy jobs in `.github/workflows/ci.yml`, which remain the path
-  that actually deploys until the pipeline has been run against staging.
+- Stratum's own repository has no `.stratum/ci.yaml`. Its project's CI
+  executor stays paused, and `.github/workflows/ci.yml` deploys staging and
+  production, before and after the forge mode cutover
+  ([runbook](forge-mode-cutover.md), step 0). The pipeline it used to declare
+  is in git history (SI-292).
 
 ## Secrets Management
 
