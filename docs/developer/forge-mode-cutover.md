@@ -34,7 +34,13 @@ cost:
 
 ## Before you start
 
-Every box must be ticked before step 0.
+Every box must be ticked before step 0 of the production cutover. The
+[dry run on staging](#dry-run-on-staging) comes first: it needs the boxes above
+"Also ready before the day" and the App permissions, and its result ticks the
+last three boxes (the end-to-end checks pull request, deploys still running,
+and the dry run itself). For the deploy box, the run that counts is production's
+**CI - Main Branch**; the scratch repository's skipped deploy jobs don't block
+the dry run.
 
 - [ ] Jordan has given the Phase 2 go-ahead.
 - [ ] Stratum runs on its own Cloudflare account (SI-170).
@@ -654,17 +660,18 @@ curl -s "$STRATUM_URL/api/health/simple" | jq -r .deployed.commit
 # Stratum started no deploy of its own (step 0 removed the pipeline).
 curl -s "$STRATUM_URL/api/projects/$PROJECT/deployments?limit=5" \
   -K "$STRATUM_AUTH" | jq '.deployments[] | {name, status}'
-# Within five minutes of the merge, the checks pull request is closed and its
-# branch deleted.
+# Within five minutes of the merge, this change's checks pull request is closed
+# and its branch deleted. Use the change id that `stratum change create` printed.
+CHANGE_ID=chg_...
 gh pr list -R "$REPO" --state open --limit 200 --json number,headRefName \
-  --jq '.[] | select(.headRefName | startswith("stratum/checks/"))'
+  --jq ".[] | select(.headRefName == \"stratum/checks/$CHANGE_ID\")"
 ```
 
 The mirror is `ok` with `lastPushedSha` equal to GitHub's `main`. The newest
 **CI - Main Branch** run is for that commit, started by `push`, and finished
 `success` with its staging and production deploy jobs run, not skipped. Production
-reports that commit, Stratum lists no new deployment, and no checks pull request is
-left open. In the dry run, `ci.yml`'s deploy jobs skip (they run only in
+reports that commit, Stratum lists no new deployment, and the last command
+prints nothing: this change's checks pull request is closed. In the dry run, `ci.yml`'s deploy jobs skip (they run only in
 `stratum-eng/stratum`) and staging reports its own commit, so there the check
 is that the run started at all, for the mirrored commit, and its **Test** job
 passed.
