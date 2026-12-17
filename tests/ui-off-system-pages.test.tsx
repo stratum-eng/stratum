@@ -174,6 +174,7 @@ describe("project settings", () => {
     attempts: 2,
     acceptPullRequests: true,
     requireContributorAgreement: false,
+    autoImportDependencyUpdates: false,
     ...over,
   });
 
@@ -242,6 +243,15 @@ describe("project settings", () => {
     expect(html).toContain('<label for="mirror-repo">GitHub repository</label>');
     expect(html).toContain('<label for="resync-confirm">Confirm repository</label>');
     expect(html).toContain("Set up mirror");
+  });
+
+  it("offers automatic import of dependency updates as a plain checkbox, ticked when on", () => {
+    const off = render(mirror());
+    expect(off).toContain('name="autoImportDependencyUpdates"');
+    expect(off).toContain("Import dependency updates automatically");
+    expect(off).not.toMatch(/name="autoImportDependencyUpdates"[^>]*checked/);
+    const on = render(mirror({ autoImportDependencyUpdates: true }));
+    expect(on).toMatch(/name="autoImportDependencyUpdates"[^>]*checked/);
   });
 });
 

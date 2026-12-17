@@ -1172,6 +1172,22 @@ export class GitHubClient {
     );
   }
 
+  /**
+   * One page of a pull request's commits, oldest first, unparsed (see
+   * {@link listRepoIssuesPage}). GitHub lists at most 250 commits in all.
+   */
+  async listPullRequestCommitsPage(
+    owner: string,
+    repo: string,
+    pullNumber: number,
+    page: number,
+    perPage: number,
+  ): Promise<GitHubPageResult> {
+    return this.listPage(
+      `/repos/${owner}/${repo}/pulls/${pullNumber}/commits?per_page=${perPage}&page=${page}`,
+    );
+  }
+
   /** One page of a pull request's reviews, oldest first, unparsed. */
   async listPullRequestReviewsPage(
     owner: string,

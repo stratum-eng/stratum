@@ -25,6 +25,7 @@ import { layerModeAllowed, pushMirrorMode } from "../storage/push-mirrors";
 import { getWorkspace } from "../storage/state";
 import { getSyncStatus, isSyncInProgress, setSyncInProgress } from "../storage/sync";
 import { type Env, projectDefaultBranch } from "../types";
+import { getWaitUntil } from "../utils/execution-ctx";
 import { type Logger, createLogger } from "../utils/logger";
 import { readTextWithLimit } from "../utils/request-body";
 import { payloadTooLarge } from "../utils/response";
@@ -890,7 +891,13 @@ app.post("/", async (c) => {
         // mirror path and by nothing else (#420): pull requests there come
         // from strangers, and the layer-mode handler below trusts things a
         // stranger chooses.
-        if ((await handleMirrorPullRequest(c.env, data, logger)) === "handled") break;
+        if (
+          (await handleMirrorPullRequest(c.env, data, logger, {
+            waitUntil: getWaitUntil(c),
+          })) === "handled"
+        ) {
+          break;
+        }
         await handlePullRequest(
           c.env,
           data as {

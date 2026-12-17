@@ -1208,6 +1208,15 @@ paths:
                     Require the maintainer importing a pull request to confirm
                     the contributor agreement. Off for a new mirror. Left
                     unchanged when omitted.
+                autoImportDependencyUpdates:
+                  type: boolean
+                  description: >
+                    Import dependency updates from Dependabot and Renovate
+                    without a maintainer, when every fixed check passes: the
+                    bot's own verified commits on a branch of the mirror,
+                    changing only dependency manifests and lockfiles. Merging
+                    is unchanged. Needs `acceptPullRequests`. Off for a new
+                    mirror. Left unchanged when omitted.
       responses:
         "200":
           description: Mirror saved
@@ -10150,6 +10159,11 @@ components:
           description: >
             Whether importing such a pull request needs a maintainer to
             confirm the contributor agreement.
+        autoImportDependencyUpdates:
+          type: boolean
+          description: >
+            Whether dependency updates from Dependabot and Renovate that pass
+            every fixed check are imported without a maintainer.
 
     ExternalPullRequest:
       type: object

@@ -74,6 +74,7 @@ import {
   pushBranchToRemote,
 } from "../storage/git-ops";
 import { GITHUB_CHECKS_BRANCH_PREFIX } from "../storage/github-check-branches";
+import { getOrgAccessLevel } from "../storage/orgs";
 import {
   type PushMirror,
   getEnabledPushMirrorByRepo,
@@ -86,6 +87,11 @@ import { AppError } from "../utils/errors";
 import type { Logger } from "../utils/logger";
 import { type Result, err, ok } from "../utils/result";
 import { GitHubClient } from "./client";
+import {
+  type DependencyBot,
+  checkAuthorAndBranch,
+  verifyDependencyUpdate,
+} from "./dependency-updates";
 import {
   type PullRequestLimits,
   type PullRequestRefusal,
@@ -144,6 +150,9 @@ const SETTLE_SWEEP_PROJECTS = 10;
 const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** A GitHub login, with the `[bot]` suffix App accounts carry. */
 const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
+
+/** The events after which a dependency update is offered for automatic import (SI-120). */
+const AUTO_IMPORT_ACTIONS: ReadonlySet<string> = new Set(["opened", "reopened", "synchronize"]);
 
 /** The parts of a `pull_request` event this module trusts enough to act on. */
 export interface PullRequestEvent {
@@ -333,11 +342,15 @@ async function closeFromGitHub(
  *   the branch name of their own pull request.
  * @throws When storage fails. The webhook route records a thrown delivery, so a
  *   pull request lost to a database error is visible instead of acknowledged.
+ *   The automatic import of a dependency update (SI-120) never throws and
+ *   never changes the return value: it is run with `options.waitUntil` when
+ *   there is one, and awaited otherwise.
  */
 export async function handleMirrorPullRequest(
   env: PullsEnv,
   data: unknown,
   logger: Logger,
+  options: { waitUntil?: (promise: Promise<unknown>) => void } = {},
 ): Promise<"handled" | "not-a-mirror"> {
   const repository = (
     data as { repository?: { owner?: { login?: unknown }; name?: unknown } } | null
@@ -437,6 +450,30 @@ export async function handleMirrorPullRequest(
   }
 
   const refusal = refusalFromCounts(event);
+
+  /**
+   * Hands a change that is waiting for import to the automatic import of
+   * dependency updates (SI-120), when the project opted in and the payload
+   * names one of the bots on a branch of the mirror. Everything else is
+   * checked again from GitHub's API by the import itself.
+   */
+  const offerForAutoImport = async (changeId: string, headSha: string): Promise<void> => {
+    if (!mirror.autoImportDependencyUpdates) return;
+    if (!AUTO_IMPORT_ACTIONS.has(event.action)) return;
+    const pr = (data as { pull_request?: unknown }).pull_request;
+    const identity = checkAuthorAndBranch(pr, { owner: mirror.repoOwner, repo: mirror.repoName });
+    if (!identity.qualifies) return;
+    const run = autoImportDependencyUpdate(env, logger, {
+      project,
+      changeId,
+      prNumber: event.number,
+      headSha,
+      ...(options.waitUntil !== undefined ? { waitUntil: options.waitUntil } : {}),
+    });
+    if (options.waitUntil !== undefined) options.waitUntil(run);
+    else await run;
+  };
+
   const facts = {
     projectId: project.id,
     projectName: projectLabel(project),
@@ -474,6 +511,9 @@ export async function handleMirrorPullRequest(
         prNumber: event.number,
         refused: refusal?.code,
       });
+      if (refusal === undefined) {
+        await offerForAutoImport(created.data.record.changeId, event.headSha);
+      }
       return "handled";
     }
     // Another delivery got there first; fall through and update what it made.
@@ -511,6 +551,9 @@ export async function handleMirrorPullRequest(
       prNumber: event.number,
       outcome: replaced.data.status,
     });
+    if (replaced.data.status === "created" && refusal === undefined) {
+      await offerForAutoImport(replaced.data.record.changeId, event.headSha);
+    }
     return "handled";
   }
 
@@ -560,6 +603,9 @@ export async function handleMirrorPullRequest(
       }
     }
   }
+  // A new head (a rebase by the bot) is offered again, with every check made
+  // again. A head with a refusal on it is not: importing it would fail.
+  if (carried === undefined) await offerForAutoImport(change.id, event.headSha);
   return "handled";
 }
 
@@ -658,6 +704,14 @@ export interface ImportPullRequestInput {
   expectedHeadSha?: string;
   requestOrigin?: string;
   waitUntil?: (promise: Promise<unknown>) => void;
+  /**
+   * Set when Stratum imports a dependency update by itself (SI-120), after
+   * {@link autoImportDependencyUpdate} has checked it. `userId` is then the
+   * author of record, not a person who chose to import; no contributor
+   * agreement is asked for or recorded; and the import is audited as
+   * `external_pull_request.auto_imported`, by the system.
+   */
+  automatic?: { bot: DependencyBot };
 }
 
 export interface ImportPullRequestResult {
@@ -718,6 +772,7 @@ export async function importPullRequest(
     mirror === null ||
     !mirror.enabled ||
     !mirror.acceptPullRequests ||
+    (input.automatic !== undefined && !mirror.autoImportDependencyUpdates) ||
     mirror.repoOwner.toLowerCase() !== record.repoOwner.toLowerCase() ||
     mirror.repoName.toLowerCase() !== record.repoName.toLowerCase()
   ) {
@@ -729,7 +784,11 @@ export async function importPullRequest(
       ),
     );
   }
-  if (mirror.requireContributorAgreement && !input.agreementConfirmed) {
+  // A bot is not a contributor who signs an agreement: the agreement is about
+  // people, and an automatic import has no maintainer to confirm one. So it is
+  // neither asked for nor recorded as confirmed.
+  const agreementApplies = mirror.requireContributorAgreement && input.automatic === undefined;
+  if (agreementApplies && !input.agreementConfirmed) {
     return err(
       new AppError(
         "This project requires a maintainer to confirm the contributor agreement before a pull request is imported",
@@ -937,7 +996,7 @@ export async function importPullRequest(
       landed.data.status === "landed"
         ? mergeCommitAuthors(record.commitAuthors, landed.data.authors)
         : record.commitAuthors,
-    agreementConfirmed: mirror.requireContributorAgreement && input.agreementConfirmed,
+    agreementConfirmed: agreementApplies && input.agreementConfirmed,
   });
   if (!stored.success) return stored;
 
@@ -967,20 +1026,36 @@ export async function importPullRequest(
     author: record.authorLogin,
     headSha: live.headSha,
   };
-  await recordAudit(env.DB, logger, {
-    action: "external_change.imported",
-    actorType: "user",
-    actorId: userId,
-    subject: change.id,
-    project,
-    detail: {
-      ...auditDetail,
-      ...(landed.data.status === "landed"
-        ? { commits: landed.data.newCommits, changedFiles: landed.data.changedFiles }
-        : {}),
-    },
-  });
-  if (mirror.requireContributorAgreement) {
+  const landedDetail =
+    landed.data.status === "landed"
+      ? { commits: landed.data.newCommits, changedFiles: landed.data.changedFiles }
+      : {};
+  if (input.automatic !== undefined) {
+    // No person decided this import, so the system is its actor. The author
+    // of record is named so the trail explains whose approval does not count.
+    await recordAudit(env.DB, logger, {
+      action: "external_pull_request.auto_imported",
+      actorType: "system",
+      subject: change.id,
+      project,
+      detail: {
+        ...auditDetail,
+        bot: input.automatic.bot,
+        authorOfRecord: userId,
+        ...landedDetail,
+      },
+    });
+  } else {
+    await recordAudit(env.DB, logger, {
+      action: "external_change.imported",
+      actorType: "user",
+      actorId: userId,
+      subject: change.id,
+      project,
+      detail: { ...auditDetail, ...landedDetail },
+    });
+  }
+  if (agreementApplies) {
     await recordAudit(env.DB, logger, {
       action: "contributor_agreement.confirmed",
       actorType: "user",
@@ -1056,6 +1131,136 @@ export async function importPullRequest(
     runId,
     dispatched,
   });
+}
+
+/**
+ * Whether `userId` administers the project: its direct owner, or an owner or
+ * admin of the org that owns it. The relation `isProjectAdmin` checks, without
+ * the org's second-factor and IP-allowlist policies, which describe the
+ * request being served — here GitHub's webhook, not the admin. A failed lookup
+ * is "no".
+ */
+async function administersProject(
+  env: PullsEnv,
+  logger: Logger,
+  project: ProjectEntry,
+  userId: string,
+): Promise<boolean> {
+  if (project.ownerId === userId) return true;
+  if (project.ownerType !== "org" || !project.ownerId) return false;
+  return (await getOrgAccessLevel(env.DB, logger, project.ownerId, userId)) === "admin";
+}
+
+/** What became of an automatic import of a dependency update. */
+export type AutoImportOutcome = "imported" | "skipped" | "failed";
+
+/**
+ * Imports a dependency update from Dependabot or Renovate without a maintainer
+ * (SI-120), when the project opted in and every check in
+ * `./dependency-updates.ts` passes against GitHub's API now.
+ *
+ * Only the import is automated. The change is then evaluated, checked,
+ * reviewed and merged under the same rules as any other; nothing here touches
+ * a merge.
+ *
+ * **Author of record.** The admin who last saved the mirror's settings
+ * (`configuredBy`), and only while they are still an admin of the project.
+ * Not a made-up bot id: the author is also the user an evaluation's spend and
+ * allowance follow, and the author whose own approval does not count, and
+ * both of those need a person. That admin's approval therefore does not count
+ * towards `merge.requiredApprovals` on these changes.
+ *
+ * Whatever does not qualify, and every error, leaves the change `external` for
+ * a maintainer, logged at info with a short reason that names no pull request
+ * text. No refusal is recorded for a pull request that merely does not
+ * qualify: it was never refused, only not automatic. A refusal found by the
+ * import itself (a conflict, say) is recorded as it is for any import.
+ *
+ * Never throws.
+ */
+export async function autoImportDependencyUpdate(
+  env: PullsEnv,
+  logger: Logger,
+  args: {
+    project: ProjectEntry;
+    changeId: string;
+    prNumber: number;
+    /** The head the webhook recorded. Nothing else is imported. */
+    headSha: string;
+    waitUntil?: (promise: Promise<unknown>) => void;
+  },
+): Promise<AutoImportOutcome> {
+  const { project, changeId, prNumber, headSha } = args;
+  const where = { projectId: project.id, changeId, prNumber };
+  const skip = (reason: string): AutoImportOutcome => {
+    logger.info("Dependency update left for a maintainer", { ...where, reason });
+    return "skipped";
+  };
+  try {
+    const mirrorResult = await getPushMirror(env.DB, logger, project.id);
+    if (!mirrorResult.success) return skip("mirror could not be read");
+    const mirror = mirrorResult.data;
+    if (
+      mirror === null ||
+      !mirror.enabled ||
+      !mirror.acceptPullRequests ||
+      !mirror.autoImportDependencyUpdates
+    ) {
+      return skip("automatic import is off");
+    }
+    const author = mirror.configuredBy;
+    if (author === undefined || !(await administersProject(env, logger, project, author))) {
+      return skip("the admin who configured the mirror is no longer an admin of the project");
+    }
+
+    const changeResult = await getChange(env.DB, logger, changeId);
+    if (!changeResult.success) return skip("change could not be read");
+    const change = changeResult.data;
+    if (change.status !== "external") return skip("change is not waiting to be imported");
+    const recordResult = await getExternalPullRequestByChange(env.DB, logger, changeId);
+    if (!recordResult.success || recordResult.data === null) {
+      return skip("pull request record could not be read");
+    }
+    const record = recordResult.data;
+    if (record.headSha !== headSha) return skip("a newer head was recorded");
+    if (record.refusalCode !== undefined) return skip("this head was refused");
+
+    const target = { owner: mirror.repoOwner, repo: mirror.repoName };
+    const opened = await openGitHubPullRequests(env, project, target, "import", logger);
+    if (!opened.success) return skip(`no GitHub credential (${opened.error.code})`);
+    const check = await verifyDependencyUpdate(
+      new GitHubClient(opened.data.token, logger),
+      target,
+      prNumber,
+      { headSha, baseRef: projectDefaultBranch(project) },
+    );
+    if (!check.qualifies) return skip(check.reason);
+
+    const imported = await importPullRequest(env, logger, {
+      project,
+      change,
+      userId: author,
+      // Not a confirmation by anyone: with `automatic` set, the agreement is
+      // neither asked for nor recorded. A bot is not a contributor who signs.
+      agreementConfirmed: true,
+      expectedHeadSha: headSha,
+      automatic: { bot: check.bot },
+      ...(args.waitUntil !== undefined ? { waitUntil: args.waitUntil } : {}),
+    });
+    if (!imported.success) return skip(`import did not complete (${imported.error.code})`);
+    logger.info("Dependency update imported automatically", {
+      ...where,
+      bot: check.bot,
+      headSha,
+    });
+    return "imported";
+  } catch (error) {
+    logger.warn("Automatic import of a dependency update failed", {
+      ...where,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return "failed";
+  }
 }
 
 /** The comment left on a pull request whose change merged in Stratum. */

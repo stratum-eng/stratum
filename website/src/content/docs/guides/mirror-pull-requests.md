@@ -32,7 +32,9 @@ A pull request is written by someone the project does not know. Its title, the
 names and emails on its commits, and every byte of its branch are chosen by
 that person. Stratum treats all of it as untrusted input.
 
-**Nothing happens until a maintainer acts.** When a pull request arrives,
+**Nothing happens until a maintainer acts.** The one exception is a project
+that opts in to importing [dependency updates](#dependency-updates) from
+Dependabot and Renovate by itself. When a pull request arrives,
 Stratum writes two database rows. It does not fetch the commits. It does not
 evaluate the change, so no LLM evaluator is called and nothing is spent. It
 does not start a CI job. An `external` change cannot be evaluated, reviewed,
@@ -210,6 +212,76 @@ request for the rest.
 A maintainer can commit to the workspace like any other. Those commits carry
 the maintainer's name, and the contributor's commits keep theirs.
 
+## Dependency updates
+
+Dependabot and Renovate open many small pull requests, and each one waits for
+a maintainer to choose **Import pull request**. A project can let Stratum do
+that one step for them. Only the import is automated. The change is then
+evaluated, checked, reviewed and merged like any other: the policy's gates,
+its approvals and its merge rules are the same, and nothing merges by itself.
+
+This is off until an admin turns it on, and it needs **Accept pull requests**.
+In **Settings**, under **GitHub mirror**, tick **Import dependency updates
+automatically** and save. Or send `"autoImportDependencyUpdates": true` to
+`PUT /api/projects/{project}/mirror`. A request that leaves it out does not
+change it.
+
+A pull request is imported automatically only when all of these hold. They
+are fixed in Stratum's code and cannot be widened.
+
+1. Its author is exactly `dependabot[bot]` or `renovate[bot]`, and GitHub says
+   that account is a bot. GitHub reserves logins ending in `[bot]` for GitHub
+   Apps.
+2. Its branch is on the mirror repository itself, not a fork, and is named
+   `dependabot/…` for Dependabot or `renovate/…` for Renovate.
+3. When Stratum imports it, GitHub's API says it is open against the default
+   branch at the commit the webhook named. Every commit in it was authored by
+   that bot, was committed by the bot or by GitHub, and has a signature GitHub
+   verified. Fewer than 100 commits.
+4. Every file it changes is a dependency manifest or lockfile, by its exact
+   name: `package.json`, `package-lock.json`, `npm-shrinkwrap.json`,
+   `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `Cargo.toml`, `Cargo.lock`,
+   `go.mod`, `go.sum`, `requirements.txt`, `Pipfile`, `Pipfile.lock`,
+   `poetry.lock`, `pyproject.toml`, `uv.lock`, `Gemfile`, `Gemfile.lock`,
+   `composer.json` or `composer.lock`. None is under `.github/` or `.stratum/`,
+   none is renamed, and there are fewer than 100.
+
+Anything else stays `external` for a maintainer, as before. That includes:
+
+- GitHub Actions updates, which change `.github/workflows/`.
+- An update with any other file in it.
+- An update a person pushed a commit to, or merged the default branch into
+  from GitHub's page.
+- Commits GitHub has not verified. Renovate's commits are verified when it
+  commits through GitHub's API (its `platformCommit` setting).
+- Anything GitHub's API does not answer at the time.
+
+Not qualifying is not a refusal: nothing is shown on the change, and a
+maintainer can import it by hand. A refusal the import itself finds, such as a
+conflict with the default branch, is shown as it is for any import.
+
+When the bot rebases its branch, the change goes back to `external`, and the
+new commits are checked and imported again.
+
+**What runs without a person looking.** An imported change's CI job installs
+its dependencies, so a manifest change can bring in a package whose install
+script runs in that job. The job is the same as for any imported pull request:
+no secrets, the registry allowlist, and only a short-lived read of the
+project's repository. Nothing deploys or merges without a maintainer. The AI
+review of the change runs too, and is billed like any other review.
+
+**Who the change belongs to.** The admin who last saved the mirror's settings
+is the author of record of an automatically imported change, and it is
+evaluated on their account. Their own approval does not count towards
+`merge.requiredApprovals`, as for a maintainer who imports by hand. If they are
+no longer an admin of the project, nothing is imported automatically until an
+admin saves the mirror's settings again. No contributor agreement is asked for
+or recorded: a bot is not a contributor.
+
+The import is written to the audit log as
+`external_pull_request.auto_imported`, by the system, with the bot, the pull
+request, its head commit and the author of record.
+
 ## Merging and what GitHub shows
 
 Merge the change in Stratum as usual. The mirror then pushes the default
@@ -301,6 +373,7 @@ There is one `external` change per pull request. Later events update it.
 | Action | When |
 |---|---|
 | `external_change.imported` | A maintainer imported a pull request. Names the maintainer, the repository, the pull request, its author and the head commit. |
+| `external_pull_request.auto_imported` | Stratum imported a [dependency update](#dependency-updates) by itself. Names the bot, the repository, the pull request, the head commit and the author of record. |
 | `contributor_agreement.confirmed` | A maintainer confirmed the contributor agreement at import. |
 | `external_change.closed` | A change was closed because its pull request was closed or retargeted. |
 | `external_change.pull_request_closed` | Stratum closed a pull request after its change merged. |

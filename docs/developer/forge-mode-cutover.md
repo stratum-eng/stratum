@@ -48,7 +48,7 @@ the dry run.
 - [ ] `@stratum/stratum` is a pinned backup project and a restore drill has passed (SI-165). See the [backup and restore runbook](../runbooks/backup-restore.md).
 - [ ] The [break-glass runbook](../runbooks/break-glass-self-hosting.md) has been rehearsed on staging, with a row in its rehearsal log (SI-164).
 - [ ] The release pipeline runs on Stratum (SI-166).
-- [ ] Dependency updates reach Stratum as changes: either SI-120, or Dependabot pull requests on the mirror imported as [mirror pull requests](../user-guide/mirror-pull-requests.md).
+- [ ] Dependency updates reach Stratum as changes, as [mirror pull requests](../user-guide/mirror-pull-requests.md). Dependabot's updates to manifests and lockfiles are imported without a person once the mirror's **Import dependency updates automatically** setting is on (SI-120, [Dependency updates](../user-guide/mirror-pull-requests.md#dependency-updates)); decide whether to turn it on at step 6.
 
 Also ready before the day, found while writing this runbook:
 
@@ -823,9 +823,13 @@ wrong before the cutover.
     Stratum's own AI review runs on every change and is the review of record.
     Nobody should mark a checks pull request ready. The workflow file stays
     until a cleanup change removes it, which needs a person's promote.
-11. **Dependency updates need a person each time.** Without SI-120, each
-    Dependabot pull request is an `external` change that a maintainer imports,
-    confirming the contributor agreement, and someone else approves.
+11. **Some dependency updates still need a person.** With the mirror's
+    `autoImportDependencyUpdates` setting on (SI-120), Dependabot's verified
+    updates to manifests and lockfiles are imported without a maintainer.
+    GitHub Actions updates, updates with any other file, and updates with a
+    commit that is not the bot's own verified commit stay `external` for a
+    maintainer to import. Every update, imported either way, still needs
+    whatever approvals the policy asks for.
 12. **The branch lock is checked by reading rules, not by a push.** Step 4 can
     only show the ruleset; the App's first real push happens in step 7. The
     App's id is read from the existing ruleset because the repository records it
