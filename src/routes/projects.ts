@@ -3390,8 +3390,8 @@ async function handleProjectDelete(c: Context<{ Bindings: Env }>) {
   // cascade actually begins, so this must not duplicate that action.
   await recordAudit(c.env.DB, logger, {
     action: "deletion.requested",
-    actorType: "user",
-    actorId: userId,
+    // An agent may start this (it acts as its owner); credit it as the agent.
+    ...auditActor(c),
     subject: job.id,
     project,
     detail: { kind: "project", namespace: project.namespace, slug: project.slug },
